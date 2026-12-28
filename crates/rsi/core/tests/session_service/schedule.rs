@@ -1,9 +1,12 @@
 use super::*;
 use rsi_agent_schedule::ScheduleState;
 use rsi_agent_session_protocol::{
-    CommandArguments, ContributionId, DomainRequestId, SessionCommandInvocation,
+    AgentControlRecordBody, CommandArguments, ContributionId, DomainRequestId, DomainSnapshot,
+    DomainStateUpdate, ProjectionCursor, SessionCommandInvocation,
 };
-use rsi_session_protocol::{ScheduleCatalogStream, ScheduleCatalogUpdate, SessionHandle};
+use rsi_session_protocol::{
+    ScheduleCatalogStream, ScheduleCatalogUpdate, SessionHandle, SessionObservationStream,
+};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 fn response(call: Option<(&str, &str, serde_json::Value)>) -> Response {
@@ -28,6 +31,26 @@ fn response(call: Option<(&str, &str, serde_json::Value)>) -> Response {
         .unwrap()
 }
 use super::create_standard_session as create;
+
+// Inspect the committed controls at the observed cut independently of the sidebar view.
+async fn schedule_update(stream: &mut SessionObservationStream) -> Option<DomainSnapshot> {
+    loop {
+        let SessionObservation::Control { record, .. } = stream.next().await.unwrap().unwrap()
+        else {
+            continue;
+        };
+        return match record.body() {
+            AgentControlRecordBody::DomainStateCommitted { commit } => commit
+                .updates()
+                .iter()
+                .map(DomainStateUpdate::snapshot)
+                .find(|snapshot| snapshot.identity().id() == rsi_agent_schedule::SCHEDULE_DOMAIN)
+                .cloned(),
+            _ => None,
+        };
+    }
+}
+
 async fn state(handle: &Arc<dyn SessionHandle>) -> ScheduleState {
     let snapshot = handle
         .observe_projections()
@@ -37,24 +60,52 @@ async fn state(handle: &Arc<dyn SessionHandle>) -> ScheduleState {
         .await
         .unwrap()
         .unwrap();
-    projected_state(&snapshot)
-}
-fn projected_state(snapshot: &rsi_session_protocol::ProjectionSnapshot) -> ScheduleState {
+    let snapshot = snapshot.snapshot();
+    let ProjectionCursor::Durable {
+        control_seq,
+        fact_seq,
+    } = snapshot.cursor()
+    else {
+        panic!("expected a published Schedule");
+    };
+    let mut changes = handle
+        .observe(ObservationCursor {
+            control_seq: 0,
+            fact_seq,
+        })
+        .await
+        .unwrap();
+    let mut latest = None;
+    for _ in 0..control_seq {
+        latest = schedule_update(&mut changes).await.or(latest);
+    }
+    let state = latest
+        .as_ref()
+        .map(ScheduleState::from_snapshot)
+        .transpose()
+        .unwrap()
+        .unwrap_or_default();
     let view = snapshot
-        .snapshot()
         .entries()
         .iter()
-        .find(|entry| entry.producer().as_str() == "rsi.schedule.projection")
+        .find(|entry| entry.producer().as_str() == "rsi.schedule.next")
         .unwrap()
         .view()
         .unwrap();
-    serde_json::from_value(view.value().clone()).unwrap()
+    assert_eq!(view.value(), &json!(state.next_mark()));
+    state
 }
 async fn settled(handle: &Arc<dyn SessionHandle>, round: u64) -> ScheduleState {
-    let mut changes = handle.observe_projections().await.unwrap();
+    let mut changes = handle.observe(ObservationCursor::default()).await.unwrap();
+    next_settlement(&mut changes, round).await
+}
+async fn next_settlement(changes: &mut SessionObservationStream, round: u64) -> ScheduleState {
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
-            let state = projected_state(&changes.next().await.unwrap().unwrap());
+            let Some(snapshot) = schedule_update(changes).await else {
+                continue;
+            };
+            let state = ScheduleState::from_snapshot(&snapshot).unwrap();
             if state.allocated_rounds == round
                 && state.reservation.as_ref().is_some_and(|r| r.settled)
             {
@@ -325,9 +376,12 @@ async fn operator_run_calls_the_model_after_the_automatic_allowance_is_spent() {
     let session = SessionId::new("schedule-allowance").unwrap();
     let handle = create(&running, &fixture, session.as_str()).await;
     run_message_to_terminal(&handle, "create-recurring").await;
-    for round in 1..=100 {
-        clock.advance(60_000);
-        settled(&handle, round).await;
+    {
+        let mut changes = handle.observe(ObservationCursor::default()).await.unwrap();
+        for round in 1..=100 {
+            clock.advance(60_000);
+            next_settlement(&mut changes, round).await;
+        }
     }
     let before = state(&handle).await;
     assert!(before.exhausted());
@@ -1611,8 +1665,9 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
         }]
     };
     assert!(service.delete_inactive_schedules(clear()).await.is_err());
+    let mut changes = handle.observe(ObservationCursor::default()).await.unwrap();
     clock.advance(1);
-    let automatic = settled(&handle, 1).await;
+    let automatic = next_settlement(&mut changes, 1).await;
     assert!(automatic.reminders[0].consumed);
     let target = automatic.reminders[0].last_delivery.as_ref().unwrap();
     let first = service
@@ -1631,11 +1686,13 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
     wait_message_terminal(&first, &receipt).await;
     assert!(service.run_scheduled_task(task.clone()).await.is_err());
     clock.advance(75_000);
-    let mut changes = handle.observe_projections().await.unwrap();
     assert!(service.run_scheduled_task(task.clone()).await.unwrap());
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            let state = projected_state(&changes.next().await.unwrap().unwrap());
+            let Some(snapshot) = schedule_update(&mut changes).await else {
+                continue;
+            };
+            let state = ScheduleState::from_snapshot(&snapshot).unwrap();
             assert_eq!(state.allocated_rounds, 1);
             if state.reminders[0]
                 .last_delivery

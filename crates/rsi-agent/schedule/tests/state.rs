@@ -65,7 +65,7 @@ fn equal_deadlines_keep_the_same_order_across_reservation_and_settlement() {
         state
             .create(
                 id(name),
-                None,
+                Some(format!("Title for {name}")),
                 name.into(),
                 ScheduleRule::At { at_ms: 5 },
                 1,
@@ -74,18 +74,59 @@ fn equal_deadlines_keep_the_same_order_across_reservation_and_settlement() {
             .unwrap();
     }
     assert_eq!(state.next_due(), Some(5));
+    assert_eq!(
+        serde_json::to_value(state.next_mark()).unwrap(),
+        serde_json::json!({
+            "id":"first", "title":"Title for first", "due_ms":5, "workspace":false,
+        })
+    );
     assert!(state.reserve(4).is_err());
     let message = state.reserve(5).unwrap().message_id.clone();
     assert_eq!(state.reservation.as_ref().unwrap().reminder_id, id("first"));
     assert_eq!(state.next_due(), None);
+    assert!(state.next_mark().is_none());
     assert!(state.reserve(5).is_err());
     state.settle(&message).unwrap();
     assert_eq!(state.next_due(), Some(5));
+    assert_eq!(state.next_mark().unwrap().id, id("second"));
     state.reserve(5).unwrap();
     assert_eq!(
         state.reservation.as_ref().unwrap().reminder_id,
         id("second")
     );
+}
+#[test]
+fn late_admission_follows_the_same_effective_deadline_as_the_clock() {
+    let mut state = ScheduleState::default();
+    for (name, at_ms) in [("held", 5_000), ("ready", 10_000), ("alpha", 64_000)] {
+        state
+            .create(
+                id(name),
+                None,
+                name.into(),
+                ScheduleRule::At { at_ms },
+                1,
+                None,
+            )
+            .unwrap();
+    }
+    state
+        .run_now(
+            &id("held"),
+            message("manual"),
+            4_000,
+            &SessionId::new("source").unwrap(),
+        )
+        .unwrap();
+    for (name, due) in [("ready", 10_000), ("held", 64_000), ("alpha", 64_000)] {
+        let mark = state.next_mark().unwrap();
+        assert_eq!((mark.id, mark.due_ms), (id(name), due));
+        let preview = state.due_input(70_000).unwrap().unwrap();
+        assert_eq!(state.reserve(70_000).unwrap(), &preview);
+        assert_eq!(state.reservation.as_ref().unwrap().reminder_id, id(name));
+        state.settle(&preview.message_id).unwrap();
+    }
+    assert!(state.next_mark().is_none());
 }
 #[test]
 fn manual_and_timed_deliveries_share_a_floor_but_keep_the_original_occurrence() {
@@ -116,6 +157,7 @@ fn manual_and_timed_deliveries_share_a_floor_but_keep_the_original_occurrence() 
     );
     assert_eq!(state.reminders[0].due_ms, 5000);
     assert_eq!(state.next_due(), Some(64000));
+    assert_eq!(state.next_mark().unwrap().due_ms, 64000);
     assert_eq!(state.allocated_rounds, 0);
     let held = state.clone();
     assert!(
@@ -221,6 +263,12 @@ fn delayed_fixed_rate_work_coalesces_and_keeps_its_original_anchor() {
     assert!(state.reserve(2_000_000).is_err());
     state.settle(&message).unwrap();
     assert_eq!(state.next_due(), Some(1_201_000));
+    assert_eq!(
+        serde_json::to_value(state.next_mark()).unwrap(),
+        serde_json::json!({
+            "id":"every", "due_ms":1_201_000, "workspace":false,
+        })
+    );
     state.validate().unwrap();
 }
 #[test]
@@ -477,6 +525,7 @@ fn resume_can_reconcile_the_last_accepted_round_without_replenishing_it() {
                 .run_now(&reminder, msg, 62000, &SessionId::new("source").unwrap())
                 .unwrap();
             assert!(state.next_due().is_none());
+            assert!(state.next_mark().is_none());
             state.validate().unwrap();
         }
         state.delete(&reminder).unwrap();
@@ -927,6 +976,7 @@ fn a_manual_dispatch_preserves_the_automatic_cadence_and_completed_cleanup_is_at
     );
     let pending = state.clone().into_pending().unwrap();
     assert!(pending.text.contains("fetch"));
+    assert!(state.next_mark().is_none());
     assert_eq!(pending.message_id, manual);
     assert_eq!(state.allocated_rounds, 0);
     assert_eq!(state.reminders[0].due_ms, 2);

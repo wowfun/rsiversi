@@ -1,4 +1,4 @@
-import { reflectLinkedSchedule, type Reminder } from "./schedule.ts";
+import { reflectLinkedSchedule, type ScheduleMark } from "./schedule.ts";
 import type { DirectoryListing } from "./directory-listing.ts";
 import type { PermissionPolicy } from "./setup-store.ts";
 import { t } from "../kernel/i18n.ts";
@@ -90,7 +90,7 @@ type ProjectionFrame = {
     | Projection<"rsi.permission.view", SessionPermission>
     | Projection<"rsi.team.view", TeamSummary>
     | Projection<"rsi.todo.view", Todo[]>
-    | Projection<"rsi.schedule.projection", {reminders:Reminder[]}>
+    | Projection<"rsi.schedule.next", ScheduleMark>
     | Projection<"rsi.goal.view", {goal?:SessionGoal | null}>
     | Projection<"rsi.plan-policy.view", {enabled:boolean}>
   )[];
@@ -132,7 +132,8 @@ export function observeSession(controller: WorkbenchController, target: string) 
   function connect() {
     disconnect();
     if (!scope) return;
-    let observedReminders=false;
+    // An initially empty view can retire a linked clock loaded by navigation.
+    let mayHaveLinkedClock=true;
     // Projections (3), background jobs (5) and Agent terminal openings (6).
     const sources = (1 << 3) | (scope === "published" ? (1 << 5) | (1 << 6) : 0);
     function failed(error: string) {
@@ -162,10 +163,10 @@ export function observeSession(controller: WorkbenchController, target: string) 
                   preset.setState({preset_id:selected_preset, revision:editable});
                 }
               } else preset.setState(null);
-              const schedule = entries.find(item=>item.producer==="rsi.schedule.projection")?.content;
-              if(schedule?.kind==="value" && schedule.value && (observedReminders || schedule.value.reminders.length)) {
-                reflectLinkedSchedule(controller,target,schedule.value.reminders);
-                observedReminders=!!schedule.value.reminders.length;
+              const schedule = entries.find(item=>item.producer==="rsi.schedule.next")?.content;
+              if(schedule?.kind==="value" && (mayHaveLinkedClock || schedule.value)) {
+                reflectLinkedSchedule(controller,target,schedule.value ?? undefined);
+                mayHaveLinkedClock=!!schedule.value;
               }
               const access = entries.find(item => item.producer === "rsi.permission.view")?.content;
               if (access?.kind !== "value" || !access.value) permission.setState(null);

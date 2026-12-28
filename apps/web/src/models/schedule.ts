@@ -78,19 +78,13 @@ function mark(rule:Reminder, due_ms:number, workspace:boolean):ScheduleMark {
   return {id:rule.id,title:rule.title,due_ms,workspace};
 }
 
-export function reflectLinkedSchedule(controller:WorkbenchController, session:string, reminders:readonly Reminder[]) {
+export function reflectLinkedSchedule(controller:WorkbenchController, session:string, next:ScheduleMark|undefined) {
   const state=controller.store.getSnapshot();
   if(!state.canArchive) return;
   const index=state.sessions.findIndex(row=>row.sessionId===session);
   const row=state.sessions[index];
   if(!row || row.archived) return;
-  let next=row.schedule?.workspace ? row.schedule : undefined;
-  for (const rule of reminders) if (rule.active) {
-    const due = nextRun(rule, rule.last_delivery);
-    if (!next || due < next.due_ms || due === next.due_ms && next.workspace) {
-      next = mark(rule, due, false);
-    }
-  }
+  if (row.schedule?.workspace && (!next || row.schedule.due_ms < next.due_ms)) return;
   if(!sameMark(row.schedule,next)) controller.store.setState(s=>({...s,
     sessions:s.sessions.with(index,{...row,schedule:next})}));
 }
@@ -102,25 +96,32 @@ export function reflectCatalog(
 ) {
   const state=controller.store.getSnapshot();
   if(!state.canArchive || !state.sessions.length) return;
-  const next=new Map<string,ScheduleMark|undefined>();
+  const next=new Map<string,TaskEntry|undefined>();
   if (previousWorkspace) {
     // Both ends of a reassignment need a refresh, including a deleted last rule.
     for (const {reused_session_id:id} of previousWorkspace) if (id) next.set(id,undefined);
     for (const {workspace} of tasks) if (workspace?.reused_session_id) next.set(workspace.reused_session_id,undefined);
     if (!next.size) return;
   }
-  for (const {rule, nextRun, group, executing, workspace} of tasks) {
+  for (const task of tasks) {
+    const {rule, nextRun, group, executing, workspace} = task;
     if (!rule.active || (group ? group.exhausted || group.archived || executing : workspace?.pending || workspace?.suspended)) continue;
     const session = group?.position.session_id ?? workspace?.reused_session_id;
-    if (session && (!previousWorkspace || next.has(session)) && !next.get(session)) {
-      next.set(session, mark(rule, nextRun, !!workspace));
+    if (!session || previousWorkspace && !next.has(session)) continue;
+    const first=next.get(session);
+    // The list keeps catalog order on ties. The clock follows the Host's
+    // automatic selection within one Session, including delivery spacing.
+    if (!first || group && first.group && nextRun===first.nextRun &&
+        (rule.due_ms<first.rule.due_ms || rule.due_ms===first.rule.due_ms && rule.id<first.rule.id)) {
+      next.set(session, task);
     }
   }
   let changed:typeof state.sessions|undefined;
   for(let i=0;i<state.sessions.length;i++) {
     const row=state.sessions[i]!;
     if(previousWorkspace && !next.has(row.sessionId)) continue;
-    const schedule=next.get(row.sessionId);
+    const task=next.get(row.sessionId);
+    const schedule=task && mark(task.rule, task.nextRun, !!task.workspace);
     // A live Session projection can be newer than the last completed catalog.
     if (previousWorkspace && !row.schedule?.workspace) {
       if (!schedule?.workspace) continue;

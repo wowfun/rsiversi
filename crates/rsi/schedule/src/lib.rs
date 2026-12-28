@@ -104,14 +104,6 @@ impl Alarm {
             Self::Next(mark) => mark.due_ms,
         }
     }
-    fn next(rule: &rsi_agent_schedule::Reminder, due_ms: u64) -> Self {
-        Self::Next(ScheduleMark {
-            id: rule.id.clone(),
-            title: rule.title.clone(),
-            due_ms,
-            workspace: false,
-        })
-    }
 }
 
 #[derive(Debug)]
@@ -315,12 +307,12 @@ impl ScheduleService {
                 }
                 self.settle(live, input).await.map_err(display)?;
             } else {
-                let Some((rule, due)) = state.next_scheduled() else {
+                let Some(mark) = state.next_mark() else {
                     return Ok(None);
                 };
                 let now = self.inner.clock.now_ms();
-                if now < due || self.archived(live.lease.session_id()) {
-                    return Ok(Some(Alarm::next(rule, due)));
+                if now < mark.due_ms || self.archived(live.lease.session_id()) {
+                    return Ok(Some(Alarm::Next(mark)));
                 }
                 let (command, operation, action) = match state.due_input(now)? {
                     Some(input) => (
@@ -774,9 +766,7 @@ impl ScheduleService {
         let at = if state.pending_id().is_some() {
             Some(Alarm::Refresh)
         } else {
-            state
-                .next_scheduled()
-                .map(|(rule, due)| Alarm::next(rule, due))
+            state.next_mark().map(Alarm::Next)
         };
         let armed = at.is_some();
         let mut calendar = self.inner.calendar.lock().unwrap();

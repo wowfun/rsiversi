@@ -281,14 +281,11 @@ impl SessionProjection for SchedulePlugin {
         context: &SessionProjectionContext,
         _: CancellationToken,
     ) -> ContributionResult<ProjectionValue> {
-        ProjectionValue::encode(
-            &self
-                .state
-                .current(context.domains())
-                .map_err(invalid)?
-                .1
-                .summary(),
-        )
+        let (_, state) = self.state.current(context.domains()).map_err(invalid)?;
+        match state.next_mark() {
+            Some(mark) => ProjectionValue::from_bounded(&mark),
+            None => ProjectionValue::new(serde_json::Value::Null),
+        }
         .map_err(invalid)
     }
 }
@@ -814,7 +811,7 @@ impl PluginFactory for ScheduleFactory {
                 .register(
                     &context,
                     ContributionRegistration::new(
-                        ContributionId::new("rsi.schedule.projection").map_err(activation)?,
+                        ContributionId::new("rsi.schedule.next").map_err(activation)?,
                         26,
                         ContributionKind::Projection(plugin.clone()),
                     ),

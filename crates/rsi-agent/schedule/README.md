@@ -121,7 +121,9 @@ coalesces missed occurrences into one Turn, then advances to the next anchored
 or calendar occurrence. The reservation identifies the latest due occurrence
 even after a long pause. Its mailbox identity is `schedule-round-<round>` in
 the owning Session, whose lifetime allocation never reuses a round.
-The earliest active deadline runs first, with reminder ID breaking ties.
+The earliest eligible deadline runs first, even after a delay that leaves
+several reminders overdue. This deadline includes the previous delivery's
+spacing floor. Ties use the original deadline and then the reminder ID.
 The controller can preview the next due input without constructing a successor
 state. The command recomputes the same input at the frozen time, advances the
 rule and retains that input in the reservation. A mismatch rejects publication.
@@ -142,6 +144,16 @@ instant when it may be delivered again. Both delivery paths hold a reused
 target through its activity. The linked one-minute interval starts at the scheduled
 occurrence for a recurring automatic delivery and at admission for a one-shot
 or operator delivery. The catalog and Session projection share that deadline.
+
+The `rsi.schedule.next` Session projection gives the next automatic reminder
+as a linked `ScheduleMark` with its ID, optional explicit title, effective
+UTC deadline in milliseconds and `workspace: false`. Its selection follows
+the same order as admission.
+The result is JSON null while an automatic reservation or cross-Session
+attempt is pending, when all rules have stopped or when the lifetime
+allowance is exhausted. The projection describes the observed rules.
+Only the Host can admit a delivery. Instructions, recurrence and receipts
+belong to the separately authorized task catalog and `schedule_list`.
 
 For fresh delivery the source commits a single `DeliveryAttempt` before
 creating the destination. The reminder, UTC occurrence and lifetime round

@@ -579,6 +579,11 @@ resolved. The Host owns authorization and round allocation.
 The reminders workspace uses the managed owner indication from navigation
 to offer manual authoring in the standard workbench. The Host checks the
 caller on every [Schedule command](../../../crates/rsi-agent/schedule/README.md).
+The live Session's `rsi.schedule.next` projection updates the sidebar
+clock with the Host's next linked reminder. A null mark removes a linked
+clock. An earlier Workspace deadline keeps its place. On equal deadlines
+the linked reminder takes precedence. Opening the schedule manager loads
+the full authorized catalog.
 For an existing destination, retry a Session command with its original
 request ID to recover the receipt. For a new destination, the
 [Workspace schedule API](../../../crates/rsi/schedule/README.md) allocates

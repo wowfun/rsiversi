@@ -830,45 +830,45 @@ impl ScheduleState {
         Ok((Some(text), previous))
     }
 
-    fn can_reserve(&self) -> bool {
-        !self.exhausted() && self.pending_id().is_none()
-    }
     /// Earliest eligible due time, absent while the previous accepted round is open.
     pub fn next_due(&self) -> Option<u64> {
-        self.next_scheduled().map(|(_, due)| due)
+        self.next_scheduled().map(|(_, rule)| rule.eligible_at())
     }
-    /// The rule governing that deadline, including delivery spacing.
-    pub fn next_scheduled(&self) -> Option<(&Reminder, u64)> {
-        if !self.can_reserve() {
+    /// The Session's next eligible deadline, without the saved instruction.
+    pub fn next_mark(&self) -> Option<crate::ScheduleMark> {
+        let (_, rule) = self.next_scheduled()?;
+        Some(crate::ScheduleMark {
+            id: rule.id.clone(),
+            title: rule.title.clone(),
+            due_ms: rule.eligible_at(),
+            workspace: false,
+        })
+    }
+    fn next_scheduled(&self) -> Option<(usize, &Reminder)> {
+        if self.exhausted() || self.pending_id().is_some() {
             return None;
         }
         self.reminders
             .iter()
-            .filter(|r| r.active)
-            .map(|r| (r, r.eligible_at()))
-            .min_by_key(|(r, at)| (*at, r.due_ms, &r.id))
+            .enumerate()
+            .filter(|(_, rule)| rule.active)
+            .min_by_key(|(_, rule)| (rule.eligible_at(), rule.due_ms, &rule.id))
     }
     /// Preview a local input. A fresh delivery renders its input once inside the dispatch command.
     ///
     /// # Errors
     /// Rejects an unsettled round or absent due work.
     pub fn due_input(&self, now_ms: u64) -> Result<Option<ContinuationInput>, String> {
-        let (_, reminder) = self.next_reminder(now_ms).ok_or("no due Schedule round")?;
+        let (_, reminder) = self.due_reminder(now_ms).ok_or("no due Schedule round")?;
         if reminder.new_session_interval_secs.is_some() {
             return Ok(None);
         }
         self.input(reminder, now_ms).map(|(_, input)| Some(input))
     }
 
-    fn next_reminder(&self, now_ms: u64) -> Option<(usize, &Reminder)> {
-        if !self.can_reserve() {
-            return None;
-        }
-        self.reminders
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.active && r.eligible_at() <= now_ms)
-            .min_by_key(|(_, r)| (r.due_ms, &r.id))
+    fn due_reminder(&self, now_ms: u64) -> Option<(usize, &Reminder)> {
+        self.next_scheduled()
+            .filter(|(_, rule)| rule.eligible_at() <= now_ms)
     }
 
     fn input(&self, reminder: &Reminder, now_ms: u64) -> Result<(u64, ContinuationInput), String> {
@@ -907,7 +907,7 @@ impl ScheduleState {
         now_ms: u64,
         source: Option<&SessionId>,
     ) -> Result<&ContinuationInput, String> {
-        let (index, reminder) = self.next_reminder(now_ms).ok_or("no due Schedule round")?;
+        let (index, reminder) = self.due_reminder(now_ms).ok_or("no due Schedule round")?;
         if reminder.new_session_interval_secs.is_some() != source.is_some() {
             return Err("Schedule destination changed".into());
         }

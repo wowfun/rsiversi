@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createStore } from "../src/kernel/store.ts";
 import { orderedTasks, reflectCatalog, reflectLinkedSchedule } from "../src/models/schedule.ts";
+import { observeSession } from "../src/models/session-observations.ts";
 import { assembleConversationTurns, projectFoldedChatItems } from "../src/features/conversation/process-folding.ts";
 
 test("only settled creation results expose task links in folded Turns", () => {
@@ -37,9 +38,9 @@ test("one chronological list interleaves pages and workspace tasks after deliver
 test("Workspace updates respect newer Session reminders while linked pages are arriving", () => {
   const controller={store:createStore({canArchive:true,sessions:[{sessionId:"one"},{sessionId:"two"}]})};
   const {getSnapshot}=controller.store;
-  const linked={id:"newly-linked",active:true,due_ms:100};
+  const linked={id:"newly-linked",workspace:false,due_ms:100};
   const task={reminder:{id:"weekly",active:true,due_ms:200}};
-  reflectLinkedSchedule(controller,"one",[linked]);
+  reflectLinkedSchedule(controller,"one",linked);
   const live=getSnapshot();
   reflectCatalog(controller,orderedTasks([],[task]),[]);
   assert.equal(getSnapshot(),live);
@@ -68,11 +69,11 @@ test("clock marks reflect the earliest eligible task, its source and its explici
   const mark=saved.sessions[0].schedule;
   assert.deepEqual(mark,{id:"second",workspace:true,title:"Report",due_ms:68_000});
   assert(!saved.sessions[1].schedule);
-  reflectLinkedSchedule(controller,"one",[linked]);
+  reflectLinkedSchedule(controller,"one",{id:"first",workspace:false,due_ms:70_000});
   assert.equal(getSnapshot(),saved);
   reflectCatalog(controller,orderedTasks(groups,[{...reused,suspended:"workspace_not_found"}]));
   assert.deepEqual(getSnapshot().sessions[0].schedule,{id:"first",title:undefined,workspace:false,due_ms:70_000});
-  reflectLinkedSchedule(controller,"one",[]);
+  reflectLinkedSchedule(controller,"one",undefined);
   assert.equal(getSnapshot().sessions[0].schedule,undefined);
 });
 
@@ -83,9 +84,41 @@ test("the Session's own task wins a tie with a reused Workspace destination in e
   const linked={id:"linked",active:true,due_ms:40_000,last_delivery:{available_ms:70_000}};
   reflectCatalog(controller,orderedTasks([],[reused]));
   assert.equal(mark().id,"workspace");
-  reflectLinkedSchedule(controller,"one",[linked,{...linked,id:"later-in-page"}]);
-  assert.deepEqual(mark(),{id:"linked",title:undefined,due_ms:70_000,workspace:false});
+  reflectLinkedSchedule(controller,"one",{id:"linked",workspace:false,due_ms:70_000});
+  assert.deepEqual(mark(),{id:"linked",due_ms:70_000,workspace:false});
   const saved=controller.store.getSnapshot();
   reflectCatalog(controller,orderedTasks([[{position:{session_id:"one"},reminders:[{rule:linked}]}]],[reused]));
   assert.equal(controller.store.getSnapshot(),saved);
+});
+
+test("a captured Session clock clears on hold and resolves equal catalog times like the Host", () => {
+  const stale={id:"previous",workspace:false,due_ms:70_000};
+  const store=createStore({canArchive:true,sessions:[{sessionId:"one",schedule:stale}]});
+  let channel;
+  const subscription=observeSession({store, observeCommandRevision(){}, mux:{
+    subscribe(_path, _request, callbacks){channel=callbacks; return () => {};},
+  }}, "one");
+  subscription.setScope("published");
+  const emit=(seq,value)=>channel.onItem({source:"projections",body:{
+    cursor:{kind:"durable",control_seq:seq,fact_seq:1},
+    entries:[{producer:"rsi.schedule.next",content:{kind:"value",value}}],
+  }});
+  const mark=()=>store.getSnapshot().sessions[0].schedule;
+  emit(1,null);
+  assert.equal(mark(),undefined);
+  const current={id:"a",workspace:false,due_ms:75_000,title:"Automatic"};
+  emit(2,current);
+  assert.deepEqual(mark(),current);
+  const groups=[[{position:{session_id:"one"},reminders:[
+    {rule:{id:"before-in-list",active:true,due_ms:75_000}},
+    ...["b","a"].map(id=>({rule:{
+      id, title:"Automatic", active:true, due_ms:50_000, last_delivery:{available_ms:75_000},
+    }})),
+  ]}]];
+  const saved=store.getSnapshot();
+  reflectCatalog({store},orderedTasks(groups,[]));
+  assert.equal(store.getSnapshot(),saved);
+  emit(3,null);
+  assert.equal(mark(),undefined);
+  subscription.dispose();
 });
