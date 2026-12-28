@@ -173,7 +173,7 @@ function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
 import { createSignal, type Signal } from "../kernel/store.ts";
 import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
-  WorkbenchController,
+  WorkbenchController, terminalPane,
   isPublished, referencesReady,
   type ConversationEntry,
   type WorkbenchModelState,
@@ -5409,21 +5409,7 @@ export function mountWorkbenchApp(
     }
     if (dockState.rightTab.kind === "terminal") {
       const key = dockState.rightTab.id;
-      let pane: ReturnType<typeof import("../features/terminal/terminal-pane.ts")["mountTerminalPane"]> | undefined;
-      let disposed = false;
-      entryHost.controls = {
-        tab:"terminal",
-        get statusButton() { return pane?.statusButton; },
-        sync() { pane?.sync(); },
-        fit() { return pane?.fit(); },
-        dispose() { disposed = true; pane?.dispose(); },
-      };
-      if (!state.terminalTabs.some(tab => tab.key === key)) void controller.loadTerminalTabs();
-      void import("../features/terminal/terminal-pane.ts").then(({mountTerminalPane}) => {
-        if (disposed) return;
-        pane = mountTerminalPane(content, controller, key);
-        positionHost(dockState.rightTab,entryHost,dock.store.getSnapshot());
-      });
+      entryHost.controls = {tab:"terminal", ...terminalPane.mountTerminalPane(content, controller, key)};
       return content;
     }
     const activeBuiltinTab = dockState.rightTab.kind === "builtin" ? dockState.rightTab.tab : "files";

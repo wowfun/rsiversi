@@ -648,8 +648,10 @@ cursor position queries. It uses the shell's own serialized input path,
 including when another tab is selected. A page waits for its batched
 reply before returning stream credit. Read-only and reset pages produce
 no writes. A change of controller invalidates queued replies.
-The first
-open uses the same catalog read for shell choices and live bindings.
+The first open uses one catalog read for shell choices and live bindings.
+The terminal renderer loads on demand. Creating or attaching a shell
+requires a loaded renderer and the same Session that requested it.
+A load failure gives reload guidance without acquiring an attachment.
 Concurrent requests to open the initial shell share the creation request.
 Explicit new tabs receive independent creation keys.
 Existing bindings attach by Host terminal ID and follow their new snapshot

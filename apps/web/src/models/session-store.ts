@@ -63,11 +63,6 @@ import {
   type PermissionMode,
 } from "./setup-store.ts";
 import type { Vt100Screen, TerminalAppearance } from "../features/terminal/vt100.ts";
-
-let vt100ModulePromise: Promise<typeof import("../features/terminal/terminal-pane.ts")> | undefined;
-function loadVt100Module() {
-  return (vt100ModulePromise ??= import("../features/terminal/terminal-pane.ts"));
-}
 import type { McpSummary, Subagent, SubagentCatalog, SessionPanelDetails, TeamTask } from "./session-observations.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
@@ -648,6 +643,9 @@ export interface TerminalTabView {
 }
 
 export const MAX_TERMINAL_TABS = 8;
+
+// Live tabs exist only after their renderer has loaded.
+export let terminalPane: typeof import("../features/terminal/terminal-pane.ts");
 
 export interface WorkbenchModelState {
   queue: InputQueue;
@@ -4115,6 +4113,17 @@ export class WorkbenchController {
     return () => { this.#terminalScreenListeners.delete(key); };
   }
 
+  async #loadTerminalPane() {
+    const tabs = this.#terminals;
+    try {
+      terminalPane = await import("../features/terminal/terminal-pane.ts");
+    } catch {
+      if (tabs === this.#terminals) this.store.setState(s => ({
+        ...s, lastError:t("nav.panelLoadFailed", {name:t("dock.terminal")}),
+      }));
+    }
+  }
+
   loadTerminalTabs(): Promise<TerminalCatalogView | null> {
     const { activeSessionId, terminalCatalog } = this.store.getSnapshot();
     if (!activeSessionId || terminalCatalog) return Promise.resolve(terminalCatalog);
@@ -4149,7 +4158,7 @@ export class WorkbenchController {
   }
 
   async observeAgentTerminals(target: string, rows: {key:string; shell:string; title:string; id:string}[]) {
-    if (target !== this.store.getSnapshot().activeSessionId) return;
+    if (!rows.length || target !== this.store.getSnapshot().activeSessionId) return;
     const tabs = this.#terminals;
     const count = tabs.length;
     await this.#attachMissing(target, rows.map(row => ({...row,terminal:{id:row.id}})));
@@ -4163,7 +4172,8 @@ export class WorkbenchController {
   #attachMissing(target: string, rows: Array<TerminalBindingInfo & {terminal:{id:string}}>) {
     const tabs = this.#terminals;
     return this.#terminalAttachments = this.#terminalAttachments.then(async () => {
-      if (tabs !== this.#terminals) return;
+      if (!terminalPane) await this.#loadTerminalPane();
+      if (!terminalPane || tabs !== this.#terminals) return;
       const missing = rows.filter(row => !tabs.some(tab => tab.key === row.key));
       const results = await Promise.allSettled(missing.slice(0, MAX_TERMINAL_TABS - tabs.length).map(row =>
         this.#bindTerminal(target, row, {type:"operate", operation:{type:"attach", terminal:row.terminal.id}})
@@ -4183,24 +4193,21 @@ export class WorkbenchController {
   }
 
   async #bindTerminal(target: string, info: TerminalBindingInfo, input: object): Promise<ActiveTerminalBinding> {
-    const [reply, { Vt100Screen }] = await Promise.all([
-      this.mux.call<{
-        target: string;
-        body: { type: "attached"; value: {
+    const reply = await this.mux.call<{
+      target: string;
+      body: { type: "attached"; value: {
+        id: string;
+        stream_epoch: number;
+        terminal: {
           id: string;
-          stream_epoch: number;
-          terminal: {
-            id: string;
-            controller: string | null;
-            controller_epoch: number;
-            sandbox: SandboxMode;
-            size: { rows: number; columns: number };
-            phase: TerminalPhase;
-          };
-        }};
-      }>(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, { target, input }),
-      loadVt100Module(),
-    ]);
+          controller: string | null;
+          controller_epoch: number;
+          sandbox: SandboxMode;
+          size: { rows: number; columns: number };
+          phase: TerminalPhase;
+        };
+      }};
+    }>(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, { target, input });
     const attached = reply.body?.value;
     const terminal = attached?.terminal;
     if (reply.target !== target || reply.body?.type !== "attached" ||
@@ -4236,7 +4243,7 @@ export class WorkbenchController {
       cursor: 0,
       sequence: 1,
       notice: null,
-      screen: new Vt100Screen(columns, rows),
+      screen: new terminalPane.Vt100Screen(columns, rows),
       serverCols: columns,
       serverRows: rows,
       pendingResize: null,
@@ -4249,11 +4256,19 @@ export class WorkbenchController {
     rows = 24,
     options?: { shell?: string; title?: string; createNew?: boolean },
   ): Promise<boolean> {
-    const target = this.store.getSnapshot().activeSessionId ?? await this.createSession();
-    if (!target) return false;
+    let target = this.store.getSnapshot().activeSessionId;
+    if (!target) {
+      const selection = this.#selectionSeq;
+      if (!terminalPane) await this.#loadTerminalPane();
+      if (!terminalPane || selection !== this.#selectionSeq) return false;
+      target = await this.createSession();
+      if (!target || target !== this.store.getSnapshot().activeSessionId) return false;
+    }
     const tabs = this.#terminals;
-    const catalog = await this.loadTerminalTabs();
-    if (!catalog || tabs !== this.#terminals) return false;
+    const read = this.loadTerminalTabs();
+    if (!terminalPane) await this.#loadTerminalPane();
+    const catalog = await read;
+    if (!terminalPane || !catalog || tabs !== this.#terminals) return false;
     if (!options?.createNew && tabs.length) return true;
     if (tabs.length >= MAX_TERMINAL_TABS) {
       this.store.setState(s => ({ ...s, lastError: t("terminal.limitReached") }));

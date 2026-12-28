@@ -429,6 +429,69 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkTerminalLoading(context, origin, locale) {
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const writes = () => page.evaluate(() => window.__E2E__.rpcLog
+    .filter(c => c.path.endsWith("/session/terminal/5/mutation"))
+    .map(c => c.req.input.operation?.type ?? c.req.input.type));
+  try {
+    const routePattern = "**/features/terminal/terminal-pane.js*";
+    let requested = false;
+    await page.route(routePattern, route => {
+      requested = true;
+      return route.abort("failed");
+    });
+    await openWorkbench(page, origin);
+    await page.evaluate(async () => {
+      const {controller} = window.__E2E__;
+      await controller.observeAgentTerminals(controller.store.getSnapshot().activeSessionId, []);
+    });
+    assert(!requested, "empty Agent notices leave the terminal renderer cold");
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.openTerminal()), false);
+    await page.evaluate(async () => {
+      const {controller} = window.__E2E__;
+      await controller.observeAgentTerminals(controller.store.getSnapshot().activeSessionId,
+        [{key:"executor", shell:"bash", title:"Build", id:"executor-id"}]);
+    });
+    assert.deepEqual(await writes(), [], "a missing renderer must not start or attach a shell");
+    const banner = page.locator(".rsi-error-banner[role=alert]");
+    await banner.waitFor();
+    assert.match(await banner.innerText(), locale === "en" ? /Terminal.+reload/ : /终端.+重新加载/);
+    assert.deepEqual(errors, []);
+
+    assert.deepEqual(await page.evaluate(async () => {
+      const {controller,wsA} = window.__E2E__;
+      controller.selectWorkspace(wsA, "blank");
+      const before = controller.store.getSnapshot().sessions;
+      const opened = await controller.openTerminal();
+      const {activeSessionId, sessions} = controller.store.getSnapshot();
+      return {opened, activeSessionId, added:sessions.length - before.length};
+    }), {opened:false, activeSessionId:null, added:0});
+    await page.unroute(routePattern);
+    const release = Promise.withResolvers();
+    await page.route(routePattern, async route => {
+      await release.promise;
+      await route.continue();
+    });
+    await openWorkbench(page, origin);
+    const started = page.waitForRequest(routePattern);
+    const opening = page.evaluate(() => window.__E2E__.controller.openTerminal());
+    try {
+      await started;
+      await page.evaluate(() => window.__E2E__.controller.selectSession("sess_b"));
+    } finally {
+      release.resolve();
+    }
+    assert.equal(await opening, false);
+    assert.deepEqual(await writes(), [], "leaving during a download must not mutate either Session");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkTerminalKeyboard(context, origin) {
   const page = await context.newPage();
   try {
@@ -2601,6 +2664,7 @@ Object.assign(window.__E2E__, {
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkMenuHover(context,serverOrigin);
     await checkSidebarBrowser(browser,serverOrigin,locale);
+    await checkTerminalLoading(context,serverOrigin,locale);
     await checkTerminalKeyboard(context,serverOrigin);
     await checkGuestChords(context,serverOrigin);
     await checkActionCards(context,serverOrigin,locale,false);
