@@ -13,15 +13,6 @@ export function scheduleWeekdays() {
   return week;
 }
 
-/** Position within the visible workbench, including the narrow-screen drawer. */
-export function placeSchedulePopover(trigger: HTMLElement, popover: HTMLElement) {
-  const rect = trigger.getBoundingClientRect();
-  const {clientWidth, clientHeight} = trigger.ownerDocument.documentElement;
-  const above = rect.bottom + 6 + popover.offsetHeight > clientHeight - 8 && rect.top > clientHeight - rect.bottom;
-  popover.style.top = Math.max(8, above ? rect.top - popover.offsetHeight - 6 : rect.bottom + 6) + "px";
-  popover.style.left = Math.max(8, Math.min(rect.right - popover.offsetWidth, clientWidth - popover.offsetWidth - 8)) + "px";
-}
-
 export function localParts(date: Date) {
   const [day, clock] = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().split("T");
   return {date: day!, time: clock!.slice(0, 5)};
@@ -33,13 +24,17 @@ export function schedulePicker(input: HTMLInputElement, kind: "date" | "time" | 
   trigger.type = "button";
   trigger.className = "rsi-btn-ghost";
   trigger.dataset.action = "pick-" + kind;
-  trigger.setAttribute("aria-label", t(kind === "date" ? "schedule.pickDate" : kind === "zone" ? "schedule.pickZone" : "schedule.pickClock"));
+  const name = t(kind === "date" ? "schedule.pickDate" : kind === "zone" ? "schedule.pickZone" : "schedule.pickClock");
+  trigger.setAttribute("aria-label", name);
+  trigger.setAttribute("aria-haspopup", "dialog");
   trigger.append(icon(doc, kind === "time" ? "clock" : "chevron-down"));
   const host = doc.createElement("div");
   host.className = "rsi-schedule-picker";
   const popup = doc.createElement("div");
   popup.className = "rsi-schedule-picker-content";
   popup.popover = "auto";
+  popup.setAttribute("role", "dialog");
+  popup.setAttribute("aria-label", name);
   trigger.popoverTargetElement = popup;
   input.replaceWith(host);
   host.append(input, trigger, popup);
@@ -130,6 +125,8 @@ export function schedulePicker(input: HTMLInputElement, kind: "date" | "time" | 
   }
   function calendar(current: Date) {
     const year = current.getFullYear(), month = current.getMonth();
+    const last = new Date(year, month + 1, 0).getDate();
+    let focused = Math.min(current.getDate(), last);
     const language = localeStore.getSnapshot();
     const bar = doc.createElement("header");
     const title = doc.createElement("strong");
@@ -139,40 +136,63 @@ export function schedulePicker(input: HTMLInputElement, kind: "date" | "time" | 
       button.type = "button";
       button.setAttribute("aria-label", t(offset < 0 ? "schedule.previousMonth" : "schedule.nextMonth"));
       button.append(icon(doc, offset < 0 ? "back" : "chevron-right"));
-      button.onclick = () => calendar(new Date(year, month + offset, 1));
+      button.onclick = () => {
+        const last = new Date(year, month + offset + 1, 0).getDate();
+        calendar(new Date(year, month + offset, Math.min(focused, last)));
+      };
       return button;
     }
     bar.append(step(-1),title,step(1));
     const grid = doc.createElement("div");
     grid.className = "rsi-schedule-calendar";
     const label = new Intl.DateTimeFormat(language,{dateStyle:"full"});
-    for (const name of scheduleWeekdays().names) {
+    const {names} = scheduleWeekdays();
+    for (const name of names) {
       const day = doc.createElement("span");
       day.textContent = name;
       grid.append(day);
     }
-    const last = new Date(year, month + 1, 0).getDate();
+    const today = localParts(new Date()).date;
+    const prefix = localParts(current).date.slice(0, 8);
+    const date = new Date(current);
     for (let day = 1; day <= last; day++) {
       const cell = doc.createElement("button");
       cell.type = "button";
-      const date = new Date(year, month, day);
-      const value = localParts(date).date;
+      date.setDate(day);
+      const value = prefix + String(day).padStart(2, "0");
+      const weekday = (date.getDay() + 6) % 7;
+      cell.dataset.weekday = names[weekday];
+      if (value === today) cell.setAttribute("aria-current", "date");
       cell.setAttribute("aria-label", label.format(date));
       cell.setAttribute("aria-pressed", String(input.value === value));
       cell.textContent = String(day);
-      cell.tabIndex = day === Math.min(current.getDate(), last) ? 0 : -1;
-      if (day === 1) cell.style.gridColumnStart = String((date.getDay() + 6) % 7 + 1);
+      cell.tabIndex = day === focused ? 0 : -1;
+      if (day === 1) grid.style.setProperty("--first-day", String(weekday + 1));
       cell.onclick = () => pick(value);
       grid.append(cell);
     }
+    const days = grid.getElementsByTagName("button");
     grid.onkeydown = event => {
-      const delta = ({ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7} as Record<string,number>)[event.key];
-      if (!delta) return;
+      let delta: number;
+      switch (event.key) {
+        case "ArrowLeft": delta = -1; break;
+        case "ArrowRight": delta = 1; break;
+        case "ArrowUp": case "ArrowDown":
+          delta = Number(getComputedStyle(grid).getPropertyValue("--columns")) * (event.key === "ArrowUp" ? -1 : 1);
+          break;
+        default: return;
+      }
       event.preventDefault();
-      calendar(new Date(year, month, Number((event.target as HTMLElement).textContent) + delta));
+      const next = focused + delta;
+      const cell = days[next - 1];
+      if (!cell) return calendar(new Date(year, month, next));
+      days[focused - 1]!.tabIndex = -1;
+      focused = next;
+      cell.tabIndex = 0;
+      cell.focus();
     };
     popup.replaceChildren(bar, grid);
-    grid.querySelector<HTMLButtonElement>("button[tabindex='0']")?.focus({preventScroll:true});
+    days[focused - 1]!.focus();
   }
   popup.ontoggle = event => {
     if (event.newState !== "open") { popup.replaceChildren(); return; }
@@ -182,7 +202,6 @@ export function schedulePicker(input: HTMLInputElement, kind: "date" | "time" | 
       const parsed = new Date(input.value + "T12:00");
       calendar(Number.isFinite(parsed.getTime()) ? parsed : new Date());
     }
-    placeSchedulePopover(trigger,popup);
   };
   popup.onkeydown = event => { if (event.key === "Escape") event.stopPropagation(); };
 }

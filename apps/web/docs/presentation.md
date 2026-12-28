@@ -2202,6 +2202,18 @@ each time. Creating modes select a Workspace and save before the first
 conversation exists. The Workspace picker preserves the current draft.
 The editor provides date, clock and time-zone pickers, intervals,
 weekday selection, monthly dates, five-field Cron and two-line RRULE.
+The date picker opens on the staged day and marks today independently.
+Left and Right move one day. Up and Down move by a visible row.
+Within a month, focus moves between existing buttons. Month buttons
+keep the focused day or the last available day of the next month.
+Only choosing a day changes the field. Escape returns to the trigger.
+On touch, month navigation, days and weekday choices each occupy at least
+44 CSS pixels per axis. When seven dates cannot fit across, wrap them
+in four columns and show each weekday above its date.
+Picker dialogs have the trigger's accessible name. Schedule menus, pickers
+and retention help follow their trigger where CSS anchor positioning is
+available. If neither side fits or anchors are unavailable, center them
+in the remaining viewport. Keep them reachable after a resize.
 A text-only edit preserves the existing schedule. A task keeps its
 unsaved changes, pending save and failure message when switching rows.
 Returning to a pending edit shows the submitted values until the result

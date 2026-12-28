@@ -2962,6 +2962,39 @@ Object.assign(window.__E2E__, {
         await trigger.evaluate(el=>el.scrollIntoView({block:'center'}));
         await touchTargets(trigger, 1);
       }
+      const repeat = rules.locator('[name=frequency]');
+      const dateField = rules.locator('[name=date]');
+      const openDate = rules.locator('[data-action=pick-date]');
+      await dateField.fill('2032-01-31');
+      const calendar = rules.locator('.rsi-schedule-calendar');
+      for (const width of [280, 390]) {
+        await touchPage.setViewportSize({width:768, height:844});
+        await openDate.tap();
+        await calendar.waitFor();
+        const dialog = rules.getByRole('dialog', {name:await openDate.getAttribute('aria-label')});
+        for (const viewport of [{width:640,height:320}, {width,height:844}]) {
+          await touchPage.setViewportSize(viewport);
+          const box = await dialog.boundingBox();
+          assert(box.x>=0 && box.y>=0 && box.x+box.width<=viewport.width && box.y+box.height<=viewport.height,
+            'fit the open picker after rotation');
+        }
+        await touchTargets(calendar.locator('button'), 31);
+        const months = rules.locator('.rsi-schedule-picker-content header button');
+        await touchTargets(months, 2);
+        await months.last().tap();
+        const focusedDay = () => calendar.locator('button:focus').textContent();
+        assert.equal(await focusedDay(), '29', 'keep the focused day within leap February');
+        await touchPage.keyboard.press('ArrowUp');
+        assert.equal(await focusedDay(), width === 280 ? '25' : '22');
+        await touchPage.keyboard.press('Escape');
+        assert.equal(await dateField.inputValue(), '2032-01-31');
+        assert(await openDate.evaluate(el => el === document.activeElement));
+        await repeat.selectOption('weekly');
+        const days = rules.locator('.rsi-rule-week');
+        await days.evaluate(el=>el.scrollIntoView({block:'center'}));
+        await touchTargets(days.locator('button'), 7);
+        await repeat.selectOption('once');
+      }
       await touchPage.setViewportSize({width:767, height:844});
       await touchTargets(touchPage.locator('[data-action=close-schedules], [data-action=close-reminder]'), 2);
       await touchTargets(rules.locator('.rsi-schedule-detail-footer button'), 2);
@@ -22845,8 +22878,12 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       : ["周一","周二","周三","周四","周五","周六","周日"];
     assert.deepEqual(await editor.locator(".rsi-schedule-calendar > span").allTextContents(),weekdayLabels);
     await shot("calendar");
+    const staged = await editor.locator(".rsi-schedule-calendar button:focus").elementHandle();
     await page.keyboard.press("ArrowRight");
+    assert(await staged.evaluate(el => el.isConnected && el.tabIndex === -1), "keep the open month mounted");
+    assert.equal(await field("date").inputValue(),"2030-01-15");
     await page.keyboard.press("Enter");
+    assert.equal(await field("date").inputValue(),"2030-01-16");
     await action("pick-time").click();
     const clock=editor.locator(".rsi-schedule-clock select");
     await clock.first().selectOption("12");

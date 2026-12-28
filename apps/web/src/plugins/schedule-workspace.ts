@@ -4,7 +4,7 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import { selectStore } from "../kernel/store.ts";
 import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
 import { orderedTasks, reflectCatalog, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
-import { placeSchedulePopover, scheduleWeekdays } from "./schedule-pickers.ts";
+import { scheduleWeekdays } from "./schedule-pickers.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
 import { icon } from "../primitives/icon.ts";
@@ -67,10 +67,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   chat.autofocus = true;
   menu.onkeydown = moveMenuFocus;
   menu.append(chat, manual);
-  menu.ontoggle = event => {
-    if (event.newState !== "open") return;
-    placeSchedulePopover(options,menu);
-  };
   newGroup.append(start, options, menu);
   if (navigation) header.append(navigation);
   header.append(title, newGroup, back);
@@ -148,7 +144,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     };
     popover.ontoggle=event=>{
       if(event.newState==="open"){
-        placeSchedulePopover(trigger,popover);
         popover.querySelector<HTMLButtonElement>("button:enabled")?.focus();
       }
     };
@@ -245,7 +240,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   retentionText.popover="auto";
   retentionText.className="rsi-retention-info";
   retention.popoverTargetElement=retentionText;
-  retentionText.ontoggle=event=>{if(event.newState==="open")placeSchedulePopover(retention,retentionText);};
   retentionText.onkeydown=event=>{if(event.key==="Escape")event.stopPropagation();};
   const records = doc.createElement("ol");
   const historyStatus = doc.createElement("p");
