@@ -24110,7 +24110,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
           });
         }
         if(request.action==="create"){
-          const recurrence=request.rule.kind==="at_local"?{kind:"once"}:request.rule;
+          const recurrence=request.rule.kind==="at_local"?{kind:"once"}
+            :request.rule.kind==="daily"?{...request.rule,kind:"weekly",weekdays_mask:127}:request.rule;
           task={workspace_id:request.workspace_id,target:request.target,revision:1,pending:false,running:false,archived:false,
             reminder:{id:"task-"+(++created),title:request.title,prompt:request.prompt,active:true,consumed:false,due_ms,recurrence}};
         }else{
@@ -24241,6 +24242,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       "matching filters must leave the current draft mounted");
     await field("title").fill("Weekly status");
     for(const op of ["run-reminder","toggle-reminder","delete-reminder"]) assert(await command(op).isEnabled());
+    await field("title").fill("  Weekly status ");
+    assert(await action("save-reminder").isDisabled(),"surrounding whitespace is not a title edit");
     assert(await action("discard-reminder").isDisabled());
     await field("frequency").selectOption("rrule");
     await field("rrule").fill("DTSTART:20300101T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=1MO");
@@ -24325,6 +24328,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       await action("manual-reminder").click();
       await field("title").fill(id);
       await field("task").fill("Review the release");
+      if(id==="task-3") await field("frequency").selectOption("daily");
       await action("save-reminder").click();
       if(id==="task-2") {
         await page.evaluate(()=>{
@@ -24342,6 +24346,11 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     const moved=page.locator('[data-task-id="task-3"] button');
     await query.fill("sess_b");
     await moved.click();
+    await field("frequency").selectOption("weekly");
+    for (const day of await editor.locator(".rsi-rule-week button").all()) {
+      if (await day.getAttribute("aria-pressed")==="false") await day.click();
+    }
+    assert(await action("save-reminder").isDisabled(),"every weekday matches a daily rule");
     assert(await action("open-reminder-session").isVisible(),"per-run tasks link to the latest delivery");
     await page.evaluate(()=>window.archiveDestination(true));
     assert(await destination.isDisabled());

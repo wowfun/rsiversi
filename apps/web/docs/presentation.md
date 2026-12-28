@@ -2279,8 +2279,10 @@ no date formatting to select these names. Only choosing an existing
 conversation needs the list of available conversations.
 Rules and Records share a
 selection. Each selected task keeps its unsaved title, instruction,
-destination and timing while switching rows. Discard restores the last
-observed rule. Choose an existing conversation, Create and reuse, or Create
+destination and timing while switching rows. Save and Discard stay disabled
+when the title differs only by surrounding whitespace or a daily rule is
+restated as all seven days of the week. Discard restores the last observed rule.
+Choose an existing conversation, Create and reuse, or Create
 each time. Creating modes select a Workspace and save before the first
 conversation exists. The Workspace picker preserves the current draft.
 Destination options use the sidebar's Workspace labels, including the SSH

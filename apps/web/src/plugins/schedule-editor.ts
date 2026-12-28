@@ -73,20 +73,23 @@ function scheduleTiming(fields:Fields):Timing {
   }
 }
 
-function changes(previous:Fields, current:Fields) {
-  const patch:Edit={};
-  if (previous.title !== current.title) patch.title=current.title;
-  if (previous.task !== current.task) patch.prompt=current.task;
-  const kind=current.frequency;
+function changes(previous:Fields, current:Fields): Edit | undefined {
+  const title=current.title.trim();
+  const kind=current.frequency==="weekly" && current.mask===127 ? "daily" : current.frequency;
   const timingChanged=kind!==previous.frequency || (
     kind==="interval" ? current.interval!==previous.interval :
-    kind==="rrule" ? current.rrule!==previous.rrule :
-    current.zone!==previous.zone || (kind==="cron" ? current.expression!==previous.expression :
+    kind==="rrule" ? current.rrule.trim()!==previous.rrule :
+    current.zone.trim()!==previous.zone || (kind==="cron" ? current.expression.trim()!==previous.expression :
       current.time!==previous.time || kind==="once" && current.date!==previous.date ||
       kind==="weekly" && current.mask!==previous.mask || kind==="monthly" && current.day!==previous.day)
   );
+  const deliveryChanged=previous.target!==current.target || current.target==="new" && previous.gap!==current.gap;
+  if (title===previous.title && current.task===previous.task && !timingChanged && !deliveryChanged) return;
+  const patch:Edit={};
+  if (previous.title !== title) patch.title=title;
+  if (previous.task !== current.task) patch.prompt=current.task;
   if (timingChanged) patch.rule=scheduleTiming(current);
-  if (previous.target !== current.target || current.target === "new" && previous.gap !== current.gap) {
+  if (deliveryChanged) {
     patch.new_session_interval_secs=current.target === "new" ? current.gap : null;
   }
   return patch;
@@ -338,7 +341,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     if (event?.target===frequency || event?.target===delivery) reveal();
     const current=values();
     const unchanged=entry && (!workspace || current.workspace===original.workspace) &&
-      !Object.keys(changes(original,current)).length;
+      !changes(original,current);
     draft=unchanged?undefined:{values:current,original,entry};
     source.retain(draft);
     clearNotice();
@@ -369,7 +372,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
         const receipt=await controller.mux.call<{id:string}>(workspaceSchedule+"change/1/mutation",workspace
           ? {action:"edit",id:workspace.reminder.id,revision:workspace.revision,
               ...(current.workspace!==workspace.workspace_id && {workspace_id:current.workspace}),
-              ...(current.target!==workspace.target && {target:current.target}),patch:changes(original,current)}
+              ...(current.target!==workspace.target && {target:current.target}),patch:changes(original,current)??{}}
           : {action:"create",workspace_id:current.workspace,target:current.target,title:current.title,
               prompt:current.task,rule:scheduleTiming(current),...(current.target==="new" && {new_session_interval_secs:current.gap})});
         id=receipt.id;
