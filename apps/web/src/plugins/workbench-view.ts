@@ -195,6 +195,7 @@ import { installWorkbenchComposition } from "./core-factories.ts";
 
 const openPluginWorkspace = lazyView(() => import("./plugin-workspace.ts"));
 const openScheduleWorkspace = lazyView(() => import("./schedule-workspace.ts"));
+const openShortcutEditor = lazyView(() => import("./keyboard-shortcuts.ts"));
 
 type PanelContent = {dispose(): void; navigate?(target: PluginDestination, signal?: AbortSignal): void};
 
@@ -1624,7 +1625,42 @@ export function mountWorkbenchApp(
   const isCompositionKey = (event: KeyboardEvent) =>
     compositionTarget !== null || compositionEnded || event.isComposing || event.keyCode === 229;
   const toggleShortcuts = () => {
-    void import("./keyboard-shortcuts.ts").then(m => m.toggleKeyboardShortcuts(shell, shortcuts, isCompositionKey));
+    const current = shell.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]");
+    if (current) {
+      (current.querySelector<HTMLDialogElement>("dialog[open]") ?? current).requestClose();
+      return;
+    }
+    const dialog = doc.createElement("dialog");
+    dialog.className = "rsi-shortcuts";
+
+    const header = doc.createElement("header");
+    const title = doc.createElement("h2");
+    title.id = "rsi-shortcuts-title";
+    title.textContent = t("shortcuts.title");
+    dialog.setAttribute("aria-labelledby", title.id);
+    const close = doc.createElement("button");
+    close.type = "button";
+    close.className = "rsi-shortcuts-close";
+    close.setAttribute("aria-label", t("shortcuts.close"));
+    close.append(icon(doc, "close"));
+    close.addEventListener("click", () => dialog.requestClose());
+    header.append(title, close);
+
+    const status = doc.createElement("p");
+    status.className = "rsi-shortcut-status";
+    status.setAttribute("role", "status");
+
+    dialog.append(header, status);
+    shell.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), {once:true});
+    dialog.showModal();
+    openShortcutEditor(module => {
+      if (!dialog.open || !dialog.isConnected) return;
+      status.textContent = "";
+      module.mountKeyboardShortcuts(dialog, status, shortcuts, isCompositionKey);
+    }, () => {
+      status.textContent = t("nav.panelLoadFailed", {name:t("shortcuts.title")});
+    }, () => { status.textContent = t("workspace.loading"); });
   };
   const shortcutButton = doc.createElement("button");
   shortcutButton.id = "rsi-edit-shortcuts";

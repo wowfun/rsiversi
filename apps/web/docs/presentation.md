@@ -2974,7 +2974,10 @@ appears in the workbench. Closing the dialog retires the control.
 
 While Settings is open, the background workbench cannot take focus. Opening
 Keyboard shortcuts from Settings gives the foreground dialog focus and
-closing it restores the active Settings control. Tab and Shift+Tab wrap
+closing it restores the active Settings control. The dialog accepts
+Escape and Close while its controls load. Dismissal cancels focus transfer
+and the controls stay closed even if the download finishes later. A failed
+download shows reload guidance inside the dialog. Tab and Shift+Tab wrap
 between visible controls, including a collapsed disclosure's summary.
 Remote connection shows address reachability above Access address and
 Pairing requests. A single origin remains selectable and shows its full

@@ -2778,6 +2778,7 @@ Object.assign(window.__E2E__, {
     await checkTurnOutline(page, locale);
     await checkAnswerActions(page, locale);
     await checkConversationKeys(browser, serverOrigin, locale, webWinUa);
+    await checkShortcutLoading(context, serverOrigin, locale);
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkImportSelection(context, serverOrigin);
     await checkSessionPreset(context, serverOrigin, locale);
@@ -7724,6 +7725,52 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     });
   } finally {
     await page.close();
+  }
+}
+
+async function checkShortcutLoading(context, origin, locale) {
+  const url = "**/plugins/keyboard-shortcuts.js*";
+  for (const fail of [false, true]) {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const ready = Promise.withResolvers();
+    try {
+      await page.route(url, async route => {
+        await ready.promise;
+        return fail ? route.abort("failed") : route.continue();
+      });
+      await openWorkbench(page, origin);
+      await openSidebarSettings(page);
+      const edit = page.locator("#rsi-edit-shortcuts");
+      const dialog = page.locator("dialog.rsi-shortcuts[open]");
+      const request = page.waitForRequest(url);
+      await edit.press("Enter");
+      const module = (await request).url();
+      if (fail) {
+        ready.resolve();
+        const failure = dialog.getByRole("status");
+        await failure.filter({hasText: locale === "zh-CN" ? "重新加载" : "reload"}).waitFor();
+        await dialog.locator(".rsi-shortcuts-close").click();
+      } else {
+        await page.keyboard.press("Escape");
+        ready.resolve();
+        await page.evaluate(url => import(url).then(() => {}), module);
+      }
+      assert(await edit.isVisible() && await edit.evaluate(el => el.matches(":focus")),
+        "closing the shortcuts dialog should return to Settings");
+      assert.equal(await dialog.count(), 0);
+      assert.deepEqual(errors, []);
+      if (!fail) {
+        await edit.press("Enter");
+        await dialog.getByRole("searchbox").waitFor();
+        await page.keyboard.press("Control+/");
+        assert(await edit.evaluate(el => el.matches(":focus")));
+      }
+    } finally {
+      ready.resolve();
+      await page.close();
+    }
   }
 }
 

@@ -65,31 +65,11 @@ function appendKeycaps(
   });
 }
 
-export function toggleKeyboardShortcuts(
-  root: HTMLElement, shortcuts: ShortcutRegistry, isCompositionKey: (event: KeyboardEvent) => boolean,
+export function mountKeyboardShortcuts(
+  dialog: HTMLDialogElement, status: HTMLElement,
+  shortcuts: ShortcutRegistry, isCompositionKey: (event: KeyboardEvent) => boolean,
 ): void {
-  const current = root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]");
-  if (current) {
-    (current.querySelector<HTMLDialogElement>("dialog[open]") ?? current).requestClose();
-    return;
-  }
-  const doc = root.ownerDocument;
-  const dialog = doc.createElement("dialog");
-  dialog.className = "rsi-shortcuts";
-
-  const header = doc.createElement("header");
-  const title = doc.createElement("h2");
-  title.id = "rsi-shortcuts-title";
-  title.textContent = t("shortcuts.title");
-  dialog.setAttribute("aria-labelledby", title.id);
-  const close = doc.createElement("button");
-  close.type = "button";
-  close.className = "rsi-shortcuts-close";
-  close.setAttribute("aria-label", t("shortcuts.close"));
-  close.append(icon(doc, "close"));
-  close.addEventListener("click", () => dialog.requestClose());
-  header.append(title, close);
-
+  const doc = dialog.ownerDocument;
   const searchRow = doc.createElement("div");
   searchRow.className = "rsi-shortcut-search-row";
   const searchBar = doc.createElement("div");
@@ -137,10 +117,6 @@ export function toggleKeyboardShortcuts(
   empty.textContent = t("shortcuts.noMatches");
   empty.hidden = true;
   list.append(empty);
-
-  const status = doc.createElement("p");
-  status.className = "rsi-shortcut-status";
-  status.setAttribute("role", "status");
 
   const footer = doc.createElement("footer");
   const resetAll = doc.createElement("button");
@@ -522,15 +498,14 @@ export function toggleKeyboardShortcuts(
     status.textContent = "";
   });
 
-  shortcuts.onBindingsChanged = () => render();
   render();
-  dialog.append(header, searchRow, list, status, footer);
-  root.append(dialog);
+  status.before(searchRow, list);
+  status.after(footer);
+  shortcuts.onBindingsChanged = render;
   dialog.addEventListener("close", () => {
+    if (shortcuts.onBindingsChanged !== render) return;
     setRecording();
-    if (shortcuts.onBindingsChanged) shortcuts.onBindingsChanged = undefined;
-    dialog.remove();
+    shortcuts.onBindingsChanged = undefined;
   }, { once: true });
-  dialog.showModal();
   focusWithoutRing(search);
 }
