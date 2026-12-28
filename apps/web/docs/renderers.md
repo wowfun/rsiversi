@@ -352,9 +352,11 @@ and enforce the complete client composition contract:
   The cards and their decision controls remain outside the replacement.
 - `conversation.composer.bar` replaces the input bar below the dock in
   the main conversation, including private drafts. It receives
-  `occurrence: "main"` and `variant` (`hero` or `composer`). Without a
-  workspace it also receives `disabled`, a localized `placeholder` and
-  `onRequestWorkspace()`, active only for the current visible bar.
+  `occurrence: "main"` and `variant` (`hero` or `composer`). A `hero` without a
+  registered workspace also receives `disabled`, a localized `placeholder`
+  and `onRequestWorkspace()`. Only the current visible bar can open the
+  same choices as the workspace button. Removing a workspace registration
+  leaves the bar enabled in an existing, nonempty Session.
   A private draft in an existing workspace is editable before publication.
   Each replacement should offer a labeled keyboard target. Buttons have a
   minimum 44 pixel target on coarse pointers. Taking over

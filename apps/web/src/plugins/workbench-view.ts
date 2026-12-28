@@ -1434,7 +1434,7 @@ export function mountWorkbenchApp(
       return;
     }
     if (!state.activeSessionId && !state.activeWorkspaceId) {
-      chooseDraftDirectory();
+      switcher.button.click();
       return;
     }
     clearCommandView();
@@ -1549,11 +1549,8 @@ export function mountWorkbenchApp(
     const owner = composition.handles[mode === "blank" ? "conversation.hero.workspace.directoryFlow" : "sidebar.workspaces.directoryFlow"];
     return openWorkspacePicker(shell, controller, mode, bridge, slots, owner);
   }
-  function chooseDraftDirectory() {
-    openRootDirectory("blank");
-  }
   const switcher = workspaceSwitcher(doc, controller, slots, composition.handles["conversation.hero.workspace"],
-    workspaceBrowser.labels, chooseDraftDirectory);
+    workspaceBrowser.labels, () => openRootDirectory("blank"));
   const preset = agentPresetPicker(doc, controller, composerCard, promptInput, composition.handles["conversation.hero.agentPreset"]);
   permissionHost.after(preset.composer);
   const heroOptions = doc.createElement("div");
@@ -5549,10 +5546,10 @@ export function mountWorkbenchApp(
     props(valid) {
       const state = controller.store.getSnapshot();
       const variant = isBlank(state) ? "hero" : "composer";
-      return state.activeWorkspaceId ? {variant,occurrence:"main"} : {
+      return variant === "composer" || state.activeWorkspaceId ? {variant,occurrence:"main"} : {
         variant, occurrence:"main", disabled:true, placeholder:t("composer.chooseWorkspace"),
         onRequestWorkspace() {
-          if (valid() && !takeover && customBar && panelArea.hidden) chooseDraftDirectory();
+          if (valid() && !takeover && customBar && panelArea.hidden) switcher.button.click();
         },
       };
     },
@@ -5829,9 +5826,10 @@ export function mountWorkbenchApp(
     if (!sessionChanged) {
       const chain = slots.contributionsFor("conversation.composer").length;
       if (chain || customBar || activeHeader === sessionHeader) {
-        const blankChanged = isBlank(next) !== isBlank(prevModel);
+        const blank = isBlank(next);
+        const blankChanged = blank !== isBlank(prevModel);
         if (blankChanged && activeHeader === sessionHeader) scopedHeader?.update();
-        if (customBar && (blankChanged || !!next.activeWorkspaceId !== !!prevModel.activeWorkspaceId)) barOutlet?.update();
+        if (customBar && (blankChanged || blank && !!next.activeWorkspaceId !== !!prevModel.activeWorkspaceId)) barOutlet?.update();
         if (chain && (blankChanged || next.activeSessionRunning !== prevModel.activeSessionRunning ||
             previousInteraction !== interactionKey)) stackOutlet?.update();
       }
@@ -6005,7 +6003,7 @@ export function mountWorkbenchApp(
     renderTranscript();
     sessionSurfacesView.sync();
     interactions.render(true);
-    if (customBar && !observedModel.activeWorkspaceId) barOutlet?.update();
+    if (customBar && !observedModel.activeWorkspaceId && isBlank(observedModel)) barOutlet?.update();
     renderRightDock();
     syncStagePanels();
     syncStatistics();

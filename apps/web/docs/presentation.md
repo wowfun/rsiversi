@@ -1970,9 +1970,10 @@ Leaving the empty conversation closes the menu and retires its actions.
 An extension can supply the contents of the [workspace menu](renderers.md).
 The workbench owns its trigger, dismissal and selection.
 Selecting a registered workspace opens its unsent draft, even when it has
-recent sessions. Add workspace opens the directory picker. With no
-registered workspace, choosing one or sending a draft opens the picker and
-keeps the text in the composer for review after registration.
+recent sessions. On an unassigned draft, Send opens the same choices
+as the workspace button. Both open the directory picker directly when
+there are no registered workspaces. Otherwise Add workspace opens it.
+The prompt stays in the composer for review after registration.
 A startup workspace listing shares the first draft with the workspace that
 receives it. Opening an existing Session leaves that draft unassigned. Registering and choosing another workspace while the listing
 is in flight preserves that selection and its draft. Losing the last

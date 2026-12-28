@@ -16082,6 +16082,24 @@ async function checkWorkspaceRefresh(context, origin, locale) {
     assert.equal(await button.getAttribute('title'), await button.innerText());
     assert.equal(await page.evaluate(() => window.__E2E__.controller.localSessionWorkspace), '/repo/a');
     if (process.env.RSI_WEB_REPORT) await button.screenshot({path:join(process.env.RSI_WEB_REPORT,'lost-workspace-'+locale+'.png')});
+    const start = await page.evaluate(() => {
+      const {controller,rpcLog} = window.__E2E__;
+      controller.selectWorkspace(null,'blank');
+      return rpcLog.length;
+    });
+    const input = page.locator('[data-composer-input]');
+    await input.fill('Review in Repo B');
+    await input.press('Enter');
+    const choice = page.locator('.rsi-workspace-choices button');
+    assert.deepEqual(await choice.allTextContents(), ['Repo B']);
+    assert(await choice.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await page.evaluate(start => {
+      const {controller,wsB,rpcLog} = window.__E2E__;
+      const {activeSessionId,activeWorkspaceId,draft} = controller.store.getSnapshot();
+      return [activeWorkspaceId === wsB,activeSessionId,draft.text,rpcLog.slice(start)
+        .filter(c => /directory-picker|workspace\/register|session\/(create|submit)/.test(c.path))];
+    }, start), [true,null,'Review in Repo B',[]]);
   } finally {
     await page.close();
   }
@@ -21980,7 +21998,7 @@ async function checkComposerReplacement(context, origin, locale) {
     const draft = 'Keep this text';
     await prompt.fill(draft);
     const greeting = locale === "en" ? "Continue editing" : "继续编辑";
-    const choose = locale === "en" ? "Choose folder" : "选择目录";
+    const choose = locale === "en" ? "Select a workspace" : "选择一个工作区";
     await prompt.evaluate((el, greeting) => {
       const env = window.__E2E__;
       env.input = el;
@@ -22088,20 +22106,39 @@ async function checkComposerReplacement(context, origin, locale) {
     await checkFocus(workspace);
     await workspace.click();
     const dialog = page.locator("dialog.rsi-workspace-picker");
+    const choices = page.locator(".rsi-workspace-choices button");
+    assert.deepEqual(await choices.allTextContents(),["Repo A","Repo B"]);
+    await page.keyboard.press("Escape");
+    const saved = await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      const {workspaces} = controller.store.getSnapshot();
+      controller.store.setState(s => ({...s,workspaces:[]}));
+      return workspaces;
+    });
+    await workspace.click();
     await dialog.waitFor();
     await page.keyboard.press("Escape");
     await dialog.waitFor({state:"detached"});
-    await page.evaluate(async()=>{
+    await page.evaluate(workspaces=>{
       const {controller,wsA,choose}=window.__E2E__;
+      controller.store.setState(s => ({...s,workspaces}));
       controller.selectWorkspace(wsA,"blank");
       choose();
-      await controller.selectSession("sess_b");
-    });
+    }, saved);
     assert.equal(await dialog.count(),0);
+    assert.equal(await choices.count(),0);
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     const seats = await page.evaluate(()=>window.__E2E__.seats);
     console.info("composer bars",JSON.stringify(seats));
     assert.deepEqual(seats,[[null,"main","hero",true,true],[null,"main","hero",false,false],["sess_b","main","composer",false,false],
       ["sess_b","main","hero",false,false]]);
+    assert.deepEqual(await page.evaluate(async()=>{
+      const {controller,seats} = window.__E2E__;
+      await controller.selectSession("usage-fixture");
+      const before = seats.length;
+      controller.store.setState(s => ({...s,workspaces:[],activeWorkspaceId:null}));
+      return [seats.length-before,seats.at(-1)];
+    }),[0,["usage-fixture","main","composer",false,false]]);
     await workspace.focus();
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("bar@1"));
     assert(await focused(prompt));
