@@ -154,6 +154,7 @@ impl PluginFactory for BlockingFactory {
 
 #[derive(Debug)]
 struct BlockingPreparationFactory {
+    calls: Arc<AtomicUsize>,
     entered: Arc<Notify>,
     release: Arc<(Mutex<bool>, Condvar)>,
 }
@@ -161,6 +162,7 @@ struct BlockingPreparationFactory {
 #[async_trait]
 impl PluginFactory for BlockingPreparationFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.entered.notify_one();
         let (released, ready) = &*self.release;
         let mut released = released.lock().expect("preparation release poisoned");
@@ -270,7 +272,8 @@ fn unknown_factory_is_rejected_while_resolving_the_opaque_plan() {
         ])))
         .unwrap();
 
-    let error = ProfileGenerationPlan::resolve(candidate, Arc::new(MissingResolver)).unwrap_err();
+    let error =
+        ProfileGenerationPlan::resolve(Arc::new(candidate), Arc::new(MissingResolver)).unwrap_err();
 
     assert!(matches!(
         error,
@@ -325,7 +328,7 @@ fn nominal_resolution_enters_each_enabled_group_once() {
     .compile(&program)
     .unwrap();
     let resolver = Arc::new(Resolver::default());
-    ProfileGenerationPlan::resolve(candidate, resolver.clone()).unwrap();
+    ProfileGenerationPlan::resolve(Arc::new(candidate), resolver.clone()).unwrap();
     assert_eq!(resolver.0.load(Ordering::SeqCst), 2);
 }
 
@@ -346,7 +349,7 @@ fn unknown_fresh_and_named_markers_fail_before_any_factory_prepares() {
                 .unwrap();
             let calls = Arc::new(AtomicUsize::new(0));
             let result = ProfileGenerationPlan::resolve(
-                candidate,
+                Arc::new(candidate),
                 Arc::new(SingleResolver {
                     plugin: "test.prepare-failure",
                     factory: Arc::new(PrepareFailureFactory {
@@ -364,23 +367,60 @@ fn unknown_fresh_and_named_markers_fail_before_any_factory_prepares() {
     }
 }
 
+#[derive(Debug)]
+struct MeasuredExecution {
+    origin: tokio::time::Instant,
+    jobs: AtomicUsize,
+}
+
+type Job = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+impl rsi_meta_execution::Backend for MeasuredExecution {
+    fn spawn(&self, task: Job) {
+        tokio::spawn(task);
+    }
+
+    fn prepare(&self, job: Box<dyn FnOnce() + Send>) {
+        self.jobs.fetch_add(1, Ordering::Relaxed);
+        tokio::task::spawn_blocking(job);
+    }
+
+    fn now(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    fn sleep_until(&self, instant: Duration) -> Job {
+        Box::pin(tokio::time::sleep_until(self.origin + instant))
+    }
+}
+
 #[tokio::test]
 async fn activation_is_owned_by_one_disposable_wrapper_fiber() {
     let temp = tempfile::tempdir().unwrap();
     let candidate = compiler(temp.path())
         .compile(&ProfileProgram::from_profile(Profile::new([
             ProfileEntry::new("effect", "test.effect", Value::Null),
+            ProfileEntry::new("second", "test.effect", Value::Null),
+            ProfileEntry::new("third", "test.effect", Value::Null),
         ])))
         .unwrap();
     let live = Arc::new(AtomicUsize::new(0));
     let plan = ProfileGenerationPlan::resolve(
-        candidate,
+        Arc::new(candidate),
         Arc::new(OneFactoryResolver {
             live: Arc::clone(&live),
         }),
     )
     .unwrap();
-    let runtime = Runtime::default();
+    let execution = Arc::new(MeasuredExecution {
+        origin: tokio::time::Instant::now(),
+        jobs: AtomicUsize::new(0),
+    });
+    let runtime = Runtime::with_execution(
+        rsi_meta::RuntimeLimits::default(),
+        rsi_meta::Execution::new(execution.clone()),
+    )
+    .unwrap();
     let baseline = runtime.resource_snapshot().fibers.current;
 
     let generation = plan
@@ -389,12 +429,17 @@ async fn activation_is_owned_by_one_disposable_wrapper_fiber() {
         .unwrap();
 
     assert!(matches!(generation.snapshot().state, FiberState::Active));
-    assert_eq!(live.load(Ordering::SeqCst), 1);
-    assert_eq!(runtime.resource_snapshot().fibers.current, baseline + 2);
+    assert_eq!(live.load(Ordering::SeqCst), 3);
+    assert_eq!(runtime.resource_snapshot().fibers.current, baseline + 4);
+    let jobs = execution.jobs.load(Ordering::Relaxed);
     assert!(generation.dispose().await.is_clean());
     assert_eq!(live.load(Ordering::SeqCst), 0);
     assert_eq!(runtime.resource_snapshot().fibers.current, baseline);
     assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(
+        jobs, 1,
+        "one ordered job prepares every leaf and its wrapper"
+    );
 }
 
 #[tokio::test]
@@ -407,7 +452,7 @@ async fn returned_wrapper_cannot_reconfigure_into_an_empty_generation() {
         .unwrap();
     let live = Arc::new(AtomicUsize::new(0));
     let plan = ProfileGenerationPlan::resolve(
-        candidate,
+        Arc::new(candidate),
         Arc::new(OneFactoryResolver {
             live: Arc::clone(&live),
         }),
@@ -445,7 +490,7 @@ async fn preparation_failure_retains_cause_before_wrapper_mutation() {
         calls: Arc::clone(&calls),
     });
     let plan = ProfileGenerationPlan::resolve(
-        candidate,
+        Arc::new(candidate),
         Arc::new(SingleResolver {
             plugin: "test.prepare-failure",
             factory,
@@ -600,7 +645,7 @@ async fn activation_failure_names_the_exact_leaf_and_rolls_back_earlier_effects(
         .unwrap();
     let live = Arc::new(AtomicUsize::new(0));
     let plan = ProfileGenerationPlan::resolve(
-        candidate,
+        Arc::new(candidate),
         Arc::new(ActivationFailureResolver {
             live: Arc::clone(&live),
         }),
@@ -641,7 +686,7 @@ async fn pending_leaf_is_rejected_and_rolls_back_the_wrapper() {
         .unwrap();
     let factory: Arc<dyn PluginFactory> = Arc::new(PendingFactory);
     let plan = ProfileGenerationPlan::resolve(
-        candidate,
+        Arc::new(candidate),
         Arc::new(SingleResolver {
             plugin: "test.pending",
             factory,
@@ -686,7 +731,7 @@ async fn cancellation_during_activation_joins_child_rollback_before_returning() 
         live: Arc::clone(&live),
     });
     let plan = ProfileGenerationPlan::resolve(
-        candidate,
+        Arc::new(candidate),
         Arc::new(SingleResolver {
             plugin: "test.blocking",
             factory,
@@ -734,16 +779,19 @@ async fn cancellation_waits_for_in_flight_preparation_before_returning() {
     let candidate = compiler(temp.path())
         .compile(&ProfileProgram::from_profile(Profile::new([
             ProfileEntry::new("preparing", "test.blocking-prepare", Value::Null),
+            ProfileEntry::new("later", "test.blocking-prepare", Value::Null),
         ])))
         .unwrap();
     let entered = Arc::new(Notify::new());
     let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
     let factory: Arc<dyn PluginFactory> = Arc::new(BlockingPreparationFactory {
+        calls: calls.clone(),
         entered: Arc::clone(&entered),
         release: Arc::clone(&release),
     });
     let plan = ProfileGenerationPlan::resolve(
-        candidate,
+        Arc::new(candidate),
         Arc::new(SingleResolver {
             plugin: "test.blocking-prepare",
             factory,
@@ -781,6 +829,11 @@ async fn cancellation_waits_for_in_flight_preparation_before_returning() {
         .expect("activation task should not panic")
         .unwrap_err();
 
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "cancelled before the second leaf"
+    );
     assert!(
         !returned_before_release,
         "cancellation returned while admitted preparation was still running"

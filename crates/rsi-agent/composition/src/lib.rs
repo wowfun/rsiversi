@@ -942,7 +942,7 @@ impl CompositionState {
         let manifest = Arc::new(snapshot.manifest(&compiled.candidate.snapshot())?);
         let resolver: Arc<dyn ProfileResolver> = snapshot.contributions.clone();
         let generation_plan =
-            ProfileGenerationPlan::resolve((*compiled.candidate).clone(), resolver)
+            ProfileGenerationPlan::resolve(Arc::clone(&compiled.candidate), resolver)
                 .map_err(|error| profile_unavailable(preset_id, &error))?;
         let identity = snapshot::GenerationIdentity::new(
             Arc::clone(&snapshot.contributions),

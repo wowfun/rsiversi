@@ -30,6 +30,7 @@ libc.workspace = true
 rhai = { workspace = true, features = ["wasm-bindgen"] }
 
 [dev-dependencies]
+rsi-meta-execution = { path = "../execution" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "test-util"] }
 

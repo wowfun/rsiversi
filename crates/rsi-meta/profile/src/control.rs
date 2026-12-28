@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
@@ -476,17 +476,17 @@ struct ResolvedTarget {
 /// The plan retains immutable resolved factories without exposing the resolver
 /// or executable leaf details. It installs no source watcher or control plane.
 pub struct ProfileGenerationPlan {
-    target: ResolvedTarget,
+    candidate: Arc<ProfileCandidate>,
+    factories: Vec<ResolvedFactory>,
     resolver: Arc<dyn ProfileResolver>,
-    watch_paths: Vec<PathBuf>,
 }
 
 impl fmt::Debug for ProfileGenerationPlan {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ProfileGenerationPlan")
-            .field("source_digest", &self.target.source.digest.as_str())
-            .field("instances", &self.target.leaves.len())
+            .field("source_digest", &self.source_digest())
+            .field("instances", &self.factories.len())
             .finish_non_exhaustive()
     }
 }
@@ -497,26 +497,30 @@ impl ProfileGenerationPlan {
     /// This operation does not prepare or apply a plugin and performs no
     /// Runtime mutation.
     pub fn resolve(
-        mut candidate: ProfileCandidate,
+        candidate: Arc<ProfileCandidate>,
         resolver: Arc<dyn ProfileResolver>,
     ) -> Result<Self> {
-        let watch_paths = std::mem::take(&mut candidate.watch_paths);
-        let target = resolve_target(resolver.as_ref(), candidate)?;
+        resolve_isolations(resolver.as_ref(), candidate.leaves())?;
+        let factories = candidate
+            .leaves()
+            .iter()
+            .map(|leaf| resolver.resolve(leaf.plugin()))
+            .collect::<Result<_>>()?;
         Ok(Self {
-            target,
+            candidate,
+            factories,
             resolver,
-            watch_paths,
         })
     }
 
     /// Returns the host-platform-scoped digest of the compiled source snapshot.
     pub fn source_digest(&self) -> &str {
-        self.target.source.digest.as_str()
+        self.candidate.source_digest()
     }
 
     /// Returns the canonical required file sources captured by compilation.
     pub fn watch_paths(&self) -> &[PathBuf] {
-        &self.watch_paths
+        self.candidate.watch_paths()
     }
 
     /// Activates this plan once below `parent` and returns its owning wrapper.
@@ -534,211 +538,133 @@ impl ProfileGenerationPlan {
             return Err(ProfileError::Meta(MetaError::Cancelled));
         }
         let Self {
-            target, resolver, ..
+            candidate,
+            factories,
+            resolver,
         } = self;
-        let prepared = prepare_generation(target, parent.runtime(), cancellation).await?;
-        let source_digest = prepared.target.source.digest.clone();
-        let first_instance = prepared
-            .target
-            .leaves
-            .first()
-            .map(|leaf| leaf.candidate.id().clone());
-        let wrapper_context = Arc::new(Mutex::new(None));
-        let factory = Arc::new(ProfileGenerationFactory {
-            context: Arc::clone(&wrapper_context),
-            activated: AtomicBool::new(false),
-        });
-        let handle = parent
-            .apply(
-                ResolvedFactory::linked(
-                    "rsi.meta.profile.generation",
-                    source_digest,
-                    UpdateMode::RestartRequired,
-                    factory,
-                ),
-                ConfigValue::Null,
-            )
-            .await?;
-        let state = handle.snapshot().state;
-        if !matches!(state, FiberState::Active) {
-            let _cleanup = handle.dispose().await;
-            return Err(first_instance.map_or_else(
-                || ProfileError::InvalidProgram("static Profile generation failed".to_owned()),
-                |instance| ProfileError::Application {
-                    instance,
-                    reason: format!("generation wrapper settled as {state:?}"),
-                },
-            ));
-        }
-        let wrapper_context = wrapper_context
-            .lock()
-            .ok()
-            .and_then(|mut context| context.take());
-        let Some(wrapper_context) = wrapper_context else {
-            return rollback_generation(
-                handle,
-                ProfileError::InvalidProgram(
-                    "static Profile generation did not capture its Context".to_owned(),
-                ),
-            )
-            .await;
+        let context = Arc::new(OnceLock::new());
+        let wrapper = ProfileGenerationFactory {
+            context: Arc::downgrade(&context),
         };
-        mount_generation(
+        let runtime = parent.runtime().clone();
+        let source = Arc::clone(&candidate);
+        let stop = cancellation.child_token();
+        let _cancel_on_drop = stop.clone().drop_guard();
+        let job = parent
+            .runtime()
+            .execution()
+            .prepare(move || {
+                let mut prepared = Vec::with_capacity(factories.len());
+                for (leaf, factory) in source.leaves().iter().zip(factories) {
+                    if stop.is_cancelled() {
+                        return Err(ProfileError::Meta(MetaError::Cancelled));
+                    }
+                    let proof = runtime
+                        .prepare(factory, leaf.config().clone())
+                        .map_err(|error| preparation_error(leaf, error))?;
+                    prepared.push(proof);
+                }
+                if stop.is_cancelled() {
+                    return Err(ProfileError::Meta(MetaError::Cancelled));
+                }
+                let wrapper = runtime.prepare(
+                    ResolvedFactory::linked(
+                        "rsi.meta.profile.generation",
+                        source.source_digest(),
+                        UpdateMode::RestartRequired,
+                        Arc::new(wrapper),
+                    ),
+                    ConfigValue::Null,
+                )?;
+                Ok((wrapper, prepared))
+            })
+            .await;
+        if cancellation.is_cancelled() {
+            return Err(ProfileError::Meta(MetaError::Cancelled));
+        }
+        let (wrapper, prepared) =
+            job.map_err(|error| ProfileError::InvalidProgram(error.to_string()))??;
+        let handle = parent.apply_prepared(wrapper).await?;
+        let result = mount_generation(
+            candidate.leaves(),
             prepared,
             resolver.as_ref(),
-            &wrapper_context,
-            handle,
+            &context,
+            &handle,
             cancellation,
         )
-        .await
-    }
-}
-
-async fn prepare_leaf(
-    leaf: &ResolvedLeaf,
-    runtime: &Runtime,
-    cancellation: Option<&CancellationToken>,
-) -> Result<PreparedPlugin> {
-    if cancellation.is_some_and(CancellationToken::is_cancelled) {
-        return Err(ProfileError::Meta(MetaError::Cancelled));
-    }
-    let instance = leaf.candidate.id().clone();
-    let runtime = runtime.clone();
-    let factory = leaf.factory.clone();
-    let config = leaf.candidate.config().clone();
-    let mut task = runtime
-        .execution()
-        .clone()
-        .prepare(move || runtime.prepare(factory, config));
-    let joined = if let Some(cancellation) = cancellation {
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => {
-                let _completion = task.await;
-                return Err(ProfileError::Meta(MetaError::Cancelled));
-            }
-            joined = &mut task => joined,
+        .await;
+        if let Err(error) = result {
+            let _cleanup = handle.dispose().await;
+            return Err(error);
         }
-    } else {
-        task.await
-    };
-    joined
-        .map_err(|error| ProfileError::Preparation {
-            instance: instance.clone(),
-            reason: error.to_string(),
-        })?
-        .map_err(|error| {
-            ProfileFailureKind::with_diagnostic(error, |reason| ProfileError::Preparation {
-                instance,
-                reason,
-            })
-        })
+        Ok(handle)
+    }
 }
 
-async fn prepare_generation(
-    target: ResolvedTarget,
-    runtime: &Runtime,
-    cancellation: &CancellationToken,
-) -> Result<PreparedTarget> {
-    let mut prepared = Vec::with_capacity(target.leaves.len());
-    for leaf in &target.leaves {
-        let proof = prepare_leaf(leaf, runtime, Some(cancellation)).await?;
-        prepared.push(proof);
-    }
-    if cancellation.is_cancelled() {
-        return Err(ProfileError::Meta(MetaError::Cancelled));
-    }
-    Ok(PreparedTarget { target, prepared })
+fn preparation_error(leaf: &CandidateLeaf, error: MetaError) -> ProfileError {
+    ProfileFailureKind::with_diagnostic(error, |reason| ProfileError::Preparation {
+        instance: leaf.id().clone(),
+        reason,
+    })
 }
 
 async fn mount_generation(
-    prepared: PreparedTarget,
+    leaves: &[CandidateLeaf],
+    prepared: Vec<PreparedPlugin>,
     resolver: &dyn ProfileResolver,
-    wrapper_context: &Context,
-    handle: FiberHandle,
+    context: &OnceLock<Context>,
+    handle: &FiberHandle,
     cancellation: &CancellationToken,
-) -> Result<FiberHandle> {
+) -> Result<()> {
     if cancellation.is_cancelled() {
-        return rollback_generation(handle, ProfileError::Meta(MetaError::Cancelled)).await;
+        return Err(ProfileError::Meta(MetaError::Cancelled));
     }
-    let PreparedTarget { target, prepared } = prepared;
-    let candidate = match bind_resolved_target(
-        target,
-        wrapper_context,
-        resolver,
-        &BindingSnapshot::default(),
-    ) {
-        Ok(candidate) => candidate,
-        Err(error) => return rollback_generation(handle, error).await,
-    };
-    if let Err(error) = publish_order(&candidate) {
-        return rollback_generation(handle, error).await;
+    let state = handle.snapshot().state;
+    if !matches!(state, FiberState::Active) {
+        return Err(leaves.first().map_or_else(
+            || ProfileError::InvalidProgram("static Profile generation failed".to_owned()),
+            |first| ProfileError::Application {
+                instance: first.id().clone(),
+                reason: format!("generation wrapper settled as {state:?}"),
+            },
+        ));
     }
-    for (index, (bound, proof)) in candidate.contexts.into_iter().zip(prepared).enumerate() {
-        let leaf_target = candidate.target.leaves[index].clone();
-        if cancellation.is_cancelled() {
-            return rollback_generation(handle, ProfileError::Meta(MetaError::Cancelled)).await;
-        }
-        let outcome = {
-            let application = bound.apply_prepared(proof);
-            tokio::pin!(application);
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => None,
-                result = &mut application => Some(result),
-            }
+    let base = context.get().expect("active wrapper captured its Context");
+    let contexts = bind_generation(leaves, base, resolver)?;
+    for ((leaf, bound), proof) in leaves.iter().zip(contexts).zip(prepared) {
+        let instance = || leaf.id().clone();
+        let child = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(ProfileError::Meta(MetaError::Cancelled)),
+            result = bound.apply_prepared(proof) => result.map_err(|error| ProfileError::Application{
+                instance: instance(), reason: error.to_string(),
+            })?,
         };
-        let leaf = match outcome {
-            None => {
-                return rollback_generation(handle, ProfileError::Meta(MetaError::Cancelled)).await;
+        let reason = match child.snapshot().state {
+            FiberState::Active => continue,
+            FiberState::Pending(_) => {
+                return Err(ProfileError::GenerationPending {
+                    instance: instance(),
+                });
             }
-            Some(Ok(leaf)) => leaf,
-            Some(Err(error)) => {
-                return rollback_generation(
-                    handle,
-                    ProfileError::Application {
-                        instance: leaf_target.candidate.id().clone(),
-                        reason: error.to_string(),
-                    },
-                )
-                .await;
-            }
+            FiberState::Failed(reason) => reason,
+            state => format!("child settled as {state:?}"),
         };
-        let error = match leaf.snapshot().state {
-            FiberState::Active => None,
-            FiberState::Pending(_) => Some(ProfileError::GenerationPending {
-                instance: leaf_target.candidate.id().clone(),
-            }),
-            FiberState::Failed(reason) => Some(ProfileError::Application {
-                instance: leaf_target.candidate.id().clone(),
-                reason,
-            }),
-            state @ (FiberState::Loading | FiberState::Unloading | FiberState::Disposed) => {
-                Some(ProfileError::Application {
-                    instance: leaf_target.candidate.id().clone(),
-                    reason: format!("child settled as {state:?}"),
-                })
-            }
-        };
-        if let Some(error) = error {
-            return rollback_generation(handle, error).await;
-        }
+        return Err(ProfileError::Application {
+            instance: instance(),
+            reason,
+        });
     }
     if cancellation.is_cancelled() {
-        return rollback_generation(handle, ProfileError::Meta(MetaError::Cancelled)).await;
+        return Err(ProfileError::Meta(MetaError::Cancelled));
     }
-    Ok(handle)
-}
-
-async fn rollback_generation(handle: FiberHandle, error: ProfileError) -> Result<FiberHandle> {
-    let _cleanup = handle.dispose().await;
-    Err(error)
+    Ok(())
 }
 
 #[derive(Debug)]
 struct ProfileGenerationFactory {
-    context: Arc<Mutex<Option<Context>>>,
-    activated: AtomicBool,
+    context: Weak<OnceLock<Context>>,
 }
 
 #[async_trait]
@@ -753,25 +679,13 @@ impl PluginFactory for ProfileGenerationFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        if self.activated.swap(true, Ordering::AcqRel) {
-            return Err(MetaError::Activation(
-                "static Profile generation is single-use".to_owned(),
-            ));
-        }
-        let Ok(mut context) = self.context.lock() else {
-            return Err(MetaError::Activation(
-                "static Profile generation Context is unavailable".to_owned(),
-            ));
-        };
-        *context = Some(plan.context().clone());
-        Ok(())
+        self.context
+            .upgrade()
+            .and_then(|context| context.set(plan.context().clone()).ok())
+            .ok_or_else(|| {
+                MetaError::Activation("static Profile generation is single-use".to_owned())
+            })
     }
-}
-
-#[derive(Debug)]
-struct PreparedTarget {
-    target: ResolvedTarget,
-    prepared: Vec<PreparedPlugin>,
 }
 
 struct BoundTarget {
@@ -801,7 +715,19 @@ struct RollbackTarget {
 
 impl ResolvedLeaf {
     async fn activate(&self, context: &Context, notify: &Arc<Notify>) -> Result<FiberHandle> {
-        let prepared = prepare_leaf(self, context.runtime(), None).await?;
+        let runtime = context.runtime().clone();
+        let factory = self.factory.clone();
+        let config = self.candidate.config().clone();
+        let prepared = context
+            .runtime()
+            .execution()
+            .prepare(move || runtime.prepare(factory, config))
+            .await
+            .map_err(|error| ProfileError::Preparation {
+                instance: self.candidate.id().clone(),
+                reason: error.to_string(),
+            })?
+            .map_err(|error| preparation_error(&self.candidate, error))?;
         context
             .apply_prepared(prepared.notify_on_change(notify))
             .await
@@ -1915,12 +1841,9 @@ fn common_depth(previous: &[String], current: &[String]) -> usize {
     depth
 }
 
-fn resolve_target(
-    resolver: &dyn ProfileResolver,
-    candidate: ProfileCandidate,
-) -> Result<ResolvedTarget> {
+fn resolve_isolations(resolver: &dyn ProfileResolver, leaves: &[CandidateLeaf]) -> Result<()> {
     let mut previous: &[String] = &[];
-    for leaf in candidate.leaves() {
+    for leaf in leaves {
         let shared = common_depth(previous, leaf.groups());
         for isolation in &leaf.isolations()[shared..] {
             for key in isolation.local() {
@@ -1943,6 +1866,14 @@ fn resolve_target(
         }
         previous = leaf.groups();
     }
+    Ok(())
+}
+
+fn resolve_target(
+    resolver: &dyn ProfileResolver,
+    candidate: ProfileCandidate,
+) -> Result<ResolvedTarget> {
+    resolve_isolations(resolver, candidate.leaves())?;
     let leaves = candidate
         .leaves
         .into_iter()
@@ -1983,20 +1914,63 @@ fn bind_resolved_target(
         .iter()
         .map(|leaf| previous.position(leaf.candidate.id()).cloned())
         .collect();
+    let contexts = bind_leaves(
+        base,
+        resolver,
+        &namespace,
+        target.leaves.iter().map(|leaf| &leaf.candidate),
+        positions,
+        |id, position, effective| snapshot.push(id, position, effective),
+    )?;
+    target.bindings = snapshot;
+    Ok(BoundTarget {
+        parent: base.clone(),
+        target: Arc::new(target),
+        contexts,
+    })
+}
+
+fn bind_generation(
+    leaves: &[CandidateLeaf],
+    base: &Context,
+    resolver: &dyn ProfileResolver,
+) -> Result<Vec<Context>> {
+    let namespace = Namespace::select(base, &BindingSnapshot::default())?;
+    // Keep named allocations alive across disjoint groups until binding completes.
+    let mut live = Vec::new();
+    bind_leaves(
+        base,
+        resolver,
+        &namespace,
+        leaves.iter(),
+        vec![None; leaves.len()],
+        |_, _, effective| {
+            if !effective.is_empty() {
+                live.push(effective);
+            }
+        },
+    )
+}
+
+fn bind_leaves<'a>(
+    base: &Context,
+    resolver: &dyn ProfileResolver,
+    namespace: &Namespace,
+    leaves: impl Iterator<Item = &'a CandidateLeaf>,
+    positions: Vec<Option<rsi_meta::ChildPosition>>,
+    mut remember: impl FnMut(&rsi_meta::InstanceId, rsi_meta::ChildPosition, EffectiveBindings),
+) -> Result<Vec<Context>> {
     let siblings = base.bind_child_positions(positions)?;
     let mut contexts = Vec::with_capacity(siblings.len());
     let mut path: Vec<EffectiveBindings> = Vec::new();
     let mut previous_groups: &[String] = &[];
     let empty = EffectiveBindings::default();
-    for (leaf, (position, context)) in target.leaves.iter().zip(siblings) {
-        let groups = leaf.candidate.groups();
+    for (leaf, (position, context)) in leaves.zip(siblings) {
+        let groups = leaf.groups();
         let shared = common_depth(previous_groups, groups);
         path.truncate(shared);
         let mut effective = path.last().unwrap_or(&empty).clone();
-        for (group, isolation) in groups[shared..]
-            .iter()
-            .zip(&leaf.candidate.isolations()[shared..])
-        {
+        for (group, isolation) in groups[shared..].iter().zip(&leaf.isolations()[shared..]) {
             let delta = namespace.delta(base, resolver, group, isolation)?;
             if !delta.is_empty() {
                 let mut inherited = (*effective).clone();
@@ -2006,17 +1980,12 @@ fn bind_resolved_target(
             path.push(effective.clone());
         }
         previous_groups = groups;
-        let id = leaf.candidate.id();
+        let id = leaf.id();
         let context = bindings::apply(context, &effective)?;
-        snapshot.push(id, position, effective);
+        remember(id, position, effective);
         contexts.push(context);
     }
-    target.bindings = snapshot;
-    Ok(BoundTarget {
-        parent: base.clone(),
-        target: Arc::new(target),
-        contexts,
-    })
+    Ok(contexts)
 }
 
 fn publish_order(target: &BoundTarget) -> Result<()> {

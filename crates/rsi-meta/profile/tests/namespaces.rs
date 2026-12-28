@@ -160,6 +160,7 @@ config = {{ provider = {provider} }}
     )
     .compile(&ProfileProgram::from_bundle(bundle))
     .unwrap();
+    let candidate = Arc::new(candidate);
     let mut wrappers = Vec::new();
     let mut consumers = Vec::new();
     for _ in 0..2 {

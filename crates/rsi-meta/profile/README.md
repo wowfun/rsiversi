@@ -329,17 +329,21 @@ does not postpone native factory finalization after its owning tree retires.
 
 `ProfileGenerationPlan` is the opaque, one-shot path for mounting one compiled
 Profile candidate below a caller-owned Context without installing Profile
-control or source watching. Construction resolves every enabled plugin against
-the caller's immutable `ProfileResolver` before Runtime mutation. Activation
-prepares every leaf against the supplied Context's Runtime before creating a
-Fiber, then creates one ordinary wrapper Fiber, derives the same group isolation
-as the controlled Profile path, and mounts every prepared leaf below the
-retained wrapper Context. Preparation failure releases every admitted proof
+control or source watching. The plan shares the immutable compiled candidate
+and resolves every enabled plugin against the caller's `ProfileResolver`
+before Runtime mutation. One preparation job visits the leaves in source
+order and prepares their wrapper last. Each proof belongs to the supplied
+Context's Runtime. Only a complete set can create the ordinary wrapper Fiber.
+The plan derives the same group isolation as a controlled Profile and mounts
+the prepared leaves in order below the fresh wrapper Context. Its new positions
+already have source order. Only a controlled Profile builds a reload index or
+retains target status. Preparation failure releases every admitted proof
 without wrapper mutation. The method returns the wrapper handle only when every
 leaf is Active; activation failure, a Pending leaf, or cooperative cancellation
 disposes the wrapper and joins child rollback before returning failure.
-Cancellation that intersects an in-flight blocking preparation waits for that
-preparation to exit so its proof is released before the method returns.
+The job checks cancellation between leaves. Cancellation that intersects an
+in-flight blocking preparation waits for its exit and release of every proof
+before the method returns.
 
 A plan exposes only its source digest and required source paths. It does not
 expose resolved factories, bound Contexts, or the resolver and does not turn the

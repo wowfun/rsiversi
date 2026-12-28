@@ -7357,6 +7357,7 @@ dependencies = [
  "rsi-counters",
  "rsi-meta",
  "rsi-meta-contract",
+ "rsi-meta-execution",
  "same-file",
  "serde",
  "serde_json",

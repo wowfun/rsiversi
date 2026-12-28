@@ -115,8 +115,9 @@ retain their existing independent lifetime.
 Catalog identity includes every linked revision/native artifact digest and update
 mode, exact nominal Local/event bindings, and declared fresh Portable service
 keys. The durable selection binds the evaluated program, its origin and the
-ordered executable catalog. Builds share the compiled selection, resolving
-against the exact snapshot captured for this build. The process-local pin
+ordered executable catalog. Each [static generation plan](../../rsi-meta/profile/README.md#static-generations)
+shares the preset's immutable compiled candidate and resolves against the exact
+snapshot captured for this build. The process-local pin
 adds the seed, restoration mode and nominal Rust bindings to this selection.
 Nominal bindings have no cross-build encoding guarantee. Cache equality also
 compares the complete typed catalog signature.
