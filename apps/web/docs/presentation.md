@@ -2289,7 +2289,10 @@ keeping its control and the start of the description in view. The focus ring
 stays clear of adjacent text. Unassigned
 work has an explicit label. A partial projection shows the remaining count.
 On hover or keyboard focus a detail card shows the description on demand.
-Activating that row keeps its description open inline. The panel aims for
+Activating that row keeps its description open inline. Task and job previews
+fit beside the row when possible. In narrow windows they use the space
+above or below it, keeping the row and its actions reachable as the window
+changes size. The panel aims for
 ten activity rows across all groups. When necessary, sections fold to the
 first four live rows, starting with the group that would hide the fewest
 rows. A group must hide at least two rows to fold. Lower groups fold first
@@ -2376,7 +2379,9 @@ Opening Tasks moves this section into the inspector for more space. Closing
 Tasks returns it to a visible panel. Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. A visible
 job shows the description or command and elapsed time up to now or
-settlement. Hover or focus reveals the command and status. The preview preserves ANSI color and emphasis. Stop requires
+settlement. Hover or focus shows the command in a separate monospace block,
+preserving line breaks and indentation, with status below. Elapsed time stays
+on the row. The terminal preview preserves ANSI color and emphasis. Stop requires
 a second press on the same live job. Losing focus or pressing Escape disarms it. A failed subscription
 offers Retry. A live job with an originating Tool or a finished job with
 retained output opens a bounded terminal preview (`[data-terminal]`, omitting the

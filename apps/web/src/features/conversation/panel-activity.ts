@@ -79,10 +79,34 @@ export function createPanelDetails(doc: Document, area: "team" | "job" | "change
     release?.();
     release = undefined;
     if (card.isConnected) {
+      doc.defaultView!.removeEventListener("resize", position);
       doc.removeEventListener("keydown", escape, true);
       doc.removeEventListener("scroll", scrolled, true);
       card.remove();
       card.replaceChildren();
+    }
+  }
+  function position() {
+    const trigger = anchor!;
+    // The job's Stop control shares the row with its heading.
+    const rect = (area === "job" ? trigger.parentElement! : trigger).getBoundingClientRect();
+    const {clientWidth, clientHeight} = doc.documentElement;
+    const width = card.offsetWidth;
+    const maxLeft = clientWidth - width - 8;
+    const left = rect.left - width - 8;
+    const right = rect.right + 8;
+    if (area !== "changes" && (left >= 8 || right <= maxLeft)) {
+      card.style.maxHeight = "";
+      card.style.bottom = "";
+      card.style.top = Math.max(8, Math.min(rect.top, clientHeight - 280)) + "px";
+      card.style.left = (left >= 8 ? left : right) + "px";
+    } else {
+      const below = clientHeight - rect.bottom;
+      const above = rect.top > below;
+      card.style.maxHeight = Math.max(0, Math.min(272, (above ? rect.top : below) - 16)) + "px";
+      card.style.top = above ? "auto" : rect.bottom + 8 + "px";
+      card.style.bottom = above ? clientHeight - rect.top + 8 + "px" : "auto";
+      card.style.left = Math.max(8, Math.min(rect.left, maxLeft)) + "px";
     }
   }
   function scrolled(event: Event) {
@@ -114,18 +138,8 @@ export function createPanelDetails(doc: Document, area: "team" | "job" | "change
         doc.body.append(card);
         card.showPopover();
         trigger.setAttribute("aria-describedby", card.id);
-        const rect = trigger.getBoundingClientRect();
-        const viewport = doc.documentElement;
-        const above = area === "changes" && rect.top > viewport.clientHeight - rect.bottom;
-        if (area === "changes") {
-          const available = above ? rect.top : viewport.clientHeight - rect.bottom;
-          card.style.maxHeight = Math.max(0,Math.min(272,available - 16)) + "px";
-          card.style.top = above ? "auto" : rect.bottom + 8 + "px";
-          card.style.bottom = above ? viewport.clientHeight - rect.top + 8 + "px" : "auto";
-        } else card.style.top = Math.max(8,Math.min(rect.top,viewport.clientHeight - 280)) + "px";
-        const left = rect.left - card.offsetWidth - 8;
-        const x = area === "changes" ? rect.left : left > 8 ? left : rect.right + 8;
-        card.style.left = Math.max(8,Math.min(x,viewport.clientWidth - card.offsetWidth - 8)) + "px";
+        position();
+        doc.defaultView!.addEventListener("resize", position);
         doc.addEventListener("keydown", escape, true);
         doc.addEventListener("scroll", scrolled, true);
       }, area === "changes" ? 500 : 350);

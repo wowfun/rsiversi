@@ -21875,7 +21875,8 @@ async function checkTeamBoard(context, origin, locale) {
     assert.equal(await countReads(),1);
     await row.press("Enter");
     const next = rows.nth(1).locator(":scope > button");
-    await next.focus();
+    await page.keyboard.press("Tab");
+    assert(await next.evaluate(button => button === document.activeElement));
     await page.locator("#rsi-team-hover").getByText("Read proposal 3/1").waitFor();
     await page.keyboard.press("Escape");
     await page.locator("#rsi-team-hover").waitFor({state:"hidden"});
@@ -21896,6 +21897,19 @@ async function checkTeamBoard(context, origin, locale) {
     await row.waitFor();
     assert.equal(await row.getAttribute("aria-expanded"),"false");
     assert.equal(await panel.locator(".rsi-team-detail").count(),0);
+    await page.evaluate(() => { window.__E2E__.holdTeamDetail = false; });
+    await page.setViewportSize({width:390,height:844});
+    if (!await panel.isVisible()) await page.locator('[data-action="toggle-session-panel"]').click();
+    await row.hover();
+    await page.locator("#rsi-team-hover").getByText("Read proposal 2/3").waitFor();
+    const narrowReads = await countReads();
+    assert(await row.evaluate(button => {
+      const {left,top,width,height} = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(left + width / 2,top + height / 2));
+    }),"the task preview must leave its button reachable on a narrow screen");
+    await row.click();
+    await rows.first().getByText("Read proposal 2/3").waitFor();
+    assert.equal(await countReads(),narrowReads);
   } finally {
     await page.close();
   }
@@ -21975,6 +21989,11 @@ async function checkPanelJobs(context, origin, locale) {
     assert.equal(await heading.locator(".rsi-job-name").textContent(),"Validating the package");
     await card.getByText("Validating the package").waitFor();
     assert.equal(await card.locator("code").textContent(),command);
+    assert(await card.locator("code").evaluate(code =>
+      code.getBoundingClientRect().top >= code.previousElementSibling.getBoundingClientRect().bottom &&
+      getComputedStyle(code).whiteSpace === "pre-wrap"),
+      "the job description and command must not run together");
+    assert.equal(await card.locator("small").textContent(), locale === "zh-CN" ? "运行中" : "Running");
     await page.keyboard.press("Escape");
     await card.waitFor({state:"hidden"});
     const clock = region.locator('time');

@@ -113,17 +113,16 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       node.append(heading);
       const created: Row = { node, heading, dot, name, state, elapsed, job };
       hover.bind(heading, card => {
-        const title = doc.createElement("strong");
-        title.textContent = created.job.description ?? created.job.name;
-        card.append(title);
         if (created.job.description) {
-          const command = doc.createElement("code");
-          command.textContent = created.job.name;
-          card.append(command);
+          const title = doc.createElement("strong");
+          title.textContent = created.job.description;
+          card.append(title);
         }
+        const command = doc.createElement("code");
+        command.textContent = created.job.name;
         const status = doc.createElement("small");
-        status.textContent = t("tasks." + created.job.status) + " · " + created.elapsed.textContent;
-        card.append(status);
+        status.textContent = state.textContent;
+        card.append(command, status);
       });
       if (heading instanceof HTMLButtonElement) {
         heading.type = "button";

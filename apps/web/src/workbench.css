@@ -2603,6 +2603,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   box-shadow: 0 4px 24px rgb(0 0 0 / 12%);
 }
 .rsi-panel-details-card small { display: block; color: var(--rsi-text-muted); }
+.rsi-panel-details-card > code { display: block; white-space: pre-wrap; margin-block: 4px; }
 .rsi-panel-details-card > p { white-space: pre-wrap; margin-block: 4px; }
 .rsi-panel-details-card > p:empty { display: none; }
 .rsi-panel-details-card .rsi-team-detail { padding: 4px 0 0; }
