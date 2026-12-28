@@ -361,17 +361,14 @@ impl Runtime {
 
     async fn dispose_fiber_owned(&self, fiber: Arc<Fiber>) -> CleanupReport {
         let id = fiber.id;
-        {
-            let mut data = fiber.data.lock().expect("fiber state poisoned");
-            data.disposed = true;
-        }
         let report = self.unload_generation(&fiber).await;
-        fiber.set_state(FiberState::Disposed);
         let retired = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             state.fibers.remove(&id);
             let retired = {
                 let mut data = fiber.data.lock().expect("fiber state poisoned");
+                data.state = FiberState::Disposed;
+                fiber.publish_snapshot(&data);
                 let attempt = data
                     .attempt
                     .as_ref()
@@ -417,7 +414,6 @@ impl Runtime {
                     }
                 }
             }
-            state.advance_revision();
             retired
         };
         // Release capacity and plugin-owned state outside both locks.
@@ -568,16 +564,11 @@ impl Runtime {
             .limits
             .execution
             .maximum_concurrent_reconciliations;
-        let disposal_runs = roots
-            .into_iter()
-            .rev()
-            .map(|root| {
-                self.request_disposal(&root);
-                Arc::clone(&root.disposal)
-            })
-            .collect::<Vec<_>>();
-        let mut disposals = futures_util::stream::iter(disposal_runs)
-            .map(|run| async move { run.join().await })
+        if !roots.is_empty() {
+            self.request_disposals(&roots);
+        }
+        let mut disposals = futures_util::stream::iter(roots.into_iter().rev())
+            .map(|root| async move { root.disposal.join().await })
             .buffer_unordered(concurrency);
         let mut quiescent = true;
         while let Some(result) = disposals.next().await {

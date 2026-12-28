@@ -186,9 +186,7 @@ struct Fiber {
     parent: Option<Owner>,
     base_context: ContextScope,
     configuration: Arc<AsyncMutex<()>>,
-    apply_cancellation: CancellationToken,
-    disposal_requested: CancellationToken,
-    disposal: Arc<SharedRun<DisposalResult>>,
+    disposal: SharedRun<DisposalResult>,
     data: Mutex<FiberData>,
     watch: watch::Sender<FiberSnapshot>,
     notify: Option<Arc<Notify>>,
@@ -206,7 +204,6 @@ struct FiberData {
     target_revision: u64,
     generation: FiberGeneration,
     state: FiberState,
-    disposed: bool,
     active: Option<GenerationData>,
 }
 
@@ -240,11 +237,9 @@ impl AttemptStamp {
         self,
         current: Option<Self>,
         target_revision: u64,
-        disposed: bool,
         disposal_requested: bool,
     ) -> bool {
-        !disposed
-            && !disposal_requested
+        !disposal_requested
             && !self.consumed
             && current == Some(self)
             && target_revision == self.desired_revision
@@ -660,9 +655,6 @@ impl Runtime {
             .collect::<Vec<_>>();
 
         let configuration = Arc::new(AsyncMutex::new(()));
-        let apply_cancellation = CancellationToken::new();
-        let disposal_requested = CancellationToken::new();
-        let disposal = Arc::default();
         let (fiber, ticket, spawn) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             self.ensure_admitting()?;
@@ -683,9 +675,7 @@ impl Runtime {
                 parent: parent.owner,
                 base_context,
                 configuration,
-                apply_cancellation,
-                disposal_requested,
-                disposal,
+                disposal: SharedRun::default(),
                 data: Mutex::new(FiberData {
                     position: Some(position),
                     identity,
@@ -698,7 +688,6 @@ impl Runtime {
                     target_revision: 1,
                     generation: FiberGeneration(0),
                     state: FiberState::Pending(PendingReport::default()),
-                    disposed: false,
                     active: None,
                 }),
                 watch,

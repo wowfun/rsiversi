@@ -1,6 +1,31 @@
 use super::*;
 
 #[tokio::test]
+async fn admitted_disposal_rejects_reconfiguration_before_the_worker_runs() {
+    let (runtime, clock) = support::clock::ManualClock::runtime(RuntimeLimits::default());
+    let fiber = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(PassiveFactory::new(FactoryIdentity::linked(
+                "retiring", "1",
+            )))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let mut disposal = std::pin::pin!(fiber.dispose());
+    assert!(futures_util::poll!(&mut disposal).is_pending());
+    let workers = clock.spawn_count();
+    let mut replacement = std::pin::pin!(fiber.reconfigure(Value::Bool(true)));
+    assert!(matches!(futures_util::poll!(&mut replacement),
+        Poll::Ready(Err(MetaError::FiberDisposed { fiber: id })) if id == fiber.id()));
+    assert_eq!(clock.spawn_count(), workers);
+    assert_eq!(runtime.resource_snapshot().preparations.current, 0);
+    assert!(disposal.await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn cancelling_apply_before_handle_acknowledgement_disposes_the_active_fiber() {
     let runtime = Runtime::default();
     let root = runtime.root();

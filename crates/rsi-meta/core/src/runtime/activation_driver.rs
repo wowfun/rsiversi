@@ -2,10 +2,8 @@
 
 use super::*;
 
-type ActivationResult = std::result::Result<Result<()>, Box<dyn std::any::Any + Send>>;
-
 struct ActivationOperationGuard<'activation> {
-    operation: Option<BoxFuture<'activation, ActivationResult>>,
+    operation: Option<BoxFuture<'activation, Result<()>>>,
 }
 
 impl ActivationOperationGuard<'_> {
@@ -25,7 +23,6 @@ impl Drop for ActivationOperationGuard<'_> {
 pub(super) struct ActivationDriver<'activation> {
     pub(super) factory: &'activation RetainedFactory,
     pub(super) plan: ActivationPlan,
-    pub(super) apply_cancellation: &'activation CancellationToken,
     pub(super) generation_cancellation: &'activation CancellationToken,
     pub(super) deadline: crate::Deadline,
 }
@@ -35,40 +32,25 @@ impl ActivationDriver<'_> {
         let Self {
             factory,
             plan,
-            apply_cancellation,
             generation_cancellation,
             deadline,
         } = self;
-        let operation =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory.activate(plan)));
-        let Ok(operation) = operation else {
-            let Err(payload) = operation else {
-                unreachable!();
-            };
-            drop_catching_unwind(payload);
-            return Err(MetaError::Activation(
-                "plugin activation panicked".to_owned(),
-            ));
-        };
+        let operation = contain_panic_result(std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(|| factory.activate(plan)),
+        ))
+        .map_err(|_| MetaError::Activation("plugin activation panicked".to_owned()))?;
         let mut operation = ActivationOperationGuard {
-            operation: Some(
-                std::panic::AssertUnwindSafe(operation)
-                    .catch_unwind()
-                    .boxed(),
-            ),
+            operation: Some(operation),
         };
         let (selected, panic_payload) = tokio::select! {
             biased;
-            () = apply_cancellation.cancelled() => (Err(MetaError::Cancelled), None),
             () = generation_cancellation.cancelled() => (Err(MetaError::Cancelled), None),
             () = deadline.wait() => (
                 Err(MetaError::Timeout("plugin activation")),
                 None,
             ),
-            result = operation
-                .operation
-                .as_mut()
-                .expect("the activation future lives through selection") => match result {
+            result = std::panic::AssertUnwindSafe(operation.operation.as_mut()
+                .expect("the activation future lives through selection")).catch_unwind() => match result {
                     Ok(result) => (result, None),
                     Err(payload) => (
                         Err(MetaError::Activation("plugin activation panicked".to_owned())),
@@ -161,7 +143,6 @@ mod tests {
                 Arc::clone(&drops),
             ))),
         );
-        let apply_cancellation = CancellationToken::new();
         let generation_cancellation = CancellationToken::new();
         let cancel = generation_cancellation.clone();
         let cancelling = async {
@@ -171,7 +152,6 @@ mod tests {
         let driver = ActivationDriver {
             factory: &factory,
             plan,
-            apply_cancellation: &apply_cancellation,
             generation_cancellation: &generation_cancellation,
             deadline: runtime
                 .execution()

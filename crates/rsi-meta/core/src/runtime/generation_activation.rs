@@ -49,8 +49,7 @@ impl Runtime {
                 if resolved_attempt.permits_loading_install(
                     current_attempt,
                     data.target_revision,
-                    data.disposed,
-                    fiber.disposal_requested.is_cancelled(),
+                    fiber.disposal_started(),
                 ) {
                     let target_revision = data.target_revision;
                     let prepared = data
@@ -189,7 +188,6 @@ impl Runtime {
                     activation_driver::ActivationDriver {
                         factory: &factory,
                         plan,
-                        apply_cancellation: &fiber.apply_cancellation,
                         generation_cancellation: &activation_cancellation,
                         deadline,
                     }
@@ -270,8 +268,7 @@ impl Runtime {
             fiber: fiber.id,
             generation,
         };
-        if data.disposed
-            || fiber.disposal_requested.is_cancelled()
+        if fiber.disposal_started()
             || data.generation != generation
             || data.target_revision != target_revision
         {
@@ -386,10 +383,10 @@ mod loading_install_tests {
             desired_revision: 11,
             consumed: false,
         };
-        assert!(resolved.permits_loading_install(Some(resolved), 11, false, false));
+        assert!(resolved.permits_loading_install(Some(resolved), 11, false));
 
         for rejected in [
-            resolved.permits_loading_install(None, 11, false, false),
+            resolved.permits_loading_install(None, 11, false),
             resolved.permits_loading_install(
                 Some(AttemptStamp {
                     id: 8,
@@ -397,7 +394,6 @@ mod loading_install_tests {
                     consumed: false,
                 }),
                 11,
-                false,
                 false,
             ),
             resolved.permits_loading_install(
@@ -408,18 +404,15 @@ mod loading_install_tests {
                 }),
                 11,
                 false,
-                false,
             ),
-            resolved.permits_loading_install(Some(resolved), 12, false, false),
-            resolved.permits_loading_install(Some(resolved), 11, true, false),
-            resolved.permits_loading_install(Some(resolved), 11, false, true),
+            resolved.permits_loading_install(Some(resolved), 12, false),
+            resolved.permits_loading_install(Some(resolved), 11, true),
             resolved.permits_loading_install(
                 Some(AttemptStamp {
                     consumed: true,
                     ..resolved
                 }),
                 11,
-                false,
                 false,
             ),
         ] {

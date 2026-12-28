@@ -96,7 +96,10 @@ resolution and cancellation-token installation. Loading installation also
 requires the exact resolved attempt and desired revision to remain current and
 rejects a concurrently requested disposal. Reconfiguration and disposal use the
 same registry-to-Fiber lock order for replacement or cancellation, so neither
-can miss the installation boundary. Successful activation commits
+can miss the installation boundary. Admission of disposal also ends eligibility
+for reconfiguration. A later request returns `FiberDisposed` without starting
+preparation or scheduling a worker. Dropping an unacknowledged apply requests
+the same disposal and cancels the generation's current activation. Successful activation commits
 its setup transaction and becomes `Active`; commit retains effects but is not a
 separate registry-publication operation.
 

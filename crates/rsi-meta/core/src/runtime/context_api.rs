@@ -590,46 +590,45 @@ impl FiberHandle {
                 self.runtime.inner.limits.payloads.maximum_diagnostic_bytes;
             let runtime = self.runtime.clone();
             let fiber = Arc::clone(&self.fiber);
-            rsi_counters::observe!(Locking);
-            let configuration =
-                Arc::clone(&fiber.configuration)
-                    .try_lock_owned()
-                    .map_err(|_| MetaError::Busy {
-                        operation: "plugin reconfiguration",
-                    })?;
-            let preparation = runtime.begin_preparation()?;
-            let operation = runtime.execution().clone().spawn(async move {
-                let _configuration = configuration;
-                let (factory, desired_revision) = {
-                    let data = fiber.data.lock().expect("fiber state poisoned");
-                    if data.disposed {
-                        return Err(MetaError::FiberDisposed { fiber: fiber.id });
-                    }
-                    let revision = data
-                        .desired
-                        .as_ref()
-                        .expect("registered Fiber retains its desired configuration")
-                        .revision
-                        .checked_add(1)
-                        .ok_or(MetaError::CapacityExhausted {
-                            resource: "desired configuration revisions",
+            let (configuration, factory, desired_revision) = {
+                let data = fiber.data.lock().expect("fiber state poisoned");
+                if fiber.disposal_started() {
+                    return Err(MetaError::FiberDisposed { fiber: fiber.id });
+                }
+                rsi_counters::observe!(Locking);
+                let configuration =
+                    Arc::clone(&fiber.configuration)
+                        .try_lock_owned()
+                        .map_err(|_| MetaError::Busy {
+                            operation: "plugin reconfiguration",
                         })?;
-                    (
-                        data.factory
-                            .as_ref()
-                            .expect("registered Fiber retains its factory")
-                            .clone(),
-                        revision,
-                    )
-                };
+                let revision = data
+                    .desired
+                    .as_ref()
+                    .expect("registered Fiber retains its desired configuration")
+                    .revision
+                    .checked_add(1)
+                    .ok_or(MetaError::CapacityExhausted {
+                        resource: "desired configuration revisions",
+                    })?;
+                (
+                    configuration,
+                    data.factory
+                        .as_ref()
+                        .expect("registered Fiber retains its factory")
+                        .clone(),
+                    revision,
+                )
+            };
+            let preparation = runtime.begin_preparation()?;
+            let operation = self.runtime.execution().spawn(async move {
+                let _configuration = configuration;
                 let preparing_runtime = runtime.clone();
-                let preparing_factory = factory.clone();
                 let (desired, attempt) = runtime
                     .execution()
-                    .clone()
                     .prepare(move || {
                         preparing_runtime.prepare_attempt_admitted(
-                            &preparing_factory,
+                            &factory,
                             config,
                             desired_revision,
                             preparation,
@@ -648,7 +647,7 @@ impl FiberHandle {
                 let (retired, ticket, spawn) = {
                     let mut state = runtime.inner.state.lock().expect("runtime state poisoned");
                     let mut data = fiber.data.lock().expect("fiber state poisoned");
-                    if data.disposed {
+                    if fiber.disposal_started() {
                         return Err(MetaError::FiberDisposed { fiber: fiber.id });
                     }
                     data.target_revision = desired.revision;

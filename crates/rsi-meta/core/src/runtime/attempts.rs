@@ -146,7 +146,7 @@ impl Runtime {
     fn next_reconciliation(&self, fiber: &Fiber) -> Reconcile {
         let state = self.inner.state.lock().expect("runtime state poisoned");
         let data = fiber.data.lock().expect("fiber state poisoned");
-        if data.disposed {
+        if fiber.disposal_started() {
             return Reconcile::Done;
         }
         if let Some(active) = &data.active {
@@ -363,7 +363,7 @@ impl Runtime {
                 .attempt
                 .as_ref()
                 .expect("registered Fiber retains its prepared attempt");
-            if data.disposed
+            if fiber.disposal_started()
                 || current.id != previous_id
                 || data
                     .desired

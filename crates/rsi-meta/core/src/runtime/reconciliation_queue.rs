@@ -215,6 +215,10 @@ tokio::task_local! {
 }
 
 impl Fiber {
+    pub(super) fn disposal_started(&self) -> bool {
+        self.disposal.started.load(Ordering::Acquire)
+    }
+
     fn cancel_loading_activation(&self) {
         self.data
             .lock()
@@ -248,7 +252,6 @@ impl Drop for PendingApplyOwnership {
         if !self.armed {
             return;
         }
-        self.fiber.apply_cancellation.cancel();
         if let Some(inner) = self.runtime.upgrade() {
             Runtime { inner }.request_disposal(&self.fiber);
         }
@@ -263,16 +266,27 @@ impl Runtime {
     }
 
     pub(super) fn request_disposal(&self, fiber: &Arc<Fiber>) {
-        if !fiber.disposal.try_start() {
-            return;
+        if !fiber.disposal_started() {
+            self.request_disposals(std::slice::from_ref(fiber));
         }
+    }
+
+    pub(super) fn request_disposals(&self, fibers: &[Arc<Fiber>]) {
         let spawn = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            // Loading installation takes the same lock. It either observes
-            // disposal or publishes the exact token we cancel here.
-            fiber.disposal_requested.cancel();
-            fiber.cancel_loading_activation();
-            state.reconciliations.enqueue(fiber.id);
+            let mut queued = false;
+            for fiber in fibers.iter().rev() {
+                // Loading installation takes this lock. It either sees disposal
+                // or publishes the exact generation token we cancel here.
+                if fiber.disposal.try_start() {
+                    fiber.cancel_loading_activation();
+                    state.reconciliations.enqueue(fiber.id);
+                    queued = true;
+                }
+            }
+            if !queued {
+                return;
+            }
             state.claim_scheduler()
         };
         self.start_reconciliation_requests(spawn);
@@ -488,7 +502,7 @@ impl Runtime {
     async fn drive_transition(&self, fiber: &Arc<Fiber>) {
         // Only the active queue owner can enter. Re-requests stay in the
         // rerun queue until this transition finishes or returns its claim.
-        if fiber.disposal_requested.is_cancelled() {
+        if fiber.disposal_started() {
             self.run_scheduled_disposal(Arc::clone(fiber)).await;
         } else {
             self.with_reconciliation_slot(self.reconcile_fiber(Arc::clone(fiber)))

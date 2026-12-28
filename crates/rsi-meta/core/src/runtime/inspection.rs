@@ -281,7 +281,7 @@ impl Context {
 
 fn check_inspection_owner(fiber: &Fiber, owner: Owner) -> Result<()> {
     let data = fiber.data.lock().expect("fiber data poisoned");
-    if data.generation == owner.generation && !data.disposed {
+    if data.generation == owner.generation && !fiber.disposal_started() {
         Ok(())
     } else {
         Err(MetaError::StaleContext {
