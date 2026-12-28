@@ -346,68 +346,85 @@ impl LocalSessionService {
         Ok((sessions, cursor))
     }
 }
+
+pub(super) struct StreamRead {
+    pub(super) activity: rsi_session_protocol::SessionLifecycleActivity,
+    protected: Option<tokio_util::sync::CancellationToken>,
+}
+
 impl LocalSessionHandle {
-    // The worker owns the stream and lifecycle activity until its actual exit.
-    // A one-slot demand channel permits one poll per request; the oneshot reply
-    // transfers only an item. Dropping the consumer cancels demand, not ownership.
-    // Every worker break drops the stream and activity together, including errors.
+    pub(super) fn begin_stream(
+        &self,
+    ) -> Result<(StreamRead, Option<rsi_execution::ExecutionOperation>)> {
+        let protected = self.protection_lease_for(&self.origin)?;
+        let admission = admit_execution(
+            self.resolver.as_ref(),
+            &self.origin,
+            self.coordinates.location(),
+        )?;
+        if self.projection_stopped.is_cancelled() {
+            return Err(SessionError::ShuttingDown);
+        }
+        let activity = self.lifecycle.read()?;
+        Ok((
+            StreamRead {
+                activity,
+                protected,
+            },
+            admission,
+        ))
+    }
+
+    // Drop closes the demand channel between items and the reply receiver
+    // during a read. Only the worker owns the source and its read guard.
     pub(super) fn guard_stream<T: Send + 'static>(
         &self,
+        read: StreamRead,
         stream: impl futures_util::Stream<Item = Result<T>> + Send + 'static,
-    ) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<T>> + Send>> {
+    ) -> futures_util::stream::BoxStream<'static, Result<T>> {
         use futures_util::{StreamExt as _, future::OptionFuture};
         use tokio_util::sync::CancellationToken;
         // Retain only access, never the draft handle or composition pin.
         let resolver = self.resolver.clone();
         let origin = self.origin.clone();
         let location = self.coordinates.location().clone();
-        let Ok(protected) = self.protection_lease_for(&origin) else {
-            return Box::pin(futures_util::stream::once(async {
-                Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
-            }));
-        };
-        let revoked = origin.revoked_token().cloned();
-        let activity = match self.lifecycle.read() {
-            Ok(activity) => activity,
-            Err(error) => return Box::pin(futures_util::stream::once(async { Err(error) })),
-        };
+        let StreamRead {
+            activity,
+            protected,
+        } = read;
         let retiring = activity.retiring().clone();
         let stopped = self.projection_stopped.clone();
-        let detached = CancellationToken::new();
-        let dropped = detached.clone().drop_guard();
         let (demand, mut requests) =
             tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<Option<Result<T>>>>(1);
-        let worker_retiring = retiring.clone();
         let worker_stopped = stopped.clone();
         let worker_protected = protected.clone();
-        let worker_revoked = revoked.clone();
+        let worker_revoked = origin.revoked_token().cloned();
         self.execution.spawn_detached(async move {
-            let _activity = activity;
-            let mut stream = Box::pin(stream);
+            let read = activity;
             let cancelled = async {
                 tokio::select! {
                     biased;
-                    () = detached.cancelled() => {},
-                    () = worker_retiring.cancelled() => {},
+                    () = read.retiring().cancelled() => {},
                     () = worker_stopped.cancelled() => {},
                     Some(()) = OptionFuture::from(worker_protected.as_ref().map(CancellationToken::cancelled)) => {},
                     Some(()) = OptionFuture::from(worker_revoked.as_ref().map(CancellationToken::cancelled)) => {},
                 }
             };
-            tokio::pin!(cancelled);
+            tokio::pin!(stream, cancelled);
             loop {
                 let request = tokio::select! {
                     biased;
                     () = &mut cancelled => break,
-                    request=requests.recv()=>request,
+                    request = requests.recv() => request,
                 };
-                let Some(reply) = request else {
+                let Some(mut reply) = request else {
                     break;
                 };
                 let item = tokio::select! {
                     biased;
                     () = &mut cancelled => break,
-                    item=stream.next()=>item,
+                    () = reply.closed() => break,
+                    item = stream.next() => item,
                 };
                 let finished = item.as_ref().is_none_or(Result::is_err);
                 if reply.send(item).is_err() || finished {
@@ -416,27 +433,42 @@ impl LocalSessionHandle {
             }
         });
         Box::pin(async_stream::stream! {
-            let _dropped = dropped;
-            let access_revoked = || protected.as_ref().is_some_and(CancellationToken::is_cancelled)
-                || revoked.as_ref().is_some_and(CancellationToken::is_cancelled);
-            loop {
-                if access_revoked() {
-                    yield Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)); break;
+            let cancellation = || {
+                if protected.as_ref().is_some_and(CancellationToken::is_cancelled)
+                    || origin.is_revoked()
+                {
+                    Some(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
+                } else if retiring.is_cancelled() || stopped.is_cancelled() {
+                    Some(SessionError::ShuttingDown)
+                } else {
+                    None
                 }
-                if retiring.is_cancelled() || stopped.is_cancelled() { yield Err(SessionError::ShuttingDown); break; }
-                if let Err(error)=admit_execution(resolver.as_ref(),&origin,&location) { yield Err(error); break; }
-                let (reply,receive)=tokio::sync::oneshot::channel();
-                if demand.send(reply).await.is_err() { yield Err(SessionError::ShuttingDown); break; }
-                let item=receive.await.ok().flatten();
-                if access_revoked() {
-                    yield Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)); break;
+            };
+            let admit = || admit_execution(resolver.as_ref(), &origin, &location);
+            let error = loop {
+                if let Some(error) = cancellation() { break error; }
+                if let Err(error) = admit() { break error; }
+                // The consumer cannot request another item until the previous
+                // request has left the channel and its reply has arrived.
+                let (reply, receive) = tokio::sync::oneshot::channel();
+                if demand.try_send(reply).is_err() {
+                    break cancellation().unwrap_or(SessionError::ShuttingDown);
                 }
-                if retiring.is_cancelled() || stopped.is_cancelled() { yield Err(SessionError::ShuttingDown); break; }
-                let Some(item)=item else { break; };
-                let item=admit_execution(resolver.as_ref(),&origin,&location).and(item);
-                let failed=item.is_err();yield item;
-                if failed { break; }
-            }
+                let response = receive.await;
+                if let Some(error) = cancellation() { break error; }
+                let item = match response {
+                    Ok(Some(item)) => item,
+                    Ok(None) => return,
+                    Err(_) => break SessionError::ShuttingDown,
+                };
+                match admit().and(item) {
+                    Ok(value) => yield Ok(value),
+                    Err(error) => break error,
+                }
+            };
+            // A consumer may retain the final error indefinitely without polling EOF.
+            drop(demand);
+            yield Err(error);
         })
     }
 }

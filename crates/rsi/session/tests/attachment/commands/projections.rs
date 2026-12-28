@@ -11,16 +11,63 @@ pub(super) struct Gate {
     pub(super) release: Semaphore,
 }
 
+impl Gate {
+    fn block(fixture: &Fixture) -> Arc<Self> {
+        let gate = Arc::new(Self {
+            tokens: std::sync::Mutex::new(Vec::new()),
+            entered: Semaphore::new(0),
+            release: Semaphore::new(0),
+        });
+        *fixture.callback.view_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+}
+
+#[tokio::test]
+async fn a_pending_capture_stops_on_drop_or_service_retirement_without_another_poll() {
+    for shutdown in [false, true] {
+        let fixture = Fixture::new().await;
+        let handle = fixture.create("cancel-pending").await;
+        let mut stream = handle.observe_projections().await.unwrap();
+        stream.next().await.unwrap().unwrap();
+        let invocation = fixture.invoke(&handle, "refresh", true).await;
+        fixture.callback.release.add_permits(1);
+        handle.execute_command(invocation).await.unwrap();
+        let gate = Gate::block(&fixture);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                _ = stream.next() => panic!("the projection callback is still pending"),
+                entered = gate.entered.acquire() => entered.unwrap().forget(),
+            }
+        })
+        .await
+        .unwrap();
+        let token = gate.tokens.lock().unwrap()[0].clone();
+        if shutdown {
+            fixture.service.stop().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), token.cancelled())
+                .await
+                .unwrap();
+            assert!(matches!(
+                stream.next().await,
+                Some(Err(SessionError::ShuttingDown))
+            ));
+            assert!(stream.next().await.is_none());
+        } else {
+            drop(stream);
+            tokio::time::timeout(Duration::from_secs(5), token.cancelled())
+                .await
+                .unwrap();
+        }
+        fixture.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn capture_capacity_precedes_callbacks_and_drop_retirement_cancel_all_active_children() {
     let fixture = Fixture::new().await;
     let handle = fixture.create("bounded-projection").await;
-    let gate = Arc::new(Gate {
-        tokens: std::sync::Mutex::new(Vec::new()),
-        entered: Semaphore::new(0),
-        release: Semaphore::new(0),
-    });
-    *fixture.callback.view_gate.lock().unwrap() = Some(gate.clone());
+    let gate = Gate::block(&fixture);
     let mut tasks = Vec::new();
     for _ in 0..9 {
         tasks.push(tokio::spawn({
@@ -323,6 +370,10 @@ async fn retiring_the_service_ends_idle_projection_subscriptions() {
     let mut stream = handle.observe_projections().await.unwrap();
     stream.next().await.unwrap().unwrap();
     fixture.service.stop().await.unwrap();
+    assert!(matches!(
+        handle.observe_projections().await,
+        Err(SessionError::ShuttingDown)
+    ));
     assert!(matches!(
         stream.next().await,
         Some(Err(SessionError::ShuttingDown))

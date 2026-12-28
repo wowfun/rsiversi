@@ -522,6 +522,18 @@ async fn purge_scenario(scenario: u8) {
         handle.header().await,
         Err(SessionError::ShuttingDown)
     ));
+    assert!(matches!(
+        handle.observe_goal().await,
+        Err(SessionError::ShuttingDown)
+    ));
+    assert!(matches!(
+        handle.observe_models().await,
+        Err(SessionError::ShuttingDown)
+    ));
+    assert!(matches!(
+        handle.observe_projections().await,
+        Err(SessionError::ShuttingDown)
+    ));
     if scenario == 1 {
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(31)).await;

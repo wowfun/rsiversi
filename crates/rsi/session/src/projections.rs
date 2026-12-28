@@ -27,71 +27,73 @@ impl LocalSessionHandle {
         &self,
         observed: Option<ObservationCursor>,
     ) -> Result<ProjectionSnapshot> {
-        self.read_until_retired(async {
-            let reservation = self.projection_retention.reserve_capture()?;
-            let cancellation = self.projection_stopped.child_token();
-            let _guard = cancellation.clone().drop_guard();
-            let deadline = self.execution.deadline_after(Duration::from_secs(30));
-            let capture = async {
-                let captured = {
-                    let state = self.reconciled_state().await?;
-                    if let HandleState::Fresh(draft) = &*state {
-                        let CommandRevision::Draft { revision } = draft.revision() else {
-                            unreachable!("draft revision")
-                        };
-                        let context = SessionProjectionContext::new(
-                            Arc::clone(draft.header()),
-                            ProjectionCursor::Draft { revision },
-                            draft.baseline().draft_views(),
-                        )
-                        .map_err(|error| SessionError::Invalid(error.to_string()))?;
-                        let adapter = SessionProjectionAdapter::new(draft.composition().clone());
-                        Some((adapter, context))
-                    } else {
-                        None
-                    }
-                };
-                let snapshot = if let Some((adapter, context)) = captured {
-                    adapter
-                        .snapshot(&context, &self.execution, cancellation.clone())
-                        .await
-                        .map_err(|error| SessionError::Invalid(error.to_string()))?
+        let _draft = self.begin_draft_activity()?;
+        let reservation = self.projection_retention.reserve_capture()?;
+        let cancellation = self.projection_stopped.child_token();
+        let _guard = cancellation.clone().drop_guard();
+        let deadline = self.execution.deadline_after(Duration::from_secs(30));
+        let capture = async {
+            let captured = {
+                let state = self.reconciled_state().await?;
+                if let HandleState::Fresh(draft) = &*state {
+                    let CommandRevision::Draft { revision } = draft.revision() else {
+                        unreachable!("draft revision")
+                    };
+                    let context = SessionProjectionContext::new(
+                        Arc::clone(draft.header()),
+                        ProjectionCursor::Draft { revision },
+                        draft.baseline().draft_views(),
+                    )
+                    .map_err(|error| SessionError::Invalid(error.to_string()))?;
+                    let adapter = SessionProjectionAdapter::new(draft.composition().clone());
+                    Some((adapter, context))
                 } else {
-                    self.projection_service
-                        .projection_snapshot(self.session_id(), observed)
-                        .await
-                        .map_err(map_turn_error)?
-                };
-                reservation.retain(snapshot)
+                    None
+                }
             };
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => Err(SessionError::ShuttingDown),
-                result = deadline.timeout(capture) => result.map_err(|_| {
-                    SessionError::Backend("Session projection capture deadline elapsed".into())
-                })?,
-            }
-        })
-        .await
+            let snapshot = if let Some((adapter, context)) = captured {
+                adapter
+                    .snapshot(&context, &self.execution, cancellation.clone())
+                    .await
+                    .map_err(|error| SessionError::Invalid(error.to_string()))?
+            } else {
+                self.projection_service
+                    .projection_snapshot(self.session_id(), observed)
+                    .await
+                    .map_err(map_turn_error)?
+            };
+            reservation.retain(snapshot)
+        };
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(SessionError::ShuttingDown),
+            result = deadline.timeout(capture) => result.map_err(|_| {
+                SessionError::Backend("Session projection capture deadline elapsed".into())
+            })?,
+        }
     }
 
     pub(super) async fn projection_stream(&self) -> Result<ProjectionStream> {
+        let (read, _admission) = self.begin_stream()?;
         let mut draft_changes = self.projection_changes.subscribe();
         let mut durable_changes = self
             .projection_service
             .watch_projection_changes(self.session_id())
             .map_err(map_turn_error)?;
-        let initial = self.capture_projection(None).await?;
+        let initial = tokio::select! {
+            biased;
+            () = read.activity.retiring().cancelled() => return Err(SessionError::ShuttingDown),
+            result = self.capture_projection(None) => result?,
+        };
         let header = initial.snapshot().header_sha256().to_owned();
         let mut cursor = initial.snapshot().cursor();
         let mut progress = generation_progress(&initial);
         let handle = self.clone();
-        Ok(Box::pin(async_stream::try_stream! {
+        Ok(self.guard_stream(read, async_stream::try_stream! {
             yield initial;
             loop {
                 let mut observed = tokio::select! {
                     biased;
-                    () = handle.projection_stopped.cancelled() => break,
                     changed = draft_changes.changed() => {
                         if changed.is_err() { break; }
                         None

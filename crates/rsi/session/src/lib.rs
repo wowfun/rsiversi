@@ -1738,12 +1738,9 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_session_protocol::terminal::TerminalOutputStream> {
         use futures_util::StreamExt as _;
         use rsi_session_protocol::terminal::{Operation as PtyOperation, PtyError, Request};
-        let _admission = self.admit()?;
-        let _activity = self.begin_read()?;
+        let (read, _admission) = self.begin_stream()?;
+        let _draft = self.begin_draft_activity()?;
         request.validate()?;
-        if self.projection_stopped.is_cancelled() {
-            return Err(SessionError::ShuttingDown);
-        }
         let Request::Operate {
             operation:
                 PtyOperation::Read {
@@ -1766,16 +1763,19 @@ impl SessionHandle for LocalSessionHandle {
             .ok_or_else(|| PtyError::Unavailable("terminal provider is absent".into()))?
             .clone();
         let session_id = self.session_id.clone();
-        Ok(self.guard_stream(async_stream::try_stream! {
-            let mut source = terminals.existing_scope(&session_id)?
-                .ok_or_else(|| PtyError::Unavailable(
-                    "live terminal ID is unavailable in this service generation".into(),
-                ))?
-                .output(terminal, attachment, stream_epoch, cursor, wait_for_output);
-            while let Some(page) = source.next().await {
-                yield page?;
-            }
-        }))
+        Ok(self.guard_stream(
+            read,
+            async_stream::try_stream! {
+                let mut source = terminals.existing_scope(&session_id)?
+                    .ok_or_else(|| PtyError::Unavailable(
+                        "live terminal ID is unavailable in this service generation".into(),
+                    ))?
+                    .output(terminal, attachment, stream_epoch, cursor, wait_for_output);
+                while let Some(page) = source.next().await {
+                    yield page?;
+                }
+            },
+        ))
     }
     async fn terminal_catalog(&self) -> Result<rsi_session_protocol::terminal::Catalog> {
         self.read_until_retired(self.read_terminal_catalog()).await
@@ -2111,18 +2111,17 @@ impl SessionHandle for LocalSessionHandle {
     }
     async fn observe_goal(&self) -> Result<rsi_session_protocol::GoalStream> {
         use futures_util::StreamExt;
-        let _admission = self.admit()?;
+        let (read, _admission) = self.begin_stream()?;
         let stream = self
             .goals
             .as_ref()
             .ok_or_else(|| SessionError::NotFound("Goal controller".into()))?
             .observe(self.session_id())
             .map_err(goal::session_error)?;
-        Ok(self.guard_stream(stream.map(|item| item.map_err(goal::session_error))))
+        Ok(self.guard_stream(read, stream.map(|item| item.map_err(goal::session_error))))
     }
     async fn observe_projections(&self) -> Result<rsi_session_protocol::ProjectionStream> {
-        let _admission = self.admit()?;
-        Ok(self.guard_stream(self.projection_stream().await?))
+        self.projection_stream().await
     }
     async fn draft_snapshot(&self) -> Result<rsi_session_protocol::SessionDraftView> {
         let _admission = self.admit()?;
@@ -2792,8 +2791,8 @@ impl SessionHandle for LocalSessionHandle {
         &self,
         options: rsi_session_protocol::export::ExportOptions,
     ) -> Result<rsi_session_protocol::export::ExportStream> {
-        let _admission = self.admit()?;
-        let _activity = self.begin_read()?;
+        let (read, _admission) = self.begin_stream()?;
+        let _draft = self.begin_draft_activity()?;
         let session = {
             let state = self.reconciled_state().await?;
             self.lifecycle.check()?;
@@ -2818,7 +2817,7 @@ impl SessionHandle for LocalSessionHandle {
             self.context_budget.clone(),
         )
         .await?;
-        Ok(self.guard_stream(async_stream::try_stream! {
+        Ok(self.guard_stream(read, async_stream::try_stream! {
             let _permit = permit;
             while let Some(item) = futures_util::StreamExt::next(&mut source).await { yield item?; }
         }))
@@ -2984,19 +2983,19 @@ impl SessionHandle for LocalSessionHandle {
 
     async fn observe_models(&self) -> Result<rsi_session_protocol::ModelLiveStream> {
         use futures_util::StreamExt as _;
-        let _admission = self.admit()?;
+        let (read, _admission) = self.begin_stream()?;
         let source = self
             .turns
             .observe_models(self.session_id())
             .await
             .map_err(map_turn_error)?;
-        Ok(self.guard_stream(source.map(|item| item.map_err(map_turn_error))))
+        Ok(self.guard_stream(read, source.map(|item| item.map_err(map_turn_error))))
     }
 
     async fn observe(&self, cursor: ObservationCursor) -> Result<SessionObservationStream> {
         use futures_util::StreamExt as _;
-        let _admission = self.admit()?;
-        let _activity = self.begin_read()?;
+        let (read, _admission) = self.begin_stream()?;
+        let _draft = self.begin_draft_activity()?;
         let mut publication = self.projection_changes.subscribe();
         if !self.reconcile_fresh_read().await? {
             if cursor.control_seq != 0 || cursor.fact_seq != 0 {
@@ -3011,7 +3010,7 @@ impl SessionHandle for LocalSessionHandle {
                 .ok_or_else(|| SessionError::NotFound("draft lease".into()))?;
             let turns = self.turns.clone();
             let session = self.session_id().clone();
-            return Ok(self.guard_stream(async_stream::try_stream!{
+            return Ok(self.guard_stream(read, async_stream::try_stream!{
                 loop {
                     if begin_draft_activity(&published,||lease.inspect())?.is_none(){break;}
                     publication.changed().await.map_err(|_|SessionError::ShuttingDown)?;
@@ -3025,12 +3024,11 @@ impl SessionHandle for LocalSessionHandle {
             .observe_session(self.session_id(), cursor)
             .await
             .map_err(map_turn_error)?;
-        Ok(self.guard_stream(source.map(|item| item.map_err(map_turn_error))))
+        Ok(self.guard_stream(read, source.map(|item| item.map_err(map_turn_error))))
     }
 
     async fn observe_draft(&self) -> Result<rsi_session_protocol::DraftRevisionStream> {
-        let _admission = self.admit()?;
-        let _read = self.lifecycle.read()?;
+        let (read, _admission) = self.begin_stream()?;
         let mut changes = self.projection_changes.subscribe();
         let published = self.published.clone();
         let lease = self.lease.clone();
@@ -3045,7 +3043,7 @@ impl SessionHandle for LocalSessionHandle {
             self.reconcile_fresh_read().await?;
         }
         let state = self.state.clone();
-        Ok(self.guard_stream(async_stream::try_stream! {
+        Ok(self.guard_stream(read, async_stream::try_stream! {
             let mut previous = None;
             loop {
                 // Mark before reading: a mutation racing the read remains observable.
@@ -3280,8 +3278,8 @@ impl SessionHandle for LocalSessionHandle {
     }
 
     async fn observe_interactions(&self) -> Result<rsi_session_protocol::InteractionStream> {
-        let _admission = self.admit()?;
-        let _activity = self.begin_read()?;
+        let (read, _admission) = self.begin_stream()?;
+        let _draft = self.begin_draft_activity()?;
         let header = self.header_snapshot().await?;
         let stream = interactions::observe(
             self.session_id().clone(),
@@ -3295,7 +3293,7 @@ impl SessionHandle for LocalSessionHandle {
             self.interaction_retention.clone(),
         )
         .await?;
-        Ok(self.guard_stream(stream))
+        Ok(self.guard_stream(read, stream))
     }
 }
 

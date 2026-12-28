@@ -300,11 +300,30 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
             Err(SessionError::Api(ApiError::Unauthorized))
         ));
     }
+    // A client may keep the error without asking for EOF. The slot belongs to
+    // the source, so another caller must still be able to use both workers.
+    let local = service.attach(headers[0].session_id()).await.unwrap();
+    let export = || local.export(rsi_session_protocol::export::ExportOptions::default());
+    let first = export().await.unwrap();
+    assert!(matches!(export().await, Err(SessionError::Capacity)));
     assert!(matches!(
         stream.next().await.unwrap(),
         Err(SessionError::Api(ApiError::Unauthorized))
     ));
+    let second = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            match export().await {
+                Err(SessionError::Capacity) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                result => break result.unwrap(),
+            }
+        }
+    })
+    .await
+    .expect("a refused stream must retire without a further poll");
     assert!(stream.next().await.is_none());
+    drop((first, second));
     assert!(matches!(
         handle.header().await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -628,7 +647,9 @@ async fn ssh_draft_requires_current_use_without_resolving_connection_or_local_pa
     service.stop().await.unwrap();
 }
 
-async fn protected_fixture() -> (
+async fn protected_fixture(
+    policy: Arc<ProtectedView>,
+) -> (
     tempfile::TempDir,
     LocalSessionService,
     Arc<Semaphore>,
@@ -690,7 +711,7 @@ async fn protected_fixture() -> (
         Arc::new(UnavailableMedia),
         Arc::new(NoApprovalControl),
     )
-    .with_protection(Arc::new(ProtectedView))
+    .with_protection(policy)
     .with_execution(Arc::new(Access {
         slots: Some(slots.clone()),
         ..Default::default()
@@ -699,16 +720,40 @@ async fn protected_fixture() -> (
     (dir, service, slots, handle)
 }
 
-#[derive(Debug)]
-struct ProtectedView;
+#[derive(Debug, Default)]
+struct ProtectedView(std::sync::Mutex<Vec<CancellationToken>>);
 impl rsi_session_protocol::SessionProtection for ProtectedView {
     fn view(
         &self,
         _: &rsi_agent_session_protocol::SessionProtectionScope,
         _: &rsi_api_protocol::CallOrigin,
     ) -> rsi_session_protocol::Result<CancellationToken> {
-        Ok(CancellationToken::new())
+        let lease = CancellationToken::new();
+        self.0.lock().unwrap().push(lease.clone());
+        Ok(lease)
     }
+}
+
+#[tokio::test]
+async fn a_protected_stream_keeps_its_opening_lease_and_releases_execution_at_handoff() {
+    let policy = Arc::new(ProtectedView::default());
+    let (_dir, service, slots, handle) = protected_fixture(policy.clone()).await;
+    policy.0.lock().unwrap().clear();
+    let mut stream = handle
+        .export(rsi_session_protocol::export::ExportOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(slots.available_permits(), 1);
+    let leases = std::mem::take(&mut *policy.0.lock().unwrap());
+    assert_eq!(leases.len(), 1);
+    assert!(stream.next().await.unwrap().is_ok());
+    leases[0].cancel();
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(SessionError::Api(ApiError::Unauthorized)))
+    ));
+    assert!(stream.next().await.is_none());
+    service.stop().await.unwrap();
 }
 
 #[derive(Debug)]
@@ -729,7 +774,7 @@ async fn recent_protection_infrastructure_errors_are_unavailable() {
         ApiError::Capacity,
         ApiError::Unavailable,
     ] {
-        let (_dir, service, _slots, _handle) = protected_fixture().await;
+        let (_dir, service, _slots, _handle) = protected_fixture(Arc::default()).await;
         let service = service.with_protection(Arc::new(UnavailableProtection(error)));
         assert!(matches!(
             service.list_recent(None, 1).await,
@@ -740,7 +785,7 @@ async fn recent_protection_infrastructure_errors_are_unavailable() {
 }
 #[tokio::test]
 async fn protected_target_reference_capture_refuses_before_accessing_a_source() {
-    let (_dir, service, _slots, handle) = protected_fixture().await;
+    let (_dir, service, _slots, handle) = protected_fixture(Arc::default()).await;
     assert!(matches!(
         handle
             .capture_reference(SessionId::new("missing-source").unwrap())
@@ -752,7 +797,7 @@ async fn protected_target_reference_capture_refuses_before_accessing_a_source() 
 
 #[tokio::test]
 async fn protected_purge_is_refused_before_execution_admission() {
-    let (_dir, service, slots, handle) = protected_fixture().await;
+    let (_dir, service, slots, handle) = protected_fixture(Arc::default()).await;
     let header = handle.header().await.unwrap();
     let _occupied = slots.acquire().await.unwrap();
     let request = rsi_agent_store_protocol::PurgeRequest {

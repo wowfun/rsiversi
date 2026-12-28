@@ -244,8 +244,10 @@ Session lifecycle admission distinguishes cancellable reads from hard source and
 mutation owners. Closing atomically refuses hard owners before cancelling any
 read. Read-to-source promotion uses the same gate lock, so either promotion wins
 and maintenance reports Busy, or closing wins and promotion fails. Closing waits
-for actual read guards to drain. A failed pre-retirement attempt reopens a new
-epoch; old handles never regain admission. Durable retirement cannot reopen.
+for actual read guards to drain. Register before checking for remaining readers.
+Only the last reader of a closed gate wakes drain waiters. A failed
+pre-retirement attempt reopens a new epoch. Old handles never regain admission.
+Durable retirement cannot reopen.
 An open epoch may share a weak reference to its immutable published Header.
 Closing discards the association before reopening can bind a new generation.
 This reference grants no authority. The Session service still admits the
@@ -467,6 +469,10 @@ Creation, input, receipt and page values have closed Serde representations.
 They describe domain API values, not a new durable Session or Store format.
 
 All three observation streams use `SessionError` for opening and item failures.
+A stale native handle or a stopped native service rejects model, goal and
+projection observations with `ShuttingDown` before subscribing. When
+retirement interrupts an open stream, the next poll reports `ShuttingDown`
+once, followed by EOF.
 The Fact/control stream retains the Agent's typed payload without adopting its
 service error type. API-backed capabilities retain common transport failures in `SessionError::Api`.
 Authentication, capacity and uncertain outcomes are not converted into domain

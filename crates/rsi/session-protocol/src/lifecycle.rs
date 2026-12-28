@@ -203,11 +203,13 @@ impl Drop for SessionLifecycleActivity {
         let mut state = self.gate.lock();
         if self.hard {
             state.hard -= 1;
-        } else {
-            state.reads -= 1;
+            return;
         }
-        drop(state);
-        self.gate.changed.notify_waiters();
+        state.reads -= 1;
+        if state.reads == 0 && state.phase != Phase::Open {
+            drop(state);
+            self.gate.changed.notify_waiters();
+        }
     }
 }
 impl SessionClosing {
@@ -281,6 +283,42 @@ mod tests {
         assert!(first.attach().is_ok());
         assert!(second.attach().is_ok());
     }
+    #[tokio::test]
+    async fn a_close_wakes_only_when_its_last_reader_releases_even_after_rollback() {
+        let gate = Arc::new(SessionLifecycle::default());
+        let close = || {
+            SessionLifecycle::close_many(std::slice::from_ref(&gate))
+                .unwrap()
+                .remove(0)
+        };
+        let epoch = gate.attach().unwrap();
+        let notification = gate.changed.notified();
+        tokio::pin!(notification);
+        assert!(!notification.as_mut().enable());
+        drop(epoch.read().unwrap());
+        drop(epoch.hard().unwrap());
+        assert!(!notification.as_mut().enable(), "open gates have no drain");
+
+        let retained = epoch.read().unwrap();
+        drop(close());
+        let current = gate.attach().unwrap().read().unwrap();
+        let closing = close();
+        let waiting = closing.drained();
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        drop(current);
+        assert!(
+            !notification.as_mut().enable(),
+            "the old worker is still live"
+        );
+        drop(retained);
+        assert!(notification.as_mut().enable());
+        assert!(futures_util::poll!(&mut waiting).is_ready());
+
+        // A close which has not yet polled also sees the completed release.
+        assert!(futures_util::poll!(std::pin::pin!(closing.drained())).is_ready());
+    }
+
     #[tokio::test]
     async fn promotion_close_and_rollback_are_one_atomic_generation_boundary() {
         let gate = Arc::new(SessionLifecycle::default());

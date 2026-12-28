@@ -71,8 +71,14 @@ still OutcomeUnknown. It never starts a second mutation. Different operations
 receive Capacity while Store work owns the single lane. A live
 hard owner returns a Busy preview before retirement; unattributed lifecycle close
 contention returns Capacity. The separate 30-second drain deadline is shared by all selected
-readers, not restarted for each Session. Retired streams emit ShuttingDown once,
-then EOF, while their actual workers retain ownership until they finish.
+readers. Retired streams emit ShuttingDown once, then EOF. A guarded stream
+transfers its opening lifecycle read and protection lease to the worker.
+Setup releases draft activity and execution admission at handoff. Later
+captures acquire draft activity only while reading. The worker owns the
+source until it exits, including when a caller leaves a stream unpolled.
+Each request authorizes one item, with access checked again before delivery.
+Dropping the stream interrupts idle and pending reads. Authorization failure
+ends demand before delivery so retaining the error cannot pin the source.
 An uncertain purge admission retains its closing owners and kernel reservations
 until a subsequent Store binding read settles admission. An absent binding after
 the writer has returned reopens new attachments; an existing binding permanently
