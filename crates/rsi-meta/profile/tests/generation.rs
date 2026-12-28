@@ -431,6 +431,58 @@ async fn preparation_failure_retains_cause_before_wrapper_mutation() {
 }
 
 #[test]
+fn linked_preflight_checks_the_final_tree_before_selecting_enabled_leaves() {
+    use rsi_meta_profile::{ProfileError, ProfileGroup, ProfileNode, ProfileStep};
+
+    let leaf = |id, plugin| ProfileNode::Plugin(ProfileEntry::new(id, plugin, Value::Null));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let input = |maximum_config_bytes| {
+        ProfileInput::new(
+            Arc::new(SingleResolver {
+                plugin: "linked",
+                factory: Arc::new(PrepareFailureFactory {
+                    calls: calls.clone(),
+                }),
+            }),
+            ProfileProgram::from_profile(Profile::program([
+                ProfileStep::Node(ProfileNode::Group(
+                    ProfileGroup::new("disabled", [leaf("skip", "missing")]).enabled(false),
+                )),
+                ProfileStep::Node(ProfileNode::Group(ProfileGroup::new(
+                    "enabled",
+                    [leaf("first", "linked"), leaf("second", "linked")],
+                ))),
+            ])),
+            ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+            ProfileLimits {
+                maximum_config_bytes,
+                ..ProfileLimits::default()
+            },
+        )
+    };
+    assert!(matches!(
+        input(11).preflight_linked(&BTreeSet::new(), |_, _| true),
+        Err(ProfileError::CapacityExceeded {
+            resource: "resolved config bytes",
+            ..
+        })
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let selected = std::cell::RefCell::new(Vec::new());
+    let error = input(12)
+        .preflight_linked(&BTreeSet::new(), |id, _| {
+            selected.borrow_mut().push(id.as_str().to_owned());
+            id.as_str() == "second"
+        })
+        .unwrap_err();
+    assert_eq!(selected.into_inner(), ["first", "second"]);
+    assert!(
+        matches!(error, ProfileError::Preparation { instance, .. } if instance.as_str() == "second")
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn linked_preflight_retains_bounded_unicode_errors_without_configuration_or_panic_payloads() {
     #[derive(Debug)]
     struct PreflightFailure;

@@ -2,13 +2,13 @@
 #![cfg(feature = "parity-counters")]
 
 use async_trait::async_trait;
-use rsi_host::{HostBuilder, ProfileProgram, WatcherHealth};
+use rsi_host::{HostBuilder, Profile, ProfileEntry, ProfileProgram, WatcherHealth};
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, LocalContract, PluginFactory, PreparedActivation,
     UpdateMode,
 };
 use rsi_meta_profile::{ProfileBundle, ProfileLimits};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Default)]
@@ -46,6 +46,18 @@ async fn host_and_profile_work_reaches_the_application_counters() {
     let identity = host.composition_digest().unwrap();
     let composition = rsi_counters::snapshot(true);
     assert_eq!(identity, host.composition_digest().unwrap());
+
+    let input = host
+        .profile_input(ProfileProgram::from_profile(Profile::new([
+            ProfileEntry::new("probe", "probe", ConfigValue::Null),
+        ])))
+        .unwrap();
+    rsi_counters::snapshot(true);
+    input
+        .preflight_linked(&BTreeSet::new(), |_, _| true)
+        .unwrap();
+    let [_, ids, hashes, ..] = rsi_counters::snapshot(true);
+    assert_eq!((ids, hashes), (0, 0));
 
     let program = ProfileProgram::from_bundle(
         ProfileBundle::new(

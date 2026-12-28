@@ -251,9 +251,12 @@ old resolver must validate that every registered Local/event name retains its
 nominal marker; resolvers that cannot establish this reject replacement.
 
 `ProfileInput::preflight_linked` lets product bootstraps reject linked argument
-and configuration errors before opening their native staging owner. It compiles
-the program, resolves every non-deferred identity, and prepares only linked leaves
-selected by the caller's instance/plugin predicate. Ordinary optional leaf
+and configuration errors before opening their native staging owner. It checks
+the complete program and its final limits before visiting enabled leaves in
+order. It resolves every non-deferred identity and prepares only linked leaves
+selected by the caller's instance/plugin predicate. This check borrows entries
+without constructing an activation candidate or computing its source digest.
+Native sources still have to agree across repeated includes. Ordinary optional leaf
 preparation belongs to Profile convergence, where its failure remains local.
 Preflight contains preparation
 and prepared-state destruction panics on unwind targets. With `panic=abort`

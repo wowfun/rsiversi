@@ -14,7 +14,8 @@ The [Host observation test](../../rsi-host/core/tests/observations.rs)
 runs an in-memory Profile through public bootstrap and clean shutdown under
 `cargo test -p rsi-host --features parity-counters --test observations`.
 The probe covers acquisition attempts and Profile input work without changing
-the Host composition identity. It publishes a Local supply without changing
+the Host composition identity. In-memory linked preflight resolves and prepares
+a selected plugin without building a source identity. The test publishes a Local supply without changing
 its owner's lifecycle and checks that reading status takes no child locks
 and leaves the subscriber asleep. The [paired contract](../../../fixtures/rsi/parity-bench/ceremony-spec.md)
 defines what counts as one operation.

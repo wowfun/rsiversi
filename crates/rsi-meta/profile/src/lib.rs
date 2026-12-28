@@ -863,65 +863,22 @@ impl ProfileCompiler {
         root_source: Option<&[u8]>,
         origins: Option<&mut ProfileOrigins>,
     ) -> Result<ProfileCandidate> {
-        self.environment.validate(&self.limits)?;
-        let mut state = CompileState::new(
-            self,
-            source_hasher(&self.environment),
-            program.source_watch.can_watch(),
-        );
+        let mut state = CompileState::new(self, program.source_watch.can_watch())?;
         state.origins = origins;
         state.root_source = root_source;
-        if let ProgramRoot::Bundle(bundle) = &program.root {
-            bundle.check_limits(&self.limits)?;
-            state.bundle = Some(bundle);
-        }
-        for fragment in program.linked.iter() {
-            state.enter_layer(|| ProfileLayer::Fragment(fragment.id().to_owned()));
-            state.charge_identifier("fragment", fragment.id())?;
-            for entry in fragment.entries() {
-                state.charge_step()?;
-                let node = state.compile_public_entry(entry)?;
-                state.execute_node(node)?;
-            }
-            for step in &fragment.0.document.steps {
-                state.charge_step()?;
-                state.execute_public_step(step)?;
-            }
-            hash_fragment(&mut state.digest, fragment);
-        }
-        match &program.root {
-            #[cfg(not(target_family = "wasm"))]
-            ProgramRoot::File(path) => {
-                hash_marker(&mut state.digest, b"root-file");
-                state.execute_source(path, 1)?;
-            }
-            ProgramRoot::Bundle(bundle) => {
-                hash_marker(&mut state.digest, b"root-bundle");
-                state.execute_source(Path::new(bundle.root()), 1)?;
-            }
-            ProgramRoot::Memory(profile) => {
-                state.enter_layer(|| ProfileLayer::Memory);
-                hash_marker(&mut state.digest, b"root-memory");
-                for entry in &profile.entries {
-                    state.charge_step()?;
-                    let node = state.compile_public_entry(entry)?;
-                    state.execute_node(node)?;
-                    hash_entry(&mut state.digest, entry);
-                }
-                for step in &profile.steps {
-                    state.charge_step()?;
-                    state.execute_public_step(step)?;
-                    hash_step(&mut state.digest, step);
-                }
-            }
-        }
-        for (index, patch) in program.launch_patches.iter().enumerate() {
-            state.enter_layer(|| ProfileLayer::LaunchPatch(index));
-            state.charge_step()?;
-            state.execute_public_patch(patch)?;
-            hash_patch(&mut state.digest, patch);
-        }
-        state.finish()
+        let mut digest = source_hasher(&self.environment);
+        state.execute(program, Some(&mut digest))?;
+        state.finish(digest)
+    }
+
+    fn check_entries(
+        &self,
+        program: &ProfileProgram,
+        mut check: impl FnMut(&ProfileEntry) -> Result<()>,
+    ) -> Result<()> {
+        let mut state = CompileState::new(self, false)?;
+        state.execute(program, None)?;
+        visit_enabled(&state.tree, &mut Vec::new(), &mut |entry, _| check(entry))
     }
 }
 
@@ -1119,7 +1076,6 @@ struct CompileState<'a> {
     include_stack: Vec<PathBuf>,
     source_bytes: usize,
     steps: usize,
-    digest: Sha256,
 }
 
 fn source_hasher(environment: &ProfileEnvironment) -> Sha256 {
@@ -1168,13 +1124,17 @@ fn hash_marker(digest: &mut Sha256, marker: &[u8]) {
 fn hash_fragment(digest: &mut Sha256, fragment: &ProfileFragment) {
     hash_marker(digest, b"linked-fragment");
     digest_component(digest, b"fragment-id", fragment.id().as_bytes());
-    for entry in fragment.entries() {
+    hash_document(digest, &fragment.0.document);
+    hash_marker(digest, b"linked-fragment-end");
+}
+
+fn hash_document(digest: &mut Sha256, document: &Profile) {
+    for entry in &document.entries {
         hash_entry(digest, entry);
     }
-    for step in &fragment.0.document.steps {
+    for step in &document.steps {
         hash_step(digest, step);
     }
-    hash_marker(digest, b"linked-fragment-end");
 }
 
 fn hash_entry(digest: &mut Sha256, entry: &ProfileEntry) {
@@ -1284,8 +1244,9 @@ fn hash_isolation(digest: &mut Sha256, isolation: &IsolationSpec) {
 }
 
 impl<'a> CompileState<'a> {
-    fn new(compiler: &'a ProfileCompiler, digest: Sha256, watch_sources: bool) -> Self {
-        Self {
+    fn new(compiler: &'a ProfileCompiler, watch_sources: bool) -> Result<Self> {
+        compiler.environment.validate(&compiler.limits)?;
+        Ok(Self {
             compiler,
             bundle: None,
             root_source: None,
@@ -1304,8 +1265,7 @@ impl<'a> CompileState<'a> {
             include_stack: Vec::new(),
             source_bytes: 0,
             steps: 0,
-            digest,
-        }
+        })
     }
 
     fn load_source(
@@ -1369,7 +1329,12 @@ impl<'a> CompileState<'a> {
         }
     }
 
-    fn execute_source(&mut self, requested: &Path, depth: usize) -> Result<()> {
+    fn execute_source(
+        &mut self,
+        requested: &Path,
+        depth: usize,
+        mut digest: Option<&mut Sha256>,
+    ) -> Result<()> {
         rsi_counters::observe!(Budgets);
         if depth > self.compiler.limits.maximum_include_depth {
             return Err(ProfileError::CapacityExceeded {
@@ -1415,15 +1380,19 @@ impl<'a> CompileState<'a> {
                 format: document.format,
             });
         }
-        digest_component(
-            &mut self.digest,
-            b"source-path",
-            canonical.as_os_str().as_encoded_bytes(),
-        );
-        digest_component(&mut self.digest, b"source-bytes", bytes);
+        if let Some(digest) = digest.as_deref_mut() {
+            digest_component(
+                digest,
+                b"source-path",
+                canonical.as_os_str().as_encoded_bytes(),
+            );
+            digest_component(digest, b"source-bytes", bytes);
+        }
         if self.bundle.is_none() {
-            self.source_paths
-                .insert(requested.to_owned(), canonical.clone());
+            if digest.is_some() {
+                self.source_paths
+                    .insert(requested.to_owned(), canonical.clone());
+            }
             rsi_counters::observe!(Fingerprinting);
             let fingerprint: [u8; 32] =
                 rsi_counters::observe!(Hashing, Sha256::digest(bytes)).into();
@@ -1460,7 +1429,7 @@ impl<'a> CompileState<'a> {
         })?;
         for step in document.steps {
             self.charge_step()?;
-            self.execute_step(step, base, depth)?;
+            self.execute_step(step, base, depth, digest.as_deref_mut())?;
         }
         let popped = self.include_stack.pop();
         self.current_layer = parent_layer;
@@ -1468,12 +1437,18 @@ impl<'a> CompileState<'a> {
         Ok(())
     }
 
-    fn execute_step(&mut self, step: RawStep, base: &Path, depth: usize) -> Result<()> {
+    fn execute_step(
+        &mut self,
+        step: RawStep,
+        base: &Path,
+        depth: usize,
+        digest: Option<&mut Sha256>,
+    ) -> Result<()> {
         match step {
             RawStep::Include { path } => {
                 if self.bundle.is_some() {
                     let requested = bundle::resolve_include(base, &path)?;
-                    return self.execute_source(&requested, depth + 1);
+                    return self.execute_source(&requested, depth + 1, digest);
                 }
                 let path = PathBuf::from(path);
                 let path = if path.is_absolute() {
@@ -1481,7 +1456,7 @@ impl<'a> CompileState<'a> {
                 } else {
                     base.join(path)
                 };
-                self.execute_source(&path, depth + 1)
+                self.execute_source(&path, depth + 1, digest)
             }
             RawStep::Group(raw) => {
                 let node = self.compile_group(raw)?;
@@ -1493,6 +1468,19 @@ impl<'a> CompileState<'a> {
             }
             RawStep::Patch(raw) => self.execute_patch(raw),
         }
+    }
+
+    fn execute_document(&mut self, document: &Profile) -> Result<()> {
+        for entry in &document.entries {
+            self.charge_step()?;
+            let node = self.compile_public_entry(entry)?;
+            self.execute_node(node)?;
+        }
+        for step in &document.steps {
+            self.charge_step()?;
+            self.execute_public_step(step)?;
+        }
+        Ok(())
     }
 
     fn execute_public_step(&mut self, step: &ProfileStep) -> Result<()> {
@@ -2086,7 +2074,54 @@ impl<'a> CompileState<'a> {
         Ok(())
     }
 
-    fn finish(self) -> Result<ProfileCandidate> {
+    fn execute(
+        &mut self,
+        program: &'a ProfileProgram,
+        mut digest: Option<&mut Sha256>,
+    ) -> Result<()> {
+        if let ProgramRoot::Bundle(bundle) = &program.root {
+            bundle.check_limits(&self.compiler.limits)?;
+            self.bundle = Some(bundle);
+        }
+        for fragment in program.linked.iter() {
+            self.enter_layer(|| ProfileLayer::Fragment(fragment.id().to_owned()));
+            self.charge_identifier("fragment", fragment.id())?;
+            self.execute_document(&fragment.0.document)?;
+            if let Some(digest) = digest.as_deref_mut() {
+                hash_fragment(digest, fragment);
+            }
+        }
+        match &program.root {
+            #[cfg(not(target_family = "wasm"))]
+            ProgramRoot::File(path) => {
+                if let Some(digest) = digest.as_deref_mut() {
+                    hash_marker(digest, b"root-file");
+                }
+                self.execute_source(path, 1, digest.as_deref_mut())?;
+            }
+            ProgramRoot::Bundle(bundle) => {
+                if let Some(digest) = digest.as_deref_mut() {
+                    hash_marker(digest, b"root-bundle");
+                }
+                self.execute_source(Path::new(bundle.root()), 1, digest.as_deref_mut())?;
+            }
+            ProgramRoot::Memory(profile) => {
+                self.enter_layer(|| ProfileLayer::Memory);
+                self.execute_document(profile)?;
+                if let Some(digest) = digest.as_deref_mut() {
+                    hash_marker(digest, b"root-memory");
+                    hash_document(digest, profile);
+                }
+            }
+        }
+        for (index, patch) in program.launch_patches.iter().enumerate() {
+            self.enter_layer(|| ProfileLayer::LaunchPatch(index));
+            self.charge_step()?;
+            self.execute_public_patch(patch)?;
+            if let Some(digest) = digest.as_deref_mut() {
+                hash_patch(digest, patch);
+            }
+        }
         let mut isolation_bindings = 0_usize;
         visit_nodes(&self.tree, &mut |node| {
             if let TreeNode::Group(group) = node {
@@ -2106,9 +2141,23 @@ impl<'a> CompileState<'a> {
                 maximum: self.compiler.limits.maximum_config_bytes,
             });
         }
+        Ok(())
+    }
+
+    fn finish(self, digest: Sha256) -> Result<ProfileCandidate> {
         let mut leaves = Vec::new();
-        flatten_nodes(&self.tree, &mut Vec::new(), &mut leaves);
-        let source_digest = hex_lower(self.digest.finalize().as_slice());
+        visit_enabled(&self.tree, &mut Vec::new(), &mut |entry, ancestors| {
+            leaves.push(CandidateLeaf {
+                entry: entry.clone(),
+                groups: ancestors.iter().map(|group| group.id.clone()).collect(),
+                isolations: ancestors
+                    .iter()
+                    .map(|group| group.isolation.clone())
+                    .collect(),
+            });
+            Ok(())
+        })?;
+        let source_digest = hex_lower(digest.finalize().as_slice());
         Ok(ProfileCandidate {
             leaves,
             tree: self.tree,
@@ -2285,31 +2334,23 @@ fn validate_isolation(isolation: &IsolationSpec, state: &CompileState<'_>) -> Re
     Ok(())
 }
 
-fn flatten_nodes<'a>(
+fn visit_enabled<'a>(
     nodes: &'a [TreeNode],
     ancestors: &mut Vec<&'a GroupNode>,
-    leaves: &mut Vec<CandidateLeaf>,
-) {
+    visit: &mut impl FnMut(&ProfileEntry, &[&GroupNode]) -> Result<()>,
+) -> Result<()> {
     for node in nodes {
         match node {
             TreeNode::Group(group) if group.enabled => {
                 ancestors.push(group);
-                flatten_nodes(&group.children, ancestors, leaves);
+                visit_enabled(&group.children, ancestors, visit)?;
                 ancestors.pop();
             }
-            TreeNode::Plugin(plugin) if plugin.enabled => {
-                leaves.push(CandidateLeaf {
-                    entry: plugin.entry.clone(),
-                    groups: ancestors.iter().map(|group| group.id.clone()).collect(),
-                    isolations: ancestors
-                        .iter()
-                        .map(|group| group.isolation.clone())
-                        .collect(),
-                });
-            }
+            TreeNode::Plugin(plugin) if plugin.enabled => visit(&plugin.entry, ancestors)?,
             TreeNode::Group(_) | TreeNode::Plugin(_) => {}
         }
     }
+    Ok(())
 }
 
 fn find_node_mut<'a>(nodes: &'a mut [TreeNode], target: &str) -> Option<&'a mut TreeNode> {

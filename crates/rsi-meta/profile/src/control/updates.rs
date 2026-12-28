@@ -33,14 +33,13 @@ impl ProfileInput {
         deferred: &std::collections::BTreeSet<crate::PluginId>,
         prepare: impl Fn(&rsi_meta::InstanceId, &rsi_meta::PluginId) -> bool,
     ) -> Result<()> {
-        let candidate = self.compiler.compile(&self.program)?;
-        for leaf in candidate.leaves() {
+        self.compiler.check_entries(&self.program, |leaf| {
             let resolved = match self.resolver.resolve(leaf.plugin()) {
                 Ok(resolved) => resolved,
                 Err(ProfileError::UnknownPlugin { ref plugin, .. })
                     if deferred.contains(plugin) =>
                 {
-                    continue;
+                    return Ok(());
                 }
                 Err(error) => return Err(error),
             };
@@ -50,7 +49,7 @@ impl ProfileInput {
                     rsi_meta::FactoryIdentity::Linked { .. }
                 )
             {
-                continue;
+                return Ok(());
             }
             let (_, _, factory) = resolved.into_parts();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -66,9 +65,8 @@ impl ProfileInput {
                     error.to_string(),
                     self.compiler.limits.maximum_diagnostic_bytes,
                 ),
-            })?;
-        }
-        Ok(())
+            })
+        })
     }
     /// Captures trusted immutable inputs without compiling sources or starting work.
     pub fn new(
