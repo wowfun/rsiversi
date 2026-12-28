@@ -730,8 +730,10 @@ reasoning effort. Only show the effort when both labels fit on one line. In a
 narrow composer the permission control uses its mode-specific icon. The
 model control keeps its name when the remaining space can show useful text
 and falls back to its own icon when other actions need that space. The full
-model and effort stay in its accessible name. The model setup action retains
-its visible label. No extra model request is made to populate the caption.
+model and effort stay in its accessible name. When the route is unavailable,
+show the model picker label while it fits. Use the same icon fallback in a
+crowded row. The separate model setup action retains its visible label.
+No extra model request is made to populate the caption.
 
 The same scroll area contains the conversation and composer in blank and
 active sessions. The header stays above the scroll area. Vertical scrolling

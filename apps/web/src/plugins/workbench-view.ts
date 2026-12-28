@@ -2993,7 +2993,6 @@ export function mountWorkbenchApp(
       modelButton.popoverTargetElement = setup ? null : modelMenu;
       modelButton.dataset.action = setup ? "configure-models" : "model-options";
     }
-    modelButton.classList.toggle("is-unavailable", unavailable !== null);
     const selection = state.sessionModelSelection;
     const selected = setup || unavailable !== null ? null : selection?.model ?? setupSnap.defaultModel;
     const activeRouteKey = selected ? modelRouteKey(selected) : "";

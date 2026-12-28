@@ -6981,6 +6981,12 @@ async function checkComposerControls(context, origin, locale) {
       }
       assert(await page.locator('.rsi-session-rename').evaluate(el => el.scrollWidth <= el.clientWidth),
         'extensions leave the short title readable at ' + width);
+      const choice = page.locator('[data-action="model-options"]');
+      assert(await choice.evaluate(el => {
+        const caption = el.querySelector(".rsi-model-label > :first-child");
+        return caption.clientWidth > 0 ? caption.scrollWidth <= caption.clientWidth :
+          el.firstElementChild.getBoundingClientRect().width > 0 && el.ariaLabel.includes(caption.textContent);
+      }), 'model choice has a complete label or an accessible icon at ' + width);
       assert.equal(await prompt.evaluate(field => field.value), 'Keep editing');
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`composer-controls-${width}-${locale}.png`)});
     }
@@ -10547,7 +10553,8 @@ async function checkModelWelcome(context,origin,locale) {
     assert.equal(await page.evaluate(() => window.__E2E__.slots.contributionsFor("settings.onboarding")
       .some(item => item.id === "model-setup")),false);
     assert.equal(await modelReads(), before);
-    const choose = page.locator('[data-action="model-options"].is-unavailable .rsi-model-label');
+    assert(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().sessionModelUnavailableReason !== null));
+    const choose = page.locator('[data-action="model-options"] .rsi-model-label');
     assert(await choose.isVisible(), "an offline selection still offers model options");
     await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
       ...state, sessionModelSelection:null, sessionModelUnavailableReason:null,
@@ -20397,7 +20404,11 @@ async function checkTeamIndicator(page, locale, compact) {
   await indicator.locator('[data-icon="team"], [data-icon="agents-outline"]').waitFor();
   const badge = button.locator('.rsi-team-badge');
   assert.equal(await badge.textContent(), locale === 'en' ? 'Team' : '团队');
-  assert.equal(await badge.isVisible(), await button.evaluate(el => el.clientWidth >= 86));
+  const caption = button.locator(".rsi-model-label");
+  assert.equal(await badge.isVisible(), await caption.isVisible());
+  if (await caption.isVisible() && await caption.innerText() === (locale === "en" ? "Choose model" : "选择模型")) {
+    assert(await caption.locator(":scope > :first-child").evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
   assert.equal(await button.getAttribute('aria-describedby'), 'rsi-team-summary');
   assert.equal(await indicator.getAttribute('aria-hidden'), 'true');
   assert(await button.evaluate(el => el.scrollWidth <= el.clientWidth + 1));

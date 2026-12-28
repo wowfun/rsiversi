@@ -5689,7 +5689,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-composer-input:is(:focus, :focus-visible) { outline: none; }
 
 .rsi-model-trigger { anchor-name: --model-trigger; max-width: 24ch; }
-.rsi-model-trigger:has(> .rsi-team-indicator:not([hidden])) > svg.rsi-icon:first-child { display: none; }
 .rsi-model-menu, .rsi-permission-menu, .rsi-preset-menu, .rsi-workspace-menu {
   position: fixed;
   width: min(320px, 100vw - 24px);
@@ -6065,7 +6064,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   }
   .rsi-composer-bar [data-action="model-options"] {
     container: model-control / inline-size;
-    flex: 0 1 20ch;
+    flex: 0 1 24ch;
     min-width: 44px;
   }
 }
@@ -6105,16 +6104,12 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-mode-receipt .rsi-icon { width: 14px; height: 14px; }
 .rsi-mode-receipt button { flex: none; margin-inline-start: auto; }
 
-@container (max-width: 420px) {
-  .rsi-composer-bar [data-action="model-options"] { flex: 0 0 auto; }
-  .rsi-composer-bar [data-action="model-options"].is-unavailable { flex: 0 1 20ch; }
-  .rsi-composer-bar [data-action="model-options"]:not(.is-unavailable) > :is(.rsi-team-badge, .rsi-model-label) { display: none; }
-  [data-action="model-options"]:not(:has(.rsi-team-indicator:not([hidden]))) > svg:first-child { display: block; }
+@container model-control (width < 12em) {
+  .rsi-team-indicator:not([hidden]) ~ :is(.rsi-team-badge, .rsi-model-label) { display: none; }
 }
-@container model-control (width < 86px) {
-  .rsi-team-badge { display: none; }
-  .rsi-model-trigger:not(:has(.rsi-team-indicator:not([hidden]))) > svg:first-child { display: block; }
-  .rsi-composer-bar .rsi-model-trigger:not(.is-unavailable) > .rsi-model-label { display: none; }
+@container model-control (width < 8em) {
+  .rsi-model-trigger > .rsi-model-label { display: none; }
+  .rsi-model-trigger:not(:has(> .rsi-team-indicator:not([hidden]))) > svg:first-child { display: block; }
 }
 @media (pointer: coarse) {
   .rsi-composer-picker > div:not([popover]) button,
