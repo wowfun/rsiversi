@@ -545,10 +545,10 @@ than deriving a second limit from the path's depth and segment representation.
 ModelIntent request evidence is an atomic Available or Unavailable package.
 Configuration, system and tools sections hold UTF-8 inline bytes or an exact
 earlier same-Session inline section reference (sequence, section, digest, length).
-References never chain. Decoded section bytes total at most 16 MiB; ordinary
-content is represented only by a bounded typed count/byte manifest. The Kernel
-separately admits at most 16 MiB new inline bytes per Turn, within its existing
-generated-byte budget. Capture checks the combined section length before hashing.
+References never chain. Each request admits at most 16 MiB of decoded section
+bytes, independent of earlier requests in the Turn. Ordinary content contributes
+only a bounded typed count/byte manifest. Capture checks the combined section
+length before hashing.
 Each inline section binds its immutable text and digest at capture or decode.
 Fact construction checks the final sequence and aggregate limits. Earlier
 direct-reference targets are checked by Kernel and grouped

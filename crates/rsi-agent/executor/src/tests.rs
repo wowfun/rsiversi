@@ -332,8 +332,7 @@ async fn host_stop_preserves_a_driver_settlement_during_the_grace_period() {
 
 #[derive(Debug, Default)]
 struct FullBeforePublish {
-    first_publish_error: Option<fn() -> TurnError>,
-    second_publish_error: Option<fn() -> TurnError>,
+    publish_error: Option<(usize, TurnError)>,
     facts: Vec<Arc<SessionFact>>,
     required_flush_seq: u64,
     durable_seq: AtomicU64,
@@ -690,15 +689,12 @@ impl TurnExecution for FullBeforePublish {
             return Err(TurnError::ShuttingDown);
         }
         let call = self.publish_calls.fetch_add(1, Ordering::SeqCst);
-        if call == 1
-            && let Some(error) = self.second_publish_error
+        if let Some((failed_call, error)) = &self.publish_error
+            && call == *failed_call
         {
-            return Err(error());
+            return Err(error.clone());
         }
         if call == 0 {
-            if let Some(error) = self.first_publish_error {
-                return Err(error());
-            }
             return Ok(PublishAttempt::FlushRequired {
                 unpublished: bodies,
             });
@@ -907,15 +903,9 @@ fn fork_checkpoint_claim(parent_session_id: SessionId) -> TurnClaim {
 async fn terminal_publication_delegates_durable_ending_to_kernel() {
     let (claim, accepted) = claim();
     let turns = FullBeforePublish {
-        first_publish_error: None,
-        second_publish_error: None,
         facts: vec![Arc::new(accepted)],
         required_flush_seq: 1,
-        durable_seq: AtomicU64::new(0),
-        publish_calls: AtomicUsize::new(0),
-        flushes: Mutex::new(Vec::new()),
-        shutdown_on_publish: false,
-        capture_tokens: None,
+        ..Default::default()
     };
     let config = ExecutorConfig {
         observe_execution: false,
@@ -943,15 +933,10 @@ async fn terminal_publication_delegates_durable_ending_to_kernel() {
 async fn terminal_publication_treats_kernel_shutdown_as_driver_stop() {
     let (claim, accepted) = claim();
     let turns = FullBeforePublish {
-        first_publish_error: None,
-        second_publish_error: None,
         facts: vec![Arc::new(accepted)],
         required_flush_seq: 1,
-        durable_seq: AtomicU64::new(0),
-        publish_calls: AtomicUsize::new(0),
-        flushes: Mutex::new(Vec::new()),
         shutdown_on_publish: true,
-        capture_tokens: None,
+        ..Default::default()
     };
     let config = ExecutorConfig {
         observe_execution: false,
@@ -987,15 +972,9 @@ async fn nonterminal_publication_flushes_the_live_tail_when_the_fold_lags() {
     )
     .unwrap();
     let turns = FullBeforePublish {
-        first_publish_error: None,
-        second_publish_error: None,
         facts: vec![Arc::new(accepted), Arc::new(later)],
         required_flush_seq: 2,
-        durable_seq: AtomicU64::new(0),
-        publish_calls: AtomicUsize::new(0),
-        flushes: Mutex::new(Vec::new()),
-        shutdown_on_publish: false,
-        capture_tokens: None,
+        ..Default::default()
     };
     let config = ExecutorConfig {
         observe_execution: false,
@@ -1029,40 +1008,18 @@ async fn nonterminal_publication_flushes_the_live_tail_when_the_fold_lags() {
 }
 
 #[tokio::test]
-async fn evidence_fallback_is_only_for_explicit_prepublication_budget_rejection() {
-    use rsi_agent_session_protocol::{EvidencePart, EvidenceUnavailable, RequestEvidence};
-    for mode in ["budget", "flush_error", "flushed_budget", "stale_prefix"] {
-        let budget = mode == "budget";
-        let after_flush = mode == "flushed_budget";
-        let (claim, accepted) = claim();
-        let turns = FullBeforePublish {
-            first_publish_error: if after_flush {
-                None
-            } else {
-                Some(if budget {
-                    || TurnError::EvidenceBudget
-                } else if mode == "stale_prefix" {
-                    || TurnError::Invalid("plugin checkpoint prefix changed".into())
-                } else {
-                    || TurnError::Flush("uncertain durable write".into())
-                })
-            },
-            second_publish_error: after_flush.then_some(|| TurnError::EvidenceBudget),
-            facts: vec![Arc::new(accepted)],
-            required_flush_seq: 0,
-            durable_seq: AtomicU64::new(0),
-            publish_calls: AtomicUsize::new(0),
-            flushes: Mutex::new(vec![]),
-            shutdown_on_publish: false,
-            capture_tokens: None,
-        };
-        let config: ExecutorConfig =
-            serde_json::from_value(serde_json::json!({"executor_id":"fixture"})).unwrap();
-        let effect = EffectId::new("same-prepared-effect").unwrap();
-        let intent = SessionFactBody::ModelIntent {
+async fn capacity_retry_preserves_the_prepared_batch_and_stops_on_publication_error() {
+    use rsi_agent_session_protocol::{EvidencePart, ModelPurpose, RequestEvidence};
+    let config: ExecutorConfig =
+        serde_json::from_value(serde_json::json!({"executor_id":"fixture"})).unwrap();
+    let (claim, accepted) = claim();
+    let effect_id = EffectId::new("same-prepared-effect").unwrap();
+    let context = rsi_ai_testkit::language_context("fixture", "fixture", "model", None, None);
+    let batch = vec![
+        SessionFactBody::ModelIntent {
             turn_id: claim.turn_id().clone(),
-            effect_id: effect.clone(),
-            purpose: rsi_agent_session_protocol::ModelPurpose::Conversation,
+            effect_id: effect_id.clone(),
+            purpose: ModelPurpose::Conversation,
             price_quote: None,
             evidence: RequestEvidence::Available {
                 configuration: EvidencePart::inline("{}".into()),
@@ -1070,58 +1027,42 @@ async fn evidence_fallback_is_only_for_explicit_prepublication_budget_rejection(
                 tools: EvidencePart::inline("[]".into()),
                 manifest: vec![],
             },
-            snapshot: PreparedCallSnapshot {
-                language_settings: None,
-                call_id: "one-prepare".into(),
-                deployment_id: "test".into(),
-                provider_family: "test".into(),
-                capability: rsi_ai_protocol::AiCapability::Language,
-                model: "model".into(),
-                protocol: "test".into(),
-                transport: "memory".into(),
-                endpoint_fingerprint: "endpoint".into(),
-                config_generation: 1,
-                credential_source: None,
-                retry_policy: rsi_ai_protocol::RetryPolicy::default(),
-            },
-        };
-        let start = SessionFactBody::ModelStarted {
+            snapshot: context.snapshot().clone(),
+        },
+        SessionFactBody::ModelStarted {
             turn_id: claim.turn_id().clone(),
-            effect_id: effect.clone(),
+            effect_id,
+        },
+    ];
+    for publish_error in [
+        None,
+        Some((0, TurnError::Flush("uncertain durable write".into()))),
+        Some((
+            0,
+            TurnError::Invalid("plugin checkpoint prefix changed".into()),
+        )),
+        Some((1, TurnError::Flush("uncertain write after flush".into()))),
+    ] {
+        let turns = FullBeforePublish {
+            publish_error,
+            facts: vec![Arc::new(accepted.clone())],
+            required_flush_seq: 1,
+            ..Default::default()
         };
         let result =
-            publish_nonterminal_with_capacity_retry(&turns, &config, &claim, vec![intent, start])
-                .await;
-        if budget || after_flush {
-            let result = result.unwrap();
-            assert_eq!(result.facts().len(), 2);
-            assert!(
-                matches!(result.facts()[1].body(), SessionFactBody::ModelStarted { turn_id, effect_id }
-                if turn_id == claim.turn_id() && effect_id == &effect)
-            );
-            assert!(
-                matches!(result.facts()[0].body(),SessionFactBody::ModelIntent {effect_id,snapshot,evidence:RequestEvidence::Unavailable {reason:EvidenceUnavailable::Budget},..} if effect_id==&effect && snapshot.call_id=="one-prepare")
-            );
-            assert_eq!(
-                turns.publish_calls.load(Ordering::SeqCst),
-                if after_flush { 3 } else { 2 }
-            );
+            publish_nonterminal_with_capacity_retry(&turns, &config, &claim, batch.clone()).await;
+        let calls = if let Some((call, expected)) = turns.publish_error {
+            assert_eq!(result.unwrap_err(), expected);
+            call + 1
         } else {
-            if mode == "stale_prefix" {
-                assert!(
-                    matches!(result, Err(TurnError::Invalid(message)) if message == "plugin checkpoint prefix changed")
-                );
-            } else {
-                assert!(matches!(result, Err(TurnError::Flush(_))));
-            }
-            assert_eq!(
-                turns.publish_calls.load(Ordering::SeqCst),
-                if after_flush { 2 } else { 1 }
-            );
-        }
+            let published = result.unwrap();
+            assert!(published.facts().iter().map(|fact| fact.body()).eq(&batch));
+            2
+        };
+        assert_eq!(turns.publish_calls.load(Ordering::SeqCst), calls);
         assert_eq!(
             *turns.flushes.lock().unwrap(),
-            if after_flush { vec![1] } else { vec![] }
+            if calls == 2 { vec![1] } else { vec![] }
         );
     }
 }
@@ -1553,15 +1494,8 @@ pub(super) fn context_pin_with_tools(
 fn a_rejected_tool_origin_cannot_construct_external_execution_authority() {
     let (claim, accepted) = claim();
     let turns = FullBeforePublish {
-        first_publish_error: None,
-        second_publish_error: None,
         facts: vec![Arc::new(accepted)],
-        required_flush_seq: 0,
-        durable_seq: AtomicU64::new(0),
-        publish_calls: AtomicUsize::new(0),
-        flushes: Mutex::new(vec![]),
-        shutdown_on_publish: false,
-        capture_tokens: None,
+        ..Default::default()
     };
     let effect = EffectId::new("unauthenticated-tool").unwrap();
     assert!(turns.tool_caller(&claim, &effect).is_err());

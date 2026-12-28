@@ -2370,9 +2370,6 @@ pub enum TurnError {
     /// Automatic work was deferred because the Session subtree is not idle.
     #[error("Session is busy; automatic work was not admitted")]
     SessionBusy,
-    /// Only optional request evidence exceeds a budget, before any publication.
-    #[error("optional request evidence exceeds the remaining prepublication byte budget")]
-    EvidenceBudget,
     /// The exact live continuation owner or guarded state is no longer available.
     #[error("automatic continuation is disarmed")]
     ContinuationDisarmed,

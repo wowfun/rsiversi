@@ -192,10 +192,12 @@ finalizer failure and timeout yield Unsettled. This is process-local evidence,
 independent of terminal durability and optional checkpoint maintenance; it does
 not certify arbitrary work outside the registered effect owners.
 
-Request evidence is extracted from the single semantic LanguageRequest supplied
-to Prepare, the language profile used to build it, and the actual returned snapshot.
-Capture collects system input and the content manifest in one pass and
-encodes the borrowed Tool catalog directly. Deduplication retains at most 64
+After Prepare succeeds, capture pairs the same immutable LanguageRequest and
+planning profile with the actual returned snapshot. Prepare rejection or
+cancellation before an intent preserves the Step inputs and publishes no model
+request evidence. Capture collects system input and the content manifest in one
+pass and encodes the borrowed controls and Tool catalog before locking the
+deduplication cache. Deduplication retains at most 64
 entries across sessions. Sections of at most 64 KiB retain their exact text
 to skip recomputing the digest on an exact match. A reference reuses the
 same allocation. Larger sections retain only metadata. Eviction leaves
@@ -206,11 +208,12 @@ evidence metadata, in which case the next request retains those sections inline.
 Capture derives digests from its owned
 text and builds a sorted manifest from validated LanguageRequest values; the
 request-content count bound is checked against the manifest limit at compile time.
-Capture enforces the per-request evidence capacity before publication, recording
-Unavailable when the optional package cannot fit. Fact construction validates
-the package and Kernel validates exact references. A capacity flush commits only
-the preceding prefix and leaves the returned batch unpublished. Failed or
-uncertain publication never authorizes another Prepare.
+Capture enforces the [per-request evidence capacity](../session-protocol/README.md)
+before publication, recording Unavailable when the optional package cannot fit.
+Fact construction validates the package and Kernel validates exact references.
+Only an explicit capacity refusal returns an unpublished batch. The Executor
+flushes the preceding prefix and retries that batch unchanged once. Publication
+errors propagate without replacing evidence or repeating Prepare.
 
 The executor and manual compaction move normalized language events into the
 [attempt builder](../session-protocol/README.md). Invalid stream transitions settle
@@ -461,45 +464,25 @@ the Tool, is published and retired through the normal exact-identity path before
 that terminal; cancellation does not discard already-confirmed external effects.
 This applies to new starts and retained-result recovery. Parallel started calls
 settle concurrently. Cancellation does not authorize another Tool or model call.
-Executor shutdown and the Turn's elapsed budget still interrupt this wait.
+Executor shutdown interrupts this wait.
 If the Tool does not settle within the window, the cancelled Turn can end without
 a result and its existing bounded background retirement retains the generation;
 neither the terminal nor a later retirement is proof of a recorded Tool result.
 The cancellation command acknowledges the durable request independently of this
 settlement window.
 
-The immutable session settings supply the mandatory elapsed, provider, Tool,
-generated-Fact, and generated-byte budget. Tool start also receives a typed
-optional-evidence allowance: generated-byte maximum divided by eight and then
-by the Tool-call maximum. Across all admitted calls optional evidence therefore
-uses at most one eighth of that frozen Turn allowance; mandatory result ledgers
-and framing still count against normal publication admission. The elapsed deadline bounds the
-complete driver future, including provider preparation and Media import; it
-drops a non-cooperative caller future at expiry while effect owners retain any
-separately documented blocking-task cleanup. An already-terminal drive result
-wins when it becomes ready in the same scheduler poll as the elapsed deadline;
-the deadline only replaces a drive that actually stopped on cancellation. An
-admitted Tool identity is
-tracked outside that dropped future; after elapsed terminal durability, the
-executor transfers settlement to a bounded background retirement task, so an
-uncooperative Tool cannot block the single claim loop. Settlement commits the
-retained result; executor shutdown or `retained_tool_wait_ms` expiry drops the
-task's exact generation pin without claiming that arbitrary Tool code stopped.
-Recovery registers a durable `ToolStarted` identity and its resident generation
-pin in the same tracker before awaiting the retained result, so an inherited
-elapsed deadline cannot retire that generation or lose the identity while the
-Tool is still settling.
-Other exhaustion paths stop
-further admission and then persist a typed exhaustion marker plus the sole
-terminal outcome. If a settled Tool result cannot be published because that
-publication crosses a budget, the executor retains that first publication
-failure but still attempts every later already-settled sibling in source order;
-a successful sibling is published and committed before the first failure is
-propagated. The failed result's retained identity is committed only after the
-terminal prefix is durable. Retirement runs in an owned task: observing the
-durable terminal does not join that task or guarantee the retained slot is already
-absent. After a terminal prefix becomes durable, the
-turn driver submits a bounded checkpoint request. A single owned background
+The Executor tracks each admitted Tool identity and its generation outside the
+drive future. Recovery registers a durable `ToolStarted` identity in the same
+tracker before awaiting its retained result. If publication fails, the Executor
+still attempts later settled siblings in source order before propagating the
+first failure. After terminal durability, bounded background tasks retire
+remaining tracked results. Settlement commits the retained result. Executor
+shutdown or `retained_tool_wait_ms` expiry releases the task's generation pin
+without certifying that arbitrary Tool code stopped. Observing a durable
+terminal does not guarantee retirement has finished.
+
+After a terminal prefix becomes durable, the turn driver submits a bounded
+checkpoint request. A single owned background
 writer coalesces the latest request per Session while preserving FIFO across
 Sessions. After restoring the last valid cache or seeding inherited history,
 the writer requests local canonical Facts only when the combined new history
@@ -602,8 +585,7 @@ substitutes a current provider or retries a request under different authority.
 
 A Turn has no cumulative execution allowance. A failed transient DeepSeek language attempt
 may be regenerated according to its frozen retry policy, independently of the
-truthful dispatch status; no incomplete attempt authorizes Tool calls. Tool
-optional evidence has an independent per-call limit, defaulting to 32 KiB.
+truthful dispatch status. No incomplete attempt authorizes Tool calls.
 
 `optional_tool_evidence_bytes` independently limits optional evidence for each Tool call (default 32 KiB, configurable from 0 through 1 MiB). Zero omits optional evidence; mandatory result identity and lifecycle facts remain required.
 

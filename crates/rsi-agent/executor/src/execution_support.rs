@@ -106,34 +106,24 @@ pub(super) async fn publish_nonterminal_with_capacity_retry(
     turns: &dyn TurnExecution,
     config: &ExecutorConfig,
     claim: &TurnClaim,
-    mut bodies: Vec<SessionFactBody>,
+    bodies: Vec<SessionFactBody>,
 ) -> rsi_agent_turn_protocol::Result<rsi_agent_turn_protocol::PublishedFacts> {
-    let mut flushed = false;
-    loop {
-        let fallback = evidence::budget_fallback(&bodies);
-        match turns.publish(claim, bodies).await {
-            Ok(PublishAttempt::Published(facts)) => return Ok(facts),
-            Ok(PublishAttempt::FlushRequired { unpublished }) if !flushed => {
-                let tail = live_tail(turns, claim).await?;
-                if tail == 0 {
-                    return Err(TurnError::Invariant(
-                        "Fact publication requires a nonempty flushable prefix".into(),
-                    ));
-                }
-                flush_execution_prefix(turns, config, claim, tail).await?;
-                flushed = true;
-                bodies = unpublished;
-            }
-            Ok(PublishAttempt::FlushRequired { .. }) => {
-                return Err(TurnError::Invariant(
-                    "Fact publication remained full after its durable flush".into(),
-                ));
-            }
-            Err(TurnError::EvidenceBudget) if fallback.is_some() => {
-                bodies = fallback.expect("available evidence has a bounded replacement");
-            }
-            Err(error) => return Err(error),
-        }
+    let unpublished = match turns.publish(claim, bodies).await? {
+        PublishAttempt::Published(facts) => return Ok(facts),
+        PublishAttempt::FlushRequired { unpublished } => unpublished,
+    };
+    let tail = live_tail(turns, claim).await?;
+    if tail == 0 {
+        return Err(TurnError::Invariant(
+            "Fact publication requires a nonempty flushable prefix".into(),
+        ));
+    }
+    flush_execution_prefix(turns, config, claim, tail).await?;
+    match turns.publish(claim, unpublished).await? {
+        PublishAttempt::Published(facts) => Ok(facts),
+        PublishAttempt::FlushRequired { .. } => Err(TurnError::Invariant(
+            "Fact publication remained full after its durable flush".into(),
+        )),
     }
 }
 

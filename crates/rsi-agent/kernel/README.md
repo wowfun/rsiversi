@@ -273,13 +273,13 @@ An active effect's map key is its sole in-memory identity. Transitions still
 require that key, the matching effect kind and the expected started state;
 model purpose, Tool result identity and image ordering remain separate checks.
 
-Fact publication prepares its sealed receipt before reserving process capacity
-or mutating the live Session. Only complete acceptance exposes that receipt;
-capacity refusal returns the unpublished bodies without exposing a receipt.
+Fact publication reserves process capacity before sealing its receipt and
+installing the staged Turn. Only complete acceptance exposes that receipt.
+Session capacity refusal returns the unpublished bodies unchanged.
 
 Mixed domain commits cannot append these records or terminal Facts. Rejection leaves
-all staged Facts and domain revisions unchanged. Request evidence has a 16 MiB
-per-package capacity; repeated requests do not consume a cumulative Turn budget.
+all staged Facts and domain revisions unchanged. Request evidence follows the
+[Session protocol's per-request capacity](../session-protocol/README.md).
 
 Claim issuance validates the execution binding and claim horizon before consuming
 the queue entry or installing an executor owner. An invalid binding quarantines that Session, reports a permanent observation
@@ -311,12 +311,6 @@ Evidence reference admission retains at most 1,024 original digest descriptors
 per Kernel, keyed by Session and Fact sequence. Cache misses read the immutable
 original through the Store protocol resolver. Recovery uses a separate bounded
 cache while loading unfinished Turns; eviction only causes another validated read.
-
-Generated-byte admission charges the whole staged Fact batch and, for mixed
-domain commits, its control record. A generated-byte rejection of a batch with
-available request evidence returns prepublication `EvidenceBudget`; replacing
-that optional evidence is still subject to every ordinary budget. Other budget
-dimensions retain their own errors. Rejection publishes no part of the batch.
 
 The current-Turn Jobs read port relays an Executor-published weak status source.
 It authenticates publication against the exact claim and validates the active

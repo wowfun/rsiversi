@@ -15,9 +15,9 @@ const _: () = assert!(
         <= rsi_agent_session_protocol::MAXIMUM_EVIDENCE_CONTENT_COUNT
 );
 
-/// The sole built semantic request contributes these sections before it moves into Prepare.
+/// Capture uses the same immutable request that Prepare accepted.
 pub(super) struct Capture {
-    configuration: Value,
+    configuration: String,
     system: String,
     tools: String,
     manifest: Vec<EvidenceContentCount>,
@@ -26,13 +26,49 @@ impl Capture {
     pub(super) fn new(
         request: &LanguageRequest,
         profile: &rsi_ai_protocol::LanguageProfile,
+        snapshot: &PreparedCallSnapshot,
     ) -> std::result::Result<Self, DriveFailure> {
+        #[derive(serde::Serialize)]
+        struct Prepared<'a> {
+            deployment: &'a str,
+            model: &'a str,
+            endpoint_fingerprint: &'a str,
+            provider_family: &'a str,
+            protocol: &'a str,
+            transport: &'a str,
+            config_generation: u64,
+            language_settings: Option<&'a rsi_ai_protocol::PreparedLanguageSettings>,
+        }
+        #[derive(serde::Serialize)]
+        struct Configuration<'a> {
+            settings: &'a rsi_ai_protocol::LanguageSettings,
+            response_format: &'a rsi_ai_protocol::ResponseFormat,
+            extensions: &'a [rsi_ai_protocol::ProviderExtension],
+            language_profile: &'a rsi_ai_protocol::LanguageProfile,
+            prepared: Prepared<'a>,
+        }
         #[derive(serde::Serialize)]
         struct Catalog<'a> {
             definitions: &'a [rsi_ai_protocol::ToolDefinition],
             hosted: &'a [rsi_ai_protocol::HostedTool],
             choice: &'a rsi_ai_protocol::ToolChoice,
         }
+        let configuration = Configuration {
+            settings: request.settings(),
+            response_format: request.response_format(),
+            extensions: request.extensions(),
+            language_profile: profile,
+            prepared: Prepared {
+                deployment: &snapshot.deployment_id,
+                model: &snapshot.model,
+                endpoint_fingerprint: &snapshot.endpoint_fingerprint,
+                provider_family: &snapshot.provider_family,
+                protocol: &snapshot.protocol,
+                transport: &snapshot.transport,
+                config_generation: snapshot.config_generation,
+                language_settings: snapshot.language_settings.as_ref(),
+            },
+        };
         let tools = Catalog {
             definitions: request.tools(),
             hosted: request.hosted_tools(),
@@ -51,10 +87,11 @@ impl Capture {
             }
         }
         Ok(Self {
-            configuration: serde_json::json!({
-                "settings":request.settings(), "response_format":request.response_format(),
-                "extensions":request.extensions(), "language_profile":profile
-            }),
+            configuration: rsi_counters::observe!(
+                Serialization,
+                serde_json::to_string(&configuration)
+            )
+            .map_err(fatal)?,
             system: rsi_counters::observe!(Serialization, serde_json::to_string(&system))
                 .map_err(fatal)?,
             tools: rsi_counters::observe!(Serialization, serde_json::to_string(&tools))
@@ -67,57 +104,26 @@ impl Capture {
     }
     pub(super) fn finish(
         self,
-        snapshot: &PreparedCallSnapshot,
-    ) -> std::result::Result<RequestEvidence, DriveFailure> {
-        self.finish_inner(snapshot, None)
-    }
-    pub(super) fn finish_with_cache(
-        self,
-        snapshot: &PreparedCallSnapshot,
-        session: &SessionId,
-        cache: &mut EvidenceCache,
-    ) -> std::result::Result<RequestEvidence, DriveFailure> {
-        self.finish_inner(snapshot, Some((session, cache)))
-    }
-    fn finish_inner(
-        mut self,
-        snapshot: &PreparedCallSnapshot,
-        cache: Option<(&SessionId, &mut EvidenceCache)>,
-    ) -> std::result::Result<RequestEvidence, DriveFailure> {
-        self.configuration["prepared"] = serde_json::json!({
-            "deployment":snapshot.deployment_id,"model":snapshot.model,"endpoint_fingerprint":snapshot.endpoint_fingerprint,
-            "provider_family":snapshot.provider_family,"protocol":snapshot.protocol,"transport":snapshot.transport,
-            "config_generation":snapshot.config_generation,"language_settings":snapshot.language_settings,
-        });
-        let configuration =
-            rsi_counters::observe!(Serialization, serde_json::to_string(&self.configuration))
-                .map_err(fatal)?;
+        mut cache: Option<(&SessionId, &mut EvidenceCache)>,
+    ) -> RequestEvidence {
         rsi_counters::observe!(Budgets);
-        if configuration.len() + self.system.len() + self.tools.len()
+        if self.configuration.len() + self.system.len() + self.tools.len()
             > rsi_agent_session_protocol::MAXIMUM_REQUEST_EVIDENCE_BYTES
         {
-            return Ok(RequestEvidence::Unavailable {
+            return RequestEvidence::Unavailable {
                 reason: EvidenceUnavailable::Budget,
-            });
+            };
         }
-        if let Some((session, cache)) = cache {
-            return Ok(RequestEvidence::Available {
-                configuration: cache.resolve_text(
-                    session,
-                    EvidenceSection::Configuration,
-                    configuration,
-                ),
-                system: cache.resolve_text(session, EvidenceSection::System, self.system),
-                tools: cache.resolve_text(session, EvidenceSection::Tools, self.tools),
-                manifest: self.manifest,
-            });
-        }
-        Ok(RequestEvidence::Available {
-            configuration: EvidencePart::inline(configuration),
-            system: EvidencePart::inline(self.system),
-            tools: EvidencePart::inline(self.tools),
+        let mut resolve = |section, text| match cache.as_mut() {
+            Some((session, cache)) => cache.resolve_text(session, section, text),
+            None => EvidencePart::inline(text),
+        };
+        RequestEvidence::Available {
+            configuration: resolve(EvidenceSection::Configuration, self.configuration),
+            system: resolve(EvidenceSection::System, self.system),
+            tools: resolve(EvidenceSection::Tools, self.tools),
             manifest: self.manifest,
-        })
+        }
     }
 }
 
@@ -284,40 +290,76 @@ impl EvidenceCache {
     }
 }
 
-pub(super) fn budget_fallback(bodies: &[SessionFactBody]) -> Option<Vec<SessionFactBody>> {
-    let [
-        SessionFactBody::ModelIntent {
-            turn_id,
-            effect_id,
-            snapshot,
-            purpose,
-            price_quote,
-            evidence: RequestEvidence::Available { .. },
-        },
-        tail @ ..,
-    ] = bodies
-    else {
-        return None;
-    };
-    Some(
-        std::iter::once(SessionFactBody::ModelIntent {
-            turn_id: turn_id.clone(),
-            effect_id: effect_id.clone(),
-            snapshot: snapshot.clone(),
-            purpose: purpose.clone(),
-            price_quote: price_quote.clone(),
-            evidence: RequestEvidence::Unavailable {
-                reason: EvidenceUnavailable::Budget,
-            },
-        })
-        .chain(tail.iter().cloned())
-        .collect(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_binds_the_exact_request_controls_and_prepared_metadata() {
+        use rsi_ai_protocol::{
+            LanguageSettings, PreparedLanguageSettings, ProviderExtension, ResponseFormat,
+        };
+        let profile = crate::tests::context_test_profile();
+        let request = LanguageRequest::new(vec![
+            rsi_ai_protocol::Message::user(vec![MessageContent::Text { text: "x".into() }])
+                .unwrap(),
+        ])
+        .unwrap()
+        .with_settings(
+            LanguageSettings::default()
+                .with_sampling(Some(0.1), Some(0.5))
+                .unwrap()
+                .with_seed(i64::MAX),
+        )
+        .unwrap()
+        .with_response_format(ResponseFormat::JsonSchema {
+            name: "summary".into(),
+            description: None,
+            schema: serde_json::json!({"type":"object","properties":{"title":{"type":"string"}}}),
+            strict: true,
+        })
+        .unwrap()
+        .with_extensions(vec![
+            ProviderExtension::new("fixture", 1, serde_json::json!({"z":"δ","a":"line\nbreak"}))
+                .unwrap(),
+        ])
+        .unwrap();
+        let mut snapshot =
+            rsi_ai_testkit::language_context("fixture", "fixture", "model", None, None)
+                .snapshot()
+                .clone();
+        snapshot.language_settings = Some(PreparedLanguageSettings {
+            requested_reasoning_effort: None,
+            effective_reasoning_effort: None,
+            profile: profile
+                .clone()
+                .with_default_output_tokens(Some(1_000))
+                .unwrap(),
+        });
+        let expected = serde_json::json!({
+            "settings": request.settings(),
+            "response_format": request.response_format(),
+            "extensions": request.extensions(),
+            "language_profile": profile,
+            "prepared": {
+                "deployment": snapshot.deployment_id,
+                "model": snapshot.model,
+                "endpoint_fingerprint": snapshot.endpoint_fingerprint,
+                "provider_family": snapshot.provider_family,
+                "protocol": snapshot.protocol,
+                "transport": snapshot.transport,
+                "config_generation": snapshot.config_generation,
+                "language_settings": snapshot.language_settings,
+            },
+        });
+        let evidence = Capture::new(&request, &profile, &snapshot)
+            .unwrap()
+            .finish(None);
+        assert_eq!(
+            evidence.part(EvidenceSection::Configuration),
+            Some(&EvidencePart::inline(expected.to_string())),
+        );
+    }
 
     #[test]
     fn inter_session_eviction_keeps_missing_sections_inline_and_repopulates_them() {
@@ -337,7 +379,12 @@ mod tests {
                 rsi_ai_protocol::ToolChoice::Auto,
             )
             .unwrap();
-        let capture = Capture::new(&request, &crate::tests::context_test_profile()).unwrap();
+        let capture = Capture::new(
+            &request,
+            &crate::tests::context_test_profile(),
+            context.snapshot(),
+        )
+        .unwrap();
         assert_eq!(
             capture.tools,
             serde_json::json!({
@@ -347,7 +394,7 @@ mod tests {
             })
             .to_string()
         );
-        let evidence = capture.finish(context.snapshot()).unwrap();
+        let evidence = capture.finish(None);
         let intent = |seq, evidence| {
             SessionFact::new(
                 seq,
@@ -418,15 +465,14 @@ mod tests {
 
     #[test]
     fn oversized_optional_evidence_is_omitted_at_capture() {
-        let context = rsi_ai_testkit::language_context("fixture", "fixture", "model", None, None);
         let capture = Capture {
-            configuration: serde_json::json!({}),
+            configuration: "{}".into(),
             system: "s".repeat(rsi_agent_session_protocol::MAXIMUM_REQUEST_EVIDENCE_BYTES),
             tools: "[]".into(),
             manifest: vec![],
         };
         assert_eq!(
-            capture.finish(context.snapshot()).unwrap(),
+            capture.finish(None),
             RequestEvidence::Unavailable {
                 reason: EvidenceUnavailable::Budget
             }
@@ -451,7 +497,13 @@ mod tests {
             .min(rsi_ai_protocol::MAX_MESSAGES);
         assert!(LanguageRequest::new(vec![message.clone(); max_admitted_messages + 1]).is_err());
         let request = LanguageRequest::new(vec![message; max_admitted_messages]).unwrap();
-        let capture = Capture::new(&request, &crate::tests::context_test_profile()).unwrap();
+        let context = rsi_ai_testkit::language_context("fixture", "fixture", "model", None, None);
+        let capture = Capture::new(
+            &request,
+            &crate::tests::context_test_profile(),
+            context.snapshot(),
+        )
+        .unwrap();
         assert_eq!(capture.manifest.len(), 1);
         assert_eq!(
             capture.manifest[0].count as usize,

@@ -1912,9 +1912,20 @@ async fn preparation_uses_the_next_effect_or_terminal_durability_barrier() {
             }
         )));
         // PreparedScript::start independently checks the durable intent/start prefix.
+        let started = matches!(exit, PreparationExit::Start);
+        let intents = facts
+            .iter()
+            .filter(|fact| matches!(fact.body(), SessionFactBody::ModelIntent { .. }));
+        assert_eq!(intents.count(), usize::from(started));
+        assert_eq!(
+            facts
+                .iter()
+                .any(|fact| matches!(fact.body(), SessionFactBody::ModelStarted { .. })),
+            started
+        );
         assert_eq!(
             language.starts.load(Ordering::Acquire),
-            usize::from(matches!(exit, PreparationExit::Start))
+            usize::from(started)
         );
         assert!(callbacks.dispose().await.is_clean());
         stack.dispose(language_fiber, executor).await;

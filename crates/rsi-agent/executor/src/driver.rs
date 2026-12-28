@@ -905,7 +905,7 @@ impl Driver {
 
     #[allow(clippy::too_many_arguments)]
     // One attempt binds the resident generation to its durable fold, model, retry ordinal, and cancellation fences.
-    #[allow(clippy::too_many_lines)] // Prepared settings, optional evidence fallback and dispatch share one effect transaction.
+    #[allow(clippy::too_many_lines)] // Prepared settings, request evidence and dispatch share one effect transaction.
     pub(super) async fn run_model_effect(
         &self,
         claim: &TurnClaim,
@@ -954,11 +954,10 @@ impl Driver {
             purpose,
             rsi_agent_session_protocol::ModelPurpose::Conversation
         ) && request.fit_output_cap(profile);
-        let capture = evidence::Capture::new(&request, profile)?;
         let prepared_result = tokio::select! { biased;
             () = stop.cancelled() => return Err(DriveFailure::Stopped),
             () = cancellation.cancelled() => return Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
-            result = self.language.prepare_for(selection.model.clone(), request, origin.clone()) => result,
+            result = self.language.prepare_for(selection.model.clone(), request.clone(), origin.clone()) => result,
         };
         let prepared = match prepared_result {
             Ok(prepared) => prepared,
@@ -970,7 +969,9 @@ impl Driver {
             }
             Err(error) => return Err(ai_failure(&error)),
         };
-        let snapshot = prepared.snapshot().clone();
+        let snapshot = prepared.snapshot();
+        let capture = evidence::Capture::new(&request, profile, snapshot)?;
+        drop(request);
         let (effect_id, retry_attempt) = match slot {
             AttemptSlot::Scheduled(retry) => (retry.effect_id.clone(), Some(retry.number)),
             AttemptSlot::First => (next_effect_id().map_err(fatal)?, Some(0)),
@@ -991,7 +992,7 @@ impl Driver {
                 .evidence
                 .lock()
                 .map_err(|_| fatal("evidence cache lock poisoned"))?;
-            capture.finish_with_cache(&snapshot, claim.session_id(), &mut cache)?
+            capture.finish(Some((claim.session_id(), &mut cache)))
         };
         let intent = self
             .publish_durable(
@@ -1004,9 +1005,9 @@ impl Driver {
                             .header()
                             .settings()
                             .pricing()
-                            .resolve(&snapshot)
+                            .resolve(snapshot)
                             .cloned(),
-                        purpose: purpose.clone(),
+                        purpose,
                         turn_id: claim.turn_id().clone(),
                         effect_id: effect_id.clone(),
                         snapshot: snapshot.clone(),
@@ -1019,13 +1020,17 @@ impl Driver {
             )
             .await?;
 
+        let first = intent.facts().first().expect("model intent precedes start");
+        let SessionFactBody::ModelIntent {
+            snapshot, purpose, ..
+        } = first.body()
+        else {
+            return Err(fatal("model publication omitted its prepared intent"));
+        };
         self.evidence
             .lock()
             .map_err(|_| fatal("evidence cache lock poisoned"))?
-            .observe(
-                claim.session_id(),
-                intent.facts().first().expect("model intent precedes start"),
-            );
+            .observe(claim.session_id(), first);
         live.started().map_err(fatal)?;
 
         let result = self
@@ -1037,7 +1042,7 @@ impl Driver {
                     purpose: purpose.event_purpose(),
                     claim,
                     effect_id: &effect_id,
-                    snapshot: &snapshot,
+                    snapshot,
                     retry_attempt,
                     lowered_cap,
                     cancellation,

@@ -274,9 +274,7 @@ fn turn_outcome(error: &rsi_agent_turn_protocol::TurnError) -> CheckpointFailure
     match error {
         TurnError::Capacity => CheckpointFailure::Capacity,
         TurnError::Cancelled => CheckpointFailure::Cancelled,
-        TurnError::StaleClaim | TurnError::ShuttingDown | TurnError::EvidenceBudget => {
-            CheckpointFailure::Declined
-        }
+        TurnError::StaleClaim | TurnError::ShuttingDown => CheckpointFailure::Declined,
         TurnError::Store(_) | TurnError::Flush(_) => CheckpointFailure::Storage,
         _ => CheckpointFailure::Invalid,
     }
@@ -428,14 +426,13 @@ pub(super) async fn read_checkpoint(
 mod tests {
     use super::*;
     #[test]
-    fn bounded_evidence_refusal_is_a_decline() {
-        assert_eq!(
-            turn_outcome(&rsi_agent_turn_protocol::TurnError::EvidenceBudget),
-            CheckpointFailure::Declined
-        );
+    fn lost_checkpoint_authority_is_a_decline() {
+        for error in [TurnError::StaleClaim, TurnError::ShuttingDown] {
+            assert_eq!(turn_outcome(&error), CheckpointFailure::Declined);
+        }
     }
     use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings, SessionHeader, TurnId};
-    use rsi_agent_turn_protocol::TurnClaimIssuer;
+    use rsi_agent_turn_protocol::{TurnClaimIssuer, TurnError};
     use rsi_ai_protocol::ModelRef;
     use rsi_sandbox::SandboxMode;
 

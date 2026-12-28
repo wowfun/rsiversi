@@ -177,17 +177,19 @@ impl ManualCompactor for Driver {
                 "Restore the archived Session before compacting its history.",
             ));
         }
-        let capture = evidence::Capture::new(&planned.request, &profile).map_err(drive_error)?;
         let prepared = tokio::select! { biased;
             () = cancel.cancelled() => return Ok(CompactionOutcome::Interrupted),
             () = self.stopped.cancelled() => return Ok(CompactionOutcome::Interrupted),
-            result = self.language.prepare_for(model.model, planned.request, rsi_ai_protocol::LanguageCallOrigin {
+            result = self.language.prepare_for(model.model, planned.request.clone(), rsi_ai_protocol::LanguageCallOrigin {
                 tool_replay: None,
                 active_session: true, session_id: Some(fold.header().session_id().to_string()), purpose: Some("compaction".to_owned()),
             }) => result.map_err(invalid)?,
         };
         let snapshot = prepared.snapshot().clone();
-        let evidence = capture.finish(&snapshot).map_err(drive_error)?;
+        let evidence = evidence::Capture::new(&planned.request, &profile, &snapshot)
+            .map_err(drive_error)?
+            .finish(None);
+        drop(planned.request);
         let quote = fold
             .header()
             .settings()
@@ -294,18 +296,19 @@ impl ManualCompactor for Driver {
                 "Restore the archived Session before compacting its history.",
             ));
         }
-        let capture =
-            evidence::Capture::new(&planned.request, &options.profile).map_err(drive_error)?;
         let prepared = tokio::select! { biased;
             () = cancel.cancelled() => return Err(invalid("Turn cancelled")),
             () = self.stopped.cancelled() => return Err(TurnError::ShuttingDown),
-            result = self.language.prepare_for(model.model, planned.request, rsi_ai_protocol::LanguageCallOrigin {
+            result = self.language.prepare_for(model.model, planned.request.clone(), rsi_ai_protocol::LanguageCallOrigin {
                 tool_replay: None,
                 active_session: true, session_id: Some(session.to_string()), purpose: Some("compaction".to_owned()),
             }) => result.map_err(invalid)?,
         };
         let snapshot = prepared.snapshot().clone();
-        let evidence = capture.finish(&snapshot).map_err(drive_error)?;
+        let evidence = evidence::Capture::new(&planned.request, &options.profile, &snapshot)
+            .map_err(drive_error)?
+            .finish(None);
+        drop(planned.request);
         let price_quote = claim
             .header()
             .settings()
