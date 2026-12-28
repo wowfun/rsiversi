@@ -23,16 +23,13 @@ import { layoutSession, loadLegacyParser, retainFileNavigator } from "../models/
 import type { SessionObservations } from "../models/session-observations.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { createDirectoryListing, type DirectoryState, type TreeEntry } from "../models/directory-listing.ts";
-import { completeWorkspacePaths, sessionFileUrl, workspaceFiles } from "../models/workspace-files.ts";
+import { completeWorkspacePaths, sessionFileUrl, workspaceFiles, type PreviewRead } from "../models/workspace-files.ts";
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { renderPatch } from "./review-lines.ts";
 
-interface Preview extends PackedDocument {
-  mime: string;
-  bytes: Uint8Array<ArrayBuffer>;
+interface Preview extends PreviewRead, PackedDocument {
   format?: string;
   parser?: Blob;
-  changing?: boolean;
 }
 
 function parentDirOf(relPath: string): string {
@@ -108,7 +105,7 @@ export function mountWorkspaceFiles(
   let documentView: ReturnType<typeof mountDocument> | undefined;
   let reader: {abort():void; displayed:boolean} | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
-  let retained: Preview | undefined;
+  let retained: PreviewRead | undefined;
   type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>; receive?: (event: MessageEvent) => void};
   let viewerFrame: Frame | undefined;
   let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer; suspended?:SourcePosition} | undefined;
@@ -398,7 +395,7 @@ export function mountWorkspaceFiles(
   async function readPreview({path,textPath}: WorkspaceFileSelection, controls: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<Preview> {
     const {format, image, kind:viewerKind} = controls;
     const opening = observePreview(signal);
-    const file = files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
+    const file = retained ?? files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
     const [reply,parser] = format === "xls"
       ? await Promise.all([file,loadLegacyParser(t("files.parserUnavailable"))])
       : [await file];
@@ -406,11 +403,8 @@ export function mountWorkspaceFiles(
     const packed = viewerKind === "markdown" || viewerKind === "html"
       ? packDocument(doc,viewerKind,textPath,reply.bytes,fileBytes,signal)
       : undefined;
-    const entry = {...reply, format, parser, ...packed};
-    if (previewWatch && !reply.changing && !packed?.markdown?.prepare && !packed?.linked && reply.bytes.byteLength <= 16 * 1024 * 1024) {
-      retained = entry;
-    }
-    return entry;
+    if (previewWatch && !reply.changing && reply.bytes.byteLength <= 16 * 1024 * 1024) retained = reply;
+    return {...reply, format, parser, ...packed};
   }
 
   function display(entry: Preview, file: WorkspaceFileSelection, frame?: HTMLIFrameElement) {
@@ -438,7 +432,6 @@ export function mountWorkspaceFiles(
       renderer.render({...payload,renderPatch,layoutSession,restore});
       host.dataset.previewName = file.name;
       if (entry.format === "pdf" || entry.format === "xlsx") retained = undefined;
-      else if (retained?.markdown) retained = {bytes:entry.bytes, mime:entry.mime};
     }
     previewStatus.hidden = !entry.changing;
     if (entry.changing) previewStatus.textContent = t("files.changing");
@@ -490,7 +483,7 @@ export function mountWorkspaceFiles(
     }
     const view = controls.kind === "html" || controls.format === "xls" ? ensureFrame() : undefined;
     const task = createBoundedPreviewTask(async signal => {
-      const read = retained ?? readPreview(selected, controls, signal);
+      const read = readPreview(selected, controls, signal);
       const pending = view ? view.pending : !inlineView && import("../../viewers/local-preview.js" as string);
       if (!pending) return read;
       const [entry, module] = await Promise.all([read, pending]);

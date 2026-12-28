@@ -407,6 +407,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     its path unwatched. Selecting a file twice during one read must display its contents with
     one request. Repeated selection of a cached file must update the
     viewer title once. A failed read must be retryable from the navigator.
+    When an XLS frame times out and Files closes, Retry must load the
+    parser again while reusing the still watched workbook bytes.
     Synthetic streaming replies exercise blank reasoning, completed preview
     lines, keyboard disclosure, corrected content and focus through settlement
     on narrow and wide screens. Measure the fixed preset label at conversation

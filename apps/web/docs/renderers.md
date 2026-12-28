@@ -892,9 +892,11 @@ and enforce the complete client composition contract:
     even if a viewer import cannot itself be interrupted. Mount the
     inline renderer only after both its module and the file arrive for
     the current request. A timeout releases an unready watch, discards a
-    stalled frame and offers a retry. A completed, watched read within
-    the retention limit remains usable for that retry. An
-    invalidation still forces a new read. Showing an already loaded,
+    stalled frame and offers a retry. The watched-file cache holds the
+    raw read within its retention limit. Retry can reuse those bytes
+    after the last navigator has released the XLS parser. Resolve parser
+    and renderer data separately for each use. An invalidation still
+    forces a new read. Showing an already loaded,
     watched tab needs no deadline. Loading feedback is deferred by 80 ms.
     A file selection carries its exact path byte key for reads and one
     workspace-relative UTF-8 spelling for display, linked assets, watches

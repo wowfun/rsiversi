@@ -11,7 +11,7 @@ interface OpeningWatch {
   readonly active: boolean;
 }
 
-interface PreviewRead {
+export interface PreviewRead {
   mime: string;
   bytes: Uint8Array<ArrayBuffer>;
   changing?: boolean;

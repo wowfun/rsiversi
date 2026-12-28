@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
@@ -1193,7 +1193,7 @@ async function checkLinkedPreview(browser, origin, locale) {
     await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
     await page.evaluate(() => {
       const env = window.__E2E__;
-      env.htmlPreviewEntry = true;
+      env.previewEntry = "notes.html";
       env.nextPreview = () => ({version:"one",body:'<h1>First</h1><script src="main.js"></script>'});
       const mux = env.controller.mux;
       const original = mux.callRaw.bind(mux);
@@ -1227,20 +1227,38 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await page.clock.install();
   await openWorkbench(page, origin);
   await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
-  const useHtmlFrame = stall === 'frame' || stall === 'changed' || stall === 'renderer';
-  const entryName = useHtmlFrame ? 'notes.html' : 'notes.txt';
+  const useFrame = !['watch','module'].includes(stall);
+  const sheet = stall === 'sheet';
+  const entryName = sheet ? 'notes.xls' : useFrame ? 'notes.html' : 'notes.txt';
   const entryPath = 'docs/' + entryName;
-  if (useHtmlFrame) await page.evaluate(() => { window.__E2E__.htmlPreviewEntry = true; });
+  await page.evaluate(name => { window.__E2E__.previewEntry = name; },entryName);
+  let parsers = 0;
+  if (sheet) {
+    page.on('request', r => { if (r.url().endsWith('/preview-xls.js')) parsers++; });
+    const sample = await readFile(new URL('../../../apps/web/test/fixtures/hidden-dimensions.xls',import.meta.url));
+    await page.evaluate(base64 => {
+      const env = window.__E2E__;
+      env.controller.mux.callRaw = async path => {
+        if (!path.endsWith('/files/read-bytes/1/read')) throw Error('Unexpected binary request ' + path);
+        env.rpcLog.push({path});
+        return {jsonText:JSON.stringify({mime:'application/vnd.ms-excel',version:'first'}),
+          binaryBytes:Uint8Array.fromBase64(base64)};
+      };
+    },sample.toString('base64'));
+  }
   await chooseConversationAction(page, 'button[data-dock-tab="files"]');
   await page.locator('.rsi-file-dir-summary').filter({hasText:'docs'}).click();
-  const reads = () => page.evaluate(() =>
-    window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/read-lines/1/read')).length);
+  const reads = () => page.evaluate(endpoint =>
+    window.__E2E__.rpcLog.filter(call => call.path.endsWith(endpoint)).length,
+    sheet ? '/files/read-bytes/1/read' : '/files/read-lines/1/read');
   const watches = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, w => w.input.path).sort());
   const blocked = Promise.withResolvers();
   if (stall === 'watch') await page.evaluate(p => { window.__E2E__.stallWatch = p; }, entryPath);
-  else await page.route(useHtmlFrame ? '**/preview-local.html' : '**/vendor/local-preview.js',
+  else await page.route(useFrame ? '**/preview-local.html' : '**/vendor/local-preview.js',
     route => blocked.resolve(route), {times:1});
+  const parserReady = sheet && page.waitForResponse('**/preview-xls.js');
   await page.getByRole('button', {name:entryName, exact:true}).click();
+  if (parserReady) await (await parserReady).finished();
   assert.deepEqual(await watches(), ['', 'docs', entryPath]);
   if (stall !== 'watch') {
     const route = await blocked.promise;
@@ -1285,8 +1303,13 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   if (process.env.RSI_WEB_REPORT && stall === 'frame') {
     await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'viewer-retry-'+locale+'.png')});
   }
+  if (sheet) await page.locator('[data-close-dock-tab="files"]').click();
   await retry.press('Enter');
-  if (useHtmlFrame) {
+  if (sheet) {
+    const host = page.frameLocator('.rsi-file-preview iframe');
+    await host.getByRole('gridcell',{name:'2A',exact:true}).waitFor();
+    assert.equal(parsers,2,'Files releases the XLS parser even when a watched read can be retried');
+  } else if (useFrame) {
     const host = page.frameLocator('.rsi-file-preview iframe').locator('.html-sandbox-host');
     await host.waitFor();
     if (stall === 'changed') {
@@ -1296,9 +1319,9 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
     const body = page.locator('.rsi-file-preview .rsi-inline-preview pre');
     await body.waitFor();
   }
-  const cached = stall === 'frame' || stall === 'module' || stall === 'renderer';
+  const cached = stall !== 'watch' && stall !== 'changed';
   assert.equal(await reads(), cached ? 1 : 2, 'retry should reuse only a still watched read');
-  assert.deepEqual(await watches(), ['', 'docs', entryPath]);
+  assert.deepEqual(await watches(), sheet ? [entryPath] : ['', 'docs', entryPath]);
   assert(await status.isHidden());
   assert(await page.evaluate(() => document.activeElement.closest('.rsi-file-preview > header') !== null));
   await page.close();
@@ -2070,11 +2093,10 @@ const mockMux = {
       if (req.input.offset && window.__E2E__.holdFilePage) {
         await new Promise(resolve => { window.__E2E__.finishFilePage = resolve; });
       }
+      const name = window.__E2E__.previewEntry ?? "notes.txt";
       const entries = req.input.path === "" ? [{ name: "docs", path: "646f6373", kind: "directory" }] :
         req.input.offset ? [{ name: "icon.svg", path: "646f63732f69636f6e2e737667", kind: "file" }] :
-        window.__E2E__.htmlPreviewEntry
-          ? [{ name: "notes.html", path: "646f63732f6e6f7465732e68746d6c", kind: "file" }]
-          : [{ name: "notes.txt", path: "646f63732f6e6f7465732e747874", kind: "file" }];
+        [{ name, path: new TextEncoder().encode("docs/"+name).toHex(), kind: "file" }];
       return { body: { entries, total: req.input.path === "" ? 1 : 2, truncated: false } };
     }
     if (path.endsWith("/navigation/query/6/read")) {
@@ -2737,7 +2759,7 @@ Object.assign(window.__E2E__, {
     await checkSidebarWidth(browser,serverOrigin, locale, webWinUa);
     await checkPreviewRace(browser,serverOrigin,locale);
     await checkLinkedPreview(browser,serverOrigin,locale);
-    for (const stall of ['watch','frame','renderer','changed','module']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
+    for (const stall of ['watch','frame','renderer','changed','module','sheet']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkMenuHover(context,serverOrigin);
     await checkSidebarBrowser(browser,serverOrigin,locale);
