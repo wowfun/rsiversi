@@ -25,9 +25,11 @@ ordinary `rsi.schedule.change` Session command. It accepts one of two actions.
 - `edit` takes the exact observed reminder in `expected` and a patch to
   `title`, `prompt`, `rule`, `active` or `new_session_interval_secs`. The command refuses stale edits, including
   changes to delivery state since the observation. Each patch affects only
-  that reminder. Editing text or toggling a reminder keeps the existing UTC
-  anchor and deadline. An explicit replacement rule starts a new cadence
-  at the controller's current clock reading.
+  that reminder. Editing text, toggling a reminder or restating its existing
+  cadence keeps the committed UTC anchor and deadline. Daily and all seven
+  weekdays are the same cadence. A changed rule starts at the controller's
+  current clock reading. A relative delay is measured from that reading.
+  An edit with no effective change is rejected without publishing a revision.
 
 Absent or null on creation, `new_session_interval_secs` selects the linked
 Session. A whole number from 60 through 604800 selects a fresh independent

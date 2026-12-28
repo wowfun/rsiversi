@@ -4,7 +4,8 @@ use super::{
     display,
 };
 use rsi_agent_schedule::{
-    DELIVERY_HISTORY_LIMIT, DeliveryHolds, Reminder, ReminderDelivery, ReminderEdit, ScheduleRule,
+    DELIVERY_HISTORY_LIMIT, DeliveryHolds, Reminder, ReminderChange, ReminderDelivery,
+    ReminderEdit, ScheduleRule,
 };
 use rsi_agent_session_protocol::{AgentPresetId, ApprovalPromptPolicy};
 use rsi_meta::LocalContract;
@@ -307,7 +308,7 @@ impl Task {
         }
     }
 
-    fn edit(&mut self, mut patch: ReminderEdit, now: u64) -> Result<(), String> {
+    fn edit(&mut self, mut patch: ReminderEdit, now: u64) -> Result<bool, String> {
         if self.pending.is_some() {
             return Err("A scheduled delivery is pending".into());
         }
@@ -317,26 +318,19 @@ impl Task {
         patch.new_session_interval_secs = patch
             .new_session_interval_secs
             .or(self.reminder.new_session_interval_secs);
-        let previous = patch
-            .prompt
-            .as_ref()
-            .filter(|next| {
-                **next != self.reminder.prompt
-                    && self.records.iter().any(|row| row.prompt.is_none())
-            })
-            .map(|_| self.reminder.prompt.clone());
-        let prompt_changed = patch
-            .prompt
-            .as_ref()
-            .is_some_and(|text| *text != self.reminder.prompt);
-        self.reminder.apply(patch, now)?;
-        if prompt_changed {
-            if let Some(text) = previous {
-                for row in &mut self.records {
-                    if row.prompt.is_none() {
-                        row.prompt = Some(self.prompts.len());
-                    }
+        let change = self.reminder.apply(patch, now)?;
+        if matches!(change, ReminderChange::Unchanged) {
+            return Ok(false);
+        }
+        if let ReminderChange::ReplacedPrompt(text) = change {
+            let mut referenced = false;
+            for row in &mut self.records {
+                if row.prompt.is_none() {
+                    row.prompt = Some(self.prompts.len());
+                    referenced = true;
                 }
+            }
+            if referenced {
                 self.prompts.push(text);
             }
             if let Some(index) = self
@@ -348,7 +342,7 @@ impl Task {
             }
         }
         self.suspended = None;
-        Ok(())
+        Ok(true)
     }
 
     fn reserve(&mut self, now: u64, manual: bool) -> Result<(), String> {
@@ -551,16 +545,9 @@ impl ScheduleService {
             };
             task.suspended = None;
         }
-        if !retarget
-            || patch.prompt.is_some()
-            || patch.title.is_some()
-            || patch.rule.is_some()
-            || patch.active.is_some()
-            || patch
-                .new_session_interval_secs
-                .is_some_and(|n| Some(n) != task.reminder.new_session_interval_secs)
-        {
-            task.edit(patch, now)?;
+        let edited = task.edit(patch, now)?;
+        if !retarget && !edited {
+            return Err("No reminder changes".into());
         }
         Ok(())
     }

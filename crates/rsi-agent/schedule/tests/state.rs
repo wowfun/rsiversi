@@ -739,6 +739,66 @@ fn two_active_reminders() -> ScheduleState {
 }
 
 #[test]
+fn equivalent_rules_preserve_the_committed_deadline_and_reject_empty_edits() {
+    let daily = ScheduleRule::Daily {
+        time: "09:00".into(),
+        time_zone: "UTC".into(),
+    };
+    let all_week = ScheduleRule::Weekly {
+        time: "09:00".into(),
+        time_zone: "UTC".into(),
+        weekdays_mask: 127,
+    };
+    for (rule, equivalent) in [
+        (daily, all_week),
+        (
+            ScheduleRule::At { at_ms: 61_000 },
+            ScheduleRule::After { delay_ms: 60_000 },
+        ),
+    ] {
+        let mut state = ScheduleState::default();
+        state
+            .create(id("report"), None, "report".into(), rule, 1, None)
+            .unwrap();
+        let before = state.clone();
+        let patch = ReminderEdit {
+            rule: Some(equivalent),
+            ..Default::default()
+        };
+        assert!(state.edit(&before.reminders[0], patch, 1_000).is_err());
+        assert_eq!(state, before);
+    }
+}
+
+#[test]
+fn restating_a_finite_rule_after_its_last_occurrence_keeps_the_catch_up() {
+    let mut state = ScheduleState::default();
+    let rule = rrule("DTSTART:20260301T090000Z\nRRULE:FREQ=DAILY;COUNT=1").unwrap();
+    let now = utc("2026-03-03T00:00:00Z");
+    state
+        .create(
+            id("report"),
+            None,
+            "report".into(),
+            rule.clone(),
+            utc("2026-02-28T00:00:00Z"),
+            None,
+        )
+        .unwrap();
+    let before = state.reminders[0].clone();
+    let patch = ReminderEdit {
+        rule: Some(rule),
+        title: Some("Updated".into()),
+        ..Default::default()
+    };
+    state.edit(&before, patch, now).unwrap();
+    assert_eq!(state.reminders[0].anchor_ms, before.anchor_ms);
+    assert_eq!(state.reminders[0].due_ms, before.due_ms);
+    assert_eq!(state.reminders[0].title.as_deref(), Some("Updated"));
+    assert!(state.due_input(now).unwrap().is_some());
+}
+
+#[test]
 fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
     let mut state = two_active_reminders();
     let before_delivery = state.reminders[0].clone();

@@ -1897,6 +1897,43 @@ async fn create_workspace_task(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_destination_change_can_restate_the_reminder_without_rewriting_unchanged_tasks() {
+    let (fixture, provider, clock) = clock_fixture(Router::new()).await;
+    let running = boot_with_clock(&fixture, clock).await;
+    let (_, id) = create_workspace_task(&running, &fixture, "new_once").await;
+    let mut stream = workspace_stream(&running).await;
+    let initial = workspace_update(&mut stream, |rows| rows[0]["revision"] == 1).await;
+    let due = &initial[0]["reminder"]["due_ms"];
+    assert!(due.is_u64());
+    let patch = json!({"title":" Test release ", "prompt":"Check deployment", "active":true});
+    let edit = json!({"action":"edit","id":id,"revision":1,"target":"new","patch":patch});
+    assert_eq!(workspace_change(&running, edit).await["revision"], 2);
+    let updated = workspace_update(&mut stream, |rows| rows[0]["revision"] == 2).await;
+    assert_eq!(updated[0]["target"], "new");
+    assert_eq!(updated[0]["reminder"]["due_ms"], *due);
+    let same = json!({"action":"edit","id":id,"revision":2,"patch":{
+        "rule":{"kind":"at","at_ms":due}
+    }});
+    assert!(
+        wire_at(
+            &running,
+            CallOrigin::Local,
+            WorkspaceScheduleOperation::Change.spec(),
+            same
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        workspace_change(&running, json!({"action":"delete","id":id,"revision":2})).await["deleted"],
+        1
+    );
+    drop(stream);
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_schedule_bulk_delete_publishes_once_and_observes_the_next_creation() {
     let app = Router::new().route(
         "/v1/chat/completions",

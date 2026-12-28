@@ -127,7 +127,10 @@ Clear-ended checks the whole selection against one committed table and
 one delivery view under the writer. A stale, missing, running or unfinished
 task leaves the selection untouched. The accepted batch uses one deletion.
 Changing the Workspace or new-Session mode starts a new destination reservation
-under the same creation ceiling and preserves existing records.
+under the same creation ceiling and preserves existing records. Restating the
+current title, instruction or cadence alongside a new destination preserves
+the existing deadline. An edit that changes neither the destination nor
+the [reminder](../../rsi-agent/schedule/README.md) is rejected before writing.
 `schedule/history/1` reads saved instructions and receipts for one task.
 The shared Host clock controls both types of schedules. Workspace
 deliveries share a writer with edits and deletes and use no per-rule timer.

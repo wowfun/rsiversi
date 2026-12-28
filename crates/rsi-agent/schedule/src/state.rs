@@ -75,6 +75,14 @@ impl ScheduleRule {
     /// # Errors
     /// Rejects unsupported intervals, invalid civil times and exhausted rules.
     pub fn resolve(self, now_ms: u64) -> Result<(u64, Recurrence), String> {
+        self.resolve_for(now_ms, None)
+    }
+
+    fn resolve_for(
+        self,
+        now_ms: u64,
+        current: Option<&Reminder>,
+    ) -> Result<(u64, Recurrence), String> {
         let recurrence = match self {
             Self::After { delay_ms } if delay_ms > 0 => {
                 return Ok((
@@ -134,6 +142,12 @@ impl ScheduleRule {
                 );
             }
         };
+        // A finite calendar can have a committed catch-up but no later occurrence.
+        if let Some(existing) = current
+            && recurrence == existing.recurrence
+        {
+            return Ok((existing.due_ms, recurrence));
+        }
         let due = recurrence
             .next(now_ms, now_ms)?
             .ok_or("Schedule has no future occurrence")?;
@@ -290,12 +304,23 @@ pub struct ReminderEdit {
     /// Resolved delivery floor for fresh conversations.
     pub new_session_interval_secs: Option<u32>,
 }
+/// Result of applying an edit to a retained reminder.
+#[derive(Debug)]
+pub enum ReminderChange {
+    /// The supplied values match the committed reminder.
+    Unchanged,
+    /// At least one setting changed, with the same instruction.
+    Updated,
+    /// The old instruction can be retained by the delivery history owner.
+    ReplacedPrompt(String),
+}
+
 impl Reminder {
-    /// Preserve the committed occurrence on descriptive edits and reject stale ends.
+    /// Preserve the committed occurrence on descriptive edits and equal cadences.
     ///
     /// # Errors
-    /// Rejects consumed reminders, unchanged edits and invalid authored values.
-    pub fn apply(&mut self, patch: ReminderEdit, now_ms: u64) -> Result<(), String> {
+    /// Rejects consumed reminders and invalid authored values.
+    pub fn apply(&mut self, patch: ReminderEdit, now_ms: u64) -> Result<ReminderChange, String> {
         if self.consumed {
             return Err("The reminder has ended".into());
         }
@@ -306,38 +331,42 @@ impl Reminder {
             active,
             new_session_interval_secs,
         } = patch;
-        let title = title.map(valid_title).transpose()?;
+        let title = title
+            .map(valid_title)
+            .transpose()?
+            .filter(|value| Some(value) != self.title.as_ref());
+        let text = text.filter(|value| value != &self.prompt);
+        let active = active.filter(|value| *value != self.active);
         validate_interval(new_session_interval_secs)?;
         if let Some(text) = &text {
             prompt(text)?;
         }
-        if let Some(rule) = rule {
-            let (due_ms, recurrence) = rule.resolve(now_ms)?;
-            if self.recurrence != recurrence || matches!(recurrence, Recurrence::Once) {
-                self.anchor_ms = due_ms;
-                self.due_ms = due_ms;
-                self.recurrence = recurrence;
-            }
-        } else if text.as_ref().is_none_or(|s| s == &self.prompt)
-            && title
-                .as_ref()
-                .is_none_or(|s| Some(s) == self.title.as_ref())
-            && active.is_none_or(|value| value == self.active)
+        let timing = rule
+            .map(|rule| rule.resolve_for(now_ms, Some(self)))
+            .transpose()?
+            .filter(|(due, recurrence)| *due != self.due_ms || *recurrence != self.recurrence);
+        if let Some((due, recurrence)) = timing {
+            self.anchor_ms = due;
+            self.due_ms = due;
+            self.recurrence = recurrence;
+        } else if text.is_none()
+            && title.is_none()
+            && active.is_none()
             && new_session_interval_secs == self.new_session_interval_secs
         {
-            return Err("No reminder changes".into());
+            return Ok(ReminderChange::Unchanged);
         }
         if title.is_some() {
             self.title = title;
-        }
-        if let Some(text) = text {
-            self.prompt = text;
         }
         self.new_session_interval_secs = new_session_interval_secs;
         if let Some(active) = active {
             self.active = active;
         }
-        Ok(())
+        Ok(match text {
+            Some(text) => ReminderChange::ReplacedPrompt(std::mem::replace(&mut self.prompt, text)),
+            None => ReminderChange::Updated,
+        })
     }
 
     /// New reminder with no delivery history.
@@ -688,7 +717,10 @@ impl ScheduleState {
             .iter_mut()
             .find(|r| *r == expected)
             .ok_or("The reminder changed. Review the current reminder before saving")?;
-        current.apply(patch, now_ms)
+        match current.apply(patch, now_ms)? {
+            ReminderChange::Unchanged => Err("No reminder changes".into()),
+            _ => Ok(()),
+        }
     }
     /// Selects exactly the retained reminders to resume; no budget reset.
     ///
