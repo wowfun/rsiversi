@@ -65,7 +65,21 @@ export async function checkTurnOutline(page, locale) {
     }
     const current = nav.locator('button[aria-current="true"]');
     const last = await current.getAttribute('data-turn-number');
-    assert(Number(last) > 180, last);
+    assert.equal(last, '200', 'following the end selects the latest turn even with shorter replies above it');
+    const repeatedReads = await nav.evaluate(async rail => {
+      const scroll = document.querySelector('[data-conversation-scroll]');
+      const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype,'offsetWidth').get;
+      let reads = 0;
+      Object.defineProperty(rail, 'offsetWidth', {configurable:true, get() { reads++; return width.call(this); }});
+      try {
+        scroll.dispatchEvent(new Event('scroll'));
+        await new Promise(requestAnimationFrame);
+        return reads;
+      } finally {
+        delete rail.offsetWidth;
+      }
+    });
+    assert.equal(repeatedReads, 0, 'scroll events at the same end position skip rail measurements');
     await page.setViewportSize({width:1100, height:670});
     await nav.waitFor({state:'detached',timeout:3000});
     await page.setViewportSize({width:1920, height:670});
@@ -149,6 +163,16 @@ export async function checkTurnOutline(page, locale) {
     const expanded = await nav.boundingBox();
     assert(expanded.x + expanded.width + 8 <= (await handle.boundingBox()).x);
     await capture('adjusted');
+    await page.locator('[data-action="jump-to-latest"]').click();
+    await settle();
+    assert.equal(await current.getAttribute('data-turn-number'), '200');
+    await page.evaluate(() => {
+      window.__E2E__.controller.store.setState(s => ({...s, entries: [...s.entries,
+        {id:'next', factSeq:401, role:'user', text:'Question 201'},
+      ]}));
+    });
+    await settle();
+    assert.equal(await current.getAttribute('data-turn-number'), '201');
     await handle.press('Delete');
     await nav.waitFor({state:'hidden'});
   } finally {

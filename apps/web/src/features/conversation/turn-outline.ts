@@ -11,7 +11,8 @@ export const TURN_RAIL_OVERSCAN = 4;
 export interface TurnOutlineController {
   readonly nav: HTMLElement;
   readonly tooltip: HTMLDivElement;
-  update(turns: readonly AssembledTurn[], stageWidth: number, active: boolean): void;
+  /** Whether the visible outline needs its active turn refreshed. */
+  update(turns: readonly AssembledTurn[], stageWidth: number, active: boolean): boolean;
   setActiveTurn(turnNumber: number): void;
   getVisibleMarkCount(): number;
   refreshLabels(): void;
@@ -296,18 +297,18 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
       const total = (nextTurns.at(-1)?.ordinal ?? 0) + nextOffset;
       const show = nextActive && total >= 2 && nextStageWidth > TURN_RAIL_MIN_WIDTH_PX;
       const changedView = view !== nextView;
-      if (!changedView && nextTurns === turns && nextOffset === offset && show === visible && latestOpen === view?.runningTurn) return;
+      if (!changedView && nextTurns === turns && nextOffset === offset && show === visible && latestOpen === view?.runningTurn) return false;
       if (changedView || !show) {
         retireRequest(true);
         hideTooltip();
       }
       view = nextView;
       latestOpen = view?.runningTurn;
-      const resized = count !== total || visible !== show;
+      const refresh = changedView || count !== total || visible !== show;
       turns = nextTurns;
       offset = nextOffset;
       count = total;
-      if (resized || changedView) {
+      if (refresh) {
         visible = show;
         nav.dataset.turnCount = String(count);
         if (activeTurn > count) {
@@ -323,15 +324,16 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
             spacer.replaceChildren();
           }
           gutter.remove();
-          return;
+          return false;
         }
         spacer.style.height = `${count * TURN_RAIL_PITCH_PX}px`;
         if (!gutter.isConnected) stage.append(gutter);
-        // The first measured transcript position chooses the initial window.
+        // The first active turn chooses the initial window.
         if (mountedMarks.size) renderWindow();
       }
       const button = mountedMarks.get(previewIndex);
       if (button) showTooltip(previewIndex, button);
+      return refresh;
     },
     setActiveTurn(localTurn) {
       const turnNumber = Math.max(1,(turns[localTurn-1]?.ordinal ?? localTurn) + offset);

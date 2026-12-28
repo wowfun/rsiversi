@@ -4029,9 +4029,13 @@ messages supply their own previews. Responses appear only after settlement.
 Selecting an earlier turn pages backward to its exact starting Fact and
 anchors the transcript there. Session changes retire outstanding requests.
 The outline keeps a virtualized 10px pitch and tracks the active turn with
-`aria-current`. On first display and after the outline returns, its initial
-window and tab stop follow the turn in view. A hidden outline does not need
-to measure its scroll offset or mount offscreen marks in preparation.
+`aria-current`. While following the end, the latest loaded turn stays active.
+Appending to that reply needs no new outline measurement. While the reader
+scrolls through earlier content, the outline checks which turn sits 24px
+below the top of the transcript at most once per frame. On first display
+and after the outline returns, its initial window and tab stop follow that
+active turn. A hidden outline does not need to measure its scroll offset or
+mount offscreen marks in preparation.
 Hover or keyboard focus builds a one-line prompt and up to three
 lines of the reply for that turn. The prompt stops before the first
 credential. Neither preview is part of the stored turn. The arrow keys, Home and End move within a single tab stop. Escape dismisses the

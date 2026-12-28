@@ -775,6 +775,10 @@ export function mountWorkbenchApp(
   let turnScrollRaf: number | null = null;
   const syncActiveTurnFromScroll = () => {
     if (!turnOutline.nav.offsetWidth) return;
+    if (toBottom.hidden) {
+      turnOutline.setActiveTurn(lastDurableTurns.length);
+      return;
+    }
     const row = durableRows.itemAtViewportOffset(24);
     if (row && "kind" in row) turnOutline.setActiveTurn(row.turnNumber);
   };
@@ -790,17 +794,21 @@ export function mountWorkbenchApp(
     });
   };
   let followedTo = -1;
+  function setFollowing(atEnd: boolean) {
+    const changed = toBottom.hidden !== atEnd;
+    if (changed) toBottom.hidden = atEnd;
+    if (changed || !atEnd) scheduleActiveTurn();
+  }
   function followLatest() {
     scrollBody.scrollTop = scrollBody.scrollHeight;
     followedTo = scrollBody.scrollTop;
-    toBottom.hidden = true;
+    setFollowing(true);
   }
   function updateScrollPosition() {
     // Our scroll event may arrive after the next fragment has already enlarged the transcript.
     const atEnd = displayedChat === null || scrollBody.scrollTop === followedTo || nearListEnd(scrollBody);
     if (!atEnd) followedTo = -1;
-    if (toBottom.hidden !== atEnd) toBottom.hidden = atEnd;
-    scheduleActiveTurn();
+    setFollowing(atEnd);
     scheduleReading();
   }
   scrollBody.addEventListener("scroll", updateScrollPosition, {passive:true});
@@ -4379,9 +4387,7 @@ export function mountWorkbenchApp(
       const turns = durableRows.getTurns();
       if (lastDurableTurns !== turns || changed) {
         lastDurableTurns = turns;
-        const entering = turnOutline.nav.hidden;
-        turnOutline.update(turns, readingWidth.getColumnWidth(), true);
-        if (entering || changed) scheduleActiveTurn();
+        if (turnOutline.update(turns, readingWidth.getColumnWidth(), true)) scheduleActiveTurn();
       }
     } else if (!turnOutline.nav.hidden) {
       turnOutline.update(lastDurableTurns, 0, false);
