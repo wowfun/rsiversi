@@ -1585,7 +1585,8 @@ button.rsi-float-title:hover {
 .rsi-dock-header [data-action="close-inspector"] .rsi-icon { transform: scaleX(-1); }
 .rsi-dock-header :is(button, [role="tab"]):focus-visible { outline-offset: -2px; }
 @media (pointer: coarse) {
-  .rsi-dock-header { height: 44px; padding: 0 2px; gap: 0; }
+  .rsi-dock-header { height: 44px; padding: 0; gap: 0; }
+  .rsi-dock-tablist .rsi-dock-tab-title { gap: 3px; }
   .rsi-dock-header .rsi-dock-tab {
     height: 44px;
     border-radius: var(--rsi-radius-sm) / calc(var(--rsi-radius-sm) + 8px);
@@ -1594,8 +1595,8 @@ button.rsi-float-title:hover {
   }
   .rsi-dock-tablist .rsi-dock-tab:has(.rsi-dock-tab-close) {
     flex-shrink: 1;
-    min-width: 108px;
-    padding-inline-end: 44px;
+    min-width: 111px;
+    padding-inline: 2px 44px;
   }
   .rsi-dock-tab-close {
     opacity: 1;

@@ -1701,6 +1701,20 @@ async function checkSidebarBrowser(browser, origin, locale) {
       "touch address entry uses at least 16 px while focused");
     assert((await page.locator("#rsi-inspector-content .rsi-browser-toolbar").boundingBox()).height <= 46);
     await address.fill("docs.example");
+    assert(await columns.evaluateAll(tabs => {
+      const strip = tabs[0].parentElement.getBoundingClientRect();
+      return tabs.slice(-2).every(tab => {
+        const box = tab.getBoundingClientRect();
+        const label = tab.querySelector(".rsi-dock-tab-label");
+        const close = tab.querySelector("button");
+        const rect = close.getBoundingClientRect();
+        return box.left >= strip.left && box.right <= strip.right &&
+          label.getBoundingClientRect().right <= rect.left &&
+          (tab.getAttribute("aria-selected") !== "true" || label.scrollWidth <= label.clientWidth) &&
+          [[1,22],[22,1],[43,22],[22,43]].every(([x,y]) =>
+            close.contains(document.elementFromPoint(rect.left+x,rect.top+y)));
+      });
+    }), "two touch tabs fit with a readable Browser label and independent close targets");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`browser-address-${locale}.png`)});
     await page.locator("[data-close-browser-tab]").last().click();
     await action("restore").waitFor();
