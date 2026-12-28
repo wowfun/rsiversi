@@ -521,20 +521,51 @@ export class SetupController {
   }
 
   async #readModelChoices(signal: AbortSignal): Promise<boolean> {
-    const [access] = await Promise.all([
-      this.mux.call<{ allowed: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {}, signal)
-        .catch(() => ({ allowed: false })),
+    const access = this.mux.call<{ allowed: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {}, signal)
+      .then(reply => reply?.allowed === true, () => false);
+    const choices = Promise.all([
       this.refreshConfiguredModels(signal).catch(() => {}),
       this.refreshAgentDefaults(signal),
     ]);
-    if (signal.aborted) return false;
-    this.store.setState(s => s.allowed === access.allowed ? s : { ...s, allowed: access.allowed });
-    return access.allowed;
+    const allowed = await access;
+    if (!signal.aborted) this.#setModelAccess(allowed);
+    await choices;
+    return allowed;
+  }
+
+  #setModelAccess(allowed: boolean): void {
+    this.store.setState(s => {
+      if (allowed) return s.allowed ? s : {...s, allowed};
+      return s.allowed || s.loading
+        ? {...s, allowed, loading: false, providersSnapshot: null, credentialByKey: {}}
+        : s;
+    });
+  }
+
+  #accessRefused(error: MuxCallError): boolean {
+    const denied = error.kind === "unauthorized" ||
+      (error.kind === "api" && (error.detail as {code?: string} | null)?.code === "unauthorized");
+    if (denied) {
+      this.#retireModelRead();
+      this.#setModelAccess(false);
+    }
+    return denied;
+  }
+
+  async #providerCall<T>(operation: string, input: unknown, signal?: AbortSignal): Promise<T> {
+    try {
+      return await this.mux.call<T>(`/api/v2/${CONFIG_API}/${operation}`, input, signal);
+    } catch (error) {
+      if (!signal?.aborted && error instanceof MuxCallError && this.#accessRefused(error)) {
+        throw new MuxCallError(error.kind, t("settings.models.readOnly"), error.detail);
+      }
+      throw error;
+    }
   }
 
   readProviderQuota(deployment: string, expected_revision: string, signal: AbortSignal) {
-    return this.mux.call<ProviderQuota>(
-      `/api/v2/${CONFIG_API}/providers/quota/1/read`, { deployment, expected_revision }, signal,
+    return this.#providerCall<ProviderQuota>(
+      "providers/quota/1/read", { deployment, expected_revision }, signal,
     );
   }
 
@@ -674,45 +705,27 @@ export class SetupController {
     const wasAllowed = this.store.getSnapshot().allowed;
     this.store.setState(s => ({ ...s, loading: true, lastDiagnostic: null }));
     try {
-      const readProviders = () => this.mux.call<ProvidersSnapshotWire>(
-        `/api/v2/${CONFIG_API}/providers/read/1/read`, {}, signal,
-      );
-      const speculativelyReading = wasAllowed
-        ? readProviders().then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
-        : undefined;
-      const allowed = await this.#readModelChoices(signal);
+      const readProviders = () => this.#providerCall<ProvidersSnapshotWire>("providers/read/1/read", {}, signal)
+        .then(value => ({value}), error => ({error}));
+      const speculative = wasAllowed ? readProviders() : undefined;
+      if (!await this.#readModelChoices(signal) || signal.aborted) return;
+      const outcome = await (speculative ?? readProviders());
       if (signal.aborted) return;
-      let providersSnapshot: ProvidersSnapshotWire | null = null;
-      const credentialByKey: SetupModelState["credentialByKey"] = {};
-      if (allowed) {
-        if (speculativelyReading) {
-          const outcome = await speculativelyReading;
-          if (!outcome.ok) throw outcome.error;
-          providersSnapshot = outcome.value;
-        } else {
-          providersSnapshot = await readProviders();
-        }
-        if (signal.aborted) return;
-        this.store.setState(s => ({...s, providersSnapshot}));
-        const targets = new Map<string, CredentialTarget>();
-        for (const entry of providersSnapshot.deployments) {
-          const slot = providerSlot(entry);
-          targets.set(credentialMapKey(entry.provider, slot), {provider: entry.provider, slot});
-        }
-        if (!targets.size) targets.set("deepseek:default", {provider:"deepseek", slot:"default"});
-        const statuses = await this.#readCredentialStatuses([...targets.values()], signal).catch(() => null);
-        let index = 0;
-        for (const key of targets.keys()) credentialByKey[key] = statuses?.[index++];
+      if ("error" in outcome) throw outcome.error;
+      const providersSnapshot = outcome.value;
+      this.store.setState(s => ({...s, providersSnapshot}));
+      const targets = new Map<string, CredentialTarget>();
+      for (const entry of providersSnapshot.deployments) {
+        const slot = providerSlot(entry);
+        targets.set(credentialMapKey(entry.provider, slot), {provider: entry.provider, slot});
       }
-
+      if (!targets.size) targets.set("deepseek:default", {provider:"deepseek", slot:"default"});
+      const statuses = await this.#readCredentialStatuses([...targets.values()], signal).catch(() => null);
       if (signal.aborted) return;
-      this.store.setState(s => ({
-        ...s,
-        loading: false,
-        allowed,
-        providersSnapshot,
-        credentialByKey,
-      }));
+      const credentialByKey: SetupModelState["credentialByKey"] = {};
+      let index = 0;
+      for (const key of targets.keys()) credentialByKey[key] = statuses?.[index++];
+      this.store.setState(s => ({...s, loading: false, credentialByKey}));
     } catch (err) {
       if (signal.aborted) return;
       this.store.setState(s => ({
@@ -739,6 +752,7 @@ export class SetupController {
   }
 
   async #refreshCredentialStatus(provider: ProviderKind, slot: string) {
+    if (!this.store.getSnapshot().allowed) return;
     const signal = this.#modelRead?.signal ?? this.#beginModelRead();
     const status = await this.readCredentialStatus(provider, slot, signal);
     if (signal.aborted) return;
@@ -757,27 +771,30 @@ export class SetupController {
   async #writeCredential(provider: ProviderKind, slot: string, secret?: string): Promise<boolean> {
     const operation = secret === undefined ? "unset" : "set";
     const label = `credential-${operation}`;
-    const unknown = operation === "set" ? "settings.models.keyUnconfirmed" : "settings.models.removalUnconfirmed";
+    const address = {slot: `${provider}/${slot}`};
+    const unknown: SetupMessage = [
+      operation === "set" ? "settings.models.keyUnconfirmed" : "settings.models.removalUnconfirmed", address,
+    ];
     this.store.setState(s => ({ ...s, busyOperation: label, lastDiagnostic: null }));
     try {
-      const receipt = await this.mux.call<{ operation: string; removed?: boolean | null }>(
-        `/api/v2/${CONFIG_API}/provider-credentials/${operation}/3/mutation`,
+      const receipt = await this.#providerCall<{ operation: string; removed?: boolean | null }>(
+        `provider-credentials/${operation}/3/mutation`,
         secret === undefined ? {provider, slot} : {provider, slot, secret},
       );
       if (receipt?.operation !== operation ||
           (operation === "set" ? receipt.removed != null : typeof receipt.removed !== "boolean")) {
-        this.#pushReceipt(label, "unknown", [unknown]);
+        this.#pushReceipt(label, "unknown", unknown);
         return false;
       }
       this.#acceptProviderWrite();
       await this.#refreshCredentialStatus(provider, slot);
       const key = operation === "set" ? "settings.models.keySaved"
         : receipt.removed ? "settings.models.keyRemoved" : "settings.models.keyAbsent";
-      this.#pushReceipt(label, "confirmed", [key, {slot: `${provider}/${slot}`}]);
+      this.#pushReceipt(label, "confirmed", [key, address]);
       return true;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
-        this.#pushReceipt(label, "unknown", [unknown]);
+        this.#pushReceipt(label, "unknown", unknown);
       } else {
         this.#pushReceipt(label, "failed", String(err instanceof Error ? err.message : err));
       }
@@ -792,10 +809,10 @@ export class SetupController {
     transientSecret: string,
     signal: AbortSignal,
   ): Promise<DiscoveredModelWire[]> {
-    const reply = await this.mux.call<{
+    const reply = await this.#providerCall<{
       request: DiscoveryRequestWire;
       models: DiscoveredModelWire[];
-    }>(`/api/v2/${CONFIG_API}/providers/discover/2/read`, {
+    }>("providers/discover/2/read", {
       request, secret: transientSecret || undefined,
     }, signal);
     if (
@@ -834,8 +851,8 @@ export class SetupController {
 
     this.store.setState(s => ({ ...s, busyOperation: "providers-replace", lastDiagnostic: null }));
     try {
-      const updated = await this.mux.call<ProvidersSnapshotWire>(
-        `/api/v2/${CONFIG_API}/providers/replace/1/mutation`,
+      const updated = await this.#providerCall<ProvidersSnapshotWire>(
+        "providers/replace/1/mutation",
         {
           expected_revision: expectedRevision,
           deployments: nextDeployments,
@@ -866,9 +883,9 @@ export class SetupController {
           ["settings.models.providerUnconfirmed"],
         );
       } else {
-        const latest = await this.mux
-          .call<ProvidersSnapshotWire>(`/api/v2/${CONFIG_API}/providers/read/1/read`, {})
-          .catch(() => null);
+        const latest = this.store.getSnapshot().allowed
+          ? await this.#providerCall<ProvidersSnapshotWire>("providers/read/1/read", {}).catch(() => null)
+          : null;
         if (latest && latest.desired_revision !== expectedRevision) {
           this.#acceptProviderWrite(latest);
           this.#pushReceipt("providers-replace", "failed", ["settings.models.conflict"]);
@@ -886,59 +903,86 @@ export class SetupController {
     }
   }
 
-  async removeProviderDeployment(deploymentName: string, expectedRevision: string): Promise<boolean> {
-    const currentProviders = this.store.getSnapshot().providersSnapshot;
-    if (!currentProviders) return false;
-    const nextDeployments = currentProviders.deployments.filter(
-      d => d.config.deployment !== deploymentName,
-    );
-    if (nextDeployments.length === currentProviders.deployments.length) return true;
-
+  async removeProviderDeployment(
+    entry: ManagedProviderWire, expectedRevision: string, removeCredential: boolean,
+  ): Promise<boolean> {
+    const {deployment} = entry.config;
+    const slot = providerSlot(entry);
+    const address = {slot: `${entry.provider}/${slot}`};
+    const keyUnknown: SetupMessage = ["settings.models.removalUnconfirmed", address];
+    const unconfirmed = () => {
+      if (removeCredential) this.#pushReceipt("credential-unset", "unknown", keyUnknown);
+      this.#pushReceipt("providers-remove", "unknown", ["settings.models.providerUnconfirmed"]);
+      return false;
+    };
     this.store.setState(s => ({ ...s, busyOperation: "providers-remove", lastDiagnostic: null }));
     try {
-      const updated = await this.mux.call<ProvidersSnapshotWire>(
-        `/api/v2/${CONFIG_API}/providers/replace/1/mutation`,
-        {
-          expected_revision: expectedRevision,
-          deployments: nextDeployments,
-        },
-      );
-      this.#acceptProviderWrite(updated);
+      const reply = await this.#providerCall<{
+        snapshot: ProvidersSnapshotWire;
+        credential: "kept" | "removed" | "absent" | "failed" | "unknown";
+      }>("providers/remove/1/mutation", {
+        expected_revision: expectedRevision, deployment, remove_credential: removeCredential,
+      });
+      const snapshot = reply?.snapshot;
+      if (snapshot?.desired_revision !== (BigInt(expectedRevision) + 1n).toString() ||
+          !Array.isArray(snapshot.deployments) ||
+          snapshot.deployments.some(d => d?.config?.deployment === deployment)) {
+        return unconfirmed();
+      }
+      const retiredKey = removeCredential && reply.credential !== "kept"
+        ? credentialMapKey(entry.provider, slot) : undefined;
+      this.#acceptProviderWrite(snapshot, retiredKey);
+      const applied = !snapshot.applying && !snapshot.diagnostic && snapshot.applied_revision === snapshot.desired_revision;
       this.#pushReceipt(
         "providers-remove",
         "confirmed",
-        ["settings.models.routeRemoved", {deployment: deploymentName}],
+        [applied ? "settings.models.routeRemoved" : "settings.models.routeRemovalSaved", {deployment}],
       );
+      if (removeCredential) {
+        const {credential} = reply;
+        if (credential === "kept") {
+          this.#pushReceipt("credential-unset", "confirmed", ["settings.models.keyKept", address]);
+        } else if (credential === "failed") {
+          this.#pushReceipt("credential-unset", "failed", ["settings.models.keyRemovalFailed", address]);
+        } else if (applied && (credential === "removed" || credential === "absent")) {
+          const key = credential === "removed" ? "settings.models.keyRemoved" : "settings.models.keyAbsent";
+          this.#pushReceipt("credential-unset", "confirmed", [key, address]);
+        } else {
+          this.#pushReceipt("credential-unset", "unknown", keyUnknown);
+        }
+      }
       await this.#refreshAfterProviderWrite();
       return true;
     } catch (err) {
-      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
-        this.#pushReceipt(
-          "providers-remove",
-          "unknown",
-          ["settings.models.providerUnconfirmed"],
-        );
-      } else {
-        this.#pushReceipt(
-          "providers-remove",
-          "failed",
-          String(err instanceof Error ? err.message : err),
-        );
-      }
+      if (err instanceof MuxCallError && err.kind === "outcome_unknown") return unconfirmed();
+      this.#pushReceipt("providers-remove", "failed", String(err instanceof Error ? err.message : err));
       return false;
     } finally {
       this.store.setState(s => ({ ...s, busyOperation: null }));
     }
   }
 
-  #acceptProviderWrite(providersSnapshot = this.store.getSnapshot().providersSnapshot): void {
+  #retireModelRead(): void {
     this.#modelRead?.abort();
     this.#modelRead = undefined;
-    this.store.setState(s => s.loading || s.providersSnapshot !== providersSnapshot
-      ? {...s, loading: false, providersSnapshot} : s);
+  }
+
+  #acceptProviderWrite(providersSnapshot = this.store.getSnapshot().providersSnapshot, retiredKey?: string): void {
+    if (!this.store.getSnapshot().allowed) return;
+    this.#retireModelRead();
+    this.store.setState(s => {
+      if (!s.loading && s.providersSnapshot === providersSnapshot && !retiredKey) return s;
+      const next = {...s, loading: false, providersSnapshot};
+      if (retiredKey) {
+        next.credentialByKey = {...s.credentialByKey};
+        delete next.credentialByKey[retiredKey];
+      }
+      return next;
+    });
   }
 
   async #refreshAfterProviderWrite(): Promise<void> {
+    if (!this.store.getSnapshot().allowed) return;
     try {
       await this.refreshConfiguredModels();
     } catch (error) {
@@ -992,7 +1036,9 @@ export class SetupController {
       }
       const code = err instanceof MuxCallError && err.kind === "domain"
         ? (err.detail as {code?:string} | null)?.code : undefined;
-      if (code === "read_only") return {operation, outcome:"failed", message:[unavailable]};
+      if (code === "read_only" || (err instanceof MuxCallError && this.#accessRefused(err))) {
+        return {operation, outcome:"failed", message:[unavailable]};
+      }
       if (code === "conflict" || code === "concurrent_document_change" || code === "stale_registration") {
         await this.refreshAgentDefaults();
         if (operation === "default-permission") {

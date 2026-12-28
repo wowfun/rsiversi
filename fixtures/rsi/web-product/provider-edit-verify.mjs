@@ -35,14 +35,14 @@ let service, browser;
 try {
   service = await startService({binary:paired.binary, assets:paired.assets, report});
   browser = await launchWorkbenchBrowser();
-  async function device(label, locale, options) {
+  async function device(receipt, locale) {
     const context = await browser.newContext({locale,ignoreHTTPSErrors:true,viewport:{width:1120,height:850}});
     const page = await context.newPage();
-    await connectWithDeviceReceipt(page, service.origin, service.register(label, options));
+    await connectWithDeviceReceipt(page, service.origin, receipt);
     return page;
   }
-  const first = await device('first provider editor','en');
-  const second = await device('second provider editor','zh-CN');
+  const first = await device(service.register('first provider editor'),'en');
+  const second = await device(service.register('second provider editor'),'zh-CN');
   const read = () => rsiApi(first, protocols.configuration, 'providers', 'read', 1, 'read', {});
   const initial = await read();
   assert.equal(initial.status, 200);
@@ -91,7 +91,7 @@ try {
   const storeRes = await rsiApi(first, protocols.configuration, 'provider-credentials', 'set', 3,
     'mutation', {provider:'deepseek', slot:'other', secret:fixtureKey});
   assert.equal(storeRes.status, 200);
-  const reader = await device('status reader','en',{configuration:false});
+  const reader = await device(service.register('status reader',{configuration:false}),'en');
   assert.deepEqual(await readKeys(reader),['missing','configured']);
   const denied = {};
   for (const [action,input] of [['set',{slot:'provider-edit-test',secret:fixtureKey}],['unset',{slot:'other'}]]) {
@@ -101,6 +101,12 @@ try {
     assert.equal(result.body.code,'unauthorized');
     denied[action] = result.status;
   }
+  const refused = await rsiApi(reader,protocols.configuration,'providers','remove',1,'mutation',{
+    expected_revision:seeded.body.desired_revision, deployment:'collaboration', remove_credential:true,
+  });
+  assert.equal(refused.status,401);
+  assert.equal(refused.body.code,'unauthorized');
+  denied.remove = refused.status;
   await reader.context().close();
   assert.deepEqual(await readKeys(first),['missing','configured']);
   // Verify masked read-only key display and staged clear on slot with stored key.
@@ -119,6 +125,16 @@ try {
   assert.deepEqual(await readKeys(first),['missing','missing']);
   await name.fill('provider-edit-test');
   await name.press('Tab');
+
+  const savedKey = {provider:'deepseek',slot:'provider-edit-test',secret:fixtureKey};
+  assert.equal((await rsiApi(first,protocols.configuration,'provider-credentials','set',3,'mutation',savedKey)).status,200);
+  const removalDevice = service.register('provider removal');
+  const remover = await device(removalDevice,'en');
+  await openSidebarSettings(remover);
+  await remover.locator('[data-settings-tab="models"]').click();
+  await remover.locator('[data-deployment="collaboration"] .rsi-models-cred-dot.is-configured').waitFor();
+  await remover.locator('[data-action="remove-provider-collaboration"]').click();
+  await remover.locator('dialog.is-delete [id="rsi-models-delete-desc"]').filter({hasText:'stored API key'}).waitFor();
 
   const winner = 'https://second-editor.invalid';
   const older = 'https://first-editor.invalid';
@@ -184,6 +200,17 @@ try {
 
   // Stale delete confirmation refuses on conflict against the newer revision without deleting;
   // stale editor save also refuses with a conflict alert and leaves committed settings intact.
+  await remover.locator('[data-action="confirm-remove-collaboration"]').click();
+  await remover.locator('dialog.is-delete [role="alert"]').waitFor();
+  assert.deepEqual(await readKeys(first),['configured','missing'],'a stale confirmation must preserve the named key');
+  const grants = JSON.parse(service.run(['run','devices','configuration','list']).stdout);
+  const revoked = JSON.parse(service.run(['run','devices','configuration','revoke',removalDevice.id,grants.revision]).stdout);
+  assert(!revoked.devices.includes(removalDevice.id));
+  await remover.locator('[data-action="confirm-remove-collaboration"]').click();
+  await remover.locator('dialog.is-delete').waitFor({state:'detached',timeout:5000});
+  assert.equal(await remover.locator('.rsi-models-row-card[data-deployment]').count(),0);
+  assert.deepEqual(await readKeys(first),['configured','missing']);
+  await remover.context().close();
   await first.locator('[data-action="remove-provider-collaboration"]').click();
   const confirmation = first.locator('[data-action="confirm-remove-collaboration"]');
   await confirmation.waitFor({state:'visible'});
@@ -276,9 +303,15 @@ try {
   const other = {provider:'deepseek',config:{...definition.config,
     deployment:'deepseek',credential:{...definition.config.credential,slot:'deepseek-2'},
   }};
+  const shared = {provider:'deepseek',config:{...definition.config,deployment:'shared-key'}};
+  const exclusive = {provider:'deepseek',config:{...definition.config,
+    deployment:'exclusive-key',credential:{...definition.config.credential,slot:'other'},
+  }};
+  assert.equal((await rsiApi(second,protocols.configuration,'provider-credentials','set',3,'mutation',
+    {...savedKey,slot:'other'})).status,200);
   const prior = (await read()).body;
   const added = await rsiApi(second,protocols.configuration,'providers','replace',1,'mutation',{
-    expected_revision:prior.desired_revision, deployments:[...prior.deployments,imageOnly,other],
+    expected_revision:prior.desired_revision, deployments:[...prior.deployments,imageOnly,other,shared,exclusive],
   });
   assert.equal(added.status,200);
   const configOf = async name => (await read()).body.deployments.find(p => p.config.deployment === name).config;
@@ -288,6 +321,20 @@ try {
   };
   await openSidebarSettings(second);
   await second.locator('[data-settings-tab="models"]').click();
+  for (const [route, description, otherStatus] of [
+    ['shared-key','keeps any stored API key','configured'],
+    ['exclusive-key','remove its stored API key','missing'],
+  ]) {
+    await second.locator(`[data-deployment="${route}"] .rsi-models-cred-dot.is-configured`).waitFor();
+    await second.locator(`[data-action="remove-provider-${route}"]`).click();
+    await second.locator('#rsi-models-delete-desc').filter({hasText:description}).waitFor();
+    await second.locator(`[data-action="confirm-remove-${route}"]`).click();
+    await second.locator('dialog.is-delete').waitFor({state:'detached'});
+    assert.deepEqual(await readKeys(second),['configured',otherStatus]);
+  }
+  assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),
+    'Removed the stored key for deepseek/other.');
+  assert.deepEqual((await read()).body.deployments,[...prior.deployments,imageOnly,other]);
   await second.locator('[data-action="edit-provider-illustration"]').click();
   assert.equal(await second.locator('#rsi-model-id-0').count(),0);
   assert(await makeDefault.isDisabled());

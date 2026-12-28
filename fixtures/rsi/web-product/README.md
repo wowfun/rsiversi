@@ -422,6 +422,13 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     The browser interaction check also tries a malformed paste before both
     discovery and save. Both actions must focus the invalid key field without
     sending the key or deployment. Saved and pending key masks stay the same size.
+    A cancelled deletion cannot dismiss another dialog or send any writes.
+    A stale deletion from a separate granted device leaves a stored named
+    key intact. A current deletion clears only an exclusive stored key.
+    Revoking access during a provider save retires the provider cards and
+    blocks follow-up key and default writes while preserving the save receipt.
+    Revoking an authorized editor's grant while a confirmation is open
+    closes it on refusal and retires the cached provider details.
     The fixture reads back explicit model overrides and an image-only
     deployment, then checks that deleting a model drops its overrides.
     It also covers custom named Responses and compatible Chat routes with

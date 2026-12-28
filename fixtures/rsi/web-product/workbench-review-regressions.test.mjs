@@ -1959,7 +1959,7 @@ const mockMux = {
       return { workspace_id: req.workspace_id, plugin_id: req.plugin_id, enabled: req.enabled };
     }
     if (path.includes("configuration/status/1")) {
-      return { allowed: true };
+      return { allowed: !window.__E2E__.providerAccessDenied };
     }
     if (path.includes("agent-presets/list/2")) {
       const {scope_id, revision, value} = settings["rsi.agent-presets"];
@@ -10393,6 +10393,23 @@ async function checkProviderLifetime(context, origin, locale) {
     await openSettingsPage(page);
     const models=page.locator('[data-settings-tab="models"]');
     await models.click();
+    const remove = page.locator('[data-action="remove-provider-deepseek-prod"]');
+    const dialog = page.locator('dialog.is-delete[open]');
+    await remove.click();
+    const retiredDialog = await dialog.elementHandle();
+    await page.keyboard.press("Escape");
+    await remove.click();
+    const attempts = await retiredDialog.evaluate(old=>{
+      const calls=window.__E2E__.rpcLog;
+      const before=calls.length;
+      old.querySelector('.rsi-models-dialog-close').click();
+      old.querySelector('[data-action^=confirm-remove-]').click();
+      return calls.slice(before).map(call=>call.path);
+    });
+    assert.deepEqual(attempts,[],'closed confirmations cannot start any write');
+    assert(await dialog.isVisible(),'a cancelled dialog cannot dismiss its replacement');
+    await page.keyboard.press("Escape");
+    await retiredDialog.dispose();
     await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
     const advBtn=page.locator('[data-section="provider-editor"] .rsi-models-fold-toggle',{hasText:locale==="en"?"Advanced settings":"高级设置"});
     await advBtn.click();
@@ -10497,6 +10514,35 @@ async function checkProviderLifetime(context, origin, locale) {
       if (exit==="cancel") await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
       if (exit==="denied") await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({...s,allowed:true})));
     }
+    await openSettingsPage(page);
+    await models.click();
+    await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
+    await replace.click();
+    await secret.fill("fixture-awaiting-apply");
+    await page.getByRole("checkbox",{name:locale==="en"
+      ? "Set first model as default for new conversations" : "将第一个模型设为新会话的默认模型"}).check();
+    await page.evaluate(()=>{window.__E2E__.providerSave=Promise.withResolvers();});
+    await page.locator('[data-action="save-provider"]').click();
+    await page.waitForFunction(()=>window.__E2E__.controller.setup.store.getSnapshot().busyOperation==="providers-replace");
+    const later = await page.evaluate(async()=>{
+      const env=window.__E2E__;
+      const setup=env.controller.setup;
+      env.providerAccessDenied=true;
+      await setup.refreshProviderSettings();
+      const before=env.rpcLog.length;
+      env.providerSave.resolve();
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const state=setup.store.getSnapshot();
+      return {
+        writes:env.rpcLog.slice(before).filter(call=>call.path.endsWith("/mutation")).map(call=>call.path),
+        allowed:state.allowed, details:!!state.providersSnapshot,
+        result:state.receipts.find(r=>r.operation==="providers-replace")?.outcome,
+      };
+    });
+    assert.deepEqual(later,{writes:[],allowed:false,details:false,result:"confirmed"});
+    assert.equal(await page.locator('.rsi-models-row-card[data-deployment]').count(),0);
+    assert(await page.locator('[data-setting="default-model"]').isDisabled());
+    assert(await page.locator('[data-setting="default-effort"]').isDisabled());
   } finally { await page.close(); }
 }
 

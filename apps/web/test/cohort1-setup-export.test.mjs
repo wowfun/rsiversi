@@ -90,7 +90,7 @@ test("superseded Models reads cannot replace access, providers or diagnostics", 
     assert.equal(signal.aborted, false, 'startup must not interrupt an open Models page');
     if (stage === "edit") assert.equal(await setup.saveProviderDeployment(deployment,"1","lab"),current);
     else await setup.refreshProviderSettings();
-    if (stage === "failure") held.reject(Error("old failure"));
+    if (stage === "failure") held.reject(new MuxCallError("api","old failure",{code:"unauthorized"}));
     else held.resolve(stage === "access" ? {allowed:false} : previous);
     await pending;
     const state = setup.store.getSnapshot();
@@ -99,6 +99,74 @@ test("superseded Models reads cannot replace access, providers or diagnostics", 
     assert.equal(state.lastDiagnostic, null, stage);
     assert.equal(state.loading, false, stage);
     assert.ok(signal?.aborted, stage);
+  }
+});
+
+test("a current provider refusal retires the grant without issuing a conflict read", async () => {
+  const entry = {provider:"deepseek",config:{deployment:"lab"}};
+  for (const denied of [
+    new MuxCallError("unauthorized","HTTP 401"),
+    new MuxCallError("api","refused",{code:"unauthorized"}),
+  ]) {
+    let reads = 0;
+    const prior = {desired_revision:"1",deployments:[entry]};
+    const access = Promise.withResolvers();
+    const setup = new SetupController({async call(path) {
+      if (path.includes("configuration/status")) return access.promise;
+      if (path.includes("models/list")) return {models:[],has_more:false};
+      if (path.includes("settings/read")) return null;
+      if (path.includes("providers/read")) {reads++; return prior;}
+      throw denied;
+    }});
+    setup.store.setState(s => ({...s,allowed:true,providersSnapshot:prior}));
+    const refresh = setup.refreshProviderSettings();
+    assert.equal(await setup.saveProviderDeployment(entry,"1","lab"),null);
+    access.resolve({allowed:true});
+    await refresh;
+    assert.equal(reads,1);
+    const state = setup.store.getSnapshot();
+    assert.equal(state.allowed,false);
+    assert.equal(state.loading,false);
+    assert.equal(state.providersSnapshot,null);
+    assert.equal(state.receipts[0].outcome,"failed");
+  }
+});
+
+test("loss of configuration access clears provider details even when an admitted save replies later", async () => {
+  const entry = {provider:"deepseek",config:{deployment:"lab",endpoint:"https://private.invalid"}};
+  const current = {desired_revision:"1",applied_revision:"1",deployments:[entry]};
+  const saved = {...current,desired_revision:"2",applied_revision:"2"};
+  for (const action of ["startup", "save", "key", "remove"]) {
+    const wait = Promise.withResolvers();
+    let allowed = true;
+    const setup = new SetupController({async call(path) {
+      if (path.includes("configuration/status")) return {allowed};
+      if (path.includes("providers/read")) return current;
+      if (path.includes("models/list")) return {models:[],has_more:false};
+      if (path.includes("settings/read")) return null;
+      if (path.includes("provider-credentials/status")) return [{availability:{kind:"configured",source:{kind:"file"}},editable:true}];
+      if (path.endsWith("/mutation")) {
+        await wait.promise;
+        if (path.includes("providers/replace")) return saved;
+        if (path.includes("providers/remove")) return {snapshot:{...saved,deployments:[]},credential:"removed"};
+        return {operation:"set"};
+      }
+      throw Error(path);
+    }});
+    await setup.refreshProviderSettings();
+    const pending = action === "save" ? setup.saveProviderDeployment(entry,"1","lab")
+      : action === "key" ? setup.saveCredential("deepseek","default","fixture")
+      : action === "remove" ? setup.removeProviderDeployment(entry,"1",true) : null;
+    allowed = false;
+    if (pending) await setup.refreshProviderSettings();
+    else await setup.refreshModelChoices();
+    wait.resolve();
+    await pending;
+    const state = setup.store.getSnapshot();
+    assert.equal(state.allowed,false,action);
+    assert.equal(state.providersSnapshot,null,action);
+    assert.deepEqual(state.credentialByKey,{},action);
+    if (pending) assert.equal(state.receipts[0].outcome,"confirmed");
   }
 });
 
@@ -177,6 +245,84 @@ test("removing a key that is already absent reports no deletion", async () => {
   assert.equal(await setup.unsetCredential("openai","work"),true);
   assert.deepEqual(setup.store.getSnapshot().receipts[0].message,
     ["settings.models.keyAbsent", {slot:"openai/work"}]);
+});
+
+test("provider removal submits one revision-bound intent and reports key failures separately", async () => {
+  const entry = {provider:"deepseek", config:{deployment:"lab",credential:{slot:"shared"}}};
+  const revision = "9007199254740993";
+  const snapshot = {
+    desired_revision:"9007199254740994", applied_revision:"9007199254740994",
+    deployments:[], applying:false, diagnostic:null,
+  };
+  for (const [credential, outcome, key] of [
+    ["kept","confirmed","keyKept"], ["removed","confirmed","keyRemoved"],
+    ["absent","confirmed","keyAbsent"], ["failed","failed","keyRemovalFailed"],
+    ["unknown","unknown","removalUnconfirmed"], ["invalid","unknown","removalUnconfirmed"],
+  ]) {
+    const mutations = [];
+    let badgeReads = 0;
+    const setup = new SetupController({async call(path, input) {
+      if (path.endsWith("/mutation")) mutations.push([path,input]);
+      if (path.includes("providers/remove")) return {snapshot, credential};
+      if (path.includes("models/list")) return {models:[],has_more:false};
+      if (path.includes("provider-credentials/status")) {
+        badgeReads++;
+        return [{availability:{kind:"missing"},editable:true}];
+      }
+      throw Error(path);
+    }});
+    const badge = {availability:{kind:"configured",source:{kind:"file"}},editable:true};
+    setup.store.setState(s => ({...s,allowed:true,credentialByKey:{"deepseek:shared":badge,"deepseek:other":badge}}));
+    assert.equal(await setup.removeProviderDeployment(entry, revision, true),true);
+    assert.deepEqual(mutations, [[`/api/v2/${CONFIG_API}/providers/remove/1/mutation`,
+      {expected_revision:revision,deployment:"lab",remove_credential:true}]]);
+    const state = setup.store.getSnapshot();
+    assert.equal(state.providersSnapshot,snapshot);
+    assert.equal(badgeReads,0);
+    assert.equal(Object.hasOwn(state.credentialByKey,"deepseek:shared"), credential === "kept");
+    assert.equal(state.credentialByKey["deepseek:other"],badge);
+    const [cleanup, removal] = state.receipts;
+    assert.equal(removal.message[0], "settings.models.routeRemoved");
+    assert.equal(cleanup.message[0], "settings.models." + key);
+    assert.deepEqual(cleanup.message[1],{slot:"deepseek/shared"});
+    assert.equal(cleanup.outcome,outcome);
+  }
+});
+
+test("a lost provider removal reply leaves both requested outcomes uncertain without replay", async () => {
+  let calls = 0;
+  const setup = new SetupController({async call() {
+    calls++;
+    throw new MuxCallError("outcome_unknown", "lost");
+  }});
+  const entry = {provider:"deepseek",config:{deployment:"lab",credential:{slot:"personal"}}};
+  const previous = {desired_revision:"1",deployments:[entry]};
+  setup.store.setState(s => ({...s,allowed:true,providersSnapshot:previous}));
+  assert.equal(await setup.removeProviderDeployment(entry,"1",true),false);
+  const state = setup.store.getSnapshot();
+  assert.equal(calls,1);
+  assert.equal(state.providersSnapshot,previous);
+  assert.deepEqual(state.receipts.map(item=>[item.operation,item.outcome]),[
+    ["providers-remove","unknown"],["credential-unset","unknown"],
+  ]);
+  assert.deepEqual(state.receipts[1].message[1],{slot:"deepseek/personal"});
+});
+
+test("provider removal never claims a stale receipt or applies an incomplete change", async () => {
+  const entry = {provider:"deepseek", config:{deployment:"lab"}};
+  const previous = {desired_revision:"1",applied_revision:"1",deployments:[entry],applying:false,diagnostic:null};
+  let snapshot = previous;
+  const setup = new SetupController({async call(path) {
+    if (path.includes("providers/remove")) return {snapshot,credential:"kept"};
+    if (path.includes("models/list")) return {models:[],has_more:false};
+    throw Error(path);
+  }});
+  setup.store.setState(s => ({...s,allowed:true,providersSnapshot:previous}));
+  assert.equal(await setup.removeProviderDeployment(entry,"1",false),false);
+  assert.equal(setup.store.getSnapshot().receipts[0].outcome,"unknown");
+  snapshot = {...previous,desired_revision:"2",deployments:[],diagnostic:"rolled back"};
+  assert.equal(await setup.removeProviderDeployment(entry,"1",false),true);
+  assert.equal(setup.store.getSnapshot().receipts[0].message[0],"settings.models.routeRemovalSaved");
 });
 
 test("an unavailable catalog does not indicate first setup", async () => {

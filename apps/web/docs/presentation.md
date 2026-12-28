@@ -2532,7 +2532,13 @@ Model enumeration follows the Host's exclusive cursor through its final page.
 Opening Models during startup takes over the initial reads. A later startup
 step cannot displace the open page. A newer Models refresh retires the
 earlier configuration access check, catalog pages, defaults, provider list
-and credential badges.
+and credential badges. A current access check or an authorization refusal
+from the provider configuration API can report lost access. Either clears
+provider details and key statuses. Older reads cannot restore a refused
+grant. The default model and effort selectors remain read-only
+without access. A previously admitted write still reports its outcome.
+Its reply cannot restore those details or start a new credential or default
+write after access is lost.
 An acknowledged deployment edit retires any older read before publishing its
 receipt. Descriptions completed against a replaced catalog cannot supply
 reasoning efforts for the new one.
@@ -2744,7 +2750,16 @@ Changing the provider family keeps the user's choice. Saving the same default pr
 write. Saving a different default in Settings leaves the current session untouched.
 Only an explicit selection in the composer changes the active session model.
 Deleting a provider opens a native modal confirmation dialog with Cancel focused
-by default; an open confirmation expires when the provider revision changes.
+by default. A pending confirmation expires when the provider revision changes
+or the editor loses access. Retired controls cannot confirm or dismiss a
+later dialog. Only a confirmed request to the
+[deployment owner](../../../crates/rsi/configuration-api/README.md#managed-models)
+can remove a provider and its exclusive stored key. A stale request leaves
+the key intact. Show the provider and credential outcomes separately.
+When the Host attempts cleanup, discard the retired key badge. A later
+editor that uses the same address checks its status on demand.
+If the reply is lost, flag both requested outcomes as uncertain. Include
+the non-secret key address so the operator can check the right entry.
 The password field owns the unsubmitted key for one visible editor.
 Refreshing that editor keeps the field. Changing or cancelling the editor,
 losing edit access, leaving Models or closing Settings clears it. Leaving

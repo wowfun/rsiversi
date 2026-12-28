@@ -178,13 +178,8 @@ export function createModelsSettingsController(
 
   // Active delete confirmation sub-modal.
   let deleteModal: {
-    deployment: string;
-    provider: ProviderKind;
-    slot: string;
     revision: string;
-    removesCredential: boolean;
     deleting: boolean;
-    error: string | null;
     dialog: HTMLDialogElement;
     trigger: HTMLElement | null;
   } | undefined;
@@ -242,24 +237,13 @@ export function createModelsSettingsController(
   ): void {
     closeDeleteDialog(false);
     const depName = entry.config.deployment;
-    const slot = providerSlot(entry);
 
     const dialog = doc.createElement("dialog");
     dialog.className = "rsi-models-dialog is-delete";
     dialog.setAttribute("aria-labelledby", "rsi-models-delete-title");
     dialog.setAttribute("aria-describedby", "rsi-models-delete-desc");
 
-    const state = {
-      deployment: depName,
-      provider: entry.provider,
-      slot,
-      revision,
-      removesCredential,
-      deleting: false,
-      error: null as string | null,
-      dialog,
-      trigger,
-    };
+    const state = { revision, deleting: false, dialog, trigger };
     deleteModal = state;
 
     const header = doc.createElement("div");
@@ -308,7 +292,7 @@ export function createModelsSettingsController(
     dialog.append(header, desc, errorEl, footer);
 
     const dismiss = () => {
-      if (state.deleting) return;
+      if (deleteModal !== state || state.deleting) return;
       closeDeleteDialog(true);
     };
 
@@ -323,9 +307,8 @@ export function createModelsSettingsController(
     });
 
     confirmBtn.addEventListener("click", () => {
-      if (state.deleting) return;
+      if (deleteModal !== state || state.deleting || !dialog.open) return;
       state.deleting = true;
-      state.error = null;
       errorEl.hidden = true;
       cancelBtn.disabled = true;
       closeBtn.disabled = true;
@@ -334,25 +317,14 @@ export function createModelsSettingsController(
 
       void (async () => {
         try {
-          if (state.removesCredential) {
-            const credRemoved = await controller.setup.unsetCredential(state.provider, state.slot);
-            if (!credRemoved) {
-              const diag = controller.setup.store.getSnapshot().lastDiagnostic ?? t("settings.models.removalUnconfirmed");
-              state.error = diag;
-              errorEl.textContent = diag;
-              errorEl.hidden = false;
-              return;
-            }
-          }
-          const removed = await controller.setup.removeProviderDeployment(state.deployment, state.revision);
+          const removed = await controller.setup.removeProviderDeployment(entry, revision, removesCredential);
+          if (deleteModal !== state) return;
           if (!removed) {
-            const diag = controller.setup.store.getSnapshot().lastDiagnostic ?? t("settings.models.providerUnconfirmed");
-            state.error = diag;
-            errorEl.textContent = diag;
+            errorEl.textContent = controller.setup.store.getSnapshot().lastDiagnostic ?? t("settings.models.providerUnconfirmed");
             errorEl.hidden = false;
             return;
           }
-          if (rowDraft?.baseDefinition?.config.deployment === state.deployment) {
+          if (rowDraft?.baseDefinition?.config.deployment === depName) {
             closeRowDraft();
           }
           savedDeployment = null;
@@ -702,7 +674,7 @@ export function createModelsSettingsController(
       const routeSelect = doc.createElement("select");
       routeSelect.className = "rsi-models-input rsi-models-select";
       routeSelect.dataset.setting = "default-model";
-      routeSelect.disabled = !setupSnap.agentSettingsVersion || Boolean(setupSnap.busyOperation);
+      routeSelect.disabled = !setupSnap.allowed || !setupSnap.agentSettingsVersion || Boolean(setupSnap.busyOperation);
 
       const currentDefaultKey = setupSnap.defaultModel ? modelRouteKey(setupSnap.defaultModel) : "";
       const emptyOpt = doc.createElement("option");
@@ -726,10 +698,7 @@ export function createModelsSettingsController(
       const effortSelect = doc.createElement("select");
       effortSelect.className = "rsi-models-input rsi-models-select";
       effortSelect.dataset.setting = "default-effort";
-      effortSelect.disabled =
-        !setupSnap.defaultModel ||
-        !setupSnap.agentSettingsVersion ||
-        Boolean(setupSnap.busyOperation);
+      effortSelect.disabled = routeSelect.disabled || !setupSnap.defaultModel;
       const defEffOpt = doc.createElement("option");
       defEffOpt.value = "";
       defEffOpt.textContent = t("composer.effort.default");
@@ -743,10 +712,10 @@ export function createModelsSettingsController(
         effortSelect.append(opt);
       }
 
-      routeSelect.addEventListener("change", () => {
+      if (!routeSelect.disabled) routeSelect.addEventListener("change", () => {
         void controller.setup.setDefaultConversationModel(selectedModel(routeSelect), null);
       }, listeners);
-      effortSelect.addEventListener("change", () => {
+      if (!effortSelect.disabled) effortSelect.addEventListener("change", () => {
         if (!setupSnap.defaultModel) return;
         void controller.setup.setDefaultConversationModel(
           setupSnap.defaultModel,
@@ -1576,7 +1545,7 @@ export function createModelsSettingsController(
               d.openedAt,
               d.baseDefinition?.config.deployment ?? null,
             );
-            if (!saved) return;
+            if (!saved || !controller.setup.store.getSnapshot().allowed) return;
             d.openedAt = saved.desired_revision;
             d.baseDefinition = built.definition;
 
@@ -1589,7 +1558,8 @@ export function createModelsSettingsController(
               d.pendingKeyRemoval = false;
             }
 
-            if (saved.applying || saved.applied_revision !== saved.desired_revision || saved.diagnostic) {
+            if (!controller.setup.store.getSnapshot().allowed || saved.applying ||
+                saved.applied_revision !== saved.desired_revision || saved.diagnostic) {
               return;
             }
             if (setDefault && built.firstModelId) {
