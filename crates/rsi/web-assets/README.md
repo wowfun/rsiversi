@@ -150,11 +150,12 @@ and reuse the same last-reader allocation and charge across generations, includi
 when the new response carries a different document policy. Identical files served
 across `WebAssetControl` (`/assets/...`) and `WebModuleGraph`
 (`/document/assets/...`) share immutable `RetainedBytes` through weak references
-grouped by length. Live files sharing one pool and matching the opened regular
-file's exact OS identity, byte length, mtime and ctime also reuse the admitted
-resident buffer or deferred SHA-256 digest without rereading unchanged bytes.
-A directory reader takes the weak file index once and returns it on completion
-or failure. Concurrent staging proceeds independently, sharing the byte pool
+grouped by length. On Unix, only files with multiple hard links need the
+alias index. Matching the open file's OS identity, byte length, mtime and
+ctime reuses its admitted resident buffer or deferred SHA-256 digest across
+paths without rereading it. A reader takes that weak index at the first
+such file and returns it on completion or failure. Single-link paths share
+by exact content and need no stamps or index lock. Concurrent staging proceeds independently, sharing the byte pool
 even when another reader is using the index. No pool lock spans a file read.
 Compare the exact bytes against all live candidates of
 that length before charging for new content. A matching file still fits

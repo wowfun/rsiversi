@@ -84,16 +84,19 @@ impl super::DirectoryReader<'_> {
         if defer && let Some(digest) = named_map_digest(name) {
             return Ok(AssetFile::deferred(source(), size, digest, self.pool));
         }
-        #[cfg(unix)]
-        let stamp = Some(super::file_stamp(&metadata));
-        #[cfg(not(unix))]
-        let stamp = {
-            let _ = metadata;
-            None
+        let Some(stamp) = super::alias_stamp(&metadata) else {
+            return AssetFile::admit(file, size, defer.then(source), self.pool, stop);
         };
-        if let Some(stamp) = stamp
-            && let Some(entry) = self.stamps.get_mut(&stamp)
-        {
+        let stamps = self.stamps.get_or_insert_with(|| {
+            std::mem::take(
+                &mut *self
+                    .pool
+                    .by_stamp
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        });
+        if let Some(entry) = stamps.get_mut(&stamp) {
             match entry {
                 StampedFile::Resident(weak) => {
                     if let Some(resident) = weak.upgrade() {
@@ -115,15 +118,13 @@ impl super::DirectoryReader<'_> {
             }
         }
         let admitted = AssetFile::admit(file, size, defer.then(source), self.pool, stop)?;
-        if let Some(stamp) = stamp {
-            self.stamps.insert(
-                stamp,
-                match &admitted {
-                    AssetFile::Resident(file) => StampedFile::Resident(Arc::downgrade(file)),
-                    AssetFile::Deferred(file) => StampedFile::Deferred(Arc::downgrade(file)),
-                },
-            );
-        }
+        stamps.insert(
+            stamp,
+            match &admitted {
+                AssetFile::Resident(file) => StampedFile::Resident(Arc::downgrade(file)),
+                AssetFile::Deferred(file) => StampedFile::Deferred(Arc::downgrade(file)),
+            },
+        );
         Ok(admitted)
     }
 }
@@ -266,14 +267,28 @@ impl Read for TreeReader<'_> {
 
 #[cfg(all(test, unix))]
 #[test]
-fn overlapping_readers_share_live_bytes_and_return_both_indexes_on_failure() {
+fn overlapping_readers_index_only_aliases_and_keep_sharing_after_a_failed_read() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("first.js"), b"one").unwrap();
     std::fs::write(root.path().join("other.js"), b"two").unwrap();
+    for name in ["first.js", "other.js"] {
+        std::fs::hard_link(
+            root.path().join(name),
+            root.path().join(format!("also-{name}")),
+        )
+        .unwrap();
+    }
+    std::fs::write(root.path().join("single.js"), b"one").unwrap();
     let directory = Arc::new(super::open_directory(root.path()).unwrap());
     let pool = SharedAssetPool::with_budget(rsi_api_protocol::ByteBudget::new(6).unwrap());
     let mut first = pool.reader();
     let file = first.open(&directory, "first.js", false, None).unwrap();
+    let single = first.open(&directory, "single.js", false, None).unwrap();
+    assert!(std::ptr::eq(
+        single.resident().as_bytes(),
+        file.resident().as_bytes()
+    ));
+    drop(single);
     let mut other = pool.reader();
     let same = other.open(&directory, "first.js", false, None).unwrap();
     let second = other.open(&directory, "other.js", false, None).unwrap();
@@ -285,7 +300,7 @@ fn overlapping_readers_share_live_bytes_and_return_both_indexes_on_failure() {
     drop(other);
     assert!(first.open(&directory, "missing.js", false, None).is_err());
     drop(first);
-    assert_eq!(pool.reader().stamps.len(), 2);
+    assert_eq!(pool.by_stamp.lock().unwrap().len(), 2);
     drop((file, same, second));
     assert_eq!(pool.used(), 0);
 }

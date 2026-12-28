@@ -174,32 +174,25 @@ impl SharedAssetPool {
     }
 
     fn reader(&self) -> DirectoryReader<'_> {
-        let stamps = if cfg!(unix) {
-            std::mem::take(
-                &mut *self
-                    .by_stamp
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            )
-        } else {
-            BTreeMap::new()
-        };
-        DirectoryReader { pool: self, stamps }
+        DirectoryReader {
+            pool: self,
+            stamps: None,
+        }
     }
 }
 
 struct DirectoryReader<'a> {
     pool: &'a SharedAssetPool,
-    stamps: BTreeMap<FileStamp, StampedFile>,
+    stamps: Option<BTreeMap<FileStamp, StampedFile>>,
 }
 
 impl Drop for DirectoryReader<'_> {
     fn drop(&mut self) {
-        if self.stamps.is_empty() {
+        let Some(stamps) = &mut self.stamps else {
             return;
-        }
-        if self.stamps.len() > 4096 {
-            self.stamps.retain(|_, file| match file {
+        };
+        if stamps.len() > 4096 {
+            stamps.retain(|_, file| match file {
                 StampedFile::Resident(file) => file.strong_count() != 0,
                 StampedFile::Deferred(file) => file.strong_count() != 0,
             });
@@ -210,7 +203,7 @@ impl Drop for DirectoryReader<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // An overlapping directory read can return its own entries first.
-        index.append(&mut self.stamps);
+        index.append(stamps);
     }
 }
 
@@ -557,10 +550,13 @@ fn asset_metadata(file: &File) -> AssetResult<(usize, std::fs::Metadata)> {
 }
 
 #[cfg(unix)]
-fn file_stamp(metadata: &std::fs::Metadata) -> FileStamp {
+fn alias_stamp(metadata: &std::fs::Metadata) -> Option<FileStamp> {
     use std::os::unix::fs::MetadataExt as _;
+    if metadata.nlink() < 2 {
+        return None;
+    }
     rsi_counters::observe!(Fingerprinting);
-    FileStamp {
+    Some(FileStamp {
         dev: metadata.dev(),
         ino: metadata.ino(),
         size: metadata.len(),
@@ -568,7 +564,12 @@ fn file_stamp(metadata: &std::fs::Metadata) -> FileStamp {
         mtime_nsec: metadata.mtime_nsec(),
         ctime: metadata.ctime(),
         ctime_nsec: metadata.ctime_nsec(),
-    }
+    })
+}
+
+#[cfg(not(unix))]
+fn alias_stamp(_: &std::fs::Metadata) -> Option<FileStamp> {
+    None
 }
 
 fn read_asset_bytes(
