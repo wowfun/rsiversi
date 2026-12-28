@@ -7130,7 +7130,13 @@ async function checkContributedViews(context, origin, locale) {
     assert(await chat.evaluate(el => el === document.activeElement && el.ariaSelected === 'true'));
     assert.equal(await prompt.evaluate(field => field.value), 'Unsent notes');
     await page.getByRole('tab',{name:'Activity'}).click();
-    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
+    await more.click();
+    await page.evaluate(() => {
+      window.__previousMenu = window.__menuContext;
+      return window.__E2E__.controller.selectSession('sess_b');
+    });
+    assert(await page.locator('.rsi-view-choices').isHidden());
+    assert(await page.evaluate(() => !window.__previousMenu.isActionValid()));
     assert(await page.locator('.rsi-transcript').isVisible());
     assert(await page.evaluate(() => window.__views.every(ctx => !ctx.isActionValid())));
     await page.evaluate(() => {
@@ -15373,6 +15379,22 @@ async function checkDrawerLeading(browser, origin, locale) {
     assert(await toggle.evaluate(el => el === document.activeElement));
     await toggle.tap();
     await page.keyboard.press("Escape");
+    await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, "blank"));
+    const edges = await page.locator(".rsi-topbar:visible").evaluate(header => {
+      const row = header.getBoundingClientRect();
+      return ["toggle-navigation", "open-inspector"].map((action, i) => {
+        const el = header.querySelector('[data-action="' + action + '"]');
+        const box = el.getBoundingClientRect();
+        return {
+          center:box.y + box.height / 2,
+          inset:i ? row.right - box.right : box.left - row.left,
+          fits:box.width >= 44 && box.height >= 44 && box.top >= row.top && box.bottom <= row.bottom,
+        };
+      });
+    });
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'blank-header-'+locale+'.png')});
+    assert.deepEqual(edges[0],edges[1]);
+    assert(edges[0].fits);
   } finally { await page.close(); }
 }
 
@@ -21387,6 +21409,17 @@ async function checkHeaderSelection(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("header@1"));
     assert(await header.isVisible());
     assert(await active(header.locator('[data-action="conversation-actions"]')));
+    await page.evaluate(() => window.__E2E__.controller.selectSession("sess_a"));
+    assert(await active(header.locator('[data-action="conversation-actions"]')), "shared Session actions keep focus");
+    const chat = header.locator("#rsi-tab-chat");
+    await chat.focus();
+    await page.evaluate(() => window.__E2E__.controller.selectSession("sess_b"));
+    assert(await active(chat), "a shared view tab keeps focus when the Session changes");
+    await page.evaluate(other => window.__E2E__.controller.preferences.saveLocale(other), locale === 'en' ? 'zh-CN' : 'en');
+    await chat.filter({hasText:locale === "en" ? "对话" : "Chat"}).waitFor();
+    assert(await active(chat));
+    assert.equal(await header.locator(".rsi-view-choices").getAttribute("aria-label"),
+      await header.locator("[data-action=more-views]").getAttribute("aria-label"));
     const releases = await page.evaluate(() => {
       const {app,slots} = window.__E2E__;
       let n = 0;

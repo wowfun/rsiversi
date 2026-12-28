@@ -3402,10 +3402,15 @@ small.rsi-turn-trigger-head { cursor: default; }
   overflow-x: auto;
 }
 .rsi-topbar {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  display: flex;
   flex: none;
   align-items: center;
+  min-height: 40px;
+  padding: 0 12px;
+}
+.rsi-topbar:has(> .rsi-conversation-identity) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   min-height: 76px;
   gap: 0 16px;
   padding: 10px 12px 0 20px;
@@ -3529,18 +3534,11 @@ small.rsi-turn-trigger-head { cursor: default; }
 [data-slot="main.conversation"],
 [data-slot="conversation.session"] { min-height: 0; flex: 1; overflow: auto; padding: 12px; }
 
-.rsi-topbar:not(:has(.rsi-conversation-identity)) {
-  display: flex;
-  align-items: center;
-  min-height: 40px;
-  padding: 0 12px;
-  border: 0;
-}
-.rsi-topbar:not(:has(.rsi-conversation-identity)) > [data-action="open-inspector"] {
+.rsi-topbar > [data-action="open-inspector"] {
   margin-inline-start: auto;
 }
-.rsi-topbar:not(:has(.rsi-conversation-identity)) > button,
-.rsi-topbar:not(:has(.rsi-conversation-identity)) [data-slot="shell.leading"] button,
+.rsi-topbar > button,
+.rsi-topbar > [data-slot="shell.leading"] button,
 .rsi-topbar :is([data-action="open-inspector"], [data-action="conversation-actions"]) {
   display: inline-grid;
   place-items: center;
@@ -3556,19 +3554,14 @@ small.rsi-turn-trigger-head { cursor: default; }
   color: var(--rsi-text);
 }
 @media (pointer: coarse) {
-  .rsi-topbar:not(:has(.rsi-conversation-identity)) > button,
-  .rsi-topbar:not(:has(.rsi-conversation-identity)) [data-slot="shell.leading"] button,
+  .rsi-topbar > button,
+  .rsi-topbar > [data-slot="shell.leading"] button,
   .rsi-topbar :is([data-action="open-inspector"], [data-action="conversation-actions"]) {
     min-width: 44px;
     width: 44px;
     height: 44px;
   }
-  .rsi-topbar:not(:has(.rsi-conversation-identity)) > [data-action="open-inspector"] {
-    position: relative;
-    z-index: 2;
-    margin-block: 2px -6px;
-    margin-inline-end: -9px;
-  }
+  .rsi-topbar { padding-inline: 4px; }
 }
 .rsi-topbar [data-action="conversation-actions"] { anchor-name: --conversation-actions; }
 .rsi-menu-sep {
@@ -13965,7 +13958,7 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-custom-header button,
   .rsi-composer-slot > div:not([data-slot-role]) button,
   [data-slot="shell.leading"] button { min-width: 44px; min-height: 44px; }
-  .rsi-topbar:has(.rsi-conversation-identity) { padding: 10px 12px 0 4px; }
+  .rsi-topbar:has(> .rsi-conversation-identity) { padding: 10px 12px 0 4px; }
   .rsi-topbar .rsi-conversation-identity { gap: 0; }
   .rsi-conversation-identity [data-slot="shell.leading"] button {
     box-sizing: border-box;

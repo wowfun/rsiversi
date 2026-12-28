@@ -2456,6 +2456,8 @@ export function mountWorkbenchApp(
   const tools = doc.createElement("button");
   tools.type = "button";
   tools.className = "rsi-btn-ghost rsi-tools-trigger";
+  tools.dataset.action = "conversation-actions";
+  tools.append(icon(doc, "more"));
   const inspectorOpener = iconButton("sidebar", t("dock.expand"), () => toggleInspector());
   inspectorOpener.className = "rsi-btn-ghost";
   inspectorOpener.dataset.action = "open-inspector";
@@ -2698,6 +2700,7 @@ export function mountWorkbenchApp(
   });
   const headerUtilities = controls("conversation.session.header.utilities", tools);
   const headerCorner = controls("conversation.session.header.corner", tools);
+  identity.append(conversationHeading, lineageHost, headerActions, island, headerUtilities, tools, headerCorner);
   const dockToggles = doc.createElement("div");
   dockToggles.className = "rsi-inspector-choices";
   dockToggles.popover = "auto";
@@ -2785,41 +2788,37 @@ export function mountWorkbenchApp(
     }
   }
 
-  const renderTopbar = () => {
-    const state = controller.store.getSnapshot();
-    const dockState = dock.store.getSnapshot();
-
-    syncObservations(state);
-    topbar.replaceChildren();
-    clearChoices();
-
-    identity.replaceChildren();
+  function localizeHeader() {
     inspectorOpener.title = t("dock.expand");
     inspectorOpener.setAttribute("aria-label", t("nav.workspaceInspector"));
-    tools.dataset.action = "conversation-actions";
     tools.title = t("view.moreActions");
     tools.setAttribute("aria-label", tools.title);
-    tools.replaceChildren(icon(doc, "more"));
+  }
+
+  function renderTopbar() {
+    const state = controller.store.getSnapshot();
+    syncObservations(state);
     if (state.activeSessionId) {
       renderConversationTitle();
-      identity.append(conversationHeading, lineageHost, headerActions, island, headerUtilities, tools, headerCorner);
-      topbar.append(identity);
-      mainArea.setAttribute("aria-labelledby", conversationHeading.id);
-      if (views) views.refresh();
-      else views = createConversationViews({
-        controller, slots, mainArea, transcript, unpinned:unpinnedViews,
-        actions:composition.handles["conversation.session.header.views.actions"],
-        covered: () => !!reading,
-        onVisibilityChange: syncNativeReading,
-        onPrewarm: id => {
-          if (id === "trajectory") void loadTrajectoryViewModule();
-        },
-      });
-      topbar.append(views.element);
-      transcript.setAttribute("role", "tabpanel");
-      transcript.tabIndex = 0;
-      topbar.append(dockToggles);
+      if (views) views.syncVisibility();
+      else {
+        topbar.replaceChildren(identity, dockToggles);
+        mainArea.setAttribute("aria-labelledby", conversationHeading.id);
+        transcript.setAttribute("role", "tabpanel");
+        transcript.tabIndex = 0;
+        views = createConversationViews({
+          controller, slots, mainArea, transcript, unpinned:unpinnedViews,
+          actions:composition.handles["conversation.session.header.views.actions"],
+          covered: () => !!reading,
+          onVisibilityChange: syncNativeReading,
+          onPrewarm: id => {
+            if (id === "trajectory") void loadTrajectoryViewModule();
+          },
+        });
+        topbar.insertBefore(views.element, dockToggles);
+      }
     } else {
+      if (identity.parentNode) topbar.replaceChildren();
       syncDocumentTitle();
       mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
@@ -2828,8 +2827,8 @@ export function mountWorkbenchApp(
       syncNativeVisibility();
     }
 
-    syncHeaderEdges(dockState);
-  };
+    syncHeaderEdges(dock.store.getSnapshot());
+  }
 
   function buildChoices() {
     const { activeSessionId } = controller.store.getSnapshot();
@@ -5689,8 +5688,11 @@ export function mountWorkbenchApp(
       trajectoryQuery = undefined;
       // The slot switch synchronously rebinds visible controls to the new Session.
       if (frameHero) showChoices(false);
-      views?.dispose();
-      views = undefined;
+      if (next.activeSessionId) views?.releaseSession();
+      else {
+        views?.dispose();
+        views = undefined;
+      }
       lineage?.show(false);
       if (agentLocation) {
         if (agentLocation.agent.sessionId !== next.activeSessionId) agentLocation = undefined;
@@ -5985,7 +5987,12 @@ export function mountWorkbenchApp(
     toolbar?.localize();
     if (workspaceBrowser.root.isConnected) workspaceBrowser.render();
     renderLeftSidebar();
-    renderTopbar();
+    clearChoices();
+    localizeHeader();
+    if (views) {
+      renderConversationTitle();
+      views.refresh();
+    } else syncDocumentTitle();
     renderComposerLabels();
     updatePlanMode();
     goalBar.localize();
@@ -6434,6 +6441,7 @@ export function mountWorkbenchApp(
   renderLeftSidebar();
   setDraft(controller.store.getSnapshot().draft.text);
   syncReadingVisibility();
+  localizeHeader();
   renderTopbar();
   renderComposerLabels();
   renderModelOptions();

@@ -67,11 +67,9 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     const shown = !mainArea.hidden && !replaced;
     const visible = current.button.parentElement === tabs;
     const focusable = visible ? current.button : views.get("chat")!.button;
-    for (const {button} of views.values()) {
+    for (const {button, renderer} of views.values()) {
       const tabIndex = button === focusable ? 0 : -1;
       if (button.tabIndex !== tabIndex) button.tabIndex = tabIndex;
-    }
-    for (const {button, renderer} of views.values()) {
       const chosen = button === current.button;
       if (button.getAttribute("aria-selected") !== String(chosen)) button.setAttribute("aria-selected", String(chosen));
       const panel = renderer ? (chosen && shown ? "rsi-session-view" : null) : transcript.id;
@@ -83,8 +81,11 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     if (menu) {
       menu.button.toggleAttribute("data-current", !visible);
       const label = t("view.moreViews");
-      menu.button.title = visible ? label : label + " · " + current.label;
-      menu.button.setAttribute("aria-label", menu.button.title);
+      const title = visible ? label : label + " · " + current.label;
+      if (menu.button.title !== title) {
+        menu.button.title = title;
+        menu.button.setAttribute("aria-label", title);
+      }
     }
 
     const entry = shown ? current.renderer : undefined;
@@ -167,7 +168,6 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     panel.className = "rsi-view-choices";
     panel.popover = "auto";
     panel.setAttribute("role","dialog");
-    panel.setAttribute("aria-label", t("view.moreViews"));
     button.popoverTargetElement = panel;
     row.append(button, panel);
     const outlet = handle.mountOutlet(panel, {visible:false, focusOnRemoval: () => button.focus()});
@@ -243,6 +243,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     tabs.setAttribute("aria-label", t("view.tabs"));
     if (actions && slots.contributionsFor(actions.name).length) {
       menu ??= createMenu(actions);
+      menu.panel.setAttribute("aria-label", t("view.moreViews"));
     } else if (menu) {
       menu.dispose();
       menu = undefined;
@@ -263,6 +264,11 @@ export function createConversationViews({controller, slots, actions, mainArea, t
       select();
     },
     selectNative() { extra = undefined; select(); },
+    releaseSession() {
+      extra = undefined;
+      if (menu?.panel.matches(":popover-open")) menu.panel.hidePopover();
+      closeView();
+    },
     dispose() {
       releaseViews();
       releaseMenu?.();

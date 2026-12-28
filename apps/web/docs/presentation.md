@@ -583,8 +583,11 @@ dimming.
 On a blank conversation the workspace tools control stays at the trailing
 edge of the conversation header, including when navigation is in the sidebar
 or the window menu. The blank header centers its controls in a 40 CSS pixel
-row that grows to fit the controls without adding vertical padding. Header
-actions on touch screens have at least 44 × 44 CSS pixels of hit area.
+row that grows to fit the controls without adding vertical padding. The
+two drawer buttons sit at the same height, equally far from their edges.
+Each touch target fits within the row and measures at least 44 × 44 CSS
+pixels. Switching between Sessions preserves focus on a shared header
+control while the views and actions change to the new Session.
 
 New Session centers its icon and label across the full button width in the
 expanded sidebar so revealing its current shortcut on hover or keyboard focus
@@ -907,8 +910,10 @@ button. Session plugins can add views. Narrow rows keep Chat and fold
 additional tabs into More views. The current folded view has a check mark. Opening a view
 leaves its pin unchanged. Removing the active view returns to the built-in
 transcript and preserves the composer. The More views button names the active
-view when its tab is folded. A tab only references a mounted panel. The two
-rows normally occupy 76 pixels including the bottom rule. On touch screens the
+view when its tab is folded. A tab only references a mounted panel. When
+switching between Sessions, preserve the shared tabs and their keyboard
+focus. Close the previous view and menu before binding new content.
+The two rows normally occupy 76 pixels including the bottom rule. On touch screens the
 navigation, action and panel buttons retain 44 pixel targets. Keyboard order
 follows the visible rows.
 More conversation actions groups export formats, an Open in submenu for local
