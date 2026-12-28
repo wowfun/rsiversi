@@ -9153,6 +9153,7 @@ async function checkReviewHighlights(page) {
       " const shared", "-const previous", "+const current",
       "@@ -999999,2 +1000001,2 @@", " edge", "-red", "+green",
       "@@ -1000010,4 +1000012,3 @@", "-X", "-orphan", "-same old", "+Y", " context", "+same new",
+      "@@ -1000020 +1000021 @@", "-old " + "a".repeat(997), "+new " + "a".repeat(997),
     ].join("\n"), "sample.patch");
     const comments = () => Array.from(CSS.highlights.get("rsi-tok-cmt") ?? [])
       .filter(range => host.contains(range.startContainer))

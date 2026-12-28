@@ -957,7 +957,8 @@ in either pane. Show only the loading status until the Host responds.
 When the same parsed patch returns, its page and line index survive.
 Review keeps source text selectable and line numbers visible
 even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
-units display as plain text. Within each displayed hunk, track multiline
+units retain their sign and row background but omit syntax and inner
+change colors. Within each displayed hunk, track multiline
 comments and strings separately for the old and new files. Shared context
 advances both. Unified shows that context once in the old file's colors.
 Omitted lines between hunks can change either file's syntax, so start

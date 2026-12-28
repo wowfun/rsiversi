@@ -369,6 +369,7 @@ export function recordedCode(doc: Document, text: string, language: string) {
 
 /** Narrow the line highlight only where a shared prefix or suffix ends on a code point boundary. */
 export function innerChange(text: string, other: string) {
+  if (text.length > maxLineLength) return;
   let start = 0;
   const shortest = Math.min(text.length,other.length);
   while (start < shortest && text[start] === other[start]) start++;

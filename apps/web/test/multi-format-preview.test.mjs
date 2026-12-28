@@ -525,6 +525,10 @@ test("inner replacements retain complete astral code points at both boundaries",
   assert.equal(innerChange("old", "new"), undefined);
   assert.equal(innerChange("🍁", "🍂"), undefined);
   assert.equal(innerChange("added", ""), undefined);
+  const shared = "🍁".repeat(499);
+  assert.deepEqual(innerChange(shared + "ab", shared + "cd"), {start:998,end:1000});
+  assert.equal(innerChange(shared + "abc", shared + "cd"), undefined);
+  assert.deepEqual(innerChange(shared + "cd", shared + "abc"), {start:998,end:1000});
 });
 
 test("standalone patches keep metadata between files without consuming line numbers", () => {
