@@ -2318,27 +2318,39 @@ async fn store_admission_domain_refusal_preserves_known_prewrite_capacity() {
 
 #[tokio::test]
 async fn fork_keeps_the_source_header_read_proof() {
+    use rsi_agent_session_protocol::ForkPoint;
+
     let store = Arc::new(MemoryStore::new());
     let source = header("fork-proof-source");
     append_terminal_history(&store, source.session_id().as_str(), 1).await;
     let kernel = kernel(store.clone()).await;
-    let preparations = store.history_read_counts().1;
+    let before = store.history_read_counts();
+    let request = |point| rsi_agent_turn_protocol::PrepareFork {
+        session_id: SessionId::new("fork-proof-child").unwrap(),
+        agent_preset_id: source.agent_preset_id().clone(),
+        source: source.clone(),
+        created_at_ms: 43,
+        point,
+        turns: ForkTurnSelection::None,
+        cancellation: CancellationToken::new(),
+    };
+    let turn_id = TurnId::new("turn-history-0").unwrap();
+    assert!(matches!(
+        kernel
+            .prepare_fork(request(ForkPoint::BeforeStep {
+                turn_id: turn_id.clone(),
+                model_intent_seq: 2
+            }))
+            .await,
+        Err(TurnError::Invalid(_))
+    ));
+    assert_eq!(store.history_read_counts(), before);
     let fork = kernel
-        .prepare_fork(rsi_agent_turn_protocol::PrepareFork {
-            session_id: SessionId::new("fork-proof-child").unwrap(),
-            agent_preset_id: source.agent_preset_id().clone(),
-            source,
-            created_at_ms: 43,
-            point: rsi_agent_session_protocol::ForkPoint::before(
-                &TurnId::new("turn-history-0").unwrap(),
-            ),
-            turns: ForkTurnSelection::None,
-            cancellation: CancellationToken::new(),
-        })
+        .prepare_fork(request(ForkPoint::before(&turn_id)))
         .await
         .unwrap();
     assert!(fork.header().history_origin().is_some());
-    assert_eq!(store.history_read_counts().1 - preparations, 1);
+    assert_eq!(store.history_read_counts().1 - before.1, 1);
 }
 
 #[tokio::test]

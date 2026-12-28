@@ -133,7 +133,8 @@ publication or release to block source retirement. No Agent execution owner is i
 
 The started Tool caller seals its producing Conversation intent position
 for a `BeforeStep` subagent fork. Nested calls inherit the coordinator's cut.
-This authority is separate from independent draft creation.
+Independent draft creation rejects this point before opening the source
+Session, even when the caller knows both coordinates.
 
 The claim issuer validates its private seal. A claim can separately compare
 the exact resident Header allocation with its own. Header identity alone

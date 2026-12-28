@@ -8,6 +8,15 @@ impl AgentKernel {
         &self,
         request: rsi_agent_turn_protocol::PrepareFork,
     ) -> TurnResult<PreparedFreshSession> {
+        let point = request.point;
+        if matches!(
+            point,
+            rsi_agent_session_protocol::ForkPoint::BeforeStep { .. }
+        ) {
+            return Err(TurnError::Invalid(
+                "a pre-Step fork requires its invoking Tool".into(),
+            ));
+        }
         let id = request.source.session_id();
         let lease = self
             .inner
@@ -26,15 +35,6 @@ impl AgentKernel {
         .map_err(turn_store_error)?;
         if source != request.source {
             return Err(TurnError::Invalid("fork source Header changed".into()));
-        }
-        let point = request.point;
-        if matches!(
-            point,
-            rsi_agent_session_protocol::ForkPoint::BeforeStep { .. }
-        ) {
-            return Err(TurnError::Invalid(
-                "a pre-Step fork requires its invoking Tool".into(),
-            ));
         }
         let boundary = self
             .inner
