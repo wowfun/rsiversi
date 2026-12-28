@@ -34,9 +34,49 @@ impl PluginFactory for Provider {
     }
 }
 
+async fn retirement_locks(records: u64) -> u64 {
+    use rsi_counters::{Category::Locking, snapshot};
+    let runtime = Runtime::default();
+    let provider = Arc::new(Provider::default());
+    let fiber = runtime
+        .root()
+        .apply(resolver::resolved(provider.clone()), Value::Null)
+        .await
+        .unwrap();
+    let (_, context) = provider.0.get().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    for _ in 0..records {
+        let calls = Arc::clone(&calls);
+        context
+            .defer(
+                "cleanup",
+                Box::new(move || {
+                    Box::pin(async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        Ok(())
+                    })
+                }),
+            )
+            .unwrap();
+    }
+    snapshot(true);
+    assert!(fiber.dispose().await.is_clean());
+    let locks = snapshot(true)[Locking as usize];
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), records);
+    assert_eq!(runtime.resource_snapshot().effects.current, 0);
+    assert!(runtime.shutdown().await.is_clean());
+    locks
+}
+
 #[tokio::test]
 async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
     use rsi_counters::{Category::Locking, snapshot};
+    let baseline = retirement_locks(0).await;
+    assert_eq!(
+        retirement_locks(8).await - baseline,
+        8,
+        "one record guard per cleanup"
+    );
     let runtime = Runtime::default();
     let control = runtime
         .root()

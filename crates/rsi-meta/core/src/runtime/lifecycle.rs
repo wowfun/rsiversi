@@ -113,7 +113,11 @@ impl Runtime {
                     effects: {
                         let effects = std::mem::take(&mut active.effects);
                         for effect in effects.values() {
-                            effect.try_claim();
+                            // Taking the table excludes new disposers. Only an
+                            // open transaction can still race its owner's commit.
+                            if effect.is_open() {
+                                effect.try_claim();
+                            }
                         }
                         effects
                     },

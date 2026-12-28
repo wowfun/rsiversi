@@ -121,7 +121,9 @@ but a closed or stale transaction cannot mutate a later generation.
 
 The isolated disposal test compares publication with and without a Local
 supply after the last setup operation. Publishing a supply with no waiting
-consumer needs no extra registry acquisition.
+consumer needs no extra registry acquisition. Each additional committed
+cleanup transferred into retirement needs just its own record guard, with
+no return to the registry or generation.
 
 Dynamic supply tests cover:
 

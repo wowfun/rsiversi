@@ -188,9 +188,11 @@ cleanup on an Active owner installs a committed record in one operation.
 Failure to reserve either the wrapper or its entry releases both charges
 before returning and leaves no empty transaction for a driver to abort.
 Explicit setup transactions remain open across caller work.
-Generation retirement runs
-claimed effects on its own driver and joins any explicit or abort driver
-already running.
+Generation retirement takes the effect table and fences any still-open
+setup before releasing the owner. Its driver drains closed records directly,
+retains their reports in the retirement result and joins any explicit or
+abort driver already running. Only an independent driver removes its record
+from the live generation.
 
 An open transaction that errors, panics, is dropped, or races unload is aborted
 by Runtime-owned work. Unload joins setup and rollback rather than skipping an

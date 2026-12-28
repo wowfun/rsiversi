@@ -255,13 +255,13 @@ impl EffectRecord {
 
     pub(super) async fn retire(self: &Arc<Self>, runtime: &Runtime) -> CleanupReport {
         if self.run.try_start() {
-            self.drive(runtime).await;
+            self.drive(runtime, true).await;
         }
         self.run.join().await
     }
 
-    async fn drive(self: &Arc<Self>, runtime: &Runtime) {
-        let outcome = std::panic::AssertUnwindSafe(self.run_driver(runtime))
+    async fn drive(self: &Arc<Self>, runtime: &Runtime, retiring: bool) {
+        let outcome = std::panic::AssertUnwindSafe(self.run_driver(runtime, retiring))
             .catch_unwind()
             .await;
         if let Err(payload) = outcome {
@@ -271,7 +271,7 @@ impl EffectRecord {
         }
     }
 
-    async fn run_driver(self: &Arc<Self>, runtime: &Runtime) {
+    async fn run_driver(self: &Arc<Self>, runtime: &Runtime, retiring: bool) {
         let (mut effects, transaction_reservation) = loop {
             let closed = self.closed.notified();
             {
@@ -312,7 +312,10 @@ impl EffectRecord {
                 }
             }
         }
-        runtime.finish_effect_disposal(self, &report);
+        // Retirement already owns the table and collects this report directly.
+        if !retiring {
+            runtime.finish_effect_disposal(self, &report);
+        }
         drop(transaction_reservation);
         self.run.finish(report);
     }
@@ -692,7 +695,7 @@ impl Runtime {
             let record = Arc::clone(record);
             let runtime = self.clone();
             self.execution().spawn_detached(async move {
-                record.drive(&runtime).await;
+                record.drive(&runtime, false).await;
             });
         }
         true
