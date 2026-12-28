@@ -52,6 +52,12 @@
   initial-value: 300px;
 }
 
+@property --rsi-scroll-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 @property --rsi-chat-end-inset {
   syntax: "<length>";
   inherits: false;
@@ -4651,20 +4657,22 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   overflow: clip;
   --rsi-reading-width: var(--rsi-user-width, clamp(680px, 64cqw, 880px));
   --rsi-column-width: min(calc(100% - 32px), calc(var(--rsi-reading-width) + 32px));
-  --rsi-chat-space: calc(100% - var(--rsi-reading-width) - var(--rsi-scrollbar-width) - 2px);
+  --rsi-chat-space: calc(100% - var(--rsi-reading-width) - var(--rsi-scroll-end));
 }
-.rsi-conversation-body, .rsi-scroll-body {
+.rsi-conversation-body, .rsi-scroll-body, .rsi-transcript-area {
   --rsi-chat-end: max(32px, var(--rsi-chat-space) / 2, var(--rsi-chat-end-inset, 0px));
   --rsi-chat-start: max(32px, var(--rsi-chat-space) - var(--rsi-chat-end));
 }
-.rsi-scroll-body {
+.rsi-scroll-body, .rsi-transcript-area {
   --rsi-chat-end-inset: inherit;
   --rsi-chat-space: calc(100% - var(--rsi-reading-width));
+}
+.rsi-scroll-body {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin-inline-end: 2px;
+  border-inline-end: 2px solid transparent;
   overflow: hidden auto;
   overscroll-behavior-y: none;
   overflow-anchor: none;
@@ -14151,8 +14159,9 @@ button.rsi-history-notice { cursor: pointer; }
 }
 
 .rsi-transcript-area {
+  --rsi-scroll-end: inherit;
   position: absolute;
-  inset: 0 0 152px;
+  inset: 0 var(--rsi-scroll-end) 152px 0;
   pointer-events: none;
 }
 .rsi-transcript-area > .rsi-session-panel { pointer-events: auto; }
@@ -14182,10 +14191,10 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-session-panel {
   position: absolute;
   top: 12px;
-  right: 15px;
+  right: 8px;
   max-height: calc(100% - 24px);
   overscroll-behavior: contain;
-  width: 300px;
+  width: clamp(300px, calc(var(--rsi-chat-end) - 48px), 360px);
   max-width: calc(100% - 16px);
   z-index: 12;
   display: flex;
@@ -14204,7 +14213,6 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-session-panel[hidden] { display: none; }
 .rsi-session-panel :focus-visible { outline-offset: -2px; }
 .rsi-session-panel[data-mode="overlay"] {
-  right: 15px;
   width: min(280px, calc(100% - 16px));
   z-index: 18;
   --rsi-elevation-stroke-color: var(--rsi-border-l4);

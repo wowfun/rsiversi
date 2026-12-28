@@ -4033,8 +4033,12 @@ space permits. Only an open disclosure creates the Session identity,
 item details and expanded content. Keep these parts together before
 the child list so that details stay with their owner. Collapsing a branch
 releases its descendant rows. Closing the panel or switching Sessions releases
-all item outlets. With at least `348px` of end gutter and `32px`
-of start clearance the panel follows the [docking preference](persistence.md).
+all item outlets. Docking uses the usable scrollport width, excluding any
+space taken by its scrollbar and edge. With at least `348px` of end gutter
+and `32px` of start clearance the panel follows the [docking preference](persistence.md).
+The docked panel sits `8px` from the scrollport edge. Keep `40px` clear
+beside the transcript for the width handle. The panel uses the remaining
+space between `300px` and `360px`.
 The narrower presentation opens a `280px` overlay on request. Both presentations
 use the header toggle to show and hide the panel. Its expanded state identifies
 the open panel. The workspace and working folder together open Session

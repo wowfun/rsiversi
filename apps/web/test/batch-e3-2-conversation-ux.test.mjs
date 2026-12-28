@@ -726,25 +726,25 @@ test("reading-width #5: narrow-then-widen clamps visually without mutating saved
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage({ [READING_WIDTH_STORAGE_KEY]: "1100" });
   stage.clientWidth = 1400;
-  let resize;
-  doc.defaultView.ResizeObserver = class {
-    constructor(callback) { resize = inlineSize => callback([{borderBoxSize:[{inlineSize}]}]); }
-    observe(element) { assert.equal(element, stage); }
-    disconnect() {}
-  };
-  const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
+  const widths = [];
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage,
+    onWidthChange: (available, reading) => widths.push([available, reading]),
+  });
   rw.setActive(true);
   assert.equal(rw.getResolvedWidth(), 1100);
 
   // Narrow viewport to 860px -> max = 860 - 176 = 684px
-  resize(860);
+  rw.resize(860, 853);
+  assert.deepEqual(widths.at(-1), [853, 684]);
   assert.equal(rw.getResolvedWidth(), 684);
   assert.equal(rw.getSavedPreference(), 1100);
   assert.equal(storage.writes.length, 0);
 
   // Widen back to 1400px -> restores 1100px
-  resize(1400);
+  rw.resize(1400, 1393);
   assert.equal(rw.getResolvedWidth(), 1100);
+  rw.resize(1400, 1398);
+  assert.deepEqual(widths.at(-1), [1398, 1100]);
   assert.equal(storage.writes.length, 0);
   rw.dispose();
 });

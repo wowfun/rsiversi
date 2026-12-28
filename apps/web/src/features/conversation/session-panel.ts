@@ -39,8 +39,8 @@ export interface SessionPanelViewData {
   details?: SessionPanelDetails;
 }
 
-function hasDockRoom(stageWidth: number, readingWidth: number): boolean {
-  return stageWidth >= readingWidth + SESSION_PANEL_DOCK_RESERVE + SESSION_PANEL_START_CLEARANCE;
+function hasDockRoom(viewportWidth: number, readingWidth: number): boolean {
+  return viewportWidth >= readingWidth + SESSION_PANEL_DOCK_RESERVE + SESSION_PANEL_START_CLEARANCE;
 }
 
 function defaultStorage(): SessionPanelStorage | null {
@@ -65,7 +65,7 @@ export interface SessionPanelController {
   setTeam(target: string | undefined, board?: TeamSummary): void;
   showJobs(jobs?: JobGroup): void;
   update(data: SessionPanelViewData): void;
-  resize(stageWidth: number, readingWidth: number): void;
+  resize(viewportWidth: number, readingWidth: number): void;
   dispose(): void;
 }
 
@@ -771,8 +771,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       showSharedTasks();
       if (hasNativeBody()) foldGroups();
     },
-    resize(stageWidth, readingWidth) {
-      const room = hasDockRoom(stageWidth, readingWidth);
+    resize(viewportWidth, readingWidth) {
+      const room = hasDockRoom(viewportWidth, readingWidth);
       if (room === fits) return;
       fits = room;
       applyLayout();

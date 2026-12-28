@@ -20481,7 +20481,7 @@ async function checkCodeBlockLayout(page) {
 async function checkReadingColumn(page) {
   const viewport = page.viewportSize();
   try {
-    for (const width of [1920, 1440, 1040, 1024, 1023, 768, 767, 390]) {
+    for (const width of [2240, 1920, 1440, 1344, 1040, 1024, 1023, 768, 767, 390]) {
       await page.setViewportSize({width, height:900});
       const sizes = await page.evaluate(async () => {
         // ResizeObserver updates the Session panel inset after the viewport changes.
@@ -20494,6 +20494,7 @@ async function checkReadingColumn(page) {
         return {pane:pane.clientWidth, gutter:pane.clientWidth - transcript.clientWidth,
           text:reply.width, composer:composer.width, left:reply.left - composer.left,
           right:composer.right - reply.right, space:panel && panel.left - reply.right,
+          panelWidth:panel?.width, edge:panel && transcript.getBoundingClientRect().right - panel.right,
           start:composer.left - pane.getBoundingClientRect().left};
       });
       const preferred = Math.min(880, Math.max(680, sizes.pane * 0.64));
@@ -20502,7 +20503,13 @@ async function checkReadingColumn(page) {
       assert(Math.abs(sizes.text - text) <= 1 && Math.abs(sizes.composer - composer) <= 1,
         JSON.stringify({width, ...sizes, expectedText:text, expectedComposer:composer}));
       assert(Math.abs(sizes.left - 16) <= 1 && Math.abs(sizes.right - 16) <= 1, JSON.stringify(sizes));
-      if (sizes.space !== undefined) assert(sizes.space >= 40, JSON.stringify(sizes));
+      const available = sizes.pane - sizes.gutter;
+      assert.equal(sizes.space !== undefined, available >= Math.round(preferred) + 380, JSON.stringify(sizes));
+      if (sizes.space !== undefined) {
+        const gutter = Math.max(348, (available - text) / 2);
+        assert(sizes.space >= 40 && Math.abs(sizes.edge - 8) <= 1, JSON.stringify(sizes));
+        assert(Math.abs(sizes.panelWidth - Math.min(360, gutter - 48)) <= 1, JSON.stringify(sizes));
+      }
       if (width === 1440) {
         assert(sizes.space < 50, JSON.stringify(sizes));
         const handle = page.locator('.rsi-width-handle[data-side="left"]');
@@ -20532,7 +20539,7 @@ async function checkReadingColumn(page) {
         assert.equal(await value(), original);
         assert(await handle.evaluate(el => el === document.activeElement));
       }
-      if (width === 1920) assert(Math.abs(sizes.start * 2 + composer - sizes.pane) <= 8, JSON.stringify(sizes));
+      if (width >= 1920) assert(Math.abs(sizes.start * 2 + composer - available) <= 1, JSON.stringify(sizes));
     }
     await page.setViewportSize({width:1440, height:900});
     await page.evaluate(() => {

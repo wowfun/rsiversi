@@ -682,9 +682,9 @@ export function mountWorkbenchApp(
     doc,
     stage: conversationBody,
     scrollPort: scrollBody,
-    onWidthChange(width, reading) {
-      sessionPanel.resize(width, reading);
-      turnOutline.update(lastDurableTurns, width, displayedChat !== null);
+    onWidthChange(available, reading) {
+      sessionPanel.resize(available, reading);
+      turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), displayedChat !== null);
       scheduleActiveTurn();
     },
   });
@@ -1115,9 +1115,12 @@ export function mountWorkbenchApp(
     for (const entry of entries) {
       if (entry.target === transcript) continue;
       seatChanged = true;
-      const height = entry.borderBoxSize[0]!.blockSize;
-      if (entry.target === composerSeat) composerHeight = height;
-      else viewportHeight = height;
+      const { blockSize, inlineSize } = entry.borderBoxSize[0]!;
+      if (entry.target === composerSeat) composerHeight = blockSize;
+      else {
+        viewportHeight = blockSize;
+        readingWidth.resize(Math.round(inlineSize), Math.round(entry.contentBoxSize[0]!.inlineSize));
+      }
     }
     const following = displayedChat && !flowSource &&
       (durableRows.isVirtualized() ? durableRows.isPinnedToEnd() : toBottom.hidden);
@@ -1136,7 +1139,7 @@ export function mountWorkbenchApp(
     reveal?.scrollIntoView({block:"start", inline:"nearest"});
   });
   seatSize.observe(transcript, {box:"border-box"});
-  seatSize.observe(scrollBody, {box:"border-box"});
+  seatSize.observe(scrollBody);
   seatSize.observe(composerSeat, {box:"border-box"});
   function syncStatistics() {
     const state = controller.store.getSnapshot();

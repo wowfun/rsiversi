@@ -41,6 +41,7 @@ export interface ReadingWidthController {
   getResolvedWidth(): number;
   setActive(active: boolean): void;
   setEndInset(insetPx: number): void;
+  resize(paneWidth: number, viewportWidth: number): void;
   getColumnWidth(): number;
   refreshLabels(): void;
   dispose(): void;
@@ -51,7 +52,7 @@ export interface ReadingWidthOptions {
   stage: HTMLElement;
   scrollPort: HTMLElement;
   storage?: ReadingWidthStorage | null;
-  onWidthChange?: (columnWidth: number, readingWidth: number) => void;
+  onWidthChange?: (viewportWidth: number, readingWidth: number) => void;
 }
 
 export function createReadingWidthController(options: ReadingWidthOptions): ReadingWidthController {
@@ -70,6 +71,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   let widthApplied = false;
   let endInsetPx = 0;
   let columnWidth = stage.clientWidth;
+  let viewportWidth = columnWidth;
   let resolvedWidth = resolveReadingWidth(columnWidth, savedPreference);
   let rafId: number | null = null;
 
@@ -120,14 +122,14 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
       handle.setAttribute("aria-valuemax", String(maxWidth));
       handle.setAttribute("aria-valuenow", String(widthPx));
     }
-    options.onWidthChange?.(columnWidth, widthPx);
+    options.onWidthChange?.(viewportWidth, widthPx);
   }
 
   function advance(current: DragState): number {
     const delta = current.latestX - current.appliedX;
     current.appliedX = current.latestX;
     // A resize can dock or undock the panel partway through a gesture.
-    const pinned = endInsetPx > 0 && columnWidth - current.width < endInsetPx * 2;
+    const pinned = endInsetPx > 0 && viewportWidth - current.width < endInsetPx * 2;
     current.width += (current.side === "right" ? delta : -delta) * (pinned ? 1 : 2);
     return resolveReadingWidth(columnWidth, current.width);
   }
@@ -274,18 +276,18 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   };
   win.addEventListener("storage", onStorage);
 
-  const resizeObserver = new win.ResizeObserver(([entry]) => {
-    const width = Math.round(entry!.borderBoxSize[0]!.inlineSize);
-    if (width > 0 && width !== columnWidth) {
-      columnWidth = width;
-      applyWidthToDom(resolveReadingWidth(width, drag?.width ?? savedPreference));
-    }
-  });
-  resizeObserver.observe(stage, { box: "border-box" });
-
   return {
     leftHandle,
     rightHandle,
+    resize(width, available) {
+      if (!width || (columnWidth === width && viewportWidth === available)) return;
+      if (columnWidth - viewportWidth !== width - available) {
+        stage.style.setProperty("--rsi-scroll-end", `${width - available}px`);
+      }
+      columnWidth = width;
+      viewportWidth = available;
+      applyWidthToDom(resolveReadingWidth(width, drag?.width ?? savedPreference));
+    },
     getColumnWidth: () => columnWidth,
     getSavedPreference: () => savedPreference,
     getResolvedWidth: () => resolvedWidth,
@@ -311,7 +313,6 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
     refreshLabels,
     dispose() {
       finishDrag(false);
-      resizeObserver.disconnect();
       win.removeEventListener("storage", onStorage);
       leftHandle.remove();
       rightHandle.remove();
