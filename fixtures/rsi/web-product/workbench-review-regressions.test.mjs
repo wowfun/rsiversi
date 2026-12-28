@@ -25638,14 +25638,16 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         item.reminder.consumed=consumed;
         source.handlers.onItem([item]);
       };
-      window.replayWorkspaceCatalog=()=>{
+      window.catalogWrites=(selector,options,change)=>{
         const observer=new MutationObserver(()=>{});
-        observer.observe(document.querySelector(".rsi-schedules"),{attributes:true,childList:true,subtree:true,characterData:true});
-        source.handlers.onItem(task ? [structuredClone(task)] : []);
+        observer.observe(document.querySelector(selector),{attributes:true,subtree:true,...options});
+        change();
         const writes=observer.takeRecords().length;
         observer.disconnect();
         return writes;
       };
+      window.replayWorkspaceCatalog=()=>window.catalogWrites(".rsi-schedules",{childList:true,characterData:true},
+        ()=>source.handlers.onItem(task ? [structuredClone(task)] : []));
       window.archiveDestination=archived=>{
         task={...task,archived};
         source.handlers.onItem([task]);
@@ -25860,7 +25862,9 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         sessions:s.sessions.map(row=>row.sessionId==="sess_a"?{...row,schedule}:row)}));
     });
     for(const running of [false,true,false]) {
-      await page.evaluate(value=>window.refreshWorkspaceTask(value),running);
+      const writes=await page.evaluate(value=>window.catalogWrites(".rsi-schedule-column",{},
+        ()=>window.refreshWorkspaceTask(value)),running);
+      assert.equal(writes,0,"a running task updates its status without rewriting catalog controls");
       assert(await field("title").evaluate(input=>input===document.activeElement),"catalog refresh retains editor focus");
       assert.equal(await command("run-reminder").isDisabled(),running);
     }

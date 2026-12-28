@@ -444,8 +444,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     resetHistory();
     detail.hidden = !view;
     pane.classList.toggle("is-detail-open",!!view);
-    confirming.hidden = true;
-    actionsMenu.trigger.hidden = false;
+    confirming.toggleAttribute("hidden",true);
     feedback.textContent = "";
     if (view) {
       view.row.setAttribute("aria-current", "true");
@@ -485,43 +484,44 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (notice.parentNode !== anchor.parentNode) anchor.before(notice);
   }
   function syncActions(opening=false) {
-    options.hidden = !canArchive;
-    cleanup.trigger.hidden=!canArchive || filter==="active" || !canClear;
-    clear.disabled = !ready || clearing || !canClear;
-    manual.disabled = !ready;
-    setup.hidden = !canArchive;
+    clear.toggleAttribute("disabled",!ready || clearing || !canClear);
+    actionsMenu.trigger.toggleAttribute("hidden",!selected || !confirming.hidden);
     if(!selected) {
-      toggle.hidden=actionsMenu.trigger.hidden=true;
+      toggle.toggleAttribute("hidden",true);
       editor?.setAvailable(canArchive && ready);
       return;
     }
-    actionsMenu.trigger.hidden=!confirming.hidden;
     const {group, executing, rule, archived, workspace} = selected.entry;
     const unavailable=workspace && !workspaces.some(item=>item.id===workspace.workspace_id);
     const busy = !ready || pending.has(selected.key) || (clearing && rule.consumed) ||
       (executing && !!rule.new_session_interval_secs);
-    session.disabled=archived;
+    session.toggleAttribute("disabled",archived);
     editor?.setAvailable(canArchive && !busy && !workspace?.pending);
     const held=busy || drafts.has(selected.key);
-    toggle.hidden=!canArchive || rule.consumed;
-    toggle.disabled=held || !!workspace?.pending || !rule.active && (!!group?.exhausted || !!unavailable);
+    toggle.toggleAttribute("hidden",!canArchive || rule.consumed);
+    toggle.toggleAttribute("disabled",held || !!workspace?.pending || !rule.active && (!!group?.exhausted || !!unavailable));
     const label = t(rule.active ? "schedule.pause" : "schedule.resume");
     if (toggle.textContent !== label) toggle.textContent = label;
-    run.disabled = held || executing || !!unavailable || archivedTarget(selected.entry);
+    let runDisabled=held || executing || !!unavailable || archivedTarget(selected.entry);
     if(opening || actionsMenu.popover.matches(":popover-open")) {
       clearTimeout(runTimer);
       const last=selected.entry.delivery;
       const now=Date.now();
-      if(!run.disabled && last && last.delivered_ms<=now && now<last.available_ms) {
+      let runLabel=t("schedule.run");
+      if(!runDisabled && last && last.delivered_ms<=now && now<last.available_ms) {
         const time=new Date(last.available_ms).toLocaleString(localeStore.getSnapshot(),{
           month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",
         });
-        run.disabled=true;
-        run.textContent=t("schedule.runAfter",{time});
+        runDisabled=true;
+        runLabel=t("schedule.runAfter",{time});
         runTimer=window.setTimeout(syncActions,last.available_ms-now);
-      } else run.textContent=t("schedule.run");
+      }
+      if(run.textContent!==runLabel) run.textContent=runLabel;
     }
-    remove.disabled = confirm.disabled = held || !!workspace?.pending;
+    run.toggleAttribute("disabled",runDisabled);
+    const deleteDisabled=held || !!workspace?.pending;
+    remove.toggleAttribute("disabled",deleteDisabled);
+    confirm.toggleAttribute("disabled",deleteDisabled);
   }
   function makeRow(key: string, entry: Entry) {
     const li = doc.createElement("li");
@@ -548,8 +548,13 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       if (tab.ariaPressed !== pressed) tab.ariaPressed = pressed;
     }
     renderRows(relabel);
-    list.setAttribute("aria-busy", String(!ready && !failure));
-    retry.hidden = !failure || controller.store.getSnapshot().signInRequired;
+    const busy=String(!ready && !failure);
+    if (list.ariaBusy!==busy) list.ariaBusy=busy;
+    retry.toggleAttribute("hidden",!failure || controller.store.getSnapshot().signInRequired);
+    options.toggleAttribute("hidden",!canArchive);
+    setup.toggleAttribute("hidden",!canArchive);
+    manual.toggleAttribute("disabled",!ready);
+    cleanup.trigger.toggleAttribute("hidden",!canArchive || filter==="active" || !canClear);
     syncActions();
   }
   function renderRows(relabel = false) {
@@ -625,7 +630,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     historyRequest = undefined;
     lastShown = undefined;
     records.replaceChildren();
-    historyStatus.hidden = retryHistory.hidden = true;
+    historyStatus.toggleAttribute("hidden",true);
+    retryHistory.toggleAttribute("hidden",true);
   }
   async function loadHistory() {
     if(!selected || historyRequest || records.childElementCount) return;

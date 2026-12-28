@@ -2467,8 +2467,9 @@ The visible pane shows connection status and Retry, including on narrow
 screens. A retry dismisses any pending delete confirmation. Only current
 catalogs enable mutations or checking the outcome of a lost creation
 receipt. Reconnection never replays a mutation. While a request is pending,
-only that reminder's mutations are disabled. Leaving the workspace retires
-its controls.
+only that reminder's mutations are disabled. Task edits and execution
+updates leave unrelated list controls and the catalog's loading state
+untouched. Leaving the workspace retires its controls.
 New opens the workspace’s blank conversation and appends an editable
 scheduling request to its existing draft. The user supplies the task and
 timing before sending. The adjacent creation menu

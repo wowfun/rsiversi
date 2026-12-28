@@ -357,11 +357,12 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     }
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
       (current.target==="linked" ? !current.session : !linked && !current.workspace || !!needsDestination);
-    fields.disabled=busy || !!retry;
+    fields.toggleAttribute("disabled",busy || !!retry);
     const label=t(retry?"tasks.retry":entry?"schedule.saveChanges":"schedule.save");
     if (save.textContent!==label) save.textContent=label;
-    discard.disabled=busy || !!entry && !draft;
-    save.disabled=discard.disabled || !available || !retry && missing;
+    const locked=busy || !!entry && !draft;
+    discard.toggleAttribute("disabled",locked);
+    save.toggleAttribute("disabled",locked || !available || !retry && missing);
   }
   function changed(event?:Event) {
     if (event?.target===frequency) {
