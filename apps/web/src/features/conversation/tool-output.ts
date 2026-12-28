@@ -1,3 +1,4 @@
+import { createUserText } from "../secret-mask/user-message.ts";
 import { observeJobOutput } from "./job-output.ts";
 import type { MuxClient } from "../../kernel/mux-client.ts";
 import { icon } from "../../primitives/icon.ts";
@@ -134,7 +135,8 @@ type RecordedImage = {id:string; mime:string; width:number; height:number; bytes
 export function renderToolOutput(
   doc: Document,
   entry: Pick<ConversationEntry, "toolName" | "toolMeta" | "toolResult" | "isError" | "text">,
-  {gallery,baseline,onOpenSubagent,sessionCwd,onTerminal,files,commandFailed,copy}: {
+  {gallery,baseline,onOpenSubagent,sessionCwd,onTerminal,files,commandFailed,copy,answerText}: {
+    answerText?: ReturnType<typeof createUserText>;
     copy?: CopyText;
     gallery?: (parent: HTMLElement, images: RecordedImage[]) => void;
     baseline?: () => Todo[] | null | undefined;
@@ -172,6 +174,24 @@ export function renderToolOutput(
     return output ?? "";
   };
   switch (entry.toolName) {
+    case "ask_user": {
+      const replies = value?.answers;
+      if (entry.isError || result?.is_error || !Array.isArray(replies) || !replies.length ||
+          replies.length > 3 || !replies.every(reply => typeof reply === "string")) break;
+      const prompts = entry.toolMeta?.prompts;
+      const list = doc.createElement("dl");
+      list.className = "rsi-question-record";
+      const {render} = answerText ?? createUserText();
+      for (const [index, reply] of replies.entries()) {
+        const label = doc.createElement("dt");
+        label.textContent = prompts?.length === replies.length ? prompts[index]! : t("tool.question.answer", {number:index+1});
+        const answer = doc.createElement("dd");
+        render(answer, reply);
+        list.append(label, answer);
+      }
+      body.append(list);
+      break;
+    }
     case "external_agent": {
       const snapshot = record(value?.data);
       if (!snapshot || entry.isError || result?.is_error || typeof value?.conversation !== "string"
@@ -541,7 +561,9 @@ export function createToolDisclosure(
   let summaryText = meta?.description ?? (isShellTool ? firstCommandLine(meta?.command)
     : relative ?? file ?? meta?.pattern ?? meta?.query ?? meta?.url ?? (activity === "call" ? name : undefined));
 
-  if (name === "present") {
+  if (name === "ask_user" && !phase && !entry.isError && !entry.toolResult?.is_error && Array.isArray(value?.answers)) {
+    titleText = t("tool.question.reply");
+  } else if (name === "present") {
     const targets = collectPresentedFiles(entry);
     if (targets) summaryText = Array.from(targets.keys(), path => workspacePathText(path) ?? "path_hex:" + path).join(", ");
   } else if (sourceTitle && hasProgramSource && !phase) {
@@ -615,7 +637,7 @@ export function createToolDisclosure(
   if (phase) {
     const state = doc.createElement("span");
     state.className = "rsi-tool-phase";
-    state.textContent = t("tool." + phase);
+    state.textContent = phase === "running" && activity === "question" ? t("tool.question.waiting") : t("tool." + phase);
     summary.append(state);
     if (phase === "preparing") {
       summary.setAttribute("aria-disabled","true");
@@ -674,8 +696,9 @@ export function createToolDisclosure(
     if (element.open && mounted && phase !== "preparing") {
       if (outlet || output.childNodes.length) return;
       const cwd = getCwd?.();
+      const answerText = activity === "question" && !phase ? createUserText() : undefined;
       const presentation = {
-        baseline, onOpenSubagent, sessionCwd:cwd, files, copy, commandFailed:!!(status || entry.isError),
+        answerText, baseline, onOpenSubagent, sessionCwd:cwd, files, copy, commandFailed:!!(status || entry.isError),
         onTerminal(handle: TerminalBlockHandle) { terminalHandle = handle; },
       };
       if (phase === "running") {
@@ -689,6 +712,12 @@ export function createToolDisclosure(
             notice.setAttribute("role","status");
             output.append(notice);
             stopOutput = observeJobOutput(live.mux,live.target,{kind:"foreground",turn_id:entry.turnId,effect_id:entry.effectId},terminalHandle,notice);
+          }
+        } else if (activity === "question") {
+          for (const prompt of meta?.prompts ?? [t("tool.question.waiting")]) {
+            const label = doc.createElement("p");
+            label.textContent = prompt;
+            output.append(label);
           }
         } else {
           output.textContent = t("tool.running");
@@ -710,12 +739,16 @@ export function createToolDisclosure(
           return () => {
             terminalHandle?.dispose();
             terminalHandle = undefined;
+            answerText?.conceal();
             gallery?.dispose();
           };
         },
         onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
       });
-      else output.append(renderToolOutput(doc, entry, presentation));
+      else {
+        stopOutput = answerText?.conceal;
+        output.append(renderToolOutput(doc, entry, presentation));
+      }
       const needsCommand = isShellTool && terminalHandle && !meta?.command;
       const needsTask = !meta?.message && !entry.isError && !phase &&
         (name === "subagent" || name === "subagent_fork" || name === "send_message");

@@ -1,4 +1,5 @@
 import { sectionOrder } from "../src/features/conversation/section-order.ts";
+import { toolIntentMeta } from "../src/models/tool-preview.ts";
 import { createToolDisclosure } from "../src/features/conversation/tool-output.ts";
 import { installWorkbenchComposition } from "../src/plugins/core-factories.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
@@ -3560,6 +3561,44 @@ test("composer permission control follows Host defaultPermission live when unset
   control.bind(explicitSession, draft, "danger-full-access");
   assert.equal(control.button.dataset.permission, "read-only");
   assert.match(control.button.textContent, /只读/);
+});
+
+test("question disclosures use recorded order, mask replies and never need the intent reader", () => {
+  setLocale("en");
+  const {doc} = createFakeDoc();
+  const toolMeta = toolIntentMeta("ask_user", {questions: [
+    {prompt:"Which channel?",options:["Canary","Stable"]}, {prompt:"Why?"}
+  ]});
+  assert.deepEqual(toolMeta, {prompts:["Which channel?","Why?"]});
+  assert.equal(toolIntentMeta("ask_user", {questions:[{prompt:"first"}, {}]}), undefined);
+  assert.deepEqual(toolIntentMeta("ask_user", {questions:[{prompt:"界".repeat(180)}]}),
+    {prompts:["界".repeat(169)+"…"]});
+  const base = {id:"ask", role:"tool", toolName:"ask_user", text:"", toolMeta};
+  const show = (fields) => {
+    const view = createToolDisclosure(doc, {...base, ...fields}, {readIntent:assert.fail});
+    view.element.open = true;
+    view.setMounted(true);
+    return view;
+  };
+  const waiting = show({toolPhase:"running"});
+  assert.match(waiting.element.querySelector("summary").textContent, /Ask question.*Waiting for reply/);
+  assert.doesNotMatch(waiting.element.textContent, /Running|ask_user/);
+  assert.match(waiting.element.textContent, /Which channel\?.*Why\?/);
+  const reply = "Use https://ann:private-value@example.org/\n<iframe>";
+  const answered = show({toolResult:{value:{answers:["Stable",reply]}}});
+  assert.equal(answered.element.querySelector("summary").textContent,"Your reply");
+  assert.deepEqual([...answered.element.querySelectorAll("dt")].map(el=>el.textContent), toolMeta.prompts);
+  assert.equal(answered.element.querySelector("dd").textContent,"Stable");
+  assert.doesNotMatch(answered.element.textContent,/private-value/);
+  assert.equal(answered.element.querySelector("iframe"), null);
+  assert(answered.element.querySelector(".rsi-mask-toggle"));
+  const missing = show({toolResult:{value:{answers:["Yes"]}}});
+  assert.doesNotMatch(missing.element.textContent,/Which channel/);
+  assert.match(missing.element.textContent,/Answer 1.*Yes/);
+  for (const entry of [
+    {isError:true,toolResult:{value:{answers:["Yes"]},content:[{type:"text",text:"Failed to answer"}]}},
+    {toolResult:{value:{answers:[null]},content:[{type:"text",text:"Failed to answer"}]}}
+  ]) assert.match(show(entry).element.textContent,/Failed to answer/);
 });
 
 test("agent disclosures render the seven control results without treating old receipts as live state", () => {

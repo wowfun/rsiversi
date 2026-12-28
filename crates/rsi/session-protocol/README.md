@@ -104,6 +104,13 @@ and element list from the owned mount intent. The sandbox summary carries
 the trimmed title or the surface ID. Neither summary exposes executable
 source, props or action bindings.
 
+For `ask_user` the intent's display metadata carries the one to three
+question prompts in order. Each label uses at most 512 UTF-8 bytes,
+ending with an ellipsis if shortened. Omit the list if a prompt is
+missing or blank. Question choices, request identifiers and answers
+are not copied into this metadata. Ordered text answers remain in the
+Tool result. This projection adds no stored record.
+
 Every Session handle reads the conversation projection from its owner.
 A raw Fact page cannot supply the queue or a filtered scan cursor.
 The latest page reports an open Turn from the same Store snapshot even

@@ -3,13 +3,14 @@ import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 
 const activities:Record<string,WorkbenchIcon> = {
-  read:"browse-outline", edit:"edit-outline", search:"search", command:"terminal",
+  question:"question", read:"browse-outline", edit:"edit-outline", search:"search", command:"terminal",
   browse:"globe", todo:"list", agent:"agents-outline", program:"code-outline",
   present:"browse-outline", skill:"cube", office:"edit-outline", call:"cube",
 };
 
 export function toolActivity(name?:string) {
   switch (name) {
+    case "ask_user": return "question";
     case "read": case "file_read": return "read";
     case "edit": case "write": case "apply_patch": return "edit";
     case "grep": case "glob": return "search";

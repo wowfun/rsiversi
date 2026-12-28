@@ -1,5 +1,8 @@
-/** Only the summary field of a named Tool belongs in its streaming row. */
+import { utf8Bytes, utf8Prefix } from "../kernel/utf8.ts";
+
+/** Display metadata retained with a Tool intent. */
 export interface ToolIntentMeta {
+  prompts?: string[];
   taskName?: string;
   description?: string;
   path?: string;
@@ -44,6 +47,17 @@ function sourceKey(field:DisplayKey, name:string) {
 }
 
 export function toolIntentMeta(name:string, args:unknown):ToolIntentMeta | undefined {
+  if (name === "ask_user") {
+    const questions = (args as {questions?: unknown} | null)?.questions;
+    if (!Array.isArray(questions) || !questions.length || questions.length > 3) return;
+    const prompts: string[] = [];
+    for (const question of questions) {
+      const prompt = question?.prompt;
+      if (typeof prompt !== "string" || !prompt.trim()) return;
+      prompts.push(utf8Bytes(prompt, 512) > 512 ? utf8Prefix(prompt, 509) + "…" : prompt);
+    }
+    return {prompts};
+  }
   const field = displayField(name);
   if (!field || !args || typeof args !== "object") return;
   const obj = args as Record<string, unknown>;

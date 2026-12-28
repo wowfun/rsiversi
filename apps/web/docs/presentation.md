@@ -1184,6 +1184,16 @@ receipts retain their original output. An unknown tool retains its textual
 or structured result. For Tool images, the [recorded gallery](renderers.md)
 keeps the media information readable alongside text or structured output.
 These recorded outputs require no follow-up read.
+
+A running `ask_user` row shows that the tool is waiting for a reply.
+Opening it shows the prompts. Only the active question card accepts an
+answer. The settled disclosure is labeled Your reply. It pairs answers in request order with
+the [projected prompts](../../../crates/rsi/session-protocol/README.md).
+If the prompts are missing or the counts differ, number the answers
+without guessing a match. Keep replies out of the collapsed summary.
+Use the user-message credential mask on replies, reset reveals on close
+and keep line breaks. Malformed and failed results keep their original
+output.
 Changed files use the recorded comparison for that Turn. When available
 the row shows additions and deletions and a hover or focus preview of
 the recorded patch. Opening the file is a separate action.

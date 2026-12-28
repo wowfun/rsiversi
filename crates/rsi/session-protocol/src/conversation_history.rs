@@ -222,12 +222,14 @@ pub struct ConversationEntryView {
     pub is_error: bool,
 }
 
-/// A compact label extracted from the Tool's original top-level arguments.
+/// Display labels selected from the Tool's original arguments.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConversationToolMeta {
     /// Authored program or shell description or skill name.
     Description(String),
+    /// Ordered labels for the recorded user answers.
+    Prompts(Vec<String>),
     /// Submitted subagent name.
     TaskName(String),
     /// Destination of a child message or interruption.
@@ -245,6 +247,29 @@ pub enum ConversationToolMeta {
 impl ConversationToolMeta {
     fn take(name: &str, arguments: &mut serde_json::Value) -> Option<Self> {
         let object = arguments.as_object_mut()?;
+        if name == "ask_user" {
+            let questions = object.get_mut("questions")?.as_array_mut()?;
+            if !(1..=3).contains(&questions.len()) {
+                return None;
+            }
+            let mut labels = Vec::with_capacity(questions.len());
+            for question in questions {
+                let serde_json::Value::String(mut prompt) =
+                    question.as_object_mut()?.remove("prompt")?
+                else {
+                    return None;
+                };
+                if prompt.trim().is_empty() {
+                    return None;
+                }
+                if prompt.len() > 512 {
+                    prompt.truncate(prompt.floor_char_boundary(512 - '…'.len_utf8()));
+                    prompt.push('…');
+                }
+                labels.push(prompt);
+            }
+            return Some(Self::Prompts(labels));
+        }
         let (field, wrap): (_, fn(String) -> Self) = match name {
             "run_code" | "bash" | "pwsh" => ("description", Self::Description),
             "skill" => ("name", Self::Description),
@@ -1648,6 +1673,34 @@ mod tests {
             json!({"kind":"declarative","surface_id":"v","view":{"title":0,"elements":[]}}),
         ] {
             assert!(project(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn question_labels_keep_the_order_without_options_or_partial_utf8() {
+        let mut args = json!({"questions":[
+            {"id":"one","prompt":"Which branch?","options":["canary"]},
+            {"id":"two","prompt":"界".repeat(180)}
+        ]});
+        let labels = ConversationToolMeta::take("ask_user", &mut args);
+        assert_eq!(
+            serde_json::to_value(labels).unwrap(),
+            json!({
+                "prompts":["Which branch?",format!("{}…","界".repeat(169))]
+            })
+        );
+        assert!(args["questions"][0].get("prompt").is_none());
+        assert_eq!(args["questions"][0]["options"][0], "canary");
+        for prompts in [
+            json!([]),
+            json!([{"prompt":"a"},{}]),
+            json!([{"prompt":" "}]),
+            json!([{"prompt":"a"},{"prompt":"b"},{"prompt":"c"},{"prompt":"d"}]),
+        ] {
+            assert_eq!(
+                ConversationToolMeta::take("ask_user", &mut json!({"questions":prompts})),
+                None
+            );
         }
     }
 

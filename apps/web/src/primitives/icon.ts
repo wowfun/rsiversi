@@ -99,6 +99,7 @@ export type WorkbenchIcon =
   | "terminal"
   | "code-outline"
   | "role-user"
+  | "question"
   | "role-info"
   | "role-sparkle"
   | "stop"
@@ -950,6 +951,16 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     nodes: [
       ["circle", 8, 5.25, 2.6],
       ["path", "M3.2 13.4c.7-2.2 2.5-3.4 4.8-3.4s4.1 1.2 4.8 3.4"],
+    ],
+  },
+  question: {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.2,
+    strokeWidthMedium: 1.5,
+    nodes: [
+      ["circle", 8, 8, 6.5],
+      ["path", "M5.97 5.95a2.05 2.05 0 0 1 4.07.38C10.04 8.1 8 8.03 8 9.28"],
+      ["circle", 8, 11.55, 0.8, {fill:"currentColor", stroke:"none"}],
     ],
   },
   "role-info": {

@@ -11656,6 +11656,17 @@ button.rsi-history-notice { cursor: pointer; }
   margin-block: 0;
 }
 .rsi-tool-output :is(p, pre, ul) { margin: 0; }
+.rsi-question-record {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--rsi-border-l2);
+  white-space: pre-wrap;
+}
+.rsi-question-record dt { color: var(--rsi-text-muted); }
+.rsi-question-record dd { margin: 0; color: var(--rsi-text); }
+.rsi-question-record dd + dt { margin-top: 8px; }
 .rsi-tool-output pre {
   max-block-size: 45vh;
   overflow: auto;

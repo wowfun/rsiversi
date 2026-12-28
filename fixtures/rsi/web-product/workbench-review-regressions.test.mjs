@@ -17917,6 +17917,35 @@ async function checkToolResults(page, locale) {
     await command.press('Space');
     await shellRow.locator('[data-terminal]').waitFor({state:'detached'});
     assert.equal(await previewCount(),0);
+    await page.evaluate(zh => {
+      const {store} = window.__E2E__.controller;
+      store.setState(s => ({...s,entries:[{
+        id:"ask",role:"tool",turnId:"ask-turn",effectId:"ask",intentSeq:17,toolName:"ask_user",text:"",
+        toolMeta:{prompts:zh ? ["使用哪个发布渠道？","如何检查？"] : ["Which release channel?", "How do I check it?"]},
+        toolResult:{value:{answers:[zh?"稳定版":"Stable","https://user:hidden-value@example.org/\n<review>"]}},
+      }]}));
+    }, zh);
+    await revealStep(page);
+    const questionRow = page.locator('details[data-tool-name="ask_user"]');
+    const questionTitle = questionRow.locator("summary");
+    const record = questionRow.locator(".rsi-question-record");
+    const requestsBefore = await rpcCount();
+    assert.equal((await questionTitle.innerText()).trim(), zh ? "你的回复" : "Your reply");
+    await questionTitle.press("Enter");
+    await record.waitFor();
+    assert.deepEqual(await record.locator("dt").allTextContents(),zh
+      ? ["使用哪个发布渠道？","如何检查？"] : ["Which release channel?", "How do I check it?"]);
+    assert.doesNotMatch(await record.textContent(), /hidden-value/);
+    assert.equal(await record.locator("review").count(),0);
+    assert.match(await record.locator("dd").last().textContent(), /example\.org\/\n<review>$/);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"question-record-"+locale+".png")});
+    await record.locator(".rsi-mask-toggle").press("Enter");
+    assert.match(await record.textContent(), /hidden-value/);
+    await questionTitle.press("Space");
+    await record.waitFor({state:"detached"});
+    await questionTitle.press("Enter");
+    assert.doesNotMatch(await record.textContent(), /hidden-value/);
+    assert.equal(await rpcCount(), requestsBefore);
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const entry = (id, toolName, subcall, path) => ({id, effectId:id, turnId:'nested-turn', role:'tool',
