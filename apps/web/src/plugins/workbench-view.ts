@@ -700,7 +700,6 @@ export function mountWorkbenchApp(
   let panelDetails: SessionPanelDetails | undefined;
   let resumePanelDetails = false;
   let panelAbort: AbortController | undefined;
-  let deferredPostTurnTimer: ReturnType<typeof setTimeout> | undefined;
   let telemetryAbort: AbortController | undefined;
   let displayedChat: string | null = null;
   let lastDurableTurns: readonly AssembledTurn[] = [];
@@ -798,7 +797,7 @@ export function mountWorkbenchApp(
         resumePanelDetails = controller.store.getSnapshot().viewMode !== "chat" && !panelAbort;
         panelAbort?.abort();
         panelAbort = undefined;
-      } else if (!deferredPostTurnTimer && (!resumePanelDetails || !panelDetails)) {
+      } else if (!resumePanelDetails || !panelDetails) {
         void refreshPanelDetails();
       }
     },
@@ -4179,12 +4178,10 @@ export function mountWorkbenchApp(
 
   let renderedThrough: number | undefined;
   let readFrame: number | undefined;
-  let readDelayTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastTurnCompletedAt = -Infinity;
   const {attention} = controller;
-  function runReadingFrame() {
+  function scheduleReading() {
     if (readFrame !== undefined || renderedThrough === undefined || !displayedChat ||
-        !attention.get(displayedChat)?.reading.unseen || doc.visibilityState !== "visible") return;
+        !attention.get(displayedChat)?.reading.unseen || doc.visibilityState !== "visible" || !doc.hasFocus()) return;
     readFrame = requestAnimationFrame(() => {
       readFrame = undefined;
       const state = controller.store.getSnapshot();
@@ -4195,19 +4192,6 @@ export function mountWorkbenchApp(
           scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight > 1) return;
       void attention.acknowledge(displayedChat, renderedThrough)?.catch(attention.reportFailure);
     });
-  }
-  function scheduleReading() {
-    if (readFrame !== undefined || readDelayTimer !== undefined || renderedThrough === undefined || !displayedChat ||
-        !attention.get(displayedChat)?.reading.unseen || doc.visibilityState !== "visible") return;
-    const sinceCompletion = performance.now() - lastTurnCompletedAt;
-    if (sinceCompletion >= 0 && sinceCompletion < 140) {
-      readDelayTimer = setTimeout(() => {
-        readDelayTimer = undefined;
-        runReadingFrame();
-      }, 120);
-      return;
-    }
-    runReadingFrame();
   }
   const stopReading = attention.rows.subscribe(scheduleReading);
   doc.defaultView?.addEventListener("focus", scheduleReading);
@@ -5708,8 +5692,6 @@ export function mountWorkbenchApp(
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
         next.activeWorkspaceId !== prevModel.activeWorkspaceId)) updatePermission();
     if (sessionChanged) {
-      clearTimeout(deferredPostTurnTimer);
-      deferredPostTurnTimer = undefined;
       extensions?.close();
       actionCards.reset();
       if (next.draft === prevModel.draft) {
@@ -5779,22 +5761,12 @@ export function mountWorkbenchApp(
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
     const historyOpened = next.historyLoaded && !prevModel.historyLoaded;
     const completed = next.lastTerminalTurn && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn);
-    if (completed && !sessionChanged && !historyOpened) {
-      lastTurnCompletedAt = performance.now();
-      clearTimeout(deferredPostTurnTimer);
-      const completedSessionId = next.activeSessionId;
-      deferredPostTurnTimer = setTimeout(() => {
-        deferredPostTurnTimer = undefined;
-        if (workbenchDisposed || controller.store.getSnapshot().activeSessionId !== completedSessionId) return;
-        if (completedSessionId) void refreshActiveTelemetry(completedSessionId);
-        if (sessionPanel.hasNativeBody()) {
-          void refreshPanelDetails();
-          sessionPanel.refreshTools();
-        } else panelDetails = undefined;
-      }, 140);
-    } else {
-      if (completed && next.activeSessionId) void refreshActiveTelemetry(next.activeSessionId);
-      if (!sessionChanged && historyOpened && sessionPanel.hasNativeBody()) void refreshPanelDetails();
+    if (completed && next.activeSessionId) void refreshActiveTelemetry(next.activeSessionId);
+    if (!sessionChanged && (historyOpened || completed)) {
+      if (sessionPanel.hasNativeBody()) {
+        void refreshPanelDetails();
+        if (!historyOpened) sessionPanel.refreshTools();
+      } else if (completed) panelDetails = undefined;
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason) {
@@ -6524,7 +6496,6 @@ export function mountWorkbenchApp(
       doc.removeEventListener("close", scheduleReading, true);
       scrollBody.removeEventListener("scroll", updateScrollPosition);
       seatSize.disconnect();
-      if (readDelayTimer !== undefined) clearTimeout(readDelayTimer);
       if (readFrame !== undefined) cancelAnimationFrame(readFrame);
       if (turnScrollRaf !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(turnScrollRaf);
@@ -6568,8 +6539,6 @@ export function mountWorkbenchApp(
       unsubComposer();
       unsubDisplay();
       workbenchDisposed = true;
-      clearTimeout(deferredPostTurnTimer);
-      deferredPostTurnTimer = undefined;
       unsubReferences();
       quota.dismiss();
       activePanel?.dispose();

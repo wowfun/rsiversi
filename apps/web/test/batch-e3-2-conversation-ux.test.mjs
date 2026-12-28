@@ -3153,6 +3153,16 @@ test("invalid or missing context observations do not hide complete Session total
   }
 });
 
+test("a childless activity reading carries only the parent's running state", async () => {
+  const controller = new WorkbenchController({
+    onStatusChange() {},
+    async call(_path, {target}) {
+      return {target, body: {session: {has_open_turn:true}, descendants: []}};
+    },
+  });
+  assert.deepEqual(await controller.readSessionPanelDetails("selected"), {runningTurns: 1});
+});
+
 test("session telemetry reads the host's model usage, descendant activity and ready MCP tools", async () => {
   const calls = [];
   const signal = new AbortController().signal;

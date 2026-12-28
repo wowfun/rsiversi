@@ -3697,6 +3697,8 @@ export class WorkbenchController {
     const result = await this.#readAgentSubtree(sessionId, signal).catch(() => null);
     if (!result) return {};
     const {session, descendants} = result.body;
+    const runningTurns = session.has_open_turn ? 1 : 0;
+    if (descendants.length === 0) return {runningTurns};
     const catalog: SubagentCatalog = {byParent: new Map(), activeCount: 0};
     for (const {status, parent_session_id, task_name, execution_owner} of descendants) {
       const running = status.has_open_turn || status.has_active_activation;
@@ -3710,7 +3712,7 @@ export class WorkbenchController {
       siblings.push({sessionId: status.session_id, taskName: task_name, status: activity,
         parentId:parent_session_id, continuable:execution_owner?.kind === "turn_activation"});
     }
-    return {runningTurns: session.has_open_turn ? 1 : 0, subagents: catalog};
+    return {runningTurns, subagents: catalog};
   }
 
   async readTeamTasks(target: string, tasks: readonly TeamTask[], signal: AbortSignal) {

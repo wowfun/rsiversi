@@ -13070,21 +13070,28 @@ async function checkChatAside(context, origin, locale) {
     await details.waitFor();
     assert.equal(await rosterReads(),initial,"changing views reuses a current roster");
     await trajectory.click();
-    const meters = await page.evaluate(() => {
+    assert.equal(await page.evaluate(async () => {
       const env = window.__E2E__;
-      const count = env.rpcLog.filter(({path}) => path.endsWith("/session/metrics/2/read")).length;
+      const reads = () => env.rpcLog.filter(({path}) => path.endsWith("/session/metrics/2/read")).length;
+      const before = reads();
       env.childPaneProbe = true;
       env.controller.store.setState(s => ({...s, lastTerminalTurn:"completed-in-trajectory"}));
-      return count;
-    });
-    await page.waitForFunction(before => window.__E2E__.rpcLog.filter(({path}) =>
-      path.endsWith("/session/metrics/2/read")).length > before, meters);
+      await new Promise(requestAnimationFrame);
+      return reads() - before;
+    }),1,"a completion starts one usage read by the next frame");
     assert.equal(await rosterReads(),initial,"a hidden roster consumes no reads");
     await chat.click();
     await details.waitFor();
     assert.equal(await rosterReads(),initial+1,"returning from a completed turn refreshes activity once");
-    await panel.locator('[data-panel-section="activity"]').waitFor();
-    await page.evaluate(()=>{window.__E2E__.childPaneProbe=false;});
+    const agents = panel.locator('[data-panel-section="activity"]');
+    await agents.waitFor();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.childPaneProbe = false;
+      env.controller.store.setState(s => ({...s,lastTerminalTurn:"completed-without-agents"}));
+    });
+    await agents.waitFor({state:"detached"});
+    assert.equal(await rosterReads(),initial+2,"the next completion clears an earlier roster in one read");
     const label = locale==="en"?"Checklist":"任务清单";
     await page.evaluate(label=>{
       const env = window.__E2E__;

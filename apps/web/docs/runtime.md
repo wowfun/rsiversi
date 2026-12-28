@@ -388,7 +388,9 @@ the current model and availability even if usage reduction is incomplete.
 Only the same selection and model edit may accept the result. Drafts, a
 missing predecessor, an absent meter or a failed initial read use the
 dedicated model-selection read. Model changes still read back a fresh
-selection and predecessor.
+selection and predecessor. When the active Session receives a Turn completion,
+start its usage read immediately. Refresh the activity roster and tools only
+if the panel is open.
 
 A visible, writable side conversation issues one bounded metrics read for
 its own loaded history and again after a later Turn settles. Its footer
@@ -819,6 +821,8 @@ its own output. Returning to a docked panel restores the current Jobs
 list without opening a stream. A view switch alone reuses the completed
 activity inspection. If a Turn completed while hidden or the inspection
 was interrupted, read the current roster once when the panel returns.
+A roster without descendants supplies only the parent Turn state. It clears
+any earlier agent rows and leaves unchanged task labels and folds alone.
 
 ## Independent conversation views
 
@@ -892,7 +896,9 @@ the read position. An idle native row without a completion in the page can
 use epoch and sequence zero for this action. Explicit `read` clears the
 manual reminder through the displayed position. Automatic `acknowledge`
 advances only through a completion included in the rendered transcript and
-preserves the manual reminder. See the [visibility conditions](presentation.md).
+preserves the manual reminder. Check for an unseen completion on the next
+rendering frame of the focused document. Recheck the displayed Session,
+position and [visibility conditions](presentation.md) in that frame.
 
 The Host rejects stale generations, replaced sources and future positions.
 A lost mutation reply or an acknowledgement for a different conversation,
