@@ -3146,9 +3146,12 @@ that page again. The header Refresh action opens the disclosure and
 requests one page, even when the first read fails immediately. While that
 read is pending, the header action indicates it is busy without losing focus.
 Sections with their own refresh action remain available.
-Keep the last successful rows visible while refreshing or
-paging and on failure. Show progress or a localized error alongside the
-controls. Only one read runs at a time. After turning a page, focus the
+Keep the last successful rows visible while refreshing or paging and on
+failure. Before replacing rows or their configuration links, check the
+[Host page](../../../crates/rsi/configuration-api/README.md) source, requested
+slice, ordered identities and lifecycle labels. A malformed reply leaves
+the same controls available for retry. Show progress or a localized error
+alongside the controls. Only one read runs at a time. After turning a page, focus the
 list only if focus is still on the paging controls.
 The plugin tab list wraps when its labels cannot fit a narrow window.
 Arrow keys, Home and End only move focus. Enter, Space or a click selects

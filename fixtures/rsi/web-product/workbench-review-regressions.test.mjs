@@ -2201,10 +2201,12 @@ const mockMux = {
       if (read) read.signal = signal;
       const result = await read?.promise;
       if (result === "fail") throw new Error("internal plugin failure");
-      if (result === "shrunk") return {offset:start, next_offset:null, total:1, plugins:[]};
+      const context = {target:req.target};
+      if (result === "malformed") return {context, offset:start, next_offset:null, total:33, plugins:[null]};
+      if (result === "shrunk") return {context, offset:start, next_offset:null, total:1, plugins:[]};
       const size = Math.min(req.limit, 33 - start);
-      return {offset:start, next_offset: start + size < 33 ? start + size : null, total:33,
-        plugins:Array.from({length:size}, (_,i) => ({instance:(result === "changed" ? "new-" : "fixture-") + (start+i),
+      return {context, offset:start, next_offset: start + size < 33 ? start + size : null, total:33,
+        plugins:Array.from({length:size}, (_,i) => ({instance:(result === "changed" ? "new-" : "fixture-") + String(start+i).padStart(2,"0"),
           desired_plugin:"rsi.fixture",enabled:true,observed:{plugin:"rsi.fixture",state:"active"}}))};
     }
     if (path.includes("providers/read/1")) {
@@ -9334,7 +9336,7 @@ async function checkPluginRows(context,origin,locale) {
     const inventory=page.locator(".rsi-plugin-status");
     const summary=inventory.locator("summary");
     await summary.click();
-    await inventory.getByText("fixture-0 (rsi.fixture)",{exact:true}).waitFor();
+    await inventory.getByText("fixture-00 (rsi.fixture)",{exact:true}).waitFor();
     const link=inventory.locator("[data-configure-row]");
     assert.equal(await link.count(),0);
     await page.evaluate(()=>{
@@ -9342,7 +9344,7 @@ async function checkPluginRows(context,origin,locale) {
       const scope=env.slots.forGeneration("entry@1","entry");
       env.rowVisits=[];
       env.dropRow=scope.register({
-        slot:"plugins.row.config",key:"rsi.fixture#fixture-0",id:"color",
+        slot:"plugins.row.config",key:"rsi.fixture#fixture-00",id:"color",
         render(host,ctx) {
           env.rowVisits.push(ctx);
           const input=document.createElement("input");
@@ -9366,9 +9368,9 @@ async function checkPluginRows(context,origin,locale) {
     assert.equal(await page.evaluate(()=>window.__E2E__.rowVisits.length),0);
     await link.click();
     const title=page.locator('[data-factory="plugins.detail.shell"] h2');
-    assert.equal(await title.textContent(),"fixture-0");
+    assert.equal(await title.textContent(),"fixture-00");
     assert.ok(await title.evaluate(el=>el===document.activeElement));
-    assert.ok(await page.getByText("Local fixture-0",{exact:true}).isVisible());
+    assert.ok(await page.getByText("Local fixture-00",{exact:true}).isVisible());
     const field=page.locator("#config-field");
     await field.fill("Ocean");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"row-"+locale+".png")});
@@ -19552,7 +19554,7 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await inventoryReads(), firstRead + 1);
     assert(await headerRefresh.isEnabled());
     await headerRefresh.press('Enter');
-    await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
+    await page.getByText('fixture-00 (rsi.fixture)', {exact:true}).waitFor();
     assert(await headerRefresh.evaluate(button => button === document.activeElement));
     assert.equal(await inventoryReads(), firstRead + 2);
     await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).waitFor();
@@ -19563,7 +19565,7 @@ async function checkPlugins(page, locale, compact) {
     }));
     await page.getByRole('button', {name: locale === 'en' ? 'Next page' : '下一页'}).click();
     await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor();
-    assert.equal(await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).count(), 0);
+    assert.equal(await page.getByText('fixture-00 (rsi.fixture)', {exact:true}).count(), 0);
     await inventory.press('Space');
     await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor({state:'hidden'});
     await inventory.press('Enter');
@@ -19578,9 +19580,10 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await inventoryReads(), firstRead + 4);
     const oldRow = host.getByText('fixture-32 (rsi.fixture)', {exact:true});
     assert(await oldRow.isVisible());
-    await releaseRead('fail');
+    await releaseRead('malformed');
     await stale.waitFor();
     assert(await oldRow.isVisible());
+    assert(await reload.isEnabled());
     assert(await reload.evaluate(el => el === document.activeElement));
     if (process.env.RSI_WEB_REPORT) await main.screenshot({path:join(process.env.RSI_WEB_REPORT,
       "plugin-refresh-"+locale+(compact ? "-touch":"-desktop")+".png")});

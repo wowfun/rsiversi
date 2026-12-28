@@ -199,8 +199,9 @@ itself negotiates the service connection.
   single request even on immediate failure. Check focus, busy state and
   distinct touch targets for Refresh and both Add actions.
   Exercise explicit refresh and paging
-  from the keyboard, retained rows on failure, duplicate activation during a
-  read and focus when a response arrives after switching tabs. It also retries a failed first Discover read and checks
+  from the keyboard, retained rows after a failed read or malformed reply,
+  duplicate activation during a read and focus when a response arrives
+  after switching tabs. It also retries a failed first Discover read and checks
   that focus reaches the source disclosure. The live fixture expands the
   same Host disclosure before paging.
   The browser test opens a new Session in a nested working directory. Its

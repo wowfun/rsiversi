@@ -1,5 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { utf8Bytes } from "../kernel/utf8.ts";
 import { CONFIG_API } from "../kernel/wire-contracts.ts";
 
 export interface HostPluginPage {
@@ -125,11 +126,48 @@ export interface EnhancementCatalogWire {
   items: EnhancementItemWire[];
 }
 
-export function readHostPlugins(mux: MuxClient, offset: number, signal: AbortSignal): Promise<HostPluginPage> {
-  return mux.call<HostPluginPage>(
+const pluginStates = new Set(["pending", "loading", "active", "failed", "unloading", "disposed"]);
+
+function pluginIdentifier(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && utf8Bytes(value, 256) <= 256 &&
+    !/[\p{White_Space}\p{Cc}\p{Cs}]/u.test(value);
+}
+
+// Rust orders UTF-8 identifiers by Unicode scalar value. JS compares UTF-16 units.
+function beforeInstance(left: string, right: string): boolean {
+  for (let i = 0; i < left.length && i < right.length; i++) {
+    const delta = left.codePointAt(i)! - right.codePointAt(i)!;
+    if (delta) return delta < 0;
+  }
+  return left.length < right.length;
+}
+
+function isHostPluginPage(value: unknown, offset: number): value is HostPluginPage {
+  const page = value as (HostPluginPage & {context?: {target?: {kind?: unknown}}}) | null;
+  if (page?.context?.target?.kind !== "host" || page.offset !== offset ||
+      !Number.isInteger(page.total) || page.total < 0 || page.total > 8192 ||
+      !Array.isArray(page.plugins) ||
+      page.plugins.length !== Math.min(HOST_PLUGIN_PAGE_SIZE, Math.max(0, page.total - offset))) return false;
+  const end = offset + page.plugins.length;
+  if (page.next_offset !== (end < page.total ? end : null)) return false;
+  let previous = "";
+  for (const row of page.plugins) {
+    if (!pluginIdentifier(row?.instance) || !beforeInstance(previous, row.instance) ||
+        typeof row.enabled !== "boolean" ||
+        (row.desired_plugin === null ? row.enabled || !row.observed : !pluginIdentifier(row.desired_plugin)) ||
+        (row.observed !== null && (!pluginIdentifier(row.observed?.plugin) || !pluginStates.has(row.observed.state)))) return false;
+    previous = row.instance;
+  }
+  return true;
+}
+
+export async function readHostPlugins(mux: MuxClient, offset: number, signal: AbortSignal): Promise<HostPluginPage> {
+  const page = await mux.call<unknown>(
     `/api/v2/${CONFIG_API}/configuration/plugins/3/read`,
     { target: { kind: "host" }, offset, limit: HOST_PLUGIN_PAGE_SIZE }, signal,
   );
+  if (!isHostPluginPage(page, offset)) throw new MuxCallError("api", t("plugins.readFailed"));
+  return page;
 }
 
 export function readProfilePage(mux: MuxClient, profile: string | null, after: string | null, signal: AbortSignal) {

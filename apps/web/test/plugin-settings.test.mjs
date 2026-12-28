@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readHostPlugins } from "../src/models/plugin-catalog.ts";
 import { SetupController } from "../src/models/setup-store.ts";
 import { setLocale } from "../src/kernel/i18n.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
@@ -152,6 +153,26 @@ function makeDoc() {
 }
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 10));
+
+test("Host plugin pages bind configuration links to the requested ordered inventory", async () => {
+  const context = {target:{kind:"host"}};
+  const observed = {plugin:"demo",state:"unloading"};
+  const configured = {instance:"\ue000",desired_plugin:"demo",enabled:true,observed:null};
+  const retiring = {instance:"\u{10000}",desired_plugin:null,enabled:false,observed};
+  const page = {context,offset:32,total:34,next_offset:null,plugins:[configured,retiring]};
+  const read = reply => readHostPlugins({call:async () => reply}, 32, new AbortController().signal);
+  assert.deepEqual((await read(page)).plugins, page.plugins);
+  const shrunk = {...page,total:1,plugins:[]};
+  assert.deepEqual((await read(shrunk)).plugins, []);
+  for (const change of [
+    {context:{target:{kind:"session"}}}, {offset:0}, {total:35}, {total:33.5}, {next_offset:32},
+    {plugins:[configured,configured]}, {plugins:[retiring,configured]},
+  ]) await assert.rejects(read({...page,...change}));
+  for (const change of [
+    {instance:"\u{10000}\nb"}, {instance:"🚀".repeat(65)}, {enabled:"false"}, {desired_plugin:""},
+    {enabled:true}, {observed:null}, {observed:{...observed,state:"invented"}},
+  ]) await assert.rejects(read({...page,plugins:[configured,{...retiring,...change}]}));
+});
 
 test("retrieval key status binds to the selected owner and a successful save needs no follow-up read", async () => {
   setLocale("en");
