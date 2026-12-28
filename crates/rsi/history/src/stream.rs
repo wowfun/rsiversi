@@ -19,19 +19,15 @@ pub(super) struct Publication {
     protected: BTreeMap<usize, CancellationToken>,
 }
 impl Publication {
-    pub(super) fn admit(
-        &mut self,
-        index: usize,
-        coordinates: &ExecutionCoordinates,
-        protection: Option<CancellationToken>,
-    ) {
-        if let Some(token) = protection {
-            self.protected.insert(index, token);
-        }
+    pub(super) fn include_location(&mut self, coordinates: &ExecutionCoordinates) {
         let location = coordinates.location();
         if !self.locations.contains_key(location) {
             self.locations.insert(location.clone(), coordinates.clone());
         }
+    }
+
+    pub(super) fn protect(&mut self, index: usize, token: CancellationToken) {
+        self.protected.insert(index, token);
     }
 
     pub(super) fn protection(&self, index: usize) -> Option<&CancellationToken> {
@@ -179,10 +175,11 @@ fn publication_shares_one_location_check_but_keeps_each_protected_row() {
     )
     .unwrap();
     let revoked = CancellationToken::new();
-    visible.admit(0, &local("/one"), None);
-    visible.admit(1, &local("/two"), Some(revoked.clone()));
-    visible.admit(2, &remote, None);
-    visible.admit(3, &local("/two"), Some(CancellationToken::new()));
+    visible.include_location(&local("/one"));
+    visible.include_location(&local("/two"));
+    visible.include_location(&remote);
+    visible.protect(1, revoked.clone());
+    visible.protect(3, CancellationToken::new());
     assert_eq!(visible.locations.len(), 2);
     assert!(visible.protection(0).is_none());
     assert!(visible.protection(2).is_none());

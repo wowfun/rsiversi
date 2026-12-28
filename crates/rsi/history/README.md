@@ -115,8 +115,12 @@ Service grant. The accepted finite worker retains the location permit through
 actual source/cache settlement. A single request holds one scope per execution
 location across discovery, indexing and publication, including a freeze whose
 source and target share a location. Later accesses at a held location recheck
-the live grant without taking another scope. Recheck exact Agent coordinates,
-source protection and current authority before publication. A full scope pool
+the live grant without taking another scope. The synchronous catalog pass
+admits siblings at identical coordinates together after metadata reads.
+Each protected source still requires its own view. Changing coordinates,
+starting a new pass or publishing a frame requires fresh authority.
+Cancellation is checked before metadata I/O and at least once per bounded
+Store access batch in the in-memory pass. A full scope pool
 can reject a new operation but cannot hide a sibling or prevent an already
 admitted operation from publishing solely because the pool is full.
 The [API admission rules](../history-api/README.md) apply equally to cold

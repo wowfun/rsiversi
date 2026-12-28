@@ -122,6 +122,7 @@ impl Pass {
 struct Workspace {
     record: WorkspaceRecord,
     label: Arc<str>,
+    admitted: bool,
 }
 
 struct Metadata {
@@ -267,7 +268,7 @@ impl ProductHistorySearch {
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
     ) -> Result<Metadata> {
-        let mut workspaces = BTreeMap::new();
+        let mut workspaces: BTreeMap<_, Option<Workspace>> = BTreeMap::new();
         let mut unavailable = false;
         let mut observed = Vec::new();
         let warm = if let Some(epoch) = warm_native_epoch {
@@ -287,8 +288,13 @@ impl ProductHistorySearch {
         };
         let mut missing = Vec::new();
         for (i, (_, scope, _)) in known.iter().enumerate() {
-            check(stop)?;
-            if !workspaces.contains_key(&scope.workspace) {
+            let cached = workspaces.get(&scope.workspace);
+            if cached.is_none() || i.is_multiple_of(MAXIMUM_ACCESS_SESSIONS) {
+                check(stop)?;
+            }
+            let registered = if let Some(workspace) = cached {
+                workspace.is_some()
+            } else {
                 let record = match self.workspaces.find(&scope.workspace).await {
                     Ok(record) => record,
                     Err(_) if matches!(scope.conversation, ConversationIdentity::External(_)) => {
@@ -297,15 +303,18 @@ impl ProductHistorySearch {
                     }
                     Err(error) => return Err(invalid(error)),
                 };
+                let found = record.is_some();
                 workspaces.insert(
                     scope.workspace.clone(),
                     record.map(|record| Workspace {
                         label: source::format_coordinates_label(&record.coordinates).into(),
                         record,
+                        admitted: false,
                     }),
                 );
-            }
-            if workspaces[&scope.workspace].is_some() {
+                found
+            };
+            if registered {
                 match &scope.conversation {
                     ConversationIdentity::Native(id)
                         if warm.get(i).is_none_or(Option::is_none) && !native.contains_key(id) =>
@@ -360,7 +369,7 @@ impl ProductHistorySearch {
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
     ) -> Result<Visibility> {
-        let metadata = self
+        let mut metadata = self
             .load_metadata(&known, &mut native, warm_native_epoch, stop)
             .await?;
         // The catalog already yields key order. Keep owners and coverage in the same pass.
@@ -369,11 +378,13 @@ impl ProductHistorySearch {
         let mut publication = Publication::default();
         let mut keyed_coverage = Vec::with_capacity(known.len());
         for (i, (key, scope, cached)) in known.into_iter().enumerate() {
-            check(stop)?;
+            if i.is_multiple_of(MAXIMUM_ACCESS_SESSIONS) {
+                check(stop)?;
+            }
             let Some(workspace) = metadata
                 .workspaces
-                .get(&scope.workspace)
-                .and_then(Option::as_ref)
+                .get_mut(&scope.workspace)
+                .and_then(Option::as_mut)
             else {
                 continue;
             };
@@ -387,11 +398,12 @@ impl ProductHistorySearch {
                     else {
                         continue;
                     };
-                    let Some(protection) = visible_source(self.admit_cached_native_meta(
-                        access,
-                        &workspace.record,
-                        meta,
-                    ))?
+                    if workspace.record.coordinates != meta.coordinates {
+                        continue;
+                    }
+                    let Some(protection) = visible_source(
+                        self.admit_protection(access.authority, meta.protection.as_ref()),
+                    )?
                     else {
                         continue;
                     };
@@ -415,15 +427,24 @@ impl ProductHistorySearch {
                     else {
                         continue;
                     };
-                    if visible_source(self.admit_location(access, &source.coordinates))?.is_none() {
-                        continue;
-                    }
                     let coverage = cached
                         .filter(|cov| cov.source == source.identity)
                         .unwrap_or_else(|| Arc::new(cache::initial(source.identity)));
                     (coverage, source.through, source.protection)
                 }
             };
+            // Admit an exact Workspace after its first visible Header,
+            // then check again at every publication boundary.
+            if !workspace.admitted {
+                if visible_source(self.admit_location(access, &workspace.record.coordinates))?
+                    .is_none()
+                {
+                    metadata.workspaces.remove(&scope.workspace);
+                    continue;
+                }
+                publication.include_location(&workspace.record.coordinates);
+                workspace.admitted = true;
+            }
             let more = through > coverage.indexed_through;
             if coverage.observed_through != through || coverage.has_more != more {
                 let refreshed = Arc::make_mut(&mut coverage);
@@ -437,13 +458,12 @@ impl ProductHistorySearch {
                 coverage,
                 reference_allowed: protection.is_none(),
             };
-            publication.admit(
-                keyed_coverage.len(),
-                &workspace.record.coordinates,
-                protection,
-            );
+            if let Some(token) = protection {
+                publication.protect(keyed_coverage.len(), token);
+            }
             keyed_coverage.push((key, status));
         }
+        check(stop)?;
         Ok(Visibility {
             publication,
             sources: keyed_coverage,

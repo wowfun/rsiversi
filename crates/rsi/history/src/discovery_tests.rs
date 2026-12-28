@@ -348,10 +348,10 @@ impl rsi_execution::ExecutionResolver for Fixture {
         _: &rsi_execution::ExecutionLocation,
         kind: rsi_execution::ExecutionAdmissionKind,
     ) -> Result<rsi_execution::ExecutionOperation> {
+        let n = self.admits.fetch_add(1, Ordering::SeqCst) + 1;
         if self.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        let n = self.admits.fetch_add(1, Ordering::SeqCst) + 1;
         if n == self.revoke_admit_at.load(Ordering::SeqCst) {
             self.revoked.cancel();
         }
@@ -764,7 +764,9 @@ async fn catalog_case(case: CatalogCase) {
     );
     fixture.gets.store(0, Ordering::SeqCst);
     fixture.admits.store(0, Ordering::SeqCst);
-    fixture.revoke_admit_at.store(300, Ordering::SeqCst);
+    // The page has a single Workspace. Withdraw the grant immediately
+    // after admitting it, before its current result can be published.
+    fixture.revoke_admit_at.store(1, Ordering::SeqCst);
     assert!(matches!(
         owner
             .execute_query(
@@ -908,6 +910,7 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     }
 
     // 2. Warm FTS5 Query over all 1,000 indexed sessions finds all 10 exact matches.
+    fixture.admits.store(0, Ordering::SeqCst);
     let Reply::Matches { matches, next, .. } = owner
         .execute_query(
             authority.clone(),
@@ -925,14 +928,19 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     };
     assert_eq!(matches.len(), 10);
     assert!(next.is_none());
+    assert_eq!(
+        fixture.admits.load(Ordering::SeqCst),
+        2,
+        "one admission for the Workspace and one fresh publication check"
+    );
 
     // A count can reveal an otherwise protected conversation even after the
     // last match, so revalidate the terminal frame as well.
     for before_count in [false, true] {
         let protection = CancellationToken::new();
         let mut publication = crate::stream::Publication::default();
-        publication.admit(0, &coordinates, None);
-        publication.admit(1, &coordinates, Some(protection.clone()));
+        publication.include_location(&coordinates);
+        publication.protect(1, protection.clone());
         let page = Reply::Matches {
             progress: QueryProgress {
                 visible_sources: 1,
@@ -1041,14 +1049,31 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
         "reset resolves its workspace once"
     );
 
-    // 3. Post-revocation invisibility: revoking execution admission hides all 1,000 previously indexed hits!
-    fixture.revoked.cancel();
+    // Cancel a new catalog pass at the first grant while an earlier
+    // search is still streaming. Neither pass may publish another row.
+    fixture.admits.store(0, Ordering::SeqCst);
+    fixture.revoke_admit_at.store(1, Ordering::SeqCst);
+    assert!(matches!(
+        owner
+            .execute_query(
+                authority.clone(),
+                Request::Progress {
+                    scope: range.clone(),
+                    after: None,
+                },
+                &fixture.revoked,
+            )
+            .await,
+        Err(ApiError::ShuttingDown)
+    ));
+    assert_eq!(fixture.admits.load(Ordering::SeqCst), 1);
     assert!(matches!(
         stream.next().await,
         Some(Err(ApiError::Unauthorized))
     ));
     assert!(stream.next().await.is_none());
     drop((handler, stream));
+    fixture.admits.store(0, Ordering::SeqCst);
     let Reply::Matches {
         matches: revoked_matches,
         progress: revoked_progress,
@@ -1070,6 +1095,11 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     };
     assert_eq!(revoked_matches.len(), 0);
     assert_eq!(revoked_progress.visible_sources, 0);
+    assert_eq!(
+        fixture.admits.load(Ordering::SeqCst),
+        1,
+        "one refusal excludes the entire Workspace for this pass"
+    );
 
     owner.close().await;
     references.close().await;

@@ -483,20 +483,6 @@ impl ProductHistorySearch {
         }
     }
 
-    pub(super) fn admit_cached_native_meta(
-        &self,
-        access: &mut Admissions<'_>,
-        workspace: &rsi_workspace_protocol::WorkspaceRecord,
-        meta: &CachedNativeMeta,
-    ) -> Result<Option<CancellationToken>> {
-        if workspace.coordinates != meta.coordinates {
-            return Err(invalid("history source is outside the requested workspace"));
-        }
-        let protection = self.admit_protection(access.authority, meta.protection.as_ref())?;
-        self.admit_location(access, &workspace.coordinates)?;
-        Ok(protection)
-    }
-
     pub(super) async fn authorize(
         &self,
         access: &mut Admissions<'_>,
