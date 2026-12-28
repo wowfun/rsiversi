@@ -103,12 +103,49 @@ impl Resolver {
     }
 }
 impl ExecutionResolver for Resolver {
-    fn visibility_revision(&self) -> Option<u64> {
-        #[cfg(all(target_os = "linux", feature = "full"))]
-        if let Some(ssh) = self.ssh() {
-            return Some(ssh.visibility_revision().saturating_add(1));
-        }
-        Some(0)
+    #[cfg(all(target_os = "linux", feature = "full"))]
+    fn visibility_changes(
+        &self,
+        origin: &CallOrigin,
+    ) -> futures_util::stream::BoxStream<'static, ()> {
+        use tokio::sync::broadcast::error::RecvError;
+        let context = self.context.clone();
+        let mut registry = context.runtime().subscribe();
+        let credential = match origin {
+            CallOrigin::Device(device) => Some(device.credential_id().clone()),
+            CallOrigin::Local | CallOrigin::Ingress(_) => None,
+        };
+        let observe = |owner: Arc<crate::ssh_targets::Manager>| {
+            (Arc::downgrade(&owner), owner.visibility_changes())
+        };
+        let mut grants = self.ssh().map(observe);
+        Box::pin(async_stream::stream! {
+            loop {
+                tokio::select! {
+                    publication = registry.changed() => {
+                        if publication.is_err() { break; }
+                        let current = context.lookup_local::<crate::ssh_targets::Contract>();
+                        match (&grants, &current) {
+                            (None, None) => continue,
+                            (Some((old, _)), Some(new)) if old.as_ptr() == Arc::as_ptr(new) => continue,
+                            _ => grants = current.map(observe),
+                        }
+                    }
+                    update = async { grants.as_mut().expect("observing SSH grants").1.recv().await }, if grants.is_some() => {
+                        match update {
+                            Ok(Some(id)) if credential.as_ref() != Some(&id) => continue,
+                            Err(RecvError::Closed) => grants = None,
+                            Err(RecvError::Lagged(_)) => {
+                                // The fresh snapshot covers all changes through resubscription.
+                                grants = context.lookup_local::<crate::ssh_targets::Contract>().map(observe);
+                            }
+                            Ok(_) => {}
+                        }
+                    }
+                }
+                yield ();
+            }
+        })
     }
     fn visibility(
         &self,

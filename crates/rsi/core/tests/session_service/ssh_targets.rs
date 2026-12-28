@@ -1,7 +1,8 @@
 use super::super::{RunningRsi, composition, fixture, host_profile};
 use super::{grant, raw};
 use base64::Engine as _;
-use rsi_api_protocol::{ApiError, CallOrigin};
+use futures_util::StreamExt as _;
+use rsi_api_protocol::{ApiError, ApiOutput, ApiStream, ByteBudget, CallOrigin, RegisteredDevice};
 use rsi_configuration_api::{
     leaf::{Grant, GrantScope, Principal},
     ssh::*,
@@ -242,9 +243,49 @@ async fn ssh_target_candidates_require_separate_use_manage_and_local_trust_acros
     assert!(running.shutdown().await.is_clean());
 }
 
+async fn browser_inventory(
+    running: &RunningRsi,
+    owner: &RegisteredDevice,
+    paired: &RegisteredDevice,
+) -> ApiStream {
+    let spec = rsi_workspace_api::Operation::Observe.spec();
+    let caller = running
+        .device_authentication()
+        .unwrap()
+        .authenticate(&paired.token)
+        .unwrap();
+    let ApiOutput::Stream(stream) = running
+        .api_dispatch()
+        .unwrap()
+        .admit_with_browser_owner(
+            &spec.call(),
+            CallOrigin::Device(caller),
+            Some(owner.record.id.clone()),
+        )
+        .unwrap()
+        .invoke(
+            ByteBudget::default()
+                .encode(&json!({}), spec.maximum_request_bytes)
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("Workspace inventory must be a stream")
+    };
+    stream
+}
+
+async fn inventory_frame(stream: &mut ApiStream) -> rsi_api_protocol::Result<serde_json::Value> {
+    let message = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+        .await
+        .expect("a credential grant change must wake the inventory without a Workspace write")
+        .expect("the caller remains connected")?;
+    Ok(serde_json::from_slice(message.json.as_bytes()).unwrap())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shared_browser_workspaces_enforce_current_ssh_grants_per_credential() {
-    use rsi_api_protocol::{ByteBudget, RegisteredDevice};
     let fixture = fixture("http://127.0.0.1:1");
     let running =
         RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
@@ -278,8 +319,12 @@ async fn shared_browser_workspaces_enforce_current_ssh_grants_per_credential() {
         },
     };
 
-    // A granted caller reaches provider selection. No helper is connected.
+    let mut inventory = browser_inventory(&running, &owner, &paired).await;
+    let baseline = inventory_frame(&mut inventory).await.unwrap();
+    assert_eq!(baseline["first"], true);
+    // No helper is connected. A granted caller reaches provider selection.
     grant(&running, use_target(&paired), true).await;
+    assert_eq!(inventory_frame(&mut inventory).await.unwrap(), baseline);
     assert!(matches!(
         register(&paired).invoke(bytes.clone()).await,
         Err(ApiError::Unavailable)
@@ -290,6 +335,7 @@ async fn shared_browser_workspaces_enforce_current_ssh_grants_per_credential() {
     ));
     let held = register(&paired);
     grant(&running, use_target(&paired), false).await;
+    assert_eq!(inventory_frame(&mut inventory).await.unwrap(), baseline);
     grant(&running, use_target(&owner), true).await;
     assert!(matches!(
         held.invoke(bytes.clone()).await,
@@ -302,6 +348,13 @@ async fn shared_browser_workspaces_enforce_current_ssh_grants_per_credential() {
     assert!(matches!(
         register(&owner).invoke(bytes).await,
         Err(ApiError::Unavailable)
+    ));
+    // The owner's grant is unrelated to the paired credential. Its only
+    // subsequent frame is the revocation of the paired credential itself.
+    assert!(devices.revoke(&paired.record.id).await.unwrap());
+    assert!(matches!(
+        inventory_frame(&mut inventory).await,
+        Err(ApiError::Unauthorized)
     ));
     assert!(running.shutdown().await.is_clean());
 }

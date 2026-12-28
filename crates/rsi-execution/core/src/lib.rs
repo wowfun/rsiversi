@@ -89,9 +89,13 @@ pub trait ExecutionAdmission: fmt::Debug + Send + Sync + 'static {
 /// Product-owned location selection at trusted authenticated ingress.
 /// Returned leases retain live delegation; coordinates never recreate that authority.
 pub trait ExecutionResolver: fmt::Debug + Send + Sync + 'static {
-    /// In-process hint covering changes in every caller's location visibility.
-    fn visibility_revision(&self) -> Option<u64> {
-        None
+    /// Subscribe before enumeration. Mutable policies invalidate the view on
+    /// changes in location grants. Static policies have no invalidations.
+    fn visibility_changes(
+        &self,
+        _: &rsi_api_protocol::CallOrigin,
+    ) -> futures_util::stream::BoxStream<'static, ()> {
+        Box::pin(futures_util::stream::pending())
     }
     /// Captures current metadata visibility and retains its gates through a finite enumeration.
     fn visibility(

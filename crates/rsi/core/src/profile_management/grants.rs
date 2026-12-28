@@ -3,11 +3,10 @@ use rsi_api_protocol::CallOrigin;
 
 impl Manager {
     #[cfg(all(target_os = "linux", feature = "full"))]
-    pub(crate) fn visibility_revision(&self) -> u64 {
-        self.state
-            .lock()
-            .expect("execution visibility grants")
-            .visibility_revision
+    pub(crate) fn visibility_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<Option<rsi_api_protocol::DeviceId>> {
+        self.visibility.subscribe()
     }
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn admit_ssh_stdio(
@@ -168,14 +167,20 @@ impl Manager {
                 .cloned()
                 .collect(),
         };
-        let ssh = matches!(change.scope.scope, wire::GrantScope::SshUse { .. });
+        let invalidate = || {
+            if let (Principal::Device(id), wire::GrantScope::SshUse { .. }) =
+                (&change.scope.principal, &change.scope.scope)
+            {
+                let _ = self.visibility.send(Some(id.clone()));
+            }
+        };
         let drain = if change.granted {
             None
         } else {
             let mut state = self.state.lock().expect("Profile grant revocation");
             let drain = state.gates.get_mut(&change.scope).map(Gate::close);
-            if ssh && drain.is_some() {
-                state.visibility_revision = state.visibility_revision.wrapping_add(1);
+            if drain.is_some() {
+                invalidate();
             }
             drain
         };
@@ -193,8 +198,8 @@ impl Manager {
             let mut state = self.state.lock().expect("Profile grant publication");
             state.document = committed.clone();
             if change.granted && !state.closed {
-                if ssh && !state.gates.get(&change.scope).is_some_and(|gate| gate.open) {
-                    state.visibility_revision = state.visibility_revision.wrapping_add(1);
+                if !state.gates.get(&change.scope).is_some_and(|gate| gate.open) {
+                    invalidate();
                 }
                 state
                     .gates

@@ -4578,6 +4578,7 @@ dependencies = [
 name = "rsi"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -6702,6 +6703,7 @@ name = "rsi-execution"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures-util",
  "rsi-api-protocol",
  "rsi-execution-protocol",
  "rsi-files-protocol",
@@ -8898,6 +8900,7 @@ name = "rsi-workspace"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures-util",
  "getrandom 0.3.4",
  "hex",
  "rsi-api-protocol",
@@ -8925,6 +8928,7 @@ dependencies = [
 name = "rsi-workspace-api"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
  "futures-util",
  "rsi-api",
@@ -9017,6 +9021,7 @@ name = "rsi-workspace-protocol"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures-util",
  "hex",
  "rsi-api-protocol",
  "rsi-execution-protocol",

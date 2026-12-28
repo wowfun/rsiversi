@@ -23,6 +23,67 @@ function firstUse(initialize, sessions = async () => []) {
   return controller;
 }
 
+test("the live directory replaces partial pages and disconnected owners without a second list", async () => {
+  const record = id => ({id, coordinates:{location:{kind:"local"}, path:"/" + id}, environment_revision:1});
+  const {promise: connected, resolve} = Promise.withResolvers();
+  let status, feed, subscriptions = 0, reads = 0, stops = 0;
+  const mux = {
+    connected:true, async connect() {}, close() {},
+    onStatusChange(handler) { status = handler; },
+    subscribe(path, _request, handlers) {
+      if (!path.endsWith("/workspace/observe/1/stream")) return () => {};
+      subscriptions++;
+      feed = handlers;
+      resolve();
+      return () => { stops++; };
+    },
+    async call(path) {
+      if (path.includes("/workspace/list/")) { reads++; return {records:[],next:null}; }
+      if (path.includes("/navigation/query/")) return {entries:[],next:null};
+      if (path.includes("/workspace/update/")) return {...record("a"),name:"Shared"};
+      throw Error(path);
+    },
+  };
+  const controller = new WorkbenchController(mux);
+  controller.setup.refreshModelChoices = async () => {};
+  const state = () => controller.store.getSnapshot();
+  const inventory = () => state().workspaces.map(row => row.id);
+  try {
+    const opening = controller.initialize();
+    await connected;
+    const next = {after_order:1};
+    feed.onItem({first:true, records:[record("replaced")],next});
+    assert.deepEqual(inventory(), []);
+    feed.onItem({first:true, records:[record("a")],next,display_order:["b","a"]});
+    feed.onItem({first:false, records:[record("b")],next:null});
+    await opening;
+    assert.deepEqual(inventory(), ["b","a"]);
+    const draft = state().draft;
+    draft.text = "keep";
+    await controller.updateWorkspace("a", {name:"Shared"});
+    feed.onItem({first:true,records:[{...record("a"),name:"Shared"}, record("b")],next:null});
+    assert.equal(state().activeWorkspaceId,"b");
+    assert.equal(state().draft,draft);
+    const old = feed;
+    mux.connected = false;
+    status(false);
+    mux.connected = true;
+    status(true);
+    assert.equal(stops,1);
+    assert.equal(subscriptions,2);
+    feed.onItem({first:true, records:[record("a")],next:null});
+    old.onItem({first:true, records:[record("b")],next:null});
+    assert.deepEqual(inventory(), ["a"]);
+    feed.onItem({first:true, records:[record("b")],next:null});
+    assert.equal(state().draft, draft);
+    assert.equal(state().draft.text, "keep");
+    feed.onError(new MuxCallError("unauthorized", "revoked"));
+    assert.deepEqual(inventory(), []);
+    assert.equal(stops,2);
+    assert.equal(reads,0);
+  } finally { controller.dispose(); }
+});
+
 test("a missing grant keeps the picker usable and other first-use failures explain how to recover", async () => {
   for (const [locale, code, action] of [["en","unauthorized",null], ["en","unavailable","Choose workspace"], ["zh-CN","unavailable","选择工作区"]]) {
     setLocale(locale);
@@ -368,7 +429,7 @@ test("an unavailable plugin observer falls back once and reconnects to the selec
   const mux = {
     connected:false, close() {}, onStatusChange(handler) { status = handler; },
     subscribe(path, _request, handlers) {
-      if (path.includes("/settings/observe/")) return () => {};
+      if (path.includes("/settings/observe/") || path.includes("/workspace/observe/")) return () => {};
       assert.ok(path.includes("/workspace-plugins/observe/"));
       subscriptions++;
       observer = handlers;

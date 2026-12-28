@@ -583,8 +583,10 @@ impl Manager {
             .grants
             .execution_visibility(origin, (local, remote))
     }
-    pub(crate) fn visibility_revision(&self) -> u64 {
-        self.access.grants.visibility_revision()
+    pub(crate) fn visibility_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<Option<rsi_api_protocol::DeviceId>> {
+        self.access.grants.visibility_changes()
     }
     pub(crate) fn lease(
         &self,

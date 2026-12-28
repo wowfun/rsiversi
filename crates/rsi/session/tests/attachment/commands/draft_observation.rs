@@ -146,8 +146,7 @@ async fn directory_watch_rechecks_permissions_without_a_session_write() {
         changes.next().now_or_never(),
         Some(Some(Ok(DirectoryChange::Catalog)))
     ));
-    execution.granted.store(true, Ordering::SeqCst);
-    tokio::time::advance(Duration::from_secs(1)).await;
+    execution.granted.send_replace(true);
     assert!(matches!(
         changes.next().now_or_never(),
         Some(Some(Ok(DirectoryChange::Catalog)))

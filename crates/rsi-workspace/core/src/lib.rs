@@ -949,6 +949,12 @@ impl WorkspaceIngress for Service {
     fn directory_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.revision.subscribe())
     }
+    fn visibility_changes(
+        &self,
+        origin: &CallOrigin,
+    ) -> futures_util::stream::BoxStream<'static, ()> {
+        self.resolver.visibility_changes(origin)
+    }
     async fn register_local(
         &self,
         origin: CallOrigin,

@@ -78,10 +78,9 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     page.off('request', recordBootstrap);
     assert.deepEqual(localBootstrapRequests, [], 'HTTPS browsers must skip the local ticket endpoint');
 
-    // Register workspace on the Host, then reload so the mounted workbench loads it through `workspace/list`.
+    // A Host registration must reach the already mounted browser.
     const ws = await registerWorkspace(page, service.workspace);
-    await page.reload();
-    await waitForWorkbench(page);
+    await page.locator(`[data-action="toggle-workspace"][data-workspace-id="${ws.id}"]`).waitFor();
     await selectBlankWorkspace(page, ws.id);
 
     const wide = page.viewportSize();

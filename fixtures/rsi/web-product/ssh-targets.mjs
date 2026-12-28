@@ -259,10 +259,21 @@ try {
   await peer.close();
   checks.push('paired browser sees the same local workspace and cannot read the remote workspace or its files');
 
+  await page.setViewportSize({width:1440, height:900});
+  const heading = id => page.locator(`[data-action="toggle-workspace"][data-workspace-id="${id}"]`);
+  await heading(remoteId).waitFor();
   grant(false);
+  await heading(remoteId).waitFor({state:'detached'});
+  await heading(localId).waitFor();
   assert.equal(await assertDenied(page), registration.id);
   assert([401, 403].includes((await remote('resolve-directory', currentRequest)).status()));
   checks.push('same live HTTP directory request denied immediately after Use revocation');
+  grant(true);
+  await heading(remoteId).waitFor();
+  grant(false);
+  await heading(remoteId).waitFor({state:'detached'});
+  await heading(localId).waitFor();
+  checks.push('live SSH registration removed and restored on grant changes without a reload');
 
   checks.push(
     await verifyTargetIsolation({

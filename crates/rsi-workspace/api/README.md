@@ -2,7 +2,7 @@
 
 The [Workspace contract](../protocol/README.md) owns the shared domain types and semantics.
 
-The ordinary endpoint plugin registers version 7 Workspace get, find, list, registration,
+The ordinary endpoint plugin registers Workspace get, find, list, observation, registration,
 update, check-folders, status, order-seed, display-order, insert-before and deletion operations through the generic API registrar. Closed DTOs,
 bounds and read/mutation policy belong here. The endpoint requires a Workspace
 registry and grants no additional filesystem authority; registration requires an
@@ -29,10 +29,20 @@ anchor, without supplying or replacing a complete client-owned order.
 record. `workspace/check-folders/7` takes `{id, folders}` and returns ordered
 directory statuses. Folder payloads and record replies allow up to 2 MiB
 including JSON escapes. A list page covers at most 256 directories within
-32 MiB. All operations use the Data lane. Registration, update, moving and
+32 MiB. The finite operations retain their version 7 identities and use
+the Data lane. Registration, update, moving and
 deletion transfer mutation ownership to the dispatcher.
 Plugin retirement fences its routes and drains admitted work before dependencies
 withdraw. Neither plugin depends on Session or native filesystem implementations.
+
+`workspace/observe/1` accepts `{}` on the Subscription lane. It follows
+committed registration and display-order changes and location visibility.
+The first and subsequent inventories use the same bounded caller-filtered
+pages as a list with display order. A page with `first: true` begins a
+new inventory and discards any unfinished pages. Only replace the visible
+inventory at the last page (`next: null`). Changes during delivery coalesce
+into a fresh inventory. No global revision, hidden identity or path is sent.
+Retiring the owner or losing the caller ends observation.
 
 Run package tests against an isolated real Workspace/Storage composition and HTTP
 connection. Browser production builds use only these shared protocols and plugins;

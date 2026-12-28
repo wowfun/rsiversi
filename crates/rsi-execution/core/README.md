@@ -163,7 +163,14 @@ never accepted implicitly. Callers own configuration and credential-export polic
 The returned program remains sealed to the exact original lease. The [SSH helper contract](../../rsi-ssh/helper/README.md) owns its connection
 selection and aggregate byte bounds; equal selections reuse their frozen resolution.
 
-A resolver may expose a process-local visibility revision shared by all callers. It changes when the effective grants change, including revocation before durable publication. Consumers sample this hint without acquiring enumeration permits and still check permissions on each read.
+A resolver with mutable location grants publishes process-local visibility
+invalidations for the authenticated caller. Discarded notifications require
+a fresh authorized view. Subscribe before reading the directory. Losing a grant
+invalidates current views when admission closes, before durable publication.
+Opening a grant invalidates them after commit. Replacing or removing the
+grant provider also invalidates the view. Static location policies need
+no wakeups. Observation grants no permission and reserves no operation
+or enumeration permit. Consumers still check permissions on each read.
 
 A prepared process belongs to one immutable view of the workspace grant.
 Clones retain that grant. Applying a different set of directories creates a

@@ -3,7 +3,11 @@ use crate::wire::{
     RegisterRequest, UpdateRequest, result,
 };
 use async_trait::async_trait;
-use rsi_api_protocol::{ApiRegistrar, ApiRegistrarContract, ApiRegistration, Result, json_handler};
+use futures_util::StreamExt as _;
+use rsi_api_protocol::{
+    ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistrarContract,
+    ApiRegistration, ApiResponseCapacity, ApiStream, Result, RetainedBytes, json_handler,
+};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_workspace_protocol::{WorkspaceIngress, WorkspaceIngressContract};
 use std::sync::Arc;
@@ -37,6 +41,74 @@ async fn list(
         page,
         display_order,
     })
+}
+
+#[derive(serde::Serialize)]
+struct InventoryPage {
+    first: bool,
+    #[serde(flatten)]
+    listing: Listing,
+}
+
+#[derive(Debug)]
+struct Observe(Arc<dyn WorkspaceIngress>);
+
+#[async_trait]
+impl ApiHandler for Observe {
+    async fn invoke(
+        &self,
+        context: ApiContext,
+        input: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        serde_json::from_slice::<Empty>(input.as_bytes())
+            .map_err(|error| ApiError::Invalid(error.to_string()))?;
+        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
+            return Err(ApiError::Invalid(
+                "Expected a Workspace subscription".into(),
+            ));
+        };
+        let mut directory = self.0.directory_changes().ok_or(ApiError::Unavailable)?;
+        let mut visibility = self.0.visibility_changes(&context.origin);
+        let registry = self.0.scoped(context.origin);
+        Ok(ApiOutput::Stream(ApiStream::new(
+            async_stream::try_stream! {
+                let start = ListRequest {
+                    after: None,
+                    limit: rsi_workspace_protocol::MAXIMUM_WORKSPACES_PER_PAGE,
+                    include_order: true,
+                };
+                let mut request = Some(start);
+                loop {
+                    // A new first page replaces even an incomplete inventory.
+                    let listing = tokio::select! {
+                        biased;
+                        () = context.retiring.cancelled() => break,
+                        changed = directory.changed() => {
+                            if changed.is_err() { break; }
+                            request = Some(start);
+                            continue;
+                        }
+                        update = visibility.next() => {
+                            if update.is_none() { break; }
+                            request = Some(start);
+                            continue;
+                        }
+                        page = async { list(registry.as_ref(), request.expect("pending inventory page")).await },
+                            if request.is_some() => page,
+                    };
+                    let listing = match result(listing)? {
+                        Ok(page) => page,
+                        Err(error) => Err(ApiError::Domain(budget.encode(&error, maximum)?))?,
+                    };
+                    let first = request.is_some_and(|page| page.after.is_none());
+                    request = listing.page.next.map(|after| ListRequest { after: Some(after), ..start });
+                    let json = budget.encode(&InventoryPage { first, listing }, maximum)?;
+                    yield ApiMessage { json, binary: None };
+                }
+            },
+        )))
+    }
 }
 
 /// Owns exactly this domain generation's API registrations and admitted work.
@@ -104,6 +176,10 @@ impl WorkspaceApi {
                 let service = service.scoped(context.origin);
                 async move { result(list(service.as_ref(), input).await) }
             }),
+        )?);
+        registrations.push(registrar.register(
+            Operation::Observe.spec(),
+            Arc::new(Observe(workspace.clone())),
         )?);
         let service = workspace.clone();
         registrations.push(registrar.register(

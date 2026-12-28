@@ -93,6 +93,12 @@ interface WorkspaceRecord {
   coordinates: WorkspaceCoordinates;
 }
 
+interface WorkspacePage {
+  records: WorkspaceRecord[];
+  next: { after_order: number } | null;
+  display_order?: string[];
+}
+
 export interface CreatedDirectory {
   name: string;
   parent: string;
@@ -1922,6 +1928,7 @@ export class WorkbenchController {
   #localDrafts = new Map<string, SessionSummaryItem>();
   #startingBlank = new Map<string, { presetId: string | null; attempt: Promise<string | null> }>();
   #workspaceRead?: Promise<void>;
+  #stopWorkspaceObserve?: () => void;
   onTurnFailure?: (code: string) => void;
   readonly #turnUsage = new TurnUsageWindow();
   canOfferAction(turn: string) { return !!this.#primary?.isRoot && this.#turnUsage.answered(turn); }
@@ -2003,6 +2010,7 @@ export class WorkbenchController {
       this.hostOwner.setState(null);
       this.preferences.disconnect();
       this.attention.disconnect();
+      this.#stopWorkspaceObserve?.();
       this.#stopNavigationObserve?.();
       this.#stopNavigationObserve = undefined;
       this.#wasDisconnected = true;
@@ -2014,6 +2022,7 @@ export class WorkbenchController {
       const { activeSessionId } = this.store.getSnapshot();
       this.#watchWorkspacePlugins();
       if (this.#wasDisconnected) {
+        void this.#observeWorkspaces();
         void this.refreshRecentSessions();
         for (const side of this.#sideViews) void side.refresh();
       }
@@ -2284,7 +2293,8 @@ export class WorkbenchController {
       // HTTP fallback remains operational while WebSocket reconnects.
     }
     const recent = this.refreshRecentSessions();
-    await Promise.all([recent, this.refreshWorkspaces(recent), this.setup.refreshModelChoices()]);
+    const directory = this.mux.connected ? this.#observeWorkspaces(recent) : this.refreshWorkspaces(recent);
+    await Promise.all([recent, directory, this.setup.refreshModelChoices()]);
   }
 
   refreshWorkspaces(initialSessions?: Promise<void>): Promise<void> {
@@ -2301,7 +2311,7 @@ export class WorkbenchController {
       let order: string[] | undefined;
       let after: { after_order: number } | null = null;
       do {
-        const page: { records: WorkspaceRecord[]; next: typeof after; display_order?: string[] } = await this.mux.call(
+        const page: WorkspacePage = await this.mux.call(
           `/api/v2/${WORKSPACE_API}/workspace/list/7/read`, { after, limit: 256, include_order: !after },
         );
         if (!after) order = page.display_order;
@@ -2310,55 +2320,127 @@ export class WorkbenchController {
       } while (after);
       if (order) workspaces = orderedWorkspaces(workspaces, order);
       if (initialSessions && !initial.length && !workspaces.length) {
-        // Only first use depends on the session directory. A later selection owns the view.
-        await initialSessions;
-        const current = this.store.getSnapshot();
-        if (current.sessions.length || current.activeSessionId || current.recentError ||
-            current.workspaces !== initial || selection !== this.#selectionSeq) return;
-        const prepared = await this.mux.call<WorkspaceRecord | null>(
-          `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/4/mutation`, {},
-        ).catch(error => {
-          if (error instanceof MuxCallError && error.kind === "api" &&
-              (error.detail as {code?: string})?.code === "unauthorized") return null;
-          if (selection === this.#selectionSeq && this.store.getSnapshot().workspaces === initial) {
-            this.store.setState(s => ({...s, lastError:t("workspace.defaultFailed", {action:t("workspace.choose")})}));
-          }
-          return null;
-        });
-        if (!prepared || selection !== this.#selectionSeq) return;
-        workspaces.push(workspaceItem(prepared));
+        return this.#initializeDefaultWorkspace(initialSessions, initial, selection);
       }
       const state = this.store.getSnapshot();
       if (initial !== state.workspaces) {
-        // Registrations accepted while paging are newer than this inventory.
+        // A live inventory supersedes an HTTP read from the disconnected client.
+        if (this.#stopWorkspaceObserve) return;
         const previous = new Set(initial);
         const merged = new Map(workspaces.map(w => [w.id, w]));
         for (const w of state.workspaces) if (!previous.has(w)) merged.set(w.id, w);
         workspaces = [...merged.values()];
       }
-      // Captions never hold up a workspace list or a Session restore.
-      if (workspaces.some(w => w.location.kind === "ssh")) void this.sshDirectoryTargets().catch(() => {});
-      if (state.activeSessionId) {
-        const item = state.sessions.find(row => row.sessionId === state.activeSessionId);
-        const workspace = sessionWorkspace(state, item, state.activeWorkspace, workspaces);
-        this.store.setState(s => ({...s, workspaces, ...workspace}));
-        if (workspace.activeWorkspaceId !== state.activeWorkspaceId) this.#watchWorkspacePlugins();
-        return;
-      }
-      const selected = workspaces.find(w => w.id === state.activeWorkspaceId) ?? workspaces[0];
-      const id = selected?.id ?? null;
-      const changed = id !== state.activeWorkspaceId;
-      const draft = changed ? this.#workspaceDraft(id) : state.draft;
-      if (draft !== state.draft) ++this.#selectionSeq;
-      this.store.setState({
-        ...state, workspaces, activeWorkspaceId: id, activeWorkspace: selected, draft,
-        lastError: draft === state.draft ? state.lastError : draft.error,
-        ...(changed ? emptyWorkspacePlugins(selected) : {}),
-      });
-      if (changed) this.#watchWorkspacePlugins();
+      this.#publishWorkspaces(workspaces);
     } catch (error) {
       this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
     }
+  }
+
+  #observeWorkspaces(initialSessions?: Promise<void>) {
+    this.#stopWorkspaceObserve?.();
+    return new Promise<void>(ready => {
+      const selection = this.#selectionSeq;
+      const initial = this.store.getSnapshot().workspaces;
+      const empty = initialSessions && !initial.length ? initial : undefined;
+      let rows: WorkspaceItem[] = [];
+      let order: string[] | undefined;
+      const stop = () => {
+        if (this.#stopWorkspaceObserve !== stop) return;
+        this.#stopWorkspaceObserve = undefined;
+        unsubscribe();
+        ready();
+      };
+      const failed = () => {
+        if (this.#stopWorkspaceObserve !== stop) return;
+        stop();
+        if (this.mux.connected) this.#publishWorkspaces([]);
+      };
+      const unsubscribe = this.mux.subscribe<WorkspacePage & { first: boolean }>(
+        `/api/v2/${WORKSPACE_API}/workspace/observe/1/stream`, {}, {
+          onItem: page => {
+            if (this.#stopWorkspaceObserve !== stop) return;
+            if (page.first) {
+              rows = [];
+              order = page.display_order;
+            }
+            for (const record of page.records) rows.push(workspaceItem(record));
+            if (page.next) return;
+            const recent = initialSessions;
+            initialSessions = undefined;
+            if (recent && empty && !rows.length) {
+              void this.#initializeDefaultWorkspace(recent, empty, selection).finally(ready);
+            } else {
+              this.#publishWorkspaces(order ? orderedWorkspaces(rows, order) : rows);
+              ready();
+            }
+            rows = [];
+            order = undefined;
+          },
+          onError: failed,
+          onEnd: failed,
+        },
+      );
+      this.#stopWorkspaceObserve = stop;
+    });
+  }
+
+  async #initializeDefaultWorkspace(initialSessions: Promise<void>, initial: WorkspaceItem[], selection: number) {
+    // Only first use depends on the session directory. A later selection owns the view.
+    await initialSessions;
+    const current = this.store.getSnapshot();
+    if (current.sessions.length || current.activeSessionId || current.recentError ||
+        current.workspaces !== initial || selection !== this.#selectionSeq) return;
+    const prepared = await this.mux.call<WorkspaceRecord | null>(
+      `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/4/mutation`, {},
+    ).catch(error => {
+      if (error instanceof MuxCallError && error.kind === "api" &&
+          (error.detail as {code?: string})?.code === "unauthorized") return null;
+      if (selection === this.#selectionSeq && this.store.getSnapshot().workspaces === initial) {
+        this.store.setState(s => ({...s, lastError:t("workspace.defaultFailed", {action:t("workspace.choose")})}));
+      }
+      return null;
+    });
+    if (prepared && selection === this.#selectionSeq && this.store.getSnapshot().workspaces === initial) {
+      this.#publishWorkspaces([workspaceItem(prepared)]);
+    }
+  }
+
+  #publishWorkspaces(workspaces: WorkspaceItem[]) {
+    const state = this.store.getSnapshot();
+    // Captions never hold up a workspace list or a Session restore.
+    if (workspaces.some(w => w.location.kind === "ssh")) {
+      const names = new Map<string, string>();
+      for (const row of state.workspaces) {
+        if (row.location.kind === "ssh" && row.sshName) names.set(row.location.target, row.sshName);
+      }
+      let missing = false;
+      for (const [index, row] of workspaces.entries()) {
+        if (row.location.kind !== "ssh" || row.sshName) continue;
+        const sshName = names.get(row.location.target);
+        if (sshName) workspaces[index] = { ...row, sshName };
+        else missing = true;
+      }
+      if (missing) void this.sshDirectoryTargets().catch(() => {});
+    }
+    if (state.activeSessionId) {
+      const item = state.sessions.find(row => row.sessionId === state.activeSessionId);
+      const workspace = sessionWorkspace(state, item, state.activeWorkspace, workspaces);
+      this.store.setState(s => ({...s, workspaces, ...workspace}));
+      if (workspace.activeWorkspaceId !== state.activeWorkspaceId) this.#watchWorkspacePlugins();
+      return;
+    }
+    const selected = workspaces.find(w => w.id === state.activeWorkspaceId) ?? workspaces[0];
+    const id = selected?.id ?? null;
+    const changed = id !== state.activeWorkspaceId;
+    const draft = changed ? this.#workspaceDraft(id) : state.draft;
+    if (draft !== state.draft) ++this.#selectionSeq;
+    this.store.setState({
+      ...state, workspaces, activeWorkspaceId: id, activeWorkspace: selected, draft,
+      lastError: draft === state.draft ? state.lastError : draft.error,
+      ...(changed ? emptyWorkspacePlugins(selected) : {}),
+    });
+    if (changed) this.#watchWorkspacePlugins();
   }
 
   async sshDirectoryTargets(signal?: AbortSignal) {
@@ -2478,33 +2560,9 @@ export class WorkbenchController {
       `/api/v2/${WORKSPACE_API}/workspace/delete/7/mutation`, { id: workspaceId },
     );
     this.#inactiveComposers.delete(`workspace:${workspaceId}`);
-    const state = this.store.getSnapshot();
-    const workspaces = state.workspaces.filter(item => item.id !== workspaceId);
-    if (state.activeWorkspaceId === workspaceId) {
-      if (state.activeSessionId) {
-        this.store.setState(s => ({
-          ...s,
-          workspaces,
-          activeWorkspaceId: null,
-        }));
-      } else {
-        const next = workspaces[0];
-        const nextId = next?.id ?? null;
-        const draft = this.#workspaceDraft(nextId);
-        ++this.#selectionSeq;
-        this.store.setState(s => ({
-          ...s,
-          workspaces,
-          activeWorkspaceId: nextId,
-          activeWorkspace: next,
-          draft,
-          lastError: draft.error,
-          ...emptyWorkspacePlugins(next),
-        }));
-        this.#watchWorkspacePlugins();
-      }
-    } else {
-      this.store.setState(s => ({ ...s, workspaces }));
+    const { workspaces } = this.store.getSnapshot();
+    if (workspaces.some(item => item.id === workspaceId)) {
+      this.#publishWorkspaces(workspaces.filter(item => item.id !== workspaceId));
     }
     return deleted;
   }
@@ -3023,7 +3081,7 @@ export class WorkbenchController {
     const preset = presetIdOverride === undefined && !fork && !opening.activeSessionId && wsId === opening.activeWorkspaceId
       ? opening.draft.preset : null;
     const presetId = presetIdOverride !== undefined ? presetIdOverride : (preset?.id ?? null);
-    if (!wsId) {
+    if (!wsId && !this.#stopWorkspaceObserve) {
       await this.refreshWorkspaces();
       wsId = this.store.getSnapshot().activeWorkspaceId;
     }
@@ -5110,6 +5168,7 @@ export class WorkbenchController {
     this.#ownerRead?.abort();
     this.preferences.disconnect();
     this.attention.disconnect();
+    this.#stopWorkspaceObserve?.();
     this.#stopNavigationObserve?.();
     this.#stopNavigationObserve = undefined;
     this.#clearTerminals();

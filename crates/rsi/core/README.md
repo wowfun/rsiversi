@@ -254,7 +254,12 @@ through [registry membership](../../rsi-api/protocol/README.md).
 Browser callers share domain state, while their authenticating credential
 selects the exact grant for Profile changes, SSH target visibility and use,
 and SSH stdio. An existing Session, workspace or file handle cannot transfer
-that grant to another credential. Removal is independent of continued
+that grant to another credential. The [execution resolver](../../rsi-execution/core/README.md)
+follows the current SSH owner and that credential’s SSH-use changes.
+Observers keep no history. If changes overtake a reader it rediscovers
+current visibility, without replaying previous grants. Losing the owner
+removes SSH visibility even if a replacement has identical grants.
+Removal is independent of continued
 registration. MCP SSH configuration uses schema 3 with
 one revision and a list of [SSH servers](../../rsi-mcp/protocol/README.md).
 Only target stdio inputs are durable in this domain. The MCP owner validates the

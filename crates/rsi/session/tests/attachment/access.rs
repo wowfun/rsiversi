@@ -3,31 +3,35 @@ use futures_util::StreamExt as _;
 use rsi_api_protocol::{ApiError, AuthenticatedDevice, CallOrigin, DeviceId};
 use rsi_execution::{ExecutionLease, ExecutionLocation, ExecutionOperation, ExecutionResolver};
 use rsi_session_protocol::{SessionIngress as _, SessionReads};
-use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Default)]
 pub(super) struct Access {
-    pub(super) granted: AtomicBool,
+    pub(super) granted: tokio::sync::watch::Sender<bool>,
     slots: Option<Arc<Semaphore>>,
 }
 impl ExecutionResolver for Access {
-    fn visibility_revision(&self) -> Option<u64> {
-        Some(u64::from(self.granted.load(Ordering::SeqCst)))
+    fn visibility_changes(
+        &self,
+        _: &rsi_api_protocol::CallOrigin,
+    ) -> futures_util::stream::BoxStream<'static, ()> {
+        let mut changes = self.granted.subscribe();
+        Box::pin(async_stream::stream! {
+            while changes.changed().await.is_ok() { yield (); }
+        })
     }
     fn visibility(
         &self,
         origin: &rsi_api_protocol::CallOrigin,
     ) -> rsi_api_protocol::Result<rsi_execution::ExecutionVisibility> {
         let operation = self.admit(origin, &ExecutionLocation::Local)?;
-        let locations =
-            if matches!(origin, CallOrigin::Local) || self.granted.load(Ordering::SeqCst) {
-                rsi_execution::ExecutionLocations::all()
-            } else {
-                rsi_execution::ExecutionLocations::only(std::collections::BTreeSet::from([
-                    ExecutionLocation::Local,
-                ]))
-                .unwrap()
-            };
+        let locations = if matches!(origin, CallOrigin::Local) || *self.granted.borrow() {
+            rsi_execution::ExecutionLocations::all()
+        } else {
+            rsi_execution::ExecutionLocations::only(std::collections::BTreeSet::from([
+                ExecutionLocation::Local,
+            ]))
+            .unwrap()
+        };
         Ok(rsi_execution::ExecutionVisibility::new(
             locations, operation,
         ))
@@ -41,7 +45,7 @@ impl ExecutionResolver for Access {
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
         if let CallOrigin::Device(device) = origin
             && (device.revoked.is_cancelled()
-                || (*location != ExecutionLocation::Local && !self.granted.load(Ordering::SeqCst)))
+                || (*location != ExecutionLocation::Local && !*self.granted.borrow()))
         {
             return Err(ApiError::Unauthorized);
         }
@@ -183,7 +187,7 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
     assert_eq!(visible.sessions[0].durable_fact_seq, 1);
     assert_eq!(visible.sessions[0].durable_control_seq, 0);
     assert!(!visible.has_more);
-    access.granted.store(true, Ordering::SeqCst);
+    access.granted.send_replace(true);
     {
         let read = SessionReads::acquire(&service, origin.clone(), remote)
             .await
@@ -272,7 +276,7 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
         "a paused stream must release its publication permit"
     );
     assert!(scoped.read_summary(headers[0].session_id()).await.is_ok());
-    access.granted.store(false, Ordering::SeqCst);
+    access.granted.send_replace(false);
     assert!(matches!(
         scoped.read_summary(remote).await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -605,14 +609,14 @@ async fn ssh_draft_requires_current_use_without_resolving_connection_or_local_pa
         scoped.create(request.clone()).await,
         Err(SessionError::Api(ApiError::Unauthorized))
     ));
-    access.granted.store(true, Ordering::SeqCst);
+    access.granted.send_replace(true);
     let handle = scoped.create(request.clone()).await.unwrap();
     assert_eq!(handle.header().await.unwrap().coordinates(), &coordinates);
     assert!(matches!(
         store.header(&request.session_id).await,
         Err(rsi_agent_store_protocol::StoreError::NotFound(_))
     ));
-    access.granted.store(false, Ordering::SeqCst);
+    access.granted.send_replace(false);
     assert!(matches!(
         scoped.create(request).await,
         Err(SessionError::Api(ApiError::Unauthorized))

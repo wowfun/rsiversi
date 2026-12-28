@@ -94,3 +94,6 @@ failure. Losing the commit task returns `WorkspaceError::Api` with
 `OutcomeUnknown`, as does an uncertain storage commit.
 
 The native ingress can expose a process-local directory revision. Publishing, renaming, deleting or moving a registration changes the revision. Reusing an existing record or an unchanged display position leaves it unchanged.
+Caller-bound location grant invalidations are independent of registration changes.
+Subscribe to both before reading a baseline. Neither stream conveys a
+registration, a grant or authority to open a directory.

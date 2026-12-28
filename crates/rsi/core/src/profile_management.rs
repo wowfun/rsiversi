@@ -140,9 +140,9 @@ impl PluginFactory for Factory {
                 .host_epoch
                 .clone(),
             domain,
+            visibility: tokio::sync::broadcast::Sender::new(1),
             state: Mutex::new(State {
                 closed: false,
-                visibility_revision: 0,
                 document,
                 gates,
             }),
@@ -212,12 +212,12 @@ fn deserialize_grants<'de, D: serde::Deserializer<'de>>(
     Ok(grants)
 }
 struct State {
-    visibility_revision: u64,
     closed: bool,
     document: Arc<GrantDocument>,
     gates: BTreeMap<Grant, Gate>,
 }
 pub(crate) struct Manager {
+    visibility: tokio::sync::broadcast::Sender<Option<rsi_api_protocol::DeviceId>>,
     source: Arc<source::Source>,
     context: Context,
     configuration: Arc<ConfigurationAccess>,
@@ -387,7 +387,7 @@ impl Manager {
         {
             let mut state = self.state.lock().expect("Profile leaf retirement");
             state.closed = true;
-            state.visibility_revision = state.visibility_revision.wrapping_add(1);
+            let _ = self.visibility.send(None);
             for gate in state.gates.values_mut() {
                 gate.close();
             }

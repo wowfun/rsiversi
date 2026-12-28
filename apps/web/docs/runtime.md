@@ -511,6 +511,13 @@ owner-only control requests the indication from Session. This result is shared
 across conversations until disconnect and cannot enable navigation actions.
 Each command still checks authority on the Host.
 
+The connected sidebar follows the [Workspace inventory](../../../crates/rsi-workspace/api/README.md).
+Its first complete inventory serves as the startup read. It also replaces
+the previous inventory after reconnect. Local mutations apply their receipts
+without another list call. In HTTP-only mode a finite listing supplies the
+same initial data. Losing a registration removes the group while preserving
+its conversations and any draft for the selected conversation.
+
 The sidebar uses the [attention feed](../../../crates/rsi/navigation-api/README.md)
 to distinguish approvals from questions and show visible running subagents.
 Session and workspace confirmations name the scheduled tasks that will pause.

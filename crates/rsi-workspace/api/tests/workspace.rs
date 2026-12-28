@@ -393,3 +393,76 @@ async fn assert_display_moves(
         vec![two.clone(), one.clone()]
     );
 }
+
+#[tokio::test]
+async fn observes_committed_inventory_and_order_without_duplicate_registration_events() {
+    use futures_util::StreamExt as _;
+    use rsi_api_protocol::{ApiOutput, ApiStream, ByteBudget, CallOrigin};
+
+    async fn page(stream: &mut ApiStream) -> Value {
+        let message = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice(message.json.as_bytes()).unwrap()
+    }
+
+    let temporary = tempfile::tempdir().unwrap();
+    let runtime = Runtime::default();
+    let (server, endpoint, _, connection) = server_setup(&runtime, temporary.path()).await;
+    let registry = runtime
+        .root()
+        .lookup_local::<WorkspaceRegistryContract>()
+        .unwrap();
+    let spec = rsi_workspace_api::Operation::Observe.spec();
+    let input = ByteBudget::default()
+        .encode(&json!({}), spec.maximum_request_bytes)
+        .unwrap();
+    let ApiOutput::Stream(mut stream) = runtime
+        .root()
+        .lookup_local::<ApiDispatchContract>()
+        .unwrap()
+        .admit(&spec.call(), CallOrigin::Local)
+        .unwrap()
+        .invoke(input)
+        .await
+        .unwrap()
+    else {
+        panic!("expected workspace observation");
+    };
+    assert_eq!(
+        page(&mut stream).await,
+        json!({"first":true,"records":[],"next":null})
+    );
+    let first = temporary.path().join("one");
+    let second = temporary.path().join("two");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let inserted = registry.get_or_create(&first).await.unwrap();
+    assert_eq!(page(&mut stream).await["records"], json!([inserted]));
+    let one = edit_folders(registry.as_ref(), &first, &second).await;
+    assert_eq!(page(&mut stream).await["records"], json!([one]));
+    registry.get_or_create(&first).await.unwrap();
+    assert!(futures_util::poll!(stream.next()).is_pending());
+    let two = registry.get_or_create(&second).await.unwrap();
+    assert_eq!(
+        page(&mut stream).await["display_order"],
+        json!([two.id, one.id])
+    );
+    registry
+        .insert_before(&one.id, Some(&two.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        page(&mut stream).await["display_order"],
+        json!([one.id, two.id])
+    );
+    registry.delete_registration(&two.id).await.unwrap();
+    assert_eq!(page(&mut stream).await["records"], json!([one]));
+    drop(stream);
+    drop(server);
+    endpoint.dispose().await;
+    connection.close().await;
+    assert!(runtime.shutdown().await.is_clean());
+}

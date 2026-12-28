@@ -23,30 +23,37 @@ try {
   async function device(label) {
     const context = await browser.newContext({ignoreHTTPSErrors:true, locale:'en', viewport:{width:1440,height:900}});
     const page = await context.newPage();
+    const reads = {plugins:0, inventory:0, subscriptions:0};
+    function track(path) {
+      if (path.endsWith('/workspace-plugins/list/1/read')) reads.plugins++;
+      if (path.endsWith('/workspace/list/7/read')) reads.inventory++;
+      if (path.endsWith('/workspace/observe/1/stream')) reads.subscriptions++;
+    }
+    page.on('request', request => track(new URL(request.url()).pathname));
+    page.on('websocket', socket => socket.on('framesent', ({payload}) => {
+      if (typeof payload === 'string' && payload.startsWith('01:')) track(payload.split('\n',1)[0]);
+    }));
     await connectWithDeviceReceipt(page, service.origin, service.register(label));
-    return page;
+    return {page, reads};
   }
-  const editor = await device('approval editor');
-  let editorReads = 0;
-  const listPath = '/workspace-plugins/list/1/read';
-  editor.on('request', request => {
-    if (new URL(request.url()).pathname.endsWith(listPath)) editorReads++;
-  });
-  editor.on('websocket', socket => socket.on('framesent', ({payload}) => {
-    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes(listPath + '\n')) editorReads++;
-  }));
+  const {page:editor, reads:editorReads} = await device('approval editor');
+  const {page:viewer, reads:viewerReads} = await device('approval observer');
   const {id} = await registerWorkspace(editor, service.workspace);
-  await editor.reload();
-  const viewer = await device('approval observer');
+  const heading = page => page.locator(`[data-action="toggle-workspace"][data-workspace-id="${id}"]`);
+  for (const page of [editor,viewer]) await heading(page).waitFor();
+  const edit = await rsiApi(editor, protocols.workspace, 'workspace', 'update', 7, 'mutation',
+    {id, name:'Shared release notes'});
+  assert.equal(edit.status, 200, edit.rawText);
   for (const page of [editor,viewer]) {
+    await page.locator('.rsi-workspace-row').filter({has:heading(page),hasText:'Shared release notes'}).waitFor();
     await page.locator('.rsi-workspace-row').filter({has: page.locator('[data-action="new-workspace-session"][data-workspace-id="' + id + '"]')}).hover();
     await page.locator('[data-action="new-workspace-session"][data-workspace-id="' + id + '"]').click();
     await page.locator('[data-action="open-plugins"]').click();
     await page.locator('[data-plugin-tab="workspace"]').click();
     await page.getByRole('button',{name:'Approve',exact:true}).waitFor();
   }
-  assert(editorReads > 0, 'opening the management tab must read the current workspace files');
-  const before = editorReads;
+  assert(editorReads.plugins > 0, 'opening the management tab must read the current workspace files');
+  const before = editorReads.plugins;
   await editor.getByRole('button',{name:'Approve',exact:true}).click();
   const disable = '[data-action="disable-workspace-plugin-release-notes"]';
   await viewer.locator(disable).waitFor();
@@ -72,7 +79,7 @@ try {
   await retained.dispose();
   assert.equal(await prompt.evaluate(field => field.value), 'Keep this draft');
   await viewer.screenshot({path:join(report,'retired.png')});
-  const mutationReads = editorReads - before;
+  const mutationReads = editorReads.plugins - before;
   assert.equal(mutationReads, 0);
 
   const draft = await rsiApi(editor, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
@@ -81,22 +88,27 @@ try {
   const removed = await rsiApi(editor, protocols.workspace, 'workspace', 'delete', 7, 'mutation', {id});
   assert.equal(removed.status, 200, removed.rawText);
   assert.equal(removed.body, true);
+  for (const page of [editor,viewer]) await heading(page).waitFor({state:'detached'});
+  for (const reads of [editorReads, viewerReads]) {
+    assert.equal(reads.subscriptions, 1);
+    assert.equal(reads.inventory, 0);
+  }
   await editor.reload();
   await waitForWorkbench(editor);
   await editor.locator('[data-action="search-history"]').click();
   await editor.locator('search.rsi-history-search [data-session-id="retained-notes"]').click();
   await editor.locator('.rsi-session-item[data-session-id="retained-notes"][aria-current="page"]').waitFor();
   await editor.locator('[data-action="open-plugins"]').click();
-  const priorReads = editorReads;
+  const priorReads = editorReads.plugins;
   await editor.locator('[data-plugin-tab="workspace"]').click();
   const workspace = editor.locator('[data-section="workspace-plugins"]');
   await workspace.getByText('Select a local workspace to view its plugins.', {exact:true}).waitFor();
   assert.equal(await workspace.locator('[data-action="rescan-workspace-plugins"]').count(), 0);
-  assert.equal(editorReads, priorReads);
+  assert.equal(editorReads.plugins, priorReads);
   assert.equal(service.provider.requests.length, 0);
   await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform, devices:2, observed:['approval_required','approved','disabled','enabled','disabled'], mutation_list_reads:mutationReads,
     management_list_reads:before, focus_restored:true, retired_action_ignored:true,
-    unregistered_list_reads:editorReads - priorReads,
+    unregistered_list_reads:editorReads.plugins - priorReads,
     provider_requests:0});
 } finally {
   try { await browser?.close(); }

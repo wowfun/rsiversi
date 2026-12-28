@@ -957,7 +957,7 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
         };
         let revoked = device.revoked.clone();
         let stopped = self.projection_stopped.clone();
-        let mut visibility = self.visibility_changes();
+        let mut visibility = caller.visibility_changes();
         Ok(Some(Box::pin(async_stream::try_stream! {
             loop {
                 use rsi_session_protocol::DirectoryChange;
@@ -976,7 +976,7 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
                     },
                     updated = drafts.changed() => { if updated.is_err() { break; } DirectoryChange::Catalog },
                     updated = durable.next() => { if updated.is_none() { break; } DirectoryChange::Catalog },
-                    _ = visibility.next() => DirectoryChange::Catalog,
+                    update = visibility.next() => { if update.is_none() { break; } DirectoryChange::Catalog },
                 };
                 yield change;
             }

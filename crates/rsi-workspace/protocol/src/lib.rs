@@ -461,6 +461,13 @@ pub trait WorkspaceIngress: fmt::Debug + Send + Sync + 'static {
     fn directory_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
+    /// Signals changes in which locations may be listed, independently of registrations.
+    fn visibility_changes(
+        &self,
+        _: &rsi_api_protocol::CallOrigin,
+    ) -> futures_util::stream::BoxStream<'static, ()> {
+        Box::pin(futures_util::stream::pending())
+    }
     /// Binds a view to exactly the caller authenticated by its transport.
     fn scoped(&self, origin: rsi_api_protocol::CallOrigin)
     -> std::sync::Arc<dyn WorkspaceRegistry>;

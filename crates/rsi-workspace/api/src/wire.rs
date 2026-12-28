@@ -14,6 +14,8 @@ pub enum Operation {
     Find,
     /// List operation.
     List,
+    /// Follow caller-visible registrations and display order.
+    Observe,
     /// Workspace ordering seed.
     OrderSeed,
     /// Shared Host display order.
@@ -33,10 +35,11 @@ pub enum Operation {
 }
 impl Operation {
     /// All operation identities owned by this protocol.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Get,
         Self::Find,
         Self::List,
+        Self::Observe,
         Self::OrderSeed,
         Self::DisplayOrder,
         Self::InsertBefore,
@@ -55,6 +58,7 @@ impl Operation {
             Self::Get => ("get", OperationEffect::Read),
             Self::Find => ("find", OperationEffect::Read),
             Self::List => ("list", OperationEffect::Read),
+            Self::Observe => ("observe", OperationEffect::Read),
             Self::OrderSeed => ("order_seed", OperationEffect::Read),
             Self::DisplayOrder => ("display_order", OperationEffect::Read),
             Self::InsertBefore => ("insert_before", OperationEffect::Mutation),
@@ -64,10 +68,16 @@ impl Operation {
             Self::Status => ("status", OperationEffect::Read),
             Self::Delete => ("delete", OperationEffect::Mutation),
         };
+        let observe = matches!(self, Self::Observe);
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new("workspace", name, 7).expect("constant operation"),
-            class: OperationClass::Data,
+            id: OperationId::new("workspace", name, if observe { 1 } else { 7 })
+                .expect("constant operation"),
+            class: if observe {
+                OperationClass::Subscription
+            } else {
+                OperationClass::Data
+            },
             effect,
             access: rsi_api_protocol::OperationAccess::Authenticated,
             encoding: RequestEncoding::Json,
@@ -80,7 +90,7 @@ impl Operation {
             } else {
                 128
             },
-            maximum_response_bytes: if matches!(self, Self::List) {
+            maximum_response_bytes: if matches!(self, Self::List | Self::Observe) {
                 32 * 1024 * 1024
             } else if matches!(
                 self,
@@ -110,7 +120,7 @@ pub(crate) struct FindRequest {
 pub(crate) struct IdRequest {
     pub id: WorkspaceId,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListRequest {
     pub after: Option<WorkspaceCursor>,

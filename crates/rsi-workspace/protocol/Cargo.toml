@@ -16,6 +16,7 @@ rsi-workspace-path = { path = "../path" }
 sha2.workspace = true
 hex.workspace = true
 async-trait.workspace = true
+futures-util.workspace = true
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 serde.workspace = true

@@ -1884,6 +1884,16 @@ function workspaceInventory(id) {
   return { workspace_id: wsB, supported_location: true, plugins: [] };
 }
 
+function workspacePage() {
+  return {
+    display_order: [wsA, wsB],
+    records: [
+      { id: wsA, name: "Repo A", coordinates: { location: { kind: "local" }, path: "/repo/a" } },
+      { id: wsB, name: "Repo B", coordinates: { location: { kind: "local" }, path: "/repo/b" } },
+    ],
+    next: null,
+  };
+}
 const mockMux = {
   connected: true,
   hostEpoch: "ep_chromium",
@@ -2236,15 +2246,7 @@ const mockMux = {
       if (req.path === "/denied") throw new Error("Folder unavailable");
       return { id: "ws_extra", coordinates: { location: req.location, path: req.path } };
     }
-    if (path.endsWith("/workspace/list/7/read")) {
-      return {
-        display_order: [wsA, wsB],
-        records: [
-          { id: wsA, name: "Repo A", coordinates: { location: { kind: "local" }, path: "/repo/a" } },
-          { id: wsB, name: "Repo B", coordinates: { location: { kind: "local" }, path: "/repo/b" } },
-        ],
-      };
-    }
+    if (path.endsWith("/workspace/list/7/read")) return workspacePage();
     if (path.includes("workspace-plugins/list/1/read")) return workspaceInventory(req.workspace_id);
     if (path.includes("workspace-plugins/graduate/1/mutation")) {
       if (window.__E2E__.holdSave) await window.__E2E__.holdSave.promise;
@@ -2574,6 +2576,10 @@ const mockMux = {
     return {};
   },
   subscribe(path, req, handlers) {
+    if (path.endsWith("/workspace/observe/1/stream")) {
+      queueMicrotask(() => handlers.onItem({first:true, ...workspacePage()}));
+      return () => {};
+    }
     if (path.endsWith("/history/search-stream/2/stream")) {
       window.__E2E__.rpcLog.push({path,req});
       const paging = req.query === "paged query";

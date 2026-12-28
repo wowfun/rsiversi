@@ -120,6 +120,7 @@ bytes.workspace = true
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-session-protocol = { path = "../session-protocol" }
 rsi-user-questions-protocol = { path = "../../rsi-user-questions/protocol" }
+async-stream.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true

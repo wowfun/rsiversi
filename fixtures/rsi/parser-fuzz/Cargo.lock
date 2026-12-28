@@ -1414,6 +1414,7 @@ name = "rsi-execution"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures-util",
  "rsi-api-protocol",
  "rsi-execution-protocol",
  "rsi-files-protocol",
@@ -1684,6 +1685,7 @@ name = "rsi-workspace-protocol"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures-util",
  "hex",
  "rsi-api-protocol",
  "rsi-execution-protocol",

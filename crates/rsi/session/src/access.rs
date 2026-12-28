@@ -4,37 +4,31 @@ use super::{
 };
 
 impl LocalSessionService {
-    /// Installed policy providers expose generation reads for catalog invalidation.
     pub(super) fn visibility_changes(&self) -> futures_util::stream::BoxStream<'static, ()> {
         use futures_util::StreamExt as _;
-        let resolver = self.resolver.clone();
-        let policy = self.protection.clone();
-        if resolver.is_none() && policy.is_none() {
-            return futures_util::stream::pending().boxed();
-        }
-        let mut locations = resolver.as_ref().and_then(|r| r.visibility_revision());
-        let mut protection = policy.as_ref().and_then(|p| p.catalog_generation());
-        async_stream::stream! {
+        let locations = self.resolver.as_ref().map_or_else(
+            || futures_util::stream::pending().boxed(),
+            |resolver| resolver.visibility_changes(&self.origin),
+        );
+        let Some(policy) = self.protection.clone() else {
+            return locations;
+        };
+        let mut protection = policy.catalog_generation();
+        let policies = async_stream::stream! {
             let interval = std::time::Duration::from_secs(1);
-            let mut grants = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
-            grants.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                grants.tick().await;
-                let mut changed = false;
-                if let Some(resolver) = &resolver {
-                    let current = resolver.visibility_revision();
-                    changed = current.is_none() || current != locations;
-                    locations = current;
-                }
-                if let Some(policy) = &policy {
-                    let current = policy.catalog_generation();
-                    changed |= !protection.as_ref().zip(current.as_ref())
-                        .is_some_and(|(a,b)| std::sync::Arc::ptr_eq(a,b));
+                tick.tick().await;
+                let current = policy.catalog_generation();
+                if !protection.as_ref().zip(current.as_ref())
+                    .is_some_and(|(a,b)| std::sync::Arc::ptr_eq(a,b)) {
                     protection = current;
+                    yield ();
                 }
-                if changed { yield (); }
             }
-        }.boxed()
+        };
+        futures_util::stream::select(locations, policies).boxed()
     }
     pub(super) fn protect_header(
         &self,

@@ -242,7 +242,10 @@ operations, including streams and Header reads. Returned handles retain that
 caller and consult Execution admission for every new operation. Reconciliation
 of an existing draft shares its state, not the original caller's authority.
 Recent enumeration applies a retained visibility grant inside the Store's
-creation-ordered page query. Activity visibility checks the caller's current
+creation-ordered page query. Catalog observers subscribe to
+[location grant changes](../../rsi-execution/core/README.md) before scanning.
+Protected Session policies have their own generation check.
+Activity visibility checks the caller's current
 locations and obtains a fresh protection lease for each protected Session on
 every read. The activity cache may reuse a Session's immutable Header location
 and protection scope across commits. Retirement removes the entry and
