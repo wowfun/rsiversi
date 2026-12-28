@@ -49,6 +49,12 @@ through the retained directories. Publication loads usage on demand and
 invalidates the other writers' cached usage before making a new digest visible.
 Filename aliases share the existing digest's charge. Reusing an exact name or
 creating an alias checks the selected file's bytes against the requested digest.
+A buffered upload can reuse a published digest without staging. A miss
+stages before installation. Neither a miss nor successful staging reserves
+quota, so a racing publisher can still win or fill the store.
+Link installation and quota updates share that lock. Directory flushes
+use the retained handles after releasing it. A link still counts toward
+quota when its receipt fails.
 A corrupt target is never replaced. On Unix the first publication flushes the
 ancestors of the retained `files` directory. All successful publications,
 including retries, synchronize the digest directory, its shard and `files`.

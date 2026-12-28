@@ -337,6 +337,25 @@ impl Drop for Upload {
 }
 
 impl Upload {
+    fn start(store: &Arc<AttachmentStore>, declared_bytes: Option<u64>) -> Result<Self> {
+        let live_permit = store
+            .live_sinks
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| MediaError::AdmissionFull("live attachment staging files".into()))?;
+        let initial_cap = declared_bytes.map_or(64 * 1024, |len| {
+            usize::try_from(len.min(WRITE_COALESCE_BYTES as u64)).expect("bounded upload buffer")
+        });
+        Ok(Self {
+            store: Arc::clone(store),
+            staging_name: None,
+            file: None,
+            buffer: Vec::with_capacity(initial_cap),
+            digest: Sha256::new(),
+            _live_permit: live_permit,
+        })
+    }
+
     async fn io_slot(&self) -> tokio::sync::OwnedSemaphorePermit {
         self.store
             .io
@@ -346,7 +365,7 @@ impl Upload {
             .expect("attachment writer semaphore open")
     }
 
-    fn flush(&mut self) -> Result<()> {
+    fn write_buffer(&mut self) -> Result<()> {
         #[cfg(test)]
         self.store.flush_tasks.fetch_add(1, Ordering::Relaxed);
         let file = if let Some(file) = &mut self.file {
@@ -358,24 +377,46 @@ impl Upload {
         };
         file.write_all(&self.buffer)
             .map_err(super::native::io_error)?;
-        self.digest.update(&self.buffer);
         self.buffer.clear();
         Ok(())
     }
 
-    fn publish(mut self, name: String, written: u64) -> Result<FileRef> {
-        self.flush()?;
+    fn finish_staging(&mut self) -> Result<()> {
+        self.write_buffer()?;
         self.file
             .take()
             .expect("flushed file")
             .sync_data()
-            .map_err(super::native::io_error)?;
-        let id = MediaId::new(hex::encode(std::mem::take(&mut self.digest).finalize()))?;
+            .map_err(super::native::io_error)
+    }
+
+    fn publish(
+        mut self,
+        name: String,
+        written: u64,
+        mut sync: impl FnMut(&native::Directory) -> std::io::Result<()>,
+    ) -> Result<FileRef> {
+        let digest = std::mem::take(&mut self.digest).chain_update(&self.buffer);
+        let id = MediaId::new(hex::encode(digest.finalize()))?;
         let file_ref = FileRef::new(id, name, written)?;
-        self.store.publish(
-            self.staging_name.as_deref().expect("flushed file"),
-            &file_ref,
-        )?;
+        let (directory, shard) = if self.file.is_none()
+            && let Some((shard, Some(directory))) = self.store.directories(&file_ref)?
+            && self
+                .store
+                .with_quota(|_, _| reuse_digest(&directory, &file_ref))?
+        {
+            (directory, shard)
+        } else {
+            self.finish_staging()?;
+            self.store.install(
+                self.staging_name.as_deref().expect("flushed file"),
+                &file_ref,
+            )?
+        };
+        sync(&directory)
+            .and_then(|()| sync(&shard))
+            .and_then(|()| sync(&self.store.files_dir))
+            .map_err(|_| super::publication_unknown())?;
         Ok(file_ref)
     }
 }
@@ -400,24 +441,8 @@ impl FilePublish for LocalAttachmentWriter {
                 ));
             }
         }
-        let live_permit = self
-            .store
-            .live_sinks
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| MediaError::AdmissionFull("live attachment staging files".into()))?;
-        let initial_cap = declared_bytes.map_or(64 * 1024, |len| {
-            usize::try_from(len.min(WRITE_COALESCE_BYTES as u64)).expect("bounded upload buffer")
-        });
         Ok(Box::new(StagingSink {
-            upload: Some(Upload {
-                store: self.store.clone(),
-                staging_name: None,
-                file: None,
-                buffer: Vec::with_capacity(initial_cap),
-                digest: Sha256::new(),
-                _live_permit: live_permit,
-            }),
+            upload: Some(Upload::start(&self.store, declared_bytes)?),
             name: options.name,
             declared_bytes,
             written: 0,
@@ -463,7 +488,8 @@ impl FilePublishSink for StagingSink {
                 let permit = pending.io_slot().await;
                 let flushed = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    pending.flush()?;
+                    pending.digest.update(&pending.buffer);
+                    pending.write_buffer()?;
                     Ok::<_, MediaError>(pending)
                 })
                 .await
@@ -496,7 +522,7 @@ impl FilePublishSink for StagingSink {
         let permit = upload.io_slot().await;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            upload.publish(name, written)
+            upload.publish(name, written, native::Directory::sync_all)
         })
         .await
         .map_err(|_| super::publication_unknown())?
@@ -511,31 +537,38 @@ impl Drop for FileUnlockGuard<'_> {
 }
 
 impl AttachmentStore {
-    fn publish(&self, staging_name: &Path, file_ref: &FileRef) -> Result<()> {
-        self.publish_with_sync(staging_name, file_ref, native::Directory::sync_all)
+    fn directories(
+        &self,
+        reference: &FileRef,
+    ) -> Result<Option<(native::Directory, Option<native::Directory>)>> {
+        let id = reference.id().as_str();
+        let Some(parent) = optional(native::open_relative_directory_no_follow(
+            &self.files_dir,
+            Path::new(&id[..2]),
+        ))?
+        else {
+            return Ok(None);
+        };
+        let digest = optional(native::open_relative_directory_no_follow(
+            &parent,
+            Path::new(id),
+        ))?;
+        Ok(Some((parent, digest)))
     }
 
-    fn publish_with_sync(
-        &self,
-        staging_name: &Path,
-        file_ref: &FileRef,
-        mut sync: impl FnMut(&native::Directory) -> std::io::Result<()>,
-    ) -> Result<()> {
-        let digest_hex = file_ref.id().as_str();
-        let leaf_name = file_ref.name();
-        let written = file_ref.bytes();
-        let mut state = self
+    fn with_quota<T>(&self, f: impl FnOnce(&File, &mut StoreUsage) -> Result<T>) -> Result<T> {
+        let mut guard = self
             .quota
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Quota { lock, usage } = if let Some(quota) = &mut *state {
+        let Quota { lock, usage } = if let Some(quota) = &mut *guard {
             quota
         } else {
             #[cfg(unix)]
             self.files_dir
                 .sync_parent_entries()
                 .map_err(super::native::io_error)?;
-            state.insert(Quota {
+            guard.insert(Quota {
                 lock: self
                     .staging_dir
                     .open_lock_file(Path::new(PUBLISH_LOCK_NAME))
@@ -545,57 +578,61 @@ impl AttachmentStore {
         };
         lock.lock().map_err(super::native::io_error)?;
         let _unlock = FileUnlockGuard(lock);
-        let mut receipt = |directory: &native::Directory, shard: &native::Directory| {
-            sync(directory)
-                .and_then(|()| sync(shard))
-                .and_then(|()| sync(&self.files_dir))
-                .map_err(|_| super::publication_unknown())
-        };
-        let shard = Path::new(&digest_hex[..2]);
-        let existing = optional(native::open_relative_directory_no_follow(
-            &self.files_dir,
-            shard,
-        ))?;
-        if let Some(parent) = &existing
-            && let Some(directory) = optional(native::open_relative_directory_no_follow(
-                parent,
-                Path::new(digest_hex),
-            ))?
-            && reuse_digest(&directory, file_ref)?
-        {
-            return receipt(&directory, parent);
-        }
-        let generation = read_publish_generation(lock).map_err(super::native::io_error)?;
-        if generation == 0 || generation != usage.generation {
-            *usage = scan_existing_files(&self.files_dir, generation)?;
-        }
-        if usage.objects >= self.max_objects {
-            return Err(MediaError::AdmissionFull(
-                "attachment file store object limit exceeded".into(),
-            ));
-        }
-        let total_bytes = usage.total_bytes.saturating_add(written);
-        if total_bytes > self.max_store_bytes {
-            return Err(MediaError::AdmissionFull(
-                "attachment file store byte quota exceeded".into(),
-            ));
-        }
-        let shard_dir = match existing {
-            Some(directory) => directory,
-            None => super::native::create_directory(&self.files_dir, shard.as_os_str())?,
-        };
-        let digest_dir = super::native::create_directory(&shard_dir, digest_hex.as_ref())?;
-        // A peer must rescan even if this worker exits after linking but before sync.
-        let next = generation.wrapping_add(1).max(1);
-        write_publish_generation(lock, next).map_err(super::native::io_error)?;
-        digest_dir
-            .link_child(&self.staging_dir, staging_name, Path::new(leaf_name))
-            .map_err(super::native::io_error)?;
-        receipt(&digest_dir, &shard_dir)?;
-        usage.generation = next;
-        usage.objects += 1;
-        usage.total_bytes = total_bytes;
-        Ok(())
+        f(lock, usage)
+    }
+
+    fn install(
+        &self,
+        staging_name: &Path,
+        file_ref: &FileRef,
+    ) -> Result<(native::Directory, native::Directory)> {
+        self.with_quota(|lock, usage| {
+            // Another writer can win a link or consume the quota while our bytes sync.
+            let digest_hex = file_ref.id().as_str();
+            let leaf_name = file_ref.name();
+            let written = file_ref.bytes();
+            let shard = Path::new(&digest_hex[..2]);
+            let existing = if let Some((parent, child)) = self.directories(file_ref)? {
+                if let Some(directory) = child
+                    && reuse_digest(&directory, file_ref)?
+                {
+                    return Ok((directory, parent));
+                }
+                Some(parent)
+            } else {
+                None
+            };
+            let generation = read_publish_generation(lock).map_err(super::native::io_error)?;
+            if generation == 0 || generation != usage.generation {
+                *usage = scan_existing_files(&self.files_dir, generation)?;
+            }
+            if usage.objects >= self.max_objects {
+                return Err(MediaError::AdmissionFull(
+                    "attachment file store object limit exceeded".into(),
+                ));
+            }
+            let total_bytes = usage.total_bytes.saturating_add(written);
+            if total_bytes > self.max_store_bytes {
+                return Err(MediaError::AdmissionFull(
+                    "attachment file store byte quota exceeded".into(),
+                ));
+            }
+            let shard_dir = match existing {
+                Some(directory) => directory,
+                None => super::native::create_directory(&self.files_dir, shard.as_os_str())?,
+            };
+            let digest_dir = super::native::create_directory(&shard_dir, digest_hex.as_ref())?;
+            // A peer must rescan even if this worker exits after linking but before sync.
+            let next = generation.wrapping_add(1).max(1);
+            write_publish_generation(lock, next).map_err(super::native::io_error)?;
+            digest_dir
+                .link_child(&self.staging_dir, staging_name, Path::new(leaf_name))
+                .map_err(super::native::io_error)?;
+            usage.generation = next;
+            usage.objects += 1;
+            usage.total_bytes = total_bytes;
+            Ok((digest_dir, shard_dir))
+        })
     }
 }
 
@@ -923,6 +960,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn buffered_retries_and_aliases_reuse_the_stored_file_at_quota() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let writer = LocalAttachmentWriter::open_with_limits(LocalAttachmentWriterConfig {
+            root: root.clone(),
+            maximum_store_bytes: None,
+            maximum_objects: Some(1),
+        })
+        .await
+        .unwrap();
+        let reader = LocalAttachmentReader::open(root.clone()).await.unwrap();
+        let data = vec![57; WRITE_COALESCE_BYTES];
+        let options = |name: &str| FilePublishOptions { name: name.into() };
+        let file = writer.publish_bytes(options("a"), &data).await.unwrap();
+        assert_eq!(writer.store.flush_tasks.swap(0, Ordering::Relaxed), 1);
+
+        let retry = writer.publish_bytes(options("a"), &data).await.unwrap();
+        assert_eq!(retry, file);
+        let alias = writer.publish_bytes(options("b"), &data).await.unwrap();
+        reader.verify(&alias).await.unwrap();
+        assert_eq!(writer.store.flush_tasks.load(Ordering::Relaxed), 0);
+        assert!(matches!(
+            writer.publish_bytes(options("c"), b"extra").await,
+            Err(MediaError::AdmissionFull(_))
+        ));
+        assert_eq!(staged_count(&root), 0);
+    }
+
+    #[tokio::test]
     async fn exact_retries_still_work_at_the_alias_limit() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("attachments");
@@ -972,28 +1038,44 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("attachments");
         let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
-        let staged = Path::new(".upload.retry.tmp");
-        std::fs::write(root.join(".staging").join(staged), b"test").unwrap();
+        let upload = || {
+            let mut upload = Upload::start(&writer.store, Some(4)).unwrap();
+            upload.buffer.extend_from_slice(b"test");
+            upload
+        };
         let id = hex::encode(Sha256::digest(b"test"));
         let reference = FileRef::new(MediaId::new(&id).unwrap(), "proof.txt", 4).unwrap();
         let files = root.join("files");
         let shard = files.join(&id[..2]);
         let digest = shard.join(&id);
         assert!(matches!(
-            writer.store.publish_with_sync(staged, &reference, |_| {
+            upload().publish("proof.txt".into(), 4, |_| {
                 Err(std::io::Error::other("injected directory sync failure"))
             }),
             Err(MediaError::Api(rsi_api_protocol::ApiError::OutcomeUnknown))
         ));
         assert_eq!(std::fs::read(digest.join("proof.txt")).unwrap(), b"test");
         let mut synced = Vec::new();
-        writer
+        let peer = writer
             .store
-            .publish_with_sync(staged, &reference, |dir| {
+            .staging_dir
+            .open_lock_file(Path::new(PUBLISH_LOCK_NAME))
+            .unwrap();
+        let retried = upload()
+            .publish("proof.txt".into(), 4, |dir| {
+                let _quota = writer
+                    .store
+                    .quota
+                    .try_lock()
+                    .expect("publication lock released before receipt");
+                peer.try_lock().expect("shared quota file released");
+                peer.unlock()?;
                 synced.push(dir.dir_metadata()?.ino());
                 Ok(())
             })
             .unwrap();
+        assert_eq!(retried, reference);
+        assert_eq!(writer.store.flush_tasks.load(Ordering::Relaxed), 1);
         assert_eq!(
             synced,
             [digest, shard, files].map(|path| std::fs::metadata(path).unwrap().ino())
@@ -1024,7 +1106,7 @@ mod tests {
         assert!(
             writer
                 .store
-                .publish(Path::new("missing.tmp"), &first)
+                .install(Path::new("missing.tmp"), &first)
                 .is_err()
         );
         let interrupted = std::fs::read(&marker).unwrap();
