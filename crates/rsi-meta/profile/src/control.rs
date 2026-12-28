@@ -797,7 +797,7 @@ impl BoundLeaf {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct ActiveLeaf {
     resolved: ResolvedLeaf,
     handle: FiberHandle,
@@ -884,12 +884,7 @@ impl Controller {
         }
     }
 
-    async fn install(
-        &self,
-        context: Context,
-        target: ResolvedTarget,
-        active: Vec<ActiveLeaf>,
-    ) -> Result<()> {
+    async fn install(&self, context: Context, target: ResolvedTarget) -> Result<WatchPlan> {
         let candidate = target.candidate.clone();
         let limits = self.limits.clone();
         let watch_plan = self
@@ -917,10 +912,10 @@ impl Controller {
             converged_target: target.clone(),
             input_restart_required: false,
             target,
-            active,
-            watch_plan,
+            active: Vec::new(),
+            watch_plan: watch_plan.clone(),
         });
-        Ok(())
+        Ok(watch_plan)
     }
 
     async fn start_initial(
@@ -928,20 +923,15 @@ impl Controller {
         context: Context,
         candidate: BoundTarget,
     ) -> rsi_meta::Result<()> {
-        let mut active = Vec::new();
+        let mut active = Vec::with_capacity(candidate.target.leaves.len());
         let target = candidate.target.clone();
-        self.install(context, target.clone(), Vec::new())
+        let watch_plan = self
+            .install(context, target.clone())
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let failure = self.converge_once(&mut active, candidate, true).await.err();
-        let watch_plan = self
-            .state
-            .lock()
-            .expect("Profile state poisoned")
-            .as_ref()
-            .expect("installed Profile state")
-            .watch_plan
-            .clone();
+        let failure = Self::converge_once(&mut active, candidate, true)
+            .await
+            .err();
         match failure {
             Some(error) => {
                 self.complete_partial(1, target, active, watch_plan, false, error);
@@ -1056,21 +1046,8 @@ impl Controller {
         } else {
             watch_plan.clone()
         };
-        self.set_converging(&candidate.target);
-
-        let mut active = {
-            self.state
-                .lock()
-                .expect("Profile state poisoned")
-                .as_ref()
-                .expect("checked active state")
-                .active
-                .clone()
-        };
-        match self
-            .converge_once(&mut active, candidate, !replacement)
-            .await
-        {
+        let mut active = self.begin_convergence(&candidate.target);
+        match Self::converge_once(&mut active, candidate, !replacement).await {
             Ok(target) => {
                 let status = self.complete_applied(
                     revision,
@@ -1117,7 +1094,7 @@ impl Controller {
     ) -> Result<ReloadOutcome> {
         let error_kind = error.kind;
         let error = bound_message(error.message, self.limits.maximum_diagnostic_bytes);
-        match self.converge_once(&mut active, rollback.bound, false).await {
+        match Self::converge_once(&mut active, rollback.bound, false).await {
             Ok(_) => {
                 // Compensation restores the prior bindings and health. Preserve
                 // converged_target: a failed candidate never becomes a completed target.
@@ -1274,7 +1251,6 @@ impl Controller {
     }
 
     async fn converge_once(
-        &self,
         active: &mut Vec<ActiveLeaf>,
         candidate: BoundTarget,
         keep_successful: bool,
@@ -1285,7 +1261,7 @@ impl Controller {
             .leaves
             .iter()
             .enumerate()
-            .map(|(index, leaf)| (leaf.candidate.id().clone(), index))
+            .map(|(index, leaf)| (leaf.candidate.id(), index))
             .collect::<BTreeMap<_, _>>();
         for index in (0..active.len()).rev() {
             let retained = wanted
@@ -1301,7 +1277,6 @@ impl Controller {
                 continue;
             }
             let removed = active.remove(index);
-            self.remove_active(index, &removed);
             let report = removed.handle.dispose().await;
             if !report.is_clean() {
                 let error = ConvergenceFailure {
@@ -1327,12 +1302,11 @@ impl Controller {
             );
             leaf.resolved = candidate.target.leaves[wanted[leaf.resolved.candidate.id()]].clone();
         }
-        self.replace_active(active);
         // The ordered retained subsequence is extended one leaf at a time. No
         // preparation proof or Fiber admission is reserved for a second graph.
         let mut position = 0;
         for index in 0..candidate.target.leaves.len() {
-            let resolved = candidate.target.leaves[index].clone();
+            let resolved = &candidate.target.leaves[index];
             if active
                 .get(position)
                 .is_some_and(|leaf| leaf.resolved.candidate.id() == resolved.candidate.id())
@@ -1340,7 +1314,7 @@ impl Controller {
                 position += 1;
                 continue;
             }
-            let handle = match candidate.leaves[index].activate(&resolved).await {
+            let handle = match candidate.leaves[index].activate(resolved).await {
                 Ok(handle) => handle,
                 Err(error) if keep_successful => {
                     failure.get_or_insert(error.into());
@@ -1353,12 +1327,11 @@ impl Controller {
                 position,
                 ActiveLeaf {
                     position: candidate.target.bindings.positions[resolved.candidate.id()].clone(),
-                    resolved,
+                    resolved: resolved.clone(),
                     handle,
                     bindings: candidate.leaves[index].bindings.clone(),
                 },
             );
-            self.insert_active(position, &active[position]);
             position += 1;
             if let Some(diagnostic) =
                 settled_failure(candidate.target.leaves[index].candidate.id(), &state)
@@ -1379,13 +1352,14 @@ impl Controller {
         }
     }
 
-    fn set_converging(&self, target: &ResolvedTarget) {
+    fn begin_convergence(&self, target: &ResolvedTarget) -> Vec<ActiveLeaf> {
         let mut state = self.state.lock().expect("Profile state poisoned");
         let state = state.as_mut().expect("checked active state");
         state.health = ProfileHealth::Converging;
         state.target = target.clone();
         state.diagnostic = None;
         self.publish_locked_state(state);
+        std::mem::take(&mut state.active)
     }
 
     fn complete_unchanged(
@@ -1516,31 +1490,6 @@ impl Controller {
         status
     }
 
-    fn remove_active(&self, index: usize, removed: &ActiveLeaf) {
-        let mut state = self.state.lock().expect("Profile state poisoned");
-        if let Some(state) = state.as_mut() {
-            let mirrored = state.active.remove(index);
-            debug_assert_eq!(
-                mirrored.resolved.candidate.id(),
-                removed.resolved.candidate.id()
-            );
-        }
-    }
-
-    fn insert_active(&self, index: usize, added: &ActiveLeaf) {
-        let mut state = self.state.lock().expect("Profile state poisoned");
-        if let Some(state) = state.as_mut() {
-            state.active.insert(index, added.clone());
-        }
-    }
-
-    fn replace_active(&self, active: &[ActiveLeaf]) {
-        let mut state = self.state.lock().expect("Profile state poisoned");
-        if let Some(state) = state.as_mut() {
-            state.active = active.to_vec();
-        }
-    }
-
     fn publish_preflight_error(&self, error: &ProfileError) {
         let mut state = self.state.lock().expect("Profile state poisoned");
         if let Some(state) = state.as_mut() {
@@ -1651,7 +1600,9 @@ impl Controller {
                     active_watch = watcher != WatcherHealth::Inactive;
                     if state.watcher != watcher {
                         state.watcher = watcher;
-                        self.publish_locked_state(state);
+                        let mut status = self.status_tx.borrow().clone();
+                        status.watcher = watcher;
+                        self.publish_status(status);
                     }
                 }
             }

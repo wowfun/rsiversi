@@ -1539,14 +1539,17 @@ async fn convergence_publishes_only_complete_observed_graphs() {
     let path = temp.path().join("profile.toml");
     write_profile(&path, "block-cleanup");
     let gate = Arc::new(CleanupGate::default());
-    let (runtime, _handle, control, _) = start_with_limits_and_cleanup_gate(
+    let policy = rsi_meta_profile::SourceWatchPolicy::leased();
+    let (runtime, _handle, control, _) = start_program_in_runtime(
+        Runtime::default(),
         temp.path(),
         UpdateMode::Replayable,
         ProfileLimits::default(),
         Some(Arc::clone(&gate)),
+        policy.clone(),
     )
     .await;
-    let changes = control.subscribe();
+    let mut changes = control.subscribe();
 
     write_profile(&path, "changed");
     let reload = tokio::spawn({
@@ -1555,8 +1558,18 @@ async fn convergence_publishes_only_complete_observed_graphs() {
     });
     gate.started.notified().await;
 
+    let before = control.status();
+    let lease = policy.acquire().unwrap();
+    let published = tokio::time::timeout(
+        Duration::from_secs(3),
+        changes.wait_for(|status| status.watcher() == rsi_meta_profile::WatcherHealth::Healthy),
+    )
+    .await
+    .expect("watch policy changes during child cleanup")
+    .unwrap()
+    .clone();
     let direct = control.status();
-    let published = changes.borrow().clone();
+    drop(lease);
     gate.release.notify_one();
     let outcome = reload.await.unwrap().unwrap();
 
@@ -1564,8 +1577,12 @@ async fn convergence_publishes_only_complete_observed_graphs() {
     assert_eq!(direct.observed().len(), 1);
     assert_eq!(published.health(), ProfileHealth::Converging);
     assert_eq!(published.observed().len(), 1);
+    assert!(std::ptr::eq(before.observed(), published.observed()));
     assert!(matches!(outcome, ReloadOutcome::Applied(_)));
-    let _ = runtime.shutdown().await;
+    assert!(runtime.shutdown().await.is_complete());
+    let resources = runtime.resource_snapshot();
+    assert_eq!(resources.fibers.current, 0);
+    assert_eq!(resources.effects.current, 0);
 }
 
 #[tokio::test]

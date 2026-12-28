@@ -20,7 +20,8 @@ retains their revision and leaves subscribers asleep.
 Child lifecycle observation drains the currently ready subscription batch before
 publishing one aggregate snapshot. It rearms each child once after publication and
 yields between batches, with stop and membership changes taking precedence.
-Each publication samples each active child once; immutable target metadata is
+Each membership observation samples each active child once. A watcher
+policy update changes the watcher field alone. Immutable target metadata is
 shared for the resolved target's lifetime. The ordered tree, enabled leaves,
 resolved targets and active leaves share immutable entries. A replacement changes
 only the compiled copy of that entry and leaves the frozen source intact.
@@ -210,10 +211,11 @@ Reconstruction creates new Fibers for retired members; their private in-memory
 state is not restored. Plugins own any required durable state. Retiring first
 keeps replacement possible at the existing Fiber and supply capacity.
 Failed compensation publishes `Degraded` with the
-observed graph and remains retryable. During convergence the controller mirrors each membership delta
-internally but publishes the complete observed graph only at attempt
-boundaries, avoiding a full graph clone after every leaf. This is bounded
-convergence, not atomic shadow-Runtime replacement.
+observed graph and remains retryable. During convergence the command owns
+the changing membership until publication or compensation. Readers and
+source-watch policy updates retain the last complete observation. Neither
+the removal of an old child nor the insertion of a new one publishes an
+intermediate graph.
 
 Each group's effective binding map is computed once per rebuild by overlaying
 its delta on its parent's map. Descendant leaves and target snapshots share that
