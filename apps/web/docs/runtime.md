@@ -60,7 +60,9 @@ The workbench bundles Montserrat Light (`300`), Regular (`400`), and Medium
 Both notices are available as plain text beside the document assets. The
 launcher document (`index.html`, `app.js`) localizes its status, recovery, and
 device-receipt login copy across `en` and `zh-CN` from browser language
-preferences. After authentication the same page imports the workbench
+preferences. Its stand-alone stylesheet provides light and dark login and
+recovery states with 44 CSS pixel minimum form control heights, including
+before a workbench theme exists. After authentication the same page imports the workbench
 and reports connection and initial module activation in place, detaching the
 launcher shell once activation completes. Mounting
 hands native close handling to the workbench. A failed import, initialization
@@ -80,10 +82,12 @@ A mutation belongs to the selected observation across model revisions.
 Leaving a selection discards its outstanding replies, even if the user reopens
 the same entry before a reply arrives. Transport failure never replays an action.
 
-At launch, `GET /` serves the single-document shell and its stylesheet.
-After a successful bootstrap, the launcher imports `/assets/workbench.js`
-once while opening the mux. The receipt and ticket recovery screens need
-no workbench JavaScript. The static module remains publicly accessible.
+At launch, `GET /` serves the single-document shell with `/launcher.css`.
+After a successful bootstrap the launcher loads the public
+`/assets/workbench.js` and `/assets/workbench.css` in parallel with opening
+the mux. Mounting waits for both files. A failed stylesheet or script load
+offers the same Reload action. Login and ticket recovery do not request
+either asset.
 `app.js` immediately strips any one-use `#rsi-launch=` fragment from the URL via
 `history.replaceState`. An explicit `#rsi-launch=` ticket always takes precedence
 over any server-inlined authenticated bootstrap: on loopback HTTP it exchanges

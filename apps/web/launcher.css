@@ -11,8 +11,8 @@ body[data-rsi-launcher] {
   justify-content: center;
   padding: 24px;
   box-sizing: border-box;
-  background: var(--rsi-bg, Canvas);
-  color: var(--rsi-text, CanvasText);
+  background: light-dark(#fff, #151517);
+  color: light-dark(#0f1115, #f9fafb);
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -21,6 +21,10 @@ body[data-rsi-launcher] #root:empty {
 }
 
 #launcher-shell {
+  --accent: light-dark(#315eaf, #7aaaff);
+  --muted: light-dark(#61666b, #cfd3d6);
+  --control-border: light-dark(#858990, #a1a1a5);
+  --surface: light-dark(#fff, #232324);
   min-width: 0;
   width: 100%;
   max-width: 460px;
@@ -55,7 +59,7 @@ body[data-rsi-launcher] #root:empty {
   padding: 12px 14px;
   border-radius: 8px;
   border: 1px solid currentColor;
-  color: var(--rsi-danger-ink, CanvasText);
+  color: light-dark(#a51e26, #ff8080);
   margin-bottom: 16px;
 }
 
@@ -66,7 +70,7 @@ body[data-rsi-launcher] #root:empty {
 #launcher-shell form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 #launcher-shell label {
@@ -75,17 +79,17 @@ body[data-rsi-launcher] #root:empty {
 }
 
 #launcher-shell #login-heading {
-  margin-top: 24px;
-  border-top: 1px solid var(--rsi-border, ButtonBorder);
-  padding-top: 20px;
-  color: var(--rsi-text-muted, CanvasText);
+  margin-top: 16px;
+  border-top: 1px solid light-dark(#dcdde1, #4e5054);
+  padding-top: 16px;
+  color: var(--muted);
 }
 
 #launcher-shell #login-heading code {
   display: block;
   margin-top: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  color: var(--rsi-text, CanvasText);
+  color: light-dark(#0f1115, #f9fafb);
   overflow-wrap: anywhere;
   user-select: all;
 }
@@ -95,18 +99,24 @@ body[data-rsi-launcher] #root:empty {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
+  min-height: 44px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid var(--rsi-border-l4, ButtonBorder);
-  background: var(--rsi-surface, Field);
+  border: 1px solid var(--control-border);
+  background: var(--surface);
   color: inherit;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 #launcher-shell textarea {
   min-height: 96px;
-  font-size: 0.85rem;
+  font-size: 1rem;
   resize: vertical;
+}
+
+#launcher-shell textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
 #launcher-shell #pair-code {
@@ -130,11 +140,11 @@ body[data-rsi-launcher] #root:empty {
 }
 
 #launcher-shell button {
-  min-height: 42px;
+  min-height: 44px;
   padding: 9px 16px;
   border-radius: 8px;
-  border: 1px solid var(--rsi-border-l4, ButtonBorder);
-  background: var(--rsi-surface, ButtonFace);
+  border: 1px solid var(--control-border);
+  background: var(--surface);
   color: inherit;
   font-family: inherit;
   font-size: 0.9rem;
@@ -143,8 +153,8 @@ body[data-rsi-launcher] #root:empty {
 }
 
 #launcher-shell button.primary {
-  background: var(--rsi-accent, Highlight);
-  color: var(--rsi-accent-fg, HighlightText);
+  background: var(--accent);
+  color: light-dark(#fff, #151517);
   border-color: transparent;
 }
 
@@ -154,12 +164,12 @@ body[data-rsi-launcher] #root:empty {
 }
 
 #launcher-shell :focus-visible {
-  outline: 2px solid var(--rsi-accent, Highlight);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 @media (max-width: 400px) {
-  body[data-rsi-launcher] { padding: 20px; }
+  body[data-rsi-launcher] { padding: 16px; }
   #launcher-shell button { flex: 1 1 auto; }
 }
 
@@ -178,7 +188,7 @@ body[data-rsi-launcher] #root:empty {
   width: 24px;
   height: 24px;
   flex: none;
-  color: var(--rsi-accent, Highlight);
+  color: var(--accent);
 }
 #boot-progress svg { width: 100%; height: 100%; }
 @keyframes rsi-boot-spin { to { transform: rotate(360deg); } }
@@ -199,12 +209,11 @@ body[data-rsi-launcher] #root:empty {
 #launcher-shell[data-connecting] .launch-status {
   margin: 0;
   padding: 5px 12px;
-  color: var(--rsi-text, CanvasText);
-  background: var(--rsi-surface, Canvas);
-  border: 1px solid var(--rsi-border, ButtonBorder);
+  color: light-dark(#0f1115, #f9fafb);
+  background: var(--surface);
+  border: 1px solid light-dark(#dcdde1, #4e5054);
   border-radius: 16px;
   box-shadow: var(--rsi-elevation-soft);
 }
 #launcher-shell[data-connecting] #status { font-size: 13px; }
 #launcher-shell[data-connecting] #boot-progress { width: 18px; height: 18px; animation: none; }
-#launcher-shell #retry-boot { min-height: 44px; }

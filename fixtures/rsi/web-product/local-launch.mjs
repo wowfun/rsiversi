@@ -50,8 +50,11 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
-      const workbenchLoads = target => target.evaluate(() =>
-        performance.getEntriesByName(new URL('/assets/workbench.js', location.href).href, 'resource').length);
+      const checkWorkbenchLoads = async (target, expected) => {
+        const loads = await target.evaluate(() => ["js", "css"].map(extension =>
+          performance.getEntriesByName(new URL("/assets/workbench." + extension, location.href).href, "resource").length));
+        assert.deepEqual(loads, [expected, expected], "Workbench script and stylesheet loads");
+      };
 
       const identity = target => target.evaluate(async () => {
         const response = await fetch('/api/v2/browser-bootstrap', {
@@ -64,7 +67,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
 
       await connectWithLocalLaunch(page, link);
       await fixtureDefaultWorkspace(page, env.HOME);
-      assert.equal(await workbenchLoads(page), 1);
+      await checkWorkbenchLoads(page, 1);
       const first = await identity(page);
       await page.reload();
       await waitForWorkbench(page);
@@ -86,7 +89,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       const stale = await context.newPage();
       await stale.goto(link);
       await stale.locator('#session-recovery').waitFor({ state: 'visible' });
-      assert.equal(await workbenchLoads(stale), 0);
+      await checkWorkbenchLoads(stale, 0);
       assert.match(await stale.locator('#error').textContent(), /rsi web/);
       assert.equal(rejectedExchanges, 1);
       assert.equal(rejectedRecoveries, 0);
@@ -97,7 +100,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       assert.ok(button.y + button.height < label.y, 'session action needs space for its focus ring');
       await stale.keyboard.press('Enter');
       await waitForWorkbench(stale);
-      assert.equal(await workbenchLoads(stale), 1);
+      await checkWorkbenchLoads(stale, 1);
       assert.equal(rejectedRecoveries, 0);
       await stale.close();
       await context.unroute('**/api/v2/browser-bootstrap');
@@ -116,6 +119,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
         await rejected.locator('#login-panel').waitFor({ state: 'visible' });
         assert.match(await rejected.locator('#error').textContent(), pattern);
         assert.equal(requests, 1);
+        await checkWorkbenchLoads(rejected, 0);
         await rejected.close();
         await context.unroute('**/api/v2/browser-bootstrap');
       }
@@ -123,9 +127,16 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       // A consumed ticket cannot create a second authenticated browser; manual device receipt sign-in works.
       const stranger = await browser.newContext();
       const waiting = await stranger.newPage();
+      await waiting.setViewportSize({ width: 320, height: 700 });
       await waiting.goto(new URL(link).origin);
       await waiting.locator('#login-panel').waitFor({ state: 'visible' });
-      assert.equal(await workbenchLoads(waiting), 0);
+      await checkWorkbenchLoads(waiting, 0);
+      assert.ok(await waiting.evaluate(() =>
+        document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll('#login-panel :is(input, textarea, button)')].every(control => {
+          const { width, height } = control.getBoundingClientRect();
+          return !height || (width >= 44 && height >= 44);
+        })), 'login fits a narrow screen with touch-sized controls');
       const denied = await stranger.newPage();
       const recoveries = [];
       denied.on('request', request => {

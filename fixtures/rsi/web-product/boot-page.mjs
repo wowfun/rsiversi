@@ -12,13 +12,18 @@ export async function verifyBootPage(context, origin, browser) {
     const retry = page.locator("#retry-boot");
     const alert = page.locator("#error");
 
-    await page.route("**/assets/workbench.js", route => route.fulfill({status:503, body:"unavailable"}));
-    await page.goto(origin, {waitUntil:"commit"});
-    await retry.waitFor();
-    assert.match(await alert.textContent(),/workbench files|工作台文件/);
-    assert(await retry.evaluate(el => el === document.activeElement));
-    assert(await page.locator("#login-panel").isHidden());
-    await page.unroute("**/assets/workbench.js");
+    for (const asset of ["css", "js"]) {
+      const url = "**/assets/workbench." + asset;
+      await page.route(url, route => route.fulfill({status:503, body:"unavailable"}));
+      if (asset === "css") await page.goto(origin, {waitUntil:"commit"});
+      else await retry.click();
+      await retry.waitFor();
+      assert.match(await alert.textContent(),/workbench files|工作台文件/);
+      assert(await retry.evaluate(el => el === document.activeElement));
+      assert(await page.locator("#login-panel").isHidden());
+      assert.equal(await page.locator("#root > *").count(),0);
+      await page.unroute(url);
+    }
     await retry.click();
     await waitForWorkbench(page);
 

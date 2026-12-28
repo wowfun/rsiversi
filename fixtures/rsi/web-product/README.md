@@ -253,8 +253,9 @@ itself negotiates the service connection.
   actionable `#session-recovery` / `#login-panel` guidance on `401` / `409` / `429`, and device-receipt
   fallback login (`POST /api/v2/login`). The probe verifies the registration command shown
   on the page and signs in with its receipt. A rejected launch waits for an
-  explicit keyboard action. The probe counts zero workbench script requests
-  on login and recovery screens and one on successful entry.
+  explicit keyboard action. The probe counts zero workbench script and stylesheet
+  requests on login and recovery screens and one of each on successful entry.
+  Failing either asset leaves the launcher in charge of keyboard recovery.
   Reusing the authenticated root costs no recovery
   request. In a fresh context the rejected link and an explicit reconnect
   each make one request. The reconnect message must report the missing

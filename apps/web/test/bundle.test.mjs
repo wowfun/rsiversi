@@ -28,8 +28,7 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
 
   assert.match(html, /<script type="module" src="\/app\.js"><\/script>/);
   assert.match(html, /href="\/launcher\.css"/);
-  assert.match(html, /href="\/assets\/workbench\.css"/);
-  assert.doesNotMatch(html, /(?:href|src)="\/assets\/workbench\.js"/);
+  assert.doesNotMatch(html, /(?:href|src)="\/assets\/workbench\.(?:js|css)"/);
   assert.match(html, /href="\/logo\.svg"/);
   assert.doesNotMatch(html, /style=/i);
   assert.match(css, /:root/);
@@ -37,6 +36,7 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
   assert.match(appJs, /\/api\/v2\/browser-bootstrap/);
   assert.match(appJs, /\/api\/v2\/login/);
   assert.match(appJs, /\/assets\/workbench\.js/);
+  assert.match(appJs, /\/assets\/workbench\.css/);
   assert.match(appJs, /rsi-authenticated-bootstrap/);
   assert.doesNotMatch(appJs, /indexedDB|rsi-web-drafts|new Worker|\.wasm/i);
   assert.match(logo, /<svg\b/);
