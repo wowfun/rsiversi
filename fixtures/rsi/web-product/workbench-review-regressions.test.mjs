@@ -10248,7 +10248,20 @@ async function checkProviderProtocols(context, origin, locale) {
       assert.equal(await builtIn.locator("#rsi-prov-endpoint").inputValue(),endpoint);
       assert.equal(await builtIn.locator("#rsi-prov-path").count(),0);
     }
-    await page.locator('[data-action="add-custom-route"]').click();
+    const customTab = page.locator('[data-action="add-custom-route"]');
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.listing=Promise.withResolvers();
+      env.controller.setup.discoverModels=()=>env.listing.promise;
+    });
+    await builtIn.locator('[data-action="discover-models"]').click();
+    const prior=await customTab.elementHandle();
+    await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({...s,credentialByKey:{...s.credentialByKey}})));
+    assert(!await prior.evaluate(el=>el.isConnected));
+    assert(await customTab.isDisabled());
+    await page.evaluate(()=>window.__E2E__.listing.resolve([]));
+    await customTab.click();
+    assert.equal(await customTab.getAttribute("aria-selected"),"true");
     const custom = page.locator("#rsi-add-mode-custom-panel");
     const family = custom.locator("#rsi-prov-family");
     const endpoint = custom.locator("#rsi-prov-endpoint");

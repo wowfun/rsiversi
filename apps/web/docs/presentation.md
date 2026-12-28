@@ -2616,7 +2616,9 @@ expands its editor in place on the module surface while hiding that row's Edit
 button, and opening the add card switches between built-in providers and a
 custom model API through a segmented control that keeps drafts across mode
 switches and locks switching while a write or model fetch
-is in flight. A failed status read leaves the provider list usable and does not
+is in flight. Refreshing the editor during discovery keeps that lock tied
+to the current request. Either mode is available again once it settles.
+A failed status read leaves the provider list usable and does not
 assert that a key is missing. A confirmed credential change takes precedence
 over an earlier status read.
 Every provider editor names the key slot it will use inside Advanced settings
@@ -2737,7 +2739,9 @@ Settings retires any open picker and cancels a pending read. Other settings
 remain usable. An empty listing and an unsuccessful request report inline under
 the Models heading and leave manual entry available. Returned models open in a
 native modal checklist with search and select-all/deselect-all for visible
-matches; confirming updates the drafted rows while preserving edited limits on
+matches. Search and selection keep the same checkbox controls. Only the
+current picker's confirmation creates model drafts. Dismissing the picker
+retires its actions and returns focus to Discover. Confirmation preserves edited limits on
 kept rows, keeping unlisted rows intact and refusing to empty a non-empty list.
 New rows use decimal capacity notation just like manual entry. A discovery
 result never becomes a provider setting until saved.

@@ -147,15 +147,28 @@ try {
   await firstCandidateCheckbox.focus();
   await firstCandidateCheckbox.click();
   assert(await firstCandidateCheckbox.evaluate(el => el === document.activeElement), 'toggling a candidate must preserve keyboard focus');
+  const staleAdopt = await adopt.elementHandle();
   await page.keyboard.press('Escape');
   await fetchDialog.waitFor({state:'detached'});
   assert(await discover.evaluate(el => el === document.activeElement), 'closing the chooser must return focus to Discover');
+  const blank = await model(2).elementHandle();
+  await staleAdopt.evaluate(button => button.click());
+  assert(await blank.evaluate(input => input.isConnected && !input.value), 'dismissed picks must not replace an unfinished draft');
+  await staleAdopt.dispose();
+  await blank.dispose();
 
   await slot.fill('other');
   await slot.fill('default');
   await discover.click();
   await fetchDialog.waitFor();
   assert(await search.evaluate(el => el === document.activeElement), 'opening the chooser must focus search');
+  await search.fill('127');
+  await fetchDialog.getByRole('button',{name:'Select all',exact:true}).click();
+  assert(await firstCandidateCheckbox.isChecked());
+  await fetchDialog.getByRole('button',{name:'Deselect all',exact:true}).click();
+  assert(!await firstCandidateCheckbox.isChecked());
+  await search.clear();
+  assert(await candidates.first().locator('input').isChecked(), 'hidden checked rows stay selected');
   await page.keyboard.press('Escape');
   await fetchDialog.waitFor({state:'detached'});
   assert(await discover.evaluate(el => el === document.activeElement), 'dismissing the chooser must restore Discover focus');

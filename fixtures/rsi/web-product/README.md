@@ -433,6 +433,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     A subsequent session must open on the chosen default.
   - `provider-discovery-verify.mjs` starts with an empty Host, opens Models from the welcome dialog and uses a loopback model list to check search, exact limits, manual edits, lazy model-option and retry controls at touch widths without horizontal overflow, stale replies, an empty response and isolation between provider editors.
     Check the API key input's text inset on both sides before typing.
+    Keep a dismissed picker's Update list control. Activating it must leave
+    the current editor and a newly added blank row intact.
+    The browser regression refreshes provider status during a pending
+    listing. The rebuilt mode selector must unlock when that request settles.
   - `provider-quota-verify.mjs` exercises a local HTTP 402 turn, the quota notice and dismissal. It checks that one redacted status request covers the distinct credential slots, then checks explicit account reads, stale deployments, unsuccessful reads and exact reported zero with an isolated server. Passing `--live` and the explicit live fixture environment instead requests a saved DeepSeek balance. Only the status is retained in live evidence.
   - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.
   - `automation-verify.mjs` runs the [same authorization and attempt checks](../desktop-product/README.md) in Chromium on Linux. Set `RSI_AUTOMATION_WEB_SEED`, `RSI_AUTOMATION_GRANT_PROBE` and `RSI_AUTOMATION_WEB_REPORT` to a fresh private seed, the Local helper and a new report directory. A second Device stays excluded after the grant. The result covers authenticated API calls and image decode.

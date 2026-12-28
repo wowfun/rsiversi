@@ -153,8 +153,6 @@ export function createModelsSettingsController(
   let addMode: AddMode = "catalog";
   let catalogDraft: ProviderEditorDraft | null = null;
   let customDraft: ProviderEditorDraft | null = null;
-  let catalogFetching = false;
-  let customFetching = false;
   let savingDraft: ProviderEditorDraft | null = null;
 
   let localValidationError: string | null = null;
@@ -191,15 +189,13 @@ export function createModelsSettingsController(
     trigger: HTMLElement | null;
   } | undefined;
 
-  function abortDiscovery(closeDialog = true): void {
+  function abortDiscovery(): void {
     if (!activeDiscovery) return;
     const prev = activeDiscovery;
     activeDiscovery = undefined;
-    catalogFetching = false;
-    customFetching = false;
     if (discoveryNoticeText?.owner === prev.owner) discoveryNoticeText = null;
     prev.controller.abort();
-    if (closeDialog && prev.dialog) {
+    if (prev.dialog) {
       if (prev.dialog.open) prev.dialog.close();
       prev.dialog.remove();
     }
@@ -223,8 +219,6 @@ export function createModelsSettingsController(
     catalogDraft = null;
     customDraft = null;
     addOpen = false;
-    catalogFetching = false;
-    customFetching = false;
     localValidationError = null;
   }
 
@@ -393,13 +387,7 @@ export function createModelsSettingsController(
     onAdopt: () => void,
     resolveTrigger: () => HTMLElement | null,
   ): HTMLDialogElement {
-    const deduped = [...new Map(found.map(m => [m.id, m])).values()];
     const configuredIds = new Set(d.rows.map(r => r.id.trim()).filter(Boolean));
-    const pickedByDefault = (id: string) => configuredIds.size === 0 || configuredIds.has(id);
-    const flipped = new Set<string>();
-    const isPicked = (id: string) => pickedByDefault(id) !== flipped.has(id);
-    const listed = new Set(deduped.map(m => m.id));
-    let query = "";
 
     const dialog = doc.createElement("dialog");
     dialog.className = "rsi-models-dialog is-fetch";
@@ -458,27 +446,10 @@ export function createModelsSettingsController(
     dialog.append(header, desc, body, footer);
 
     const close = () => {
-      if (activeDiscovery?.dialog === dialog) activeDiscovery.dialog = undefined;
-      if (dialog.open) dialog.close();
-      dialog.remove();
+      if (activeDiscovery?.dialog !== dialog) return;
+      abortDiscovery();
       const trigger = resolveTrigger();
       if (trigger?.isConnected) trigger.focus();
-    };
-
-    const computeSelection = () => {
-      const removedIndices = new Set<number>();
-      d.rows.forEach((row, idx) => {
-        const id = row.id.trim();
-        if (id && listed.has(id) && !isPicked(id)) removedIndices.add(idx);
-      });
-      const kept = d.rows.filter((_row, idx) => !removedIndices.has(idx));
-      const keptIds = new Set(kept.map(r => r.id.trim()).filter(Boolean));
-      const added = deduped
-        .filter(c => isPicked(c.id) && !keptIds.has(c.id))
-        .map(c => discoveredModelRow(supplementDiscoveredModel(request, c)));
-      const nonEmptyKept = added.length > 0 ? kept.filter(r => r.id.trim().length > 0) : kept;
-      const emptiesList = configuredIds.size > 0 && nonEmptyKept.length === 0 && added.length === 0;
-      return { kept: nonEmptyKept, added, emptiesList };
     };
 
     const numbers = new Intl.NumberFormat(localeStore.getSnapshot());
@@ -495,24 +466,9 @@ export function createModelsSettingsController(
     ul.className = "rsi-models-candidate-list";
 
     type CandidateRow = { candidate: DiscoveredModelWire; li: HTMLLIElement; cb: HTMLInputElement };
-    const candidateRows: CandidateRow[] = [];
+    const candidateRows = new Map<string, CandidateRow>();
 
-    const syncControls = () => {
-      const visible = candidateRows.filter(row => !row.li.hidden);
-      const allVisiblePicked = visible.length > 0 && visible.every(row => isPicked(row.candidate.id));
-      selectAllBtn.disabled = visible.length === 0;
-      selectAllBtn.textContent = t(
-        allVisiblePicked ? "settings.models.fetchDeselectAll" : "settings.models.fetchSelectAll",
-      );
-      const { emptiesList } = computeSelection();
-      adoptBtn.disabled = emptiesList;
-      if (emptiesList) adoptBtn.title = t("settings.models.fetchKeepOne");
-      else adoptBtn.removeAttribute("title");
-      emptyEl.hidden = visible.length > 0;
-      ul.hidden = visible.length === 0;
-    };
-
-    for (const candidate of deduped) {
+    for (const candidate of found) {
       const li = doc.createElement("li");
       li.className = "rsi-models-candidate";
       const rowLabel = doc.createElement("label");
@@ -523,12 +479,7 @@ export function createModelsSettingsController(
       cbWrap.className = "rsi-models-checkbox-control";
       const cb = doc.createElement("input");
       cb.type = "checkbox";
-      cb.checked = isPicked(candidate.id);
-      cb.addEventListener("change", () => {
-        if (pickedByDefault(candidate.id) === cb.checked) flipped.delete(candidate.id);
-        else flipped.add(candidate.id);
-        syncControls();
-      });
+      cb.checked = !configuredIds.size || configuredIds.has(candidate.id);
       const mark = doc.createElement("span");
       mark.className = "rsi-models-checkbox-mark";
       mark.setAttribute("aria-hidden", "true");
@@ -561,38 +512,64 @@ export function createModelsSettingsController(
 
       li.append(rowLabel);
       ul.append(li);
-      candidateRows.push({ candidate, li, cb });
+      candidateRows.set(candidate.id, { candidate, li, cb });
     }
     listHost.append(emptyEl, ul);
 
-    const applyFilter = () => {
-      const q = query.trim().toLowerCase();
-      for (const row of candidateRows) {
-        row.li.hidden = !matchesQuery(row.candidate, q);
+    // An unlisted row stays in the draft even if every candidate is unchecked.
+    const needsPick = d.rows.length > 0 && d.rows.every(row => candidateRows.has(row.id.trim()));
+    let allVisiblePicked = false;
+    const syncControls = () => {
+      let visible = 0;
+      let picked = 0;
+      let anyPicked = false;
+      for (const { li, cb } of candidateRows.values()) {
+        if (cb.checked) anyPicked = true;
+        if (li.hidden) continue;
+        visible++;
+        if (cb.checked) picked++;
       }
-      syncControls();
+      allVisiblePicked = visible > 0 && visible === picked;
+      selectAllBtn.disabled = visible === 0;
+      selectAllBtn.textContent = t(
+        allVisiblePicked ? "settings.models.fetchDeselectAll" : "settings.models.fetchSelectAll",
+      );
+      adoptBtn.disabled = needsPick && !anyPicked;
+      if (adoptBtn.disabled) adoptBtn.title = t("settings.models.fetchKeepOne");
+      else adoptBtn.removeAttribute("title");
+      emptyEl.hidden = visible > 0;
+      ul.hidden = visible === 0;
     };
 
+    ul.addEventListener("change", syncControls);
     search.addEventListener("input", () => {
-      query = search.value;
-      applyFilter();
+      const query = search.value.trim().toLowerCase();
+      for (const { candidate, li } of candidateRows.values()) {
+        li.hidden = !matchesQuery(candidate, query);
+      }
+      syncControls();
     });
 
     selectAllBtn.addEventListener("click", () => {
-      const visible = candidateRows.filter(row => !row.li.hidden);
-      const target = !(visible.length > 0 && visible.every(row => isPicked(row.candidate.id)));
-      for (const row of visible) {
-        if (pickedByDefault(row.candidate.id) === target) flipped.delete(row.candidate.id);
-        else flipped.add(row.candidate.id);
-        row.cb.checked = target;
+      for (const { li, cb } of candidateRows.values()) {
+        if (!li.hidden) cb.checked = !allVisiblePicked;
       }
       syncControls();
     });
 
     adoptBtn.addEventListener("click", () => {
-      const { kept, added, emptiesList } = computeSelection();
-      if (emptiesList) return;
-      d.rows = [...kept, ...added];
+      if (activeDiscovery?.dialog !== dialog || adoptBtn.disabled) return;
+      const added = [];
+      for (const { candidate, cb } of candidateRows.values()) {
+        if (cb.checked && !configuredIds.has(candidate.id)) {
+          added.push(discoveredModelRow(supplementDiscoveredModel(request, candidate)));
+        }
+      }
+      const kept = d.rows.filter(row => {
+        const id = row.id.trim();
+        return id ? candidateRows.get(id)?.cb.checked !== false : !added.length;
+      });
+      d.rows = kept.concat(added);
       if (!d.rows.length) d.setAsDefault = false;
       close();
       onAdopt();
@@ -608,7 +585,7 @@ export function createModelsSettingsController(
       if (event.target === dialog) close();
     });
 
-    applyFilter();
+    syncControls();
     opts.dialogHost().append(dialog);
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
@@ -1425,8 +1402,6 @@ export function createModelsSettingsController(
         const abort = new AbortController();
         const run = { owner: d, controller: abort, pending: true, dialog: undefined as HTMLDialogElement | undefined };
         activeDiscovery = run;
-        if (d === catalogDraft) catalogFetching = true;
-        else if (d === customDraft) customFetching = true;
         liveAddModeSync?.();
         liveEditor?.syncDiscoveryUi();
         let found: DiscoveredModelWire[];
@@ -1439,10 +1414,10 @@ export function createModelsSettingsController(
           return;
         } finally {
           run.pending = false;
-          if (d === catalogDraft) catalogFetching = false;
-          else if (d === customDraft) customFetching = false;
-          liveAddModeSync?.();
-          liveEditor?.syncDiscoveryUi();
+          if (activeDiscovery === run) {
+            liveAddModeSync?.();
+            liveEditor?.syncDiscoveryUi();
+          }
         }
         if (abort.signal.aborted || activeDiscovery !== run) return;
         if (!found.length) {
@@ -1963,13 +1938,6 @@ export function createModelsSettingsController(
         indicator.setAttribute("aria-hidden", "true");
         seg.append(indicator);
 
-        const switchLocked =
-          Boolean(setupSnap.busyOperation) ||
-          savingDraft !== null ||
-          catalogFetching ||
-          customFetching;
-
-        const modeTabs: HTMLButtonElement[] = [];
         const makeModeTab = (mode: AddMode, labelKey: string, extraAction?: string) => {
           const tab = doc.createElement("button");
           tab.type = "button";
@@ -1981,10 +1949,9 @@ export function createModelsSettingsController(
           tab.tabIndex = addMode === mode ? 0 : -1;
           tab.dataset.addMode = mode;
           if (extraAction) tab.dataset.action = extraAction;
-          tab.disabled = switchLocked;
           tab.textContent = t(labelKey);
           tab.addEventListener("click", () => {
-            if (switchLocked || addMode === mode) return;
+            if (tab.disabled || addMode === mode) return;
             localValidationError = null;
             addMode = mode;
             if (mode === "catalog" && !catalogDraft) {
@@ -1996,7 +1963,6 @@ export function createModelsSettingsController(
             }
             opts.rerender();
           }, listeners);
-          modeTabs.push(tab);
           return tab;
         };
 
@@ -2005,7 +1971,7 @@ export function createModelsSettingsController(
         seg.append(catalogTab, customTab);
 
         seg.addEventListener("keydown", event => {
-          if (switchLocked) return;
+          if (catalogTab.disabled) return;
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
           const nextMode: AddMode =
@@ -2036,11 +2002,7 @@ export function createModelsSettingsController(
 
         let providerSelectEl: HTMLSelectElement | undefined;
         const syncAddModeLock = () => {
-          const locked =
-            Boolean(controller.setup.store.getSnapshot().busyOperation) ||
-            savingDraft !== null ||
-            catalogFetching ||
-            customFetching;
+          const locked = Boolean(controller.setup.store.getSnapshot().busyOperation || savingDraft || activeDiscovery?.pending);
           catalogTab.disabled = locked;
           customTab.disabled = locked;
           if (providerSelectEl) providerSelectEl.disabled = locked;
@@ -2062,7 +2024,6 @@ export function createModelsSettingsController(
           const providerSelect = doc.createElement("select");
           providerSelectEl = providerSelect;
           providerSelect.className = "rsi-models-input rsi-models-select";
-          providerSelect.disabled = Boolean(setupSnap.busyOperation) || savingDraft === activeCatalogDraft || catalogFetching;
           for (const [val, label] of PROVIDER_FAMILY_CHOICES) {
             const opt = doc.createElement("option");
             opt.value = val;
@@ -2227,10 +2188,8 @@ export function createModelsSettingsController(
         return true;
       }
       if (activeDiscovery?.dialog && activeDiscovery.dialog.open) {
-        const dlg = activeDiscovery.dialog;
-        activeDiscovery.dialog = undefined;
-        dlg.close();
-        dlg.remove();
+        abortDiscovery();
+        liveEditor?.discoverBtn.focus();
         return true;
       }
       return false;
