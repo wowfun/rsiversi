@@ -27,49 +27,6 @@ impl<T: Clone> SharedRun<T> {
     }
 }
 
-impl ShutdownRun {
-    fn add_report(&self, report: CleanupReport, maximum_entries: usize, maximum_bytes: usize) {
-        let mut state = self.state.lock().expect("shutdown run poisoned");
-        state
-            .report
-            .extend_bounded(report, maximum_entries, maximum_bytes);
-        self.complete.notify_waiters();
-    }
-
-    fn finish(&self) {
-        let mut state = self.state.lock().expect("shutdown run poisoned");
-        state.outcome = Some(state.report.clone());
-        self.complete.notify_waiters();
-    }
-
-    fn fail(&self, report: CleanupReport, maximum_entries: usize, maximum_bytes: usize) {
-        let mut state = self.state.lock().expect("shutdown run poisoned");
-        state
-            .report
-            .extend_bounded(report, maximum_entries, maximum_bytes);
-        state.failed = true;
-        self.complete.notify_waiters();
-    }
-
-    fn mark_failed(&self) {
-        self.state.lock().expect("shutdown run poisoned").failed = true;
-        self.complete.notify_waiters();
-    }
-
-    pub(super) fn is_complete(&self) -> bool {
-        self.state
-            .lock()
-            .expect("shutdown run poisoned")
-            .outcome
-            .is_some()
-    }
-
-    fn snapshot(&self) -> (CleanupReport, Option<CleanupReport>, bool) {
-        let state = self.state.lock().expect("shutdown run poisoned");
-        (state.report.clone(), state.outcome.clone(), state.failed)
-    }
-}
-
 impl Fiber {
     fn set_cleanup_phase(&self, phase: CleanupPhase) {
         self.data
@@ -391,7 +348,7 @@ impl Runtime {
     /// cancel cleanup; a later caller joins the same run and can observe
     /// [`ShutdownOutcome::Complete`] after actual quiescence.
     pub async fn shutdown(&self) -> ShutdownOutcome {
-        if !self.inner.shutting_down.swap(true, Ordering::AcqRel) {
+        if self.inner.shutdown.try_start() {
             self.inner
                 .revision
                 .send_modify(|revision| *revision = revision.saturating_add(1));
@@ -419,56 +376,52 @@ impl Runtime {
                     // Publish the persistent failure before terminalization so
                     // even a poisoned Runtime-state mutex cannot strand every
                     // later shutdown waiter behind its full deadline.
-                    runtime.inner.shutdown.fail(
-                        report,
-                        runtime.inner.limits.payloads.maximum_diagnostic_entries,
-                        runtime.inner.limits.payloads.maximum_diagnostic_bytes,
-                    );
+                    runtime.record_shutdown_report(report);
+                    runtime.inner.shutdown.finish(ShutdownStatus::Failed);
                     runtime.mark_terminal_owned("runtime shutdown driver panicked");
                 }
             });
         }
 
-        let deadline = self
+        let shutdown = &self.inner.shutdown;
+        if shutdown.result.get().is_none() {
+            let deadline = self
+                .inner
+                .execution
+                .deadline_after(self.inner.limits.deadlines.shutdown_wait);
+            let _ = deadline.timeout(shutdown.join()).await;
+        }
+        let status = shutdown.result.get();
+        let report = self
             .inner
-            .execution
-            .deadline_after(self.inner.limits.deadlines.shutdown_wait);
-        loop {
-            let notified = self.inner.shutdown.complete.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let (report, complete, failed) = self.inner.shutdown.snapshot();
-            if let Some(report) = complete {
-                return ShutdownOutcome::Complete(report);
-            }
-            if failed {
-                return ShutdownOutcome::Failed {
+            .shutdown_report
+            .lock()
+            .expect("shutdown report poisoned")
+            .clone();
+        match status {
+            Some(ShutdownStatus::Complete) => ShutdownOutcome::Complete(report),
+            Some(ShutdownStatus::Failed) => ShutdownOutcome::Failed {
+                report,
+                unresolved: self.unresolved_cleanup_report(),
+            },
+            None => ShutdownOutcome::TimedOut {
+                report,
+                unresolved: self.unresolved_cleanup_report(),
+            },
+        }
+    }
+
+    fn record_shutdown_report(&self, report: CleanupReport) {
+        if !report.is_clean() {
+            self.inner
+                .shutdown_report
+                .lock()
+                .expect("shutdown report poisoned")
+                .extend_bounded(
                     report,
-                    unresolved: self.unresolved_cleanup_report(),
-                };
-            }
-            if deadline.has_elapsed() {
-                return ShutdownOutcome::TimedOut {
-                    report,
-                    unresolved: self.unresolved_cleanup_report(),
-                };
-            }
-            if deadline.timeout(notified.as_mut()).await.is_err() {
-                let (report, complete, failed) = self.inner.shutdown.snapshot();
-                return if let Some(report) = complete {
-                    ShutdownOutcome::Complete(report)
-                } else if failed {
-                    ShutdownOutcome::Failed {
-                        report,
-                        unresolved: self.unresolved_cleanup_report(),
-                    }
-                } else {
-                    ShutdownOutcome::TimedOut {
-                        report,
-                        unresolved: self.unresolved_cleanup_report(),
-                    }
-                };
-            }
+                    self.inner.limits.payloads.maximum_diagnostic_entries,
+                    self.inner.limits.payloads.maximum_diagnostic_bytes,
+                );
         }
     }
 
@@ -521,8 +474,6 @@ impl Runtime {
     }
 
     async fn shutdown_inner(&self, roots: Vec<Arc<Fiber>>) {
-        let maximum_entries = self.inner.limits.payloads.maximum_diagnostic_entries;
-        let maximum_bytes = self.inner.limits.payloads.maximum_diagnostic_bytes;
         let concurrency = self
             .inner
             .limits
@@ -537,32 +488,21 @@ impl Runtime {
         let mut quiescent = true;
         while let Some(result) = disposals.next().await {
             quiescent &= result.quiescent;
-            self.inner
-                .shutdown
-                .add_report(result.report, maximum_entries, maximum_bytes);
+            self.record_shutdown_report(result.report);
         }
-        let unresolved = self.unresolved_cleanup_report();
-        if quiescent && unresolved.total == 0 {
+        if quiescent {
             self.wait_scheduler_idle().await;
-            // Shutdown closed admission before starting cleanup. All pre-close
-            // operations must release their leases before completion.
             self.inner.runtime_admission.wait_drained().await;
             self.inner.resources.wait_zero().await;
-            let unresolved = self.unresolved_cleanup_report();
-            if unresolved.total == 0 {
-                // Runtime state and ShutdownRun are always locked in this
-                // order. A terminal reason published before this fence stays
-                // observable; a later one cannot mutate cached completion.
-                let _state = self.inner.state.lock().expect("runtime state poisoned");
-                self.inner.shutdown.finish();
-            } else {
-                self.inner.shutdown.mark_failed();
-                self.mark_terminal_owned("runtime shutdown could not reach quiescence");
+            // Publish under the same fence as the first terminal reason.
+            let state = self.inner.state.lock().expect("runtime state poisoned");
+            if state.fibers.is_empty() {
+                self.inner.shutdown.finish(ShutdownStatus::Complete);
+                return;
             }
-        } else if !quiescent {
-            self.inner.shutdown.mark_failed();
-            self.mark_terminal_owned("runtime shutdown could not reach quiescence");
         }
+        self.inner.shutdown.finish(ShutdownStatus::Failed);
+        self.mark_terminal_owned("runtime shutdown could not reach quiescence");
     }
 }
 
@@ -694,9 +634,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_partial_shutdown_report_does_not_signal_completion() {
+        let runtime = Runtime::default();
+        let shutdown = &runtime.inner.shutdown;
+        let mut signal = std::pin::pin!(shutdown.complete.notified());
+        let mut report = CleanupReport::default();
+        report.push_bounded("root".into(), "failed", 1, 64);
+        runtime.record_shutdown_report(report);
+        assert!(futures_util::poll!(&mut signal).is_pending());
+    }
+
+    #[tokio::test]
     async fn cached_shutdown_driver_failure_returns_without_another_wait_deadline() {
         let runtime = Runtime::default();
-        runtime.inner.shutting_down.store(true, Ordering::Release);
+        assert!(runtime.inner.shutdown.try_start());
         let mut report = CleanupReport::default();
         report.push_bounded(
             "runtime shutdown".to_owned(),
@@ -704,11 +655,8 @@ mod tests {
             runtime.inner.limits.payloads.maximum_diagnostic_entries,
             runtime.inner.limits.payloads.maximum_diagnostic_bytes,
         );
-        runtime.inner.shutdown.fail(
-            report,
-            runtime.inner.limits.payloads.maximum_diagnostic_entries,
-            runtime.inner.limits.payloads.maximum_diagnostic_bytes,
-        );
+        runtime.record_shutdown_report(report);
+        runtime.inner.shutdown.finish(ShutdownStatus::Failed);
 
         let outcome = tokio::time::timeout(Duration::from_millis(20), runtime.shutdown())
             .await

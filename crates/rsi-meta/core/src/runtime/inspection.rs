@@ -262,7 +262,7 @@ impl Runtime {
         }
         Ok(RuntimeInspection {
             revision,
-            shutting_down: self.inner.shutting_down.load(Ordering::Acquire),
+            shutting_down: self.inner.shutdown.started.load(Ordering::Acquire),
             terminal,
             total_fibers,
             next_after,

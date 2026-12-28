@@ -122,7 +122,7 @@ impl fmt::Debug for Runtime {
             .field("fibers", &state.fibers.len())
             .field(
                 "shutting_down",
-                &self.inner.shutting_down.load(Ordering::Acquire),
+                &self.inner.shutdown.started.load(Ordering::Acquire),
             )
             .finish_non_exhaustive()
     }
@@ -136,9 +136,9 @@ struct RuntimeInner {
     limits: ValidatedRuntimeLimits,
     resources: RuntimeResources,
     state: Mutex<RuntimeState>,
-    shutting_down: AtomicBool,
     terminal: std::sync::OnceLock<String>,
-    shutdown: ShutdownRun,
+    shutdown: SharedRun<ShutdownStatus>,
+    shutdown_report: Mutex<CleanupReport>,
     runtime_admission: Arc<AdmissionLease>,
     terminal_cancellation: CancellationToken,
     scheduler_idle: Notify,
@@ -334,17 +334,10 @@ struct DisposalResult {
     quiescent: bool,
 }
 
-#[derive(Default)]
-struct ShutdownRun {
-    state: Mutex<ShutdownRunState>,
-    complete: Notify,
-}
-
-#[derive(Default)]
-struct ShutdownRunState {
-    report: CleanupReport,
-    outcome: Option<CleanupReport>,
-    failed: bool,
+#[derive(Clone, Copy)]
+enum ShutdownStatus {
+    Complete,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -519,9 +512,9 @@ impl Runtime {
                     reconciliations: ReconciliationFrontier::default(),
                     reconciliation_worker_running: false,
                 }),
-                shutting_down: AtomicBool::new(false),
                 terminal: std::sync::OnceLock::new(),
-                shutdown: ShutdownRun::default(),
+                shutdown: SharedRun::default(),
+                shutdown_report: Mutex::default(),
                 runtime_admission: Arc::new(AdmissionLease::default()),
                 terminal_cancellation: CancellationToken::new(),
                 scheduler_idle: Notify::new(),
@@ -587,7 +580,7 @@ impl Runtime {
         };
         RuntimeSnapshot {
             revision,
-            shutting_down: self.inner.shutting_down.load(Ordering::Acquire),
+            shutting_down: self.inner.shutdown.started.load(Ordering::Acquire),
             terminal,
             fibers: fibers.into_iter().map(|fiber| fiber.snapshot()).collect(),
         }
@@ -611,7 +604,10 @@ impl Runtime {
             // quiescent outcome is cached, terminalization must not mutate it;
             // before then, the first terminal reason remains diagnostic state.
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            if self.inner.shutdown.is_complete() {
+            if matches!(
+                self.inner.shutdown.result.get(),
+                Some(ShutdownStatus::Complete)
+            ) {
                 return;
             }
             if self.inner.terminal.set(reason).is_ok() {

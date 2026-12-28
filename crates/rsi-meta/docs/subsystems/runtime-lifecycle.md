@@ -324,6 +324,8 @@ Fiber ownership, cancels call and dispatch drivers, and starts every root
 disposal. Runtime shutdown closes all calls, including calls from existing
 holders; the ordinary provider-retirement window does not reopen shutdown
 admission. It drains pre-close leases. `Complete` requires an empty Fiber registry, idle scheduler,
-zero logical resources, and a closed and drained gate. A deadline bounds one
-wait and returns tracked unresolved evidence; it never authorizes abandoning
-cleanup.
+zero logical resources, and a closed and drained gate. One shared run
+signals all waiters on success or failure. Individual roots contribute only
+their failures to one bounded report. A waiter's deadline returns the report
+so far with fresh unresolved evidence and leaves cleanup running. Later
+waiters can join the final outcome.

@@ -351,7 +351,7 @@ impl PluginFactory for IndependentShutdownCleanup {
                 let entered = Arc::clone(&entered);
                 async move {
                     entered.notify_one();
-                    Ok(())
+                    Err("independent cleanup failed".to_owned())
                 }
                 .boxed()
             }),
@@ -417,14 +417,29 @@ async fn held_prepared_proof_delays_completion_without_blocking_root_cleanup() {
     assert_eq!(runtime.resource_snapshot(), held);
 
     tokio::time::advance(std::time::Duration::from_millis(21)).await;
-    assert!(matches!(
-        first.await.unwrap(),
-        ShutdownOutcome::TimedOut { .. }
-    ));
+    let ShutdownOutcome::TimedOut {
+        report: partial,
+        unresolved,
+    } = first.await.unwrap()
+    else {
+        panic!("the held proof prevents completion");
+    };
+    assert_eq!(unresolved.total, 0);
+    assert_eq!(partial.total_failures(), 1);
+    assert!(
+        partial.failures()[0]
+            .error
+            .contains("independent cleanup failed")
+    );
     assert_eq!(runtime.resource_snapshot().fibers.current, 1);
 
     drop(proof);
-    assert!(runtime.shutdown().await.is_complete());
+    for _ in 0..2 {
+        let ShutdownOutcome::Complete(report) = runtime.shutdown().await else {
+            panic!("disposal finished with one recorded failure");
+        };
+        assert_eq!(report, partial);
+    }
     let complete = runtime.resource_snapshot();
     assert_eq!(complete.preparations.current, 0);
     assert_eq!(complete.fibers.current, 0);

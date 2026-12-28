@@ -15,7 +15,7 @@ impl Runtime {
         if let Some(reason) = self.inner.terminal.get() {
             return Err(MetaError::RuntimeTerminal(reason.clone()));
         }
-        if self.inner.shutting_down.load(Ordering::Acquire) {
+        if self.inner.shutdown.started.load(Ordering::Acquire) {
             return Err(MetaError::RuntimeShuttingDown);
         }
         Ok(())
