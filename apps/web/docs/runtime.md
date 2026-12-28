@@ -663,6 +663,10 @@ asks the Host for the authorized latest summary. If the same completed
 comparison is still selected, it reuses the loaded first page and the
 selected file's parsed patch when applicable. A different file needs its
 own patch. Failed, expired and pending reads carry no reusable content.
+Leaving the native comparison cancels unfinished reads and stops automatic
+follow-up of a pending capture. A synchronous remount such as a language
+change keeps the read. A completed selection can still serve its Turn card
+and explicit reopen after the pane closes.
 When a focused control disappears, focus follows the loading status and
 returns to the file picker when results arrive. The close control remains
 reachable through refreshes.

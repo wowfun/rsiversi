@@ -8756,6 +8756,36 @@ async function checkReviewRows(context, origin, locale) {
     assert.equal(await picker.inputValue(), outside);
     assert.equal(await picker.getAttribute("title"), outside);
     assert.equal(await picker.locator("option").count(), 3, "Selected file is appended when absent from the first page");
+    const lifecycle=await page.evaluate(async()=>{
+      const {localeStore,setLocale,ensureLocaleLoaded}=await import('/document/assets/kernel/i18n.js');
+      const original=localeStore.getSnapshot();
+      const next=original==="en" ? "zh-CN" : "en";
+      await ensureLocaleLoaded(next);
+      const {controller,app:{dock}}=window.__E2E__;
+      const read=controller.mux.call.bind(controller.mux);
+      const started=Promise.withResolvers(), reply=Promise.withResolvers(), calls=[];
+      controller.mux.call=async(path,req,signal)=>{
+        if (path.includes("/workspace_review/")) calls.push(req.operation);
+        const result=await read(path,req,signal);
+        if (path.includes("/workspace_review/latest/")) {
+          started.resolve(signal);
+          await reply.promise;
+        }
+        return result;
+      };
+      const refresh=controller.loadDiffReview({kind:"refresh"});
+      const signal=await started.promise;
+      setLocale(next);
+      await new Promise(requestAnimationFrame);
+      const retained=!signal.aborted;
+      dock.closeTab({kind:"builtin",tab:"review"});
+      await new Promise(requestAnimationFrame);
+      reply.resolve();
+      await refresh;
+      setLocale(original);
+      return {retained,aborted:signal.aborted,calls,status:controller.store.getSnapshot().reviewStatus};
+    });
+    assert.deepEqual(lifecycle,{retained:true,aborted:true,calls:["latest"],status:"idle"});
   } finally { await page.close(); }
 }
 

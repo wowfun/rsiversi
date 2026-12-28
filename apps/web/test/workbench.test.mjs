@@ -2908,6 +2908,12 @@ test("review file paging keeps the chosen capture and pending reads return immed
   await controller.loadDiffReview({kind:"open",path:"first"});
   assert.deepEqual(calls.slice(-3).map(([op,id])=>[op,id]),[["latest",undefined],["files","newer"],["diff","newer"]]);
   const {reviewHunks, reviewFiles} = controller.store.getSnapshot();
+  const cancelled = controller.loadDiffReview({kind:"select",path:"second"});
+  controller.cancelPendingReview();
+  resolveSlow({kind:"diff",text:"@@ -0,0 +1 @@\n+stale\n",has_more:false});
+  await cancelled;
+  assert.equal(controller.store.getSnapshot().reviewHunks, reviewHunks);
+  assert.equal(controller.store.getSnapshot().reviewFiles, reviewFiles);
   calls.length = 0;
   await controller.loadDiffReview();
   assert.deepEqual(calls.map(([op])=>op), ["latest"]);
@@ -2981,6 +2987,14 @@ test("a workspace change resumes only its pending review and preserves the reque
 
   calls.length = 0;
   pending = true;
+  await open();
+  controller.cancelPendingReview();
+  publish("edited");
+  assert.equal(controller.store.getSnapshot().reviewStatus,"idle");
+  assert.equal(controller.store.getSnapshot().reviewPage,undefined);
+  assert.deepEqual(calls, ["latest"]);
+
+  calls.length = 0;
   await open();
   const stale = observe;
   await controller.selectSession("new");

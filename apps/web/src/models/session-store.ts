@@ -4054,9 +4054,22 @@ export class WorkbenchController {
     return {files:result.files,hunks:parser.finish()};
   }
 
-  async loadDiffReview(action: ReviewAction = {kind: "open"}): Promise<void> {
+  #abortReviewRead() {
     this.#reviewRead?.abort();
+    this.#reviewRead = undefined;
     this.#recordedReviewTurn = undefined;
+  }
+
+  cancelPendingReview() {
+    this.#abortReviewRead();
+    const state = this.store.getSnapshot();
+    if (state.reviewStatus === "pending" || state.reviewStatus === "loading") {
+      this.store.setState({...state, reviewStatus:"idle", reviewPage:undefined, reviewTurn:undefined, reviewFile:null});
+    }
+  }
+
+  async loadDiffReview(action: ReviewAction = {kind: "open"}): Promise<void> {
+    this.#abortReviewRead();
     const snap = this.store.getSnapshot();
     const {activeSessionId, reviewPage: current} = snap;
     const reviewTurn = action.kind === "open" ? action.turn : snap.reviewTurn;
@@ -5154,8 +5167,7 @@ export class WorkbenchController {
     this.#primary = undefined;
     this.#pendingStreamAttach?.cancel();
     this.#pendingStreamAttach = undefined;
-    this.#reviewRead?.abort();
-    this.#recordedReviewTurn = undefined;
+    this.#abortReviewRead();
     this.#stopSurfaces?.();
     this.#stopSurfaces = undefined;
   }

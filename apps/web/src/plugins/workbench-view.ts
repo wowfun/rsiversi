@@ -4869,6 +4869,9 @@ export function mountWorkbenchApp(
   type ReviewRenderer = typeof import("./review-lines.ts").renderReviewLines;
   let reviewRenderer: ReviewRenderer | "loading" | "failed" | undefined;
   let renderMountedReview: ((state: WorkbenchModelState) => void) | undefined;
+  function cancelUnmountedReview() {
+    if (!renderMountedReview && !workbenchDisposed) controller.cancelPendingReview();
+  }
 
   function loadReviewLinesModule() {
     if (reviewRenderer) return;
@@ -5503,6 +5506,8 @@ export function mountWorkbenchApp(
       entryHost.controls = {tab:"review", dispose() {
         renderMountedReview = undefined;
         releaseReview();
+        // Locale and presenter changes can remount this pane in the same call.
+        queueMicrotask(cancelUnmountedReview);
       }};
     } else {
       const { activeSessionId: sessionId } = state;
