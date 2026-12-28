@@ -955,8 +955,10 @@ loaded hunks change. On an explicit reopen, request the authorized
 comparison before mounting the patch or focusing a tab, including Start
 in either pane. Show only the loading status until the Host responds.
 When the same parsed patch returns, its page and line index survive.
-Review keeps source text selectable and line numbers visible
-even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
+When CSS Custom Highlights are unavailable, code, Markdown and review
+previews skip syntax and change highlighting, including background work.
+Keep source text selectable and line numbers visible.
+Lines longer than 1,000 UTF-16 code
 units retain their sign and row background but omit syntax and inner
 change colors. Within each displayed hunk, track multiline
 comments and strings separately for the old and new files. Shared context

@@ -231,7 +231,7 @@ export function tokenizeLine(line: string, lang: string, carry: ChunkCarryState,
   }
 }
 
-function scanCarry(text:string, lang:string, carry:ChunkCarryState) {
+export function scanCarry(text:string, lang:string, carry:ChunkCarryState) {
   // An unpainted chunk cannot change state without a closing or opening delimiter.
   if (carry.end ? !text.includes(carry.end) : !/\/\*|<!--|`|'''|"""/.test(text)) return;
   for (let from = 0; from < text.length;) {
@@ -348,10 +348,14 @@ function registerCodeBlock() {
   customElements.define("rsi-code-block", CodeBlock);
 }
 
+function canHighlight() {
+  return globalThis.CSS?.highlights && typeof Highlight === "function" && typeof StaticRange === "function";
+}
+
 export function createFenceBlock(doc: Document, source: Text, info: string): FenceBlock {
   const label = info.split(/\s/, 1)[0]!.toLowerCase();
   const grammar = Object.hasOwn(EXT_TO_LANG, label) && EXT_TO_LANG[label];
-  if (!grammar || !globalThis.CSS?.highlights) return Object.assign(doc.createElement("div"), {source, codeInfo:info});
+  if (!grammar || !canHighlight()) return Object.assign(doc.createElement("div"), {source, codeInfo:info});
   if (!customElements.get("rsi-code-block")) registerCodeBlock();
   return Object.assign(doc.createElement("rsi-code-block"), { source, grammar, codeInfo:info });
 }
@@ -383,16 +387,14 @@ export function innerChange(text: string, other: string) {
 
 /** Highlights share their styles across panes. Each pane removes only its own ranges. */
 export function createCodeHighlights() {
+  if (!canHighlight()) return;
   const marks: Marks = new Map();
-  const enabled = globalThis.CSS?.highlights && typeof Highlight === "function" && typeof StaticRange === "function";
   function paint(source: Text, text: string, offset: number, lang: string, carry: ChunkCarryState) {
-    if (!enabled) return;
     if (text.length > maxLineLength) return scanCarry(text,lang,carry);
     tokenizeLine(text, lang, carry, (kind, from, to) =>
       mark(marks, "rsi-tok-" + kind, tokenRange(source, offset, from, to)));
   }
   function compare(source: Text, text: string, offset: number, other: string, side: "old" | "new") {
-    if (!enabled) return;
     const range = innerChange(text,other);
     if (range) mark(marks,"rsi-diff-" + side,tokenRange(source,offset,range.start,range.end));
   }

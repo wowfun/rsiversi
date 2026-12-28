@@ -144,8 +144,10 @@ interface HighlightBlock {
   first: boolean;
 }
 
-function highlightPage(targets: HighlightBlock[], pending: Map<Element, HighlightBlock[]>, lang: string) {
-  const marks = createCodeHighlights();
+function highlightPage(
+  marks: NonNullable<ReturnType<typeof createCodeHighlights>>,
+  targets: HighlightBlock[], pending: Map<Element, HighlightBlock[]>, lang: string,
+) {
   const old: ChunkCarryState = {}, updated: ChunkCarryState = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   let observer: IntersectionObserver | undefined;
@@ -229,6 +231,7 @@ export function renderReviewLines(
 ) {
   const doc = container.ownerDocument;
   const lang = languageFromPath(filePath);
+  const marks = createCodeHighlights();
   const body = doc.createElement("div");
   const index = view.pages ??= reviewLayout(hunks);
   let split: boolean;
@@ -320,7 +323,7 @@ export function renderReviewLines(
       const textNode = doc.createTextNode(text);
       const peer = partner == null ? undefined : partner + offset;
       const rows = lang !== "text" ? count : peer === undefined ? 0 : Math.min(count, compareEnd - peer);
-      if (kind !== "meta" && rows > 0) {
+      if (marks && kind !== "meta" && rows > 0) {
         scheduledRows += rows;
         highlightTargets.push({textNode, lines, row:start + offset, end:start + offset + rows,
           peer, peerEnd:compareEnd, first,
@@ -399,7 +402,7 @@ export function renderReviewLines(
     body.style.setProperty("--rsi-diff-digits", String(lastLine).length + "ch");
     body.replaceChildren(contents);
     if (body.parentElement) body.scrollTop = body.scrollLeft = container.scrollTop = 0;
-    clearHighlights = highlightPage(immediate, pending, lang);
+    clearHighlights = marks && scheduledRows ? highlightPage(marks, immediate, pending, lang) : undefined;
   }
 
   splitBtn.onclick = () => {

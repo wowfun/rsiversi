@@ -131,7 +131,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     const end = Math.min(number + PAGE, lines + 1);
     let start = 0;
     const page = (number - 1) / PAGE;
-    const paint = lang !== "text" && highlights ? createHighlights() : undefined;
+    const paint = lang !== "text" ? createHighlights() : undefined;
     expanded.set(chunk,paint);
     const carry = {end:carries[Math.min(page, carries.length - 1)]};
     // A page boundary needs only the delimiter, not the skipped rows' tokens.

@@ -59,6 +59,7 @@ export function markdownDocument(source, assets, node, strings, highlights, imag
       const code = node("code","",text);
       pre.append(code);
       parent.append(pre);
+      if (!highlights) return;
       const lang = languageFromPath("x." + (token.lang ?? "").split(/\s/,1)[0]);
       if (lang !== "text") {
         const carry = {};

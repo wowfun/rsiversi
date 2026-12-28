@@ -4,7 +4,7 @@ import { strToU8, zipSync, zlibSync } from "fflate";
 import { readDocx, readPptx } from "../viewers/openxml-doc.js";
 import { readPdf } from "../viewers/pdf-parser.js";
 import { readOpenXml } from "../viewers/openxml-sheet.js";
-import { createCodeHighlights, innerChange, languageFromPath, tokenizeLine } from "../src/primitives/syntax-highlight.ts";
+import { innerChange, languageFromPath, scanCarry, tokenizeLine } from "../src/primitives/syntax-highlight.ts";
 import { StreamingDiffParser, MAXIMUM_DIFF_LINE_BYTES } from "../src/models/review-diff.ts";
 import { reviewLayout, pageBlocks } from "../src/plugins/review-lines.ts";
 
@@ -480,7 +480,6 @@ test("paged review preserves every source coordinate through uneven and empty re
 });
 
 test("jumping past source chunks preserves the same lexer state as painting each row", () => {
-  const {scan} = createCodeHighlights();
   for (const [lang, chunks] of [
     ["ts", ["const x='/*';\n// /*\n", " /* start\n", "only text\n".repeat(64),
       "end */ const text = `first\n", "/* ignored\n", "`;\n"]],
@@ -493,7 +492,7 @@ test("jumping past source chunks preserves the same lexer state as painting each
   ]) {
     const skipped = {}, painted = {};
     for (const chunk of chunks) {
-      scan(chunk, lang, skipped);
+      scanCarry(chunk, lang, skipped);
       for (const line of chunk.match(/[^\n]*\n/g)) lineTokens(line,lang,painted);
       assert.equal(skipped.end,painted.end);
     }

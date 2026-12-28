@@ -9141,7 +9141,7 @@ async function checkAuxiliaryMasks(context, origin) {
 }
 
 async function checkReviewHighlights(page) {
-  const {colors, gutters, fit, jump} = await page.evaluate(async () => {
+  const {colors, gutters, fit, jump, plain} = await page.evaluate(async () => {
     const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
     const host = document.createElement("div");
     host.style.cssText = "width:320px;--rsi-code-font-size:16px";
@@ -9190,8 +9190,9 @@ async function checkReviewHighlights(page) {
       close();
       host.replaceChildren();
       host.style.cssText += ";position:fixed;inset:0;display:flex;flex-direction:column;height:180px";
-      close = renderPatch(host, "@@ -1,80 +1,80 @@\n" + " const pad = 1;\n".repeat(80) +
-        "@@ -100 +100 @@\n-same old\n+same new\n", "large.ts.patch");
+      const large = "@@ -1,80 +1,80 @@\n" + " const pad = 1;\n".repeat(80) +
+        "@@ -100 +100 @@\n-same old\n+same new\n";
+      close = renderPatch(host, large, "large.ts.patch");
       const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const tail = host.querySelector(".rsi-diff-add");
       const body = host.querySelector("[data-diff-view]");
@@ -9207,7 +9208,17 @@ async function checkReviewHighlights(page) {
       const jump = {before, after:changes("new"), painted:fill() !== unpainted, text:selection.toString(),
         stable:body.scrollTop > 0 && body.scrollHeight === height && tail.isConnected};
       selection.removeAllRanges();
-      return {colors, gutters, fit, jump};
+      close();
+      host.replaceChildren();
+      const support = Object.getOwnPropertyDescriptor(CSS, "highlights");
+      try {
+        Object.defineProperty(CSS, "highlights", {configurable:true, value:undefined});
+        close = renderPatch(host, large, "large.ts.patch");
+        const row = host.querySelector(".rsi-diff-add");
+        const plain = {line:row.dataset.ln, text:row.textContent,
+          queued:!!host.querySelector(".rsi-diff-colored, .rsi-diff-hunk")};
+        return {colors, gutters, fit, jump, plain};
+      } finally { Object.defineProperty(CSS, "highlights", support); }
     } finally { close(); host.remove(); }
   });
   const expectedComments = ["const after","const before","const previous","const shared"];
@@ -9220,6 +9231,8 @@ async function checkReviewHighlights(page) {
     "Keep syntax local to each hunk and mark only the changed part of a replacement");
   assert.deepEqual(jump,{before:[],after:["new"],painted:true,text:"+same new",stable:true},
     "A jump colors the newly visible hunk without replacing or resizing its content");
+  assert.deepEqual(plain, {line:"100",text:"+same new",queued:false},
+    "Without custom highlights, keep numbered source and skip the paint queue");
 }
 
 async function checkReviewRows(context, origin, locale) {
