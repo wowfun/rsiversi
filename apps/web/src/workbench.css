@@ -1497,7 +1497,8 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
 .rsi-dock-header .rsi-dock-icon-btn .rsi-icon { width: 15px; height: 15px; }
 .rsi-dock-header .rsi-dock-add .rsi-icon { width: 14px; height: 14px; }
 .rsi-dock-header .rsi-dock-icon-btn:is(:hover, [aria-pressed="true"]),
-.rsi-dock-header .rsi-dock-add:hover {
+.rsi-dock-header .rsi-dock-add:hover,
+button.rsi-float-title:hover {
   background: var(--rsi-hover-bg);
   color: var(--rsi-text);
 }
@@ -1633,6 +1634,12 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+button.rsi-float-title {
+  align-self: stretch;
+  text-align: start;
+  padding: 0;
+}
+.rsi-dock-header > .rsi-terminal-rename-input { flex: 1; }
 .rsi-pane-right.is-floating-only {
   width: 0;
   border: none;

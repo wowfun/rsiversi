@@ -1847,8 +1847,12 @@ its executable path, use the short shell name and tab number. A custom
 OSC title replaces that default. An explicit rename takes precedence.
 The title shows Agent control
 and a restricted sandbox when applicable. In a narrow split the badge sits
-above the name so both remain visible. Double-click the title or use
-Rename in the tab menu to rename it inline (1–120 characters). The Guide
+above the name so both remain visible. Double-click a docked title or
+use Rename in the tab menu to rename it inline (1–120 characters).
+A floating terminal offers the same inline edit through its title
+button or a double-click on the drag grip. Enter saves, Escape cancels
+and both return focus to the title. During composition those keys stay
+with the input method. The Guide
 offers a terminal action and a separate chooser. Opening the chooser reads
 `session/terminal-shells/1/read` on demand. The choice applies to new shells
 in the displayed Session. A live Agent terminal opens in that Session only.

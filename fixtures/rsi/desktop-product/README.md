@@ -482,7 +482,8 @@ It also checks that unsubmitted text remains local to the previous document,
 as specified by [document persistence](../../../apps/web/docs/persistence.md).
 
 `--dock --terminals` also exercises the inspector split, separator keyboard
-controls, floating header drag, docking and fullscreen on the same terminal.
+controls, keyboard rename cancellation and focus return on the floating
+title, floating header drag, docking and fullscreen on the same terminal.
 XTest supplies native pointer input on the ancestry-verified private Xvfb
 display. WebDriver waits for trusted pointer release before measuring the
 final position. A second drag past the right edge checks resistance and

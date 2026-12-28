@@ -238,9 +238,33 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     }
     await tab.dblclick();
     const rename = page.locator(".rsi-terminal-rename-input");
+    const focused = element => element === document.activeElement;
     await rename.fill("First shell");
+    assert.deepEqual(await rename.evaluate(input => {
+      const event = new KeyboardEvent("keydown",{key:"Enter",keyCode:229,bubbles:true,cancelable:true});
+      return [event.keyCode,input.dispatchEvent(event),document.activeElement === input];
+    }), [229,true,true], "the input method owns Enter during composition");
     await rename.press("Enter");
     await tab.getByText("First shell").waitFor();
+    assert(await tab.evaluate(focused));
+    await page.locator('[data-dock-action="float"]').click();
+    const floating = page.locator(".rsi-dock-host.is-floating");
+    const title = floating.getByRole("button",{name:/Rename terminal.*First shell/});
+    await title.press("Enter");
+    await rename.fill("Discarded");
+    await rename.press("Escape");
+    assert(await title.evaluate(focused));
+    await title.press("Space");
+    assert.equal(await rename.inputValue(),"First shell");
+    await rename.fill("Primary shell");
+    await page.screenshot({path:join(directory,"terminal-floating-rename.png")});
+    await rename.press("Enter");
+    const renamed = floating.getByRole("button",{name:/Rename terminal.*Primary shell/});
+    assert(await renamed.evaluate(focused));
+    await floating.locator('[data-dock-action="dock"]').click();
+    await tab.getByText("Primary shell").waitFor();
+    assert.equal(await tab.getAttribute("data-terminal-tab"),identity);
+    terminal.floatingRename = true;
     await page.locator('[data-dock-action=add-tab]').click();
     await page.locator('.rsi-guide-shells').click();
     await page.locator('[data-menu-action^="shell-"]').first().click();
@@ -295,7 +319,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await divider.press("End");
     await page.locator('.rsi-dock-split-divider[aria-valuenow="80"]').waitFor();
     assert(await directlyClosable(), "a narrow split keeps the selected tab's close control reachable");
-    assert(await first.getByText("First shell").evaluate(name => name.offsetWidth >= 24 && name.offsetHeight > 0),
+    assert(await first.getByText("Primary shell").evaluate(name => name.offsetWidth >= 24 && name.offsetHeight > 0),
       "the narrow tab still shows its name");
     await first.hover();
     await first.locator("[data-action=close-terminal]").click();

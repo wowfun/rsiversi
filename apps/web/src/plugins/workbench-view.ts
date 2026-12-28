@@ -5336,7 +5336,7 @@ export function mountWorkbenchApp(
     header.className = "rsi-dock-header";
     const grip = doc.createElement("span");
     grip.className = "rsi-dock-grip";
-    const title = doc.createElement("span");
+    const title = doc.createElement(tab.kind === "terminal" ? "button" : "span");
     title.className = "rsi-float-title";
     const back = iconButton("float",t("dock.dockTab"),()=> dock.dockTab(tab));
     back.className = "rsi-dock-icon-btn";
@@ -5345,7 +5345,11 @@ export function mountWorkbenchApp(
     close.className = "rsi-dock-icon-btn";
     header.append(grip,title,back,close);
     if (tab.kind === "terminal") {
-      header.ondblclick = () => renameTerminalTitle(title, terminalTitle(tab.id).title, name => void controller.renameTerminalTab(tab.id,name));
+      title.setAttribute("type","button");
+      title.classList.add("rsi-btn-ghost");
+      title.title = t("terminal.rename");
+      title.onclick = grip.ondblclick = () => renameTerminalTitle(title, terminalTitle(tab.id).title,
+        name => void controller.renameTerminalTab(tab.id,name));
     }
     bindFloatGrip(grip, element, inspectorDrag.bind,
       () => dock.store.getSnapshot().floating.find(item => item.tab === tab)!.rect,
@@ -5383,8 +5387,13 @@ export function mountWorkbenchApp(
       }
       const terminal = tab.kind === "terminal" ? terminalTitle(tab.id) : undefined;
       const title = terminal?.title ?? inspectorTabTitle(tab,layout,pluginTabs);
-      host.floating.querySelector(".rsi-float-title")!.textContent = terminal?.badge ? terminal.badge + " · " + title : title;
-      content.setAttribute("aria-label",title);
+      const label = host.floating.querySelector(".rsi-float-title")!;
+      const caption = terminal?.badge ? terminal.badge + " · " + title : title;
+      if (label.textContent !== caption) {
+        label.textContent = caption;
+        if (terminal) label.setAttribute("aria-label",t("terminal.rename") + " · " + caption);
+      }
+      if (content.getAttribute("aria-label") !== title) content.setAttribute("aria-label",title);
       positionFloat(element,float.rect);
     } else if (host.floating) {
       host.floating.remove();

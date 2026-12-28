@@ -97,6 +97,11 @@ def verify_layout(script, click, chord, until, screenshot, report):
     screenshot('terminal-split.png')
     click('[data-dock-action="split"]')
     click('[data-dock-action="float"]')
+    script("document.querySelector('.is-floating button.rsi-float-title').focus()")
+    chord('\ue007')
+    until(lambda: script("return document.activeElement.matches('.rsi-terminal-rename-input')"))
+    chord('\ue00c')
+    assert script("return document.activeElement.matches('.is-floating button.rsi-float-title')")
     before = bounds()
     x, y = script("""
         window.fixtureDrag = [];
@@ -144,4 +149,5 @@ def verify_layout(script, click, chord, until, screenshot, report):
         'before': before, 'moved': moved, 'fullscreen': full, 'splitPercent': 55,
         'edge': {'maximum': maximum, 'settled': settled},
         'trusted': True, 'sameScreen': True, 'floatingRows': floating_rows, 'fullscreenRows': full_rows,
+        'floatingRenameFocus': True,
     }, indent=2))

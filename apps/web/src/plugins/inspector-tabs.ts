@@ -80,11 +80,11 @@ export function renameTerminalTitle(label: HTMLElement, title: string, save: (ti
   let cancelled = false;
   input.onkeydown = event => {
     event.stopPropagation();
-    if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+    if (event.isComposing || event.keyCode === 229 || (event.key !== "Enter" && event.key !== "Escape")) return;
     event.preventDefault();
     cancelled = event.key === "Escape";
     input.blur();
-    label.closest<HTMLElement>('[role="tab"]')?.focus();
+    label.closest<HTMLElement>('[role="tab"],button')?.focus({preventScroll:true});
   };
   input.onblur = () => {
     input.remove();
