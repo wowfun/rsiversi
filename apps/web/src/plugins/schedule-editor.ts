@@ -308,6 +308,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   let check:HTMLButtonElement|undefined;
   if (draft?.failure?.checkTasks) {
     notice.id="rsi-task-save-status";
+    notice.tabIndex=-1;
     check=button("check-created-reminder",t("schedule.checkTasks"));
     check.setAttribute("aria-describedby",notice.id);
     check.onclick=source.checkTasks;
@@ -323,9 +324,14 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     const message=draft?.failure?.message ?? (draft && !busy && current.workspace && needsDestination
       ? t("schedule.chooseAvailableWorkspace") : "");
     if (notice.textContent!==message) notice.textContent=message;
-    if (check && !draft?.failure?.checkTasks) {
-      check.remove();
-      check=undefined;
+    if (check) {
+      if (draft?.failure?.checkTasks) {
+        check.disabled = !available;
+        if (available && doc.activeElement === notice) check.focus();
+      } else {
+        check.remove();
+        check=undefined;
+      }
     }
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
       (current.target==="linked" ? !current.session : !linked && !current.workspace || !!needsDestination);
@@ -393,7 +399,10 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   };
   reveal();
   refresh();
-  return {form,focus(){(check??(draft?.retry?save:title)).focus();},
+  return {form,focus(){
+      const target=check?.disabled ? notice : check ?? (draft?.retry ? save : title);
+      target.focus();
+    },
     refreshWorkspaces(){if (!linked) {loadWorkspaces(folder.value);refresh();}},
     setAvailable(allowed:boolean){if (allowed!==available) {available=allowed;refresh();}},
     dispose(){release?.();picker?.close();form.remove();}};

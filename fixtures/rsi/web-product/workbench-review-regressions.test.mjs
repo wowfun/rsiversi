@@ -24487,7 +24487,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
           await new Promise((resolve,reject)=>{
             window.releaseWorkspaceSave=error=>{
               delete window.releaseWorkspaceSave;
-              if(error) reject(new Error(error)); else resolve();
+              if(error) reject(error instanceof Error ? error : new Error(error)); else resolve();
             };
           });
         }
@@ -24829,9 +24829,64 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       "checking the catalog and reopening the draft must not replay a Workspace create");
     await page.locator('[data-task-id="task-4"] button').click();
     await field("title").waitFor();
+    await field("title").fill("Private unsaved name");
     await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,canArchive:false})));
     assert(await page.locator('[data-task-id="task-4"]').isHidden());
     assert(await editor.isHidden(),"losing owner access closes Workspace task details");
+
+    await page.evaluate(()=>{
+      window.__E2E__.controller.store.setState(s=>({...s,canArchive:true}));
+      window.holdWorkspaceSave=true;
+    });
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    await field("title").fill("During reconnect");
+    await field("task").fill("Check the saved catalog first");
+    await action("save-reminder").click();
+    const dispatched=await page.evaluate(()=>{
+      const {streams,controller:{mux}}=window.__E2E__;
+      // The socket closes streams and rejects the in-flight operation before
+      // notifying subscribers. The rejected promise resumes on a later microtask.
+      window.holdCatalog=true;
+      window.releaseWorkspaceSave(window.lostCreation);
+      mux.connected=false;
+      for (const {path,handlers} of streams.values()) {
+        if (path.endsWith("/schedule/observe/2/stream") || path.endsWith("/scheduled-tasks-observe/6/stream")) {
+          handlers.onError(new Error("Catalog disconnected"));
+        }
+      }
+      mux.status(false);
+      return window.workspaceChanges.length;
+    });
+    assert(await editor.isVisible(),"a transport gap must preserve a submitted Workspace draft");
+    assert.equal(await field("task").inputValue(),"Check the saved catalog first");
+    assert(await check.isDisabled(),"do not reconcile against the previous catalog");
+    assert(await editor.getByRole("status").evaluate(el => el === document.activeElement),
+      "lost-receipt guidance retains keyboard focus until recovery");
+    assert(await action("save-reminder").isDisabled());
+    await page.evaluate(()=>{
+      const {mux}=window.__E2E__.controller;
+      mux.connected=true;
+      mux.status(true);
+    });
+    await page.waitForFunction(()=>typeof window.publishCatalog==="function");
+    assert(await check.isDisabled(),"wait for both current catalogs");
+    await page.evaluate(()=>window.publishCatalog());
+    assert(await check.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Enter");
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    assert.equal(await field("title").inputValue(),"During reconnect");
+    assert.equal(await page.evaluate(()=>window.workspaceChanges.length),dispatched);
+    await page.evaluate(()=>{
+      const {mux}=window.__E2E__.controller;
+      mux.connected=false;
+      mux.status(false);
+      mux.deviceId="another_device";
+      mux.connected=true;
+      mux.status(true);
+    });
+    assert(await editor.isHidden(),"a different device cannot resume another device's draft");
   } finally {
     await page.close();
   }

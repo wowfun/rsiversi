@@ -28,6 +28,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   create: (prompt: string) => void, openSession: (id: string) => void,
   pickWorkspace: (picked: (id: string) => void) => HTMLDialogElement, reveal?:ScheduleLink) {
   const {mux} = controller;
+  const {deviceId} = mux;
   let {canArchive, workspaces}=controller.store.getSnapshot();
   const doc = root.ownerDocument;
   let disposed = false;
@@ -122,7 +123,9 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const retry = button("retry-schedules", () => {
     confirming.hidden = true;
     actionsMenu.trigger.hidden = false;
-    observe();
+    if (!reconnecting) observe();
+    else if (mux.connected) void controller.refreshRecentSessions();
+    else void mux.connect().catch(() => { /* The connection indicator offers Retry. */ });
     (selected ? name : search).focus();
   });
   const list = doc.createElement("ul");
@@ -290,6 +293,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   let entries: Entry[] = [];
   let stop: (() => void) | undefined;
   let stopWorkspace:(()=>void)|undefined;
+  let reconnecting = false;
   let ready = false;
   let failure = "";
   type Row = ReturnType<typeof makeRow>;
@@ -523,7 +527,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
     renderRows(relabel);
     list.setAttribute("aria-busy", String(!ready && !failure));
-    retry.hidden = !failure;
+    retry.hidden = !failure || controller.store.getSnapshot().signInRequired;
     syncActions();
   }
   function renderRows(relabel = false) {
@@ -696,7 +700,18 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       }
     });
   }
+  function interrupted() {
+    if (reconnecting) return;
+    reconnecting = true;
+    ready = false;
+    failure = t("schedule.disconnected");
+    confirming.hidden = true;
+    clearDialog?.close();
+    renderList();
+  }
   function observe() {
+    if (!mux.connected) return interrupted();
+    reconnecting = false;
     stop?.();
     stopWorkspace?.();
     let catalogReady=false;
@@ -705,11 +720,12 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     failure = "";
     renderList();
     function received(previousWorkspace?:WorkspaceTask[]) {
-      ready=catalogReady && workspaceReady && !failure;
+      if (!catalogReady || !workspaceReady || failure) return;
+      ready=true;
       entries = orderedTasks(pages, workspaceTasks);
-      if (ready) reflectCatalog(controller, entries, previousWorkspace);
+      reflectCatalog(controller, entries, previousWorkspace);
       renderList();
-      if (ready && reveal && !creating) {
+      if (reveal && !creating) {
         reveal=undefined;
         clearStatus.textContent=t("schedule.gone");
         clearStatus.hidden=false;
@@ -718,6 +734,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const changes = new Map<number, ScheduleGroup[]>();
     function failed(message: string) {
       changes.clear();
+      if (!mux.connected) return interrupted();
       failure = message;
       ready = false;
       renderList();
@@ -842,14 +859,24 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const stopLocale = localeStore.subscribe(() => { localize(); resetHistory(); renderList(true); });
   const stopDirectory=controller.store.subscribe(()=>{
     const state=controller.store.getSnapshot();
-    if(canArchive!==state.canArchive) {
-      canArchive=state.canArchive;
-      if(!canArchive) {
+    if (!state.connected) {
+      interrupted();
+      if (state.signInRequired) retry.hidden = true;
+      return;
+    }
+    if (reconnecting) {
+      if (deviceId && mux.deviceId !== deviceId) return close();
+      // While offline, canArchive is false regardless of the last known role.
+      if (!state.canArchive && controller.hostOwner.getSnapshot() !== false) return;
+    }
+    if(reconnecting || canArchive!==state.canArchive) {
+      if(canArchive && !state.canArchive) {
         workspaceTasks = [];
         entries = entries.filter(task => !task.workspace);
         drafts.clear();
         select(null);
       }
+      canArchive=state.canArchive;
       observe();
     }
     if(workspaces!==state.workspaces) {

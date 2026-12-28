@@ -2292,11 +2292,16 @@ scheduled time in the reader’s labeled time zone. Paused rules show their
 scheduled time without implying that the reminder is running. Calendar
 rows retain their cron expression and IANA time zone.
 Selecting a row exposes its linked conversation, Run now and confirmed Delete.
-A disconnected catalog keeps its last published rows and detail through Retry.
-The visible pane shows connection status and Retry, including on narrow screens.
-A retry dismisses any pending delete confirmation. Only a current catalog enables
-mutations. While a request is pending, only that reminder's mutations are
-disabled. Leaving the workspace retires its controls.
+A disconnected catalog keeps its last published rows, detail and unsent
+edits. Reconnecting the same device resumes the catalogs after navigation
+has confirmed the current role. A confirmed loss of owner access retires
+Workspace details and drafts. A change of device closes the panel.
+The visible pane shows connection status and Retry, including on narrow
+screens. A retry dismisses any pending delete confirmation. Only current
+catalogs enable mutations or checking the outcome of a lost creation
+receipt. Reconnection never replays a mutation. While a request is pending,
+only that reminder's mutations are disabled. Leaving the workspace retires
+its controls.
 New opens the workspace’s blank conversation and appends an editable
 scheduling request to its existing draft. The user supplies the task and
 timing before sending. The adjacent creation menu
@@ -2352,8 +2357,10 @@ The saved heading receives focus if the user is still in the editor.
 Finishing the save leaves focus on Search if the user has moved there.
 Updates to the linked Session catalog cannot dismiss a saved Workspace task.
 If a Workspace create acknowledgement is lost, the editor warns that the
-task may already exist and offers Check all tasks. That action clears the
-query, selects All and focuses Search. Reopening manual setup restores the
+task may already exist and offers Check all tasks. If the editor held
+focus, focus the warning while reconnecting and then the action once
+available, unless the user moved focus. That action clears the query,
+selects All and focuses Search. Reopening manual setup restores the
 draft until the operator saves or cancels it.
 Confirming deletion sends the request before returning focus from the
 prompt to the actions button. The task remains visible until
