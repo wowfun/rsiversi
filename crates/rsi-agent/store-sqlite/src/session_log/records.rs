@@ -118,8 +118,15 @@ fn field_number(input: &mut &[u8]) -> Option<u64> {
 }
 
 pub(super) fn decimal(digits: &[u8]) -> Option<u64> {
+    // Canonical decimal order is lexicographic at equal widths. Shorter
+    // inputs and every proper prefix of a 20-digit input fit in u64.
+    const MAX: &[u8] = b"18446744073709551615";
     let (&first, rest) = digits.split_first()?;
-    if !first.is_ascii_digit() || (!rest.is_empty() && first == b'0') {
+    if digits.len() > MAX.len()
+        || (digits.len() == MAX.len() && digits > MAX)
+        || !first.is_ascii_digit()
+        || (!rest.is_empty() && first == b'0')
+    {
         return None;
     }
     let mut value = u64::from(first - b'0');
@@ -127,7 +134,7 @@ pub(super) fn decimal(digits: &[u8]) -> Option<u64> {
         if !byte.is_ascii_digit() {
             return None;
         }
-        value = value.checked_mul(10)?.checked_add(u64::from(byte - b'0'))?;
+        value = value * 10 + u64::from(byte - b'0');
     }
     Some(value)
 }
@@ -324,6 +331,23 @@ mod tests {
         let end = rsi_counters::snapshot(false);
         for category in [Serialization, Verification] {
             assert!(end[category as usize] > start[category as usize]);
+        }
+    }
+
+    #[test]
+    fn decimal_checks_canonical_digits_at_the_u64_boundary() {
+        for value in [0, 9, 10, u64::MAX / 10, 10_u64.pow(19), u64::MAX] {
+            assert_eq!(decimal(value.to_string().as_bytes()), Some(value));
+        }
+        for invalid in [
+            "",
+            "-1",
+            "00",
+            "999999999999999999x",
+            "18446744073709551616",
+            "184467440737095516150",
+        ] {
+            assert_eq!(decimal(invalid.as_bytes()), None, "{invalid}");
         }
     }
 

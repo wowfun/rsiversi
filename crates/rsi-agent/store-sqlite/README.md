@@ -236,7 +236,11 @@ order so readers can locate records while skipping unselected bodies. Trusted
 durable Fact reads check the frame length, sequence coordinates and Turn
 ordinal against the committed SQLite index. [Operation counts](../../../fixtures/rsi/parity-bench/ceremony-spec.md)
 include the compact JSON envelope parser for each line attempted, even a
-malformed line. It decodes and admits the sequence, clock and optional watermark.
+malformed line. It admits the sequence, clock and optional watermark as canonical
+unsigned decimal within the full u64 range. Before allocating a decoded
+frame, the reader checks the indexed control length range and physical
+extent. Direct records have a single length. Only normalized claims
+contribute uncertainty to the extent.
 The payload decoder runs separately for selected bodies. Copying already
 encoded payload bytes into an envelope requires no second payload encoding.
 Each applied SQL byte bound and each separate frame or page limit is

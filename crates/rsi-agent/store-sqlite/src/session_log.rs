@@ -551,31 +551,40 @@ fn validate_record_extents(
     controls: &[ControlEntryMeta],
     raw_len: usize,
 ) -> Result<()> {
-    let mut minimum = 0_usize;
-    let mut maximum = 0_usize;
-    for fact in facts {
-        let len = fact.logical_bytes();
+    // The index is at most 16 MiB. Even with a u32 length at every byte,
+    // the full extent (including the compact envelopes) fits in u64.
+    let mut minimum = 0_u64;
+    let mut claim_slack = 0_u64;
+    for &fact in facts {
+        let len = u64::from(fact.0);
         if fact.acceptance_control_seq().is_some() {
             // References replace the claimed content and include two bounded IDs.
-            minimum = minimum.saturating_add(br#"{"k":"f","s":1,"ms":1,"d":{}}"#.len() + 1);
-            maximum = maximum.saturating_add(len.max(2048) + FACT_LINE_OVERHEAD);
+            let shortest = br#"{"k":"f","s":1,"ms":1,"d":{}}"#.len() as u64 + 1;
+            minimum += shortest;
+            claim_slack += len.max(2048) + FACT_LINE_OVERHEAD as u64 - shortest;
         } else {
-            minimum = minimum.saturating_add(len + FACT_LINE_OVERHEAD);
-            maximum = maximum.saturating_add(len + FACT_LINE_OVERHEAD);
+            minimum += len + FACT_LINE_OVERHEAD as u64;
         }
     }
-    for control in controls {
-        let len = control.encoded_bytes();
-        if rsi_counters::observe!(Budgets, len == 0 || len > MAXIMUM_STORE_CONTROL_PAGE_BYTES) {
-            return Err(StoreError::Corrupt(
-                "indexed control exceeds byte bound".into(),
-            ));
-        }
-        let physical = len + control_line_overhead(control.fact_seq());
-        minimum = minimum.saturating_add(physical);
-        maximum = maximum.saturating_add(physical);
+    let mut shortest = u32::MAX;
+    let mut longest = 0;
+    for &control in controls {
+        let len = control.1;
+        shortest = shortest.min(len);
+        longest = longest.max(len);
+        minimum += u64::from(len) + control_line_overhead(control.fact_seq()) as u64;
     }
-    if !(minimum..=maximum).contains(&raw_len) {
+    if !controls.is_empty()
+        && rsi_counters::observe!(
+            Budgets,
+            shortest == 0 || longest as usize > MAXIMUM_STORE_CONTROL_PAGE_BYTES
+        )
+    {
+        return Err(StoreError::Corrupt(
+            "indexed control exceeds byte bound".into(),
+        ));
+    }
+    if !(minimum..=minimum + claim_slack).contains(&(raw_len as u64)) {
         return Err(StoreError::Corrupt(
             "frame raw_len disagrees with indexed entry byte bounds".into(),
         ));
@@ -4207,6 +4216,26 @@ mod frame_tests {
         let ReferencedFact::InputMessageClaimed { turn_id, .. }: ReferencedFact =
             decode_body(escaped.as_bytes()).unwrap();
         assert_eq!(turn_id.as_str(), "t:1");
+    }
+
+    #[test]
+    fn control_extents_check_both_limits_independently_of_total_size() {
+        let max = u32::try_from(MAXIMUM_STORE_CONTROL_PAGE_BYTES).unwrap();
+        for (first, second) in [(1, max), (0, max), (max + 1, 1), (u32::MAX, 0)] {
+            let controls = [ControlEntryMeta(0, first), ControlEntryMeta(10, second)];
+            let raw = (first as usize)
+                .saturating_add(second as usize)
+                .saturating_add(control_line_overhead(0) + control_line_overhead(10));
+            let checked = validate_record_extents(&[], &controls, raw);
+            if first == 1 {
+                checked.unwrap();
+                assert!(validate_record_extents(&[], &controls, raw - 1).is_err());
+                assert!(validate_record_extents(&[], &controls, raw + 1).is_err());
+            } else {
+                assert!(matches!(checked, Err(StoreError::Corrupt(reason))
+                        if reason == "indexed control exceeds byte bound"));
+            }
+        }
     }
 
     #[test]
