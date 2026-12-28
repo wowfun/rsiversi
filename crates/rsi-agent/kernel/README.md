@@ -17,7 +17,9 @@ parent route. Optional `allowed_models` restricts explicit child `model`
 overrides to listed exact `{deployment, model}` routes (an empty list forbids
 explicit overrides; omission leaves model selection unrestricted). A pending wake-up, open turn,
 or active activation counts once for that child. Idle retained
-sessions still count toward the separate durable tree bound. Defaults are the
+sessions still count toward the separate durable tree bound. Roster reads use
+this same live-work rule while projecting descendants. The count can exceed
+the current limit after a settings change. Defaults are the
 protocol depth and maximum descendant count. Lowering limits or tightening
 `allowed_models` leaves existing work and idempotent retries intact.
 Agent and plugin children share the smallest free positive path segment and

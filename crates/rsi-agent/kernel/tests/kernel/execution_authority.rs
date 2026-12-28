@@ -349,9 +349,10 @@ async fn revoked_running_claim_rejects_new_agent_work_but_settles_started_tool()
         fork_turns: ForkTurnSelection::None,
     };
     let roster = kernel.list_agents(&caller).await.unwrap();
-    assert_eq!(roster.len(), 1);
-    assert_eq!(&roster[0].session_id, caller.session_id());
-    assert_eq!(roster[0].parent_session_id, None);
+    assert_eq!(roster.running, 0);
+    assert_eq!(roster.agents.len(), 1);
+    assert_eq!(&roster.agents[0].session_id, caller.session_id());
+    assert_eq!(roster.agents[0].parent_session_id, None);
     gate.revoked.store(true, Ordering::SeqCst);
     assert!(matches!(
         kernel.list_agents(&caller).await,

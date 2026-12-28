@@ -2604,8 +2604,11 @@ async fn inactive_parent_does_not_spin_or_block_its_own_later_wake() {
 
 #[tokio::test]
 async fn sibling_messages_cross_one_tree_but_only_ancestors_can_interrupt() {
-    let store = Arc::new(MemoryStore::new());
-    let kernel = kernel(store.clone()).await;
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
     let worker = kernel.start_workers();
     let (parent, child, _lease) = active_parent_and_child(&kernel).await;
     let sibling_id = SessionId::new("session-review-sibling").unwrap();
@@ -2633,9 +2636,20 @@ async fn sibling_messages_cross_one_tree_but_only_ancestors_can_interrupt() {
         .unwrap();
     assert_eq!(sibling.session_id(), &sibling_id);
     let caller = kernel.agent_caller(&child).unwrap();
+    store.subtree_reads.lock().unwrap().clear();
     let roster = kernel.list_agents(&caller).await.unwrap();
+    assert_eq!(store.subtree_reads.lock().unwrap()[parent.session_id()], 1);
+    assert_eq!(roster.running, 2);
     assert_eq!(
-        roster.iter().map(|row| &row.session_id).collect::<Vec<_>>(),
+        roster.limit,
+        rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES - 1
+    );
+    assert_eq!(
+        roster
+            .agents
+            .iter()
+            .map(|row| &row.session_id)
+            .collect::<Vec<_>>(),
         [parent.session_id(), child.session_id(), &sibling_id]
     );
     let send = |target: &SessionId| SendAgentMessage {

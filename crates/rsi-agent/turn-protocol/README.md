@@ -445,7 +445,9 @@ through normal mailbox admission after plugin setup.
 
 The [Agent Tools](../tools/README.md) share this seam with mailbox admission
 and reconnectable observation. A child may start fresh or inherit a sealed
-Step prefix. A roster read grants no authority. Sending to another member of
+Step prefix. The path-ordered roster reports the live descendant count from
+its own tree snapshot and the current shared delegation limit. A roster read
+grants no authority or capacity reservation. Sending to another member of
 the same tree resolves steering or waking atomically under the recipient's
 submission admission. Interrupt requires an exact live strict ancestor and
 addresses only the selected target's current Turn.

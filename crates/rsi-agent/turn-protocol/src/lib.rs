@@ -651,6 +651,17 @@ pub struct AgentNode {
     pub state: AgentNodeState,
 }
 
+/// One tree observation with the current shared delegation limit.
+#[derive(Debug)]
+pub struct AgentRoster {
+    /// Root and all descendants, ordered by tree path.
+    pub agents: Vec<AgentNode>,
+    /// Descendants occupying capacity, including those with a pending wake.
+    pub running: usize,
+    /// Configured live descendant limit for new delegations.
+    pub limit: usize,
+}
+
 /// Result of waiting for input at the caller's next Step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentWaitResult {
@@ -1128,7 +1139,7 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
         ))
     }
     /// Lists the caller's complete Agent tree in path order.
-    async fn list_agents(&self, _caller: &AgentCallerAuthority) -> Result<Vec<AgentNode>> {
+    async fn list_agents(&self, _caller: &AgentCallerAuthority) -> Result<AgentRoster> {
         Err(TurnError::Invalid(
             "this Turn service does not support Agent listing".into(),
         ))

@@ -3,6 +3,7 @@ use super::*;
 use rsi_agent_session_protocol::{
     AgentMessageSourceKind, CancelReason, MessageDelivery, SessionPermission,
 };
+use rsi_agent_turn_protocol::AgentRoster;
 
 impl AgentKernel {
     pub(super) async fn append_session_control_retaining_cas(
@@ -643,7 +644,7 @@ impl TurnService for AgentKernel {
         .await
     }
 
-    async fn list_agents(&self, caller: &AgentCallerAuthority) -> TurnResult<Vec<AgentNode>> {
+    async fn list_agents(&self, caller: &AgentCallerAuthority) -> TurnResult<AgentRoster> {
         let _execution = self.admit_agent_read(caller)?;
         let snapshot = self
             .inner
@@ -651,6 +652,16 @@ impl TurnService for AgentKernel {
             .read_agent_subtree_snapshot(caller.header().agent_root_id())
             .await
             .map_err(turn_store_error)?;
+        let limit = match self.inner.subagents.as_deref() {
+            Some(scope) => {
+                let saved = scope
+                    .get()
+                    .map_err(|error| TurnError::Invariant(error.to_string()))?;
+                usize::deserialize(&saved.value["max_live"])
+                    .map_err(|error| TurnError::Invariant(error.to_string()))?
+            }
+            None => SubagentLimits::DURABLE.max_live,
+        };
         let _execution = self.admit_agent_read(caller)?;
         let row = |status: rsi_agent_store_protocol::StoreAgentSessionStatus,
                    parent_session_id,
@@ -668,9 +679,11 @@ impl TurnService for AgentKernel {
             path,
             task_name,
         };
-        let mut nodes = Vec::with_capacity(snapshot.descendants.len() + 1);
-        nodes.push(row(snapshot.session, None, AgentPath::root(), None));
-        nodes.extend(snapshot.descendants.into_iter().map(|child| {
+        let mut running = 0;
+        let mut agents = Vec::with_capacity(snapshot.descendants.len() + 1);
+        agents.push(row(snapshot.session, None, AgentPath::root(), None));
+        agents.extend(snapshot.descendants.into_iter().map(|child| {
+            running += usize::from(super::observation::has_live_work(&child.status));
             row(
                 child.status,
                 Some(child.parent_session_id),
@@ -678,8 +691,12 @@ impl TurnService for AgentKernel {
                 Some(child.task_name),
             )
         }));
-        nodes.sort_unstable_by(|left, right| left.path.cmp(&right.path));
-        Ok(nodes)
+        agents.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        Ok(AgentRoster {
+            agents,
+            running,
+            limit,
+        })
     }
 
     async fn wait_agent(

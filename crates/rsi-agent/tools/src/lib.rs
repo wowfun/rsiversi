@@ -255,7 +255,7 @@ fn registrations(
         (
             NativeTool::List,
             "list_agents",
-            "List this tree, including its root and yourself. Use a listed Session ID as target.",
+            "List this tree, including its root and yourself. Use a listed Session ID as target. Shared child capacity excludes the root. Do not spawn while running is at or above limit.",
             json!({"type":"object","properties":{},"additionalProperties":false}),
             30_000,
         ),
@@ -472,7 +472,12 @@ impl NativeExecutor {
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let _: ListArguments = parse(arguments)?;
         match self.turns.list_agents(caller).await {
-            Ok(nodes) => tool_ok(json!({"agents":nodes,"self":caller.session_id()})),
+            Ok(roster) => tool_ok(json!({
+                "agents":roster.agents,
+                "self":caller.session_id(),
+                "running":roster.running,
+                "limit":roster.limit,
+            })),
             Err(error) => tool_error("list_failed", error.to_string()),
         }
     }

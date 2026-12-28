@@ -12,7 +12,8 @@ and scheduling belong to the [Turn service](../turn-protocol/README.md).
 - `list_subagent_models` reports the producing selection and one ordered
   page of configured routes. If more exist, pass the last route as `after`.
 - `list_agents` lists the root and descendants of the caller's tree, including itself.
-  Address a listed Agent by its exact Session ID.
+  Address a listed Agent by its exact Session ID. `running` and `limit` report
+  [shared child capacity](../kernel/README.md) excluding the root.
 - `send_message` steers another member of the same tree or wakes it when idle.
 - `interrupt_agent` cancels the current Turn of a strict descendant.
 - `wait_agent` waits for new input at the caller's next Step and returns
