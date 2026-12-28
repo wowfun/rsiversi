@@ -134,7 +134,9 @@ test("Models uses one ordered status read for distinct credential addresses and 
   await setup.refreshProviderSettings();
   assert.deepEqual(calls[1], [slots[0], other]);
   assert.equal(setup.store.getSnapshot().providersSnapshot.deployments.length,3);
-  assert.deepEqual(setup.store.getSnapshot().credentialByKey,{});
+  assert.deepEqual(setup.store.getSnapshot().credentialByKey,{
+    "openai:slot-0":undefined, "deepseek:slot-0":undefined,
+  });
   entries = [];
   await setup.refreshProviderSettings();
   assert.deepEqual(calls[2], [{provider:"deepseek",slot:"default"}]);

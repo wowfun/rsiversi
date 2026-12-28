@@ -315,7 +315,8 @@ export interface SetupModelState {
   busyOperation: string | null;
   allowed: boolean;
   providersSnapshot: ProvidersSnapshotWire | null;
-  credentialByKey: Record<string, CredentialStatusWire>;
+  /** A page address with no result is distinct from an address the page never requested. */
+  credentialByKey: Record<string, CredentialStatusWire | undefined>;
   catalogLoaded: boolean;
   configuredModels: ModelRefWire[];
   modelDisplayNames: Record<string, string>;
@@ -757,7 +758,7 @@ export class SetupController {
       const allowed = await this.#readModelChoices(signal);
       if (signal.aborted) return;
       let providersSnapshot: ProvidersSnapshotWire | null = null;
-      const credentialByKey: Record<string, CredentialStatusWire> = {};
+      const credentialByKey: SetupModelState["credentialByKey"] = {};
       if (allowed) {
         if (speculativelyReading) {
           const outcome = await speculativelyReading;
@@ -767,12 +768,7 @@ export class SetupController {
           providersSnapshot = await readProviders();
         }
         if (signal.aborted) return;
-        this.store.setState(s => ({
-          ...s,
-          loading: false,
-          allowed,
-          providersSnapshot,
-        }));
+        this.store.setState(s => ({...s, providersSnapshot}));
         const targets = new Map<string, CredentialTarget>();
         for (const entry of providersSnapshot.deployments) {
           const slot = providerSlot(entry);
@@ -780,10 +776,8 @@ export class SetupController {
         }
         if (!targets.size) targets.set("deepseek:default", {provider:"deepseek", slot:"default"});
         const statuses = await this.#readCredentialStatuses([...targets.values()], signal).catch(() => null);
-        if (statuses) {
-          let index = 0;
-          for (const key of targets.keys()) credentialByKey[key] = statuses[index++]!;
-        }
+        let index = 0;
+        for (const key of targets.keys()) credentialByKey[key] = statuses?.[index++];
       }
 
       if (signal.aborted) return;
@@ -824,12 +818,7 @@ export class SetupController {
     const status = await this.readCredentialStatus(provider, slot, signal);
     if (signal.aborted) return;
     const key = credentialMapKey(provider, slot);
-    this.store.setState(s => {
-      const credentialByKey = {...s.credentialByKey};
-      if (status) credentialByKey[key] = status;
-      else delete credentialByKey[key];
-      return {...s, credentialByKey};
-    });
+    this.store.setState(s => ({...s, credentialByKey:{...s.credentialByKey, [key]:status}}));
   }
 
   saveCredential(provider: ProviderKind, slot: string, secret: string): Promise<boolean> {

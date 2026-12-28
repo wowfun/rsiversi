@@ -79,6 +79,11 @@ function makeField(
   return wrap;
 }
 
+function forgetKeyLookup(draft: ProviderEditorDraft): void {
+  draft.lookup?.controller.abort();
+  delete draft.lookup;
+}
+
 function wipeDraftSecret(draft: ProviderEditorDraft | null): void {
   if (!draft) return;
   if (draft.keyField) {
@@ -88,7 +93,7 @@ function wipeDraftSecret(draft: ProviderEditorDraft | null): void {
   draft.keyRevealed = false;
   draft.keyEditMode = "readOnly";
   draft.pendingKeyRemoval = false;
-  delete draft.lookup;
+  forgetKeyLookup(draft);
 }
 
 function hasWritableStoredKey(status?: CredentialStatusWire): boolean {
@@ -166,6 +171,7 @@ export function createModelsSettingsController(
   let livePanel: HTMLElement | null = null;
   let liveEditor: {
     owner: ProviderEditorDraft;
+    renderKeyWidget: () => void;
     renderModelRows: () => void;
     syncDiscoveryUi: () => void;
     discoverBtn: HTMLButtonElement;
@@ -791,6 +797,7 @@ export function createModelsSettingsController(
       localValidationError = null;
       abortDiscovery();
       if (d.customRoute && !d.baseDefinition) {
+        forgetKeyLookup(d);
         replaceDraft(switchCustomRouteProtocol(d, nextProvider));
         opts.rerender();
         return;
@@ -860,9 +867,9 @@ export function createModelsSettingsController(
       secretInput.autocomplete = "new-password";
       secretInput.spellcheck = false;
 
-      const knownKey = () => setupSnap.credentialByKey[credentialMapKey(d.provider, d.slot)];
-      const currentKeyStatus = () =>
-        knownKey() ?? (d.lookup?.slot === d.slot ? d.lookup.status : undefined);
+      const keyAddress = () => credentialMapKey(d.provider, d.slot);
+      const coveredByPage = () => Object.hasOwn(setupSnap.credentialByKey, keyAddress());
+      const currentKeyStatus = () => coveredByPage() ? setupSnap.credentialByKey[keyAddress()] : d.lookup?.status;
 
       // Help button & status hint host for API key field
       const keyFieldWrap = doc.createElement("div");
@@ -1120,19 +1127,15 @@ export function createModelsSettingsController(
         return key;
       };
 
-      const checkKey = async () => {
-        const { provider, slot } = d;
-        if (knownKey() || (d.lookup?.slot === slot && d.lookup.status)) return;
-        const lookup: NonNullable<ProviderEditorDraft["lookup"]> = { slot, status: undefined };
+      const checkKey = () => {
+        if (coveredByPage() || d.lookup) return;
+        const lookup: NonNullable<ProviderEditorDraft["lookup"]> = {controller:new AbortController()};
         d.lookup = lookup;
-        const status = await controller.setup.readCredentialStatus(provider, slot, lifetime.signal);
-        if (lifetime.signal.aborted) {
-          if (d.lookup === lookup) delete d.lookup;
-          return;
-        }
-        if (d.lookup !== lookup) return;
-        lookup.status = status;
-        if (d.slot === slot) renderKeyWidget();
+        void controller.setup.readCredentialStatus(d.provider, d.slot, lookup.controller.signal).then(status => {
+          if (d.lookup !== lookup) return;
+          lookup.status = status;
+          if (liveEditor?.owner === d) liveEditor.renderKeyWidget();
+        });
       };
 
       // Build shared field controls (placed differently for custom add vs catalog/edit)
@@ -1202,13 +1205,13 @@ export function createModelsSettingsController(
           d.slot = nextSlot;
           d.pendingKeyRemoval = false;
           if (!secretInput.value) d.keyEditMode = "readOnly";
-          if (d.lookup && d.lookup.slot !== nextSlot) delete d.lookup;
+          forgetKeyLookup(d);
         }
         renderKeyWidget();
       }, listeners);
       slotInput.addEventListener("change", () => {
         slotInput.value = d.slot;
-        void checkKey();
+        checkKey();
       }, listeners);
 
       let protocolOrPathField: HTMLElement | undefined;
@@ -1277,7 +1280,7 @@ export function createModelsSettingsController(
 
       // API Key field (primary first field for catalog/edit; third block for custom add)
       renderKeyWidget();
-      if (!setupSnap.loading && !knownKey() && (!d.lookup || d.lookup.slot !== d.slot)) void checkKey();
+      if (!setupSnap.loading) checkKey();
       editorEl.append(keyFieldWrap);
 
       // Models FoldSection
@@ -1466,6 +1469,7 @@ export function createModelsSettingsController(
 
       liveEditor = {
         owner: d,
+        renderKeyWidget,
         renderModelRows: () => renderModelRows(),
         syncDiscoveryUi: () => updateDiscoverState?.(),
         discoverBtn,

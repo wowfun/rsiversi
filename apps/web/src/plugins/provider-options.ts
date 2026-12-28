@@ -71,7 +71,7 @@ export interface RetryDraft {
 export interface ProviderEditorDraft {
   openedAt: string;
   keyField?: HTMLInputElement;
-  lookup?: { slot: string; status: CredentialStatusWire | undefined };
+  lookup?: { controller: AbortController; status?: CredentialStatusWire };
   baseDefinition: ManagedProviderWire | null;
   provider: ProviderKind;
   customRoute: boolean;

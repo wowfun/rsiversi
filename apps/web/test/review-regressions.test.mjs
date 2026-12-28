@@ -273,6 +273,71 @@ test("Settings can retry a failed import on the next visit", async () => {
   assert.equal(loads, 2);
 });
 
+test("the first Models editor shares the pending page status read and leaves failed status unknown", async () => {
+  setLocale("en");
+  const { doc, root } = createTestDom();
+  const panel = doc.createElement("div");
+  root.append(panel);
+  const checks = [];
+  const pending = Promise.withResolvers();
+  const personal = Promise.withResolvers();
+  let signal;
+  const setup = new SetupController({async call(path, req, current) {
+    if (path.includes("configuration/status")) return {allowed:true};
+    if (path.includes("models/list")) return {models:[],has_more:false};
+    if (path.includes("settings/read")) return null;
+    if (path.includes("providers/read")) return {desired_revision:"1", deployments:[]};
+    if (path.includes("provider-credentials/status")) {
+      checks.push(req);
+      if (req[0].slot !== "default") {
+        signal = current;
+        return personal.promise;
+      }
+      return pending.promise;
+    }
+    throw Error(path);
+  }});
+  let dispose;
+  const rerender = () => {
+    dispose?.(false);
+    panel.replaceChildren();
+    dispose = editor.render(panel);
+  };
+  const editor = createModelsSettingsController(doc, {setup}, new SlotRegistry(), {}, {
+    rerender, focusSelectedTab() {}, dialogHost:() => root,
+  });
+  setup.store.subscribe(rerender);
+  const page = setup.refreshProviderSettings();
+  await new Promise(setImmediate);
+  const address = [{provider:"deepseek",slot:"default"}];
+  assert.ok(panel.querySelector("#rsi-prov-secret"));
+  assert.deepEqual(checks,[address]);
+  pending.reject(Error("offline"));
+  await page;
+  rerender();
+  assert.deepEqual(checks,[address]);
+  assert.equal(panel.querySelector("#rsi-prov-key-hint").textContent,"");
+  const changeSlot = value => {
+    const slot = panel.querySelector("#rsi-prov-slot");
+    slot.value = value;
+    slot.dispatchEvent({type:"input"});
+    slot.dispatchEvent({type:"change"});
+  };
+  changeSlot("personal");
+  rerender();
+  assert.equal(signal.aborted,false);
+  personal.resolve([{availability:{kind:"configured",source:{kind:"environment",variable:"MY_KEY"}},editable:true}]);
+  await new Promise(setImmediate);
+  assert.match(panel.querySelector("#rsi-prov-key-hint").textContent,/MY_KEY/);
+  assert.deepEqual(checks,[address,[{provider:"deepseek",slot:"personal"}]]);
+  changeSlot("other");
+  const previous = signal;
+  changeSlot("new");
+  assert.equal(previous.aborted,true);
+  dispose(true);
+  assert.equal(signal.aborted,true);
+});
+
 test("finding #27: refused provider save re-enables Models editor and resets Applying label", async () => {
   setLocale("en");
   const { doc, root } = createTestDom();

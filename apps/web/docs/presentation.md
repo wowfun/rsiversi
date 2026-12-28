@@ -2557,13 +2557,15 @@ a custom wire mapping. The default route has more space than its shorter effort
 choice, and long labels end with an ellipsis. Selects show keyboard focus
 and a dropdown mark under the workbench content security policy.
 The page reads the provider deployments and requests credential status once for the
-distinct provider and slot pairs on the page. An empty list opens the DeepSeek
-setup card with its default slot while keeping the full-width add action
+distinct provider and slot pairs on the page. Editors can open while the batch
+is pending. They share that read even on first setup or when the status service
+fails. Reloading the page checks those addresses again. An empty list opens
+the DeepSeek setup card with its default slot and keeps the full-width add action
 available below it. With configured providers, editing a row
 expands its editor in place on the module surface while hiding that row's Edit
 button, and opening the add card switches between built-in providers and a
-custom model API through a segmented control that keeps visited panels mounted
-so drafts survive mode switches and locks switching while a write or model fetch
+custom model API through a segmented control that keeps drafts across mode
+switches and locks switching while a write or model fetch
 is in flight. A failed status read leaves the provider list usable and does not
 assert that a key is missing. A confirmed credential change takes precedence
 over an earlier status read.
@@ -2572,9 +2574,11 @@ Every provider editor names the key slot it will use inside Advanced settings
 empty name selects `default`. Status, key storage, staged key removal, model
 discovery and the saved provider all use that same name. Typing changes the
 displayed status immediately. Leaving the field checks an unknown name once.
-The result belongs to the edited address. A check updates the field and its
-actions in place. It neither adds typed names to the list of configured
-credentials nor restarts unrelated controls. A result for an old address cannot
+The result belongs to the edited address. A check follows that draft through
+refreshes and updates the live field and its actions in place. Changing the
+address or discarding the draft cancels the check. It neither adds typed
+names to the list of configured credentials nor restarts unrelated controls.
+A result for an old address cannot
 replace the current status. When a writable saved key exists, the API key row
 shows a masked preview with Replace and Clear icon actions; replacing opens a
 password field with a reveal toggle for non-empty drafts and clearing stages
