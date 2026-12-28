@@ -395,8 +395,10 @@ keeps the user's current sidebar choice.
 
 The primary sidebar defaults to 280 CSS pixels. Its divider resizes the
 expanded column from 264 to 420 pixels by drag, arrow keys, Home and End.
-Paint the separator inside that width so the scroll area keeps its full
-width and both margins stay equal at each display density.
+On the Web, paint the resize handle's hairline just inside that width,
+preserving equal scroll-area margins and at least one physical pixel at
+every density. The Desktop window bar layout keeps its rounded main pane
+free of a permanent divider line.
 Remember the user's expanded width on this browser after a completed drag
 or keyboard adjustment. Returning to 280 clears the preference. Opening
 the workbench, moving the pointer, changing panels and resizing the window
@@ -545,7 +547,8 @@ is hidden. Use the menu tint over a 40px blurred backdrop. Use an opaque
 surface when transparency is reduced, contrast is increased or backdrop
 filtering is unavailable. Sidebar
 panel launchers and `More` menu rows use full-width 32 and 34 CSS
-pixel rows with a fine pointer. Touch rows, pin and unpin offer at least
+pixel rows with a fine pointer. A pin in More has its own 34px square
+target. Touch rows, pin and unpin offer at least
 44 CSS pixels in each dimension. Neither action overlaps the
 launcher beside it or the rows above and below.
 More in the sidebar, the conversation view bar and the inspector guide opens

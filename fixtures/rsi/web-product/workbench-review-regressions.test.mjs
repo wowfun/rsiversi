@@ -7088,6 +7088,9 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await page.emulateMedia({contrast:"no-preference"});
     const labelColor = await schedule.evaluate(el => getComputedStyle(el).color);
     assert(colorContrast(labelColor, menuFill) >= 4.5, labelColor + ' on ' + menuFill);
+    const pinBounds = await pin.boundingBox();
+    assert.equal(pinBounds.width, touch ? 44 : 34);
+    assert.equal(pinBounds.width, pinBounds.height);
     assert((await groupLine.boundingBox()).height >= 1, 'the separator must paint at 1x');
     await pin.press('Home');
     assert.equal(await pin.getAttribute('aria-label'), locale === 'en'

@@ -437,7 +437,6 @@ pre,
   position: relative;
   background: var(--rsi-sidebar);
 }
-.rsi-window-bar + .rsi-workbench-panes .rsi-pane-left { box-shadow: none; }
 .rsi-window-bar + .rsi-workbench-panes > .rsi-pane-main {
   background: var(--rsi-bg);
   border-radius: 16px 16px 0 0;
@@ -473,7 +472,6 @@ pre,
   gap: 10px;
   padding: 12px;
   background: var(--rsi-sidebar);
-  box-shadow: inset -0.5px 0 var(--rsi-border-l3);
   overflow-x: clip;
   overflow-y: auto;
   --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l2);
@@ -1321,6 +1319,16 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   cursor: col-resize;
   touch-action: none;
 }
+.rsi-sidebar-divider::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  right: 50%;
+  border-right: .5px solid var(--rsi-border-l3);
+}
+.rsi-pane-left[data-animating] + .rsi-sidebar-divider::before,
+.rsi-window-bar + .rsi-workbench-panes .rsi-sidebar-divider::before { content: none; }
 :is(.rsi-sidebar-divider, .rsi-inspector-divider):is(:hover, :focus-visible, :active)::after {
   content: "";
   display: block;
@@ -2473,7 +2481,6 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   .rsi-pane-left.is-drawer {
     left: 0;
     max-width: max(0px, 100vw - 48px);
-    box-shadow: none;
   }
   .rsi-pane-left.is-drawer[inert] {
     visibility: hidden;
@@ -3637,6 +3644,7 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
 }
 .rsi-panel-choices [data-panel-pin] {
   flex: none;
+  width: 34px;
   justify-content: center;
 }
 @media (pointer: coarse) {
@@ -4390,7 +4398,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     gap: 0;
     padding-inline: 3px 0;
   }
-  .rsi-pane-left.is-rail { width: 61px; padding-inline: 8px; box-shadow: none; }
+  .rsi-pane-left.is-rail { width: 61px; padding-inline: 8px; }
   .rsi-pane-left.is-rail.is-sliding > * { animation: none; }
   .rsi-pane-left.is-rail :is(button.rsi-new-session, .rsi-panel-list > button, .rsi-panel-list > .rsi-panel-row > button) {
     width: 45px;
