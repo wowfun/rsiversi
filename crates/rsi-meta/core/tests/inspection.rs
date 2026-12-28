@@ -79,6 +79,37 @@ impl PluginFactory for Failed {
 }
 
 #[tokio::test]
+async fn member_wakeup_coalesces_selected_fibers_and_ignores_siblings() {
+    use futures_util::FutureExt;
+
+    let runtime = Runtime::default();
+    let changes = Arc::new(tokio::sync::Notify::new());
+    let factory = ResolvedFactory::linked(
+        "test.inspect",
+        "revision",
+        UpdateMode::Replayable,
+        Arc::new(Failed),
+    );
+    let prepare = || {
+        runtime
+            .prepare(factory.clone(), Value::Null)
+            .unwrap()
+            .notify_on_change(&changes)
+    };
+    let first = runtime.root().apply_prepared(prepare()).await.unwrap();
+    let second = runtime.root().apply_prepared(prepare()).await.unwrap();
+    assert!(changes.notified().now_or_never().is_some());
+    let sibling = runtime.root().apply(factory, Value::Null).await.unwrap();
+    assert!(sibling.dispose().await.is_clean());
+    assert!(changes.notified().now_or_never().is_none());
+    for member in [first, second] {
+        assert!(member.dispose().await.is_clean());
+        assert!(changes.notified().now_or_never().is_some());
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn inspection_is_bounded_redacted_and_pages_live_membership() {
     let runtime = Runtime::default();
     let factory = ResolvedFactory::linked(

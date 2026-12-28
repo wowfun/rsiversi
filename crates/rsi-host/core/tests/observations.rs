@@ -71,6 +71,7 @@ plugin = "probe"
     assert_eq!(status.watcher(), WatcherHealth::Inactive);
     assert_eq!(status.observed().len(), 1);
 
+    tokio::task::yield_now().await;
     let changes = running.subscribe_profile();
     let supply = probe
         .0
@@ -79,6 +80,8 @@ plugin = "probe"
         .provide_local::<Probe>(Arc::new(()))
         .unwrap();
     rsi_counters::snapshot(true);
+    // Let a background observation run before measuring the explicit read.
+    tokio::task::yield_now().await;
     let observed = running.profile_status();
     let reads = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
     assert!(supply.dispose().await.is_clean());

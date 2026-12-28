@@ -17,10 +17,9 @@ Reading live status returns the snapshot produced by that observation. During
 convergence it returns the last published status. Reading unchanged observations
 retains their revision and leaves subscribers asleep.
 
-The controller listens for coalesced Runtime changes. A change outside the
-current membership leaves the published observation intact, without locking
-any child. A changed member triggers one aggregate observation of the current
-membership. Updates during that observation remain visible to the next reader.
+The controller wakes for coalesced changes to its own member Fibers.
+Unrelated Runtime changes leave both the worker and subscribers asleep.
+A changed member triggers one aggregate observation of the current membership. Updates during that observation remain visible to the next reader.
 Each observation reads each active child's published lifecycle and acknowledges
 that exact publication together. Deciding which children to keep or restore
 only reads that lifecycle and never acknowledges a status update. A watcher
@@ -363,8 +362,8 @@ diagnostics. Plugin-supplied error text is intended for the local operator.
 Observed child state is a Profile-owned lifecycle category: `Failed` deliberately
 does not carry the Runtime/plugin failure string, while `Pending` retains only
 Meta's already-bounded dependency report.
-Repeated status reads share the last published instance list while the Runtime
-has no new changes. A synchronous read after invalidation refreshes the
+Repeated status reads share the last published instance list while the Profile
+has no changed members. A synchronous read after invalidation refreshes the
 observed children. The child watches remain authoritative for subscribers.
 The controller installs child watch receivers synchronously and refreshes the
 current snapshots before awaiting them, so a transition between graph capture

@@ -196,6 +196,7 @@ struct Fiber {
     cleanup_phase: Mutex<CleanupPhase>,
     data: Mutex<FiberData>,
     watch: watch::Sender<FiberSnapshot>,
+    notify: Option<Arc<Notify>>,
 }
 
 struct FiberData {
@@ -608,6 +609,7 @@ impl Runtime {
             desired,
             attempt,
             fiber_reservation,
+            notify,
         } = prepared;
         if !runtime.ptr_eq(&Arc::downgrade(&self.inner)) {
             return Err(MetaError::PreparedForDifferentRuntime);
@@ -667,6 +669,7 @@ impl Runtime {
                 active: None,
             }),
             watch,
+            notify,
         });
 
         let (ticket, spawn) = {

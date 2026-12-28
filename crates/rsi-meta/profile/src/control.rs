@@ -50,9 +50,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
-#[cfg(not(target_family = "wasm"))]
-use tokio::sync::Notify;
-use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(not(target_family = "wasm"))]
@@ -783,10 +781,10 @@ struct BoundLeaf {
 }
 
 impl BoundLeaf {
-    async fn activate(&self, resolved: &ResolvedLeaf) -> Result<FiberHandle> {
+    async fn activate(&self, resolved: &ResolvedLeaf, notify: &Arc<Notify>) -> Result<FiberHandle> {
         let prepared = prepare_leaf(resolved, self.context.runtime(), None).await?;
         self.context
-            .apply_prepared(prepared)
+            .apply_prepared(prepared.notify_on_change(notify))
             .await
             .map_err(|error| {
                 ProfileFailureKind::with_diagnostic(error, |reason| ProfileError::Application {
@@ -819,6 +817,7 @@ struct Controller {
     command_stop: CancellationToken,
     state: Mutex<Option<ControllerState>>,
     reload_lock: AsyncMutex<()>,
+    member_changed: Arc<Notify>,
     status_tx: watch::Sender<ProfileStatus>,
     #[cfg(not(target_family = "wasm"))]
     dirty: AtomicBool,
@@ -875,6 +874,7 @@ impl Controller {
             command_stop: CancellationToken::new(),
             state: Mutex::new(None),
             reload_lock: AsyncMutex::new(()),
+            member_changed: Arc::default(),
             status_tx,
             #[cfg(not(target_family = "wasm"))]
             dirty: AtomicBool::new(false),
@@ -928,9 +928,7 @@ impl Controller {
             .install(context, target.clone())
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let failure = Self::converge_once(&mut active, candidate, true)
-            .await
-            .err();
+        let failure = self.converge_once(&mut active, candidate, true).await.err();
         match failure {
             Some(error) => {
                 self.complete_partial(1, target, active, watch_plan, false, error);
@@ -1046,7 +1044,10 @@ impl Controller {
             watch_plan.clone()
         };
         let mut active = self.begin_convergence(&candidate.target);
-        match Self::converge_once(&mut active, candidate, !replacement).await {
+        match self
+            .converge_once(&mut active, candidate, !replacement)
+            .await
+        {
             Ok(target) => {
                 let status = self.complete_applied(
                     revision,
@@ -1093,7 +1094,7 @@ impl Controller {
     ) -> Result<ReloadOutcome> {
         let error_kind = error.kind;
         let error = bound_message(error.message, self.limits.maximum_diagnostic_bytes);
-        match Self::converge_once(&mut active, rollback.bound, false).await {
+        match self.converge_once(&mut active, rollback.bound, false).await {
             Ok(_) => {
                 // Compensation restores the prior bindings and health. Preserve
                 // converged_target: a failed candidate never becomes a completed target.
@@ -1242,6 +1243,7 @@ impl Controller {
     }
 
     async fn converge_once(
+        &self,
         active: &mut Vec<ActiveLeaf>,
         candidate: BoundTarget,
         keep_successful: bool,
@@ -1305,7 +1307,10 @@ impl Controller {
                 position += 1;
                 continue;
             }
-            let handle = match candidate.leaves[index].activate(resolved).await {
+            let handle = match candidate.leaves[index]
+                .activate(resolved, &self.member_changed)
+                .await
+            {
                 Ok(handle) => handle,
                 Err(error) if keep_successful => {
                     failure.get_or_insert(error.into());
@@ -1697,18 +1702,11 @@ impl Controller {
         }
     }
 
-    async fn refresh_loop(
-        &self,
-        mut changes: rsi_meta::RuntimeChanges,
-        mut stop: watch::Receiver<bool>,
-    ) {
+    async fn refresh_loop(&self, mut stop: watch::Receiver<bool>) {
         loop {
             tokio::select! { biased;
                 _ = stop.changed() => return,
-                change = changes.changed() => {
-                    if change.is_err() { return; }
-                    self.refresh_observed();
-                }
+                () = self.member_changed.notified() => { self.refresh_observed(); }
             }
         }
     }
@@ -1880,7 +1878,6 @@ impl PluginFactory for ProfileFactory {
             .context()
             .provide_local::<ProfileControlContract>(service)?;
 
-        let changes = plan.context().runtime().subscribe();
         control
             .start_initial(plan.context().clone(), candidate)
             .await?;
@@ -1916,7 +1913,7 @@ impl PluginFactory for ProfileFactory {
         handles.push(control.execution.spawn({
             let control = Arc::clone(&control);
             let stop = tasks.stop.subscribe();
-            async move { control.refresh_loop(changes, stop).await }
+            async move { control.refresh_loop(stop).await }
         }));
         *tasks.handles.lock().expect("Profile task owner poisoned") = Some(handles);
         Ok(())

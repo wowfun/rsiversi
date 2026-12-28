@@ -22,6 +22,19 @@ pub struct PreparedPlugin {
     pub(super) desired: DesiredConfig,
     pub(super) attempt: PreparedAttempt,
     pub(super) fiber_reservation: FiberReservation,
+    pub(super) notify: Option<Arc<Notify>>,
+}
+
+impl PreparedPlugin {
+    /// Wake a composing owner after this Fiber publishes a lifecycle change.
+    ///
+    /// Several prepared plugins can share one wakeup. It coalesces changes,
+    /// so read each member's latest snapshot after waking.
+    #[must_use]
+    pub fn notify_on_change(mut self, notify: &Arc<Notify>) -> Self {
+        self.notify = Some(Arc::clone(notify));
+        self
+    }
 }
 
 impl fmt::Debug for PreparedPlugin {
@@ -320,6 +333,7 @@ impl Runtime {
             desired,
             attempt,
             fiber_reservation,
+            notify: None,
         })
     }
 

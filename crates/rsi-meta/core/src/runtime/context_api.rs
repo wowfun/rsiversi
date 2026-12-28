@@ -828,6 +828,9 @@ impl Fiber {
                 .revision
                 .send_modify(|revision| *revision = revision.saturating_add(1));
         }
+        if let Some(notify) = &self.notify {
+            notify.notify_one();
+        }
     }
 }
 
