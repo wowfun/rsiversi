@@ -376,7 +376,6 @@ export function openWorkspacePicker(
     let truncatedEl: HTMLDivElement | undefined;
     let errorEl: HTMLDivElement | undefined;
     let pathInput: HTMLInputElement | undefined;
-    let editZoneBtn: HTMLButtonElement | undefined;
 
     const live = () => dialog.open && scope.isConnected;
     const needsTarget = () => !picking && location.value === "ssh" && !sshTarget.value;
@@ -455,7 +454,7 @@ export function openWorkspacePicker(
         if (opts.closeEditor) {
           pathDraft = null;
           render();
-          if (doc.activeElement === doc.body) editZoneBtn?.focus();
+          if (doc.activeElement === doc.body) editZoneBtn.focus();
           return;
         }
         errorMessage = null;
@@ -545,11 +544,14 @@ export function openWorkspacePicker(
       if (shouldRestoreFocus || doc.activeElement === doc.body) focusSelectedRow();
       void scan.then(next => {
         if (seq !== requestSeq || !live()) return;
-        const hadRowFocus = Boolean(millerRow?.contains(doc.activeElement));
         childListing = next;
         finishLoading();
-        render();
-        if (hadRowFocus || doc.activeElement === doc.body) focusSelectedRow();
+        // Selecting the parent row already mounted its column and divider.
+        // The still-current scan only adds children to their right.
+        renderCrumbBar();
+        millerRow?.append(buildColumn(next, null, null, advanceEntry));
+        renderChrome();
+        if (doc.activeElement === doc.body) focusSelectedRow();
         if (millerRow) millerRow.scrollLeft = millerRow.scrollWidth;
       }, reason => {
         if (seq !== requestSeq || !live()) return;
@@ -557,7 +559,7 @@ export function openWorkspacePicker(
         errorMessage = failureText(reason);
         selectedEntry = null;
         render();
-        if (doc.activeElement === doc.body) editZoneBtn?.focus();
+        if (doc.activeElement === doc.body) editZoneBtn.focus();
       });
     }
 
@@ -574,7 +576,7 @@ export function openWorkspacePicker(
       errorMessage = null;
       if (childListing === null) selectedEntry = null;
       render();
-      if (refocusZone) editZoneBtn?.focus();
+      if (refocusZone) editZoneBtn.focus();
       if (parentListing === null && location.value === "local") navigate();
     }
 
@@ -652,83 +654,91 @@ export function openWorkspacePicker(
       return col;
     }
 
+    const trail = doc.createElement("span");
+    trail.className = "rsi-directory-trail";
+    trail.setAttribute("role", "navigation");
+    trail.setAttribute("aria-label", t("workspace.path"));
+    const links = doc.createElement("span");
+    links.className = "rsi-dir-crumbs";
+    trail.append(links);
+    const editZoneBtn = doc.createElement("button");
+    editZoneBtn.type = "button";
+    editZoneBtn.className = "rsi-dir-edit-zone";
+    editZoneBtn.setAttribute("aria-label", t("workspace.editPath"));
+    editZoneBtn.title = t("workspace.editPath");
+    const pencil = icon(doc, "edit-outline");
+    pencil.classList.add("rsi-dir-edit-glyph");
+    editZoneBtn.append(pencil);
+    editZoneBtn.onclick = () => {
+      supersede();
+      finishLoading();
+      previewSuspended = false;
+      if (!parentListing) {
+        pathDraft = manualTypedPath ?? "";
+      } else {
+        const base = selectedEntry?.path ?? parentListing.path;
+        const sep = separatorOf(parentListing, homePath);
+        pathDraft = base.endsWith(sep) ? base : `${base}${sep}`;
+      }
+      render();
+      pathInput?.focus();
+      pathInput?.setSelectionRange(pathInput.value.length, pathInput.value.length);
+    };
+
+    function addCrumb(crumb: CrumbEntry, index: number) {
+      const seat = doc.createElement("span");
+      seat.className = "rsi-dir-crumb-seat";
+      if (index > 0) {
+        const sep = icon(doc, "chevron-right");
+        sep.classList.add("rsi-dir-crumb-chevron");
+        seat.append(sep);
+      }
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "rsi-dir-crumb";
+      btn.textContent = crumb.name;
+      btn.title = crumb.path;
+      btn.onclick = () => {
+        if (crumb.path === currentTargetPath()) return;
+        if (parentListing && parentListing.path === crumb.path) {
+          supersede();
+          finishLoading();
+          selectedEntry = null;
+          childListing = null;
+          errorMessage = null;
+          render();
+          return;
+        }
+        navigate(crumb.path);
+      };
+      seat.append(btn);
+      links.append(seat);
+      return btn;
+    }
+
     function renderCrumbBar() {
       const inert = busy || nestedDialogOpen;
       const crumbSource = childListing ?? parentListing;
       if (pathDraft === null) {
         pathInput = undefined;
-        crumbBar.replaceChildren();
-        const trail = doc.createElement("span");
-        trail.className = "rsi-directory-trail";
-        trail.setAttribute("role", "navigation");
-        trail.setAttribute("aria-label", t("workspace.path"));
-        const links = doc.createElement("span");
-        links.className = "rsi-dir-crumbs";
-        trail.append(links);
+        if (editZoneBtn.parentNode !== crumbBar) crumbBar.replaceChildren(trail, editZoneBtn);
+        editZoneBtn.disabled = inert || needsTarget();
         const crumbs = crumbSource
           ? displayCrumbs(crumbSource, homePath, t("workspace.home"))
           : manualTypedPath
             ? [{ name: manualTypedPath, path: manualTypedPath }]
             : [];
         crumbs.forEach((crumb, index) => {
-          const seat = doc.createElement("span");
-          seat.className = "rsi-dir-crumb-seat";
-          if (index > 0) {
-            const sep = icon(doc, "chevron-right");
-            sep.classList.add("rsi-dir-crumb-chevron");
-            seat.append(sep);
+          let button = links.children[index]?.lastElementChild as HTMLButtonElement | undefined;
+          if (button?.title !== crumb.path) {
+            while (links.childElementCount > index) links.lastElementChild!.remove();
+            button = addCrumb(crumb, index);
           }
-          const btn = doc.createElement("button");
-          btn.type = "button";
-          btn.className = "rsi-dir-crumb";
-          btn.textContent = crumb.name;
-          btn.title = crumb.path;
-          btn.disabled = inert;
-          if (index === crumbs.length - 1) btn.setAttribute("aria-current", "location");
-          btn.onclick = () => {
-            if (crumb.path === currentTargetPath()) return;
-            if (parentListing && parentListing.path === crumb.path) {
-              supersede();
-              finishLoading();
-              selectedEntry = null;
-              childListing = null;
-              errorMessage = null;
-              render();
-              return;
-            }
-            navigate(crumb.path);
-          };
-          seat.append(btn);
-          links.append(seat);
+          button.disabled = inert;
+          button.ariaCurrent = index === crumbs.length - 1 ? "location" : null;
         });
-        const zone = doc.createElement("button");
-        zone.type = "button";
-        zone.className = "rsi-dir-edit-zone";
-        zone.setAttribute("aria-label", t("workspace.editPath"));
-        zone.title = t("workspace.editPath");
-        zone.disabled = inert || needsTarget();
-        const pencil = icon(doc, "edit-outline");
-        pencil.classList.add("rsi-dir-edit-glyph");
-        zone.append(pencil);
-        zone.onclick = () => {
-          supersede();
-          finishLoading();
-          previewSuspended = false;
-          if (!parentListing) {
-            pathDraft = manualTypedPath ?? "";
-          } else {
-            const base = selectedEntry?.path ?? parentListing.path;
-            const sep = separatorOf(parentListing, homePath);
-            pathDraft = base.endsWith(sep) ? base : `${base}${sep}`;
-          }
-          render();
-          pathInput?.focus();
-          pathInput?.setSelectionRange(pathInput.value.length, pathInput.value.length);
-        };
-        editZoneBtn = zone;
-        crumbBar.append(trail, zone);
+        while (links.childElementCount > crumbs.length) links.lastElementChild!.remove();
       } else {
-        editZoneBtn = undefined;
         if (!pathInput || pathInput.parentElement !== crumbBar) {
           const input = doc.createElement("input");
           input.name = "directory";
@@ -766,7 +776,7 @@ export function openWorkspacePicker(
     }
 
     function renderPanesAndStatus() {
-      if (!millerRow || !loadingFloat || !truncatedEl || !errorEl) return;
+      if (!millerRow) return;
       const crumbSource = childListing ?? parentListing;
       const typedPrefix = crumbSource && pathDraft !== null
         ? readDraft(crumbSource, homePath, pathDraft, scanned).tail
@@ -789,6 +799,11 @@ export function openWorkspacePicker(
         }
       }
       millerRow.replaceChildren(...nodes);
+      renderStatus();
+    }
+
+    function renderStatus() {
+      if (!loadingFloat || !truncatedEl || !errorEl) return;
       loadingFloat.hidden = !(loading && slowScan);
       const truncated = Boolean(
         parentListing?.truncated || childListing?.truncated ||
@@ -815,7 +830,7 @@ export function openWorkspacePicker(
     }
 
     function renderChrome() {
-      renderPanesAndStatus();
+      renderStatus();
       renderFooter();
     }
 
@@ -1156,6 +1171,7 @@ export function openWorkspacePicker(
       errorMessage = null;
       millerRow = undefined;
       loadingFloat = undefined;
+      links.replaceChildren();
       truncatedEl = undefined;
       errorEl = undefined;
       nativeSlotHost.replaceChildren();
@@ -1167,7 +1183,7 @@ export function openWorkspacePicker(
         browserHost,
         source,
         {
-          focusOnRemoval: () => editZoneBtn?.focus(),
+          focusOnRemoval: () => editZoneBtn.focus(),
           releaseContent() {
             releaseNative?.();
             releaseNative = undefined;

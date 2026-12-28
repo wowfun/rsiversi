@@ -1741,7 +1741,10 @@ opens its home directory. When none is available the dialog explains which
 access to request from the Host operator. A unified header
 breadcrumb bar displays clickable physical ancestors (collapsing the Host home
 prefix to a localized Home crumb when inside home) and a trailing edit-path zone
-with a pencil icon. Overflow anchors the trail at the current folder even when
+with a pencil icon. A listing response keeps the edit button and unchanged
+ancestors mounted so a pending press or keyboard focus survives the update.
+The editor remains available during the initial scan, including after a
+failure. Overflow anchors the trail at the current folder even when
 the window narrows. Ancestors remain scrollable in root-to-leaf keyboard order.
 Long folder names wrap on narrow screens so touch users can tell siblings
 apart. Clicking the edit zone switches the bar into an inline path
@@ -1751,8 +1754,10 @@ debounces live two-pane navigation, Enter commits navigation back to breadcrumbs
 and Escape or leaving the card cancels editing without closing the dialog.
 Selecting a folder in the left Miller column highlights it with an open-folder
 icon and shows its children in the right column; selecting a folder in the right
-column advances the columns by one level. Slow listings surface a floating
-Loading indicator only after 300 ms without shifting column height. The footer
+column advances the columns by one level. Loading the selected folder's
+children preserves the parent's rows, scroll and keyboard focus. Slow
+listings surface a floating Loading indicator only after 300 ms without
+shifting column height. The footer
 places `+ New folder`, a borderless `Show hidden files` toggle with a trailing
 checkmark when active (and any available native OS picker action) on the left,
 and groups `Cancel` and `Open` together on the right even when the footer wraps.
