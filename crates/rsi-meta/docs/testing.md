@@ -153,6 +153,12 @@ limits, and queued-reference limits. Safe Rust has no raw-token or import
 interface. Native ABI tests exercise their independent hostile `CapId`
 boundary separately.
 
+The isolated [service observation](../core/tests/service_observations.rs)
+checks admission for distinct participants, then reconfigures the caller
+while a completed response still occupies the inbox. Revoking old handles
+precedes releasing the generation. Consuming the terminal releases the last
+call charge and lets the replacement activate.
+
 Nested Portable service tests distinguish the current, immediate-parent, and root
 lineage call identities. The activation plan exposes the nonzero root seed; the
 first service callback has a distinct current ID and no parent. Re-entering an

@@ -196,7 +196,7 @@ async fn oversized_frame_remains_the_authoritative_error_after_finish() {
 }
 
 #[test]
-fn opening_a_service_outside_tokio_uses_the_caller_fiber_executor_without_panicking() {
+fn opening_a_service_outside_tokio_uses_the_runtime_executor_without_panicking() {
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -214,7 +214,7 @@ fn opening_a_service_outside_tokio_uses_the_caller_fiber_executor_without_panick
     ));
     let (call, panic_hooks) = count_current_thread_panic_hooks(|| service.open());
     assert_eq!(panic_hooks, 0);
-    let mut call = call.expect("call opening uses the caller Fiber executor");
+    let mut call = call.expect("call opening uses the Runtime executor");
 
     executor.block_on(async {
         call.send(Message::new(b"outside".to_vec())).await.unwrap();
@@ -250,7 +250,7 @@ fn opening_a_service_does_not_probe_an_unrelated_runtime_without_time() {
 
     let call = executor_without_time
         .block_on(async { service.open() })
-        .expect("call opening uses the caller Fiber executor");
+        .expect("call opening uses the Runtime executor");
     drop(call);
     drop(service);
     setup_executor.block_on(async {
@@ -260,7 +260,7 @@ fn opening_a_service_does_not_probe_an_unrelated_runtime_without_time() {
             }
         })
         .await
-        .expect("the caller Fiber executor did not retire the cancelled call");
+        .expect("the Runtime executor did not retire the cancelled call");
         assert!(runtime.shutdown().await.is_complete());
     });
 }

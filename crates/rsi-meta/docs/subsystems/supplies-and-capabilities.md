@@ -91,7 +91,12 @@ while its Runtime still exists; it cannot rebind authority to another Context.
 This breaks structural adapter ownership cycles without freeing stale capacity,
 forging a tombstone, or weakening generation fences.
 
-`Capability::open` returns one deadline-bound bidirectional call.
+`Capability::open` returns one deadline-bound bidirectional call. It looks up
+both participants under one registry guard. The holder can differ from the
+minting generation after transfer. Acquiring its outbound lease while checking
+the current generation pins that holder through the last driver and inbox
+release. Provider admission independently fences withdrawal and publication.
+The Runtime schedules the driver on its own execution backend.
 One nonblocking Runtime reservation enforces the live-call limit and supplies
 the service-call statistics. Its limit is any positive `usize`. There is no
 queue of callers waiting for a slot. The reservation remains with the call

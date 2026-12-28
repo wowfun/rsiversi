@@ -85,8 +85,6 @@ pub use state::{FiberSnapshot, FiberState, PendingReason, PendingReport, Runtime
 pub use supplies::SupplyHandle;
 use supplies::{ServiceSlot, SupplyEntry, SupplyVisibility};
 
-const ROOT_FIBER: FiberId = FiberId(0);
-
 /// Cloneable owner of plugin composition, admission, convergence, and teardown.
 #[derive(Clone)]
 pub struct Runtime {
@@ -186,7 +184,6 @@ struct Fiber {
     id: FiberId,
     depth: usize,
     runtime: Weak<RuntimeInner>,
-    executor: crate::Execution,
     parent: Option<Owner>,
     base_context: ContextScope,
     configuration: Arc<AsyncMutex<()>>,
@@ -363,23 +360,35 @@ struct Owner {
 }
 
 impl Owner {
-    fn live_in(
+    fn stale(self) -> MetaError {
+        MetaError::StaleContext {
+            fiber: self.fiber,
+            generation: self.generation,
+        }
+    }
+
+    fn generation_in(
         self,
         fibers: &BTreeMap<FiberId, Arc<Fiber>>,
     ) -> Result<(usize, MutexGuard<'_, FiberData>)> {
         rsi_counters::observe!(Verification);
-        let stale = || MetaError::StaleContext {
-            fiber: self.fiber,
-            generation: self.generation,
-        };
-        let fiber = fibers.get(&self.fiber).ok_or_else(stale)?;
+        let fiber = fibers.get(&self.fiber).ok_or_else(|| self.stale())?;
         let data = fiber.data.lock().expect("fiber state poisoned");
-        if data.generation != self.generation
-            || !matches!(data.state, FiberState::Loading | FiberState::Active)
-        {
-            return Err(stale());
+        if data.generation != self.generation {
+            return Err(self.stale());
         }
         Ok((fiber.depth, data))
+    }
+
+    fn live_in(
+        self,
+        fibers: &BTreeMap<FiberId, Arc<Fiber>>,
+    ) -> Result<(usize, MutexGuard<'_, FiberData>)> {
+        let live = self.generation_in(fibers)?;
+        if !matches!(live.1.state, FiberState::Loading | FiberState::Active) {
+            return Err(self.stale());
+        }
+        Ok(live)
     }
 }
 
@@ -657,7 +666,6 @@ impl Runtime {
                 id,
                 depth: depth + 1,
                 runtime,
-                executor: self.inner.execution.clone(),
                 parent: parent.owner,
                 base_context,
                 configuration,

@@ -231,7 +231,7 @@ impl Capability {
 
     /// Admits a new call after revalidating caller and provider generations.
     ///
-    /// The Runtime-owned driver uses the caller Fiber's captured executor, so
+    /// The driver uses the Runtime's execution backend, so
     /// this synchronous operation does not require an ambient Tokio context.
     pub fn open(&self) -> Result<CapabilityCall> {
         self.holder.runtime().open_service(self)

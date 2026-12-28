@@ -145,8 +145,7 @@ impl Runtime {
             .try_reserve(1)
             .expect("one cleanup run per registered Fiber fits the Fiber limit");
         let runtime = self.clone();
-        let executor = fiber.executor.clone();
-        executor.spawn_detached(async move {
+        self.execution().spawn_detached(async move {
             let cleanup = contain_panic_result(
                 std::panic::AssertUnwindSafe(runtime.with_reconciliation_slot(
                     runtime.run_claimed_cleanup(Arc::clone(&fiber), claimed),
@@ -726,39 +725,6 @@ mod tests {
         assert!(disposal.await.unwrap().is_clean());
         assert!(generation_admission.acquire().is_none());
         assert!(consumer.dispose().await.is_clean());
-    }
-
-    #[tokio::test]
-    async fn final_service_caller_check_rejects_a_generation_changed_after_initial_validation() {
-        let (runtime, provider, consumer, service) = service_fixture().await;
-        let owner = service
-            .holder
-            .owner
-            .expect("captured capability has an owner");
-        let caller_fiber = runtime.owner_fiber(owner).unwrap();
-        Runtime::validate_capability_holder(&service, owner, &caller_fiber).unwrap();
-        let provisional_provider_lease = service
-            .entry
-            .binding
-            .lease
-            .acquire()
-            .expect("active provider admits a provisional call");
-
-        consumer.reconfigure(Value::Null).await.unwrap();
-        assert!(matches!(
-            Runtime::validate_capability_holder(&service, owner, &caller_fiber),
-            Err(MetaError::StaleContext { .. })
-        ));
-        drop(provisional_provider_lease);
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            service.entry.binding.lease.wait_drained(),
-        )
-        .await
-        .expect("failed caller revalidation retained its provisional provider lease");
-
-        assert!(consumer.dispose().await.is_clean());
-        assert!(provider.dispose().await.is_clean());
     }
 
     #[tokio::test]

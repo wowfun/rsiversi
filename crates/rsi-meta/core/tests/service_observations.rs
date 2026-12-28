@@ -1,0 +1,83 @@
+use rsi_meta::{ContractVersion, FactoryIdentity, Message, MetaError, Requirement, Runtime};
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use support::{ContextCaptureFactory, Echo, EndpointFactory, FactorySpec};
+
+#[path = "support/resolver.rs"]
+mod resolver;
+mod support;
+
+#[tokio::test]
+async fn one_call_pins_its_holder_through_the_last_inbox_read() {
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    let version = ContractVersion(1);
+    let provider = EndpointFactory::new(
+        FactoryIdentity::linked("provider", "1"),
+        "echo",
+        "test.echo",
+        version,
+        Arc::new(Echo),
+    );
+    root.apply(resolver::resolved(Arc::new(provider)), Value::Null)
+        .await
+        .unwrap();
+    let context = Arc::new(Mutex::new(None));
+    let factory =
+        ContextCaptureFactory {
+            spec: FactorySpec::new(FactoryIdentity::linked("caller", "1"))
+                .requiring(Requirement::new("echo", "test.echo", version)),
+            context: Arc::clone(&context),
+        };
+    let caller = root
+        .apply(resolver::resolved(Arc::new(factory)), Value::Null)
+        .await
+        .unwrap();
+    let service = context
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .service("echo")
+        .unwrap();
+    #[cfg(feature = "parity-counters")]
+    rsi_counters::snapshot(true);
+    let mut call = service.open().unwrap();
+    #[cfg(feature = "parity-counters")]
+    let opened = rsi_counters::snapshot(true);
+    call.send(Message::new([7])).await.unwrap();
+    call.finish();
+    assert_eq!(call.recv().await.unwrap().unwrap().as_bytes(), &[7]);
+    let old = service.clone().detach();
+    let replace = tokio::spawn(async move { caller.reconfigure(Value::Bool(true)).await });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while old.upgrade().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("caller withdrawal did not revoke the old handle");
+    assert!(matches!(service.open(), Err(MetaError::StaleCapability)));
+    assert!(!replace.is_finished());
+    assert_eq!(runtime.resource_snapshot().service_calls.current, 1);
+    assert!(call.recv().await.unwrap().is_none());
+    replace.await.unwrap().unwrap();
+    assert_eq!(runtime.resource_snapshot().service_calls.current, 0);
+    drop((old, service, call));
+    assert!(runtime.shutdown().await.is_clean());
+    #[cfg(feature = "parity-counters")]
+    {
+        use rsi_counters::Category;
+        assert_eq!(
+            opened[Category::Verification as usize],
+            2,
+            "holder and provider"
+        );
+        assert_eq!(
+            opened[Category::Locking as usize],
+            4,
+            "registry, holder, provider, endpoint"
+        );
+    }
+}

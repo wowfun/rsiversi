@@ -1,12 +1,11 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::*;
-use crate::service::CallLease;
+use crate::service::{CallLease, LeaseGuard, MessageChannel};
 
 mod driver;
 mod endpoint_driver;
 
-use crate::service::MessageChannel;
 use driver::CallDriver;
 
 impl Runtime {
@@ -42,12 +41,12 @@ impl Runtime {
     pub(crate) fn open_service(&self, handle: &Capability) -> Result<CapabilityCall> {
         let caller_owner = handle.holder.owner.ok_or(MetaError::StaleCapability)?;
         let capability_use = handle.entry.acquire_use()?;
-        let caller_fiber = self.owner_fiber(caller_owner)?;
-        let caller_admission =
-            Self::validate_capability_holder(handle, caller_owner, &caller_fiber)?;
-        let caller_lease = caller_admission
-            .acquire()
-            .ok_or(MetaError::StaleCapability)?;
+        let binding = &handle.entry.binding;
+        let (caller_lease, provider) = {
+            let state = self.inner.state.lock().expect("runtime state poisoned");
+            let lease = caller_owner.acquire_call(&state)?;
+            (lease, state.fibers.get(&binding.provider).cloned())
+        };
         let runtime_admission = self.begin_admission()?;
         let deadline = self
             .inner
@@ -58,22 +57,24 @@ impl Runtime {
                 resource: "service calls",
             },
         )?;
-        let lease = handle
-            .entry
-            .binding
-            .lease
-            .acquire()
-            .ok_or(MetaError::StaleCapability)?;
-        Self::validate_capability_holder(handle, caller_owner, &caller_fiber)?;
+        let lease = binding.lease.acquire().ok_or(MetaError::StaleCapability)?;
         let call_id = self.next_call_id()?;
-        let provider_context =
-            self.provider_context(&handle.entry.binding, &handle.holder, call_id)?;
-        let provider_message_context = provider_context.clone();
+        rsi_counters::observe!(Verification);
+        let provider = provider.ok_or_else(|| MetaError::StaleService {
+            service: binding.key.clone(),
+        })?;
+        let mut provider_context = provider.provider_context(binding, caller_owner)?;
         let immediate_caller = caller_owner.fiber;
         let caller = handle.holder.scope.trace.as_ref();
         let origin = caller.map_or(immediate_caller, |trace| trace.origin);
         let lineage_call = caller.map_or(call_id, |trace| trace.lineage_call);
         let parent_call = caller.and_then(|trace| trace.parent_call);
+        provider_context.scope.trace = Some(CallTrace {
+            origin,
+            lineage_call,
+            parent_call: Some(call_id),
+        });
+        let provider_message_context = provider_context.clone();
         let cancellation = CancellationToken::new();
         let invocation = InvocationContext::new(
             call_id,
@@ -81,8 +82,8 @@ impl Runtime {
             parent_call,
             origin,
             immediate_caller,
-            handle.entry.binding.provider,
-            handle.entry.binding.generation,
+            binding.provider,
+            binding.generation,
             handle.holder.clone(),
             provider_context,
             cancellation.clone(),
@@ -102,9 +103,7 @@ impl Runtime {
             .clone()
             .try_reserve_owned()
             .expect("a fresh response channel has its reserved terminal slot");
-        let endpoint = handle
-            .entry
-            .binding
+        let endpoint = binding
             .endpoint
             .lock()
             .expect("service endpoint state poisoned")
@@ -137,8 +136,7 @@ impl Runtime {
             provider_lease: lease,
             runtime,
         };
-        caller_fiber
-            .executor
+        self.execution()
             .spawn_detached(driver.run(endpoint, invocation));
         Ok(CapabilityCall {
             context: handle.holder.clone(),
@@ -156,75 +154,43 @@ impl Runtime {
             terminal_result: None,
         })
     }
+}
 
-    pub(super) fn validate_capability_holder(
-        handle: &Capability,
-        caller_owner: Owner,
-        caller_fiber: &Arc<Fiber>,
-    ) -> Result<Arc<AdmissionLease>> {
-        rsi_counters::observe!(Verification);
-        let data = caller_fiber.data.lock().expect("fiber state poisoned");
-        // Existing holders retain call authority through their own cleanup.
-        // Structural mutations still require Loading or Active ownership.
-        if data.generation != caller_owner.generation
-            || !matches!(
-                data.state,
-                FiberState::Loading | FiberState::Active | FiberState::Unloading
-            )
-        {
-            return Err(MetaError::StaleContext {
-                fiber: caller_owner.fiber,
-                generation: caller_owner.generation,
-            });
+impl Owner {
+    fn acquire_call(self, state: &RuntimeState) -> Result<LeaseGuard> {
+        let (_, data) = self.generation_in(&state.fibers)?;
+        // Existing holders can call during cleanup. Retirement cannot replace
+        // this generation until the driver and inbox both release the lease.
+        if !matches!(
+            data.state,
+            FiberState::Loading | FiberState::Active | FiberState::Unloading
+        ) {
+            return Err(self.stale());
         }
         let active = data.active.as_ref().ok_or(MetaError::StaleCapability)?;
-        if handle.holder.owner != Some(caller_owner) {
-            return Err(MetaError::StaleCapability);
-        }
-        Ok(Arc::clone(&active.lease))
+        active.lease.acquire().ok_or(MetaError::StaleCapability)
     }
+}
 
-    fn provider_context(
-        &self,
-        binding: &ProviderBinding,
-        caller: &Context,
-        call_id: CallId,
-    ) -> Result<Context> {
-        let provider = {
-            let state = self.inner.state.lock().expect("runtime state poisoned");
-            state.fibers.get(&binding.provider).cloned()
-        }
-        .ok_or_else(|| MetaError::StaleService {
-            service: binding.key.clone(),
-        })?;
+impl Fiber {
+    fn provider_context(&self, binding: &ProviderBinding, caller: Owner) -> Result<Context> {
+        let data = self.data.lock().expect("fiber state poisoned");
+        if data.generation != binding.generation
+            || !data.active.as_ref().is_some_and(|active| {
+                active.published
+                    || caller
+                        == Owner {
+                            fiber: self.id,
+                            generation: binding.generation,
+                        }
+            })
         {
-            let data = provider.data.lock().expect("fiber state poisoned");
-            let owner = Owner {
-                fiber: binding.provider,
-                generation: binding.generation,
-            };
-            if data.generation != binding.generation
-                || !data
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.published || caller.owner == Some(owner))
-            {
-                return Err(MetaError::StaleService {
-                    service: binding.key.clone(),
-                });
-            }
+            return Err(MetaError::StaleService {
+                service: binding.key.clone(),
+            });
         }
-        let mut context = provider.context(binding.generation);
-        let lineage = caller.scope.trace.as_ref();
-        context.scope.trace = Some(CallTrace {
-            origin: lineage.map_or_else(
-                || caller.owner.map_or(ROOT_FIBER, |owner| owner.fiber),
-                |trace| trace.origin,
-            ),
-            lineage_call: lineage.map_or(call_id, |trace| trace.lineage_call),
-            parent_call: Some(call_id),
-        });
-        Ok(context)
+        drop(data);
+        Ok(self.context(binding.generation))
     }
 }
 
