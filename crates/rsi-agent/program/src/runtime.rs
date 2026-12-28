@@ -41,6 +41,10 @@ pub trait ProgramRpc: fmt::Debug + Send + Sync + 'static {
 }
 
 type CompletionSender = watch::Sender<Option<Result<Value, ProgramError>>>;
+type Scope = (
+    Arc<rsi_agent_turn_protocol::ProgramScope>,
+    rsi_sandbox::EnforcementStamp,
+);
 
 #[derive(Debug)]
 pub(crate) struct Launch {
@@ -52,10 +56,7 @@ pub(crate) struct Launch {
 
 #[derive(Debug)]
 pub(crate) struct Request {
-    pub scope: Option<(
-        Arc<rsi_agent_turn_protocol::ProgramScope>,
-        rsi_sandbox::EnforcementStamp,
-    )>,
+    pub scope: Option<Scope>,
     pub script: String,
     pub maximum_subcalls: u64,
     pub definitions: Value,
@@ -84,7 +85,6 @@ impl JobProducer for Producer {
                 spawning: None,
                 process: None,
                 calls: FuturesUnordered::new(),
-                result: None,
                 completion: Completion(Some(completion)),
             },
             self.tasks.clone(),
@@ -224,6 +224,11 @@ enum HostFrame<'a> {
 type Calls = FuturesUnordered<BoxFuture<'static, (u64, Result<Value, ProgramError>)>>;
 type Spawn = BoxFuture<'static, Result<ManagedDuplexProcess, ProgramError>>;
 
+struct ProgramOutput {
+    value: Value,
+    bindings: Option<(Scope, Value)>,
+}
+
 struct Completion(Option<CompletionSender>);
 impl Completion {
     fn publish(&mut self, result: Result<Value, ProgramError>) {
@@ -246,11 +251,14 @@ struct Execution {
     process: Option<ManagedDuplexProcess>,
     rpc_cancel: CancellationToken,
     calls: Calls,
-    result: Option<Result<Value, ProgramError>>,
     completion: Completion,
 }
 impl Execution {
-    async fn drive(&mut self, request: Request, launch: Spawn) -> Result<Value, ProgramError> {
+    async fn drive(
+        &mut self,
+        request: Request,
+        launch: Spawn,
+    ) -> Result<ProgramOutput, ProgramError> {
         tokio::select! {
             biased;
             () = self.control.cancel.cancelled() => return Err("program cancelled before start".into()),
@@ -259,7 +267,7 @@ impl Execution {
         self.spawning = Some(launch);
         self.obtain_process().await?;
         let process = self.process.as_ref().ok_or(ProgramError::OutcomeUnknown)?;
-        run_exchange(
+        let (value, bindings) = run_exchange(
             process.stdin(),
             process.stdout(),
             &request,
@@ -267,7 +275,11 @@ impl Execution {
             &mut self.calls,
             &self.rpc_cancel,
         )
-        .await
+        .await?;
+        Ok(ProgramOutput {
+            value,
+            bindings: request.scope.zip(bindings),
+        })
     }
 
     async fn obtain_process(&mut self) -> Result<(), ProgramError> {
@@ -279,29 +291,25 @@ impl Execution {
         Ok(())
     }
 
-    async fn settle(&mut self) {
+    async fn settle(&mut self, mut result: Result<ProgramOutput, ProgramError>) {
         // Abort can re-enter settlement: termination is idempotent, and Process
         // settlement re-observes retained control. Dropping calls.next() does
         // not drop its queued handlers; the spawn/call futures stay in self.
         if let Err(error) = self.obtain_process().await {
-            self.merge_error(error);
+            merge_error(&mut result, error);
         }
         self.rpc_cancel.cancel();
         if let Some(process) = &self.process
             && let Err(error) = contain_sync(|| process.terminate())
         {
-            self.merge_error(error);
+            merge_error(&mut result, error);
         }
-        let result = self
-            .result
-            .take()
-            .unwrap_or(Err(ProgramError::OutcomeUnknown));
-        self.result = Some(drain_calls(&mut self.calls, result).await);
-        if let Some(process) = self.process.clone() {
+        result = drain_calls(&mut self.calls, result).await;
+        if let Some(process) = &self.process {
             if let Err(error) =
                 contain(async { process.wait_settlement().await.map_err(ProgramError::from) }).await
             {
-                self.merge_error(error);
+                merge_error(&mut result, error);
             }
             match contain_sync(|| process.stderr().read_from(0)) {
                 Ok(Ok(read)) => {
@@ -309,24 +317,29 @@ impl Execution {
                 }
                 // A panic violates the Process boundary even though ordinary stderr
                 // read errors only lose diagnostics; script success is still provisional.
-                Err(error) => self.merge_error(error),
+                Err(error) => merge_error(&mut result, error),
                 Ok(Err(_)) => {}
             }
         }
+        let cancelled = self.control.cancel.is_cancelled();
         self.control
             .cancelled_at_settlement
-            .store(self.control.cancel.is_cancelled(), Ordering::Release);
-        self.completion.publish(
-            self.result
-                .take()
-                .unwrap_or(Err(ProgramError::OutcomeUnknown)),
-        );
+            .store(cancelled, Ordering::Release);
+        self.completion.publish(result.and_then(|output| {
+            if cancelled {
+                return Err("program cancelled".into());
+            }
+            if let Some(((scope, stamp), bindings)) = output.bindings {
+                scope.store(stamp, bindings);
+            }
+            Ok(output.value)
+        }));
     }
+}
 
-    fn merge_error(&mut self, error: ProgramError) {
-        if error == ProgramError::OutcomeUnknown || !matches!(&self.result, Some(Err(_))) {
-            self.result = Some(Err(error));
-        }
+fn merge_error(result: &mut Result<ProgramOutput, ProgramError>, error: ProgramError) {
+    if error == ProgramError::OutcomeUnknown || result.is_ok() {
+        *result = Err(error);
     }
 }
 
@@ -347,22 +360,23 @@ impl ExecutionGuard {
     }
     async fn run(mut self, request: Request, launch: Spawn) {
         let state = self.state.as_mut().expect("owned execution");
-        state.result = Some(contain(state.drive(request, launch)).await);
-        state.settle().await;
+        let result = contain(state.drive(request, launch)).await;
+        state.settle(result).await;
         self.state.take();
     }
 }
 impl Drop for ExecutionGuard {
     fn drop(&mut self) {
         if let Some(mut state) = self.state.take() {
-            state.result = Some(Err(ProgramError::OutcomeUnknown));
             state.control.cancel.cancel();
             state.rpc_cancel.cancel();
             // Acquiring the new tracker token precedes releasing this task's
             // token. The continuation is deliberately not another restart guard.
             // Orderly retirement keeps this runtime alive through the transfer.
-            self.tasks
-                .spawn_on(async move { state.settle().await }, &self.runtime);
+            self.tasks.spawn_on(
+                async move { state.settle(Err(ProgramError::OutcomeUnknown)).await },
+                &self.runtime,
+            );
         }
     }
 }
@@ -403,7 +417,7 @@ async fn run_exchange(
     cancel: &CancellationToken,
     calls: &mut Calls,
     rpc_cancel: &CancellationToken,
-) -> Result<Value, ProgramError> {
+) -> Result<(Value, Option<Value>), ProgramError> {
     let mut start = HostFrame::Start {
         script: &request.script,
         bindings: request
@@ -468,10 +482,7 @@ async fn run_exchange(
                         }
                         rsi_api_protocol::measure_json(&value, MAXIMUM_RESULT)
                             .map_err(|_| "program result exceeds 256 KiB")?;
-                        if let (Some((scope, stamp)), Some(bindings @ Value::Object(_))) = (&request.scope, bindings) {
-                            scope.store(stamp.clone(), bindings);
-                        }
-                        return Ok(value);
+                        return Ok((value, bindings.filter(Value::is_object)));
                     }
                     Frame::Error { mut message } => {
                         message.truncate(message.floor_char_boundary(4096));
@@ -483,10 +494,10 @@ async fn run_exchange(
     }
 }
 
-async fn drain_calls(
+async fn drain_calls<T>(
     calls: &mut Calls,
-    mut result: Result<Value, ProgramError>,
-) -> Result<Value, ProgramError> {
+    mut result: Result<T, ProgramError>,
+) -> Result<T, ProgramError> {
     while let Some((_, reply)) = calls.next().await {
         if reply == Err(ProgramError::OutcomeUnknown) {
             result = Err(ProgramError::OutcomeUnknown);
@@ -506,7 +517,9 @@ async fn exchange(
     let mut calls = Calls::new();
     let result = run_exchange(input, output, request, cancel, &mut calls, &rpc_cancel).await;
     rpc_cancel.cancel();
-    drain_calls(&mut calls, result).await
+    drain_calls(&mut calls, result)
+        .await
+        .map(|(value, _)| value)
 }
 async fn read_frame(output: &dyn DuplexOutput) -> Result<Frame, ProgramError> {
     let prefix = read_bytes(output, 4).await?;

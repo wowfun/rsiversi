@@ -242,10 +242,16 @@ fn owned_execution(
         spawning: None,
         process: None,
         calls: Calls::new(),
-        result: None,
         completion: Completion(Some(sender)),
     };
     (ExecutionGuard::new(execution, tasks.clone()), receiver)
+}
+
+fn provisional_output() -> ProgramOutput {
+    ProgramOutput {
+        value: json!(42),
+        bindings: None,
+    }
 }
 
 #[tokio::test]
@@ -262,8 +268,7 @@ async fn settlement_preserves_execution_failure_and_still_escalates_uncertainty(
         process.settled.cancel();
         state.process = Some(ManagedDuplexProcess::new(process.clone()));
         let original = ProgramError::Failed("script root cause".into());
-        state.result = Some(Err(original.clone()));
-        state.settle().await;
+        state.settle(Err(original.clone())).await;
         assert_eq!(
             wait_result(receiver).await,
             Err(if panic_termination {
@@ -317,15 +322,76 @@ async fn settlement_distinguishes_diagnostic_errors_from_process_boundary_failur
         });
         process.settled.cancel();
         state.process = Some(ManagedDuplexProcess::new(process.clone()));
-        state.result = Some(if initial_unknown {
-            Err(ProgramError::OutcomeUnknown)
-        } else {
-            Ok(json!(42))
-        });
-        state.settle().await;
+        state
+            .settle(if initial_unknown {
+                Err(ProgramError::OutcomeUnknown)
+            } else {
+                Ok(provisional_output())
+            })
+            .await;
         let result = wait_result(receiver).await;
         assert_eq!(result, expected);
         assert!(process.terminated.is_cancelled());
+    }
+}
+
+#[tokio::test]
+async fn repl_bindings_and_value_require_successful_uncancelled_settlement() {
+    let stamp = rsi_sandbox::EnforcementStamp {
+        requested: rsi_sandbox::SandboxMode::DangerFullAccess,
+        backend: rsi_sandbox::SandboxBackend::Unconfined,
+        workspace: std::env::temp_dir(),
+        extra_workspaces: vec![],
+        filesystem: rsi_sandbox::SandboxFileSystem::Unconfined,
+        scratch: rsi_sandbox::SandboxScratch::Host,
+        network: rsi_sandbox::SandboxNetwork::Host,
+    };
+    for status in [
+        JobStatus::Completed,
+        JobStatus::Failed,
+        JobStatus::Cancelled,
+        JobStatus::OutcomeUnknown,
+    ] {
+        let tasks = tokio_util::task::TaskTracker::new();
+        let (guard, receiver) = owned_execution(&tasks);
+        let control = guard.state.as_ref().unwrap().control.clone();
+        let process = Arc::new(ControlledProcess {
+            port: frames(
+                [json!({"type":"result","value":42,"bindings":{"answer":42}})],
+                false,
+            ),
+            fail_settlement: status == JobStatus::Failed,
+            ..ControlledProcess::default()
+        });
+        let scope = Arc::new(rsi_agent_turn_protocol::ProgramScope::default());
+        let mut req = request(Arc::new(Rpc::default()));
+        req.scope = Some((scope.clone(), stamp.clone()));
+        let handle = ManagedDuplexProcess::new(process.clone());
+        control.start.cancel();
+        let task = tasks.spawn(guard.run(req, async move { Ok(handle) }.boxed()));
+        tasks.close();
+        process.terminated.cancelled().await;
+        assert!(
+            scope.take(&stamp).is_none(),
+            "published state before reaping"
+        );
+        if status == JobStatus::Cancelled {
+            control.cancel();
+        } else if status == JobStatus::OutcomeUnknown {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        }
+        process.settled.cancel();
+        let result = wait_result(receiver).await;
+        tasks.wait().await;
+        assert_eq!(control.wait().await.unwrap().status, status);
+        if status == JobStatus::Completed {
+            assert_eq!(result, Ok(json!(42)));
+            assert_eq!(scope.take(&stamp), Some(json!({"answer":42})));
+        } else {
+            assert!(result.is_err());
+            assert!(scope.take(&stamp).is_none());
+        }
     }
 }
 
@@ -335,11 +401,15 @@ async fn abort_during_settlement_keeps_provisional_success_unknown_until_actual_
     let (mut guard, receiver) = owned_execution(&tasks);
     let process = Arc::new(ControlledProcess::default());
     guard.state.as_mut().unwrap().process = Some(ManagedDuplexProcess::new(process.clone()));
-    guard.state.as_mut().unwrap().result = Some(Ok(json!(42)));
     // Begin at the fixture's parsed-result boundary and exercise the production
     // settlement and guard destructor, with process cleanup still pending.
     let task = tasks.spawn(async move {
-        guard.state.as_mut().unwrap().settle().await;
+        guard
+            .state
+            .as_mut()
+            .unwrap()
+            .settle(Ok(provisional_output()))
+            .await;
         guard.state.take();
     });
     process.terminated.cancelled().await;
@@ -405,7 +475,6 @@ async fn abort_mid_drain_preserves_the_original_handler_until_it_finishes() {
     process.settled.cancel();
     let state = guard.state.as_mut().unwrap();
     state.process = Some(ManagedDuplexProcess::new(process));
-    state.result = Some(Ok(json!(42)));
     let handler = {
         let entered = entered.clone();
         let release = release.clone();
@@ -422,7 +491,12 @@ async fn abort_mid_drain_preserves_the_original_handler_until_it_finishes() {
     };
     state.calls.push(handler);
     let task = tasks.spawn(async move {
-        guard.state.as_mut().unwrap().settle().await;
+        guard
+            .state
+            .as_mut()
+            .unwrap()
+            .settle(Ok(provisional_output()))
+            .await;
         guard.state.take();
     });
     entered.cancelled().await;

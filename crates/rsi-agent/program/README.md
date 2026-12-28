@@ -27,6 +27,10 @@ to the execution and its admitted calls.
 Node starts with `--max-old-space-size=512`. This limits V8 old space, without imposing a
 whole-process memory limit. The VM supplies a scoped REPL for a single Agent. Top-level bindings with
 JSON values survive successful invocations while the Agent is resident.
+The worker's final value and bindings stay provisional through process and
+RPC cleanup. Only successful, uncancelled settlement publishes the bindings
+for the next invocation. Late cancellation discards the provisional value
+and bindings. Uncertain effects retain their unknown outcome.
 The final expression is the canonical Tool result value. Non-JSON locals
 and oversized scope snapshots are discarded independently of that result.
 If restored state cannot fit the next request frame, the call starts fresh.
