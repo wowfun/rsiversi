@@ -104,26 +104,32 @@ impl Capture {
     }
     pub(super) fn finish(
         self,
-        mut cache: Option<(&SessionId, &mut EvidenceCache)>,
-    ) -> RequestEvidence {
+        cache: Option<(&SessionId, &Mutex<EvidenceCache>)>,
+    ) -> std::result::Result<RequestEvidence, DriveFailure> {
         rsi_counters::observe!(Budgets);
         if self.configuration.len() + self.system.len() + self.tools.len()
             > rsi_agent_session_protocol::MAXIMUM_REQUEST_EVIDENCE_BYTES
         {
-            return RequestEvidence::Unavailable {
+            return Ok(RequestEvidence::Unavailable {
                 reason: EvidenceUnavailable::Budget,
-            };
+            });
         }
-        let mut resolve = |section, text| match cache.as_mut() {
-            Some((session, cache)) => cache.resolve_text(session, section, text),
-            None => EvidencePart::inline(text),
+        let [configuration, system, tools] =
+            [self.configuration, self.system, self.tools].map(Candidate::new);
+        let mut cache = cache
+            .map(|(session, cache)| cache.lock().map(|guard| (session, guard)))
+            .transpose()
+            .map_err(|_| fatal("evidence cache lock poisoned"))?;
+        let mut resolve = |section, candidate| match cache.as_mut() {
+            Some((session, cache)) => cache.resolve(session, section, candidate),
+            None => candidate.inline(),
         };
-        RequestEvidence::Available {
-            configuration: resolve(EvidenceSection::Configuration, self.configuration),
-            system: resolve(EvidenceSection::System, self.system),
-            tools: resolve(EvidenceSection::Tools, self.tools),
+        Ok(RequestEvidence::Available {
+            configuration: resolve(EvidenceSection::Configuration, configuration),
+            system: resolve(EvidenceSection::System, system),
+            tools: resolve(EvidenceSection::Tools, tools),
             manifest: self.manifest,
-        }
+        })
     }
 }
 
@@ -154,6 +160,28 @@ fn count(content: &MessageContent, counts: &mut BTreeMap<EvidenceContentKind, (u
 
 const MAXIMUM_CACHED_SECTION_TEXT_BYTES: usize = 64 * 1024;
 
+enum Candidate {
+    Small(String),
+    Hashed(EvidencePart),
+}
+
+impl Candidate {
+    fn new(text: String) -> Self {
+        if rsi_counters::observe!(Budgets, text.len() <= MAXIMUM_CACHED_SECTION_TEXT_BYTES) {
+            Self::Small(text)
+        } else {
+            Self::Hashed(EvidencePart::inline(text))
+        }
+    }
+
+    fn inline(self) -> EvidencePart {
+        match self {
+            Self::Small(text) => EvidencePart::inline(text),
+            Self::Hashed(part) => part,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct EvidenceCache(VecDeque<Metadata>);
 #[derive(Debug)]
@@ -166,15 +194,13 @@ struct Metadata {
     text: Option<Box<str>>,
 }
 impl EvidenceCache {
-    pub(super) fn resolve_text(
+    fn resolve(
         &mut self,
         session: &SessionId,
         section: EvidenceSection,
-        text: String,
+        candidate: Candidate,
     ) -> EvidencePart {
-        rsi_counters::observe!(Budgets);
-        let cache_text = text.len() <= MAXIMUM_CACHED_SECTION_TEXT_BYTES;
-        if cache_text
+        if let Candidate::Small(text) = &candidate
             && let Some(index) = self.0.iter().position(|entry| {
                 &entry.session == session
                     && entry.section == section
@@ -182,69 +208,39 @@ impl EvidenceCache {
                     && entry.text.as_deref() == Some(text.as_str())
             })
         {
-            let entry = self.0.remove(index).expect("matched metadata");
-            let part = EvidencePart::Reference {
-                seq: entry.seq,
-                section,
-                sha256: entry.digest.clone(),
-                bytes: entry.bytes,
-            };
-            self.0.push_back(entry);
-            return part;
+            return self.reference(index);
         }
-        let part = EvidencePart::inline(text);
+        let part = candidate.inline();
         if let Some(index) = self.0.iter().position(|entry| {
             &entry.session == session
                 && entry.section == section
                 && entry.digest == part.sha256()
                 && entry.bytes as usize == part.bytes()
         }) {
-            let mut entry = self.0.remove(index).expect("matched metadata");
-            if cache_text
-                && entry.text.is_none()
+            let entry = &mut self.0[index];
+            if entry.text.is_none()
+                && part.bytes() <= MAXIMUM_CACHED_SECTION_TEXT_BYTES
                 && let EvidencePart::Inline(inline) = part
             {
                 entry.text = Some(inline.into_parts().0.into_boxed_str());
             }
-            let reference = EvidencePart::Reference {
-                seq: entry.seq,
-                section,
-                sha256: entry.digest.clone(),
-                bytes: entry.bytes,
-            };
-            self.0.push_back(entry);
-            return reference;
+            return self.reference(index);
         }
         part
     }
-    #[cfg(test)]
-    pub(super) fn deduplicate(&mut self, session: &SessionId, evidence: &mut RequestEvidence) {
-        for section in [
-            EvidenceSection::Configuration,
-            EvidenceSection::System,
-            EvidenceSection::Tools,
-        ] {
-            let Some(part) = evidence.part_mut(section) else {
-                continue;
-            };
-            let Some(index) = self.0.iter().position(|entry| {
-                &entry.session == session
-                    && entry.section == section
-                    && entry.digest == part.sha256()
-                    && entry.bytes as usize == part.bytes()
-            }) else {
-                continue;
-            };
-            let entry = self.0.remove(index).expect("matched metadata");
-            *part = EvidencePart::Reference {
-                seq: entry.seq,
-                section,
-                sha256: entry.digest.clone(),
-                bytes: entry.bytes,
-            };
-            self.0.push_back(entry);
-        }
+
+    fn reference(&mut self, index: usize) -> EvidencePart {
+        let entry = self.0.remove(index).expect("matched metadata");
+        let reference = EvidencePart::Reference {
+            seq: entry.seq,
+            section: entry.section,
+            sha256: entry.digest.clone(),
+            bytes: entry.bytes,
+        };
+        self.0.push_back(entry);
+        reference
     }
+
     pub(super) fn observe(&mut self, session: &SessionId, fact: &SessionFact) {
         let SessionFactBody::ModelIntent { evidence, .. } = fact.body() else {
             return;
@@ -293,6 +289,26 @@ impl EvidenceCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn evidence_intent(
+        seq: u64,
+        snapshot: &PreparedCallSnapshot,
+        evidence: RequestEvidence,
+    ) -> SessionFact {
+        SessionFact::new(
+            seq,
+            1,
+            SessionFactBody::ModelIntent {
+                turn_id: rsi_agent_session_protocol::TurnId::new("turn").unwrap(),
+                effect_id: EffectId::new(format!("model-{seq}")).unwrap(),
+                snapshot: snapshot.clone(),
+                purpose: rsi_agent_session_protocol::ModelPurpose::Conversation,
+                price_quote: None,
+                evidence,
+            },
+        )
+        .unwrap()
+    }
 
     #[test]
     fn configuration_binds_the_exact_request_controls_and_prepared_metadata() {
@@ -354,7 +370,8 @@ mod tests {
         });
         let evidence = Capture::new(&request, &profile, &snapshot)
             .unwrap()
-            .finish(None);
+            .finish(None)
+            .unwrap();
         assert_eq!(
             evidence.part(EvidenceSection::Configuration),
             Some(&EvidencePart::inline(expected.to_string())),
@@ -364,29 +381,24 @@ mod tests {
     #[test]
     fn inter_session_eviction_keeps_missing_sections_inline_and_repopulates_them() {
         let context = rsi_ai_testkit::language_context("fixture", "fixture", "model", None, None);
-        let request =
-            LanguageRequest::new(vec![
-                rsi_ai_protocol::Message::user(vec![MessageContent::Text { text: "x".into() }])
-                    .unwrap(),
-            ])
-            .unwrap()
-            .with_tools(
-                vec![rsi_ai_protocol::ToolDefinition::new(
-                "inspect",
-                "Inspect input",
-                serde_json::json!({"type":"object","properties":{"subject":{"type":"string"}}}),
-            ).unwrap()],
-                rsi_ai_protocol::ToolChoice::Auto,
-            )
-            .unwrap();
-        let capture = Capture::new(
-            &request,
-            &crate::tests::context_test_profile(),
-            context.snapshot(),
+        let tool = rsi_ai_protocol::ToolDefinition::new(
+            "inspect",
+            "Inspect input",
+            serde_json::json!({"type":"object","properties":{"subject":{"type":"string"}}}),
         )
         .unwrap();
+        let request = LanguageRequest::new(vec![
+            rsi_ai_protocol::Message::system_text("large".repeat(20_000)).unwrap(),
+            rsi_ai_protocol::Message::user_text("x").unwrap(),
+        ])
+        .unwrap()
+        .with_tools(vec![tool], rsi_ai_protocol::ToolChoice::Auto)
+        .unwrap();
+        let profile = crate::tests::context_test_profile();
+        let capture = || Capture::new(&request, &profile, context.snapshot()).unwrap();
+        let original = capture();
         assert_eq!(
-            capture.tools,
+            original.tools,
             serde_json::json!({
                 "definitions": request.tools(),
                 "hosted": request.hosted_tools(),
@@ -394,22 +406,8 @@ mod tests {
             })
             .to_string()
         );
-        let evidence = capture.finish(None);
-        let intent = |seq, evidence| {
-            SessionFact::new(
-                seq,
-                1,
-                SessionFactBody::ModelIntent {
-                    turn_id: rsi_agent_session_protocol::TurnId::new("turn").unwrap(),
-                    effect_id: EffectId::new(format!("model-{seq}")).unwrap(),
-                    snapshot: context.snapshot().clone(),
-                    purpose: rsi_agent_session_protocol::ModelPurpose::Conversation,
-                    price_quote: None,
-                    evidence,
-                },
-            )
-            .unwrap()
-        };
+        let evidence = original.finish(None).unwrap();
+        let intent = |seq, evidence| evidence_intent(seq, context.snapshot(), evidence);
         let original = intent(1, evidence.clone());
         let session = SessionId::new("target").unwrap();
         let mut cache = EvidenceCache::default();
@@ -422,8 +420,9 @@ mod tests {
         }
         assert_eq!(cache.0.len(), 64);
         assert!(cache.0.iter().any(|entry| entry.session == session));
-        let mut partial = evidence.clone();
-        cache.deduplicate(&session, &mut partial);
+        let cache = Mutex::new(cache);
+        let recapture = |cache| capture().finish(Some((&session, cache))).unwrap();
+        let partial = recapture(&cache);
         for (section, part) in partial.parts() {
             if section == EvidenceSection::Tools {
                 assert!(matches!(part, EvidencePart::Reference { seq: 1, .. }));
@@ -447,11 +446,10 @@ mod tests {
                 .unwrap()
                 .as_ptr()
         };
-        let retained = tools_text(&cache);
-        cache.observe(&session, &intent(2, partial));
-        assert_eq!(tools_text(&cache), retained);
-        let mut next = evidence;
-        cache.deduplicate(&session, &mut next);
+        let retained = tools_text(&cache.lock().unwrap());
+        cache.lock().unwrap().observe(&session, &intent(2, partial));
+        assert_eq!(tools_text(&cache.lock().unwrap()), retained);
+        let next = recapture(&cache);
         for (section, part) in next.parts() {
             let original_seq = if section == EvidenceSection::Tools {
                 1
@@ -460,7 +458,21 @@ mod tests {
             };
             assert!(matches!(part, EvidencePart::Reference { seq, .. } if *seq == original_seq));
         }
-        assert_eq!(cache.0.len(), 64);
+        assert_eq!(cache.lock().unwrap().0.len(), 64);
+
+        // A checkpoint may leave only references in the replayed suffix.
+        let replay = Mutex::new(EvidenceCache::default());
+        replay
+            .lock()
+            .unwrap()
+            .observe(&session, &intent(3, next.clone()));
+        assert_eq!(recapture(&replay), next);
+        for entry in &replay.lock().unwrap().0 {
+            assert_eq!(
+                entry.text.is_some(),
+                entry.section != EvidenceSection::System
+            );
+        }
     }
 
     #[test]
@@ -472,7 +484,7 @@ mod tests {
             manifest: vec![],
         };
         assert_eq!(
-            capture.finish(None),
+            capture.finish(None).unwrap(),
             RequestEvidence::Unavailable {
                 reason: EvidenceUnavailable::Budget
             }

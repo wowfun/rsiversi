@@ -196,20 +196,21 @@ After Prepare succeeds, capture pairs the same immutable LanguageRequest and
 planning profile with the actual returned snapshot. Prepare rejection or
 cancellation before an intent preserves the Step inputs and publishes no model
 request evidence. Capture collects system input and the content manifest in one
-pass and encodes the borrowed controls and Tool catalog before locking the
-deduplication cache. Deduplication retains at most 64
+pass and encodes the borrowed controls and Tool catalog. Capture enforces
+the [per-request evidence capacity](../session-protocol/README.md) before
+hashing any section, recording Unavailable when the package cannot fit.
+Deduplication retains at most 64
 entries across sessions. Sections of at most 64 KiB retain their exact text
 to skip recomputing the digest on an exact match. A reference reuses the
-same allocation. Larger sections retain only metadata. Eviction leaves
-unmatched sections inline; later published evidence repopulates their metadata.
-Claim replay populates this metadata while ingesting its existing history pages;
-deduplication never initiates a second history scan. A checkpoint may skip older
+same allocation. Larger sections retain only metadata, so capture hashes
+them before acquiring the shared cache lock. One acquisition covers all
+three sections. Eviction leaves unmatched sections inline. Later published
+evidence repopulates their metadata. Claim replay uses its existing history
+pages, avoiding a second history scan. A checkpoint may skip older
 evidence metadata, in which case the next request retains those sections inline.
-Capture derives digests from its owned
-text and builds a sorted manifest from validated LanguageRequest values; the
-request-content count bound is checked against the manifest limit at compile time.
-Capture enforces the [per-request evidence capacity](../session-protocol/README.md)
-before publication, recording Unavailable when the optional package cannot fit.
+Capture derives digests from its owned text and builds a sorted manifest
+from validated LanguageRequest values. The request-content count bound is
+checked against the manifest limit at compile time.
 Fact construction validates the package and Kernel validates exact references.
 Only an explicit capacity refusal returns an unpublished batch. The Executor
 flushes the preceding prefix and retries that batch unchanged once. Publication

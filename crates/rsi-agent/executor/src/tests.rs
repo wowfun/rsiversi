@@ -1765,10 +1765,17 @@ fn exact_provider_codes_cannot_bypass_retry_limits_or_dispatch() {
     assert!(!should_retry(&snapshot, &provider_error, 0, &codes));
 }
 
+fn short_page_capture(snapshot: &PreparedCallSnapshot) -> evidence::Capture {
+    let request = rsi_ai_protocol::LanguageRequest::new(vec![
+        rsi_ai_protocol::Message::system_text("system").unwrap(),
+        rsi_ai_protocol::Message::user_text("large input").unwrap(),
+    ])
+    .unwrap();
+    evidence::Capture::new(&request, &context_test_profile(), snapshot).unwrap()
+}
+
 fn short_page_history(recovered: bool) -> (TurnClaim, CheckpointFixture) {
-    use rsi_agent_session_protocol::{
-        AgentMessageContent, EvidencePart, InputMessageSource, MessageId, RequestEvidence, StepId,
-    };
+    use rsi_agent_session_protocol::{AgentMessageContent, InputMessageSource, MessageId, StepId};
     let (original, accepted) = claim();
     let turn_id = original.turn_id().clone();
     let step_id = StepId::new("short-page-step").unwrap();
@@ -1807,13 +1814,11 @@ fn short_page_history(recovered: bool) -> (TurnClaim, CheckpointFixture) {
     if recovered {
         let (_, completed) = completed_model_with_tool_call();
         let mut body = completed[1].body().clone();
-        if let SessionFactBody::ModelIntent { evidence, .. } = &mut body {
-            *evidence = RequestEvidence::Available {
-                configuration: EvidencePart::inline("{}".into()),
-                system: EvidencePart::inline("system".into()),
-                tools: EvidencePart::inline("[]".into()),
-                manifest: vec![],
-            };
+        if let SessionFactBody::ModelIntent {
+            snapshot, evidence, ..
+        } = &mut body
+        {
+            *evidence = short_page_capture(snapshot).finish(None).unwrap();
         }
         facts.push(Arc::new(SessionFact::new(4, 4, body).unwrap()));
     }
@@ -1873,17 +1878,12 @@ async fn replayed_fact_metadata_deduplicates_without_retaining_bodies() {
     for fact in &turns.facts {
         cache.lock().unwrap().observe(claim.session_id(), fact);
     }
-    let SessionFactBody::ModelIntent {
-        evidence: original, ..
-    } = turns.facts.last().unwrap().body()
-    else {
+    let SessionFactBody::ModelIntent { snapshot, .. } = turns.facts.last().unwrap().body() else {
         panic!("model intent")
     };
-    let mut deduplicated = original.clone();
-    cache
-        .lock()
-        .unwrap()
-        .deduplicate(claim.session_id(), &mut deduplicated);
+    let deduplicated = short_page_capture(snapshot)
+        .finish(Some((claim.session_id(), &cache)))
+        .unwrap();
     assert!(deduplicated.parts().all(|(_, part)| matches!(
         part,
         rsi_agent_session_protocol::EvidencePart::Reference { seq: 4, .. }

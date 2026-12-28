@@ -188,7 +188,8 @@ impl ManualCompactor for Driver {
         let snapshot = prepared.snapshot().clone();
         let evidence = evidence::Capture::new(&planned.request, &profile, &snapshot)
             .map_err(drive_error)?
-            .finish(None);
+            .finish(None)
+            .map_err(drive_error)?;
         drop(planned.request);
         let quote = fold
             .header()
@@ -307,7 +308,8 @@ impl ManualCompactor for Driver {
         let snapshot = prepared.snapshot().clone();
         let evidence = evidence::Capture::new(&planned.request, &options.profile, &snapshot)
             .map_err(drive_error)?
-            .finish(None);
+            .finish(None)
+            .map_err(drive_error)?;
         drop(planned.request);
         let price_quote = claim
             .header()
