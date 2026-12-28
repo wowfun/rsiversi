@@ -23,7 +23,7 @@ impl ClaimFactRead {
             ));
         }
         let state = lock_state(&kernel.inner);
-        kernel.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         let session = state
             .sessions
             .get(claim.session_id())
@@ -93,7 +93,7 @@ impl ClaimFactRead {
         let (page, limit) = read_facts_bounded(&kernel.inner, claim.session_id(), after_seq, limit)
             .await
             .map_err(turn_store_error)?;
-        kernel.validate_claim(&lock_state(&kernel.inner), claim)?;
+        lock_state(&kernel.inner).validate_claim(claim)?;
         let scanned = page.facts.len();
         let mut through_seq = page
             .facts
@@ -128,7 +128,7 @@ impl AgentKernel {
     pub(super) async fn flush_claim_tail(&self, claim: &TurnClaim) -> TurnResult<u64> {
         let wait = {
             let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
+            state.validate_claim(claim)?;
             DurabilityWait::tail(&state.sessions[claim.session_id()])?
         };
         let live = wait.through_seq;
@@ -145,7 +145,7 @@ impl AgentKernel {
         for_start: bool,
     ) -> TurnResult<rsi_agent_turn_protocol::ToolStartAuthorities> {
         let state = lock_state(&self.inner);
-        let turn = self.validate_claim(&state, claim)?;
+        let turn = state.validate_claim(claim)?;
         let Some(ActiveEffect::Tool {
             started: true,
             origin,
@@ -226,7 +226,7 @@ impl TurnExecution for AgentKernel {
             .map_err(|error| TurnError::Invalid(error.to_string()))?
             .unwrap_or_default();
         let registry = lock_state(&self.inner);
-        let turn = self.validate_claim(&registry, claim)?;
+        let turn = registry.validate_claim(claim)?;
         let prompt = state.selection.map_or_else(
             || SessionPermission::initial_approval(claim.header()),
             |selection| selection.approval,
@@ -275,7 +275,7 @@ impl TurnExecution for AgentKernel {
     async fn refresh_working_directory(&self, claim: &mut TurnClaim) -> TurnResult<()> {
         let directory = {
             let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
+            state.validate_claim(claim)?;
             state.sessions[claim.session_id()].working_directory.clone()
         };
         let effective = self.ensure_coordinates(claim.header(), directory).await?;
@@ -298,7 +298,7 @@ impl TurnExecution for AgentKernel {
         source: rsi_agent_turn_protocol::ControlledWork,
     ) -> TurnResult<()> {
         let mut state = lock_state(&self.inner);
-        self.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         state.controlled_work.publish(claim, source)
     }
     fn publish_job_status(
@@ -307,7 +307,7 @@ impl TurnExecution for AgentKernel {
         source: Weak<dyn rsi_agent_turn_protocol::TurnJobStatusSource>,
     ) -> TurnResult<()> {
         let mut state = lock_state(&self.inner);
-        self.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         let owner = state
             .sessions
             .get_mut(claim.session_id())
@@ -444,19 +444,23 @@ impl TurnExecution for AgentKernel {
                     let session = &state.sessions[&session_id];
                     let live_seq = session.live_seq().map_err(turn_kernel_error)?;
                     let turn = &session.turns[&turn_id];
-                    let claim = self.inner.claim_issuer.bind_execution(
-                        self.inner.claim_issuer.issue(
-                            executor_id.into(),
-                            claim_id,
-                            session_id.clone(),
-                            turn_id.clone(),
-                            session.header.clone(),
-                            turn.accepted_at_ms,
-                            turn.accepted_seq,
-                            live_seq,
-                        ),
-                        turn.execution.clone(),
-                        session.workspace_environment.clone(),
+                    let claim = self.inner.claim_issuer.issue(
+                        executor_id.into(),
+                        claim_id,
+                        session_id.clone(),
+                        turn_id.clone(),
+                        session.header.clone(),
+                        turn.accepted_at_ms,
+                        turn.accepted_seq,
+                        live_seq,
+                    );
+                    let claim = rsi_counters::observe!(
+                        Verification,
+                        self.inner.claim_issuer.bind_execution(
+                            claim,
+                            turn.execution.clone(),
+                            session.workspace_environment.clone(),
+                        )
                     );
                     let claim = match claim {
                         Ok(claim) => claim,
@@ -517,10 +521,8 @@ impl TurnExecution for AgentKernel {
                         background: std::sync::OnceLock::default(),
                         jobs: None,
                         mutations: Arc::default(),
-                        executor: executor_id.into(),
+                        identity: claim.identity().clone(),
                         registration: registration_id,
-                        claim: claim_id,
-                        live_seq,
                         tree_lane,
                     });
                     return Ok(Some(claim));
@@ -553,7 +555,7 @@ impl TurnExecution for AgentKernel {
                     result
                 } else {
                     let mut state = lock_state(&self.inner);
-                    self.validate_claim(&state, claim)?;
+                    state.validate_claim(claim)?;
                     state.sessions.get_mut(claim.session_id()).expect("validated Session")
                         .generation_deferred_turn = Some(claim.turn_id().clone());
                     Err(TurnError::Composition("plugin preparation exceeded 30 seconds; retrying next Turn".into()))
@@ -570,7 +572,7 @@ impl TurnExecution for AgentKernel {
 
     fn set_composition_rebuilding(&self, claim: &TurnClaim, rebuilding: bool) -> TurnResult<()> {
         let mut state = lock_state(&self.inner);
-        self.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         let session = state
             .sessions
             .get_mut(claim.session_id())
@@ -587,7 +589,7 @@ impl TurnExecution for AgentKernel {
     }
     fn reject_composition(&self, claim: &TurnClaim, reason: &str) -> TurnResult<()> {
         let mut state = lock_state(&self.inner);
-        self.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         let session = state
             .sessions
             .get_mut(claim.session_id())
@@ -613,7 +615,7 @@ impl TurnExecution for AgentKernel {
     fn composition(&self, claim: &TurnClaim) -> TurnResult<AgentCompositionPin> {
         let (composition, output) = {
             let state = lock_state(&self.inner);
-            let turn = self.validate_claim(&state, claim)?;
+            let turn = state.validate_claim(claim)?;
             if let Some(composition) = &turn.claim_composition {
                 return Ok(composition.clone());
             }
@@ -623,7 +625,7 @@ impl TurnExecution for AgentKernel {
         // Provider catalog callbacks and schema construction must not hold the global lock.
         let composition = super::generations::narrow(claim, composition, output)?;
         let mut state = lock_state(&self.inner);
-        self.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         let turn = state
             .sessions
             .get_mut(claim.session_id())
@@ -635,7 +637,7 @@ impl TurnExecution for AgentKernel {
 
     fn agent_caller(&self, claim: &TurnClaim) -> TurnResult<AgentCallerAuthority> {
         let state = lock_state(&self.inner);
-        self.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         self.inner.claim_issuer.agent_caller(claim)
     }
 
@@ -680,7 +682,7 @@ impl TurnExecution for AgentKernel {
     async fn claim_pending_step_messages(&self, claim: &TurnClaim) -> TurnResult<usize> {
         {
             let state = lock_state(&self.inner);
-            if self.validate_claim(&state, claim)?.activation_id.is_none() {
+            if state.validate_claim(claim)?.activation_id.is_none() {
                 return Ok(0);
             }
         }
@@ -698,7 +700,7 @@ impl TurnExecution for AgentKernel {
         self.flush_claim_tail(claim).await?;
         let (expected_fact_seq, activation_id, current_step, original) = {
             let state = lock_state(&self.inner);
-            let turn = self.validate_claim(&state, claim)?;
+            let turn = state.validate_claim(claim)?;
             if turn_is_ending(turn) || turn.cancel_requested {
                 return Ok(0);
             }
@@ -829,7 +831,7 @@ impl TurnExecution for AgentKernel {
             .map_err(turn_store_error)?;
         {
             let mut state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
+            state.validate_claim(claim)?;
             let session = state
                 .sessions
                 .get_mut(claim.session_id())
@@ -857,7 +859,7 @@ impl TurnExecution for AgentKernel {
     async fn close_current_step(&self, claim: &TurnClaim, outcome: &TurnOutcome) -> TurnResult<()> {
         let step_id = {
             let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?.current_step.clone()
+            state.validate_claim(claim)?.current_step.clone()
         };
         let Some(step_id) = step_id else {
             return Ok(());
@@ -1115,7 +1117,7 @@ impl TurnExecution for AgentKernel {
             .any(|body| matches!(body, SessionFactBody::TurnTerminal { .. }));
         {
             let state = lock_state(&self.inner);
-            let turn = self.validate_claim(&state, claim)?;
+            let turn = state.validate_claim(claim)?;
             validate_publication_gate(turn, terminal_publication)?;
             if terminal_publication && turn.activation_id.is_some() {
                 return Err(TurnError::Invalid(
@@ -1172,7 +1174,7 @@ impl TurnExecution for AgentKernel {
     async fn flush(&self, claim: &TurnClaim, through_seq: u64) -> TurnResult<u64> {
         let wait = {
             let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
+            state.validate_claim(claim)?;
             let session = &state.sessions[claim.session_id()];
             let live_seq = session.live_seq().map_err(turn_kernel_error)?;
             if rsi_counters::observe!(Verification, through_seq == 0 || through_seq > live_seq) {
@@ -1187,13 +1189,13 @@ impl TurnExecution for AgentKernel {
 
     fn cancellation(&self, claim: &TurnClaim) -> TurnResult<CancellationToken> {
         let state = lock_state(&self.inner);
-        let turn = self.validate_claim(&state, claim)?;
+        let turn = state.validate_claim(claim)?;
         Ok(turn.cancellation.clone())
     }
 
     fn release(&self, claim: &TurnClaim) -> TurnResult<()> {
         let mut state = lock_state(&self.inner);
-        self.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         let turn = state
             .sessions
             .get_mut(claim.session_id())
@@ -1332,7 +1334,7 @@ async fn validate_model_identities(
     }
     {
         let state = lock_state(&kernel.inner);
-        let turn = kernel.validate_claim(&state, claim)?;
+        let turn = state.validate_claim(claim)?;
         let Some(first_seq) = turn.first_model_intent_seq else {
             return Ok(());
         };
@@ -1369,7 +1371,7 @@ fn try_publish_once(
 ) -> TurnResult<PublishAdmission> {
     let (original, base_seq) = {
         let state = lock_state(&kernel.inner);
-        let original = kernel.validate_claim(&state, claim)?;
+        let original = state.validate_claim(claim)?;
         validate_publication_gate(original, terminal_publication)?;
         if !state.accepting {
             return Err(TurnError::ShuttingDown);
@@ -1389,7 +1391,7 @@ fn try_publish_once(
         bytes: added_bytes,
     } = stage_execution_facts(kernel, claim, original, base_seq, bodies)?;
     let mut state = lock_state(&kernel.inner);
-    let turn = kernel.validate_claim(&state, claim)?;
+    let turn = state.validate_claim(claim)?;
     validate_publication_gate(turn, terminal_publication)?;
     if !state.accepting {
         return Err(TurnError::ShuttingDown);
@@ -1432,7 +1434,7 @@ fn try_publish_once(
         .inner
         .claim_issuer
         .published(claim, facts.into_iter().map(Arc::new).collect())
-        .expect("validate_claim checked this immutable issuer seal");
+        .expect("this Kernel owns the validated issuance");
     let facts = receipt.facts();
     if staged.terminal.is_some() {
         staged.terminal_seq = facts.last().map(|fact| fact.seq());

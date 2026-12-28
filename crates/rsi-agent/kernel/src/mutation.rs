@@ -271,18 +271,18 @@ impl AgentMutationLease {
         kernel: &'a AgentKernel,
         caller: &AgentCallerAuthority,
     ) -> TurnResult<std::sync::MutexGuard<'a, KernelState>> {
-        kernel.validate_issued_claim(caller.claim())?;
         let state = lock_state(&kernel.inner);
         if !rsi_counters::observe!(
             Verification,
-            self.session_id == *caller.session_id()
-                && self.turn_id == *caller.turn_id()
-                && state
-                    .sessions
-                    .get(&self.session_id)
-                    .and_then(|session| session.turns.get(&self.turn_id))
-                    .and_then(|turn| turn.claim.as_ref())
-                    .is_some_and(|owner| Arc::ptr_eq(&owner.mutations, &self.gate))
+            state
+                .sessions
+                .get(&self.session_id)
+                .and_then(|session| session.turns.get(&self.turn_id))
+                .and_then(|turn| turn.claim.as_ref())
+                .is_some_and(|owner| {
+                    &owner.identity == caller.claim().identity()
+                        && Arc::ptr_eq(&owner.mutations, &self.gate)
+                })
         ) {
             return Err(TurnError::StaleClaim);
         }
@@ -377,7 +377,7 @@ impl AgentKernel {
         if !state.accepting {
             return Err(TurnError::ShuttingDown);
         }
-        let turn = self.validate_claim(&state, caller.claim())?;
+        let turn = state.validate_claim(caller.claim())?;
         tool_origin::validate_caller(turn, caller)?;
         let gate = &turn
             .claim
@@ -411,7 +411,7 @@ impl AgentKernel {
         claim: &TurnClaim,
     ) -> TurnResult<AgentMutationLease> {
         let state = lock_state(&self.inner);
-        let turn = self.validate_claim(&state, claim)?;
+        let turn = state.validate_claim(claim)?;
         let gate = &turn
             .claim
             .as_ref()
@@ -443,7 +443,7 @@ impl AgentKernel {
     ) -> TurnResult<TerminalMutationDrain> {
         let drain = {
             let state = lock_state(&self.inner);
-            let turn = self.validate_claim(&state, claim)?;
+            let turn = state.validate_claim(claim)?;
             let gate = Arc::clone(
                 &turn
                     .claim

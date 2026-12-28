@@ -802,10 +802,8 @@ struct DurableMessageEntry {
 struct ClaimOwner {
     background: std::sync::OnceLock<TurnResult<Arc<rsi_jobs::BackgroundJobs>>>,
     jobs: Option<Weak<dyn rsi_agent_turn_protocol::TurnJobStatusSource>>,
-    executor: String,
+    identity: rsi_agent_turn_protocol::TurnClaimIdentity,
     registration: u64,
-    claim: u64,
-    live_seq: u64,
     mutations: Arc<mutation::ClaimMutationGate>,
     tree_lane: Arc<TreeClaimLane>,
 }

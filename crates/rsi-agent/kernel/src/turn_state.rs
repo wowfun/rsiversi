@@ -894,6 +894,55 @@ pub(super) fn enqueue(state: &mut KernelState, session_id: SessionId, turn_id: T
     }
 }
 
+impl KernelState {
+    pub(super) fn validate_claim(&self, claim: &TurnClaim) -> TurnResult<&TurnControl> {
+        let registration_id = self
+            .executors
+            .get(claim.executor_id())
+            .copied()
+            .ok_or(TurnError::StaleClaim)?;
+        let session = self
+            .sessions
+            .get(claim.session_id())
+            .ok_or(TurnError::StaleClaim)?;
+        let turn = session
+            .turns
+            .get(claim.turn_id())
+            .ok_or(TurnError::StaleClaim)?;
+        match &turn.claim {
+            Some(owner)
+                if !owner.mutations.is_retiring()
+                    && rsi_counters::observe!(
+                        Verification,
+                        &owner.identity == claim.identity()
+                            && owner.registration == registration_id
+                            && turn.accepted_at_ms == claim.accepted_at_ms()
+                            && turn.accepted_seq == claim.accepted_seq()
+                    )
+                    && rsi_counters::observe!(
+                        Verification,
+                        claim.shares_header(&session.header)
+                    ) =>
+            {
+                Ok(turn)
+            }
+            _ => Err(TurnError::StaleClaim),
+        }
+    }
+
+    pub(super) fn validated_agent_turn(
+        &self,
+        caller: &AgentCallerAuthority,
+    ) -> TurnResult<&TurnControl> {
+        let turn = self.validate_claim(caller.claim())?;
+        tool_origin::validate_caller(turn, caller)?;
+        if let Some(error) = &self.sessions[caller.session_id()].permanent_flush_error {
+            return Err(TurnError::Flush(error.clone()));
+        }
+        Ok(turn)
+    }
+}
+
 pub(super) fn deregister_executor(
     inner: &Weak<KernelInner>,
     executor_id: &str,
@@ -912,7 +961,7 @@ pub(super) fn deregister_executor(
     for (session_id, session) in &mut state.sessions {
         for (turn_id, turn) in &mut session.turns {
             if turn.claim.as_ref().is_some_and(|owner| {
-                owner.executor == executor_id && owner.registration == registration_id
+                owner.identity.executor_id() == executor_id && owner.registration == registration_id
             }) && retire_claim(turn)
             {
                 released.push((session_id.clone(), turn_id.clone()));

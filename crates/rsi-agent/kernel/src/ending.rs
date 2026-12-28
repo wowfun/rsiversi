@@ -85,7 +85,7 @@ impl AgentKernel {
         let live = self.flush_claim_tail(claim).await?;
         let original = {
             let state = lock_state(&self.inner);
-            let turn = self.validate_claim(&state, claim)?;
+            let turn = state.validate_claim(claim)?;
             if let Some(error) = &state.sessions[claim.session_id()].permanent_flush_error {
                 return Err(TurnError::Flush(error.clone()));
             }

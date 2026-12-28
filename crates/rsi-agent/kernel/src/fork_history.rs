@@ -16,7 +16,7 @@ struct Reader {
 
 async fn admitted(kernel: &AgentKernel, claim: &TurnClaim, checkpoint: bool) -> TurnResult<bool> {
     if !checkpoint {
-        kernel.validate_claim(&lock_state(&kernel.inner), claim)?;
+        lock_state(&kernel.inner).validate_claim(claim)?;
         return Ok(true);
     }
     kernel.validate_issued_claim(claim)?;

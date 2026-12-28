@@ -195,11 +195,11 @@ fn live_job_source(
     let owner = turn.claim.as_ref()?;
     if turn.terminal.is_some()
         || owner.mutations.is_retiring()
-        || state.executors.get(&owner.executor) != Some(&owner.registration)
+        || state.executors.get(owner.identity.executor_id()) != Some(&owner.registration)
     {
         return None;
     }
-    Some((owner.claim, owner.jobs.as_ref()?.upgrade()?))
+    Some((owner.identity.claim_id(), owner.jobs.as_ref()?.upgrade()?))
 }
 
 #[async_trait]

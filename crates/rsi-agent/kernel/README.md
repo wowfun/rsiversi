@@ -285,8 +285,9 @@ Mixed domain commits cannot append these records or terminal Facts. Rejection le
 all staged Facts and domain revisions unchanged. Request evidence follows the
 [Session protocol's per-request capacity](../session-protocol/README.md).
 
-Claim issuance validates the execution binding and claim horizon before consuming
-the queue entry or installing an executor owner. An invalid binding quarantines that Session, reports a permanent observation
+Claim issuance validates the private issuer seal, execution binding and claim
+horizon before consuming the queue entry or installing an executor owner.
+An invalid binding quarantines that Session, reports a permanent observation
 error, and releases its unused prepared tree lane. Other Sessions continue claiming.
 No effect is started for the quarantined Turn; restart uses ordinary interruption
 recovery. Queue entries are removed only after successful issuance or quarantine.
@@ -521,10 +522,16 @@ admission after the last retained mutation drains, provided that the same claim
 is still live and has not been retired. Restoration installs a fresh stop token;
 it cannot revive a cancelled, replaced, or terminal claim. Once the terminal
 commit task owns admission, its gate remains closed through Store reconciliation.
-Claim validation checks the private issuer and exact resident Header once.
-It reads the same atomic claim fence as live model publication. Reopening a
-drained mutation gate preserves that fence, so retiring the claim closes all
-prior live leases. One mutex owns the gate's admission phase (`Open`, `Closed`,
+The live owner retains the exact immutable issuance accepted by this
+Kernel. Its identity proves the issuer at use. A separate issuance with
+the same coordinates cannot substitute for it. Live validation also
+checks the current executor registration, resident acceptance, resident
+Header identity and the same atomic fence as live model publication.
+Retained mutations must match both that issuance and the original mutation
+gate, including while retiring. Maintenance without a live owner checks
+the private issuer seal directly.
+Reopening a drained mutation gate preserves that fence, so retiring the
+claim closes all prior live leases. One mutex owns the gate's admission phase (`Open`, `Closed`,
 `ReopenPending`, `TerminalAdmitted`, or `Failed`), retained wait and active
 lease count. The terminal drainer flag changes only under that mutex. A
 publisher checking just that flag under Kernel state reads it atomically.

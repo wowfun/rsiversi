@@ -134,7 +134,7 @@ impl AgentKernel {
             let mutation = kernel.admit_wait_mutation(&caller)?;
             let (tree_lane, turn_cancellation, boundary) = {
                 let state = lock_state(&kernel.inner);
-                let turn = kernel.validate_claim(&state, caller.claim())?;
+                let turn = state.validate_claim(caller.claim())?;
                 if turn.terminal.is_some() {
                     return Err(TurnError::StaleClaim);
                 }

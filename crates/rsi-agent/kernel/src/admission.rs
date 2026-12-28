@@ -30,7 +30,7 @@ impl AgentKernel {
     ) -> TurnResult<Option<Arc<SessionFact>>> {
         let activation_id = {
             let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?.activation_id.clone()
+            state.validate_claim(claim)?.activation_id.clone()
         };
         let Some(activation_id) = activation_id else {
             return Ok(None);
@@ -40,7 +40,7 @@ impl AgentKernel {
         // Outcome selection therefore observes the same conclusion as terminal staging.
         let (effective, has_contract) = {
             let state = lock_state(&self.inner);
-            let turn = self.validate_claim(&state, claim)?;
+            let turn = state.validate_claim(claim)?;
             (
                 super::structured::completion_outcome(turn, proposed_outcome),
                 turn.output_contract.is_some(),
@@ -115,7 +115,7 @@ impl AgentKernel {
         let live_seq = self.flush_claim_tail(claim).await?;
         let (expected_fact_seq, original) = {
             let state = lock_state(&self.inner);
-            let turn = self.validate_claim(&state, claim)?;
+            let turn = state.validate_claim(claim)?;
             let session = state
                 .sessions
                 .get(claim.session_id())
@@ -401,7 +401,7 @@ impl AgentKernel {
             .and_then(|session| session.turns.get(claim.turn_id()))
             .and_then(|turn| turn.claim.as_ref())
             .is_some_and(|owner| {
-                owner.claim == claim.claim_id() && owner.live_seq == claim.live_seq()
+                rsi_counters::observe!(Verification, &owner.identity == claim.identity())
             })
         {
             return Err(TurnError::StaleClaim);

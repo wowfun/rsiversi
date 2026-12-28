@@ -87,7 +87,7 @@ impl PreparedGeneration {
             .await?;
         {
             let state = lease.validated_state(&kernel, &caller)?;
-            let turn = kernel.validate_claim(&state, caller.claim())?;
+            let turn = state.validate_claim(caller.claim())?;
             settled(turn)?;
             let session = &state.sessions[caller.session_id()];
             if session.live_seq().map_err(turn_kernel_error)? != append.expected_fact_seq
@@ -261,7 +261,7 @@ impl AgentKernel {
         previous: &AgentCompositionPin,
     ) -> TurnResult<bool> {
         let mut state = lock_state(&self.inner);
-        settled(self.validate_claim(&state, claim)?)?;
+        settled(state.validate_claim(claim)?)?;
         let session = state
             .sessions
             .get_mut(claim.session_id())
@@ -292,7 +292,7 @@ impl AgentKernel {
         let (admission, previous, candidate, live, output) = loop {
             let previous = {
                 let state = lock_state(&self.inner);
-                settled(self.validate_claim(&state, claim)?)?;
+                settled(state.validate_claim(claim)?)?;
                 if state.sessions[claim.session_id()]
                     .generation_deferred_turn
                     .as_ref()
@@ -321,7 +321,7 @@ impl AgentKernel {
                     let error = candidate_error(error);
                     if matches!(error, TurnError::Composition(_)) {
                         let mut state = lock_state(&self.inner);
-                        if self.validate_claim(&state, claim).is_ok() {
+                        if state.validate_claim(claim).is_ok() {
                             state
                                 .sessions
                                 .get_mut(claim.session_id())
@@ -334,7 +334,7 @@ impl AgentKernel {
             };
             let wait = {
                 let state = lock_state(&self.inner);
-                settled(self.validate_claim(&state, claim)?)?;
+                settled(state.validate_claim(claim)?)?;
                 let session = &state.sessions[claim.session_id()];
                 if session.generation_attempt.as_ref().is_some_and(|attempt| {
                     attempt.rejected
@@ -357,7 +357,7 @@ impl AgentKernel {
                 .await?;
             let output = {
                 let state = lock_state(&self.inner);
-                let turn = self.validate_claim(&state, claim)?;
+                let turn = state.validate_claim(claim)?;
                 settled(turn)?;
                 let session = &state.sessions[claim.session_id()];
                 if !session.composition.same_generation(&previous)

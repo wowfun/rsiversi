@@ -1197,6 +1197,81 @@ async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {
     claimed_model_with_output(None).await
 }
 
+#[tokio::test]
+async fn only_clones_of_the_live_issuance_can_act_for_its_owner() {
+    let (kernel, claim, _) = claimed_model_effect().await;
+    let (other, _, _) = claimed_model_effect().await;
+    let caller = kernel.inner.claim_issuer.agent_caller(&claim).unwrap();
+    let lease = kernel
+        .admit_agent_mutation(&caller, &CancellationToken::new())
+        .unwrap();
+    lease.validate(&kernel, &caller).unwrap();
+    let mut step = claim.clone();
+    kernel
+        .inner
+        .claim_issuer
+        .set_working_directory(
+            &mut step,
+            Some(Arc::new(claim.header().coordinates().clone())),
+        )
+        .unwrap();
+    assert!(step.directory_override().is_some());
+    assert!(claim.directory_override().is_none());
+    assert!(lock_state(&kernel.inner).validate_claim(&step).is_ok());
+    for issuer in [&kernel.inner.claim_issuer, &other.inner.claim_issuer] {
+        let reissued = issuer.issue(
+            claim.executor_id().into(),
+            claim.claim_id(),
+            claim.session_id().clone(),
+            claim.turn_id().clone(),
+            claim.shared_header(),
+            claim.accepted_at_ms(),
+            claim.accepted_seq(),
+            claim.live_seq(),
+        );
+        let substitute = issuer.agent_caller(&reissued).unwrap();
+        assert!(matches!(
+            lock_state(&kernel.inner).validate_claim(&reissued),
+            Err(TurnError::StaleClaim)
+        ));
+        assert!(matches!(
+            lease.validate(&kernel, &substitute),
+            Err(TurnError::StaleClaim)
+        ));
+    }
+    assert!(matches!(
+        other.validate_issued_claim(&claim),
+        Err(TurnError::StaleClaim)
+    ));
+    assert!(matches!(
+        other.inner.claim_issuer.bind_execution(step, None, None),
+        Err(TurnError::StaleClaim)
+    ));
+}
+
+#[tokio::test]
+async fn live_issuance_still_requires_current_registration_acceptance_and_header() {
+    let (kernel, claim, _) = claimed_model_effect().await;
+    let mut state = lock_state(&kernel.inner);
+    let assert_rejected = |state: &KernelState| {
+        assert!(matches!(
+            state.validate_claim(&claim),
+            Err(TurnError::StaleClaim)
+        ));
+    };
+    let registered = state.executors[claim.executor_id()];
+    *state.executors.get_mut(claim.executor_id()).unwrap() = registered + 1;
+    assert_rejected(&state);
+    *state.executors.get_mut(claim.executor_id()).unwrap() = registered;
+    claimed_turn_mut(&mut state, &claim).accepted_seq += 1;
+    assert_rejected(&state);
+    claimed_turn_mut(&mut state, &claim).accepted_seq = claim.accepted_seq();
+    state.sessions.get_mut(claim.session_id()).unwrap().header = Arc::new(claim.header().clone());
+    assert_rejected(&state);
+    state.sessions.get_mut(claim.session_id()).unwrap().header = claim.shared_header();
+    assert!(state.validate_claim(&claim).is_ok());
+}
+
 async fn claimed_model_with_output(
     output: Option<rsi_agent_session_protocol::InitialOutputContract>,
 ) -> (AgentKernel, TurnClaim, EffectId) {
@@ -1256,10 +1331,8 @@ async fn claimed_model_with_output(
     turn.claim = Some(ClaimOwner {
         background: std::sync::OnceLock::default(),
         jobs: None,
-        executor: executor_id.into(),
+        identity: claim.identity().clone(),
         registration: registration_id,
-        claim: claim_id,
-        live_seq: 1,
         mutations: Arc::default(),
         tree_lane: Arc::new(TreeClaimLane {
             pool: Arc::new(Semaphore::new(1)),

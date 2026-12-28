@@ -136,10 +136,6 @@ for a `BeforeStep` subagent fork. Nested calls inherit the coordinator's cut.
 Independent draft creation rejects this point before opening the source
 Session, even when the caller knows both coordinates.
 
-The claim issuer validates its private seal. A claim can separately compare
-the exact resident Header allocation with its own. Header identity alone
-grants no authority.
-
 An exact started Tool caller can request a bounded, read-only durable Fact prefix. The owner revalidates its live claim and effect across the watermark read. The prefix remains clamped to that captured horizon; it grants neither Store access nor Step preparation while effects are active.
 
 Tool caller authority retains the producing Step's optional Tool subset along
@@ -484,14 +480,17 @@ Message receipts/states, observation cursors and cancellation values have closed
 Serde representations for domain adapters. Decoders still validate cross-field
 receipt and stream invariants at their owning boundary; these values do not
 change the durable Session or Store format.
-Each claim exposes only borrowed getters and carries a private Kernel-issued
-seal plus the resident session's shared immutable Header allocation. Live
-operations require that seal, current claim identity, and the exact resident
-Header allocation; callers cannot fabricate fields or obtain the internal
-`Arc`. The typed Header is validated at its construction or durable decoding
-boundary, and claim issuance does not serialize it again. Post-terminal
-checkpoint maintenance retains only a clone of the immutable claim because terminal
-commit has already retired live claim state.
+
+One issuance shares its private Kernel seal, executor, Session, Turn,
+acceptance coordinates, live horizon and resident Header with its clones.
+A second issuance has a distinct identity even when every coordinate
+matches. Step workspace and execution changes stay local to the claim
+being updated. Live operations require the current issuance and exact
+resident Header. Sharing its Header or opaque identity alone cannot
+execute work or confer a lease. The typed Header is validated at
+construction or durable decoding and issuance does not serialize it again.
+Post-terminal checkpoint maintenance checks the issuer seal on the
+retained claim after terminal commit has retired the live owner.
 
 Nonterminal Facts are live-first and carry the durable watermark that existed
 at publication. The sole terminal Fact and `outcome` become visible only after

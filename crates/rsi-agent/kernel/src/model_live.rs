@@ -77,7 +77,7 @@ impl Lease {
     }
     fn bind_started_fences(&self) -> TurnResult<(Arc<AtomicBool>, Arc<AtomicBool>)> {
         let state = lock_state(&self.kernel.inner);
-        let turn = self.kernel.validate_claim(&state, &self.claim)?;
+        let turn = state.validate_claim(&self.claim)?;
         let claim_fence = turn
             .claim
             .as_ref()
@@ -143,9 +143,8 @@ impl ModelAttemptLease for Lease {
         }
         let fact_seq = {
             let state = lock_state(&self.kernel.inner);
-            // Equality binds this lease; validate the receipt's issuer and resident
-            // header identity once under the same lock as the durable watermark.
-            self.kernel.validate_claim(&state, receipt.claim())?;
+            // Check the live owner and resident Header under the watermark lock.
+            state.validate_claim(receipt.claim())?;
             let mut matches = receipt.facts().iter().filter(|fact| matches!(fact.body(),
                 SessionFactBody::ModelAttemptSettled { turn_id, effect_id, purpose, .. }
                 if turn_id == self.claim.turn_id() && effect_id == &self.effect_id && purpose == &self.purpose));
@@ -186,7 +185,7 @@ pub(super) fn open(
 ) -> TurnResult<Box<dyn ModelAttemptLease>> {
     let after_seq = {
         let state = lock_state(&kernel.inner);
-        kernel.validate_claim(&state, claim)?;
+        state.validate_claim(claim)?;
         state.sessions[claim.session_id()]
             .live_seq()
             .map_err(turn_kernel_error)?

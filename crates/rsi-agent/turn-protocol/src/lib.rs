@@ -1335,15 +1335,7 @@ pub struct TurnClaim {
     workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
     working_directory: Option<Arc<rsi_agent_session_protocol::ExecutionCoordinates>>,
     execution: Option<rsi_execution::ExecutionLease>,
-    executor_id: String,
-    claim_id: u64,
-    session_id: SessionId,
-    turn_id: TurnId,
-    header: Arc<SessionHeader>,
-    accepted_at_ms: u64,
-    accepted_seq: u64,
-    live_seq: u64,
-    authority: TurnClaimAuthority,
+    identity: TurnClaimIdentity,
 }
 
 impl TurnClaim {
@@ -1357,7 +1349,7 @@ impl TurnClaim {
         if let (Some(workspace), Some(execution)) =
             (self.workspace_environment.take(), &self.execution)
         {
-            let roots = owner.readmit(&workspace, &self.header, execution).await?;
+            let roots = owner.readmit(&workspace, self.header(), execution).await?;
             self.execution = Some(execution.with_workspace_roots(roots));
         }
         Ok(())
@@ -1367,7 +1359,7 @@ impl TurnClaim {
     pub fn working_coordinates(&self) -> &rsi_agent_session_protocol::ExecutionCoordinates {
         self.working_directory
             .as_deref()
-            .unwrap_or_else(|| self.header.coordinates())
+            .unwrap_or_else(|| self.header().coordinates())
     }
 
     /// Shared coordinate override captured for this Step's callbacks.
@@ -1381,54 +1373,60 @@ impl TurnClaim {
         self.execution.as_ref()
     }
 
+    /// Borrows this exact issuance without its execution or workspace state.
+    #[doc(hidden)]
+    pub fn identity(&self) -> &TurnClaimIdentity {
+        &self.identity
+    }
+
     /// Returns the registered executor identity.
     pub fn executor_id(&self) -> &str {
-        &self.executor_id
+        self.identity.executor_id()
     }
 
     /// Returns the Kernel-issued process-local claim generation.
-    pub const fn claim_id(&self) -> u64 {
-        self.claim_id
+    pub fn claim_id(&self) -> u64 {
+        self.identity.claim_id()
     }
 
     /// Returns the exact session identity.
-    pub const fn session_id(&self) -> &SessionId {
-        &self.session_id
+    pub fn session_id(&self) -> &SessionId {
+        &self.identity.0.session_id
     }
 
     /// Returns the exact turn identity.
-    pub const fn turn_id(&self) -> &TurnId {
-        &self.turn_id
+    pub fn turn_id(&self) -> &TurnId {
+        &self.identity.0.turn_id
     }
 
     /// Compares exact resident Header ownership independently of issuer admission.
     pub fn shares_header(&self, header: &Arc<SessionHeader>) -> bool {
-        Arc::ptr_eq(&self.header, header)
+        Arc::ptr_eq(&self.identity.0.header, header)
     }
 
     /// Shares the immutable Header with callbacks for this claim.
     pub fn shared_header(&self) -> Arc<SessionHeader> {
-        self.header.clone()
+        self.identity.0.header.clone()
     }
 
     /// Borrows the immutable session header.
     pub fn header(&self) -> &SessionHeader {
-        &self.header
+        &self.identity.0.header
     }
 
     /// Returns the durable acceptance timestamp used by elapsed budgets.
-    pub const fn accepted_at_ms(&self) -> u64 {
-        self.accepted_at_ms
+    pub fn accepted_at_ms(&self) -> u64 {
+        self.identity.0.accepted_at_ms
     }
 
     /// Returns the exact Fact sequence of the acceptance boundary.
-    pub const fn accepted_seq(&self) -> u64 {
-        self.accepted_seq
+    pub fn accepted_seq(&self) -> u64 {
+        self.identity.0.accepted_seq
     }
 
     /// Returns the highest live Fact sequence captured by this claim.
-    pub const fn live_seq(&self) -> u64 {
-        self.live_seq
+    pub fn live_seq(&self) -> u64 {
+        self.identity.0.live_seq
     }
 
     fn agent_caller(&self) -> AgentCallerAuthority {
@@ -1440,24 +1438,48 @@ impl TurnClaim {
     }
 }
 
+/// An immutable issuance shared with the Kernel's live owner.
+#[doc(hidden)]
 #[derive(Clone)]
-struct TurnClaimAuthority {
+pub struct TurnClaimIdentity(Arc<IssuedTurn>);
+
+struct IssuedTurn {
+    executor_id: String,
+    claim_id: u64,
+    session_id: SessionId,
+    turn_id: TurnId,
+    header: Arc<SessionHeader>,
+    accepted_at_ms: u64,
+    accepted_seq: u64,
+    live_seq: u64,
     issuer_seal: Arc<()>,
 }
 
-impl fmt::Debug for TurnClaimAuthority {
+impl TurnClaimIdentity {
+    /// Returns the registered executor.
+    pub fn executor_id(&self) -> &str {
+        &self.0.executor_id
+    }
+
+    /// Returns the process-local claim generation.
+    pub fn claim_id(&self) -> u64 {
+        self.0.claim_id
+    }
+}
+
+impl fmt::Debug for TurnClaimIdentity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("TurnClaimAuthority(..)")
+        formatter.write_str("TurnClaimIdentity(..)")
     }
 }
 
-impl PartialEq for TurnClaimAuthority {
+impl PartialEq for TurnClaimIdentity {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.issuer_seal, &other.issuer_seal)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
-impl Eq for TurnClaimAuthority {}
+impl Eq for TurnClaimIdentity {}
 
 /// Kernel-only issuer for sealed process-local claims.
 #[doc(hidden)]
@@ -1505,8 +1527,9 @@ impl TurnClaimIssuer {
             return Err(TurnError::StaleClaim);
         }
         match &execution {
-            Some(lease) if lease.binding().location() == claim.header.coordinates().location() => {}
-            None if *claim.header.coordinates().location()
+            Some(lease)
+                if lease.binding().location() == claim.header().coordinates().location() => {}
+            None if *claim.header().coordinates().location()
                 == rsi_execution::ExecutionLocation::Local => {}
             _ => return Err(TurnError::ExecutionUnavailable),
         }
@@ -1537,23 +1560,23 @@ impl TurnClaimIssuer {
             workspace_environment: None,
             working_directory: None,
             execution: None,
-            executor_id,
-            claim_id,
-            session_id,
-            turn_id,
-            header,
-            accepted_at_ms,
-            accepted_seq,
-            live_seq,
-            authority: TurnClaimAuthority {
+            identity: TurnClaimIdentity(Arc::new(IssuedTurn {
+                executor_id,
+                claim_id,
+                session_id,
+                turn_id,
+                header,
+                accepted_at_ms,
+                accepted_seq,
+                live_seq,
                 issuer_seal: Arc::clone(&self.seal),
-            },
+            })),
         }
     }
 
     /// Revalidates the private issuer identity.
     pub fn validates(&self, claim: &TurnClaim) -> bool {
-        Arc::ptr_eq(&self.seal, &claim.authority.issuer_seal)
+        Arc::ptr_eq(&self.seal, &claim.identity.0.issuer_seal)
     }
 
     /// Derives a caller authority only from this issuer's exact live claim.
@@ -1713,12 +1736,12 @@ impl AgentCallerAuthority {
     }
 
     /// Returns the exact calling Agent session.
-    pub const fn session_id(&self) -> &SessionId {
+    pub fn session_id(&self) -> &SessionId {
         self.claim.session_id()
     }
 
     /// Returns the exact calling Turn.
-    pub const fn turn_id(&self) -> &TurnId {
+    pub fn turn_id(&self) -> &TurnId {
         self.claim.turn_id()
     }
 

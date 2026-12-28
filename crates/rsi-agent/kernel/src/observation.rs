@@ -142,7 +142,7 @@ pub(super) async fn observe_agent_wait_change(
 ) -> TurnResult<Option<WaitResumeCause>> {
     let parent = {
         let state = lock_state(&kernel.inner);
-        let turn = kernel.validated_agent_turn(&state, caller)?;
+        let turn = state.validated_agent_turn(caller)?;
         match caller
             .tool_effect_id()
             .and_then(|effect| turn.effects.get(effect))
@@ -166,7 +166,7 @@ pub(super) async fn observe_agent_wait_change(
         drop(execution);
         let _execution = execution_admission::admit(caller.header(), caller.execution())?;
         let state = lock_state(&kernel.inner);
-        let turn = kernel.validated_agent_turn(&state, caller)?;
+        let turn = state.validated_agent_turn(caller)?;
         turn.claim
             .as_ref()
             .expect("validated claim")

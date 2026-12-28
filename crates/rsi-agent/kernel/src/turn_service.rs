@@ -2124,7 +2124,7 @@ impl AgentKernel {
         // delegation wrapper belong to the parent alone.
         let parent_composition = {
             let state = lock_state(&self.inner);
-            self.validated_agent_turn(&state, &request.caller)?;
+            state.validated_agent_turn(&request.caller)?;
             state.sessions[request.caller.session_id()]
                 .composition
                 .clone()

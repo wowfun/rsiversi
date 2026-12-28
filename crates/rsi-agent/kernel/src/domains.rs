@@ -190,7 +190,7 @@ impl AgentKernel {
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let mut staged = {
             let state = lock_state(&self.inner);
-            let turn = self.validate_claim(&state, claim)?;
+            let turn = state.validate_claim(claim)?;
             if turn.terminal.is_some() || turn.conclusion.is_some() {
                 return Err(TurnError::Invalid(
                     "domain work follows the Turn ending boundary".into(),

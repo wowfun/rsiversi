@@ -134,7 +134,7 @@ impl AgentKernel {
             .await?;
         let (snapshot, wait) = {
             let state = lock_state(&self.inner);
-            let turn = self.validate_contribution_claim(&state, claim, origin)?;
+            let turn = state.validate_contribution_claim(claim, origin)?;
             let step_id = turn.current_step.clone().ok_or_else(|| {
                 TurnError::Invalid("contribution capture requires an open Step".into())
             })?;
@@ -185,7 +185,7 @@ impl AgentKernel {
         cancellation: &CancellationToken,
         origin: Option<&ToolOrigin>,
     ) -> TurnResult<()> {
-        self.validate_contribution_claim(&lock_state(&self.inner), claim, origin)?;
+        lock_state(&self.inner).validate_contribution_claim(claim, origin)?;
         if cancellation.is_cancelled() {
             return Err(TurnError::Invalid(
                 "contribution capture was cancelled".into(),
@@ -202,7 +202,7 @@ impl AgentKernel {
         let mut bodies = Vec::new();
         {
             let state = lock_state(&self.inner);
-            let turn = self.validate_contribution_claim(&state, claim, None)?;
+            let turn = state.validate_contribution_claim(claim, None)?;
             let new_step;
             let step = if let Some(step) = &turn.current_step {
                 if pending.is_empty() {
@@ -235,14 +235,15 @@ impl AgentKernel {
             }
         }
     }
+}
 
-    fn validate_contribution_claim<'a>(
+impl KernelState {
+    fn validate_contribution_claim(
         &self,
-        state: &'a KernelState,
         claim: &TurnClaim,
         origin: Option<&ToolOrigin>,
-    ) -> TurnResult<&'a TurnControl> {
-        let turn = self.validate_claim(state, claim)?;
+    ) -> TurnResult<&TurnControl> {
+        let turn = self.validate_claim(claim)?;
         if turn.cancel_requested || turn.terminal.is_some() {
             return Err(TurnError::Invalid(
                 "contribution capture follows cancellation or the Turn ending boundary".into(),

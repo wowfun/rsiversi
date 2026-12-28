@@ -885,48 +885,6 @@ impl AgentKernel {
         }
     }
 
-    pub(super) fn validate_claim<'a>(
-        &self,
-        state: &'a KernelState,
-        claim: &TurnClaim,
-    ) -> TurnResult<&'a TurnControl> {
-        self.validate_issued_claim(claim)?;
-        let registration_id = state
-            .executors
-            .get(claim.executor_id())
-            .copied()
-            .ok_or(TurnError::StaleClaim)?;
-        let session = state
-            .sessions
-            .get(claim.session_id())
-            .ok_or(TurnError::StaleClaim)?;
-        let turn = session
-            .turns
-            .get(claim.turn_id())
-            .ok_or(TurnError::StaleClaim)?;
-        match &turn.claim {
-            Some(owner)
-                if !owner.mutations.is_retiring()
-                    && rsi_counters::observe!(
-                        Verification,
-                        owner.executor == claim.executor_id()
-                            && owner.registration == registration_id
-                            && owner.claim == claim.claim_id()
-                            && owner.live_seq == claim.live_seq()
-                            && turn.accepted_at_ms == claim.accepted_at_ms()
-                            && turn.accepted_seq == claim.accepted_seq()
-                    )
-                    && rsi_counters::observe!(
-                        Verification,
-                        claim.shares_header(&session.header)
-                    ) =>
-            {
-                Ok(turn)
-            }
-            _ => Err(TurnError::StaleClaim),
-        }
-    }
-
     pub(super) fn admit_agent_read(
         &self,
         caller: &AgentCallerAuthority,
@@ -936,21 +894,9 @@ impl AgentKernel {
     }
 
     pub(super) fn validate_agent_caller(&self, caller: &AgentCallerAuthority) -> TurnResult<()> {
-        self.validated_agent_turn(&lock_state(&self.inner), caller)
+        lock_state(&self.inner)
+            .validated_agent_turn(caller)
             .map(|_| ())
-    }
-
-    pub(super) fn validated_agent_turn<'a>(
-        &self,
-        state: &'a KernelState,
-        caller: &AgentCallerAuthority,
-    ) -> TurnResult<&'a TurnControl> {
-        let turn = self.validate_claim(state, caller.claim())?;
-        tool_origin::validate_caller(turn, caller)?;
-        if let Some(error) = &state.sessions[caller.session_id()].permanent_flush_error {
-            return Err(TurnError::Flush(error.clone()));
-        }
-        Ok(turn)
     }
 
     pub(super) fn validate_issued_claim(&self, claim: &TurnClaim) -> TurnResult<()> {
