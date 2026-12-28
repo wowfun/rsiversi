@@ -358,6 +358,9 @@ combining marks, and two-column wide glyphs before SGR emission; plain lines
 stream without column allocation. Consume ANSI parameters within the
 terminal's fixed parameter count, discarding non-rendition controls and
 application strings while retaining decoder state across fragments.
+Replay each sampled stream independently. A control sequence on standard
+output cannot consume or style text on standard error. Keep the unchanged
+stream mounted when the other changes, including across settlement.
 
 The current checklist uses the existing Session projection stream. Compare
 a recorded list with the preceding successful list in the same loaded

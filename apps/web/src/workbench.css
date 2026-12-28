@@ -2694,7 +2694,6 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   --rsi-terminal-bg: light-dark(#f9fafb, #1b1b1c);
   position: relative;
   margin: 16px 0;
-  padding-left: var(--rsi-terminal-gutter);
   border: 0;
   border-radius: var(--rsi-terminal-radius);
   background: var(--rsi-terminal-bg);
@@ -2714,7 +2713,6 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  margin-left: calc(-1 * var(--rsi-terminal-gutter));
   padding: 9px 14px 9px var(--rsi-terminal-gutter);
   border-top-left-radius: var(--rsi-terminal-radius);
   border-top-right-radius: var(--rsi-terminal-radius);
@@ -2840,7 +2838,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 }
 .rsi-terminal-output {
   max-height: var(--rsi-terminal-output-max-height, none);
-  padding: 12px 14px 12px 0;
+  padding: 12px 14px 12px var(--rsi-terminal-gutter);
   font: var(--rsi-terminal-card-font);
   overflow: auto;
 }
@@ -2870,9 +2868,18 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   font: 12px / 20px var(--rsi-text-font);
 }
 .rsi-terminal-more:is(:hover,:focus-visible) { color: var(--rsi-text); }
-@media (pointer: coarse) { .rsi-terminal-more { min-height: 44px; } }
+@media (pointer: coarse) {
+  .rsi-terminal-more { min-height: 44px; }
+  .rsi-terminal-card button.rsi-terminal-copy {
+    min-width: 44px;
+    min-height: 44px;
+    margin: -9px -10px -9px -4px;
+    padding: 9px 10px 9px 4px;
+    align-content: start;
+  }
+}
 .rsi-terminal-empty {
-  padding: 12px 14px 12px 0;
+  padding: 12px 14px 12px var(--rsi-terminal-gutter);
   color: var(--rsi-text-tertiary);
   font: 13px / 20px var(--rsi-text-font);
 }

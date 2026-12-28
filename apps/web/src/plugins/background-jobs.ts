@@ -29,10 +29,8 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   notice.setAttribute("role", "status");
   const terminal = createTerminalBlock(doc, {
     command: row.job.name,
-    output: "",
     running: isActiveJob(row.job.status),
-    copyText: row.job.name,
-    runStateDot: false,
+    jobPreview: true,
   });
   panel.append(notice, terminal.element);
   row.node.append(panel);

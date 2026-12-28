@@ -206,13 +206,11 @@ export function renderToolOutput(
       const stdout = record(value?.stdout);
       const stderr = record(value?.stderr);
       if (!value || !stdout || !stderr) break;
-      const streams: string[] = [];
-      if (typeof stdout.text === "string" && stdout.text) streams.push(stdout.text);
-      if (typeof stderr.text === "string" && stderr.text) streams.push(stderr.text);
       const term = createTerminalBlock(doc, {
         command: entry.toolMeta?.command ?? "",
         cwd: resolveShellCwd(entry.toolMeta?.workdir, sessionCwd),
-        streams,
+        stdout: typeof stdout.text === "string" ? stdout.text : undefined,
+        stderr: typeof stderr.text === "string" ? stderr.text : undefined,
         failed: !!commandFailed,
         background: entry.toolMeta?.background === true,
         className: "rsi-tool-terminal",

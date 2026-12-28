@@ -1137,7 +1137,7 @@ when its command, source or task text is missing from the live view. Inspect ope
 the current Session. Expanded tool results use recorded output. Shell results
 render a rounded terminal card (`[data-terminal]`) with a run-state dot, working
 directory prompt label and authored command lines (`[data-terminal-banner]`), a
-sticky Copy action and scrollable ANSI-replayed output
+sticky Copy action with a 44 pixel touch target and scrollable ANSI-replayed output
 (`[data-terminal-output]`) or a localized no-output placeholder. Prefer the
 authored description in its row. Show a compact error dot and the recorded
 code, signal or explicit missing exit code once on a failed foreground
@@ -2556,9 +2556,12 @@ offers Retry. A live job with an originating Tool or a finished job with
 retained output opens a bounded terminal preview (`[data-terminal]`, omitting the
 duplicate card run-state dot while wrapping command and output lines inside a
 `288px`-capped output scroller with Copy). One row can be open at a time.
-The preview shows the latest standard output and error, marks omitted
-prefixes and releases its stream when the row or its group closes or the
-last presentation leaves the screen.
+The preview shows the complete sampled standard output and error in separately
+named groups. A keyboard user can scroll the sample without expanding a
+middle fold. Keep the focus ring clear of the first column. Copy takes the command. Keep the current scroll position and
+selection in an unchanged stream when the other updates. Mark omitted prefixes
+and release the stream when the row or its group closes or the last
+presentation leaves the screen.
 
 Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
 The first row and row numbers stay visible during scrolling. Data columns

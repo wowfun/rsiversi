@@ -164,9 +164,9 @@ test("ANSI line-local column replay handles CR, BS, CSI K, tabs, combining marks
   assert.equal(render("first\r\nsecond").textContent, "first\nsecond");
 
   // Invisible-only escapes count as empty
-  const term = createTerminalBlock(mockDoc(),{command:"test", output:"\x1b[0m\x1b]0;title\x07\r\x1b[2K"});
+  const term = createTerminalBlock(mockDoc(),{command:"test", stdout:"\x1b[0m\x1b]0;title\x07\r\x1b[2K"});
   assert.equal(term.hasVisibleOutput(),false);
-  term.update({output:"\x1b[32mok\x1b[0m"});
+  term.update({stdout:"\x1b[32mok\x1b[0m"});
   assert.equal(term.hasVisibleOutput(),true);
 });
 
@@ -179,7 +179,7 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
   const clean = createTerminalBlock(doc, {
     command: "printf 'ok\\n'",
     cwd: "/work/default-workspace",
-    streams: ["ok\n"],
+    stdout: "ok\n",
   });
   assert.equal(clean.element.dataset.terminal, "");
   assert.equal(clean.element.find(n => n.className === "rsi-terminal-cwd")?.textContent, "default-workspace");
@@ -263,14 +263,52 @@ test("command details distinguish missing status from explicit null exit and bac
 test("terminal folds the middle after ANSI replay and preserves complete output on demand", () => {
   const doc = mockDoc();
   const lines = Array.from({length:18},(_,i)=> "line-" + i);
-  const terminal = createTerminalBlock(doc,{command:"test",output:"\x1b[32m" + lines.join("\n") + "\x1b[0m\n"});
+  const terminal = createTerminalBlock(doc,{command:"test",stdout:"\x1b[32m" + lines.join("\n") + "\x1b[0m\n"});
   const output = terminal.element.find(n => n.className === "rsi-terminal-output");
-  assert.equal(output.childNodes[0].textContent,lines.slice(0,8).join("\n"));
-  assert.equal(output.childNodes.at(-1).textContent,lines.slice(-8).join("\n"));
-  assert(output.childNodes.at(-1).find(n=>n.className.includes("rsi-term-ink-2")));
+  const stream = output.find(n => n.tagName === "PRE");
+  assert.equal(stream.childNodes[0].textContent,lines.slice(0,8).join("\n"));
+  assert.equal(stream.childNodes.at(-1).textContent,lines.slice(-8).join("\n"));
+  assert(stream.childNodes.at(-1).className.includes("rsi-term-ink-2"));
   output.find(n=>n.className === "rsi-terminal-more").onclick();
   assert.equal(output.textContent,lines.join("\n"));
   assert.equal(doc.activeElement,output);
+});
+
+test("jobs preserve every sampled line and retain the unchanged channel on opposite-stream writes", () => {
+  const doc = mockDoc();
+  const stdout = Array.from({length:21},(_,i) => "line-" + i).join("\n");
+  const job = createTerminalBlock(doc, {command:"tail", jobPreview:true, stdout, running:true});
+  const output = job.element.find(n => n.className === "rsi-terminal-output");
+  assert.equal(output.textContent,stdout);
+  const first = output.childNodes[0];
+  job.update({stdout,stderr:"warning"});
+  const second = output.childNodes[1];
+  assert.equal(output.childNodes[0],first);
+  assert.equal(second.textContent,"warning");
+  job.update({stdout:"\x1b]0;partial", stderr:"warning"});
+  assert.deepEqual(output.childNodes,[second]);
+  job.update({stdout:"again",running:false});
+  assert.equal(output.childNodes[0].textContent,"again");
+  assert.equal(output.childNodes[1],second);
+  job.update({stdout:"again",stderr:"warning"});
+  assert.equal(output.childNodes[1],second);
+  job.update({stdout:"",stderr:""});
+  assert.equal(job.hasVisibleOutput(),false);
+});
+
+test("terminal copy keeps the raw completed output or the job command", async () => {
+  const doc = mockDoc();
+  const writes = [];
+  doc.defaultView = {navigator:{clipboard:{async writeText(text) { writes.push(text); }}}};
+  const command = "do work";
+  const stdout = "\x1b[33mnote\x1b[0m\n";
+  const stderr = "error";
+  for (const jobPreview of [false,true]) {
+    const terminal = createTerminalBlock(doc,{command,stdout,stderr,jobPreview});
+    await terminal.element.find(n=>n.className === "rsi-terminal-copy").listeners.get("click")[0]();
+    terminal.dispose();
+  }
+  assert.deepEqual(writes,[stdout+"\n"+stderr,command]);
 });
 
 test("agent count excludes the recorded root and does not assume an unmarked first row is the root", () => {

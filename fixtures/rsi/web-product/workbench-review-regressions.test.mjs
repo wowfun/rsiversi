@@ -4901,7 +4901,7 @@ Object.assign(window.__E2E__, {
       stream.handlers.onItem({target:stream.req.target, body:{status:'running',
         stdout:{base64:btoa('ready'),truncated:true},stderr:{base64:btoa('warning'),truncated:false}}});
     });
-    assert.equal(await jobs.locator('pre').textContent(), 'ready\nwarning');
+    assert.deepEqual(await jobs.locator('pre').allTextContents(), ['ready','warning']);
     await jobs.getByText(locale === 'en' ? 'Earlier output omitted' : '已省略较早的输出').waitFor();
     assert.equal(await jobs.getByText('Saved notes').isHidden(), true);
     await jobs.locator('summary').click();
@@ -4929,7 +4929,7 @@ Object.assign(window.__E2E__, {
     await jobs.getByText(locale === 'en' ? 'Stopping' : '正在停止', {exact:true}).waitFor();
     assert.equal(await jobs.getByText('Saved notes').isVisible(), true);
     assert.equal(await peek.getAttribute('aria-expanded'), 'true');
-    assert.equal(await jobs.locator('pre').textContent(), 'ready\nwarning');
+    assert.deepEqual(await jobs.locator('pre').allTextContents(), ['ready','warning']);
     await peek.click();
     assert.equal(await countOutputs(), 0);
     await emitJobs(Array.from({length:7}, (_, i) => ({...runningJob, id:'job-'+i, name:'Job '+i, started_ms:i+1})));
@@ -17691,7 +17691,7 @@ async function checkToolResults(page, locale) {
     assert.deepEqual(await page.evaluate(() => {
       const stream = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/job-output/'));
       stream.handlers.onItem({target:stream.req.target,body:{status:'running',
-        stdout:{base64:btoa('2 suites passed'),truncated:false},stderr:{base64:btoa('warning'),truncated:false}}});
+        stdout:{base64:btoa('2 suites passed\x1b]0;unfinished'),truncated:false},stderr:{base64:btoa('warning'),truncated:false}}});
       return stream.req.input;
     }),{kind:"foreground",turn_id:"checks",effect_id:"command-1"});
     await shellRow.locator('[data-terminal-output]').filter({hasText:"2 suites passed"}).waitFor();
@@ -23830,10 +23830,46 @@ async function checkPanelJobs(context, origin, locale) {
       stream.handlers.onItem({target:stream.req.target,body:{status:'running',
         stdout:{base64:btoa('\x1b[32mready\x1b[0m\n'),truncated:false},stderr:{base64:btoa('warnings: 0'),truncated:false}}});
     });
-    assert.equal(await region.locator('pre').textContent(),'ready\nwarnings: 0');
+    assert.deepEqual(await region.locator('pre').allTextContents(),['ready','warnings: 0']);
     assert.equal(await region.locator('pre span').first().textContent(),'ready');
     await checkTerminalCodeFont(region.locator("[data-terminal]"));
     if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'jobs-'+locale+'.png')});
+    const output = region.locator('[data-terminal-output]');
+    const lines = Array.from({length:40},(_,i) => 'test case ' + i).join('\n');
+    const sample = (error) => page.evaluate(({lines,error}) => {
+      const stream = window.__E2E__.jobStream;
+      stream.handlers.onItem({target:stream.req.target,body:{status:'running',
+        stdout:{base64:btoa('\x1b[32m' + lines),truncated:false},stderr:{base64:btoa(error),truncated:false}}});
+    },{lines,error});
+    await sample('warnings: 0');
+    assert.deepEqual(await output.locator('pre').allTextContents(),[lines,'warnings: 0']);
+    assert.equal(await output.getByRole('group',{name:locale === 'en' ? 'Standard output' : '标准输出'}).textContent(),lines);
+    assert.equal(await output.getByRole('group',{name:locale === 'en' ? 'Standard error' : '标准错误'}).textContent(),'warnings: 0');
+    assert.equal(await output.locator('button').count(),0);
+    assert.equal(await output.locator('pre').last().locator('span').count(),0,'stdout color leaked into stderr');
+    await region.locator('.rsi-terminal-copy').focus();
+    await page.keyboard.press('Tab');
+    assert(await output.evaluate(el => {
+      const left = el.querySelector('pre').getBoundingClientRect().left - el.getBoundingClientRect().left;
+      const focus = getComputedStyle(el);
+      return el === document.activeElement && el.clientHeight <= 288 && parseFloat(focus.outlineWidth) > 0 &&
+        left > Math.max(0, -parseFloat(focus.outlineOffset));
+    }),'output focus must leave the first column clear');
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.rsi-job-output [data-terminal-output]');
+      return el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2;
+    });
+    const top = await output.evaluate(el => {
+      const text = el.querySelector('pre span').firstChild;
+      const n = text.data.lastIndexOf('test case');
+      getSelection().setBaseAndExtent(text,n,text,text.length);
+      return el.scrollTop;
+    });
+    await sample('warnings: 1');
+    assert.deepEqual(await output.evaluate(el => [el.scrollTop,String(getSelection()),el.lastElementChild.textContent]),
+      [top,'test case 39','warnings: 1']);
+    if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'job-sample-'+locale+'.png')});
     const retained = await heading.elementHandle();
     const same = () => page.evaluate(() => {
       const env = window.__E2E__;

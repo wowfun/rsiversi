@@ -72,6 +72,13 @@ try {
   if (owner) {
     await page.setViewportSize({width:390,height:844});
     await jobs.locator('pre').filter({hasText:'job-ready'}).waitFor();
+    const copy = jobs.locator('.rsi-terminal-copy');
+    await checkTouch(copy);
+    assert(await copy.evaluate(button => {
+      const {x,y,width,height} = button.getBoundingClientRect();
+      return [[-21,0],[21,0],[0,-21],[0,21]].every(([dx,dy]) =>
+        document.elementFromPoint(x + width/2 + dx,y + height/2 + dy) === button);
+    }));
     await page.locator('[data-action="close-inspector"]').tap();
     await jobs.waitFor({state:'hidden'});
     await checkTouch(badge);

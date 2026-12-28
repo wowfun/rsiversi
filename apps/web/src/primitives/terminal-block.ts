@@ -5,19 +5,18 @@ export interface TerminalBlockOptions {
   command: string;
   cwd?: string | undefined;
   home?: string | undefined;
-  output?: string | undefined;
-  streams?: readonly string[] | undefined;
+  stdout?: string | undefined;
+  stderr?: string | undefined;
   failed?: boolean;
   running?: boolean | undefined;
   background?: boolean | undefined;
-  copyText?: string | undefined;
-  runStateDot?: boolean | undefined;
+  jobPreview?: boolean;
   className?: string | undefined;
 }
 
 export interface TerminalBlockHandle {
   readonly element: HTMLElement;
-  update(patch: Partial<TerminalBlockOptions>): void;
+  update(patch: Partial<Omit<TerminalBlockOptions,"className" | "jobPreview">>): void;
   hasVisibleOutput(): boolean;
   dispose(): void;
 }
@@ -43,20 +42,21 @@ function outputGap(text:string) {
   return {head,tail};
 }
 
-function renderStream(host:HTMLElement, chunk:string, expanded:boolean, expand:()=>void) {
-  const doc = host.ownerDocument;
+function renderStream(doc:Document, channel:"stdout" | "stderr", chunk:string, expanded:boolean, expand:()=>void) {
   const runs:{text:string; classes:string}[] = [];
   let text = "";
   visitAnsi(chunk, (part, classes) => {
     text += part;
     runs.push({text:part,classes});
   });
-  if (!text.trim()) return false;
+  if (!text.trim()) return;
   if (text.endsWith("\n")) text = text.slice(0,text.endsWith("\r\n") ? -2 : -1);
   const gap = expanded ? undefined : outputGap(text);
+  const pre = doc.createElement("pre");
+  pre.className = "rsi-terminal-stream";
+  pre.setAttribute("role","group");
+  pre.setAttribute("aria-label",t("tool." + channel));
   function lines(from:number,to:number) {
-    const pre = doc.createElement("pre");
-    pre.className = "rsi-terminal-stream";
     let offset = 0;
     for (const run of runs) {
       const end = offset + run.text.length;
@@ -64,7 +64,6 @@ function renderStream(host:HTMLElement, chunk:string, expanded:boolean, expand:(
       if (end >= to) break;
       offset = end;
     }
-    host.append(pre);
   }
   if (gap) {
     lines(0,gap.head);
@@ -73,10 +72,10 @@ function renderStream(host:HTMLElement, chunk:string, expanded:boolean, expand:(
     button.className = "rsi-terminal-more";
     button.textContent = t("tool.showLines");
     button.onclick = expand;
-    host.append(button);
+    pre.append(button);
     lines(gap.tail + 1,text.length);
   } else lines(0,text.length);
-  return true;
+  return pre;
 }
 
 function frame(doc: Document, className?: string) {
@@ -103,7 +102,8 @@ export function createTerminalPreview(doc: Document, command: string) {
 }
 
 export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions): TerminalBlockHandle {
-  let state: TerminalBlockOptions = { ...initial };
+  const jobPreview = initial.jobPreview;
+  let state = initial;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let copied = false;
   let visibleOutput = false;
@@ -115,8 +115,7 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
   copyBtn.type = "button";
   copyBtn.className = "rsi-terminal-copy";
   copyBtn.addEventListener("click", () => {
-    const raw = state.streams ? state.streams.filter(Boolean).join("\n") : (state.output ?? "");
-    const payload = state.copyText ?? raw;
+    const payload = jobPreview ? state.command : [state.stdout, state.stderr].filter(Boolean).join("\n");
     void doc.defaultView?.navigator?.clipboard?.writeText?.(payload)?.catch(() => {});
     copied = true;
     copyBtn.textContent = t("terminal.copied");
@@ -137,57 +136,41 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
   outputBox.className = "rsi-terminal-output";
   outputBox.dataset.terminalOutput = "";
 
-  let prevCommand: string | undefined;
-  let prevCwd: string | undefined;
-  let prevHome: string | undefined;
-  let prevShowDot: boolean | undefined;
-  let prevDotState: string | undefined;
-  let previousStreams:readonly string[] | undefined;
-  let previousOutput:string | undefined;
-  let expanded = false;
+  if (jobPreview) {
+    outputBox.tabIndex = 0;
+    outputBox.setAttribute("role","group");
+    outputBox.setAttribute("aria-label",t("history.source.command"));
+  }
+  const channels: {stdout?: HTMLPreElement | undefined; stderr?: HTMLPreElement | undefined} = {};
+  let expanded = !!jobPreview;
 
   function expand() {
     expanded = true;
-    previousStreams = undefined;
-    previousOutput = undefined;
     render();
     outputBox.tabIndex = -1;
     outputBox.focus({preventScroll:true});
   }
 
-  function render() {
+  function render(previous?:TerminalBlockOptions) {
     const running = state.running === true;
     const background = state.background === true;
-    const runStateDot = state.runStateDot !== false;
-    if (running) root.dataset.running = "";
-    else delete root.dataset.running;
-
-    if (state.streams !== previousStreams || state.output !== previousOutput) {
-      previousStreams = state.streams;
-      previousOutput = state.output;
-      outputBox.replaceChildren();
-      visibleOutput = false;
-      if (state.streams) {
-        for (const stream of state.streams) if (renderStream(outputBox,stream,expanded,expand)) visibleOutput = true;
-      } else if (state.output) visibleOutput = renderStream(outputBox,state.output,expanded,expand);
+    const hadOutput = visibleOutput;
+    for (const key of ["stdout","stderr"] as const) {
+      const text = state[key];
+      if (previous && previous[key] === text && previous.background === state.background) continue;
+      channels[key]?.remove();
+      const pre = text && !background ? renderStream(doc,key,text,expanded,expand) : undefined;
+      channels[key] = pre;
+      if (pre) outputBox.insertBefore(pre,key === "stdout" ? channels.stderr ?? null : null);
     }
+    visibleOutput = !!(channels.stdout || channels.stderr);
 
     const dotState = running ? "ongoing" : state.failed ? "error" : "done";
-    const showState = runStateDot && (!background || running);
+    const showState = !jobPreview && (!background || running);
 
-    if (
-      state.command !== prevCommand ||
-      state.cwd !== prevCwd ||
-      state.home !== prevHome ||
-      showState !== prevShowDot ||
-      dotState !== prevDotState
-    ) {
-      prevCommand = state.command;
-      prevCwd = state.cwd;
-      prevHome = state.home;
-      prevShowDot = showState;
-      prevDotState = dotState;
-
+    if (!previous || state.command !== previous.command || state.cwd !== previous.cwd ||
+        state.home !== previous.home || (!jobPreview && (state.running !== previous.running ||
+          state.background !== previous.background || state.failed !== previous.failed))) {
       prompt.replaceChildren();
       if (showState) {
         const sr = doc.createElement("span");
@@ -222,7 +205,11 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
       }
     }
 
-    const showCopy = state.copyText !== undefined || (!background && !running && visibleOutput);
+    if (previous && hadOutput === visibleOutput && state.running === previous.running &&
+        state.background === previous.background) return;
+    if (running) root.dataset.running = "";
+    else delete root.dataset.running;
+    const showCopy = jobPreview || (!background && !running && visibleOutput);
     if (showCopy) {
       copyBtn.textContent = t(copied ? "terminal.copied" : "terminal.copy");
       if (copyBtn.parentNode !== header) header.append(copyBtn);
@@ -253,8 +240,9 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
   return {
     element: root,
     update(patch) {
+      const previous = state;
       state = { ...state, ...patch };
-      render();
+      render(previous);
     },
     hasVisibleOutput: () => visibleOutput,
     dispose() {

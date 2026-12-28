@@ -33,10 +33,10 @@ export function observeJobOutput(
               if (binding !== target) throw new Error(t("tasks.outputStopped"));
               const stdout = decoder.decode(decodeBase64Strict(body.stdout.base64));
               const stderr = decoder.decode(decodeBase64Strict(body.stderr.base64));
-              const output = stdout && stderr && !stdout.endsWith("\n") ? stdout + "\n" + stderr : stdout + stderr;
               settled = !isActiveJob(body.status);
-              terminal.update({output,running:!settled});
-              notice.textContent = body.stdout.truncated || body.stderr.truncated ? t("tasks.outputGap") : "";
+              terminal.update({stdout,stderr,running:!settled});
+              const gap = body.stdout.truncated || body.stderr.truncated ? t("tasks.outputGap") : "";
+              if (notice.textContent !== gap) notice.textContent = gap;
             },
             onEnd() {
               if (!settled && input.kind === "background") notice.textContent = t("tasks.outputStopped");
