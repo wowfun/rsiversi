@@ -3646,6 +3646,16 @@ Object.assign(window.__E2E__, {
         await touchTargets(trigger, 1);
       }
       const repeat = rules.locator('[name=frequency]');
+      await touchPage.setViewportSize({width:390,height:844});
+      for (const choice of [destination, repeat]) {
+        assert(await choice.evaluate(select => {
+          const width = select.offsetWidth;
+          select.style.cssText = 'flex:none;width:max-content';
+          const intrinsic = select.offsetWidth;
+          select.removeAttribute('style');
+          return width >= intrinsic;
+        }), 'delivery and repeat options fit their native selectors');
+      }
       const dateField = rules.locator('[name=date]');
       const openDate = rules.locator('[data-action=pick-date]');
       await dateField.fill('2032-01-31');

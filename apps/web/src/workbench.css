@@ -12004,7 +12004,8 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-schedule-editor textarea { resize: vertical; }
 .rsi-schedule-editor [name="rrule"] { font-family: var(--rsi-font-mono); font-size: 12px; }
 .rsi-schedule-editor .rsi-rule-row > div { flex: 1 1 224px; min-width: 0; }
-.rsi-schedule-editor .rsi-rule-row > :is(select, .rsi-schedule-picker) { flex: 1 1 172px; }
+.rsi-schedule-editor .rsi-rule-row > .rsi-schedule-picker { flex-basis: 172px; }
+.rsi-schedule-editor .rsi-rule-row > select { flex: 1 1 content; }
 .rsi-schedule-editor .rsi-rule-row :is(input,select,textarea) { background-color: transparent; }
 .rsi-schedule-editor .rsi-rule-row input[type="number"] { width: 8em; }
 .rsi-schedule-editor p { font-size: 13px; color: var(--rsi-danger-ink); }
