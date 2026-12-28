@@ -184,7 +184,11 @@ separate from configuration-byte accounting.
 ## Preflight and convergence
 
 Every startup or reload rereads immutable sources and rebuilds the candidate
-from an empty tree. Parse, source bounds, expression evaluation, identity and
+from an empty tree. One synchronous preparation resolves a complete input and
+moves its captured source observations into the watch plan. The Host schedules
+it before activation and the controller schedules it once per reload. The
+controller holds the current input by shared reference during an attempt and
+replaces it only after accepting the successor. Parse, source bounds, expression evaluation, identity and
 patch checks, factory resolution, context/isolation derivation, and watcher
 capture complete before retiring or applying child Fibers. Position preflight
 checks every fresh and named Local/event marker through the nominal resolver before

@@ -253,6 +253,7 @@ impl Controller {
             ProfileError::InvalidProgram("Profile input revision exhausted".to_owned())
         })?;
         previous.validate_successor(&candidate)?;
+        let candidate = Arc::new(candidate);
         let outcome = self.reload_serialized(&candidate, true).await?;
         if matches!(
             outcome,

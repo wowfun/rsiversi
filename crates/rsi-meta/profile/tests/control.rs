@@ -1783,6 +1783,55 @@ impl ProfileResolver for PanickingSuccessor {
         panic!("fixture successor panic");
     }
 }
+#[test]
+fn prepared_empty_profile_activates_without_scheduling_another_blocking_job() {
+    let workers = Arc::new(AtomicUsize::new(0));
+    let started = workers.clone();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .on_thread_start(move || {
+            started.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .unwrap();
+    executor.block_on(async {
+        let runtime = Runtime::default();
+        let temp = tempfile::tempdir().unwrap();
+        let bootstrap = ProfileBootstrap::prepare_input(
+            &runtime,
+            rsi_meta_profile::ProfileInput::new(
+                Arc::new(PanickingSuccessor),
+                ProfileProgram::from_profile(rsi_meta_profile::Profile::default()),
+                environment(temp.path()),
+                ProfileLimits::default(),
+            ),
+        )
+        .unwrap();
+        let prepared = runtime
+            .prepare(
+                ResolvedFactory::linked(
+                    "profile",
+                    "1",
+                    UpdateMode::RestartRequired,
+                    bootstrap.factory(),
+                ),
+                Value::Null,
+            )
+            .unwrap();
+        let handle = runtime.root().apply_prepared(prepared).await.unwrap();
+        assert_eq!(handle.snapshot().state, FiberState::Active);
+        assert_eq!(workers.load(Ordering::SeqCst), 0);
+        let control = bootstrap.control();
+        assert!(matches!(
+            control.reload().await.unwrap(),
+            ReloadOutcome::Unchanged(_)
+        ));
+        assert!(workers.load(Ordering::SeqCst) > 0);
+        assert!(handle.dispose().await.is_clean());
+        assert!(runtime.shutdown().await.is_clean());
+    });
+}
+
 #[tokio::test]
 async fn panicked_update_settles_tickets_closes_admission_and_reports_cleanup_failure() {
     let temp = tempfile::tempdir().unwrap();

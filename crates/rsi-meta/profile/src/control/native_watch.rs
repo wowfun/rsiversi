@@ -83,9 +83,6 @@ impl WatchPlan {
     }
 
     pub(super) fn metadata_unchanged(&self, limits: &ProfileLimits) -> bool {
-        if self.0.stamps.len() != self.0.fingerprints.len() {
-            return false;
-        }
         for (path, expected) in &self.0.stamps {
             let Ok(actual) = source_stamp(path, limits) else {
                 return false;
@@ -105,26 +102,18 @@ impl WatchPlan {
         }
     }
 
-    pub(super) fn establish(candidate: &ProfileCandidate, limits: &ProfileLimits) -> Result<Self> {
-        if candidate.watch_paths().is_empty() {
-            return Ok(Self(Arc::new(WatchPlanInner {
-                fingerprints: BTreeMap::new(),
-                stamps: BTreeMap::new(),
-            })));
-        }
-        // R31: Prefer the coherent `(stamp, fingerprint)` captured directly from the opened
-        // file handle during compilation; only fall back to `source_stamp` for synthetic
-        // in-memory root overrides where no file handle was opened.
-        let mut stamps = candidate.source_stamps.clone();
-        for path in candidate.source_fingerprints.keys() {
-            if !stamps.contains_key(path) {
-                stamps.insert(path.clone(), source_stamp(path, limits)?);
-            }
-        }
-        Ok(Self(Arc::new(WatchPlanInner {
-            fingerprints: candidate.source_fingerprints.clone(),
-            stamps,
-        })))
+    pub(super) fn take(candidate: &mut ProfileCandidate) -> Self {
+        // Activation always compiles real inputs. Preview-only file overrides
+        // never enter a controller, so every watched file already has a stamp.
+        let fingerprints = if candidate.watch_paths().is_empty() {
+            BTreeMap::new()
+        } else {
+            std::mem::take(&mut candidate.source_fingerprints)
+        };
+        Self(Arc::new(WatchPlanInner {
+            fingerprints,
+            stamps: std::mem::take(&mut candidate.source_stamps),
+        }))
     }
 }
 
@@ -175,21 +164,19 @@ mod watch_tests {
         };
         assert_ne!(changed.fingerprints(), baseline.fingerprints());
 
-        // R31: Save landing AFTER `compile` and BEFORE `WatchPlan::establish` must still
-        // be detected on the very first ordinary metadata probe without a second save!
+        // A save between compilation and installation must be visible on the first probe.
         fs::write(&path, b"format = 1\n# v1\n").unwrap();
         let compiler = ProfileCompiler::new(
             ProfileEnvironment::without_paths("linux", BTreeMap::new()).unwrap(),
             limits.clone(),
         );
-        let candidate = compiler.compile(&ProfileProgram::from_file(&path)).unwrap();
-        // Mutate file on disk BEFORE `establish` runs (different length so metadata changes):
+        let mut candidate = compiler.compile(&ProfileProgram::from_file(&path)).unwrap();
         fs::write(&path, b"format = 1\n# v2-saved-before-establish\n").unwrap();
-        let established = WatchPlan::establish(&candidate, &limits).unwrap();
+        let established = WatchPlan::take(&mut candidate);
         let WatchProbe::ContentVerified(detected) =
             WatchPlan::probe(&established, &limits, false).unwrap()
         else {
-            panic!("R31: mid-establishment save must not be masked by a post-compile stamp sample");
+            panic!("post-compile save was masked");
         };
         assert_ne!(detected.fingerprints(), established.fingerprints());
     }

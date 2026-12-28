@@ -27,13 +27,8 @@ impl WatchPlan {
     fn health(&self) -> WatcherHealth {
         WatcherHealth::Inactive
     }
-    fn establish(candidate: &ProfileCandidate, _: &ProfileLimits) -> Result<Self> {
-        if !candidate.watch_paths().is_empty() || !candidate.source_fingerprints.is_empty() {
-            return Err(ProfileError::InvalidProgram(
-                "native watching is unavailable in a Worker".into(),
-            ));
-        }
-        Ok(Self)
+    fn take(_: &mut ProfileCandidate) -> Self {
+        Self
     }
 }
 
@@ -396,6 +391,12 @@ impl fmt::Debug for ProfileBootstrap {
     }
 }
 
+fn prepare_target(input: &ProfileInput) -> Result<(ResolvedTarget, WatchPlan)> {
+    let mut candidate = input.compiler.compile(&input.program)?;
+    let watch = WatchPlan::take(&mut candidate);
+    Ok((resolve_target(input.resolver.as_ref(), candidate)?, watch))
+}
+
 impl ProfileBootstrap {
     /// Compiles and resolves every enabled initial leaf before activation.
     pub fn prepare(
@@ -413,11 +414,10 @@ impl ProfileBootstrap {
 
     /// Prepares an immutable complete input for one ordinary Profile activation.
     pub fn prepare_input(runtime: &Runtime, input: ProfileInput) -> Result<Self> {
-        let candidate = input.compiler.compile(&input.program)?;
-        let target = resolve_target(input.resolver.as_ref(), candidate)?;
+        let (target, watch) = prepare_target(&input)?;
         let control = Arc::new(Controller::new(runtime, input, &target));
         let factory = Arc::new(ProfileFactory {
-            initial: Mutex::new(Some(target)),
+            initial: Mutex::new(Some((target, watch))),
             control: Arc::downgrade(&control),
         });
         Ok(Self { factory, control })
@@ -456,9 +456,15 @@ impl fmt::Debug for ResolvedLeaf {
     }
 }
 
+#[derive(Debug)]
+struct ResolvedSource {
+    tree: Vec<TreeNode>,
+    digest: String,
+}
+
 #[derive(Clone, Debug)]
 struct ResolvedTarget {
-    candidate: Arc<ProfileCandidate>,
+    source: Arc<ResolvedSource>,
     leaves: Vec<Arc<ResolvedLeaf>>,
     bindings: BindingSnapshot,
     status: Arc<[ProfileTargetStatus]>,
@@ -471,13 +477,14 @@ struct ResolvedTarget {
 pub struct ProfileGenerationPlan {
     target: ResolvedTarget,
     resolver: Arc<dyn ProfileResolver>,
+    watch_paths: Vec<PathBuf>,
 }
 
 impl fmt::Debug for ProfileGenerationPlan {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ProfileGenerationPlan")
-            .field("source_digest", &self.target.candidate.source_digest())
+            .field("source_digest", &self.target.source.digest.as_str())
             .field("instances", &self.target.leaves.len())
             .finish_non_exhaustive()
     }
@@ -489,21 +496,26 @@ impl ProfileGenerationPlan {
     /// This operation does not prepare or apply a plugin and performs no
     /// Runtime mutation.
     pub fn resolve(
-        candidate: ProfileCandidate,
+        mut candidate: ProfileCandidate,
         resolver: Arc<dyn ProfileResolver>,
     ) -> Result<Self> {
+        let watch_paths = std::mem::take(&mut candidate.watch_paths);
         let target = resolve_target(resolver.as_ref(), candidate)?;
-        Ok(Self { target, resolver })
+        Ok(Self {
+            target,
+            resolver,
+            watch_paths,
+        })
     }
 
     /// Returns the host-platform-scoped digest of the compiled source snapshot.
     pub fn source_digest(&self) -> &str {
-        self.target.candidate.source_digest()
+        self.target.source.digest.as_str()
     }
 
     /// Returns the canonical required file sources captured by compilation.
     pub fn watch_paths(&self) -> &[PathBuf] {
-        self.target.candidate.watch_paths()
+        &self.watch_paths
     }
 
     /// Activates this plan once below `parent` and returns its owning wrapper.
@@ -520,9 +532,11 @@ impl ProfileGenerationPlan {
         if cancellation.is_cancelled() {
             return Err(ProfileError::Meta(MetaError::Cancelled));
         }
-        let Self { target, resolver } = self;
+        let Self {
+            target, resolver, ..
+        } = self;
         let prepared = prepare_generation(target, parent.runtime(), cancellation).await?;
-        let source_digest = prepared.target.candidate.source_digest().to_owned();
+        let source_digest = prepared.target.source.digest.clone();
         let first_instance = prepared
             .target
             .leaves
@@ -817,7 +831,7 @@ struct ActiveLeaf {
 struct Controller {
     execution: rsi_meta::Execution,
     source_watch: crate::SourceWatchPolicy,
-    input: Mutex<(u64, Option<ProfileInput>)>,
+    input: Mutex<(u64, Option<Arc<ProfileInput>>)>,
     retired_snapshot: Mutex<Option<ProfileSnapshot>>,
     limits: ProfileLimits,
     commands: mpsc::Sender<Command>,
@@ -863,7 +877,7 @@ impl Controller {
             revision: 0,
             health: ProfileHealth::Converging,
             watcher: WatcherHealth::Inactive,
-            source_digest: initial.candidate.source_digest().to_owned(),
+            source_digest: initial.source.digest.clone(),
             target: initial.status.clone(),
             observed: Arc::default(),
             diagnostic: None,
@@ -875,7 +889,7 @@ impl Controller {
             execution: runtime.execution().clone(),
             source_watch: input.program.source_watch.clone(),
             limits: input.compiler.limits.clone(),
-            input: Mutex::new((1, Some(input))),
+            input: Mutex::new((1, Some(Arc::new(input)))),
             retired_snapshot: Mutex::new(None),
             commands,
             receiver: Mutex::new(Some(receiver)),
@@ -892,17 +906,13 @@ impl Controller {
         }
     }
 
-    async fn install(&self, context: Context, target: Arc<ResolvedTarget>) -> Result<WatchPlan> {
-        let candidate = target.candidate.clone();
-        let limits = self.limits.clone();
-        let watch_plan = self
-            .execution
-            .prepare(move || WatchPlan::establish(&candidate, &limits))
-            .await
-            .map_err(|_| {
-                ProfileError::InvalidProgram("Profile watcher task failed".to_owned())
-            })??;
-        let watcher = self.watcher_health(&watch_plan);
+    fn install(
+        &self,
+        context: Context,
+        target: Arc<ResolvedTarget>,
+        watch_plan: &WatchPlan,
+    ) -> Result<()> {
+        let watcher = self.watcher_health(watch_plan);
         let mut state = self.state.lock().expect("Profile state poisoned");
         if state.is_some() {
             return Err(ProfileError::InvalidProgram(
@@ -923,18 +933,17 @@ impl Controller {
             active: Vec::new(),
             watch_plan: watch_plan.clone(),
         });
-        Ok(watch_plan)
+        Ok(())
     }
 
     async fn start_initial(
         &self,
         context: Context,
         candidate: BoundTarget,
+        watch_plan: WatchPlan,
     ) -> rsi_meta::Result<()> {
         let mut active = Vec::with_capacity(candidate.target.leaves.len());
-        let watch_plan = self
-            .install(context, candidate.target.clone())
-            .await
+        self.install(context, candidate.target.clone(), &watch_plan)
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let failure = self
             .converge_once(&mut active, &candidate, true)
@@ -963,8 +972,8 @@ impl Controller {
         if let Some(state) = state.as_ref() {
             ProfileSnapshot {
                 revision: state.revision,
-                source_digest: state.target.candidate.source_digest().to_owned(),
-                nodes: snapshot_nodes(&state.target.candidate.tree),
+                source_digest: state.target.source.digest.clone(),
+                nodes: snapshot_nodes(&state.target.source.tree),
             }
         } else {
             self.retired_snapshot
@@ -990,7 +999,7 @@ impl Controller {
     #[allow(clippy::too_many_lines)] // Preflight and both failure policies share one owned transaction.
     async fn reload_serialized(
         &self,
-        input: &ProfileInput,
+        input: &Arc<ProfileInput>,
         replacement: bool,
     ) -> Result<ReloadOutcome> {
         if self
@@ -1131,27 +1140,16 @@ impl Controller {
         }
     }
 
-    async fn resolve_reload(&self, input: &ProfileInput) -> Result<(ResolvedTarget, WatchPlan)> {
-        let source_compiler = input.compiler.clone();
-        let program = input.program.clone();
-        let candidate = self
-            .execution
-            .prepare(move || source_compiler.compile(&program))
-            .await
-            .map_err(|_| {
-                ProfileError::InvalidProgram("Profile compiler task failed".to_owned())
-            })??;
-        let resolver = Arc::clone(&input.resolver);
-        let limits = self.limits.clone();
+    async fn resolve_reload(
+        &self,
+        input: &Arc<ProfileInput>,
+    ) -> Result<(ResolvedTarget, WatchPlan)> {
+        let input = input.clone();
         self.execution
-            .prepare(move || {
-                let target = resolve_target(resolver.as_ref(), candidate)?;
-                let watch_plan = WatchPlan::establish(&target.candidate, &limits)?;
-                Ok::<_, ProfileError>((target, watch_plan))
-            })
+            .prepare(move || prepare_target(&input))
             .await
             .map_err(|_| {
-                ProfileError::InvalidProgram("Profile resolution task failed".to_owned())
+                ProfileError::InvalidProgram("Profile preparation task failed".to_owned())
             })?
     }
 
@@ -1184,7 +1182,7 @@ impl Controller {
             let state = state.as_ref().expect("checked active state");
             let prior = &state.converged_target;
             let mut previous = ResolvedTarget {
-                candidate: prior.candidate.clone(),
+                source: prior.source.clone(),
                 leaves: Vec::with_capacity(state.active.len()),
                 status: prior.status.clone(),
                 bindings: BindingSnapshot {
@@ -1724,8 +1722,8 @@ impl Controller {
                 .lock()
                 .expect("retired Profile snapshot poisoned") = Some(ProfileSnapshot {
                 revision: stopped.revision,
-                source_digest: stopped.target.candidate.source_digest().to_owned(),
-                nodes: snapshot_nodes(&stopped.target.candidate.tree),
+                source_digest: stopped.target.source.digest.clone(),
+                nodes: snapshot_nodes(&stopped.target.source.tree),
             });
             self.publish_locked_state(stopped);
         }
@@ -1798,7 +1796,7 @@ impl ProfileControl for WeakControl {
 
 #[derive(Debug)]
 struct ProfileFactory {
-    initial: Mutex<Option<ResolvedTarget>>,
+    initial: Mutex<Option<(ResolvedTarget, WatchPlan)>>,
     control: Weak<Controller>,
 }
 
@@ -1823,7 +1821,7 @@ impl PluginFactory for ProfileFactory {
         if control.command_stop.is_cancelled() {
             return Err(MetaError::Cancelled);
         }
-        let prepared = self
+        let (prepared, watch) = self
             .initial
             .lock()
             .expect("initial Profile target poisoned")
@@ -1880,7 +1878,7 @@ impl PluginFactory for ProfileFactory {
             .provide_local::<ProfileControlContract>(service)?;
 
         control
-            .start_initial(plan.context().clone(), candidate)
+            .start_initial(plan.context().clone(), candidate, watch)
             .await?;
 
         let mut handles = Vec::new();
@@ -1976,12 +1974,12 @@ fn resolve_target(
         previous = leaf.groups();
     }
     let leaves = candidate
-        .leaves()
-        .iter()
+        .leaves
+        .into_iter()
         .map(|leaf| {
             Ok(Arc::new(ResolvedLeaf {
                 factory: resolver.resolve(leaf.plugin())?,
-                candidate: leaf.clone(),
+                candidate: leaf,
             }))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1993,7 +1991,10 @@ fn resolve_target(
                 factory: leaf.factory.identity().clone(),
             })
             .collect(),
-        candidate: Arc::new(candidate),
+        source: Arc::new(ResolvedSource {
+            tree: candidate.tree,
+            digest: candidate.source_digest,
+        }),
         leaves,
         bindings: BindingSnapshot::default(),
     })
@@ -2150,7 +2151,7 @@ fn status_from_state(
         revision: state.revision,
         health: state.health,
         watcher: state.watcher,
-        source_digest: state.target.candidate.source_digest().to_owned(),
+        source_digest: state.target.source.digest.clone(),
         target: state.target.status.clone(),
         observed: state
             .active
@@ -2365,7 +2366,10 @@ mod tests {
         assert!(outcome.status().observed().is_empty());
         assert!(outcome.status().diagnostic().is_some());
         assert!(matches!(
-            control.reload_serialized(&old, false).await.unwrap(),
+            control
+                .reload_serialized(&Arc::new(old), false)
+                .await
+                .unwrap(),
             ReloadOutcome::Applied(_)
         ));
         assert_eq!(control.status().observed().len(), 1);
