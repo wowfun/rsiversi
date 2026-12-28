@@ -2643,7 +2643,8 @@ impl Driver {
             cursor = fold.through_seq();
             restored_checkpoint = true;
         }
-        if !restored_checkpoint {
+        // A usable checkpoint has a positive local sequence before this Turn.
+        if !restored_checkpoint && claim.accepted_seq() > 1 {
             let checkpoint = match checkpoint::read_checkpoint(
                 &self.turns,
                 claim.session_id(),

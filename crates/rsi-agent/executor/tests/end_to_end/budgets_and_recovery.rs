@@ -871,6 +871,60 @@ async fn context_checkpoint_reads_only_suffix_and_corruption_falls_back_equivale
 }
 
 #[tokio::test]
+async fn first_claim_needs_no_checkpoint_capacity_before_dispatch() {
+    let stack = BaseStack::activate().await;
+    let fixture = Arc::new(LanguageFixture {
+        outcomes: Mutex::new(VecDeque::from([StartOutcome::Stream(answer_script())])),
+        requests: Mutex::new(vec![]),
+        starts: Arc::new(AtomicUsize::new(0)),
+        store: stack.store.clone(),
+        retry_policy: RetryPolicy::default(),
+    });
+    let language = stack
+        .activate_language("test.language.first-claim", fixture.clone())
+        .await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let submitted = stack.submit_fresh(&turns, "first-claim", "work").await;
+    assert_eq!(submitted.accepted_seq, 1);
+    // A cache reaching the acceptance itself is already outside this claim's horizon.
+    let header = stack.store.header(&submitted.session_id).await.unwrap();
+    let spare = 1024 * 1024;
+    stack
+        .store
+        .write_context_checkpoint(WriteContextCheckpoint {
+            session_id: submitted.session_id.clone(),
+            expected_durable_seq: submitted.accepted_seq,
+            checkpoint: StoredContextCheckpoint {
+                header_fingerprint: header.fingerprint().into(),
+                through_seq: submitted.accepted_seq,
+                bytes: rsi_api_protocol::ByteBudget::default()
+                    .copy(&vec![0; spare + 1])
+                    .unwrap(),
+            },
+        })
+        .await
+        .unwrap();
+    let budget = stack
+        .runtime
+        .root()
+        .lookup_local::<rsi_agent_context::ContextBudgetContract>()
+        .unwrap();
+    let pressure = budget
+        .reserve(budget.maximum() - budget.used() - spare)
+        .unwrap();
+    let executor = stack.activate_executor("executor-first-claim").await;
+    let outcome = wait_for_outcome(&turns, &submitted).await;
+    drop(pressure);
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert_eq!(fixture.starts.load(Ordering::Relaxed), 1);
+    stack.dispose(language, executor).await;
+}
+
+#[tokio::test]
 async fn checkpoint_read_capacity_is_explicit_and_does_not_dispatch_after_history_fallback() {
     for read_pressure in [true, false] {
         let stack = BaseStack::activate().await;

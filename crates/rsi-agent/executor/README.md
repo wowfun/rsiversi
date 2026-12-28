@@ -515,10 +515,11 @@ persist immediately. A request that restores a cache already at the
 durable end finishes without encoding or writing it again. If a later Turn has
 already started a model request, the default builder defers the optional cache
 until the model settles. This ordinary overlap produces no failure diagnostic.
-Cache read, validation, rebuild, and write
-failures fall back to canonical Fact replay. Restore also falls back when the
-checkpoint reaches the claimed turn's acceptance sequence, preserving the
-Kernel's filtered claim horizon. The scheduler retains at most 256 pending
+Claim restore requires a positive local checkpoint sequence strictly before
+the claimed Turn's acceptance. A Turn accepted at sequence one skips the
+checkpoint read and still loads inherited history. Missing, invalid or later
+checkpoints fall back to canonical replay. Capacity refusal while reading or
+restoring a candidate propagates before dispatch. The scheduler retains at most 256 pending
 Session keys; updating an existing key remains admissible at capacity, while a
 new key is declined without evicting another Session. Checkpoints remain an
 optional cache and never replace Fact durability. Executor shutdown first
