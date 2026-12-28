@@ -42,6 +42,9 @@ cannot apply or reorder them. `reorder_children` atomically publishes ranks for
 that parent's positions, placing explicitly listed positions first and retaining
 the relative order of omitted positions afterward. It never changes Fiber or
 registration generations. Descendant order follows the complete position path.
+Rank snapshots remain current when a position is reserved or released, or a
+parent publishes its existing order. Registrars track membership separately.
+An actual reorder invalidates captured ranks for the next dispatch.
 Ordinary concurrent child admission or registration inside a single plugin does
 not promise deterministic order across runs.
 

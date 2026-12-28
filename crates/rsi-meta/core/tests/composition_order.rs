@@ -481,6 +481,26 @@ async fn contribution_order_capture_is_consistent_across_reorder_and_rejects_oth
     let captured = rsi_meta::RegistrationOrderSnapshot::capture(&positions).unwrap();
     assert!(captured.is_current());
     assert!(captured.ranks()[1] < captured.ranks()[0]);
+    let extra = root.child_position().unwrap();
+    assert!(
+        captured.is_current(),
+        "reserving a sibling changed existing ranks"
+    );
+    root.reorder_children(std::slice::from_ref(&a)).unwrap();
+    assert!(
+        captured.is_current(),
+        "publishing the same prefix changed ranks"
+    );
+    drop(extra);
+    assert!(
+        captured.is_current(),
+        "releasing a sibling changed existing ranks"
+    );
+    root.reorder_children(&[a.clone(), b.clone()]).unwrap();
+    assert!(
+        captured.is_current(),
+        "publishing the same order changed ranks"
+    );
     root.reorder_children(&[b, a]).unwrap();
     assert!(!captured.is_current());
     assert!(captured.ranks()[1] < captured.ranks()[0]);
@@ -501,6 +521,7 @@ async fn contribution_order_capture_is_consistent_across_reorder_and_rejects_oth
     assert!(rsi_meta::RegistrationOrderSnapshot::capture(&mixed).is_err());
     assert!(other.shutdown().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(runtime.resource_snapshot().fibers.current, 0);
 }
 
 #[tokio::test]

@@ -88,7 +88,6 @@ impl CompositionOrder {
             },
         );
         state.scopes.entry(owner).or_default().insert(id);
-        state.revision = Arc::new(());
         Ok(ChildPosition(Arc::new(Position {
             order: self.clone(),
             id,
@@ -98,47 +97,43 @@ impl CompositionOrder {
     }
 
     fn reorder(&self, owner: Option<Owner>, positions: &[ChildPosition]) -> Result<()> {
+        if positions.is_empty() {
+            return Ok(());
+        }
         let mut state = self.state.lock().expect("composition order poisoned");
         let mut selected = BTreeSet::new();
         for position in positions {
-            if position.0.owner != owner || !std::ptr::eq(self, Arc::as_ptr(&position.0.order)) {
-                return Err(MetaError::InvalidInput(
-                    "composition position belongs to another parent or Runtime".into(),
-                ));
-            }
+            position.validate(self, owner)?;
             if !selected.insert(position.0.id) {
                 return Err(MetaError::InvalidInput(
                     "duplicate composition position in order".into(),
                 ));
             }
         }
-        let Some(scope) = state.scopes.get(&owner) else {
-            return Ok(());
-        };
-        let mut tail: Vec<_> = scope
+        let mut tail: Vec<_> = state.scopes[&owner]
             .iter()
             .filter(|id| !selected.contains(id))
             .map(|id| (state.positions[id].rank, *id))
             .collect();
         tail.sort_unstable();
-        let mut changed = false;
-        for (rank, id) in positions
+        let ordered = positions
             .iter()
             .map(|position| position.0.id)
-            .chain(tail.into_iter().map(|(_, id)| id))
-            .enumerate()
+            .chain(tail.iter().map(|(_, id)| *id));
+        // Position IDs and ranks can have gaps. Only a change in relative
+        // order makes previously captured comparisons stale.
+        if ordered
+            .clone()
+            .map(|id| state.positions[&id].rank)
+            .is_sorted()
         {
-            let entry = state
-                .positions
-                .get_mut(&id)
-                .expect("live position retains its order entry");
-            let rank = u64::try_from(rank).expect("position count fits its identity space");
-            changed |= entry.rank != rank;
-            entry.rank = rank;
+            return Ok(());
         }
-        if changed {
-            state.revision = Arc::new(());
+        for (rank, id) in ordered.enumerate() {
+            state.positions.get_mut(&id).expect("live position").rank =
+                u64::try_from(rank).expect("position count fits its identity space");
         }
+        state.revision = Arc::new(());
         Ok(())
     }
 
@@ -176,7 +171,6 @@ impl Drop for Position {
                 state.scopes.remove(&self.owner);
             }
         }
-        state.revision = Arc::new(());
         drop(state);
         // Last-owner ancestry release must not recurse with configurable Fiber
         // depth. Shared ancestors remain retained by their other exact owners.
@@ -207,7 +201,7 @@ impl ChildPosition {
         owner: Option<Owner>,
         fiber: FiberId,
     ) -> Result<PositionOccupancy> {
-        self.validate(runtime, owner)?;
+        self.validate(&runtime.inner.composition_order, owner)?;
         let mut state = self
             .0
             .order
@@ -229,8 +223,8 @@ impl ChildPosition {
             fiber,
         })
     }
-    fn validate(&self, runtime: &Runtime, owner: Option<Owner>) -> Result<()> {
-        if !Arc::ptr_eq(&self.0.order, &runtime.inner.composition_order) || self.0.owner != owner {
+    fn validate(&self, order: &CompositionOrder, owner: Option<Owner>) -> Result<()> {
+        if !std::ptr::eq(Arc::as_ptr(&self.0.order), order) || self.0.owner != owner {
             return Err(MetaError::InvalidInput(
                 "composition position belongs to another parent or Runtime".into(),
             ));
@@ -273,7 +267,9 @@ impl Context {
     /// At most one admitted live Fiber may occupy the selected position.
     pub fn with_child_position(&self, position: &ChildPosition) -> Result<Self> {
         let _admission = self.runtime.begin_admission()?;
-        self.with_live_position(|_| position.validate(&self.runtime, self.owner))?;
+        self.with_live_position(|_| {
+            position.validate(&self.runtime.inner.composition_order, self.owner)
+        })?;
         let mut context = self.clone();
         context.child_position = Some(position.clone());
         Ok(context)
