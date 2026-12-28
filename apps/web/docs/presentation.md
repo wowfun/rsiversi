@@ -3332,7 +3332,10 @@ explicit refresh of all enabled HTTP servers, including fixed ones.
 This applies pending settings and removals without starting local or SSH
 processes. If activating a saved server is pending or fails, the editor
 offers a retry named for that server. Refresh uses the current committed
-configuration. Test connection checks the exact saved version. For a local
+configuration. Test connection checks the exact saved version. Ignore results
+for a different endpoint, credential or superseded version. Changing the
+saved switch during a test retires that test and leaves the button available
+only for a clean, enabled server. For a local
 process retry the operator must explicitly accept running the current saved
 command. Explain that the displayed details are from the last read and can
 change before the Host starts it. The Plugins header only rereads saved

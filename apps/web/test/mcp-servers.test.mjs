@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
-import { connectorCredential, refreshServers, saveServers } from "../src/models/mcp-servers.ts";
+import { connectorCredential, probeServer, refreshServers, saveServers } from "../src/models/mcp-servers.ts";
 
 const version = {scope_id:"scope",revision:1};
 const change = {action:"upsert", server:{id:"saved"}, secrets:{bearer:"private marker"}};
@@ -26,10 +26,10 @@ test("an unconfirmed connector removal never reports success or replays the requ
   assert.deepEqual(calls,Array(4).fill(target));
 });
 
-test("refresh uses only the requested connection's verified tool list", async () => {
+test("probe and refresh use only the requested connection's verified tool list", async () => {
   const credential = {owner:"rsi.mcp",slot:"notes"};
   const server = {id:"notes", transport:{kind:"streamable_http",credential}};
-  const observed = {id:"notes",transport:"http",credential,ready:true,tools:[{name:"draft"}]};
+  const observed = {id:"notes",transport:"http",credential,enabled:true,ready:true,tools:[{name:"draft"}]};
   const status = {settings_pending:false,servers:[{...observed,id:"other"}, observed]};
   const response = {server:"notes",error:null,status};
   const refresh = reply => refreshServers({async call(path,request) {
@@ -37,11 +37,19 @@ test("refresh uses only the requested connection's verified tool list", async ()
     assert.deepEqual(request, {server:"notes"});
     return reply;
   }}, server, signal);
+  const probe = result => probeServer({async call(path,request) {
+    assert.match(path,/\/probe\/1\/mutation$/);
+    assert.deepEqual(request,{id:server.id,expected:version});
+    return {state:"passed",server:result};
+  }}, server, version, signal);
+  assert.deepEqual(await probe(observed),observed);
   assert.deepEqual(await refresh(response), {status,observed});
   for (const patch of [{server:"other"}, {error:"failed"}, {status:{servers:[]}}]) {
     assert.equal(await refresh({...response,...patch}),undefined);
   }
-  for (const patch of [{ready:false},{transport:"stdio"},{credential:null},{credential:{...credential,slot:"another"}}]) {
+  for (const patch of [{id:"other"},{enabled:false},{ready:false},{transport:"stdio"},
+    {credential:null},{credential:{...credential,slot:"another"}},{tools:null}]) {
+    assert.equal(await probe({...observed,...patch}),undefined);
     assert.equal(await refresh({...response,status:{...status,servers:[{...observed,...patch}]}}),undefined);
   }
   const list = {async call(path,request) {

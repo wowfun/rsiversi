@@ -454,6 +454,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     rereading the list or replacing an unsaved draft. The command retry
     warns that the Host runs the current saved configuration even if the
     details have changed. Cancelling restores focus without a refresh.
+    Disable a server during a connection test. A late success cannot add
+    tools, overwrite the save status or enable another test.
     Moving keyboard focus past Connectors preserves authorization. Account
     controls respect focus moved during a request.
     Collapsing the account, selecting another page or editing the server closes the pending callback. Two browsers exercise initiation, PKCE, callback binding, cancellation, device and grant revocation, credential removal and reopening. Callback parameters and authorization links stay out of evidence.

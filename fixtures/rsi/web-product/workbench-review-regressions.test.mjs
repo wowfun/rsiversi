@@ -8098,6 +8098,17 @@ async function checkConnectorTabs(context, origin, locale) {
             credential:local ? null : {owner:'rsi.mcp',slot:'managed-test'},tools:[{name:'listed'}],
           }]}};
         }
+        if (path.includes('/mcp-configuration/probe/')) {
+          return new Promise(resolve => {
+            env.finishProbe = () => {
+              delete env.finishProbe;
+              resolve({state:'passed',server:{
+                id:req.id,transport:'stdio',enabled:true,ready:true,credential:null,tools:[{name:'stale'}],
+              }});
+              return signal.aborted;
+            };
+          });
+        }
         if (path.includes('/mcp-configuration/credential-status/')) {
           const count = ++env.accountReads;
           const target = count === 1 ? {...req,server:'other'}
@@ -8193,6 +8204,18 @@ async function checkConnectorTabs(context, origin, locale) {
     await confirm.getByRole('button',{name:locale === 'en' ? 'Run saved command' : '运行已保存的命令'}).click();
     await retryCommand.waitFor({state:'hidden'});
     assert.deepEqual(await page.evaluate(() => window.__E2E__.refreshed),['inactive','command']);
+    await page.setViewportSize({width:1280,height:920});
+    const probe = servers.locator('[data-action=probe-mcp]');
+    await probe.click();
+    await page.waitForFunction(() => !!window.__E2E__.finishProbe);
+    const toggle = page.locator('[data-server="command"] [role=switch]');
+    await toggle.press('Space');
+    await page.locator('[data-server="command"] [aria-checked=false]').waitFor();
+    const saved = await servers.getByRole('status').innerText();
+    assert(await page.evaluate(() => window.__E2E__.finishProbe()));
+    assert(await probe.isDisabled());
+    assert.equal(await servers.locator('input[name=tool][value=stale]').count(),0);
+    assert.equal(await servers.getByRole('status').innerText(),saved);
   } finally {
     await page.close();
   }

@@ -56,7 +56,7 @@ interface Receipt {
   credentials_retained:boolean;
   convergence: {state:"applied" | "pending_reload" | "failed"};
 }
-export type Probe = {state:"passed"; server:Status} | {state:"failed"; error:string};
+type Probe = {state:"passed"; server:Status} | {state:"failed"; error:string};
 export function mcp<T>(mux: MuxClient, operation: string, request: unknown, signal?: AbortSignal) {
   const effect = ["read", "scan", "status", "credential-status", "oauth-wait"].includes(operation) ? "read" : "mutation";
   return mux.call<T>(`/api/v2/${CONFIG_API}/mcp-configuration/${operation}/1/${effect}`, request, signal);
@@ -83,6 +83,21 @@ export async function connectorCredential(mux:MuxClient, operation:"credential-s
   return reply;
 }
 
+function readyStatus(server:Server, observed?:Status) {
+  const transport = server.transport;
+  const http = transport.kind === "streamable_http";
+  if (observed?.id !== server.id || observed.enabled !== true || observed.ready !== true ||
+      observed.transport !== (http ? "http" : "stdio") || !Array.isArray(observed.tools)) return;
+  const expected = http ? transport.credential : null;
+  if ((expected || observed.credential) && !sameCredential(expected, observed.credential)) return;
+  return observed;
+}
+
+export async function probeServer(mux:MuxClient, server:Server, expected:SettingsVersionWire, signal:AbortSignal) {
+  const result = await mcp<Probe>(mux, "probe", {id:server.id, expected}, signal);
+  if (result?.state === "passed") return readyStatus(server, result.server);
+}
+
 /** A null target applies pending settings and refreshes HTTP endpoints only. */
 export async function refreshServers(mux:MuxClient, server:Server|null, signal:AbortSignal) {
   const id = server?.id ?? null;
@@ -92,13 +107,8 @@ export async function refreshServers(mux:MuxClient, server:Server|null, signal:A
   if (reply?.server !== id || reply.error !== null ||
       typeof reply.status?.settings_pending !== "boolean" || !Array.isArray(reply.status.servers)) return;
   if (!server) return {status:reply.status};
-  const observed = reply.status.servers.find(item => item.id === id);
-  const transport = server.transport;
-  const http = transport.kind === "streamable_http";
-  if (observed?.ready !== true || observed.transport !== (http ? "http" : "stdio")) return;
-  const expected = http ? transport.credential : null;
-  if ((expected || observed.credential) && !sameCredential(expected, observed.credential)) return;
-  return {status:reply.status, observed};
+  const observed = readyStatus(server, reply.status.servers.find(item => item.id === id));
+  if (observed) return {status:reply.status, observed};
 }
 
 /** Only the server's returned definitions replace a saved draft. A lost reply is reconciled by reading. */

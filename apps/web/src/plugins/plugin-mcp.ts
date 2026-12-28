@@ -3,7 +3,7 @@ import { pluginControls } from "./plugin-controls.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
-import { mcp, readServers, refreshServers, saveServers, type Change, type Probe, type Server,
+import { probeServer, readServers, refreshServers, saveServers, type Change, type Server,
   type Servers, type Status, type StdioServer } from "../models/mcp-servers.ts";
 import { connectorDetail, oauthEditor } from "./plugin-connectors.ts";
 import { mountAccount, settingsError } from "./plugin-configuration.ts";
@@ -263,12 +263,18 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     footer.append(button(t("common.cancel"),()=>show()),submit);
     let updateAccount: ((enabled:boolean) => void) | undefined;
     let savedEnabled = server?.enabled ?? false;
+    let probe:AbortController|undefined;
+    function updateTest() {
+      test.disabled = !savedEnabled || !submit.disabled;
+    }
     if (server) {
       acceptEnabled = enabled => {
+        probe?.abort();
+        probe = undefined;
         savedEnabled = enabled;
         updateAccount?.(enabled);
         fields.acceptEnabled(enabled);
-        test.disabled = !enabled || !submit.disabled;
+        updateTest();
       };
       const remove = button(t("mcp.removeItem"), () => {
         const cancel = button(t("common.cancel"),() => {confirm.remove();remove.hidden=false;remove.focus();});
@@ -293,18 +299,27 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     }
 
     async function verify() {
-      if (!server || test.disabled || busy) return;
+      const saved = snapshot;
+      if (!server || !saved || test.disabled || busy || scope.aborted) return;
+      probe = new AbortController();
+      const signal = AbortSignal.any([scope,probe.signal]);
+      const isCurrent = () => !signal.aborted && !busy && snapshot === saved;
       test.disabled = true;
       message(t("mcp.checking"));
       try {
-        const result = await mcp<Probe>(mux,"probe",{id:server.id,expected:snapshot!.version},scope);
-        if (scope.aborted) return;
-        if (result.state === "passed") {
-          choices(result.server);
-          message(t("mcp.tested",{count:result.server.tools.length}));
+        const result = await probeServer(mux,server,saved.version,signal);
+        if (!isCurrent()) return;
+        if (result) {
+          choices(result);
+          message(t("mcp.tested",{count:result.tools.length}));
         } else message(t("mcp.failure"));
-      } catch (error) { if (!scope.aborted) failed(error); }
-      finally {test.disabled = !submit.disabled;}
+      } catch (error) { if (isCurrent()) failed(error); }
+      finally {
+        if (!signal.aborted) {
+          probe = undefined;
+          updateTest();
+        }
+      }
     }
 
     form.onsubmit = async event => {
