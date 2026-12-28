@@ -18,7 +18,9 @@ reads and writes, and thought tokens are a subset of output tokens.
 Thinking signatures accumulate by block index until that block closes.
 An opaque redacted block exposes only a reasoning placeholder. Signed and
 redacted blocks retain their original order and payload for a current tool
-call through the [live sequence](../protocol/README.md) only. A custom
+call through the [live sequence](../protocol/README.md) only. When projecting
+an image-enabled history, insert the replay blocks in order before assigning
+each image its final streaming slot. A custom
 `reasoning_values` map can translate declared effort levels, with `null`
 for the protocol disable action.
 Only message completion can close a successful stream. A truncated tool call

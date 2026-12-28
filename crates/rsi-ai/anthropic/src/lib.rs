@@ -126,7 +126,7 @@ impl Dialect for Messages {
         let mut messages = Vec::new();
         let mut media = Vec::new();
         for message in request.messages() {
-            let mut content = message_content(&input, message, messages.len(), &mut media).await?;
+            let content = message_content(&input, message, messages.len(), &mut media).await?;
             let role = if message.role() == MessageRole::Assistant {
                 "assistant"
             } else {
@@ -137,35 +137,6 @@ impl Dialect for Messages {
             {
                 system.extend(content);
             } else if !content.is_empty() {
-                if message.role() == MessageRole::Assistant
-                    && !input.context.tool_replay().is_empty()
-                    && let Some(id) = message.content().iter().find_map(|part| match part {
-                        MessageContent::ToolCall(call) => Some(&call.id),
-                        _ => None,
-                    })
-                    && let Some(blocks) = input
-                        .context
-                        .tool_replay()
-                        .iter()
-                        .rev()
-                        .find(|value| {
-                            value.namespace() == THINKING
-                                && value.version() == 1
-                                && value.value()["id"] == *id
-                        })
-                        .and_then(|value| value.value()["blocks"].as_array())
-                {
-                    for block in blocks {
-                        let offset = block["index"]
-                            .as_u64()
-                            .and_then(|index| usize::try_from(index).ok())
-                            .filter(|index| *index <= content.len())
-                            .ok_or_else(|| {
-                                invalid_request_error("invalid signed thinking position")
-                            })?;
-                        content.insert(offset, block["block"].clone());
-                    }
-                }
                 let mut row = json!({"role":role});
                 row["content"] = Value::Array(content);
                 messages.push(row);
@@ -217,14 +188,43 @@ impl Dialect for Messages {
     }
 }
 
+fn signed_thinking<'a>(
+    input: &'a Input<'_>,
+    message: &rsi_ai_protocol::Message,
+) -> Option<&'a [Value]> {
+    let replay = input.context.tool_replay();
+    if message.role() != MessageRole::Assistant || replay.is_empty() {
+        return None;
+    }
+    let id = message.content().iter().find_map(|part| match part {
+        MessageContent::ToolCall(call) => Some(&call.id),
+        _ => None,
+    })?;
+    let record = replay.iter().rev().find(|value| {
+        value.namespace() == THINKING && value.version() == 1 && value.value()["id"] == *id
+    })?;
+    record.value()["blocks"].as_array().map(Vec::as_slice)
+}
+
 async fn message_content(
     input: &Input<'_>,
     message: &rsi_ai_protocol::Message,
     index: usize,
     media: &mut Vec<JsonBase64Replacement>,
 ) -> Result<Vec<Value>, AiError> {
-    let mut content = Vec::with_capacity(message.content().len());
-    for part in message.content() {
+    let mut signed = signed_thinking(input, message).unwrap_or_default();
+    let mut content = Vec::with_capacity(message.content().len() + signed.len());
+    let mut parts = message.content().iter();
+    loop {
+        // Merge in wire order so a later image's streaming slot never moves.
+        if let Some((next, rest)) = signed.split_first()
+            && next["index"] == content.len()
+        {
+            content.push(next["block"].clone());
+            signed = rest;
+            continue;
+        }
+        let Some(part) = parts.next() else { break };
         let block = match part {
             MessageContent::Text { text } => json!({"type":"text","text":text}),
             MessageContent::File {
@@ -275,6 +275,9 @@ async fn message_content(
             MessageContent::Audio(_) => unreachable!("admitted modalities"),
         };
         content.push(block);
+    }
+    if !signed.is_empty() {
+        return Err(invalid_request_error("invalid signed thinking position"));
     }
     Ok(content)
 }

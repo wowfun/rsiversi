@@ -8,11 +8,11 @@ use rsi_ai_anthropic::{Messages, discover_models};
 use rsi_ai_http_language::{Api, Dialect};
 use rsi_ai_protocol::{
     AiError, ContentBlock, DispatchStatus, ErrorKind, ErrorPhase, FinishReason, LanguageAssembler,
-    LanguageCallOrigin, LanguageEvent, LanguageModelLimits, LanguageRequest, Message,
-    MessageContent, TokenUsage, ToolChoice, ToolDefinition,
+    LanguageCallOrigin, LanguageEvent, LanguageModelLimits, LanguageRequest, MediaDescriptor,
+    MediaKind, Message, MessageContent, TokenUsage, ToolChoice, ToolDefinition,
 };
 use rsi_ai_provider::{LanguageAdapter, ModelCatalog};
-use rsi_ai_testkit::{complete_language, language_context};
+use rsi_ai_testkit::{InMemoryMediaResolver, complete_language, language_context};
 use rsi_ai_transport::{DEFAULT_SSE_FRAME_BYTES, ReqwestTransport, SseTermination, decode_sse};
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
 use serde_json::{Value, json};
@@ -177,7 +177,8 @@ fn router() -> Router {
                 assert_eq!(body["messages"][1]["content"][0],json!({"type":"thinking","thinking":"one two","signature":"sig"}));
                 assert_eq!(body["messages"][1]["content"][1],json!({"type":"text","text":"hello 世界"}));
                 assert_eq!(body["messages"][1]["content"][2],json!({"type":"redacted_thinking","data":"opaque"}));
-                assert_eq!(body["messages"][1]["content"][3]["id"],"t1");
+                assert_eq!(body["messages"][1]["content"][3],json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}}));
+                assert_eq!(body["messages"][1]["content"][4]["id"],"t1");
                 assert_eq!(body["messages"][2]["content"][0]["tool_use_id"],"t1");
                 return r#"data: {"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":0}}}
 
@@ -254,14 +255,12 @@ async fn fixture() -> (
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].context_window_tokens, Some(128_000));
     assert_eq!(models[1].id, "n");
+    let limits = LanguageModelLimits::new(128_000, 4096, 8192).unwrap();
     let catalog = ModelCatalog::new(
-        BTreeMap::from([(
-            "m".into(),
-            LanguageModelLimits::new(128_000, 4096, 8192).unwrap(),
-        )]),
+        BTreeMap::from([("m".into(), limits), ("n".into(), limits)]),
         BTreeMap::new(),
         BTreeMap::new(),
-        BTreeMap::new(),
+        BTreeMap::from([("m".into(), true)]),
         BTreeMap::new(),
     )
     .unwrap();
@@ -271,9 +270,28 @@ async fn fixture() -> (
     (adapter, key, server)
 }
 
+fn admitted_image(adapter: &impl LanguageAdapter) -> (MessageContent, Arc<InMemoryMediaResolver>) {
+    let digest = "0f4636c78f65d3639ece5a064b5ae753e3408614a14fb18ab4d7540d2c248543";
+    let media = Arc::new(InMemoryMediaResolver::new(BTreeMap::from([(
+        digest.to_owned(),
+        vec![137, 80, 78, 71],
+    )])));
+    let image = MessageContent::Image(
+        MediaDescriptor::new(MediaKind::Image, "image/png", 4, digest).unwrap(),
+    );
+    let user_image =
+        LanguageRequest::new(vec![Message::user(vec![image.clone()]).unwrap()]).unwrap();
+    adapter.validate_request("m", &user_image).unwrap();
+    let rejected = adapter.validate_request("n", &user_image).unwrap_err();
+    assert_eq!(rejected.kind(), ErrorKind::Unsupported);
+    assert_eq!(rejected.dispatch_status(), DispatchStatus::NotStarted);
+    (image, media)
+}
+
 #[tokio::test]
 async fn messages_and_catalog_share_root_and_translate_fragmented_tool_input() {
     let (adapter, key, server) = fixture().await;
+    let (image, media) = admitted_image(&adapter);
     let context = || {
         language_context(
             "deployment",
@@ -283,7 +301,7 @@ async fn messages_and_catalog_share_root_and_translate_fragmented_tool_input() {
                 secret: key.clone(),
                 source: CredentialSource::Keyring,
             }),
-            None,
+            Some((media.clone(), 4)),
         )
     };
     let request = |text| {
@@ -338,6 +356,7 @@ async fn messages_and_catalog_share_root_and_translate_fragmented_tool_input() {
             MessageContent::Text {
                 text: output.visible_text(),
             },
+            image,
             MessageContent::ToolCall(call.clone()),
         ])
         .unwrap(),
