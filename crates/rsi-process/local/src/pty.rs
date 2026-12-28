@@ -30,6 +30,7 @@ mod native {
         wait_for_group_disappearance,
     };
     use async_trait::async_trait;
+    use futures_util::FutureExt;
     use portable_pty::{CommandBuilder, MasterPty};
     use rsi_process::{MAXIMUM_PTY_IO_BYTES, ProcessOutcome, PtyControl, PtyRead, PtySize};
     use std::fs::File;
@@ -158,7 +159,7 @@ mod native {
     struct Control {
         child: Arc<ChildState>,
         master: Mutex<Box<dyn MasterPty + Send>>,
-        writer: AsyncFd<File>,
+        master_io: Arc<AsyncFd<File>>,
         writing: Arc<Semaphore>,
         output: tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
         _reservation: Arc<CaptureReservation>,
@@ -210,7 +211,7 @@ mod native {
                         return Err(ProcessError::ShuttingDown);
                     }
                     let mut ready = self
-                        .writer
+                        .master_io
                         .writable()
                         .await
                         .map_err(|error| ProcessError::Io(error.to_string()))?;
@@ -247,7 +248,7 @@ mod native {
         }
     }
     // portable-pty exposes the native master only as a raw fd. Duplicate it while
-    // its owner is borrowed, then use owned descriptors for all readiness and I/O.
+    // its owner is borrowed. One owned descriptor handles both readiness directions.
     #[allow(unsafe_code)]
     fn master_file(master: &dyn MasterPty) -> Result<File> {
         let raw = master.as_raw_fd().ok_or(ProcessError::Unsupported)?;
@@ -272,55 +273,182 @@ mod native {
     fn spawn_error(error: impl std::fmt::Display) -> ProcessError {
         ProcessError::Spawn(error.to_string())
     }
-    #[allow(clippy::needless_pass_by_value)] // The reader thread owns and closes its sender, cancellation and runtime handles.
-    fn drain(
-        mut reader: File,
-        output: mpsc::Sender<Vec<u8>>,
-        stop: CancellationToken,
-        runtime: tokio::runtime::Handle,
-    ) -> Result<()> {
-        let mut buffer = [0; CHUNK];
+    async fn drain(master: &AsyncFd<File>, output: mpsc::Sender<Vec<u8>>) -> Result<()> {
+        let mut buffer = Box::new([0; CHUNK]);
         loop {
-            if stop.is_cancelled() {
-                return Ok(());
-            }
-            let count = match reader.read(&mut buffer) {
-                Ok(0) => return Ok(()),
-                Ok(count) => count,
-                // Linux PTY masters report EIO after the last slave closes.
-                Err(error) if error.raw_os_error() == Some(5) => return Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    let mut fds = [rustix::event::PollFd::new(
-                        &reader,
-                        rustix::event::PollFlags::IN,
-                    )];
-                    match rustix::event::poll(
-                        &mut fds,
-                        Some(&rustix::event::Timespec {
-                            tv_sec: 0,
-                            tv_nsec: 100_000_000,
-                        }),
-                    ) {
-                        Ok(_) | Err(rustix::io::Errno::INTR) => continue,
-                        Err(error) => return Err(ProcessError::Io(error.to_string())),
+            let mut ready = master
+                .readable()
+                .await
+                .map_err(|err| ProcessError::Io(err.to_string()))?;
+            let mut used = 0;
+            // Linux can return short reads from a continuously readable PTY.
+            // Forward all immediately available bytes, including the prefix at EOF.
+            let end = loop {
+                match ready.try_io(|fd| fd.get_ref().read(&mut buffer[used..])) {
+                    Ok(Ok(0)) => break Some(Ok(())),
+                    Ok(Ok(n)) => {
+                        used += n;
+                        if used == CHUNK {
+                            break None;
+                        }
                     }
+                    // A Linux master reports EIO when the last slave closes.
+                    Ok(Err(error)) if error.raw_os_error() == Some(5) => break Some(Ok(())),
+                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Ok(Err(error)) => break Some(Err(ProcessError::Io(error.to_string()))),
+                    Err(_) => break None,
                 }
-                Err(error) => return Err(ProcessError::Io(error.to_string())),
             };
-            let sent = runtime.block_on(async {
-                tokio::select! { biased;
-                    () = stop.cancelled() => false,
-                    result = output.send(buffer[..count].to_vec()) => result.is_ok(),
-                }
-            });
-            if !sent {
-                return Ok(());
+            if used > 0 {
+                let Ok(slot) = output.reserve().await else {
+                    return Ok(());
+                };
+                slot.send(buffer[..used].to_vec());
+            }
+            if let Some(result) = end {
+                return result;
             }
         }
     }
+    #[tokio::test(start_paused = true)]
+    async fn reaping_keeps_its_deadline_with_an_open_slave_or_full_queue() {
+        use std::io::Write;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+
+        let service = Service::with_groups(
+            crate::ProcessLocalConfig::default(),
+            Arc::new(crate::tests::StubbornProcessGroups::default()),
+        );
+        for full in [false, true] {
+            service.reserve_capture(0).unwrap();
+            let stop = CancellationToken::new();
+            let (state, _) = service.publish_child(
+                42,
+                20,
+                &tokio::runtime::Handle::current(),
+                Some(stop.clone()),
+                None,
+            );
+            let (sender, reaped) = oneshot::channel();
+            sender
+                .send(Ok(ProcessOutcome {
+                    exit_code: Some(0),
+                    signal: None,
+                }))
+                .unwrap();
+            let (slave, mut holder) = UnixStream::pair().unwrap();
+            slave.set_nonblocking(true).unwrap();
+            let input = AsyncFd::new(File::from(OwnedFd::from(slave))).unwrap();
+            let (output, mut received) = mpsc::channel(1);
+            if full {
+                output.try_send(vec![1]).unwrap();
+                holder.write_all(b"more").unwrap();
+                drop(input.readable().await.unwrap());
+            }
+            let start = tokio::time::Instant::now();
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                supervise(
+                    state.clone(),
+                    reaped,
+                    Arc::new(Semaphore::new(1)),
+                    drain(&input, output),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(start.elapsed(), state.grace);
+            assert!(stop.is_cancelled());
+            assert!(state.wait_settlement().await.is_err());
+            assert_eq!(crate::lock_registry(&service.state).active, 0);
+            if full {
+                assert_eq!(received.recv().await.unwrap(), vec![1]);
+            }
+            assert!(received.is_closed());
+            drop(holder);
+        }
+    }
+    async fn settle_child(
+        settling: &Arc<ChildState>,
+        child_result: oneshot::Receiver<Result<ProcessOutcome>>,
+        finishing_writes: Arc<Semaphore>,
+    ) -> (Result<ProcessOutcome>, Result<()>) {
+        let mut outcome = child_result
+            .await
+            .unwrap_or_else(|_| Err(ProcessError::Io("PTY reaper failed".into())));
+        let mut settlement = outcome.as_ref().map(|_| ()).map_err(Clone::clone);
+        if settling.group_is_alive() {
+            settling.terminate();
+            if !wait_for_group_disappearance(
+                settling,
+                settling
+                    .grace
+                    .saturating_add(POST_KILL_GROUP_SETTLEMENT_TIMEOUT),
+            )
+            .await
+            {
+                record_failure(&mut outcome, ProcessError::SettlementTimeout);
+                settlement = Err(ProcessError::SettlementTimeout);
+            }
+        }
+        // Stop new input after reaping, while normal output still drains in order.
+        settling.termination_started.store(true, Ordering::Release);
+        if tokio::time::timeout(
+            settling.grace.max(INPUT_DEADLINE),
+            finishing_writes.acquire_owned(),
+        )
+        .await
+        .is_err()
+        {
+            if settlement.is_ok() {
+                settlement = Err(ProcessError::Io(
+                    "PTY input did not settle after reaping".into(),
+                ));
+            }
+            record_failure(
+                &mut outcome,
+                ProcessError::Io("PTY input did not settle after reaping".into()),
+            );
+        }
+        (outcome, settlement)
+    }
+    async fn supervise(
+        state: Arc<ChildState>,
+        reaped: oneshot::Receiver<Result<ProcessOutcome>>,
+        writing: Arc<Semaphore>,
+        read: impl Future<Output = Result<()>>,
+    ) {
+        // Drain through child exit, but a full queue or another open slave
+        // cannot delay reaping or extend the output deadline. Drop the reader
+        // and its capture reservation before reporting settlement.
+        let (status, receipt) = {
+            let drain = std::panic::AssertUnwindSafe(read).catch_unwind();
+            let child = settle_child(&state, reaped, writing);
+            tokio::pin!(drain, child);
+            tokio::select! {
+                result = &mut drain => {
+                    if !matches!(result, Ok(Ok(()))) {
+                        state.terminate();
+                    }
+                    (child.await, Some(result))
+                }
+                status = &mut child => (status, tokio::time::timeout(state.grace, drain).await.ok()),
+            }
+        };
+        let (mut outcome, mut settlement) = status;
+        let output = receipt.map(|result| {
+            result.unwrap_or_else(|_| Err(ProcessError::Io("PTY reader panicked".into())))
+        });
+        complete_output(
+            output,
+            &mut outcome,
+            &mut settlement,
+            state.duplex_stop.as_ref(),
+        );
+        state.finish(outcome, settlement);
+    }
     impl Service {
-        #[allow(clippy::too_many_lines)] // Admission, native handles and both worker rollback paths form one lifecycle transition.
         pub(super) fn spawn_pty(&self, spec: &PtyProcessSpec) -> Result<ManagedPtyProcess> {
             let runtime = tokio::runtime::Handle::try_current()
                 .map_err(|_| ProcessError::Spawn("Tokio runtime is unavailable".into()))?;
@@ -329,9 +457,8 @@ mod native {
                 let pair = portable_pty::native_pty_system()
                     .openpty(native_size(spec.size))
                     .map_err(spawn_error)?;
-                let writer = master_file(pair.master.as_ref())?;
-                let reader = writer.try_clone().map_err(spawn_error)?;
-                let writer = AsyncFd::new(writer).map_err(spawn_error)?;
+                let fd = master_file(pair.master.as_ref())?;
+                let master_io = Arc::new(AsyncFd::new(fd).map_err(spawn_error)?);
                 let mut command = CommandBuilder::new(&spec.process.plan.program);
                 command.args(&spec.process.plan.arguments);
                 command.cwd(&spec.process.plan.cwd);
@@ -343,9 +470,9 @@ mod native {
                     pair.slave.spawn_command(command).map_err(spawn_error)?,
                 ));
                 drop(pair.slave);
-                Ok::<_, ProcessError>((pair.master, reader, writer, child))
+                Ok::<_, ProcessError>((pair.master, master_io, child))
             })();
-            let (master, reader, writer, mut child) = match spawned {
+            let (master, master_io, mut child) = match spawned {
                 Ok(spawned) => spawned,
                 Err(error) => {
                     rollback_admission(&self.state, RESERVED);
@@ -369,85 +496,29 @@ mod native {
                 spec.process.plan.owner.clone(),
             );
             let (output, receiver) = mpsc::channel(OUTPUT_CHUNKS);
-            let (read_done, read_wait) = oneshot::channel();
-            let read_runtime = runtime.clone();
+            let reader = Arc::clone(&master_io);
             let read_retained = Arc::clone(&reservation);
-            let read_state = Arc::clone(&state);
-            let reader_thread = std::thread::Builder::new()
-                .name("rsi-pty-read".into())
-                .spawn(move || {
-                    let retained = read_retained;
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        drain(reader, output, stop, read_runtime)
-                    }))
-                    .unwrap_or_else(|_| Err(ProcessError::Io("PTY reader panicked".into())));
-                    if result.is_err() {
-                        read_state.terminate();
-                    }
-                    drop(retained);
-                    let _ = read_done.send(result);
-                });
             let (child_done, child_result) = oneshot::channel();
             let waiter_thread = std::thread::Builder::new()
                 .name("rsi-pty-reap".into())
                 .spawn(move || {
                     let _ = child_done.send(child.wait());
                 });
-            let failed = reader_thread.is_err() || waiter_thread.is_err();
-            let settling = state.clone();
             let writing = Arc::new(Semaphore::new(1));
-            let finishing_writes = Arc::clone(&writing);
-            runtime.spawn(async move {
-                let mut outcome = child_result
-                    .await
-                    .unwrap_or_else(|_| Err(ProcessError::Io("PTY reaper failed".into())));
-                let mut settlement = outcome.as_ref().map(|_| ()).map_err(Clone::clone);
-                if settling.group_is_alive() {
-                    settling.terminate();
-                    if !wait_for_group_disappearance(
-                        &settling,
-                        settling
-                            .grace
-                            .saturating_add(POST_KILL_GROUP_SETTLEMENT_TIMEOUT),
-                    )
-                    .await
-                    {
-                        record_failure(&mut outcome, ProcessError::SettlementTimeout);
-                        settlement = Err(ProcessError::SettlementTimeout);
-                    }
+            let read = async move {
+                let _retained = read_retained;
+                tokio::select! { biased;
+                    () = stop.cancelled() => Ok(()),
+                    result = drain(&reader, output) => result,
                 }
-                // Stop new input after reaping, while normal output still drains in order.
-                settling.termination_started.store(true, Ordering::Release);
-                if tokio::time::timeout(
-                    settling.grace.max(INPUT_DEADLINE),
-                    finishing_writes.acquire_owned(),
-                )
-                .await
-                .is_err()
-                {
-                    if settlement.is_ok() {
-                        settlement = Err(ProcessError::Io(
-                            "PTY input did not settle after reaping".into(),
-                        ));
-                    }
-                    record_failure(
-                        &mut outcome,
-                        ProcessError::Io("PTY input did not settle after reaping".into()),
-                    );
-                }
-                let receipt = tokio::time::timeout(settling.grace, read_wait)
-                    .await
-                    .ok()
-                    .and_then(std::result::Result::ok);
-                complete_output(
-                    receipt,
-                    &mut outcome,
-                    &mut settlement,
-                    settling.duplex_stop.as_ref(),
-                );
-                settling.finish(outcome, settlement);
-            });
-            if failed || !published {
+            };
+            runtime.spawn(supervise(
+                state.clone(),
+                child_result,
+                writing.clone(),
+                read,
+            ));
+            if waiter_thread.is_err() || !published {
                 state.terminate();
                 return Err(if published {
                     ProcessError::Spawn("PTY worker creation failed".into())
@@ -458,7 +529,7 @@ mod native {
             Ok(ManagedPtyProcess::new(Arc::new(Control {
                 child: state,
                 master: Mutex::new(master),
-                writer,
+                master_io,
                 writing,
                 output: tokio::sync::Mutex::new(receiver),
                 _reservation: reservation,

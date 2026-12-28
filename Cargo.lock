@@ -7608,6 +7608,7 @@ name = "rsi-process-local"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures-util",
  "portable-pty",
  "rsi-meta",
  "rsi-process",

@@ -1065,7 +1065,7 @@ mod tests {
     }
 
     #[derive(Debug, Default)]
-    struct StubbornProcessGroups {
+    pub(super) struct StubbornProcessGroups {
         alive: AtomicBool,
         terminated: AtomicBool,
         killed: AtomicBool,

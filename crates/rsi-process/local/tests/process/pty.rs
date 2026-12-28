@@ -43,6 +43,44 @@ async fn write(process: &ManagedPtyProcess, bytes: &[u8]) {
     }
 }
 
+async fn read_after_backpressure(process: &ManagedPtyProcess) {
+    const START: &[u8] = b"\r\nBURST_BEGIN\r\n";
+    const END: &[u8] = b"\r\nBURST_END\r\n";
+    const ROW: &[u8] = b"abcdefghijklmnop";
+    const COUNT: usize = 32_768;
+    write(
+        process,
+        b"printf '\\nBURST_BEGIN\\n'; printf 'abcdefghijklmnop%.0s' {1..32768}; printf '\\nBURST_END\\n'\n",
+    )
+    .await;
+    let prefix = output_until(process, START).await;
+    let start = prefix
+        .windows(START.len())
+        .position(|p| p == START)
+        .unwrap()
+        + START.len();
+    let mut output = prefix[start..].to_vec();
+    // Let the burst fill both the bounded reader queue and the kernel PTY.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let bytes = ROW.len() * COUNT;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while output.len() < bytes + END.len() {
+            let chunk = process.read().await.unwrap();
+            assert!(!chunk.eof && !chunk.bytes.is_empty());
+            assert!(chunk.bytes.len() <= rsi_process::MAXIMUM_PTY_IO_BYTES);
+            output.extend(chunk.bytes);
+        }
+    })
+    .await
+    .expect("the producer resumed when queue space became available");
+    assert!(
+        output[..bytes]
+            .chunks_exact(ROW.len())
+            .all(|row| row == ROW)
+    );
+    assert!(output[bytes..].starts_with(END));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires native Linux user namespaces and an installed Bubblewrap; run explicitly"]
 #[allow(clippy::too_many_lines)] // One native lifecycle proves controlling tty, both policies, groups and provider retirement.
@@ -174,6 +212,7 @@ async fn native_pty_has_job_control_confines_writes_and_reaps_on_provider_retire
             .unwrap();
         write(&process, b"stty size\n").await;
         output_until(&process, b"40 120").await;
+        read_after_backpressure(&process).await;
         write(
             &process,
             b"(printf payload > PROBE_WRITE) 2>/dev/null && echo WRITE_OK || echo WRITE_DENIED\n",
@@ -216,11 +255,13 @@ async fn native_pty_has_job_control_confines_writes_and_reaps_on_provider_retire
         }
         // A raw-mode foreground program stops consuming input. Filling its kernel
         // queue must not leave a deferred writer or consume input admission forever.
-        write(
-            &process,
-            b"stty -icanon -echo; printf '\\nINPUT_BLOCKED\\n'; sleep 60\n",
-        )
-        .await;
+        // Retire both an idle reader and a reader blocked on its full queue.
+        let command: &[u8] = if mode == SandboxMode::ReadOnly {
+            b"stty -icanon -echo; printf '\\nINPUT_BLOCKED\\n'; sleep 60\n"
+        } else {
+            b"stty -icanon -echo; printf '\\nINPUT_BLOCKED\\n'; head -c 1048576 /dev/zero; sleep 60\n"
+        };
+        write(&process, command).await;
         output_until(&process, b"\r\nINPUT_BLOCKED\r\n").await;
         let input = vec![b'x'; 65536];
         let filled = tokio::time::timeout(Duration::from_secs(3), async {

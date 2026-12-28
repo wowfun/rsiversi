@@ -115,12 +115,15 @@ Linux PTY masters use nonblocking I/O. A single input write waits at most 500 ms
 for writable capacity and returns the exact accepted prefix, or an error without
 leaving a native write running. Cancellation likewise leaves no deferred write.
 This deadline does not terminate the shell; the terminal owner records an uncertain
-receipt on error and requires explicit takeover before further input. The reader
-polls readiness with a finite interval so retirement can stop an idle drain.
+receipt on error and requires explicit takeover before further input.
+The master has one nonblocking descriptor for read and write readiness. The
+supervisor drains available output into the bounded queue while waiting for
+the blocking child waiter and group cleanup. It sleeps until readiness or
+cancellation and retirement interrupts a full queue as well as an idle read.
 After reaping, input settlement allows at least the native write deadline,
 independently of a shorter termination grace. Later drain failures preserve the
 first settlement error. Capture reservation covers retained output and its active
-read buffer; borrowed input bytes remain charged to their caller.
+read buffer. Borrowed input bytes remain charged to their caller.
 
 Pipe drain settlement retains each join result independently. A grace deadline
 aborts and joins only unfinished drains; concurrent clean completion remains
