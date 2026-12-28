@@ -103,7 +103,7 @@ function failureText(error: unknown): string {
 }
 
 export function workspaceHeaderActions(root: HTMLElement, controller: WorkbenchController,
-  slots: SlotRegistry, startSession: (workspace: string) => void, choose: () => HTMLDialogElement) {
+  slots: SlotRegistry, startSession: (workspace: string) => void, choose: () => HTMLDialogElement | undefined) {
   const doc = root.ownerDocument;
   const group = doc.createElement("fieldset");
   const add = doc.createElement("button");
@@ -117,8 +117,12 @@ export function workspaceHeaderActions(root: HTMLElement, controller: WorkbenchC
 
   function open() {
     if (group.disabled) return;
-    const dialog = choose();
     group.disabled = true;
+    const dialog = choose();
+    if (!dialog) {
+      group.disabled = false;
+      return;
+    }
     // Enable the opener before the dialog restores focus.
     dialog.addEventListener("close", () => { group.disabled = false; }, {capture:true, once:true});
   }

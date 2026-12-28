@@ -1310,8 +1310,10 @@ without relaunching the chooser.
 The root list `sidebar.workspaces.header.action` follows Add workspace in the
 expanded sidebar and open drawer. Each entry supplies one named icon button
 and owns any separate chooser it opens. The owner disables the group for
-the lifetime of its directory picker and during registration. The live
-`busy` property reflects that state without remounting controls.
+the lifetime of its directory picker and during registration. The group
+is busy before a directory renderer mounts and enabled before focus
+returns to Add workspace. The live `busy` property reflects that state
+without remounting controls.
 `addWorkspace(path)` accepts an absolute local Host directory through the
 same registration operation as the picker. It resolves to true once a new
 Session has been requested. A busy group, a retired action and a rejected

@@ -15068,6 +15068,7 @@ async function checkDirectoryFlows(context, origin, locale) {
         slot:name+'.directoryFlow',id:'choose',order:0,
         render(host,ctx) {
           const {props} = ctx;
+          window.__addBusyAtMount ??= document.querySelector('[data-action="add-workspace"]').matches(':disabled');
           window.__directoryRequests.push(props);
           const button = document.createElement('button');
           button.type = 'button';
@@ -15085,6 +15086,7 @@ async function checkDirectoryFlows(context, origin, locale) {
     await add.click();
     const shared = dialog.getByRole('button',{name:title});
     assert(await shared.isVisible(),'The sidebar Add action should use its directory renderer');
+    assert(await page.evaluate(() => window.__addBusyAtMount), 'Add workspace disabled before the picker renderer runs');
     assert.equal(await dialog.locator('.rsi-dir-scope').count(),0);
     assert(await dialog.locator('#rsi-workspace-heading').isVisible());
     await page.evaluate(message => window.__directoryRequests[0].onError(message),failure);

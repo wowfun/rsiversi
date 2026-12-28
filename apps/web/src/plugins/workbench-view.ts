@@ -118,7 +118,7 @@ import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../ker
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController } from "../kernel/slots.ts";
-import { openWorkspacePicker } from "./workspace-picker.ts";
+import { openWorkspacePicker, workspaceHeaderActions } from "./workspace-picker.ts";
 
 let filesModule: typeof import("./workspace-files.ts") | undefined;
 
@@ -1596,22 +1596,13 @@ export function mountWorkbenchApp(
     }
   });
   let workbenchDisposed = false;
-  function openWorkspacePickerSync(
-    hostRoot: HTMLElement,
-    conversation: Parameters<typeof openWorkspacePicker>[2],
-    owner: Parameters<typeof openWorkspacePicker>[5],
-    titleText?: string,
-    onClose?: () => void,
-  ) {
-    if (workbenchDisposed) {
-      onClose?.();
-      return;
-    }
-    const dialog = openWorkspacePicker(hostRoot, controller, conversation, bridge, slots, owner, titleText);
-    if (onClose) dialog.addEventListener("close", onClose, { capture: true, once: true });
+  function openRootDirectory(mode: "recent" | "blank" | "create") {
+    if (workbenchDisposed) return;
+    const owner = composition.handles[mode === "blank" ? "conversation.hero.workspace.directoryFlow" : "sidebar.workspaces.directoryFlow"];
+    return openWorkspacePicker(shell, controller, mode, bridge, slots, owner);
   }
   function chooseDraftDirectory() {
-    openWorkspacePickerSync(shell, "blank", composition.handles["conversation.hero.workspace.directoryFlow"]);
+    openRootDirectory("blank");
   }
   const switcher = workspaceSwitcher(doc, controller, slots, composition.handles["conversation.hero.workspace"],
     workspaceBrowser.labels, chooseDraftDirectory);
@@ -1885,78 +1876,13 @@ export function mountWorkbenchApp(
     if (workspace) {
       void controller.startNewSession(workspace);
       promptInput.focus();
-    } else openWorkspacePickerSync(shell, "create", sidebarDirectory);
+    } else openRootDirectory("create");
   }
   function openSettings(section?: string, opener?: HTMLElement) {
     settingsOpener = opener ?? "open-settings";
     settingsDialog.open(section);
   }
-  const sidebarDirectory = composition.handles["sidebar.workspaces.directoryFlow"];
-  const workspaceAdd = (() => {
-    const group = doc.createElement("fieldset");
-    const add = doc.createElement("button");
-    add.type = "button";
-    add.className = "rsi-btn";
-    add.dataset.action = "add-workspace";
-    add.append(icon(doc, "folder-plus"));
-    function open() {
-      if (group.disabled) return;
-      group.disabled = true;
-      openWorkspacePickerSync(shell, "recent", sidebarDirectory, undefined, () => {
-        group.disabled = false;
-      });
-    }
-    add.onclick = open;
-    const extras = doc.createElement("div");
-    group.append(add, extras);
-    function showFailure(message: string) {
-      const dialog = doc.createElement("dialog");
-      dialog.setAttribute("role", "alertdialog");
-      dialog.setAttribute("aria-label", t("workspace.add"));
-      dialog.className = "rsi-workspace-picker rsi-workspace-failure-dialog";
-      const body = doc.createElement("p");
-      body.id = "rsi-workspace-failure";
-      body.textContent = message;
-      dialog.setAttribute("aria-describedby", body.id);
-      const close = doc.createElement("button");
-      close.type = "button";
-      close.className = "rsi-btn";
-      close.textContent = t("settings.close");
-      close.onclick = () => dialog.close();
-      dialog.append(body, close);
-      dialog.onclose = () => {
-        dialog.remove();
-        if (doc.activeElement === doc.body) add.focus();
-      };
-      shell.append(dialog);
-      dialog.showModal();
-    }
-    const showActions = slotList<true>(extras, slots, "sidebar.workspaces.header.action", (item, host) =>
-      slots.mountContribution(item, host, `workspace-action:${item.pluginId}:${item.id}`, isActionValid => ({
-        get busy() { return group.disabled; },
-        async addWorkspace(path: string) {
-          if (!isActionValid() || group.disabled) return false;
-          group.disabled = true;
-          try {
-            const ws = await controller.registerWorkspace({kind:"local"}, path);
-            if (!isActionValid()) return false;
-            startSessionIn(ws);
-            return true;
-          } catch (error) {
-            if (isActionValid()) showFailure(error instanceof Error ? error.message : String(error));
-            return false;
-          } finally {
-            group.disabled = false;
-          }
-        },
-      }), "root"), {focusOnRemoval:() => add.focus()});
-    return {
-      group, add, open,
-      show(visible: boolean) {
-        showActions(visible ? true : undefined);
-      },
-    };
-  })();
+  const workspaceAdd = workspaceHeaderActions(shell, controller, slots, startSessionIn, () => openRootDirectory("recent"));
   const searchBtn = doc.createElement("button");
   searchBtn.type = "button";
   searchBtn.className = "rsi-btn-ghost";
