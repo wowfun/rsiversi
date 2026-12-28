@@ -796,8 +796,8 @@ async fn check_retrieval_targets(
         let encoded = serde_json::to_string(&status).unwrap();
         assert!(!encoded.contains(key));
         assert!(!encoded.contains("store_path"));
-        let resolved = resolver.resolve(&provider.reference()).await.unwrap();
-        assert_eq!(resolved.secret.expose_secret(), key);
+        let credential = resolver.resolve(&provider.reference()).await.unwrap();
+        assert_eq!(credential.secret.expose_secret(), key);
     }
     assert_eq!(
         host.lookup_local::<rsi_retrieval::RetrievalContract>()
