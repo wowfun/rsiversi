@@ -31,24 +31,23 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   choices.className = "rsi-panel-choices";
   choices.setAttribute("role", "menu");
   choices.hidden = true;
-  const material = doc.createElement("div");
-  material.className = "rsi-menu-material";
-  material.setAttribute("aria-hidden", "true");
-
+  const choicesScroll = doc.createElement("div");
+  choicesScroll.className = "rsi-panel-choices-scroll";
+  const divider = doc.createElement("hr");
+  let content: ReturnType<typeof createMenuContent> | undefined;
   let detachChoices: (() => void) | undefined;
   function isChoicesOpen() {
     return !choices.hidden;
   }
   function closeChoices(focusLauncher = false) {
-    if (choices.hidden) return;
-    restoreMenuFocus();
+    if (choices.hidden || !content) return;
+    content.restoreMenuFocus();
     choices.hidden = true;
     more.setAttribute("aria-expanded", "false");
     detachChoices?.();
     detachChoices = undefined;
     for (const entry of entries.values()) if (!entry.pinned) entry.sync(undefined);
-    showActions(undefined);
-    choicesScroll.remove();
+    content.showActions(undefined);
     choices.remove();
     if (focusLauncher) more.focus({ preventScroll: true });
   }
@@ -76,39 +75,52 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   const more = action("more-panels", "apps-add");
   more.setAttribute("aria-haspopup", "menu");
   more.setAttribute("aria-expanded", "false");
-  const [catalog, draft] = menu("sidebar");
-  const browse = action(catalog.id, catalog.icon, catalog.onSelect);
-  const create = action(draft.id, draft.icon, draft.onSelect);
-  browse.setAttribute("role", "menuitem");
-  create.setAttribute("role", "menuitem");
-  const divider = doc.createElement("hr");
-  const contributions = doc.createElement("div");
-  function restoreMenuFocus() {
-    if (contributions.contains(doc.activeElement)) more.focus();
+  function createMenuContent() {
+    const material = doc.createElement("div");
+    material.className = "rsi-menu-material";
+    material.setAttribute("aria-hidden", "true");
+
+    const [catalog, draft] = menu("sidebar");
+    const browse = action(catalog.id, catalog.icon, catalog.onSelect);
+    const create = action(draft.id, draft.icon, draft.onSelect);
+    browse.setAttribute("role", "menuitem");
+    create.setAttribute("role", "menuitem");
+    const contributions = doc.createElement("div");
+    function restoreMenuFocus() {
+      if (contributions.contains(doc.activeElement)) more.focus();
+    }
+    const actions = (isActionValid: () => boolean) => ({
+      entries: [...entries.values()].map(({id, button, pinned, active}) => ({id, label: button.title, pinned, active})),
+      onOpen(id: string) {
+        if (isActionValid()) entries.get(id)?.button.click();
+      },
+      onPinnedChange(id: string, pinned: boolean) {
+        if (isActionValid()) setPinned(id, pinned);
+      },
+      onDismiss() {
+        if (!isActionValid()) return;
+        // A dialog opened by the same gesture captures its return target immediately.
+        restoreMenuFocus();
+        // Opening or pinning can still follow dismissal in this gesture.
+        queueMicrotask(() => { if (isActionValid()) closeChoices(); });
+      },
+    });
+    const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) =>
+      slots.mountContribution(item, host, `panel-action:${item.pluginId}:${item.id}`, actions, "root"),
+      {focusOnRemoval: () => firstChoice().focus()});
+    choicesScroll.append(browse, create, contributions);
+    choices.append(material, choicesScroll);
+    function firstChoice() {
+      for (const entry of entries.values()) if (!entry.pinned) return entry.button;
+      return browse;
+    }
+    function localize() {
+      label(browse, catalog.label);
+      label(create, draft.label);
+    }
+    localize();
+    return { firstChoice, showActions, restoreMenuFocus, localize };
   }
-  const actions = (isActionValid: () => boolean) => ({
-    entries: [...entries.values()].map(({id, button, pinned, active}) => ({id, label: button.title, pinned, active})),
-    onOpen(id: string) {
-      if (isActionValid()) entries.get(id)?.button.click();
-    },
-    onPinnedChange(id: string, pinned: boolean) {
-      if (isActionValid()) setPinned(id, pinned);
-    },
-    onDismiss() {
-      if (!isActionValid()) return;
-      // A dialog opened by the same gesture captures its return target immediately.
-      restoreMenuFocus();
-      // Opening or pinning can still follow dismissal in this gesture.
-      queueMicrotask(() => { if (isActionValid()) closeChoices(); });
-    },
-  });
-  const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) =>
-    slots.mountContribution(item, host, `panel-action:${item.pluginId}:${item.id}`, actions, "root"),
-    {focusOnRemoval: () => firstChoice().focus()});
-  const choicesScroll = doc.createElement("div");
-  choicesScroll.className = "rsi-panel-choices-scroll";
-  choicesScroll.append(browse, create, contributions);
-  choices.append(material);
   root.append(plugins, more);
   function panel(command: string, id: string, iconName: WorkbenchIcon, open: () => void) {
     const fallback = icon(doc, iconName);
@@ -170,11 +182,11 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   });
   const anchored = CSS.supports("position-area", "bottom");
   function openChoices() {
+    content ??= createMenuContent();
     const host = root.closest("#rsi-navigation") ?? doc.body;
-    if (choices.parentNode !== host) host.append(choices);
-    if (!choicesScroll.parentNode) choices.append(choicesScroll);
+    host.append(choices);
     for (const entry of entries.values()) if (!entry.pinned) entry.sync(true);
-    showActions(true);
+    content.showActions(true);
     if (!anchored) {
       const bounds = more.getBoundingClientRect();
       choices.style.setProperty("--panel-top", bounds.bottom + "px");
@@ -182,7 +194,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     }
     choices.hidden = false;
     more.setAttribute("aria-expanded", "true");
-    firstChoice().focus({ preventScroll: true });
+    content.firstChoice().focus({ preventScroll: true });
     const onPointerDown = (event: PointerEvent) => {
       const node = event.target as Node | null;
       if (node && (choices.contains(node) || more.contains(node))) return;
@@ -218,11 +230,11 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     pin.className = "rsi-btn-ghost";
     pin.dataset.action = "pin-" + command;
     pin.dataset.panelPin = id;
-    pin.onclick = () => setPinned(id, unpinned.has(id));
+    pin.onclick = () => setPinned(id, !entry.pinned);
     row.append(button, pin);
     function rename(name: string) {
       label(button, name);
-      const pinned = !unpinned.has(id);
+      const {pinned} = entry;
       const glyph = pinned ? "pin-fill" : "pin";
       if (pin.firstElementChild?.getAttribute("data-icon") !== glyph) pin.replaceChildren(icon(doc, glyph));
       for (const control of [button, pin]) {
@@ -232,18 +244,20 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       pin.title = t(pinned ? "nav.unpinPanel" : "nav.pinPanel", {name});
       pin.setAttribute("aria-label", pin.title);
     }
-    if (item?.title) rename(item.title);
-    return {id, item, body, button, row, rename, sync,
-      get pinned() { return !unpinned.has(id); },
+    const entry = {id, item, body, button, row, rename, sync,
+      pinned: item?.pluginId === ACTION_CARDS || !unpinned.has(id),
       get active() { return button.getAttribute("aria-current") === "page"; },
+      dispose() {
+        button.onclick = pin.onclick = null;
+        sync(undefined);
+        row.remove();
+      },
     };
+    if (item?.title) rename(item.title);
+    return entry;
   }
   const tasks = launcher("tasks");
   let entries = new Map([[tasks.id, tasks]]);
-  function firstChoice() {
-    for (const entry of entries.values()) if (!entry.pinned) return entry.button;
-    return browse;
-  }
   function arrange() {
     let pinned: Element = plugins;
     let hidden: Element | null = null;
@@ -266,12 +280,12 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     const entry = entries.get(id);
     if (!entry || pinning === entry.pinned) return;
     closeChoices(false);
-    if (pinning) unpinned.delete(id);
-    else unpinned.add(id);
+    entry.pinned = pinning;
     if (entry.item?.pluginId !== ACTION_CARDS) {
-      const saved = [...unpinned].filter(id => entries.get(id)?.item?.pluginId !== ACTION_CARDS);
+      if (pinning) unpinned.delete(id);
+      else unpinned.add(id);
       try {
-        if (saved.length) localStorage.setItem(PANEL_PINS, JSON.stringify(saved));
+        if (unpinned.size) localStorage.setItem(PANEL_PINS, JSON.stringify([...unpinned]));
         else localStorage.removeItem(PANEL_PINS);
       } catch { /* Keep this window's selection. */ }
     }
@@ -297,10 +311,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     for (const entry of previous.values()) {
       if (entry === next.get(entry.id)) continue;
       if (entry.row.contains(doc.activeElement)) more.focus();
-      entry.row.remove();
-      entry.sync(undefined);
-      entry.button.onclick = null;
-      if (entry.item?.pluginId === ACTION_CARDS) unpinned.delete(entry.id);
+      entry.dispose();
       if (entry.active) onWithdraw();
     }
     arrange();
@@ -312,8 +323,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     label(plugins, t("nav.plugins"));
     tasks.rename(t("tasks.schedules"));
     label(more, t("nav.morePanels"));
-    label(browse, catalog.label);
-    label(create, draft.label);
+    content?.localize();
     choices.setAttribute("aria-label", more.title);
   }
   localize();
@@ -322,7 +332,6 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     open(id:string) { entries.get(id)?.button.click(); },
     setLayout(expanded: boolean | undefined) {
       closeChoices(false);
-      showActions(undefined);
       wide = expanded;
       syncMarks();
     },
@@ -330,8 +339,9 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       stopLaunchers();
       stopBodies();
       closeChoices(false);
+      more.onclick = plugins.onclick = null;
       pluginMark(undefined);
-      for (const entry of entries.values()) entry.sync(undefined);
+      for (const entry of entries.values()) entry.dispose();
     },
   };
 }

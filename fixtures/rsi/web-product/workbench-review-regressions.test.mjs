@@ -7000,11 +7000,18 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal(await notes.getAttribute("aria-current"), "page");
     assert(await page.getByText("Personal notes", {exact:true}).isVisible());
     const previousNotes = await page.evaluateHandle(() => window.__notes);
+    const previousPin = await page.locator('[data-panel-pin="notes"]').elementHandle();
+    const pins = () => page.evaluate(() => localStorage.getItem("rsi.sidebar.pinnedPanels"));
+    const saved = await pins();
     await page.evaluate(() => window.__removePanelBody());
     assert.equal(await page.evaluate(() => window.__notesReleased), true);
     assert.equal(await notes.count(), 0);
     assert(await focused(more));
     await page.evaluate(() => { window.__addPanelBody(); });
+    await previousPin.evaluate(pin => pin.click());
+    await previousPin.dispose();
+    assert.equal(await pins(), saved, "withdrawn controls cannot persist a replacement's visibility");
+    assert(await notes.isVisible(), "an old pin must not hide the new launcher");
     await page.locator('[data-panel-pin="notes"]').click();
     await more.click();
     await notes.click();
@@ -7024,6 +7031,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(await schedule.isHidden());
     assert(await action('open-plugins').isVisible());
     await nav.click();
+    await page.locator("#rsi-navigation.is-rail").waitFor();
     const launcherFill = () => more.evaluate(button => getComputedStyle(button).backgroundColor);
     const closedFill = await launcherFill();
     await more.press('Enter');

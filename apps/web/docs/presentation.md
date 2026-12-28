@@ -525,8 +525,10 @@ can show a count after its label or a compact mark over its rail icon.
 Plugins stays in the sidebar. Automation tasks and live plugin launchers can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning
-moves focus to More. The [device](persistence.md) remembers the choice. The menu
-opens on its first action. Up and Down wrap through visible actions, including
+moves focus to More. The [device](persistence.md) remembers stable launchers’
+visibility. Withdrawing a launcher retires both its open and pin controls,
+even if a replacement uses the same ID. Build More actions on first use.
+The menu opens on its first action. Up and Down wrap through visible actions, including
 pinning a hidden launcher. Home and End focus the first and last action.
 Tab activates the focused menu action. Shift+Tab and Escape close the menu
 and return focus to More. The launcher stays highlighted while the menu

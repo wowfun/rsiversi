@@ -124,8 +124,11 @@ Device layout and Files search choices live in browser-local
   the default removes the preference. Invalid data uses registered order.
 - `rsi.sidebar.pinnedPanels` stores the exceptional panel IDs hidden from the
   sidebar in a JSON array. Plugins is fixed. New and returning panels are
-  pinned unless listed. Entries survive temporary plugin withdrawal. Saving
-  the default removes the key. The workbench writes only on a pin edit.
+  pinned unless listed. Entries survive temporary plugin withdrawal.
+  Sidebar pages supplied by the Session’s `rsi.action-cards` producer keep
+  their pin choice only while mounted. They never enter this preference,
+  including during edits to another panel. Only a live stable launcher can
+  change its saved choice. Saving the default removes the key.
 - `rsi.workspace.view`: optional JSON object storing non-default sidebar
   workspace view options (`groupBy`: `"workspace"` | `"workspace-tree"` | `"flat"`,
   `orderBy`: `"updated"` | `"manual"`, `archivedFilter`: `"default"` | `"show"` |

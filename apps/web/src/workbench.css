@@ -765,7 +765,6 @@ pre,
 .rsi-pane-left.is-rail .rsi-new-session .rsi-icon { width: 18px; height: 18px; }
 
 .rsi-panel-list {
-  --panel-highlight: light-dark(rgb(38 49 72 / 6%), rgb(255 255 255 / 8%));
   display: grid; gap: 2px; flex: none;
 }
 .rsi-panel-row { display: flex; min-width: 0; }
@@ -790,10 +789,9 @@ pre,
   width: 18px; height: 18px;
 }
 .rsi-panel-list button:focus-visible,
-.rsi-panel-list > [data-action="more-panels"][aria-expanded="true"],
-.rsi-panel-list:has(> :popover-open) > [data-action="more-panels"] { background-color: var(--panel-highlight); }
+.rsi-panel-list > [data-action="more-panels"][aria-expanded="true"] { background-color: var(--rsi-hover-bg); }
 @media (hover: hover) {
-  .rsi-panel-list button:hover { background-color: var(--panel-highlight); }
+  .rsi-panel-list button:hover { background-color: var(--rsi-hover-bg); }
 }
 .rsi-panel-row [data-panel-pin] { color: var(--rsi-text-caption); }
 .rsi-panel-row [data-panel-pin] .rsi-icon { width: 14px; height: 14px; }
@@ -3604,9 +3602,6 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
 }
 :root[data-theme="dark"] .rsi-panel-choices:not([hidden]) {
   --rsi-elevation-stroke-color: var(--rsi-border-l3);
-}
-.rsi-pane-left .rsi-panel-list button[aria-expanded="true"] {
-  background-color: var(--rsi-hover-bg);
 }
 .rsi-pane-left .rsi-panel-choices button,
 .rsi-panel-choices button {
