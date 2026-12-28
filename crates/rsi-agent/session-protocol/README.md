@@ -395,6 +395,7 @@ Sealing a durable attempt coalesces adjacent same-`(kind, index)` runs
 directly into a single packed record per group. Fragments held by readers
 stay valid across settlement. Unshared fragments move into the durable record.
 The settlement Fact preserves each event's original index and elapsed time.
+The terminal record's index gives the complete event count in constant time.
 The attempt owns one immutable stream and its event index. Its final
 structural record owns the terminal event and elapsed time.
 Usage and the first nonempty output offset are available directly from packed

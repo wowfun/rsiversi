@@ -106,7 +106,7 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
     const observeSubs = subscriptions.filter(s => s.path.includes("/session/surface-observe/"));
     assert.equal(observeSubs.length, 1);
     assert.equal(observeSubs[0].req.target, "sess_c");
-    assert.deepEqual(observeSubs[0].req.input, {sources:7,cursor:{control_seq:7, fact_seq:42}});
+    assert.deepEqual(observeSubs[0].req.input, {chat:{control_seq:7, fact_seq:42}});
     controller.dispose();
   } finally {
     raf.restore();
@@ -161,7 +161,7 @@ test("post-paint deferred subscriptions replay from snapshot watermarks with sin
 
     const observeSub = streams.find(s => s.path.includes("/session/surface-observe/"));
     assert.ok(observeSub, "deferred subscriptions must flush on immediate user action");
-    assert.deepEqual(observeSub.req.input, {sources:7,cursor:{control_seq:12, fact_seq:100}});
+    assert.deepEqual(observeSub.req.input, {chat:{control_seq:12, fact_seq:100}});
 
     // Deliver the finishing turn from watermark 101..102 (plus duplicate seq 100 ignored) -> single render!
     const textEvent = {

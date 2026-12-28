@@ -426,7 +426,7 @@ impl Operation {
             Self::History | Self::Recent => 11,
             Self::InheritedHistory | Self::TeamTasks | Self::Metrics => 2,
             Self::ModelObserve => 6,
-            Self::SurfaceObserve => 9,
+            Self::SurfaceObserve => 10,
             Self::Interactions | Self::Questions => 3,
             Self::Cancel | Self::Terminal => 5,
             Self::TerminalOutput => 6,
@@ -792,7 +792,7 @@ mod setup_tests {
         assert_eq!(Operation::Metrics.spec().id.version(), 2);
         assert_eq!(Operation::ConversationHistory.spec().id.version(), 15);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 6);
-        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 9);
+        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 10);
         assert_eq!(Operation::Projections.spec().id.version(), 4);
         assert_eq!(Operation::HoldInteraction.spec().id.version(), 1);
         assert_eq!(Operation::Interactions.spec().id.version(), 3);

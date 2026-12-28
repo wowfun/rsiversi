@@ -149,7 +149,9 @@ standalone row when the attempt produced no text. A retry conveys no final
 Turn outcome. No prompt, summary or raw model stream is duplicated in the
 conversation projection.
 
-Each conversation page retains one `model_requests` summary per prepared
+A single live Fact and the corresponding slice of a conversation page use
+the same language attempt projection. Each conversation page retains one
+`model_requests` summary per prepared
 language effect in the scanned range, including silent Tool calls, retries
 and paid context compactions. A page beginning at start or settlement
 returns the observed part. Adjacent parts join by Turn and effect, with

@@ -2164,7 +2164,7 @@ test("one interaction subscription updates pending cards independently of tool f
     facts.handlers.onItem({source:"history",target:"root",body:{kind:"fact", durable_fact_seq:i+1, fact:{seq:i+1, body:{type}}}});
   }
   assert.equal(calls.filter(c => /\/session\/(approvals|questions)\//.test(c.path)).length, 0);
-  const interactionStreams = streams.filter(s => s.path.includes("/surface-observe/") && s.req.input.sources === 7);
+  const interactionStreams = streams.filter(s => s.path.includes("/surface-observe/") && s.req.input.chat);
   assert.equal(interactionStreams.length, 1);
   const source = interactionStreams[0];
   const publish = (stream, approvals, questions) =>
@@ -2850,7 +2850,7 @@ test("a child pages immutable parent entries without taking the parent observati
   assert.equal(entry.text, "retained answer");
   assert.equal(entry.factSeq, undefined);
   assert.equal(entry.turnId, undefined);
-  assert.deepEqual(observed[0].input, {sources:7,cursor:{control_seq:0,fact_seq:0}});
+  assert.deepEqual(observed[0].input, {chat:{control_seq:0,fact_seq:0}});
   const paging = controller.loadEarlierHistory();
   await controller.selectSession("other");
   unblock();
@@ -3044,7 +3044,7 @@ test("a workspace change resumes only its pending review and preserves the reque
     connected:true,
     close() {},
     subscribe(path, {target}, {onItem}) {
-      if (path.endsWith("/session/surface-observe/9/stream")) observe = item => onItem({target,...item});
+      if (path.endsWith("/session/surface-observe/10/stream")) observe = item => onItem({target,...item});
       return () => {};
     },
     async call(path, request) {

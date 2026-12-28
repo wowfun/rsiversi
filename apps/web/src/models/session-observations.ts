@@ -142,8 +142,8 @@ export function observeSession(controller: WorkbenchController, target: string) 
     }
     try {
       unsubscribe = mux.subscribe<Frame & {target:string}>(
-        `/api/v2/${SESSION_API}/session/surface-observe/9/stream`,
-        {target, input:{sources, cursor:{control_seq:0, fact_seq:0}}},
+        `/api/v2/${SESSION_API}/session/surface-observe/10/stream`,
+        {target, input:{records:{sources, cursor:{control_seq:0, fact_seq:0}}}},
         {
           onItem: frame => {
             if (frame.target !== target) throw Error("Observation target mismatch");

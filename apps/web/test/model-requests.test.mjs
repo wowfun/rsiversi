@@ -67,6 +67,21 @@ test("a paged request joins its live silent Tool call and reads exact evidence o
   }
 });
 
+test("history keeps the request but omits usage that JavaScript cannot represent exactly", async t => {
+  const settled = {seq:3, turn_id:"t", effect_id:"e", timestamp_ms:33, settled_seq:3, purpose:"conversation"};
+  const controller = new WorkbenchController({
+    connected:false, onStatusChange:() => () => {}, close() {},
+    async call(path,{target}) {
+      if (!path.includes("/session/conversation-history/")) return {body:[]};
+      return {target, body:{durable_seq:3, durable_control_seq:0, entries:[],
+        model_requests:[{...settled, tokens:{input_tokens:Number.MAX_SAFE_INTEGER, output_tokens:1}}]}};
+    },
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession("s");
+  assert.deepEqual(controller.store.getSnapshot().modelRequests, [settled]);
+});
+
 test("manual compaction carries its real trigger without fabricating a Turn or saving source spans", () => {
   const row = requestStage({type:"manual_compaction",effect_id:"summary",event:{
     stage:"prepared",snapshot:{deployment_id:"offline",model:"fixture"},evidence:{availability:"unavailable",reason:"budget"},

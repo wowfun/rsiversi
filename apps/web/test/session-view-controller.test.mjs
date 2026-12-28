@@ -65,8 +65,8 @@ test("independent side views keep both cursors, live replies, approvals and uplo
   await flush();
   const before = stream("parent","surface-observe");
   const first = stream("childA","surface-observe");
-  assert.deepEqual(first.input,{sources:7,cursor:{fact_seq:1,control_seq:11}});
-  assert.deepEqual(stream("childB","surface-observe").input,{sources:7,cursor:{fact_seq:9,control_seq:19}});
+  assert.deepEqual(first.input,{chat:{fact_seq:1,control_seq:11}});
+  assert.deepEqual(stream("childB","surface-observe").input,{chat:{fact_seq:9,control_seq:19}});
   const file = new File(["Hi"],"note.txt");
   const upload = b.attachFile(file);
   b.store.getSnapshot().draft.text = "B only";

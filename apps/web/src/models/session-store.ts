@@ -822,19 +822,73 @@ function contextSource(input: Exclude<Claim,{type:"human"}>):ContextSource {
   return input.type;
 }
 
+type ChatFact = {kind:"fact"; fact:Record<string,unknown>} | {kind:"model_settled"; request:ModelRequest};
+
+interface ConversationUpdate {
+  kind: string;
+  turnId?: string;
+  sawTurnAccepted?: boolean;
+  failureCode?: string;
+  messageId?: string;
+  settledId?: string;
+  entry?: ConversationEntry;
+  request?: ModelRequest;
+}
+
+// The wire can represent u64 totals beyond JavaScript's safe integer range.
+function admitRequestUsage(request: ModelRequest) {
+  if (request.tokens !== undefined && !readTokenCounts(request.tokens)) delete request.tokens;
+}
+
+function projectSettlement(
+  request: ModelRequest,
+  reply: ReturnType<typeof decodeSettledAttempt>,
+  usage: TurnUsageWindow,
+  settledId?: string,
+): ConversationUpdate {
+  const {seq, turn_id:turnId, effect_id:effectId, retry} = request;
+  if (turnId) usage.settle(turnId, request.tokens);
+  let entry: ConversationEntry | undefined;
+  if (settledId && (reply.text || reply.reasoning)) {
+    entry = {
+      id:settledId, role:"assistant", turnId, effectId, factSeq:seq,
+      text:reply.text, reasoning:reply.reasoning || undefined,
+      ...((request.failure || reply.failed) && {isError:true}),
+    };
+  }
+  if (retry) {
+    entry ??= {id:"system-" + seq, role:"system", factSeq:seq, turnId, text:""};
+    entry.notice = {kind:"retry", number:retry.number, delay_ms:retry.delay_ms};
+  }
+  if (entry && typeof request.timestamp_ms === "number") entry.timestampMs = request.timestamp_ms;
+  return {kind:"model_attempt_settled", turnId, settledId, entry, request};
+}
+
 function projectConversationFact(
-  factWrapper: Record<string, unknown>,
-  turnUsage: TurnUsageWindow | undefined,
+  update: ChatFact,
+  turnUsage: TurnUsageWindow,
   pendingTools: PendingTools,
-): { sawTurnAccepted: boolean; failureCode?: string; kind: string; turnId?: string; messageId?: string; settledId?: string; entry?: ConversationEntry; request?: ModelRequest } {
-  const seq = Number(factWrapper.seq ?? 0);
+  live: LiveTurnReconciler,
+): ConversationUpdate {
+  if (update.kind === "model_settled") {
+    const {request} = update;
+    const {turn_id, effect_id, purpose, settled_seq, seq} = request;
+    if (typeof turn_id !== "string" || typeof effect_id !== "string" || purpose !== "conversation" || settled_seq !== seq) {
+      throw Error("Invalid committed reply");
+    }
+    const id = assistantEntryId(turn_id, effect_id);
+    const reply = live.committedMessage(id, seq);
+    admitRequestUsage(request);
+    return projectSettlement(request, reply, turnUsage, id);
+  }
+  const factWrapper = update.fact;
+  const seq = factWrapper.seq as number;
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
   const turnId = typeof factBody.turn_id === "string" ? factBody.turn_id : undefined;
 
   let entry: ConversationEntry | undefined;
   let messageId: string | undefined;
-  let settledId: string | undefined;
   let request: ModelRequest | undefined;
   const system = (notice: ConversationNotice): ConversationEntry => ({
     id:"system-" + seq, role:"system", factSeq:seq, turnId, notice, text:"",
@@ -843,7 +897,7 @@ function projectConversationFact(
   let failureCode: string | undefined;
 
   if (sawTurnAccepted) {
-    if (turnId) turnUsage?.admit(turnId, factWrapper.timestamp_ms as number);
+    if (turnId) turnUsage.admit(turnId, factWrapper.timestamp_ms as number);
     if (typeof factBody.text === "string" && factBody.text.length > 0) {
       entry = {
         id: `user-${seq}`,
@@ -903,7 +957,7 @@ function projectConversationFact(
     entry = system({kind:"plugin_compaction"});
   } else if (kind === "model_intent" || kind === "model_started") {
     request = requestStage(factBody, seq, factWrapper.timestamp_ms as number);
-    if (kind === "model_started" && turnId) turnUsage?.start(turnId);
+    if (kind === "model_started" && turnId) turnUsage.start(turnId);
   } else if (kind === "manual_compaction") {
     request = requestStage(factBody, seq, factWrapper.timestamp_ms as number);
     const event = factBody.event as {stage:string; attempt?:{records:{k:string; e?:{type:string}}[]}};
@@ -913,28 +967,9 @@ function projectConversationFact(
     }
   } else if (kind === "model_attempt_settled" && turnId && typeof factBody.effect_id === "string") {
     const visible = factBody.purpose === "conversation";
-    if (visible) settledId = assistantEntryId(turnId, factBody.effect_id);
     const decoded = decodeSettledAttempt(factBody.attempt, visible);
-    request = requestStage(factBody, seq, factWrapper.timestamp_ms as number, decoded.usage);
-    turnUsage?.settle(turnId, decoded.usage);
-    if (settledId && (decoded.text || decoded.reasoning)) {
-      entry = {
-        id: settledId,
-        role: "assistant",
-        turnId,
-        effectId: factBody.effect_id,
-        factSeq: seq,
-        text: decoded.text,
-        ...(decoded.failed && { isError: true }),
-        reasoning: decoded.reasoning || undefined,
-      };
-    }
-    const retry = request?.retry;
-    if (retry) {
-      const notice = {kind:"retry" as const, number:retry.number, delay_ms:retry.delay_ms};
-      if (entry) entry.notice = notice;
-      else entry = system(notice);
-    }
+    const stage = requestStage(factBody, seq, factWrapper.timestamp_ms as number, decoded.usage)!;
+    return projectSettlement(stage, decoded, turnUsage, visible ? assistantEntryId(turnId, factBody.effect_id) : undefined);
   } else if (kind === "tool_intent" && turnId && typeof factBody.effect_id === "string") {
     const name = String(factBody.name ?? "tool");
     const origin = factBody.origin as ({kind: "model"} | ({kind: "program"} & ConversationSubcall)) | undefined;
@@ -984,16 +1019,16 @@ function projectConversationFact(
     const {status} = end;
     if (status === "failed" || status === "partial_failed") {
       failureCode = end.code;
-      turnUsage?.finish(turnId, {status, code:failureCode});
+      turnUsage.finish(turnId, {status, code:failureCode});
     } else {
-      turnUsage?.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number} : {status});
+      turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number} : {status});
     }
   }
 
   if (entry && typeof factWrapper.timestamp_ms === "number") {
     entry.timestampMs = factWrapper.timestamp_ms;
   }
-  return { sawTurnAccepted, failureCode, kind, turnId, messageId, settledId, entry, request };
+  return { sawTurnAccepted, failureCode, kind, turnId, messageId, entry, request };
 }
 
 function isSafeExportFilename(filename: string): boolean {
@@ -1245,6 +1280,7 @@ async function readHistoryPage(
     entries,
     earlier_turns = 0,
     last_settled_seq = 0,
+    model_requests = [],
     unmatched_tool_intents = [],
     running = false,
     last_terminal_turn,
@@ -1267,12 +1303,13 @@ async function readHistoryPage(
   ) {
     throw new Error("Invalid session history page");
   }
+  for (const request of model_requests) admitRequestUsage(request);
   return {
     coordinates: reply.coordinates,
     earlierTurns: earlier_turns,
     entries,
     turnUsage: reply.body.turn_usage,
-    modelRequests: reply.body.model_requests ?? [],
+    modelRequests: model_requests,
     isRoot: reply.body.is_root === true,
     lastSettledSeq: last_settled_seq,
     unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
@@ -1467,7 +1504,7 @@ export class SessionViewController {
       void this.refreshInteractions();
     };
     type InteractionPage = {approvals:Waiting<PendingApprovalItem>[]; questions:Waiting<PendingQuestionItem>[]};
-    type Frame = {source:"history"; body:Record<string, unknown>; stopped?:false}
+    type Frame = {source:"history"; body:ChatFact | {kind:"control"; durable_control_seq:number; record:unknown}; stopped?:false}
       | {source:"model"; body:ModelLivePage; stopped?:false}
       | {source:"interactions"; body:InteractionPage; stopped?:false}
       | {source:"history" | "model" | "interactions"; stopped:true};
@@ -1483,8 +1520,8 @@ export class SessionViewController {
     };
     this.#historyStopped = false;
     this.#stopObservation = this.mux.subscribe<Frame & {target:string}>(
-      `/api/v2/${SESSION_API}/session/surface-observe/9/stream`,
-      {target, input:{sources:7, cursor:{control_seq:durableControlSeq, fact_seq:durableSeq}}},
+      `/api/v2/${SESSION_API}/session/surface-observe/10/stream`,
+      {target, input:{chat:{control_seq:durableControlSeq, fact_seq:durableSeq}}},
       {
         onItem: (wrapper, binary) => {
           if (signal.aborted) return;
@@ -1546,19 +1583,19 @@ export class SessionViewController {
             if (queue !== state.queue || running !== state.activeSessionRunning) {
               this.store.setState(s => ({...s, queue, activeSessionRunning:running}));
             }
-          } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
-            const fact = obs.fact as Record<string, unknown>;
-            if (typeof fact.seq !== "number" || fact.seq <= this.factSeq) return;
+          } else if (obs?.kind === "fact" || obs?.kind === "model_settled") {
+            const factSeq = obs.kind === "fact" ? obs.fact?.seq : obs.request.seq;
+            if (typeof factSeq !== "number" || factSeq <= this.factSeq) return;
+            const signals = projectConversationFact(obs, this.usage, this.#pendingTools, reconciler);
             const published = this.factSeq ? undefined : primary?.published();
-            const factSeq = this.factSeq = fact.seq;
-            const signals = projectConversationFact(fact, this.usage, this.#pendingTools);
+            this.factSeq = factSeq;
             const terminal = signals.kind === "turn_terminal";
             const toolChanged = signals.kind === "tool_intent" || signals.kind === "tool_started" || signals.kind === "tool_result";
             if (readInteractionLists && (toolChanged || signals.kind === "tool_rejected" || terminal)) {
               void this.refreshInteractions();
             }
             const { entry, request } = signals;
-            const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, fact.seq);
+            const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, factSeq);
             if (published || entry || request || retired || terminal || toolChanged || signals.sawTurnAccepted) {
               if (retired || toolChanged || terminal) this.#cancelLiveFrame();
               if (terminal) {

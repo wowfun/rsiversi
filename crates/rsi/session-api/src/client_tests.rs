@@ -435,9 +435,7 @@ async fn subscription_handlers_admit_actual_delivery_bytes() {
         }
         remote.stream(&[body, second]);
         let input = envelope(if operation == Operation::SurfaceObserve {
-            json!(rsi_session_protocol::SurfaceView::published(
-                ObservationCursor::default()
-            ))
+            json!({"records":{"sources":7,"cursor":ObservationCursor::default()}})
         } else if operation == Operation::Observe {
             serde_json::to_value(ObservationCursor::default()).unwrap()
         } else {
@@ -923,7 +921,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::DiscardDraftInputs, 2),
         (Operation::MutateQueue, 3),
         (Operation::ModelObserve, 6),
-        (Operation::SurfaceObserve, 9),
+        (Operation::SurfaceObserve, 10),
         (Operation::Projections, 4),
         (Operation::MessageStatus, 4),
     ];

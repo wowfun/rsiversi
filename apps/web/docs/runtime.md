@@ -340,11 +340,17 @@ Session switches
 are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser
 runtimes, each primary or embedded view follows history, model and pending
-interactions through one `surface-observe/9` subscription. It starts after
+interactions through one [`surface-observe/10`](../../../crates/rsi/session-api/README.md)
+subscription in Chat mode. A live reply stays available through its commit
+marker. A matching `model_settled` history frame promotes that exact reply
+and applies the recorded timing, retry, failure and usage together.
+A token reading with an inexact JavaScript total is unavailable in both
+Chat and Trajectory, including when loading a history page.
+Only history advances the durable cursor. The subscription starts after
 first paint at the snapshot's exact `(durable_seq, durable_control_seq)`
 watermarks. A stopped interaction source falls back to the two pending
 lists. A stopped model source leaves history and interactions attached.
-A separate subscription carries projections and, for published Sessions,
+A separate records-mode subscription carries projections and, for published Sessions,
 background jobs and Agent terminals. Both subscriptions check the Session
 target before applying an update or a stop notice. A mismatch ends only
 the affected subscription.

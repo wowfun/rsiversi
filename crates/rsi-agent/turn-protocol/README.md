@@ -164,7 +164,11 @@ typed UTF-8 JSON `ModelLiveRecord` entries directly inside `ModelLivePage` (no
 binary attachment), are at most 256 KiB including identity and framing, and anchor
 each delta revision to the previous prefix's exact `event_count()`.
 The connection retains one attempt identity (Session, Turn, effect and purpose)
-across revisions. On a change of identity the first page starts at offset zero.
+across revisions. A zero-event commit clears the decoder's active prefix.
+The encoder can still identify the number of original events sent for that
+committed attempt, without retaining its content. The settlement receipt
+names the same original event sequence, including its terminal event.
+On a change of identity the first page starts at offset zero.
 Revisions increase strictly for consecutive snapshots of the same effect in
 a Session, even if a peer changes the Turn or purpose. A terminal status is
 final for the attempt. An empty terminal page resets the prefix at offset zero.

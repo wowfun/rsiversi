@@ -677,6 +677,12 @@ impl ModelAttemptLog {
         (*t, e)
     }
 
+    /// Original event count, including the single terminal event at the last record offset.
+    #[allow(clippy::missing_panics_doc)] // Every admitted log ends with one indexed terminal.
+    pub fn event_count(&self) -> u64 {
+        self.0.starts.last().expect("validated terminal record") + 1
+    }
+
     /// The exact final event of the accepted attempt.
     pub fn terminal(&self) -> &LanguageEvent {
         self.end().1
@@ -2070,6 +2076,7 @@ mod tests {
             .unwrap();
 
         let log = builder.finish(false).unwrap();
+        assert_eq!(log.event_count(), 9);
         assert_eq!(log.0.starts, [0, 1, 2, 6, 7, 8]);
         let (_, index, t0, gaps, parts) = log.0.data.records[2].delta_parts().unwrap();
         assert_eq!((index, t0, gaps), (0, 3, [4, 4, 0].as_slice()));

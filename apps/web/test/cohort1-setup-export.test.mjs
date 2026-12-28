@@ -812,7 +812,7 @@ test("history resumes both streams and later controls advance the model predeces
     },
     subscribe(path, {input}, handlers) {
       if (path.includes("/session/surface-observe/")) {
-        assert.deepEqual(input, {sources:7,cursor:{control_seq:8,fact_seq:13}});
+        assert.deepEqual(input, {chat:{control_seq:8,fact_seq:13}});
         observe = handlers.onItem;
       }
       return () => {};

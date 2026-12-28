@@ -96,45 +96,60 @@ impl ConversationModelRequest {
         fact: &SessionFact,
         attempt: LanguageAttemptFact<'_>,
     ) -> Option<TokenUsage> {
-        // The executor dispatches one language attempt at a time. A page
-        // can begin at any stage, including a settlement without a start.
-        if rows.last().is_none_or(|row| {
-            row.turn_id.as_ref() != attempt.turn || row.effect_id != *attempt.effect
-        }) {
-            rows.push(Self {
-                seq: fact.seq(),
-                timestamp_ms: fact.timestamp_ms(),
-                turn_id: attempt.turn.cloned(),
-                effect_id: attempt.effect.clone(),
-                intent_seq: None,
-                started_seq: None,
-                settled_seq: None,
-                purpose: None,
-                model: None,
-                deployment_id: None,
-                unavailable: None,
-                compaction: None,
-                elapsed_ms: None,
-                first_output_ms: None,
-                tokens: None,
-                retry: None,
-                finish_reason: None,
-                failure: None,
-            });
+        if let Some(row) = rows.last_mut()
+            && row.turn_id.as_ref() == attempt.turn
+            && row.effect_id == *attempt.effect
+        {
+            row.apply(fact, attempt.stage);
+            return row.tokens;
         }
-        let row = rows
-            .last_mut()
-            .expect("observed stage belongs to a request");
-        match attempt.stage {
+        let row = Self::single(fact, attempt);
+        let usage = row.tokens;
+        rows.push(row);
+        usage
+    }
+
+    /// One observed stage, including a settlement whose start is on a previous page.
+    pub fn from_fact(fact: &SessionFact) -> Option<Self> {
+        Some(Self::single(fact, fact.body().language_attempt()?))
+    }
+
+    fn single(fact: &SessionFact, attempt: LanguageAttemptFact<'_>) -> Self {
+        let mut row = Self {
+            seq: fact.seq(),
+            timestamp_ms: fact.timestamp_ms(),
+            turn_id: attempt.turn.cloned(),
+            effect_id: attempt.effect.clone(),
+            intent_seq: None,
+            started_seq: None,
+            settled_seq: None,
+            purpose: None,
+            model: None,
+            deployment_id: None,
+            unavailable: None,
+            compaction: None,
+            elapsed_ms: None,
+            first_output_ms: None,
+            tokens: None,
+            retry: None,
+            finish_reason: None,
+            failure: None,
+        };
+        row.apply(fact, attempt.stage);
+        row
+    }
+
+    fn apply(&mut self, fact: &SessionFact, stage: LanguageAttemptStage<'_>) {
+        match stage {
             LanguageAttemptStage::Prepared(snapshot, purpose, _) => {
-                row.intent_seq = Some(fact.seq());
-                row.purpose = Some(purpose);
-                row.model = Some(snapshot.model.clone());
-                row.deployment_id = Some(snapshot.deployment_id.clone());
+                self.intent_seq = Some(fact.seq());
+                self.purpose = Some(purpose);
+                self.model = Some(snapshot.model.clone());
+                self.deployment_id = Some(snapshot.deployment_id.clone());
                 if let Some(RequestEvidence::Unavailable { reason }) =
                     fact.body().request_evidence()
                 {
-                    row.unavailable = Some(*reason);
+                    self.unavailable = Some(*reason);
                 }
                 let plan = match fact.body() {
                     SessionFactBody::ModelIntent {
@@ -147,26 +162,26 @@ impl ConversationModelRequest {
                     } => Some(&prepared.plan),
                     _ => None,
                 };
-                row.compaction = plan.map(|plan| RequestCompaction {
+                self.compaction = plan.map(|plan| RequestCompaction {
                     trigger: plan.trigger.clone(),
                     through_seq: plan.through_seq,
                     original_bytes: plan.original_bytes,
                 });
             }
-            LanguageAttemptStage::Started => row.started_seq = Some(fact.seq()),
+            LanguageAttemptStage::Started => self.started_seq = Some(fact.seq()),
             LanguageAttemptStage::Settled(log, purpose) => {
-                row.settled_seq = Some(fact.seq());
-                row.purpose = Some(purpose);
-                row.elapsed_ms = Some(log.elapsed_ms());
-                row.first_output_ms = log.first_output_ms();
-                row.tokens = log.usage();
-                row.retry = log.scheduled_retry().cloned();
+                self.settled_seq = Some(fact.seq());
+                self.purpose = Some(purpose);
+                self.elapsed_ms = Some(log.elapsed_ms());
+                self.first_output_ms = log.first_output_ms();
+                self.tokens = log.usage();
+                self.retry = log.scheduled_retry().cloned();
                 match log.terminal() {
                     LanguageEvent::Finished { reason, .. } => {
-                        row.finish_reason = Some(reason.clone());
+                        self.finish_reason = Some(reason.clone());
                     }
                     LanguageEvent::Failed { error, .. } => {
-                        row.failure = Some(RequestFailure {
+                        self.failure = Some(RequestFailure {
                             kind: error.kind(),
                             status: error.status(),
                             safe_summary: error.safe_summary().into(),
@@ -176,6 +191,5 @@ impl ConversationModelRequest {
                 }
             }
         }
-        row.tokens
     }
 }

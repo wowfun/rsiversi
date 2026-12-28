@@ -65,6 +65,71 @@ test("the transcript hands off each live reply only when its own settlement arri
   controller.dispose();
 });
 
+test("Chat reuses only the committed reply at the named Fact and keeps its request metadata", async t => {
+  let send;
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    subscribe(path, {input}, handlers) {
+      if (path.includes("/session/surface-observe/")) {
+        assert.deepEqual(input.chat, {fact_seq:2, control_seq:0});
+        send = (source, body) => handlers.onItem({source, target:"s", body}, new Uint8Array());
+      }
+      return () => {};
+    },
+    async call(path) {
+      return path.includes("/session/conversation-history/")
+        ? {target:"s",body:{durable_seq:2,durable_control_seq:0,running:false,entries:[]}}
+        : {body:[]};
+    },
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession("s");
+  const state = controller.store.getSnapshot;
+  const request = {
+    seq:3, settled_seq:3, timestamp_ms:33, turn_id:"t", effect_id:"e", purpose:"conversation",
+    first_output_ms:2, elapsed_ms:8, tokens:{input_tokens:10, output_tokens:2},
+    failure:{kind:"timeout", safe_summary:"Timed out"}, retry:{effect_id:"again", number:1, delay_ms:500},
+  };
+  const settle = patch => send("history", {kind:"model_settled", durable_fact_seq:6, request:{...request,...patch}});
+  const missing = /committed reply/i;
+  assert.throws(() => settle(), missing);
+  const records = [
+    {k:"event",t:0,e:{type:"content_started",index:0,content:{type:"text"}}},
+    {k:"text",i:0,t0:2,s:["界🦀"]},
+    {k:"event",t:3,e:{type:"content_finished",index:0}},
+    {k:"event",t:8,e:{type:"failed",error:request.failure}},
+  ];
+  for (const page of buildModelLivePages({revision:1, offset:0, after_seq:2, pages:[records.slice(0,2),records.slice(2)],
+    eventCount:4, status:{state:"streaming"}})) send("model", page);
+  const pending = state();
+  assert.equal(pending.liveEntries[0].text, "界🦀");
+  assert.throws(() => settle(), missing);
+  const [commit] = buildModelLivePages({revision:2, offset:0, pages:[], eventCount:0, status:{state:"committed", fact_seq:3}});
+  send("model", commit);
+  assert.equal(state(), pending);
+  for (const patch of [{turn_id:"other"},{effect_id:"other"},{purpose:"context_compaction"},{settled_seq:4},{seq:4,settled_seq:4}]) {
+    assert.throws(() => settle(patch), missing);
+  }
+  settle();
+  assert.deepEqual(state().liveEntries, []);
+  assert.deepEqual(state().modelRequests, [request]);
+  assert.deepEqual(controller.turnResult("t").tokens, request.tokens);
+  assert.deepEqual(state().entries, [{
+    id:"assistant-t/e", role:"assistant", turnId:"t", effectId:"e", factSeq:3, timestampMs:33, text:"界🦀",
+    reasoning:undefined, isError:true, notice:{kind:"retry", number:1, delay_ms:500},
+  }]);
+  const done = state();
+  settle();
+  assert.equal(state(), done);
+
+  const [next] = buildModelLivePages({revision:1, offset:0, turn_id:"two", after_seq:3,
+    pages:[records], eventCount:4, status:{state:"committed", fact_seq:4}});
+  send("model", next);
+  settle({turn_id:"two", seq:4, settled_seq:4, tokens:{input_tokens:Number.MAX_SAFE_INTEGER, output_tokens:1}});
+  assert.equal(controller.turnResult("two").tokens, undefined);
+  assert.equal(state().modelRequests.at(-1).tokens, undefined);
+});
+
 test("history derives distinct keys for imported rows and model effects scoped to different Turns", async () => {
   const entries = [
     {role:"user",turn_id:"imported-1",fact_seq:1,imported:"question",text:"Question"},

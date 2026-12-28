@@ -515,7 +515,7 @@ interface LiveMessage extends LiveCursors {
  * uncommitted live output.
  */
 export class LiveTurnReconciler {
-  readonly #live = new Map<string, {message:LiveMessage; preparing?:readonly PreparingTool[]}>();
+  readonly #live = new Map<string, {message:LiveMessage; preparing?:readonly PreparingTool[]; committedSeq?:number}>();
   #lastSettledSeq: number;
 
   constructor(lastSettledSeq = 0) {
@@ -532,9 +532,13 @@ export class LiveTurnReconciler {
     ) {
       return this.#live.delete(id) ? "row" : false;
     }
-    if (status.state === "committed" && snapshot.eventCount === 0) return false;
-    const {text, reasoning} = snapshot.content;
     const current = this.#live.get(id);
+    const committedSeq = status.state === "committed" ? status.fact_seq : undefined;
+    if (committedSeq !== undefined) {
+      if (current) current.committedSeq = committedSeq;
+      if (snapshot.eventCount === 0) return false;
+    }
+    const {text, reasoning} = snapshot.content;
     const previous = current?.message;
     // A reasoning delta can leave a long, rebuilt answer equal. Check growth before comparing its text.
     if (previous && current.preparing === snapshot.preparing &&
@@ -551,9 +555,15 @@ export class LiveTurnReconciler {
       text,
       reasoning,
     };
-    this.#live.set(id, {message, preparing:snapshot.preparing});
+    this.#live.set(id, {message, preparing:snapshot.preparing, committedSeq});
     return previous && (previous.text || previous.reasoning) &&
       current.preparing === snapshot.preparing && status.state === "streaming" ? "content" : "row";
+  }
+
+  committedMessage(id:string, seq:number): LiveMessage {
+    const current = this.#live.get(id);
+    if (!current || current.committedSeq !== seq) throw Error("Missing committed reply");
+    return current.message;
   }
 
   markDurableSettled(id: string, seq: number): boolean {

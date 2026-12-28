@@ -5,7 +5,8 @@ use crate::{
 };
 use futures_util::Stream;
 use rsi_agent_session_protocol::{
-    ModelAttemptPrefix, ModelEventPurpose, ModelLiveRecord, ModelPrefixDecoder,
+    ModelAttemptPrefix, ModelEventPurpose, ModelLiveRecord, ModelPrefixDecoder, SessionFact,
+    SessionFactBody,
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, pin::Pin};
@@ -148,6 +149,7 @@ impl ModelLiveSnapshot {
 #[derive(Debug, Default)]
 pub struct ModelLiveEncoder {
     last: Option<(SessionId, TurnId, EffectId, ModelEventPurpose, u64)>,
+    committed: Option<u64>,
 }
 
 impl ModelLiveEncoder {
@@ -157,6 +159,10 @@ impl ModelLiveEncoder {
         snapshot: &'a ModelLiveSnapshot,
     ) -> impl Iterator<Item = ModelLivePage> + 'a {
         let events = snapshot.prefix.event_count();
+        self.committed = match snapshot.status {
+            ModelLiveStatus::Committed { fact_seq } => Some(fact_seq),
+            _ => None,
+        };
         let previous = match &mut self.last {
             Some((session, turn, effect, purpose, previous))
                 if *session == snapshot.session_id
@@ -164,7 +170,12 @@ impl ModelLiveEncoder {
                     && *effect == snapshot.effect_id
                     && *purpose == snapshot.purpose =>
             {
-                Some(std::mem::replace(previous, events))
+                // Empty commit markers carry no new content and clear the receiver's decoder.
+                let offset = *previous;
+                if events != 0 || self.committed.is_none() {
+                    *previous = events;
+                }
+                Some(offset)
             }
             _ => {
                 self.last = Some((
@@ -178,6 +189,21 @@ impl ModelLiveEncoder {
             }
         };
         snapshot.pages_from(previous)
+    }
+
+    /// True only for a matching receipt after encoding its complete append-only prefix.
+    /// The caller must finish delivering each revision before taking the next update.
+    pub fn delivered(&self, target: &SessionId, fact: &SessionFact) -> bool {
+        if self.committed != Some(fact.seq()) {
+            return false;
+        }
+        let Some((session, turn, effect, scope, events)) = &self.last else {
+            return false;
+        };
+        matches!(fact.body(),
+            SessionFactBody::ModelAttemptSettled { turn_id, effect_id, purpose, attempt }
+            if session == target && turn == turn_id && effect == effect_id
+                && scope == purpose && *events == attempt.event_count())
     }
 }
 

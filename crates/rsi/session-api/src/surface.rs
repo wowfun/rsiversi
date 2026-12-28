@@ -5,10 +5,11 @@ use crate::{
 };
 use futures_util::StreamExt;
 use rsi_agent_session_protocol::SessionId;
-use rsi_agent_turn_protocol::SessionObservation;
+use rsi_agent_turn_protocol::{ObservationCursor, SessionObservation};
 use rsi_api_protocol::{ApiError, ApiMessage, ApiOutput, ApiStream, ByteBudget, RetainedBytes};
 use rsi_session_protocol::{
-    SessionService, SurfaceSource, SurfaceStream, SurfaceUpdate, SurfaceView,
+    ConversationModelRequest, SessionService, SurfaceSource, SurfaceStream, SurfaceUpdate,
+    SurfaceView,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
@@ -85,19 +86,70 @@ fn frame<T: Serialize>(
     )?;
     Ok(ApiMessage { json, binary: None })
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum View {
+    Records(SurfaceView),
+    Chat(ObservationCursor),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ChatHistory {
+    ModelSettled {
+        request: ConversationModelRequest,
+        durable_fact_seq: u64,
+    },
+}
+
+fn history(
+    budget: &ByteBudget,
+    target: &SessionId,
+    view: &View,
+    model: &rsi_agent_turn_protocol::ModelLiveEncoder,
+    record: SessionObservation,
+) -> rsi_api_protocol::Result<ApiMessage> {
+    if matches!(view, View::Chat(_))
+        && let SessionObservation::Fact {
+            fact,
+            durable_fact_seq,
+        } = &record
+        && model.delivered(target, fact)
+        && let Some(request) = ConversationModelRequest::from_fact(fact)
+        && request.purpose == Some(rsi_agent_session_protocol::ModelEventPurpose::Conversation)
+    {
+        return frame(
+            budget,
+            target,
+            SurfaceSource::History,
+            false,
+            ChatHistory::ModelSettled {
+                request,
+                durable_fact_seq: *durable_fact_seq,
+            },
+        );
+    }
+    HistoryFrame::Surface.encode(budget, target, record)
+}
+
 pub(super) async fn serve(
     service: &dyn SessionService,
     input: RetainedBytes,
     budget: ByteBudget,
 ) -> rsi_api_protocol::Result<ApiOutput> {
     rsi_counters::observe!(Serialization);
-    let request: HandleRequest<SurfaceView> = serde_json::from_slice(input.as_bytes())
+    let request: HandleRequest<View> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session surface observation request".into()))?;
+    let view = match request.input {
+        View::Records(view) => view,
+        View::Chat(cursor) => SurfaceView::published(cursor),
+    };
     let result = async {
         service
             .attach(&request.target)
             .await?
-            .observe_surface(request.input)
+            .observe_surface(view)
             .await
     }
     .await;
@@ -115,7 +167,7 @@ pub(super) async fn serve(
                     Err(error) => Err(ApiError::Domain(budget.encode(&error, 8192)?))?,
                 };
                 let message = match update {
-                    SurfaceUpdate::History(record) => HistoryFrame::Surface.encode(&budget, &target, record)?,
+                    SurfaceUpdate::History(record) => history(&budget, &target, &request.input, &model, record)?,
                     SurfaceUpdate::Interactions(value) => {
                         frame(&budget, &target, SurfaceSource::Interactions, false, value)?
                     }
@@ -278,7 +330,7 @@ pub(super) async fn open(
     view: SurfaceView,
 ) -> rsi_session_protocol::Result<SurfaceStream> {
     let operation = Operation::SurfaceObserve;
-    let (session, mut stream) = client_stream::open(handle, operation, view).await?;
+    let (session, mut stream) = client_stream::open(handle, operation, View::Records(view)).await?;
     let mut owners = BTreeSet::from([session.target.to_string()]);
     let mut history = client_stream::History::new(view.cursor());
     let mut model = client_stream::Models::default();
@@ -366,9 +418,12 @@ pub(super) async fn open(
 mod tests {
     use super::*;
     use rsi_agent_session_protocol::{
-        AgentControlRecord, AgentControlRecordBody, SessionFact, SessionFactBody, StepId, TurnId,
+        AgentControlRecord, AgentControlRecordBody, EffectId, ModelAttemptPrefix, SessionFact,
+        SessionFactBody, StepId, TurnId,
     };
-    use rsi_agent_turn_protocol::ObservationRetention;
+    use rsi_agent_turn_protocol::{
+        ModelLiveEncoder, ModelLiveSnapshot, ModelLiveStatus, ObservationRetention,
+    };
     use std::sync::Arc;
 
     fn fact() -> SessionFact {
@@ -395,6 +450,148 @@ mod tests {
         } else {
             serde_json::to_vec(&wire::HandleReply { target, body }).unwrap()
         }
+    }
+
+    fn large_reply(
+        target: &SessionId,
+    ) -> (ModelLiveSnapshot, ModelAttemptPrefix, Arc<SessionFact>) {
+        use rsi_agent_session_protocol::{ModelAttemptBuilder, ModelEventPurpose};
+        use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
+
+        let turn = TurnId::new("t").unwrap();
+        let effect = EffectId::new("e").unwrap();
+        let mut attempt = ModelAttemptBuilder::new();
+        attempt
+            .push(
+                2,
+                LanguageEvent::ContentStarted {
+                    index: 0,
+                    content: ContentStart::Text,
+                },
+            )
+            .unwrap();
+        attempt
+            .push(
+                5,
+                LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Text("界".repeat(100_000)),
+                },
+            )
+            .unwrap();
+        let partial = attempt.prefix();
+        attempt
+            .push(9, LanguageEvent::ContentFinished { index: 0 })
+            .unwrap();
+        attempt
+            .push(
+                17,
+                LanguageEvent::Finished {
+                    reason: FinishReason::Stop,
+                    replay: None,
+                },
+            )
+            .unwrap();
+        let snapshot = ModelLiveSnapshot {
+            session_id: target.clone(),
+            turn_id: turn.clone(),
+            effect_id: effect.clone(),
+            purpose: ModelEventPurpose::Conversation,
+            after_seq: 5,
+            revision: 1,
+            prefix: attempt.prefix(),
+            status: ModelLiveStatus::Streaming,
+        };
+        let value = Arc::new(
+            SessionFact::new(
+                7,
+                11,
+                SessionFactBody::ModelAttemptSettled {
+                    turn_id: turn,
+                    effect_id: effect,
+                    purpose: ModelEventPurpose::Conversation,
+                    attempt: attempt.finish(true).unwrap(),
+                },
+            )
+            .unwrap(),
+        );
+        (snapshot, partial, value)
+    }
+
+    #[test]
+    fn chat_reuses_only_the_complete_attempt_named_by_its_delivered_receipt() {
+        let target = SessionId::new("session").unwrap();
+        let (mut snapshot, partial, value) = large_reply(&target);
+        let retention = ObservationRetention::default();
+        let budget = ByteBudget::new(1_048_576).unwrap();
+        let render = |view: &View, encoder: &ModelLiveEncoder| {
+            let frame = history(
+                &budget,
+                &target,
+                view,
+                encoder,
+                SessionObservation::Fact {
+                    fact: retention.retain_fact(Arc::clone(&value)).unwrap(),
+                    durable_fact_seq: 9,
+                },
+            )
+            .unwrap();
+            assert_eq!(retention.retained_bytes(), 0);
+            serde_json::from_slice::<serde_json::Value>(frame.json.as_bytes()).unwrap()
+        };
+        let view = SurfaceView::published(ObservationCursor::default());
+        let chat = View::Chat(view.cursor());
+        let records = View::Records(view);
+        let mut model = ModelLiveEncoder::default();
+        let full = render(&records, &model);
+        assert_eq!(full["body"]["fact"], serde_json::to_value(&value).unwrap());
+        assert_eq!(render(&chat, &model), full);
+        assert!(model.pages(&snapshot).count() > 1);
+        assert_eq!(render(&chat, &model), full);
+
+        let marker = ModelLiveSnapshot {
+            prefix: ModelAttemptPrefix::default(),
+            revision: 2,
+            status: ModelLiveStatus::Committed { fact_seq: 7 },
+            ..snapshot.clone()
+        };
+        assert_eq!(model.pages(&marker).count(), 1);
+        assert_eq!(render(&records, &model), full);
+        let result = render(&chat, &model);
+        assert_eq!(
+            result["body"],
+            serde_json::json!({
+                "kind":"model_settled", "durable_fact_seq":9,
+                "request":{"seq":7,"timestamp_ms":11,"turn_id":"t","effect_id":"e",
+                    "purpose":"conversation","settled_seq":7,"first_output_ms":5,
+                    "elapsed_ms":17,"finish_reason":"stop"}
+            })
+        );
+        assert!(!model.delivered(&SessionId::new("other").unwrap(), &value));
+        for changed in [
+            ModelLiveSnapshot {
+                status: ModelLiveStatus::Committed { fact_seq: 8 },
+                ..marker.clone()
+            },
+            ModelLiveSnapshot {
+                effect_id: EffectId::new("other").unwrap(),
+                ..marker.clone()
+            },
+            ModelLiveSnapshot {
+                status: ModelLiveStatus::Abandoned,
+                ..marker.clone()
+            },
+        ] {
+            let mut other = ModelLiveEncoder::default();
+            assert!(other.pages(&snapshot).count() > 1);
+            assert_eq!(other.pages(&changed).count(), 1);
+            assert_eq!(render(&chat, &other), full);
+        }
+        let mut slow = ModelLiveEncoder::default();
+        snapshot.prefix = partial;
+        assert!(slow.pages(&snapshot).count() > 1);
+        assert_eq!(slow.pages(&marker).count(), 1);
+        assert_eq!(render(&chat, &slow), full);
     }
 
     #[test]

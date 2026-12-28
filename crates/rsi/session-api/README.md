@@ -1,6 +1,6 @@
 # rsi-session-api
 
-Version 84 requires a matching Web interface. Programs are foreground Tool calls.
+Version 85 requires a matching Web interface. Programs are foreground Tool calls.
 History and normal Tool settlement carry their results.
 
 Credential-scoped `chat-import-limits` v1 takes null and returns the
@@ -16,7 +16,21 @@ The credential-scoped `workspace-conversation` mutation opens an eligible
 member or creates a shared blank in the named registration. It returns the
 chosen Header so the client can address the actual Session in its next request.
 
-`surface-observe` follows one attached conversation.
+`surface-observe` v10 follows one attached conversation. The request
+has one input key. `records` takes a SurfaceView (source mask and cursor)
+and returns complete observations. `chat` takes an ObservationCursor
+and follows History, Model and Interactions. Chat may receive a history
+item of kind `model_settled` in place of a repeated conversation
+settlement. It contains the durable
+`request` summary for that Fact and `durable_fact_seq`. The request's
+`seq` and `settled_seq` are the same. This frame is allowed only after
+the connection has delivered every event of that exact attempt and its
+commit marker naming the same Fact. The reader uses the committed text
+and reasoning for that Turn and effect. A missing or mismatched preview
+is a stream error. A new subscription, an incomplete delivery or history
+arriving first receives the ordinary Fact. Direct observation and the
+records mode always return the complete Fact.
+
 One read subscription carries tagged Session updates under the authenticated
 Session ID. A draft receives projections and Goal state. A
 durable reader also supplies its Fact/control cursors and receives history,
@@ -245,7 +259,7 @@ They use the caller's scoped Session service and echo that ID. Read-message is v
 discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
 application attribution under the Session protocol contract. Interactions v3, questions v3, approvals v2
-and surface-observe v9 return each live item as `{request, deadline_ms}`.
+and surface-observe v10 return each live item as `{request, deadline_ms}`.
 The timestamp is null while held. Answer-question v2 still carries the exact
 closed-review binding. `session/hold-interaction/1/mutation` accepts a
 question ID or an approval ID and owning Session. Its boolean reply says
