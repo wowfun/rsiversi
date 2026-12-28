@@ -4546,7 +4546,7 @@ export function mountWorkbenchApp(
     focusAddress?: () => void;
     loadAddress?: (address:BrowserAddressResult) => void;
     reload?: () => void;
-    syncPreviewTheme?: () => void;
+    syncPreviewTheme?: (colorChanged: boolean) => void;
     syncFiles?: () => void;
     findSource?: (target: Element) => boolean;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: (path?:string) => void;
@@ -6049,9 +6049,9 @@ export function mountWorkbenchApp(
     settingsDialog.rerender();
   });
 
-  const unsubTheme = bindSystemThemeListener(doc, controller.preferences.store, () => {
-    for (const [,host] of tabHosts.entries()) host.controls?.syncPreviewTheme?.();
-    sessionSurfacesView.sync();
+  const unsubTheme = bindSystemThemeListener(doc, controller.preferences.store, colorChanged => {
+    for (const [,host] of tabHosts.entries()) host.controls?.syncPreviewTheme?.(colorChanged);
+    if (colorChanged) sessionSurfacesView.sync();
   });
 
   readPluginTabs();

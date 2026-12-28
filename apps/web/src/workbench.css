@@ -1,3 +1,4 @@
+@import "./code-font.css";
 @import "../viewers/preview.css";
 
 /* Layer 1: Brand fonts (3 weights of Montserrat) */
@@ -72,13 +73,10 @@
 :root {
   color-scheme: light dark;
   --rsi-font-size: 14px;
-  --rsi-code-font-size: 11px;
   --rsi-terminal-font-size: 13px;
   --rsi-system-fonts: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --rsi-mono-fonts: "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei", monospace;
   --rsi-brand-fonts: "Montserrat", var(--rsi-system-fonts);
   --rsi-text-font: var(--rsi-system-fonts);
-  --rsi-code-font: var(--rsi-mono-fonts);
   --rsi-terminal-font: var(--rsi-mono-fonts);
   --rsi-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --rsi-transition-fast: 0.1s;
@@ -2313,8 +2311,8 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-inline-preview .md-chunk { content-visibility: auto; contain-intrinsic-size: auto 640px; }
 .rsi-inline-preview .md-body th, .rsi-inline-preview .md-body td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
 .rsi-inline-preview .md-body th { background: var(--bar); }
-.rsi-inline-preview .md-body pre { background: var(--bar); padding: 10px 12px; border-radius: 6px; overflow: auto; font: 12.5px/1.5 ui-monospace, monospace; }
-.rsi-inline-preview .md-body code { background: var(--bar); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, monospace; }
+.rsi-inline-preview .md-body pre { background: var(--bar); padding: 10px 12px; border-radius: 6px; overflow: auto; font: var(--rsi-code-block-font); }
+.rsi-inline-preview .md-body code { background: var(--bar); padding: 1px 4px; border-radius: 4px; }
 .rsi-inline-preview .md-body pre code { background: none; padding: 0; }
 .rsi-inline-preview .md-body blockquote { margin: 10px 0; padding: 4px 12px; border-left: 3px solid var(--active); color: var(--muted); }
 .rsi-inline-preview .zoom-viewport { position: relative; }
@@ -6386,7 +6384,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   margin: 0;
   padding: 8px;
 }
-.rsi-md-codeblock pre, .rsi-md-inline-code, [data-diff-view], .rsi-tool-result pre {
+.rsi-md-codeblock pre, .rsi-md-inline-code, .rsi-inline-preview .md-body code,
+[data-diff-view], .rsi-tool-result pre {
   font-family: var(--rsi-code-font); font-size: var(--rsi-code-font-size);
 }
 .rsi-md-codeblock pre code, .rsi-surface-code code { font: inherit; }

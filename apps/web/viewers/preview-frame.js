@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import "../src/code-font.css";
 import "./preview.css";
 import {linkedHtmlReference} from "../src/features/files/html-link.ts";
 import {createLocalPreviewRenderer} from "./local-preview.js";
@@ -51,9 +52,14 @@ if (window !== window.top) {
       renderer.reset();
       return;
     }
-    if (data.type === "theme") return renderer.setTheme(data.theme);
     if (data.type === "line") return renderer.revealLine(data.line);
-    renderer.render(data);
+    const style = document.documentElement.style;
+    if (data.theme === "light" || data.theme === "dark") style.colorScheme = data.theme;
+    if (data.codeFont !== undefined) {
+      style.setProperty("--rsi-code-font",data.codeFont);
+      style.setProperty("--rsi-code-font-size",data.codeSize);
+    }
+    if (data.type !== "theme") renderer.render(data);
   });
   parent.postMessage("rsi.preview.ready", location.origin);
 }

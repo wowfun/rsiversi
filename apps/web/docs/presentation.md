@@ -230,7 +230,9 @@ Tab closes both levels and continues from the trigger. Removing the row
 retires its menu.
 
 Every file opens in its own document tab with its own scroll, find and
-selection state. The preview toolbar's Close action retires its tab and
+selection state. Source and Markdown code, both inline and fenced, follow
+Code font and Code font size in Settings while the file is open.
+The preview toolbar's Close action retires its tab and
 returns to Files in one dock update, restoring focus to the file when it
 is still listed. Closing the tab from the strip selects a remaining tab.
 A resizable navigator pushes the viewer at wide sizes,

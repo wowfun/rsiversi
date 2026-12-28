@@ -42,29 +42,34 @@ export function resolveEffectiveTheme(doc: Document = document): "light" | "dark
   return doc.defaultView?.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-export function bindSystemThemeListener(doc: Document, preferences: ReadableStore<{appearance: Appearance}>, colorChanged: () => void) {
+export function bindSystemThemeListener(doc: Document, preferences: ReadableStore<{appearance: Appearance}>, changed: (colorChanged: boolean) => void) {
   const root = doc.documentElement;
   const media = doc.defaultView!.matchMedia("(prefers-color-scheme: dark)");
   let previous: Appearance | undefined;
-  const applyColor = () => {
-    const choice = preferences.getSnapshot().appearance.theme;
+  const applyColor = (choice: ThemePreference) => {
     const color = choice === "system" ? (media.matches ? "dark" : "light") : choice;
-    if (root.dataset.theme === color) return;
+    if (root.dataset.theme === color) return false;
     root.dataset.theme = color;
-    colorChanged();
+    return true;
+  };
+  const followSystem = () => {
+    if (previous?.theme === "system" && applyColor("system")) changed(true);
   };
   const apply = () => {
     const {appearance} = preferences.getSnapshot();
     if (previous === appearance) return;
-    if (previous?.theme !== appearance.theme) applyColor();
+    const colorChanged = previous?.theme !== appearance.theme && applyColor(appearance.theme);
+    let codeChanged = false;
     for (const {field, css, initial} of fontSizeRoles) {
       if (appearance[field] === (previous?.[field] ?? initial)) continue;
+      if (field === "code_font_size") codeChanged = true;
       if (appearance[field] === initial) root.style.removeProperty(css);
       else root.style.setProperty(css, appearance[field] + "px");
     }
     for (const key of familyKeys) {
       const {field, css} = FONT_FAMILIES[key];
       if (appearance[field] === (previous?.[field] ?? "")) continue;
+      if (field === "code_font_family") codeChanged = true;
       const list = fontFamilies(appearance[field]);
       if (list) {
         const fallback = key === "textFontFamily" ? "--rsi-system-fonts" : "--rsi-mono-fonts";
@@ -72,12 +77,13 @@ export function bindSystemThemeListener(doc: Document, preferences: ReadableStor
       } else root.style.removeProperty(css);
     }
     previous = appearance;
+    if (colorChanged || codeChanged) changed(colorChanged);
   };
-  media.addEventListener("change", applyColor);
+  media.addEventListener("change", followSystem);
   const unsubscribe = preferences.subscribe(apply);
   apply();
   return () => {
-    media.removeEventListener("change", applyColor);
+    media.removeEventListener("change", followSystem);
     unsubscribe();
   };
 }

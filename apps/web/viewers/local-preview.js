@@ -93,7 +93,6 @@ let nextSheetId = 0;
 export function createLocalPreviewRenderer(hostElement, packedHtml) {
   const doc = hostElement.ownerDocument;
   const win = doc.defaultView || window;
-  const appearance = __RSI_PREVIEW_FRAME__ ? doc.documentElement : hostElement;
   let sourceView, onRevealLine;
   let activeCleanups = [];
 
@@ -1219,18 +1218,12 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     mountedToHost = true;
   }
 
-  function setTheme(theme) {
-    const next = theme === "light" || theme === "dark" ? theme : "";
-    if (appearance.style.colorScheme !== next) appearance.style.colorScheme = next;
-  }
-
   function render(payload) {
-    const { theme, bytes, name, locale } = payload ?? {};
-    if (theme !== undefined) setTheme(theme);
+    const { bytes, name, locale } = payload ?? {};
     if (!(bytes instanceof Uint8Array)) return;
     reset();
     const resolvedLang = locale === "zh-CN" ? "zh-CN" : "en";
-    appearance.lang = resolvedLang;
+    (__RSI_PREVIEW_FRAME__ ? doc.documentElement : hostElement).lang = resolvedLang;
     const strings = labels[resolvedLang];
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
     return showDocument(payload,strings,ext);
@@ -1238,7 +1231,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
 
   function revealLine(line) { onRevealLine?.(line); }
 
-  if (__RSI_PREVIEW_FRAME__) return { render, reset, setTheme, revealLine };
+  if (__RSI_PREVIEW_FRAME__) return { render, reset, revealLine };
   return {
     render,
     get findSource() { return sourceView?.openFind; },
@@ -1261,7 +1254,6 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       };
     },
     reset,
-    setTheme,
     revealLine,
     dispose: reset,
   };

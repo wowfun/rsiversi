@@ -2,6 +2,7 @@ import { createBoundedPreviewTask, type WorkspaceFileSelection } from "../kernel
 import { buildSearchTree, matchSpans, type SearchLevel } from "../features/files/file-search.ts";
 import { searchSettings } from "../features/files/search-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
+import { FONT_FAMILIES, FONT_SIZES } from "../kernel/theme.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { mountDocument, packDocument, type PackedDocument } from "./document-preview.ts";
@@ -45,7 +46,6 @@ interface InlinePreviewRenderer {
   render(payload: Record<string, unknown>): Blob | undefined;
   sourcePosition(): SourcePosition | undefined;
   reset(): void;
-  setTheme(theme: string | undefined): void;
   revealLine(line: number): void;
   dispose(): void;
 }
@@ -421,13 +421,23 @@ export function mountWorkspaceFiles(
     return {...reply, format, parser, ...packed};
   }
 
-  function display(entry: Preview, file: WorkspaceFileSelection, frame?: HTMLIFrameElement) {
-    const payload = {
-      ...entry, name:file.name, line:file.line, theme:doc.documentElement.dataset.theme, locale:localeStore.getSnapshot(),
+  function frameTheme() {
+    const {dataset,style} = doc.documentElement;
+    const theme = dataset.theme;
+    if (documentView?.kind !== "html") return {theme};
+    return {
+      theme,
+      codeSize:style.getPropertyValue(FONT_SIZES.codeFontSize.css),
+      codeFont:style.getPropertyValue(FONT_FAMILIES.codeFontFamily.css),
     };
+  }
+
+  function display(entry: Preview, file: WorkspaceFileSelection, frame?: HTMLIFrameElement) {
+    const {name,line} = file;
+    const locale = localeStore.getSnapshot();
     viewer.hidden = false;
     if (frame) {
-      frame.title = file.name;
+      frame.title = name;
       frame.hidden = false;
       const {bytes,linked} = entry;
       const transfer:Transferable[] = linked ? [linked] : [];
@@ -435,16 +445,16 @@ export function mountWorkspaceFiles(
         transfer.push(bytes.buffer);
         retained = undefined;
       }
-      frame.contentWindow!.postMessage(payload, "*", transfer);
+      frame.contentWindow!.postMessage({...entry,name,line,locale,...frameTheme()}, "*", transfer);
     } else {
       const inline = inlineView!;
       const {host, renderer} = inline;
       const restore = inline.suspended ?? renderer.sourcePosition();
       inline.suspended = undefined;
-      host.title = file.name;
+      host.title = name;
       host.hidden = false;
-      const image = renderer.render({...payload,renderPatch,layoutSession,restore});
-      host.dataset.previewName = file.name;
+      const image = renderer.render({...entry,name,line,locale,renderPatch,layoutSession,restore});
+      host.dataset.previewName = name;
       if (entry.format === "pdf" || entry.format === "xlsx") retained = undefined;
       else if (image && retained) retained = image;
     }
@@ -1139,11 +1149,11 @@ export function mountWorkspaceFiles(
 
   return {
     syncFiles,
-    syncPreviewTheme() {
-      const theme = doc.documentElement.dataset.theme;
-      if (inlineView && !inlineView.host.hidden) inlineView.renderer.setTheme(theme);
+    syncPreviewTheme(colorChanged: boolean) {
       const frame = viewerFrame?.frame;
-      if (frame && !frame.hidden) frame.contentWindow?.postMessage({type:"theme",theme},"*");
+      if (frame && !frame.hidden && (colorChanged || documentView?.kind === "html")) {
+        frame.contentWindow?.postMessage({type:"theme",...frameTheme()},"*");
+      }
     },
     reveal:refreshUnwatched,
     findSource(target: Element) {

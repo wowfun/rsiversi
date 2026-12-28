@@ -920,10 +920,8 @@ and enforce the complete client composition contract:
     Blob URLs.
     Preview controls and text follow the workbench color scheme while open,
     including explicit overrides of the system preference. The text canvas
-    matches the conversation background. Changing theme keeps the live
-    document and its selection. The parent sends the current scheme when
-    showing a file and a theme-only message to each open preview on a
-    scheme change, without reading or resending file data.
+    matches the conversation background. The [preview style boundary](runtime.md)
+    keeps appearance edits independent of file reads and document replacement.
     Preview messages flow from the pane to the frame. Rendering, loading
     and error feedback belong to the viewer. The parent keeps no parallel
     copy of the viewer's rendering state.
@@ -975,8 +973,10 @@ and enforce the complete client composition contract:
     renderer only in rendered mode. Reserve an unruled gutter wide
     enough for the last line number before and after expansion, so
     wrapped rows stay anchored as their syntax becomes visible. Source
-    uses the same monospace type and block inset in code files, Markdown
-    and the opaque HTML viewer. Direct jumps
+    uses the chosen code font and size with a monospace fallback. Code,
+    Markdown and isolated HTML share the same block inset. Each line has
+    8 px of leading, including the final blank line. A font or theme change
+    keeps the current document, selection and search in place. Direct jumps
     scan skipped chunks only for multiline delimiter state. The [long
     line rule](presentation.md) also applies to visible source, Markdown
     and review rows. Delimiter state agrees across jumps and ordinary

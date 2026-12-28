@@ -36,7 +36,7 @@
     padding: 8px 0;
     padding-inline-end: 12px;
     white-space: pre;
-    font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font: var(--rsi-code-block-font);
   }
   & .code-pre.is-wrapped { white-space: pre-wrap; }
   & .code-chunk { display: block; padding-inline-start: calc(var(--line-digits) + 24px); }
@@ -58,7 +58,7 @@
   @media (pointer: coarse) {
     & .source-find :is(button,input) { min-width: 44px; min-height: 44px; font-size: 16px; }
   }
-  & .code-line { display: block; position: relative; min-height: 1.55em; }
+  & .code-line { display: block; position: relative; min-height: 1lh; }
   & .code-line::before {
     content: attr(data-line); position: absolute; inset-inline-end: calc(100% + 8px); white-space: nowrap;
     color: var(--muted); user-select: none; pointer-events: none;

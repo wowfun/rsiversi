@@ -384,7 +384,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.deepEqual(longRows,[["3"],["1","5","6"]]);
 
     const layout = await page.evaluate(() => {
-      const line = "const value = '" + "a".repeat(56) + "';";
+      const line = "const value = '" + "a".repeat(120) + "';";
       const text = Array.from({length:512}, (_,i) => i === 411 ? "// nearest match" : line).join("\n")+"\n";
       window.showTestDocument(0,"wrapped.ts",text);
       const pane = document.querySelector("#source-0");
@@ -392,11 +392,14 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       const chunks = pane.querySelectorAll(".code-chunk");
       const chunk = chunks[2];
       const height = chunk.getBoundingClientRect().height;
+      const row = pane.querySelector(".code-line");
+      const wrapped = row.getBoundingClientRect().height > parseFloat(getComputedStyle(row).lineHeight) * 1.5;
       const eager = pane.querySelectorAll(".code-line").length;
       const total = pane.querySelector("pre").scrollHeight;
       chunk.scrollIntoView({block:"start"});
-      return {height,eager,total};
+      return {height,eager,total,wrapped};
     });
+    assert(layout.wrapped, "the source fixture needs at least two visual lines per long row");
     const chunk = source.locator(".code-chunk").nth(2);
     await chunk.locator(".code-line").first().waitFor();
     const after = await chunk.evaluate(el=>el.getBoundingClientRect().height);
@@ -418,7 +421,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     await checkSourceContrast(source);
     await find.press("Escape");
     await page.evaluate(()=>{
-      window.showTestDocument(0,"note.md","---\ntitle: 'Release notes'\nlabels: &tags\n  - qa\n  - dev\ncopy: *tags\n---\n# Ready\n\n- [x] one\n- [ ] two\n\n| abc | status |\n|---|---|\n| 1 | ~~fixed~~ |\n\n<em>raw</em>\n\n```ts\nconst x = 1;\n```");
+      window.showTestDocument(0,"note.md","---\ntitle: 'Release notes'\nlabels: &tags\n  - qa\n  - dev\ncopy: *tags\n---\n# Ready\n\nUse `demo()`.\n\n- [x] one\n- [ ] two\n\n| abc | status |\n|---|---|\n| 1 | ~~fixed~~ |\n\n<em>raw</em>\n\n```ts\nconst x = 1;\n```");
       const edits = ("-"+"const old = 1;".repeat(20)+"\n").repeat(80)+("+"+"const data = 2;".repeat(20)+"\n").repeat(80);
       window.showTestDocument(1,"compare.patch","--- a/index.ts\n+++ b/index.ts\n@@ -1,80 +1,80 @@\n"+edits);
     });
@@ -427,6 +430,10 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.deepEqual(await left.locator("input[type=checkbox]").evaluateAll(boxes=>boxes.map(box=>box.disabled&&box.checked)),[true,false]);
     assert.equal(await left.locator("tbody del").textContent(),"fixed");
     assert.equal(await left.locator(".md-body em").count(),0);
+    const sizes = () => left.locator(".md-body code").evaluateAll(rows => rows.map(el => getComputedStyle(el).fontSize));
+    assert.deepEqual(await sizes(),["11px","11px"]);
+    await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","code_font_size",16));
+    assert.deepEqual(await sizes(),["16px","16px"]);
     assert(await left.evaluate(pane=>{
       const article = pane.querySelector(".md-body");
       pane.querySelector('.preview-bar button[aria-pressed="true"]').click();
@@ -445,6 +452,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       return !!pane.querySelector('.code-line.is-target[data-line="2"]');
     }));
     assert.match(await source.evaluate(el => getComputedStyle(el).fontFamily),/monospace/);
+    assert.equal(await source.evaluate(el => getComputedStyle(el).fontSize),"16px");
     const modes = left.locator(".preview-bar button[aria-pressed]");
     assert.equal(await modes.count(),2);
     assert.equal(await modes.last().getAttribute("aria-pressed"),"true");
@@ -1325,6 +1333,11 @@ async function checkPreviewRace(browser, origin, locale) {
     await secondary.locator("pre").press("Control+f");
     await secondary.locator(".source-find input").fill("answer");
     assert.equal(await primary.locator(".source-find").count(),0);
+    await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","code_font_size",16));
+    for (const pane of [primary,secondary]) {
+      assert.equal(await pane.locator("pre").evaluate(el => getComputedStyle(el).fontSize),"16px");
+    }
+    assert(await secondary.locator(".source-find input").evaluate(focused));
     await primary.locator("pre").press("Control+f");
     assert(await primary.locator(".source-find input").evaluate(focused));
     assert.equal(await secondary.locator(".source-find input").inputValue(),"answer");
@@ -1338,6 +1351,9 @@ async function checkLinkedPreview(browser, origin, locale) {
   try {
     await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
+    const save = (field,value) => page.evaluate(([field,value]) =>
+      window.__E2E__.controller.preferences.save("appearance",field,value),[field,value]);
+    await save("code_font_size",14);
     await page.evaluate(() => {
       const env = window.__E2E__;
       env.previewEntry = "notes.html";
@@ -1361,11 +1377,47 @@ async function checkLinkedPreview(browser, origin, locale) {
     await page.waitForFunction(() => window.__E2E__.linkedRead);
     await page.evaluate(() => {
       const env = window.__E2E__;
-      env.nextPreview = () => ({version:"two",body:"<h1>Replacement</h1>"});
+      env.replacementReads = 0;
+      env.nextPreview = () => {
+        env.replacementReads++;
+        return {version:"two",body:"<h1>Replacement</h1>"};
+      };
       [...env.fileWatches].find(w => w.input.path === 'docs/notes.html').invalidate();
     });
     await child.getByRole('heading',{name:'Replacement'}).waitFor();
     assert(await page.evaluate(() => window.__E2E__.linkedRead.aborted));
+
+    await viewer.getByRole("button",{name:locale === "en" ? "Source" : "源码",exact:true}).click();
+    const reader = page.frame({url:"**/preview-local.html"});
+    const source = reader.locator(".code-pre");
+    assert.equal(await source.evaluate(el => getComputedStyle(el).fontSize),"14px");
+    await source.press("Control+f");
+    const search = reader.locator(".source-find input");
+    await search.fill("Replacement");
+    const before = await page.evaluate(() => window.__E2E__.replacementReads);
+    await reader.evaluate(() => {
+      window.appearanceEvents = [];
+      window.originalSource = document.querySelector(".code-pre");
+      addEventListener("message",event => {
+        if (event.source === parent) window.appearanceEvents.push(event.data.type);
+      });
+    });
+    await save("code_font_size",16);
+    await reader.waitForFunction(() => getComputedStyle(window.originalSource).fontSize === "16px");
+    await page.locator('[data-dock-strip-tab="files"]').click();
+    await save("code_font_family","Preview Mono");
+    await page.locator('[data-dock-strip-tab^="document:file-"]').click();
+    await reader.waitForFunction(() => getComputedStyle(window.originalSource).fontFamily.includes("Preview Mono"));
+    assert.equal(await search.inputValue(),"Replacement");
+    assert.equal(await source.evaluate(el => getComputedStyle(el).lineHeight),"24px");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"frame-font-"+locale+".png")});
+    await save("terminal_font_size",14);
+    await save("code_font_family","");
+    await save("code_font_size",11);
+    await reader.waitForFunction(() => getComputedStyle(window.originalSource).fontSize === "11px");
+    assert(!await source.evaluate(el => getComputedStyle(el).fontFamily.includes("Preview Mono")));
+    assert.deepEqual(await reader.evaluate(() => window.appearanceEvents),Array(4).fill("theme"));
+    assert.equal(await page.evaluate(() => window.__E2E__.replacementReads),before);
   } finally { await page.close(); }
 }
 

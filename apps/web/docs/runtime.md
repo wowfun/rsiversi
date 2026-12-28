@@ -41,10 +41,14 @@ Review loads its renderer in parallel with the comparison. One completion
 draws the latest selected file in the mounted native pane. A renderer
 failure keeps file selection available and recommends reloading the page.
 Pending, expired, or failed comparison requests still offer Refresh.
-Each mounted preview applies theme changes to its own active renderer.
-The workbench stylesheet and opaque document both include the same
+Inline previews inherit the workbench theme and code typography.
+The workbench stylesheet and the opaque document share
+[code font defaults](../src/code-font.css) and
 [preview controls](../viewers/preview.css) at build time. The frame
-needs no additional style request and receives no workbench theme rules.
+needs no additional style request. Its existing theme message carries
+the resolved color scheme and, for HTML Source, just the code font
+and size overrides. A preference edit updates mounted readers without
+another file read or document handoff.
 Every bundled shell, stylesheet, worker and lazy chunk links its Source Map v3
 by relative basename `sha256-<64 lowercase hex digits>.map` in the same
 directory. The name commits to the final, unmodified map bytes, including

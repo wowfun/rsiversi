@@ -1,0 +1,6 @@
+:root {
+  --rsi-code-font-size: 11px;
+  --rsi-mono-fonts: "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei", monospace;
+  --rsi-code-font: var(--rsi-mono-fonts);
+  --rsi-code-block-font: var(--rsi-code-font-size) / calc(var(--rsi-code-font-size) + 8px) var(--rsi-code-font);
+}
