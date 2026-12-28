@@ -18876,6 +18876,10 @@ async function checkLiveReasoning(page, locale, touch) {
     assert.equal(await row.locator(".rsi-entry-body").innerText(),"Report ready.");
     assert.equal(await row.locator(".rsi-entry-actions").count(),1);
     await shot('open');
+    const annotated = "**Settled**\nA finding[^1].\n\n[^1]: [Source][ref]\n\n[ref]: https://example.invalid/evidence";
+    await update(annotated);
+    await update(annotated,true);
+    assert.equal(await body.locator(".rsi-footnotes a").getAttribute("href"),"https://example.invalid/evidence");
     await summary.press("Space");
     await body.waitFor({state:"detached"});
     assert.equal(await preview.innerText(),"Settled");
@@ -19050,6 +19054,19 @@ async function checkStreamingMarkdown(page) {
     if (divider() !== separator) throw Error("Streaming replaced the inherited history separator");
     const {assistantEntryId, LiveTurnReconciler} = await import('/document/assets/models/model-live.js');
     const entries = store.getSnapshot().entries;
+    const cite = "[Guide](https://example.invalid/guide)\n\n[Learn more][ref]\n\nFollow-up\n\n";
+    const guide = show(cite).querySelector("a");
+    guide.focus();
+    const complete = cite + "[ref]: https://example.invalid/intro\n\nConclusion";
+    show(complete);
+    if (document.activeElement !== guide) throw Error("A definition reset the answer");
+    store.setState(state => ({...state, liveEntries:[], entries:[
+      {id:"stream-markdown", role:"assistant", text:complete, factSeq:2},
+    ]}));
+    const links = document.querySelectorAll('[data-entry-id=stream-markdown] .rsi-entry-body a');
+    if (document.activeElement !== guide || links.length !== 2 || links[1].href !== "https://example.invalid/intro") {
+      throw Error("Settlement dropped focus or left an unresolved link");
+    }
     const liveReply = {role:'assistant', turnId:'turn', text:prefix};
     store.setState(state => ({...state, entries:[], liveEntries:[
       {...liveReply,id:assistantEntryId('turn','discarded'),effectId:'discarded',streaming:true},

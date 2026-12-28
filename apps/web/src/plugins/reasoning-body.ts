@@ -52,7 +52,7 @@ export function reasoningBlock(
     details.append(host);
     if (!chat || !handle) {
       const render = streamMarkdown(host, copy);
-      return { update:() => render(row.entry.reasoning!, row.entry.reasoningCursor), dispose:() => host.remove() };
+      return { update:() => render(row.entry.reasoning!, row.entry.reasoningCursor, !!row.entry.streaming), dispose:() => host.remove() };
     }
     let current: Signal<ConversationEntry> | undefined;
     let rejectFactory: (() => void) | undefined;

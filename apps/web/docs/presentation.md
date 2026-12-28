@@ -346,6 +346,10 @@ DOM nodes and keyboard focus through settlement. In an open bullet list
 or table, each newline completes a row. Later items leave the previous rows
 and their links mounted. Within an unfinished paragraph, heading or bullet,
 completed inline links keep focus when more prose or formatting follows.
+A link definition in a later block does not restart the reply. Cross-block
+references may remain literal until settlement, when the whole document
+resolves link targets in both the answer and its reasoning. Keyboard focus
+stays on an unchanged inline link in its original paragraph.
 A split CRLF keeps the heading and its controls in place. An earlier open
 delimiter can still change the meaning of later text.
 An unfinished table delimiter can turn back into paragraph text, preserving

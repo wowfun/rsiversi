@@ -3279,6 +3279,37 @@ test("GFM nested structure, CJK punctuation, escapes and literal HTML stay safe"
   assert.deepEqual(host.querySelectorAll("a").map(a => a.href), ["https://example.org", "https://example.com/docs"]);
 });
 
+test("unchanged streaming prose needs no new nodes when reasoning settles", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = streamMarkdown(host);
+  const text = "A finding\n\nFollow-up.";
+  update(text, {blockId: 1}, true);
+  const first = host.firstChild;
+  update(text, undefined, false);
+  assert(first === host.firstChild);
+});
+
+test("link definitions leave completed paragraphs mounted and resolve across blocks at settlement", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = appendStream(host);
+  const lead = "[Inline](https://example.com/)\n\n[Read][doc]\n\nNotes\n\n";
+  update(lead);
+  const first = host.firstChild;
+  const definition = "[doc]: https://example.com/first\n\n";
+  const text = lead + definition + "[doc]: https://example.com/ignored\n\nA\n\nB\n\nC";
+  update(text);
+  update(text + " end");
+  assert(first === host.firstChild, "definitions must not restart the reply");
+  assert.deepEqual(host.querySelectorAll("p").slice(2).map(p => p.textContent), ["Notes", "A", "B", "C end"]);
+  assert(needsSettledMarkdown(text));
+  renderSafeMarkdown(host, text + " end", undefined, undefined, "settle");
+  assert.deepEqual(host.querySelectorAll("a").map(node => node.href),
+    ["https://example.com/", "https://example.com/first"]);
+  assert.deepEqual(host.querySelectorAll("p").slice(2).map(p => p.textContent), ["Notes", "A", "B", "C end"]);
+});
+
 test("the first Markdown load honors replacement, settlement and the latest streaming text", async () => {
   const {doc} = createFakeDoc();
   const cold = await import("../src/plugins/markdown.ts?first-reply");

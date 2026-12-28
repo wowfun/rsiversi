@@ -78,9 +78,9 @@ const sharedFactories = {
   "conversation.approval.card": placeContent,
 
   "conversation.chat.reasoning.content": (container, {props}) => {
-    const data = props as {text: string; cursor?: AppendCursor; copyCode?: CopyText; subscribe?(listener: () => void): () => void};
+    const data = props as {text: string; running: boolean; cursor?: AppendCursor; copyCode?: CopyText; subscribe?(listener: () => void): () => void};
     const render = streamMarkdown(container, data.copyCode);
-    const update = () => render(data.text, data.cursor);
+    const update = () => render(data.text, data.cursor, data.running);
     update();
     return data.subscribe?.(update);
   },

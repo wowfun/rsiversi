@@ -139,7 +139,7 @@ export interface MarkdownFiles {
 }
 
 export interface MarkdownStream {
-  (markdown: string, cursor?: AppendCursor): void;
+  (markdown: string, cursor?: AppendCursor, running?: boolean): void;
   open?: FenceBlock;
   fences?: {
     reset(): void;
@@ -182,19 +182,24 @@ function image(doc: Document, token: Tokens.Image, linked: boolean) {
   return button;
 }
 
-function link(doc: Document, token: Tokens.Link, view: Rendering) {
+function link(doc: Document, token: Tokens.Link, view: Rendering, previous?: HTMLElement) {
   const destination = decoded(token.href);
   const href = sanitizeLinkHref(destination);
   let node: HTMLElement;
   if (href) {
-    const a = doc.createElement("a");
-    a.href = href;
+    const a = previous?.tagName === "A" && previous.getAttribute("href") === href
+      ? previous as HTMLAnchorElement : doc.createElement("a");
+    if (a === previous) {
+      a.replaceChildren();
+      a.removeAttribute("title");
+    } else a.href = href;
     if (!/^mailto:/i.test(href)) {
       a.target = "_blank";
       a.rel = "noopener noreferrer";
     }
     if (!token.tokens.some(part => part.type === "image")) {
       void import("../primitives/site-glyph.ts").then(({ createSiteGlyph }) => {
+        if (a.firstElementChild?.hasAttribute("data-site-glyph")) return;
         const glyph = createSiteGlyph(doc, { href, size: 14 });
         if (glyph) a.prepend(glyph);
       }).catch(() => {});
@@ -311,7 +316,7 @@ function table(doc: Document, token: Tokens.Table, view: Rendering, previous?: H
 type MarkdownToken = MarkedToken | {type:"footnote-reference"; raw:string; id:string} | {type:"math"; raw:string; text:string; display:boolean};
 
 function element(doc: Document, token: MarkdownToken, view: Rendering, linked: boolean, old?: MarkdownToken, node?: HTMLElement): Node {
-  const previous = old?.type === token.type ? node : undefined;
+  const previous = !old || old.type === token.type ? node : undefined;
   switch (token.type) {
     case "footnote-reference": {
       const note = view.notes?.byId.get(token.id);
@@ -342,7 +347,7 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
       button.append(code);
       return button;
     }
-    case "link": return link(doc, token, view);
+    case "link": return link(doc, token, view, previous);
     case "image": return image(doc, token, linked);
     case "checkbox": {
       const box = doc.createElement("input");
@@ -374,11 +379,12 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
     : token.type === "list_item" ? "li" : token.type === "text" ? "span"
     : token.type === "heading" ? "h" + Math.min(6, token.depth + 1)
     : token.type === "paragraph" ? "p" : token.type;
-  const reuse = previous?.tagName === tag.toUpperCase();
+  const reuse = previous?.tagName === tag.toUpperCase() && previous.className !== "rsi-md-literal";
   const el = reuse ? previous : doc.createElement(tag);
   if (token.type === "list_item") el.classList.toggle("rsi-task-item", token.task);
   if (token.type === "list") {
     if (token.ordered && token.start !== 1) el.setAttribute("start", String(token.start));
+    else if (reuse && token.ordered) el.removeAttribute("start");
     content(el, token.items, view, reuse && old?.type === "list" ? old.items : undefined);
   } else if ("tokens" in token && token.tokens) {
     content(el, token.tokens, view, reuse && old && "tokens" in old ? old.tokens : undefined, linked);
@@ -389,7 +395,7 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
 /** Only the changing branch has previous tokens. Completed siblings keep their DOM and focus. */
 function content(
   parent: HTMLElement, tokens: Token[], view: Rendering, before?: Token[], linked = false,
-  index = before ? 0 : parent.childNodes.length,
+  index = 0,
 ) {
   const doc = parent.ownerDocument;
   let batch: DocumentFragment | undefined;
@@ -446,7 +452,7 @@ function parse(source: string, streaming: boolean): Token[] {
 export function needsSettledMarkdown(text: string): boolean {
   const dollar = text.indexOf("$");
   return (!grammarModCache && !isPlainSingleLineProse(text)) ||
-    (dollar >= 0 && text.indexOf("$", dollar + 1) >= 0) || text.includes("[^") ||
+    (dollar >= 0 && text.indexOf("$", dollar + 1) >= 0) || text.includes("[^") || text.includes("]:") ||
     /^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:math|tex|latex)\s*$/im.test(text);
 }
 
@@ -478,7 +484,7 @@ export function renderSafeMarkdown(
     }
   }
   if (mode === "replace" && container.firstChild) container.replaceChildren();
-  content(container, tokens, view, undefined, false, 0);
+  content(container, tokens, view);
   if (view.math) container.addEventListener("copy", copyKatexAsTex);
   if (view.notes?.order.length) {
     const doc = container.ownerDocument;
@@ -502,19 +508,28 @@ export function renderSafeMarkdown(
   }
 }
 
-/** Lex the unsettled block again when it grows. Reference definitions can affect earlier blocks. */
+/** Lex the growing tail. Resolve references across settled blocks once at the end. */
 export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: MarkdownFiles) {
   let offset = 0;
   let before: Token[] | undefined;
   let retained = 0;
   let previous = "";
   let prior: AppendCursor | undefined;
-  let references = false;
+  let wasRunning = true;
   let fallback: HTMLElement | undefined;
-  const definition = /(?:^|\n) {0,3}\[[^\]\n]+\]:/;
-  const stream: MarkdownStream = (markdown, cursor) => {
-    if (markdown === previous) {
+  const stream: MarkdownStream = (markdown, cursor, running = true) => {
+    const same = markdown === previous;
+    const settle = !running && (wasRunning || !same) && needsSettledMarkdown(markdown);
+    wasRunning = running;
+    if (same && !settle) {
       prior = cursor;
+      return;
+    }
+    if (settle) {
+      fallback = undefined;
+      previous = markdown;
+      prior = undefined;
+      renderSafeMarkdown(container, markdown, copy, files, "settle");
       return;
     }
     if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
@@ -555,9 +570,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
         return;
       }
     }
-    const tail = markdown.slice(offset);
-    if (!append || references || (tail.includes("]:") && definition.test(tail))) {
-      references = markdown.includes("]:") && definition.test(markdown);
+    if (!append) {
       stream.fences?.reset();
       stream.open = undefined;
       container.replaceChildren();
@@ -565,7 +578,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       before = undefined;
       retained = 0;
     }
-    const source = offset === 0 ? markdown : tail;
+    const source = markdown.slice(offset);
     const tokens = parse(source, true);
     content(container, tokens, {stream, copy, files}, before, false, container.childNodes.length - retained);
     // A bare # can become a heading or continue the preceding table or list.
@@ -576,13 +589,21 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       if (token.type !== "space" && token.type !== "def") retained++;
     }
     before = tokens.slice(end);
-    // Marked normalizes CRLF. Recover a source offset without rebuilding the whole message.
-    let length = 0;
-    for (let i = 0; i < end; i++) length += tokens[i]!.raw.length;
-    if (length && source.includes("\r")) {
-      for (let i = 0; i < length; i++) if (source[i] === "\r" && source[i + 1] === "\n") length++;
+    if (!end) return;
+    // Marked omits duplicate definitions. Locate the remaining blocks
+    // from the end instead of summing the lengths of completed blocks.
+    const normalized = source.includes("\r") ? source.replace(/\r\n?/g, "\n") : source;
+    let start = normalized.length;
+    const definitions = normalized.includes("]:");
+    for (let i = before.length - 1; i >= 0; i--) {
+      const raw = before[i]!.raw;
+      start -= raw.length;
+      if (definitions) start = normalized.lastIndexOf(raw.replace(/\r$/, "\n"), start);
     }
-    offset += length;
+    if (normalized !== source) {
+      for (let i = 0; i < start; i++) if (source[i] === "\r" && source[i + 1] === "\n") start++;
+    }
+    offset += start;
   };
   return stream;
 }
