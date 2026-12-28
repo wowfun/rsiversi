@@ -90,20 +90,25 @@ pub struct StoreActivityPage {
     pub newest: Option<StoreActivityCursor>,
 }
 impl StoreActivityPage {
-    /// Checks bounded ordering, scope and scalar metadata at a read boundary.
+    /// Checks page bounds, scope, timestamps and descending order using borrowed keys.
     pub fn validate(&self, coordinates: Option<&ExecutionCoordinates>, limit: usize) -> Result<()> {
+        fn key(cursor: &StoreActivityCursor) -> (u64, &SessionId) {
+            (cursor.last_activity_ms, &cursor.session_id)
+        }
+
         validate_session_read_limit(limit)?;
         if self.sessions.len() > limit || self.sessions.is_empty() && self.has_more {
             return Err(StoreError::Corrupt("invalid activity page bounds".into()));
         }
-        let mut previous = self.after.clone();
+        let mut previous = self.after.as_ref().map(key);
+        let newest = self.newest.as_ref().map(key);
         for row in &self.sessions {
-            let cursor = row.cursor();
+            let cursor = (row.last_activity_ms, &row.session_id);
             if row.created_at_ms == 0
                 || row.last_activity_ms < row.created_at_ms
                 || coordinates.is_some_and(|value| value != &row.coordinates)
-                || previous.as_ref().is_some_and(|value| &cursor >= value)
-                || self.newest.as_ref().is_none_or(|value| &cursor > value)
+                || previous.is_some_and(|value| cursor >= value)
+                || newest.is_none_or(|value| cursor > value)
             {
                 return Err(StoreError::Corrupt(
                     "invalid activity page projection".into(),
@@ -111,11 +116,7 @@ impl StoreActivityPage {
             }
             previous = Some(cursor);
         }
-        if self
-            .newest
-            .as_ref()
-            .is_some_and(|value| value.last_activity_ms == 0)
-        {
+        if newest.is_some_and(|(ms, _)| ms == 0) {
             return Err(StoreError::Corrupt("invalid activity head".into()));
         }
         Ok(())
@@ -344,6 +345,39 @@ mod tests {
         assert_eq!(appended_activity(None, &[], &[original, link, edited]), 20);
         assert_eq!(appended_activity(None, &[], &[human(4, 30, "fresh")]), 30);
     }
+    #[test]
+    fn activity_ties_compare_ids_with_the_head_cursor_and_prior_row() {
+        use rsi_agent_session_protocol::ExecutionLocation;
+
+        let coordinates = ExecutionCoordinates::new(ExecutionLocation::Local, "/work").unwrap();
+        let row = |id| StoreActivityRow {
+            session_id: SessionId::new(id).unwrap(),
+            coordinates: coordinates.clone(),
+            working_directory: None,
+            prompt_title: None,
+            created_at_ms: 1,
+            last_activity_ms: 2,
+            durable_fact_seq: 1,
+            durable_control_seq: 0,
+        };
+        let mut page = StoreActivityPage {
+            sessions: vec![row("b"), row("a")],
+            after: Some(row("c").cursor()),
+            newest: Some(row("d").cursor()),
+            has_more: false,
+        };
+        page.validate(Some(&coordinates), 2).unwrap();
+        page.after = Some(row("b").cursor());
+        assert!(page.validate(None, 2).is_err());
+        page.after = None;
+        page.newest = Some(row("a").cursor());
+        assert!(page.validate(None, 2).is_err());
+        page.newest = Some(row("b").cursor());
+        page.validate(None, 2).unwrap();
+        page.sessions.reverse();
+        assert!(page.validate(None, 2).is_err());
+    }
+
     #[test]
     fn membership_orders_once_across_sources_and_rejects_duplicate_identities() {
         use rsi_agent_session_protocol::ExecutionLocation;
