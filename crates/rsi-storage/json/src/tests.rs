@@ -49,6 +49,41 @@ fn configuration_is_validated_before_native_admission() {
     assert!(!options.path.exists());
 }
 #[test]
+fn document_size_is_checked_at_the_buffered_file_boundary() {
+    #[derive(Default)]
+    struct Output {
+        bytes: Vec<u8>,
+        writes: usize,
+    }
+    impl Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            self.bytes.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    for text in ["short".to_owned(), "long".repeat(8192)] {
+        let document = json!({"task": text, "end": true});
+        let expected = serde_json::to_vec(&document).unwrap();
+        let mut exact = BoundedWriter::new(Output::default(), expected.len());
+        io::encode_document(&document, &mut exact).unwrap();
+        let output = exact.into_inner();
+        assert!(output.bytes == expected);
+        if text == "short" {
+            assert_eq!(output.writes, 1);
+        }
+        let mut short = BoundedWriter::new(Vec::new(), expected.len() - 1);
+        assert!(matches!(
+            io::encode_document(&document, &mut short),
+            Err(StorageError::InvalidInput(_))
+        ));
+        let prefix = short.into_inner();
+        assert!(prefix.len() < expected.len() && expected.starts_with(&prefix));
+    }
+}
+#[test]
 fn byte_limit_and_underlying_invalid_input_are_distinct() {
     struct Reject;
     impl Write for Reject {

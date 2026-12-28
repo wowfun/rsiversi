@@ -51,7 +51,10 @@ preserves the unit and its version. Values are compared by exact retained bytes,
 including interior JSON whitespace.
 
 A changed batch measures touched entries, uses those mutations as its undo log
-and streams one compact document through a bounded temporary file. A rejected
+and streams one compact document through a bounded temporary file. The physical
+byte ceiling applies at the file boundary to each buffer or direct write,
+including the last partial buffer. Finish writing before syncing the file
+and publishing it. A rejected
 publication restores the affected keys, version and size accounting. Dedicated
 units release their cache with the handle. The consolidated document keeps the
 opened unit state in the backend until withdrawal.

@@ -344,13 +344,8 @@ fn write_in(
         .ok_or_else(|| StorageError::InvalidInput("JSON storage file name is invalid".into()))?;
     let (temporary, file) = create_temporary_file(directory, name)?;
     let stage = (|| {
-        let mut writer = BoundedWriter::new(BufWriter::new(&file), maximum_bytes);
-        encode_document(document, &mut writer)?;
-        writer
-            .flush()
-            .and_then(|()| file.sync_all())
-            .map_err(io_error)?;
-        drop(writer);
+        encode_document(document, &mut BoundedWriter::new(&file, maximum_bytes))?;
+        file.sync_all().map_err(io_error)?;
         drop(file);
         publish(&temporary, Path::new(name)).map_err(io_error)
     })();
@@ -365,13 +360,16 @@ pub(super) fn encode_document(
     document: &impl Serialize,
     writer: &mut BoundedWriter<impl Write>,
 ) -> Result<(), StorageError> {
-    serde_json::to_writer(&mut *writer, document).map_err(|error| {
-        if writer.limit_exceeded() {
-            StorageError::InvalidInput(error.to_string())
-        } else {
-            StorageError::Io(error.to_string())
-        }
-    })
+    let mut buffer = BufWriter::new(writer);
+    serde_json::to_writer(&mut buffer, document)
+        .and_then(|()| buffer.flush().map_err(serde_json::Error::io))
+        .map_err(|error| {
+            if buffer.get_ref().limit_exceeded() {
+                StorageError::InvalidInput(error.to_string())
+            } else {
+                StorageError::Io(error.to_string())
+            }
+        })
 }
 
 #[cfg(unix)]
