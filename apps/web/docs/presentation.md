@@ -1984,7 +1984,9 @@ inside the workspace directory dialog. The file toolbar and presented files use
 a compact icon launcher. Only multiple available applications add a separate
 chooser. Presented files keep a single-line name and description, with the
 complete path in the preview action tooltip and the complete name and
-description in its accessible label. On small screens and coarse pointers,
+description in its accessible label. In groups of files, use the relative path
+for the accessible name of each preview and launcher. A standalone toolbar
+or single file keeps a compact filename. On small screens and coarse pointers,
 all file toolbar controls and presented-file actions have independent 44px
 touch targets. The header grows with its controls, including when
 the filename wraps above the actions. If a file cannot be previewed, a larger button
@@ -2250,6 +2252,10 @@ No historical copy of its bytes is kept by the declaration. Workspace
 comparison retention follows the [Review contract](../../../crates/rsi/workspace-review/README.md).
 
 The final reply groups its presented files above the reply actions.
+Use the file name on each card, adding workspace-relative folders when
+visible cards have the same name. Opening more cards keeps existing controls
+in place and never needs a directory listing. Keep the folder context once
+a duplicate is revealed.
 Additional file actions wrap beneath each card. Changed-file actions
 use the active comparison path and open the current workspace version.
 A collapsed group hides and releases its additional controls. Workspace

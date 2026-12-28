@@ -1063,9 +1063,9 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
   const launcher = createLocalLauncher(doc.body, localMux, storage);
   const ctrl = launcher.button({
     workspace: () => workspace,
-    path: "src/file.ts",
+    path: "src/file.ts", name:"file.ts",
   });
-  const peer = launcher.button({workspace: () => "/work/my repo",path:"peer.ts"});
+  const peer = launcher.button({workspace: () => "/work/my repo",path:"peer.ts",name:"peer.ts"});
   doc.body.append(ctrl.element, peer.element);
   await launcher.load();
   assert.equal(calls.length, 1);
@@ -1144,7 +1144,7 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
     return path.endsWith("/settings-document/1/read") ? false : [];
   }}, storage);
   const hiddenCtrl = empty.button({
-    workspace: () => "/work/repo", path: "file.ts",
+    workspace: () => "/work/repo", path: "file.ts", name:"file.ts",
   });
   await empty.load();
   await empty.loadSettings();
@@ -1181,7 +1181,7 @@ test("open-in-app loads file-capable launchers and lazily caches verified app ic
   const launcher = createLocalLauncher(doc.body, mux, null);
   const fileBtn = launcher.button({
     workspace: () => "/work/repo",
-    path: "notes.md",
+    path: "notes.md", name:"notes.md",
   });
   doc.body.append(fileBtn.element);
   await launcher.load();
@@ -1225,7 +1225,7 @@ test("open-in-app never suggests directory-only terminals for files", async () =
     reads++;
     return [{id:"kitty",label:"Kitty",category:"terminal"}];
   }}, null);
-  const file = launcher.button({workspace:() => "/repo",path:"readme"});
+  const file = launcher.button({workspace:() => "/repo",path:"readme",name:"readme"});
   doc.body.append(file.element);
   await launcher.load();
   assert.equal(reads,1);

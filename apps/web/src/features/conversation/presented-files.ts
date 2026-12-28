@@ -66,7 +66,10 @@ export function renderPresentedFiles(
   region.setAttribute("aria-label", t("files.presented"));
   const controls: ReturnType<typeof createFileActions>[] = [];
   let owner: SlotAuthorityHandle | undefined;
+  const initial = files.length > 1 ? new Map<string, HTMLButtonElement | null>() : undefined;
   function grid(start: number, end: number, more?: HTMLDetailsElement) {
+    // The disclosure can qualify an earlier name without retaining its own buttons after collapse.
+    const labels = more ? new Map(initial) : initial;
     const list = doc.createElement("div");
     list.className = "rsi-delivery-grid";
     for (let i = start; i < end; i++) {
@@ -83,10 +86,17 @@ export function renderPresentedFiles(
       const tile = doc.createElement("span");
       tile.append(createFileTypeIcon(doc, {path: name, size: 20}));
       const title = doc.createElement("bdi");
-      title.textContent = name;
+      const peer = labels?.get(name);
+      if (peer === undefined) labels?.set(name, card);
+      else if (peer) {
+        peer.querySelector("bdi")!.textContent = peer.title;
+        labels!.set(name, null);
+      }
+      title.textContent = peer === undefined ? name : card.title;
       const description = doc.createElement("small");
       description.textContent = file.description || fileExtension(name).toUpperCase() || t("files.genericFile");
-      card.setAttribute("aria-label", t("files.previewDelivery", {name}) + " · " + description.textContent);
+      const target = files.length > 1 && path ? path : name;
+      card.setAttribute("aria-label", t("files.previewDelivery", {name:target}) + " · " + description.textContent);
       const details = doc.createElement("span");
       details.append(title, description);
       card.append(tile, details);
@@ -95,7 +105,7 @@ export function renderPresentedFiles(
       row.append(card);
       if (path !== null) {
         const action = launcher.button({
-          workspace, path,
+          workspace, path, name:target,
           onStatus(message) {
             row.querySelector('[role="status"]')?.remove();
             if (message) {

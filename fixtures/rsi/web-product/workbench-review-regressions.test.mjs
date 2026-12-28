@@ -11528,7 +11528,7 @@ async function checkDeliveryActions(context, origin, locale) {
           b.onclick=ctx.props.preview;
           host.append(b);
         }}));
-      const files=["space dir/笔记 1.txt","notes.txt","readme.txt","summary.txt","intro.txt","end.txt"];
+      const files=["space dir/笔记 1.txt","draft/notes.txt","docs/readme.txt","print/readme.txt","final/notes.txt","end.txt"];
       env.controller.store.setState(s=>({...s,viewMode:"chat",activeSessionRunning:false,entries:[
         {id:"delivery-user",turnId:"delivery",role:"user",text:"Share the review files."},
         {id:"delivery-tool",turnId:"delivery",role:"tool",toolName:"present",text:"",
@@ -11540,9 +11540,19 @@ async function checkDeliveryActions(context, origin, locale) {
     },locale);
     const actions=page.locator('[data-slot="deliverables.file.actions"] button');
     const more=page.locator(".rsi-deliveries summary");
+    const titles=page.locator(".rsi-delivery-card bdi");
+    await more.waitFor();
+    assert.deepEqual(await titles.allTextContents(),["笔记 1.txt","notes.txt","docs/readme.txt","print/readme.txt"]);
     await more.click();
     const last=page.locator(".rsi-delivery-card").nth(5);
     await last.waitFor();
+    assert.deepEqual(await titles.allTextContents(),["笔记 1.txt","draft/notes.txt","docs/readme.txt","print/readme.txt","final/notes.txt","end.txt"]);
+    for (const [i,path] of [[1,"draft/notes.txt"],[4,"final/notes.txt"]]) {
+      const buttons = page.locator(".rsi-delivery").nth(i).locator("button");
+      const labels = await buttons.evaluateAll(items => items.map(el => el.getAttribute("aria-label")));
+      assert.equal(labels.length,3);
+      assert(labels.every(label => label.includes(path) && !label.includes("/repo/")), JSON.stringify(labels));
+    }
     const card=page.locator(".rsi-delivery").first();
     const chooser=card.locator('[data-action="open-in-app-menu"]');
     await chooser.scrollIntoViewIfNeeded();

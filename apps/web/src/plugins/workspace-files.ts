@@ -231,6 +231,7 @@ export function mountWorkspaceFiles(
   toggle.setAttribute("aria-expanded", "false");
   const openInApp = launcher.button({
     path: selected?.textPath ?? null,
+    name: selected?.name ?? "",
     workspace: () => controller.localSessionWorkspace,
     onStatus: showActionStatus,
   });

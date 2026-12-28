@@ -150,6 +150,7 @@ export type LocalLauncher = ReturnType<typeof createLocalLauncher>;
 interface ButtonOptions {
   workspace: () => string | undefined;
   path: string | null;
+  name: string;
   onStatus?: (message: string | null) => void;
 }
 
@@ -235,8 +236,8 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     return glyph;
   }
 
-  function button({workspace, path:relative, onStatus}: ButtonOptions) {
-    const suffix = relative ? " · " + relative.slice(relative.lastIndexOf("/") + 1) : "";
+  function button({workspace, path:relative, name, onStatus}: ButtonOptions) {
+    const suffix = name ? " · " + name : "";
     const getTargetPath = () => localFileTarget(workspace(),relative);
     const root = doc.createElement("div");
     root.className = "rsi-open-in-split";
