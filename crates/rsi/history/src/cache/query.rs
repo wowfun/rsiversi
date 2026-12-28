@@ -234,16 +234,17 @@ pub(super) fn scan_hits<'a, S, T>(
 
 fn register<K: AsRef<str>>(
     db: &mut Database,
+    schema: Schema,
     scopes: impl Iterator<Item = (K, Scope)>,
 ) -> Result<()> {
     let mut scopes = scopes
         .filter(|(key, _)| db.meta.registered(key.as_ref()).is_none())
         .peekable();
     if scopes.peek().is_none() {
-        return Ok(());
+        return schema.ensure(db);
     }
 
-    let tx = db.connection.transaction().map_err(sql)?;
+    let tx = schema.begin(&mut db.connection)?;
     let mut totals = None;
     let mut additions = Vec::new();
     {
@@ -277,7 +278,11 @@ fn register<K: AsRef<str>>(
             }
             totals = Some((count, bytes));
             if db.meta.catalog.is_some() {
-                let position = read_position(&tx, source_key.as_ref())?;
+                let position = if schema == Schema::New {
+                    None
+                } else {
+                    read_position(&tx, source_key.as_ref())?
+                };
                 additions.push((
                     Arc::from(source_key.as_ref()),
                     (Arc::new(scope), position.map(Arc::new)),
@@ -303,9 +308,9 @@ impl Cache {
         source: ReferenceSource,
         stop: CancellationToken,
     ) -> Result<(String, Coverage)> {
-        self.run(stop, move |db| {
+        self.run_initial(stop, move |db, schema| {
             let key = key(&scope);
-            register(db, std::iter::once((&key, scope)))?;
+            register(db, schema, std::iter::once((&key, scope)))?;
             let coverage = db.load(&key, source)?;
             Ok((key, coverage))
         })
@@ -327,7 +332,7 @@ impl Cache {
         discovered: Vec<Scope>,
         stop: CancellationToken,
     ) -> Result<(Vec<CatalogEntry>, bool)> {
-        self.run(stop, move |db| {
+        self.run_initial(stop, move |db, schema| {
             let conversation_only = matches!(range, QueryScope::Conversation { .. });
             if !conversation_only && db.meta.catalog.is_none() {
                 let mut retained = 0;
@@ -371,12 +376,18 @@ impl Cache {
                     bytes: retained,
                 });
             }
-            let limited =
-                match register(db, discovered.into_iter().map(|scope| (key(&scope), scope))) {
-                    Ok(()) => false,
-                    Err(ApiError::Capacity) => true,
-                    Err(error) => return Err(error),
-                };
+            let limited = match register(
+                db,
+                schema,
+                discovered.into_iter().map(|scope| (key(&scope), scope)),
+            ) {
+                Ok(()) => false,
+                Err(ApiError::Capacity) => {
+                    schema.ensure(db)?;
+                    true
+                }
+                Err(error) => return Err(error),
+            };
             if let QueryScope::Conversation { source } = range {
                 let source_key = key(&source);
                 let cov = db
@@ -498,6 +509,122 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn external(id: &str) -> Scope {
+        serde_json::from_value(json!({
+            "workspace":"a".repeat(64), "conversation":{"kind":"external","id":id},
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_registration_and_schema_are_one_commit() {
+        use std::io::Read as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache");
+        let cache = Cache::open(path.clone()).await.unwrap();
+        let scope = external("first");
+        let stop = CancellationToken::new();
+        let (created, limited) = cache
+            .catalog(
+                QueryScope::AccessibleHost,
+                vec![scope.clone(), scope],
+                stop.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!limited);
+        assert_eq!(created.len(), 1);
+        cache.close().await;
+
+        // In rollback mode SQLite increments the file change counter once per commit.
+        let mut header = [0; 28];
+        File::open(path.join("history.sqlite3"))
+            .unwrap()
+            .read_exact(&mut header)
+            .unwrap();
+        assert_eq!(u32::from_be_bytes(header[24..].try_into().unwrap()), 1);
+
+        let reopened = Cache::open(path).await.unwrap();
+        assert_eq!(
+            reopened
+                .known_and_coverages(QueryScope::AccessibleHost, stop)
+                .await
+                .unwrap(),
+            created
+        );
+        reopened.close().await;
+    }
+
+    #[tokio::test]
+    async fn aborted_initial_commit_leaves_no_registration_and_can_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        cache
+            .run_initial(stop.clone(), move |db, schema| {
+                db.connection.commit_hook(Some(|| true)).unwrap();
+                let scope = external("first");
+                register(db, schema, std::iter::once((key(&scope), scope)))
+            })
+            .await
+            .unwrap_err();
+        let (existing, limited) = cache
+            .catalog(QueryScope::AccessibleHost, Vec::new(), stop.clone())
+            .await
+            .unwrap();
+        assert!(!limited);
+        assert!(existing.is_empty());
+        let (retry, limited) = cache
+            .catalog(QueryScope::AccessibleHost, vec![external("first")], stop)
+            .await
+            .unwrap();
+        assert!(!limited);
+        assert_eq!(retry.len(), 1);
+        cache.close().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_first_page_rolls_back_schema_and_scopes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache");
+        let cache = Cache::open(path.clone()).await.unwrap();
+        let stop = CancellationToken::new();
+        let result = cache
+            .run_initial(stop.clone(), move |db, schema| {
+                let page = (0..512).map(|n| {
+                    if n == 2 {
+                        stop.cancel();
+                    }
+                    let scope = external(&n.to_string());
+                    (key(&scope), scope)
+                });
+                register(db, schema, page)
+            })
+            .await;
+        assert!(matches!(result, Err(ApiError::ShuttingDown)));
+        cache.close().await;
+        assert_eq!(
+            std::fs::metadata(path.join("history.sqlite3"))
+                .unwrap()
+                .len(),
+            0
+        );
+        let cache = Cache::open(path).await.unwrap();
+        let (created, limited) = cache
+            .catalog(
+                QueryScope::AccessibleHost,
+                vec![external("retry")],
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!limited);
+        assert_eq!(created.len(), 1);
+        assert_eq!(*created[0].1, external("retry"));
+        cache.close().await;
+    }
+
     #[tokio::test]
     async fn extending_a_loaded_catalog_needs_only_the_new_position() {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -578,12 +705,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let cache = Cache::open(directory.path().join("cache")).await.unwrap();
         let stop = CancellationToken::new();
-        let scope = |id: &str| -> Scope {
-            serde_json::from_value(json!({
-                "workspace": "a".repeat(64), "conversation": {"kind": "external", "id": id},
-            }))
-            .unwrap()
-        };
+        let scope = external;
         let page = |scopes| cache.catalog(QueryScope::AccessibleHost, scopes, stop.clone());
         let (initial, limited) = page(vec![scope("one")]).await.unwrap();
         assert!(!limited);
@@ -623,6 +745,9 @@ mod tests {
         let page = |scopes| cache.catalog(QueryScope::AccessibleHost, scopes, stop.clone());
         let fit = 1024 * 1024 / super::encode_scope(&scope(0)).len();
         assert!(fit < 4096);
+        let (empty, limited) = page((0..=fit).map(scope).collect()).await.unwrap();
+        assert!(limited);
+        assert!(empty.is_empty());
         let (initial, limited) = page((1..fit).map(scope).collect()).await.unwrap();
         assert!(!limited);
         let (unchanged, limited) = page(vec![scope(fit), scope(fit + 1)]).await.unwrap();
@@ -640,12 +765,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let cache = Cache::open(directory.path().join("cache")).await.unwrap();
         let stop = CancellationToken::new();
-        let mut scopes = ["alpha", "beta", "gamma", "delta"].map(|id| {
-            serde_json::from_value::<Scope>(json!({
-                "workspace": "a".repeat(64), "conversation": {"kind": "external", "id": id},
-            }))
-            .unwrap()
-        });
+        let mut scopes = ["alpha", "beta", "gamma", "delta"].map(external);
         scopes.sort_by_cached_key(key);
         let registered = scopes[1..].to_vec();
         let position = |epoch| {
@@ -657,8 +777,12 @@ mod tests {
         };
         let keys = scopes.each_ref().map(key);
         cache
-            .run(stop.clone(), move |db| {
-                register(db, registered.into_iter().map(|scope| (key(&scope), scope)))?;
+            .run_initial(stop.clone(), move |db, schema| {
+                register(
+                    db,
+                    schema,
+                    registered.into_iter().map(|scope| (key(&scope), scope)),
+                )?;
                 for i in [0, 1, 3] {
                     db.connection
                         .execute(
@@ -674,6 +798,9 @@ mod tests {
             })
             .await
             .unwrap();
+        // Load the positions seeded directly in SQLite through the cold path.
+        cache.close().await;
+        let cache = Cache::open(directory.path().join("cache")).await.unwrap();
         assert_eq!(
             cache
                 .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
@@ -895,9 +1022,7 @@ mod tests {
 
     #[test]
     fn a_damaged_next_hit_only_fails_its_own_page() {
-        let connection = Connection::open_in_memory().unwrap();
-        let meta = schema(&connection).unwrap();
-        let db = Database { connection, meta };
+        let db = test_database();
         let source = ReferenceSource::Observed {
             owner: "acp".into(),
             id: "saved".into(),
@@ -953,8 +1078,8 @@ mod tests {
             };
             let source_key = key(&scope);
             cache
-                .run(CancellationToken::new(), move |db| {
-                    register(db, std::iter::once((&source_key, registered)))?;
+                .run_initial(CancellationToken::new(), move |db, schema| {
+                    register(db, schema, std::iter::once((&source_key, registered)))?;
                     for sequence in 1..=70 {
                         insert_text(db, &source_key, &source, sequence, "needle")?;
                     }

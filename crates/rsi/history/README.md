@@ -186,6 +186,10 @@ revision, generation and catalog changes. A loaded catalog keeps its
 committed scope byte total. The 4,096-scope and 1 MiB compact JSON limits
 apply to new registrations across the catalog. Registration extends it in
 key order, consulting SQLite for any pre-existing position of a new scope.
+When registration creates the database, the schema and first page of scopes
+commit together. That transaction starts with no scopes or positions to read.
+An oversized first page leaves a usable empty catalog. Later oversized pages
+leave the committed catalog unchanged.
 Duplicate scopes consume no extra space. Existing scopes and positions
 need no further read or decode. Indexing and resetting update only affected positions.
 A reset hides those positions before document cleanup starts.

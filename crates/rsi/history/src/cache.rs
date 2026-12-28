@@ -403,18 +403,49 @@ fn open(path: &Path) -> Result<Connection> {
 }
 const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=8;";
 
-fn schema(connection: &Connection) -> Result<CacheMeta> {
-    rsi_counters::observe!(Locking);
-    let transaction = connection.unchecked_transaction().map_err(sql)?;
-    transaction.execute_batch(SCHEMA).map_err(sql)?;
-    let generation = generation()?;
-    write_meta(&transaction, &generation, 0)?;
-    transaction.commit().map_err(sql)?;
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Schema {
+    New,
+    Installed,
+}
+
+impl Schema {
+    fn begin(self, connection: &mut Connection) -> Result<rusqlite::Transaction<'_>> {
+        rsi_counters::observe!(Locking);
+        let tx = connection.transaction().map_err(sql)?;
+        if self == Self::New {
+            tx.execute_batch(SCHEMA).map_err(sql)?;
+        }
+        Ok(tx)
+    }
+
+    fn ensure(self, db: &mut Database) -> Result<()> {
+        if self == Self::New {
+            let tx = self.begin(&mut db.connection)?;
+            write_meta(&tx, &db.meta.generation, db.meta.revision)?;
+            tx.commit().map_err(sql)?;
+        }
+        Ok(())
+    }
+}
+
+fn empty_meta() -> Result<CacheMeta> {
     Ok(CacheMeta {
-        catalog: None,
-        generation,
+        catalog: Some(Catalog::default()),
+        generation: generation()?,
         revision: 0,
     })
+}
+
+#[cfg(test)]
+fn test_database() -> Database {
+    let mut db = Database {
+        connection: Connection::open_in_memory().unwrap(),
+        meta: empty_meta().unwrap(),
+    };
+    Schema::New.ensure(&mut db).unwrap();
+    db.meta = read_meta(&db.connection).unwrap();
+    db
 }
 fn expected_schema_layout() -> Result<&'static [(String, String)]> {
     static EXPECTED: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
@@ -541,7 +572,7 @@ fn directory(root: &Path) -> Result<File> {
     lease.try_lock().map_err(|_| ApiError::Capacity)?;
     Ok(lease)
 }
-fn open_database(path: &Path) -> Result<Database> {
+fn open_database(path: &Path) -> Result<(Database, Schema)> {
     let size = private_file(path)?.metadata().map_err(invalid)?.len();
     if size > 1024 * 1024 * 1024 {
         return Err(invalid("history cache exceeds 1 GiB"));
@@ -549,12 +580,12 @@ fn open_database(path: &Path) -> Result<Database> {
     let journal = path.with_file_name("history.sqlite3-journal");
     let fresh = size == 0 && !journal.try_exists().map_err(invalid)?;
     let result = open(path).and_then(|connection| {
-        let meta = if fresh {
-            schema(&connection)?
+        let (meta, schema) = if fresh {
+            (empty_meta()?, Schema::New)
         } else {
-            valid(&connection)?
+            (valid(&connection)?, Schema::Installed)
         };
-        Ok(Database { connection, meta })
+        Ok((Database { connection, meta }, schema))
     });
     match result {
         Err(ApiError::Invalid(_)) if !fresh => {
@@ -567,8 +598,8 @@ fn open_database(path: &Path) -> Result<Database> {
             }
             drop(private_file(path)?);
             let connection = open(path)?;
-            let meta = schema(&connection)?;
-            Ok(Database { connection, meta })
+            let meta = empty_meta()?;
+            Ok((Database { connection, meta }, Schema::New))
         }
         other => other,
     }
@@ -756,7 +787,13 @@ impl Cache {
                     .join("history.sqlite3-journal")
                     .try_exists()
                     .map_err(invalid)?;
-            let database = recover.then(|| open_database(&path)).transpose()?;
+            let database = recover
+                .then(|| {
+                    let (mut db, schema) = open_database(&path)?;
+                    schema.ensure(&mut db)?;
+                    Ok::<_, ApiError>(db)
+                })
+                .transpose()?;
             Ok::<_, ApiError>(LeasedCache {
                 database,
                 path,
@@ -774,21 +811,43 @@ impl Cache {
         stop: CancellationToken,
         work: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.run_initial(stop, move |db, schema| {
+            schema.ensure(db)?;
+            work(db)
+        })
+        .await
+    }
+
+    /// The first operation installs the schema, optionally with its initial scopes.
+    /// Keep the connection private until that transaction succeeds.
+    async fn run_initial<T: Send + 'static>(
+        &self,
+        stop: CancellationToken,
+        work: impl FnOnce(&mut Database, Schema) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let inner = self.inner.clone();
         tokio::task::spawn_blocking(move || {
             check(&stop)?;
             let mut guard = inner.lock().expect("history cache");
             let owner = guard.as_mut().ok_or(ApiError::ShuttingDown)?;
-            let database = match owner.database {
-                Some(ref mut db) => db,
-                None => owner.database.insert(open_database(&owner.path)?),
+            let apply = |db: &mut Database, schema| {
+                budget(&mut db.connection, stop.clone())?;
+                let result = work(db, schema);
+                db.connection
+                    .progress_handler(0, None::<fn() -> bool>)
+                    .map_err(invalid)?;
+                result
             };
-            budget(&mut database.connection, stop.clone())?;
-            let result = work(database);
-            database
-                .connection
-                .progress_handler(0, None::<fn() -> bool>)
-                .map_err(invalid)?;
+            let result = if let Some(db) = &mut owner.database {
+                apply(db, Schema::Installed)
+            } else {
+                let (mut db, schema) = open_database(&owner.path)?;
+                let result = apply(&mut db, schema);
+                if result.is_ok() {
+                    owner.database = Some(db);
+                }
+                result
+            };
             check(&stop)?;
             result
         })
@@ -1222,9 +1281,7 @@ mod tests {
 
     #[test]
     fn snippets_locate_folded_words_and_reject_mismatched_metadata() {
-        let connection = Connection::open_in_memory().unwrap();
-        let meta = schema(&connection).unwrap();
-        let db = Database { connection, meta };
+        let db = test_database();
         let source = ReferenceSource::Observed {
             owner: "acp".into(),
             id: "saved".into(),
@@ -1522,8 +1579,10 @@ mod tests {
     }
     #[test]
     fn memory_revision_changes_only_after_the_database_commits() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        let mut meta = schema(&connection).unwrap();
+        let Database {
+            mut connection,
+            mut meta,
+        } = test_database();
         connection
             .execute_batch(
                 "PRAGMA foreign_keys=ON;
@@ -1559,8 +1618,10 @@ mod tests {
 
     #[test]
     fn startup_validation_does_not_scan_indexed_documents() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        let generation = schema(&connection).unwrap();
+        let Database {
+            mut connection,
+            meta,
+        } = test_database();
         connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO documents(body,source,metadata) SELECT 'searchable text', 's', '{}' FROM n", []).unwrap();
         let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = steps.clone();
@@ -1570,7 +1631,7 @@ mod tests {
                 Some(move || observed.fetch_add(100, std::sync::atomic::Ordering::Relaxed) >= 2000),
             )
             .unwrap();
-        assert_eq!(valid(&connection).unwrap(), generation);
+        assert_eq!(valid(&connection).unwrap(), meta);
         assert!(steps.load(std::sync::atomic::Ordering::Relaxed) <= 2000);
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
