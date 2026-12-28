@@ -190,11 +190,50 @@ async fn both_writers_resolve_events_in_the_open_turn_index() {
         .await
         .unwrap();
     assert_eq!([direct, OPEN_QUERIES.load(Ordering::Relaxed)], [0, 0]);
-    assert_eq!(original.fact_count().unwrap(), 1);
-    assert_eq!(appended.fact_count().unwrap(), 9);
-    assert_eq!(index().fact_count().unwrap(), 17);
+    assert_eq!(original.stream_ends().unwrap(), (1, 0));
+    assert_eq!(appended.stream_ends().unwrap(), (9, 0));
+    assert_eq!(index().stream_ends().unwrap(), (17, 0));
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
+}
+
+#[tokio::test]
+async fn cached_index_must_match_both_watermarks_returned_by_a_page() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "page-watermarks").await;
+    let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    let facts = store.read_facts_before(&id, 0, 1, bytes).await.unwrap();
+    assert_eq!((facts.durable_seq, facts.durable_control_seq), (1, 0));
+    store
+        .with_writer(|db| {
+            db.execute(
+                "UPDATE sessions SET meta_json=json_set(meta_json,'$.cs',1)",
+                [],
+            )
+            .map_err(sql_error)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let facts = store.read_facts_before(&id, 0, 1, bytes).await;
+    store
+        .with_writer(|db| {
+            db.execute(
+                "UPDATE sessions SET meta_json=json_set(meta_json,'$.cs',0,'$.fs',2)",
+                [],
+            )
+            .map_err(sql_error)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let controls = store.read_controls(&id, 0, 1, bytes).await;
+    assert!(matches!(facts, Err(StoreError::Corrupt(_))), "{facts:?}");
+    assert!(
+        matches!(controls, Err(StoreError::Corrupt(_))),
+        "{controls:?}"
+    );
 }
 
 #[tokio::test]

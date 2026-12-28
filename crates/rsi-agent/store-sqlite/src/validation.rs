@@ -183,17 +183,6 @@ fn replay_session_controls(
     let page_count = state.index.page_count;
     state.index =
         super::session_index_pages::load_merged_session_index(connection, session_id, state.index)?;
-    if state.index.fact_count()? != state.durable_seq {
-        return Err(StoreError::Corrupt(
-            "session durable watermark differs from its contiguous Fact stream".into(),
-        ));
-    }
-    if state.index.control_count()? != state.control_seq {
-        return Err(StoreError::Corrupt(
-            "session control watermark differs from its contiguous control stream".into(),
-        ));
-    }
-
     let indexed_terminals = validate_turn_index(connection, session_id, &state)?;
     validate_session_lineage(connection, &header)?;
     let activity = validate_agent_indexes_observed(

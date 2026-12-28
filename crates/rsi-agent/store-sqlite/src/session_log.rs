@@ -366,68 +366,44 @@ impl SessionIndex {
             .ok_or_else(|| StoreError::Invalid("turn ordinal overflow".into()))
     }
 
-    pub fn fact_count(&self) -> Result<u64> {
-        let mut expected = self
-            .base_fact_seq
-            .checked_add(1)
-            .ok_or_else(|| StoreError::Corrupt("Fact base sequence overflow".into()))?;
-        for seg in &self.segments {
-            if seg.first_fact_seq != expected {
+    pub(super) fn stream_ends(&self) -> Result<(u64, u64)> {
+        let advance = |seq: u64, count: usize| {
+            seq.checked_add(count as u64)
+                .ok_or_else(|| StoreError::Corrupt("session log sequence overflow".into()))
+        };
+        let mut fact = advance(self.base_fact_seq, 1)?;
+        let mut control = advance(self.base_control_seq, 1)?;
+        let mut include = |first_fact, facts, first_control, controls| {
+            if first_fact != fact || first_control != control {
                 return Err(StoreError::Corrupt(
-                    "noncontiguous Fact segment boundary".into(),
+                    "noncontiguous session log boundary".into(),
                 ));
             }
-            expected = expected
-                .checked_add(seg.facts.len() as u64)
-                .ok_or_else(|| StoreError::Corrupt("Fact segment count overflow".into()))?;
+            fact = advance(fact, facts)?;
+            control = advance(control, controls)?;
+            Ok(())
+        };
+        if !self.segments.is_empty() {
+            rsi_counters::observe!(Counting);
         }
-        if !self.tail.is_empty() {
-            if self.tail.first_fact_seq != expected {
-                return Err(StoreError::Corrupt(
-                    "noncontiguous Fact tail boundary".into(),
-                ));
-            }
-            expected = expected
-                .checked_add(self.tail.facts.len() as u64)
-                .ok_or_else(|| StoreError::Corrupt("Fact tail count overflow".into()))?;
-        } else if self.tail.first_fact_seq != 0 {
-            return Err(StoreError::Corrupt(
-                "empty Fact tail has nonzero start sequence".into(),
-            ));
+        for segment in &self.segments {
+            include(
+                segment.first_fact_seq,
+                segment.facts.len(),
+                segment.first_control_seq,
+                segment.controls.len(),
+            )?;
         }
-        Ok(expected - 1)
-    }
-
-    pub fn control_count(&self) -> Result<u64> {
-        let mut expected = self
-            .base_control_seq
-            .checked_add(1)
-            .ok_or_else(|| StoreError::Corrupt("control base sequence overflow".into()))?;
-        for seg in &self.segments {
-            if seg.first_control_seq != expected {
-                return Err(StoreError::Corrupt(
-                    "noncontiguous control segment boundary".into(),
-                ));
-            }
-            expected = expected
-                .checked_add(seg.controls.len() as u64)
-                .ok_or_else(|| StoreError::Corrupt("control segment count overflow".into()))?;
+        let tail = &self.tail;
+        if !tail.is_empty() {
+            include(
+                tail.first_fact_seq,
+                tail.facts.len(),
+                tail.first_control_seq,
+                tail.controls.len(),
+            )?;
         }
-        if !self.tail.is_empty() {
-            if self.tail.first_control_seq != expected {
-                return Err(StoreError::Corrupt(
-                    "noncontiguous control tail boundary".into(),
-                ));
-            }
-            expected = expected
-                .checked_add(self.tail.controls.len() as u64)
-                .ok_or_else(|| StoreError::Corrupt("control tail count overflow".into()))?;
-        } else if self.tail.first_control_seq != 0 {
-            return Err(StoreError::Corrupt(
-                "empty control tail has nonzero start sequence".into(),
-            ));
-        }
-        Ok(expected - 1)
+        Ok((fact - 1, control - 1))
     }
 
     pub fn locate_fact(&self, seq: u64) -> Result<(FactEntryMeta, SegmentSource)> {
@@ -631,8 +607,13 @@ static DICT_COMPRESSORS: EncoderPool = [FrameCache::new()];
 static SEALED_DICT_COMPRESSORS: EncoderPool = [FrameCache::new()];
 static PLAIN_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
 static DICT_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
-static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, Arc<SessionIndex>>> =
-    FrameCache::new();
+#[derive(Clone, Default)]
+struct DecodedIndex {
+    index: Arc<SessionIndex>,
+    ends: (u64, u64),
+}
+
+static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, DecodedIndex>> = FrameCache::new();
 
 fn release_if_idle<T>(cache: &FrameCache<T>, empty: impl FnOnce() -> T) {
     if let Some(pool) = cache.get()
@@ -892,12 +873,12 @@ pub(super) fn append_log_index(blob: &mut Vec<u8>, json: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 pub(super) fn decode_session_index(blob: &[u8]) -> Result<Arc<SessionIndex>> {
-    read_session_index(blob, None)
+    Ok(read_session_index(blob, None)?.index)
 }
 
-fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<Arc<SessionIndex>> {
+fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<DecodedIndex> {
     if blob.is_empty() {
-        return Ok(Arc::default());
+        return Ok(DecodedIndex::default());
     }
     rsi_counters::observe!(Verification);
     if blob.len() < 5 {
@@ -915,7 +896,7 @@ fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<Ar
         && let Ok(mut guard) = cache.lock()
         && let Some(hit) = guard.get(blob)
     {
-        return Ok(Arc::clone(hit));
+        return Ok(hit.clone());
     }
     let raw_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
     if raw_len == 0 || rsi_counters::observe!(Budgets, raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES) {
@@ -933,11 +914,14 @@ fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<Ar
             "session_index page_bounds length disagrees with page_count".into(),
         ));
     }
-    let index = Arc::new(index);
+    let index = DecodedIndex {
+        ends: index.stream_ends()?,
+        index: Arc::new(index),
+    };
     if let Some(cache) = cache {
         let key = blob.into();
         if let Ok(mut guard) = cache.lock() {
-            guard.insert(key, Arc::clone(&index));
+            guard.insert(key, index.clone());
         }
     }
     Ok(index)
@@ -1712,7 +1696,13 @@ pub(super) fn decode_log_state(
         _ => return Err(StoreError::Corrupt("sessions.log_blob is not BLOB".into())),
     };
     let (tail_slice, index_slice) = super::catalog_records::decode_log_blob(log_blob)?;
-    let index = read_session_index(index_slice, scan)?;
+    let DecodedIndex { index, ends } = read_session_index(index_slice, scan)?;
+    rsi_counters::observe!(Verification);
+    if ends != (meta.fs, meta.cs) {
+        return Err(StoreError::Corrupt(
+            "session watermarks disagree with its log index".into(),
+        ));
+    }
     validate_tail_meta(&index.tail, tail_slice)?;
     let tail_frame = tail_slice.map(|frame| match active {
         Some(tail) if tail.session_id == *session_id && tail.buffers.log == log_blob => {
@@ -2084,8 +2074,8 @@ fn append_records_to_state(
 ) -> Result<(Option<PendingLogWrite>, TailBuffers)> {
     let index = Arc::make_mut(&mut state.index);
     let mut open = TailBuffers::default();
-    let mut next_fact = index.fact_count()? + 1;
-    let mut next_control = index.control_count()? + 1;
+    let mut next_fact = state.durable_seq + 1;
+    let mut next_control = state.control_seq + 1;
     let mut records = records.into_iter();
     let mut sealed = Vec::new();
     while state.tail_frame.is_some() || records.len() != 0 {

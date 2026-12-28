@@ -93,9 +93,6 @@ fn fact_window_in_tx(
             "Fact window cursor exceeds durable horizon".into(),
         ));
     }
-    if state.index.fact_count()? != durable_seq {
-        return Err(StoreError::Corrupt("missing canonical window Fact".into()));
-    }
     let mut window = StoreHistoryWindow {
         through_seq: after_seq,
         durable_seq,

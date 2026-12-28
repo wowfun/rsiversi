@@ -274,7 +274,13 @@ or seal drops the old buffers. A staged replacement becomes available only
 after SQLite commits. Readers, recovery and offline verification always use
 durable bytes. No cache state is persisted.
 
-Readers share the immutable decoded index for an exact compressed blob.
+Decoding a Session index establishes both contiguous stream ends in one
+walk from the spill offsets through the sealed segments and open tail.
+Readers share the resulting ends and immutable index for an exact compressed
+blob. Each catalog read compares both ends with the row's current watermarks
+before exposing either one. Append conflicts still precede decoding. A writer
+uses those admitted ends until it advances the streams in its transaction.
+These checks neither open historical pages nor parse unselected bodies.
 The process cache holds up to 16 entries keyed by at most 64 KiB each.
 It never keys by Session identity alone. A writer obtains exclusive
 ownership before modifying an index. A merge takes ownership only when

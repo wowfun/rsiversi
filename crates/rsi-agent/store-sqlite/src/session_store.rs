@@ -54,9 +54,6 @@ fn backward_positions(
     mut remaining: usize,
 ) -> Result<(u64, Vec<FactPosition>)> {
     let before = before_cursor(exclusive, state.durable_seq)?;
-    if state.index.fact_count()? != state.durable_seq {
-        return Err(StoreError::Corrupt("missing canonical Fact".into()));
-    }
     let mut admitted = Vec::new();
     visit_fact_positions_backward(
         connection,
@@ -1348,9 +1345,6 @@ impl SessionStore for SqliteStore {
                         "Fact cursor exceeds the durable tail".into(),
                     ));
                 }
-                if state.index.fact_count()? != durable_seq {
-                    return Err(StoreError::Corrupt("missing canonical Fact".into()));
-                }
                 let mut cache = PagedIndexCache::default();
                 let mut admitted = Vec::new();
                 let mut remaining = maximum_bytes;
@@ -1435,9 +1429,6 @@ impl SessionStore for SqliteStore {
                 return Err(StoreError::Invalid(
                     "control cursor exceeds the durable tail".into(),
                 ));
-            }
-            if state.index.control_count()? != durable_seq {
-                return Err(StoreError::Corrupt("missing canonical control".into()));
             }
             let mut reader = session_log::ControlReader::new(&root, &transaction, &session_id);
             let previous_anchor = if after_seq == 0 {

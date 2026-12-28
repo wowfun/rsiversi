@@ -4416,6 +4416,15 @@ async fn domain_reads_batch_distinct_controls_and_reject_missing_canonical_rows(
     drop(store);
     let (base_facts, base_controls) =
         log_tamper::load_raw_records(root.path(), &connection, &session);
+    // Seal first so removing either record leaves an intact index over damaged bytes.
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        &session,
+        true,
+        base_facts.clone(),
+        base_controls.clone(),
+    );
     for case in 0..4_u8 {
         let mut controls = base_controls.clone();
         match case {
@@ -4457,14 +4466,6 @@ async fn domain_reads_batch_distinct_controls_and_reject_missing_canonical_rows(
                 Err(StoreError::Corrupt(_))
             ),
             "domain version page accepted corrupt control {case}"
-        );
-        log_tamper::rewrite_raw_records(
-            root.path(),
-            &connection,
-            &session,
-            true,
-            base_facts.clone(),
-            base_controls.clone(),
         );
     }
 }

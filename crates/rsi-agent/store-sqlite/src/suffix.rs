@@ -1,6 +1,6 @@
 use super::session_index_pages::{PagedIndexCache, visit_fact_positions_backward};
 use super::session_log;
-use super::{Result, SessionId, SqliteStore, StoreError, sql_error};
+use super::{Result, SessionId, SqliteStore, sql_error};
 use rsi_agent_store_protocol::{StoreFactSuffix, validate_suffix_limits};
 use std::ops::ControlFlow;
 
@@ -28,9 +28,6 @@ impl SqliteStore {
             let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let through_seq = state.durable_seq;
-            if state.index.fact_count()? != through_seq {
-                return Err(StoreError::Corrupt("missing canonical suffix Fact".into()));
-            }
             let mut encoded_bytes = 0;
             let mut byte_limited = false;
             let mut cache = PagedIndexCache::default();

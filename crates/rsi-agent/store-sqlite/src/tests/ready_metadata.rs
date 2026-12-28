@@ -97,8 +97,9 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
     )
     .unwrap();
     let (facts, mut controls) = load_raw_records(root.path(), &db, &id);
-    controls.remove(0);
-    rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
+    // Retain contiguous positions while removing the selected message's acceptance.
+    controls[0].json = controls[0].json.replace("message-1", "message-4");
+    rewrite_raw_records(root.path(), &db, &id, true, facts.clone(), controls.clone());
     let damaged_state = session_log::load_any_session_log_state(&db, &id).unwrap();
     assert!(matches!(
         session_log::ControlReader::new(root.path(), &db, &id).read_message(
@@ -106,6 +107,13 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
             &[],
             &message
         ),
+        Err(StoreError::Corrupt(message)) if message.contains("mailbox identity")
+    ));
+
+    controls.remove(0);
+    rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
+    assert!(matches!(
+        session_log::load_any_session_log_state(&db, &id),
         Err(StoreError::Corrupt(_))
     ));
 }
