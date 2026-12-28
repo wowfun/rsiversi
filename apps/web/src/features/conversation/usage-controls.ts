@@ -32,13 +32,14 @@ function tokenLabel(tokens: TokenCounts) {
   return t("stats.tokens", {count: formatTokenCount(tokens.input_tokens + tokens.output_tokens)});
 }
 
-function tokenRows(tokens: TokenCounts, places: 0 | 1 = 0): Reading[] {
-  const hit = cacheHitPercent(tokens, places);
+function tokenRows(tokens: TokenCounts, scope: "turn" | "session"): Reading[] {
+  const hit = cacheHitPercent(tokens, scope === "turn" ? 1 : 0);
+  const writes = tokens.cache_write_tokens;
   return [
     [t("stats.total"), tokens.input_tokens + tokens.output_tokens],
     [t("sessionPanel.tokensInput"), tokens.input_tokens],
     [t("stats.cacheRead"), tokens.cache_read_tokens],
-    [t("stats.cacheWrite"), tokens.cache_write_tokens],
+    [t("stats.cacheWrite"), scope === "turn" ? writes : writes || undefined],
     [t("sessionPanel.tokensOutput"), tokens.output_tokens],
     [t("sessionPanel.tokensReasoning"), tokens.reasoning_tokens],
     [t("stats.cacheRatio"), hit === undefined ? "" : `${hit}%`],
@@ -139,7 +140,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
     details.replaceChildren();
     if (source === "context") return renderContext(details, snapshot!.context!);
     const rows = source === "activity" ? activityRows(snapshot!) :
-      tokenRows(source === "usage" ? snapshot!.tokens! : source.tokens, typeof source === "string" ? 0 : 1);
+      source === "usage" ? tokenRows(snapshot!.tokens!, "session") : tokenRows(source.tokens, "turn");
     for (const [key, value] of rows) {
       if (typeof value === "number" ? !isCount(value) : !value) continue;
       const term = doc.createElement("dt");
@@ -283,7 +284,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
         primary = t(data.timing.turns === 1 ? "stats.turn" : "stats.turns", {n:data.timing.turns});
         detail = " " + t(data.attempts === 1 ? "stats.attempt" : "stats.attemptCount", {n:data.attempts});
       }
-    } else if (data?.tokens) {
+    } else if (data?.tokens && (data.tokens.input_tokens || data.tokens.output_tokens)) {
       rate = cacheText(data.tokens);
       if (!compact) primary = tokenLabel(data.tokens);
     }

@@ -2558,7 +2558,7 @@ const mockMux = {
       return {target:req.target,body:{current_model, complete:true, summary:{
         attempts:turns, reported_attempts:turns, failed_attempts:0,
         timing:{turns, timed_attempts:turns, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
-        tokens:{input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, reasoning_tokens:4*turns},
+        tokens:window.__E2E__.usageSample ?? {input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, reasoning_tokens:4*turns},
         last_context:{input_tokens:100, composition:{system:24,tools:16,messages:40}, description:{profile:{context_window_tokens:8192}}},
       }}};
     }
@@ -18754,6 +18754,29 @@ async function checkUsageControls(context, origin, locale) {
     await details.press('Enter');
     await details.press('Enter');
     assert.equal(await metrics(), first + 3, "completed readings are reused");
+
+    await page.evaluate(async () => {
+      const state = window.__E2E__;
+      await state.controller.selectSession("sess_b");
+      state.usageSample = {input_tokens:0, output_tokens:0};
+      state.completedTurns = 1;
+      await state.controller.selectSession("usage-fixture");
+    });
+    await activity.getByRole("button").waitFor();
+    const unbilled = await usage.isVisible();
+    await page.evaluate(() => {
+      window.__E2E__.usageSample = {input_tokens:200, output_tokens:40, cache_read_tokens:0, cache_write_tokens:0};
+    });
+    await nextTurn(2);
+    await usage.getByRole("button").press("Enter");
+    const noWrites = await popup.locator("dd").allTextContents();
+    await page.evaluate(() => {
+      window.__E2E__.usageSample = {input_tokens:300, output_tokens:60, cache_read_tokens:10, cache_write_tokens:50};
+    });
+    await nextTurn(3);
+    assert.deepEqual(await popup.locator("dd").allTextContents(), ["360","300","10","50","60","3%"]);
+    assert.deepEqual({unbilled, noWrites}, {unbilled:false, noWrites:["240","200","0","40","0%"]},
+      "unbilled attempts retain activity only, zero cache reads remain meaningful");
   } finally { await page.close(); }
 }
 

@@ -3606,8 +3606,11 @@ places related readings below the composer. Built-in `activity`, `usage`
 and `context` have orders 0, 1 and 2. Each yields to a contribution with
 the same ID and order. Other contributions keep their own positions.
 Detailed activity shows turns and model attempts, including retries.
-The token reading shows the total in tok and adds the cache hit rate
+Show the session token control only when at least one input or output
+token was billed. It shows the total in tok and adds the cache hit rate
 only when reported. Zero cache reads and an absent reading remain distinct.
+The session breakdown omits an unused cache-write bucket. Individual turns
+retain all explicitly reported counts, including zero.
 Compact mode keeps the speed and cache rate when available. The same gauge
 and token icons identify these static readings. They have no button styling
 or focus stop. Updating other metrics retains the icons and unchanged text.
