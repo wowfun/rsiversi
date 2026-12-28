@@ -49,15 +49,20 @@ async fn host_and_profile_work_reaches_the_application_counters() {
 
     let input = host
         .profile_input(ProfileProgram::from_profile(Profile::new([
-            ProfileEntry::new("probe", "probe", ConfigValue::Null),
+            ProfileEntry::new("null", "probe", ConfigValue::Null),
+            ProfileEntry::new("yes", "probe", true.into()),
+            ProfileEntry::new("no", "probe", false.into()),
+            ProfileEntry::new("text", "probe", "".into()),
+            ProfileEntry::new("list", "probe", serde_json::json!([])),
+            ProfileEntry::new("object", "probe", serde_json::json!({})),
         ])))
         .unwrap();
     rsi_counters::snapshot(true);
     input
         .preflight_linked(&BTreeSet::new(), |_, _| true)
         .unwrap();
-    let [_, ids, hashes, ..] = rsi_counters::snapshot(true);
-    assert_eq!((ids, hashes), (0, 0));
+    let [_, ids, hashes, serialized, _, _, counted, _] = rsi_counters::snapshot(true);
+    assert_eq!((ids, hashes, serialized, counted), (0, 0, 0, 0));
 
     let program = ProfileProgram::from_bundle(
         ProfileBundle::new(

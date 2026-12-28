@@ -10,6 +10,7 @@ use rhai::packages::{
 };
 use rhai::{Dynamic, Engine, Map, Scope};
 use rsi_meta::{ConfigValue, InstanceId, PluginId};
+use rsi_meta_contract::{fixed_json_encoding, write_bounded_compact_json};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -211,7 +212,19 @@ impl ProfileEnvironment {
         for value in self.defines.values() {
             validate_json(value, 2, true)?;
         }
-        encoded_size(&self.defines, limits.maximum_config_bytes)?;
+        rsi_counters::observe!(Budgets);
+        let maximum = limits.maximum_config_bytes;
+        let fits = if self.defines.is_empty() {
+            b"{}".len() <= maximum
+        } else {
+            encoded_size(&self.defines, maximum).is_some()
+        };
+        if !fits {
+            return Err(ProfileError::CapacityExceeded {
+                resource: "config bytes",
+                maximum,
+            });
+        }
         Ok(())
     }
 }
@@ -1145,8 +1158,8 @@ fn hash_entry(digest: &mut Sha256, entry: &ProfileEntry) {
 }
 
 fn hash_config(digest: &mut Sha256, tag: &[u8], value: &Value) {
-    if value.is_null() {
-        digest_component(digest, tag, b"null");
+    if let Some(bytes) = fixed_json_encoding(value) {
+        digest_component(digest, tag, bytes);
     } else {
         rsi_counters::observe!(Serialization);
         let bytes =
@@ -1941,19 +1954,31 @@ impl<'a> CompileState<'a> {
     }
 
     fn retain_config(&self, value: &Value) -> Result<usize> {
-        let bytes = bounded_json_bytes(value, self.compiler.limits.maximum_config_bytes)?;
+        let maximum = self.compiler.limits.maximum_config_bytes;
+        let live = self.live_config_bytes.get();
         rsi_counters::observe!(Budgets);
-        let maximum = self.compiler.limits.maximum_config_bytes * 2;
-        let next = self
-            .live_config_bytes
-            .get()
-            .checked_add(bytes)
-            .filter(|next| *next <= maximum)
-            .ok_or(ProfileError::CapacityExceeded {
-                resource: "live config bytes",
-                maximum,
-            })?;
-        self.live_config_bytes.set(next);
+        let limit = maximum.min(2 * maximum - live);
+        let bytes = if let Some(bytes) = fixed_json_encoding(value) {
+            (bytes.len() <= limit).then_some(bytes.len())
+        } else {
+            rsi_counters::observe!(Verification);
+            validate_json(value, 1, false)?;
+            encoded_size(value, limit)
+        }
+        .ok_or_else(|| {
+            if limit < maximum {
+                ProfileError::CapacityExceeded {
+                    resource: "live config bytes",
+                    maximum: 2 * maximum,
+                }
+            } else {
+                ProfileError::CapacityExceeded {
+                    resource: "config bytes",
+                    maximum,
+                }
+            }
+        })?;
+        self.live_config_bytes.set(live + bytes);
         Ok(bytes)
     }
 
@@ -2462,42 +2487,10 @@ fn contains_datetime(value: &toml::Value) -> bool {
     }
 }
 
-fn bounded_json_bytes(value: &Value, maximum: usize) -> Result<usize> {
-    if value.is_null() && rsi_counters::observe!(Budgets, maximum >= b"null".len()) {
-        return Ok(b"null".len());
-    }
-    rsi_counters::observe!(Verification);
-    validate_json(value, 1, false)?;
-    encoded_size(value, maximum)
-}
-
-fn encoded_size(value: &impl serde::Serialize, maximum: usize) -> Result<usize> {
-    struct Counter {
-        bytes: usize,
-        maximum: usize,
-    }
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.bytes = self
-                .bytes
-                .checked_add(bytes.len())
-                .filter(|total| *total <= self.maximum)
-                .ok_or_else(|| std::io::Error::other("configuration byte capacity"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+fn encoded_size(value: &impl serde::Serialize, maximum: usize) -> Option<usize> {
     rsi_counters::observe!(Serialization);
     rsi_counters::observe!(Counting);
-    rsi_counters::observe!(Budgets);
-    let mut counter = Counter { bytes: 0, maximum };
-    serde_json::to_writer(&mut counter, value).map_err(|_| ProfileError::CapacityExceeded {
-        resource: "config bytes",
-        maximum,
-    })?;
-    Ok(counter.bytes)
+    write_bounded_compact_json(std::io::sink(), value, maximum).ok()
 }
 
 fn validate_json(value: &Value, depth: usize, define: bool) -> Result<()> {

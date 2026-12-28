@@ -2,6 +2,19 @@ use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Number, Value};
 use std::fmt;
 
+/// Borrows the exact compact JSON bytes for single-node values with a fixed encoding.
+pub fn fixed_json_encoding(value: &Value) -> Option<&'static [u8]> {
+    match value {
+        Value::Null => Some(b"null"),
+        Value::Bool(true) => Some(b"true"),
+        Value::Bool(false) => Some(b"false"),
+        Value::String(text) if text.is_empty() => Some(b"\"\""),
+        Value::Array(values) if values.is_empty() => Some(b"[]"),
+        Value::Object(values) if values.is_empty() => Some(b"{}"),
+        _ => None,
+    }
+}
+
 /// Writes compact JSON and returns its encoded length.
 ///
 /// # Errors
@@ -165,6 +178,27 @@ impl<'de> Visitor<'de> for StrictValueSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_encodings_match_the_compact_writer() {
+        use serde_json::json;
+        for value in [
+            Value::Null,
+            json!(true),
+            json!(false),
+            json!(""),
+            json!([]),
+            json!({}),
+        ] {
+            assert_eq!(
+                fixed_json_encoding(&value).unwrap(),
+                serde_json::to_vec(&value).unwrap()
+            );
+        }
+        for value in [json!(0), json!(" "), json!([null]), json!({"": null})] {
+            assert!(fixed_json_encoding(&value).is_none());
+        }
+    }
 
     #[test]
     fn compact_writer_enforces_wire_bytes_and_propagates_sink_errors() {

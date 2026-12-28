@@ -243,30 +243,40 @@ fn the_compiler_rejects_deep_literals_before_encoding_the_source() {
 }
 
 #[test]
-fn null_entries_admit_exactly_four_encoded_bytes() {
-    let compile = |maximum_config_bytes| {
+fn literal_configurations_admit_their_exact_compact_encoding() {
+    for value in [
+        Value::Null,
+        json!(true),
+        json!(false),
+        json!(""),
+        json!([]),
+        json!({}),
+        json!("\"\\\n世界"),
+    ] {
+        let exact = serde_json::to_vec(&value).unwrap().len();
         let program = ProfileProgram::from_profile(Profile::new([ProfileEntry::new(
             "leaf",
             "fixture",
-            Value::Null,
+            value.clone(),
         )]));
-        ProfileCompiler::new(
-            ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
-            ProfileLimits {
-                maximum_config_bytes,
-                ..ProfileLimits::default()
-            },
-        )
-        .compile(&program)
-    };
-    assert_eq!(compile(4).unwrap().leaves()[0].config(), &Value::Null);
-    assert!(matches!(
-        compile(3),
-        Err(ProfileError::CapacityExceeded {
+        let compile = |maximum_config_bytes| {
+            ProfileCompiler::new(
+                ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+                ProfileLimits {
+                    maximum_config_bytes,
+                    ..ProfileLimits::default()
+                },
+            )
+            .compile(&program)
+        };
+        assert_eq!(compile(exact).unwrap().leaves()[0].config(), &value);
+        assert!(
+            matches!(compile(exact - 1), Err(ProfileError::CapacityExceeded {
             resource: "config bytes",
-            maximum: 3
-        })
-    ));
+            maximum
+        }) if maximum == exact - 1)
+        );
+    }
 }
 
 #[test]

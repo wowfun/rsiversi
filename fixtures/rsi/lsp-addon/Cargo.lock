@@ -4482,6 +4482,7 @@ dependencies = [
  "rhai",
  "rsi-counters",
  "rsi-meta",
+ "rsi-meta-contract",
  "same-file",
  "serde",
  "serde_json",

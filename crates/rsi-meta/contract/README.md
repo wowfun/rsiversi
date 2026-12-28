@@ -11,6 +11,11 @@ Every scalar, including an exact decimal, consumes one value. The importing
 protocol owns byte framing, limits, decimal policy, envelope validation and
 public diagnostics. Decoding needs no Runtime or process capabilities.
 
+For null, booleans, the empty string, the empty array and the empty object,
+`fixed_json_encoding` borrows the exact compact UTF-8 bytes. Each is one
+node with no descendants. Config admission and identity construction share
+that encoding.
+
 The compact JSON writer measures or forwards serialized UTF-8, including
 escapes, without a document buffer. The importing protocol owns structural
 limits and supplies the byte limit. The writer stops before sending a chunk

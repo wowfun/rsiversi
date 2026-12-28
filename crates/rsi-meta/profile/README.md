@@ -160,7 +160,10 @@ ordered compilation, retained leaf and staged patch configurations together
 admit at most twice that budget. Replacing a configuration returns its previous
 charge from its measured size. The final limit uses the accumulated size of the current leaf
 configurations, including disabled leaves. A single expression result may be materialized before admission, bounded
-by the per-value and Rhai limits; byte measurement streams into a bounded counter.
+by the per-value and Rhai limits. The compiler admits a value against the
+smaller of its own limit and the remaining working allowance. It uses the
+[common compact JSON bytes](../contract/README.md) for fixed encodings,
+including an empty defines map. Other values stream into a bounded counter.
 Patches may shrink an intermediate tree above the final budget within this working
 allowance. Programs exceeding that allowance reject before later patches, even if
 those patches would eventually shrink the tree. This bounds retained expansion

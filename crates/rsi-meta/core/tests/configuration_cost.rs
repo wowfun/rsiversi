@@ -11,6 +11,7 @@ async fn fixed_size_json_obeys_the_byte_limit_without_a_counting_pass() {
         (Value::Null, 4),
         (Value::Bool(true), 4),
         (Value::Bool(false), 5),
+        (Value::String(String::new()), 2),
         (serde_json::json!({}), 2),
         (serde_json::json!([]), 2),
     ] {

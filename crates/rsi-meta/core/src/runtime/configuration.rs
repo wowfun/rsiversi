@@ -1,30 +1,32 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::*;
-use serde::Serialize;
+use rsi_meta_contract::{fixed_json_encoding, write_bounded_compact_json};
 use serde_json::Value;
 
 impl Runtime {
     pub(super) fn validate_config(config: &ConfigValue, limits: &PayloadLimits) -> Result<usize> {
-        // A validated Runtime admits at least one node at depth one.
-        let fixed = match config {
-            Value::Null | Value::Bool(true) => Some(4),
-            Value::Bool(false) => Some(5),
-            Value::Array(values) if values.is_empty() => Some(2),
-            Value::Object(values) if values.is_empty() => Some(2),
-            _ => None,
+        let maximum = limits.maximum_config_bytes;
+        let too_large = || {
+            MetaError::InvalidConfig(format!(
+                "JSON encoding exceeds the configured {maximum}-byte limit"
+            ))
         };
-        if let Some(bytes) = fixed {
+        // A validated Runtime admits at least one node at depth one.
+        if let Some(bytes) = fixed_json_encoding(config) {
             rsi_counters::observe!(Budgets);
-            return checked_size(bytes, limits.maximum_config_bytes)
-                .map_err(|error| MetaError::InvalidConfig(error.to_string()));
+            return (bytes.len() <= maximum)
+                .then_some(bytes.len())
+                .ok_or_else(too_large);
         }
         rsi_counters::observe!(Verification);
         rsi_counters::observe!(Budgets);
         validate_json_shape(config, limits.maximum_json_depth, limits.maximum_json_nodes)
             .map_err(MetaError::InvalidConfig)?;
-        encoded_json_size_bounded(config, limits.maximum_config_bytes)
-            .map_err(|error| MetaError::InvalidConfig(error.to_string()))
+        rsi_counters::observe!(Serialization);
+        rsi_counters::observe!(Counting);
+        rsi_counters::observe!(Budgets);
+        write_bounded_compact_json(std::io::sink(), config, maximum).map_err(|_| too_large())
     }
 }
 
@@ -160,46 +162,4 @@ fn validate_json_shape(
         }
     }
     Ok(())
-}
-
-fn checked_size(bytes: usize, maximum: usize) -> std::io::Result<usize> {
-    if bytes <= maximum {
-        Ok(bytes)
-    } else {
-        Err(std::io::Error::other(format!(
-            "JSON encoding exceeds the configured {maximum}-byte limit"
-        )))
-    }
-}
-
-pub(super) fn encoded_json_size_bounded<T: Serialize + ?Sized>(
-    value: &T,
-    maximum: usize,
-) -> serde_json::Result<usize> {
-    struct Counter {
-        bytes: usize,
-        maximum: usize,
-    }
-
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let next = self
-                .bytes
-                .checked_add(bytes.len())
-                .ok_or_else(|| std::io::Error::other("JSON size overflowed"))?;
-            self.bytes = checked_size(next, self.maximum)?;
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    rsi_counters::observe!(Serialization);
-    rsi_counters::observe!(Counting);
-    rsi_counters::observe!(Budgets);
-    let mut counter = Counter { bytes: 0, maximum };
-    serde_json::to_writer(&mut counter, value)?;
-    Ok(counter.bytes)
 }
