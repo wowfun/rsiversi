@@ -13,10 +13,10 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
     Result, Settings, SettingsAccess, SettingsAccessContract, SettingsContract,
-    SettingsDescription, SettingsDocument, SettingsError, SettingsLease, SettingsPage,
-    SettingsProvider, SettingsProviderContract, SettingsRegistration, SettingsScope,
-    SettingsScopeId, SettingsSection, SettingsSnapshot, SettingsSpec, SettingsVersion,
-    validate_namespace, validate_section, validate_settings_page,
+    SettingsDescription, SettingsDocument, SettingsError, SettingsLease, SettingsMetadata,
+    SettingsPage, SettingsProvider, SettingsProviderContract, SettingsRegistration, SettingsScope,
+    SettingsScopeId, SettingsSection, SettingsSnapshot, SettingsSpec, SettingsValidator,
+    SettingsVersion, validate_namespace, validate_settings_page,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -43,9 +43,17 @@ struct ServiceInner {
     namespaces: HashMap<String, NamespaceState>,
 }
 
+#[derive(Debug)]
+struct Declaration {
+    defaults: SettingsSection,
+    base: SettingsSection,
+    metadata: SettingsMetadata,
+    validator: Arc<dyn SettingsValidator>,
+}
+
 #[derive(Clone, Debug)]
 struct Reconciliation {
-    spec: Arc<SettingsSpec>,
+    spec: Arc<Declaration>,
     version: (u64, u64),
 }
 
@@ -167,7 +175,7 @@ struct NamespaceState {
     revision: u64,
     changes: Option<tokio::sync::watch::Sender<()>>,
     resolved: SettingsSection,
-    spec: Arc<SettingsSpec>,
+    spec: Arc<Declaration>,
     writing: bool,
     retiring: bool,
 }
@@ -451,14 +459,22 @@ impl Service {
         spec: SettingsSpec,
         private: bool,
     ) -> Result<SettingsRegistration> {
-        validate_spec(&spec)?;
+        let namespace = spec.namespace;
+        validate_namespace(&namespace)?;
+        let spec = Declaration {
+            defaults: spec.defaults.try_into()?,
+            base: spec.base.try_into()?,
+            metadata: spec.metadata,
+            validator: spec.validator,
+        };
+        spec.metadata.validate()?;
         let state = self
             .state
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        check_namespace_vacant(&state, &spec.namespace)?;
-        let raw = state.raw.get(&spec.namespace).cloned();
+        check_namespace_vacant(&state, &namespace)?;
+        let raw = state.raw.get(&namespace).cloned();
         drop(state);
         let resolved = resolve(&spec, raw.as_ref())?;
         let state = self
@@ -466,25 +482,17 @@ impl Service {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        check_namespace_vacant(&state, &spec.namespace)?;
-        if state.raw.get(&spec.namespace) != raw.as_ref() {
-            return Err(SettingsError::StaleRegistration(spec.namespace));
+        check_namespace_vacant(&state, &namespace)?;
+        if state.raw.get(&namespace) != raw.as_ref() {
+            return Err(SettingsError::StaleRegistration(namespace));
         }
-        self.publish_registration(Arc::new(spec), resolved, private, state)
+        self.publish_registration(namespace, Arc::new(spec), resolved, private, state)
     }
-}
 
-fn validate_spec(spec: &SettingsSpec) -> Result<()> {
-    validate_namespace(&spec.namespace)?;
-    validate_section(&spec.defaults)?;
-    validate_section(&spec.base)?;
-    spec.metadata.validate()
-}
-
-impl Service {
     fn publish_registration(
         &self,
-        spec: Arc<SettingsSpec>,
+        namespace: String,
+        spec: Arc<Declaration>,
         resolved: SettingsSection,
         private: bool,
         mut state: std::sync::MutexGuard<'_, ServiceInner>,
@@ -499,7 +507,6 @@ impl Service {
             SettingsError::Io(format!("settings registration entropy: {error}"))
         })?;
         let scope_id = SettingsScopeId::parse(hex::encode(entropy))?;
-        let namespace = spec.namespace.clone();
         state.namespaces.insert(
             namespace.clone(),
             NamespaceState {
@@ -793,21 +800,21 @@ fn active_entry_mut<'a>(
         .ok_or_else(|| SettingsError::StaleRegistration(namespace.to_owned()))
 }
 
-fn resolve(spec: &SettingsSpec, user: Option<&SettingsSection>) -> Result<SettingsSection> {
-    let mut inherited = spec.defaults.clone();
-    merge(&mut inherited, &spec.base);
-    let resolved = match user {
-        Some(value)
-            if !value.is_object()
-                || inherited.as_object().is_none_or(serde_json::Map::is_empty) =>
-        {
-            value.clone()
+fn resolve(spec: &Declaration, user: Option<&SettingsSection>) -> Result<SettingsSection> {
+    let mut shared = &spec.defaults;
+    let mut merged: Option<Value> = None;
+    for layer in std::iter::once(&spec.base).chain(user) {
+        let current = merged.as_ref().unwrap_or(shared);
+        if !layer.is_object() || current.as_object().is_none_or(serde_json::Map::is_empty) {
+            shared = layer;
+            merged = None;
+        } else if !layer.as_object().is_some_and(serde_json::Map::is_empty) {
+            merge(merged.get_or_insert_with(|| (**shared).clone()), layer);
         }
-        Some(value) => {
-            merge(&mut inherited, value);
-            SettingsSection::try_from(inherited)?
-        }
-        None => SettingsSection::try_from(inherited)?,
+    }
+    let resolved = match merged {
+        Some(value) => SettingsSection::try_from(value)?,
+        None => shared.clone(),
     };
     spec.validator.validate(&resolved)?;
     Ok(resolved)

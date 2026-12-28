@@ -200,6 +200,62 @@ async fn assert_user_projection(
 }
 
 #[tokio::test]
+async fn empty_object_edits_reuse_inherited_sections_without_skipping_validation() {
+    let (runtime, _, _) = memory_runtime(json!({})).await;
+    let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
+    for (defaults, base) in [
+        (json!({"model":"inherited"}), json!({})),
+        (json!({}), json!({"model":"inherited"})),
+        (json!(false), json!({"model":"inherited"})),
+    ] {
+        let registration = settings
+            .register(SettingsSpec {
+                defaults,
+                base,
+                ..spec()
+            })
+            .unwrap();
+        let before = registration.scope.get().unwrap();
+        let after = registration.scope.replace(0, json!({})).await.unwrap();
+        assert_eq!(after.revision, 1);
+        assert_eq!(after.value["model"], "inherited");
+        assert!(std::ptr::eq(
+            &raw const *before.value,
+            &raw const *after.value
+        ));
+        assert!(matches!(
+            registration.scope.replace(1, json!([])).await,
+            Err(SettingsError::InvalidInput(_))
+        ));
+        assert_eq!(registration.scope.get().unwrap(), after);
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn section_limit_applies_to_the_final_merge_after_user_replacements() {
+    let (runtime, _, _) = memory_runtime(json!({"agent":{"a":"short"}})).await;
+    let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
+    let half = "x".repeat(rsi_settings_protocol::MAXIMUM_SETTINGS_SECTION_BYTES / 2);
+    let registration = settings
+        .register(SettingsSpec {
+            defaults: json!({"model":"inherited","a":half}),
+            base: json!({"b":half}),
+            ..spec()
+        })
+        .unwrap();
+    let initial = registration.scope.get().unwrap();
+    assert_eq!(initial.value["a"], "short");
+    assert_eq!(initial.value["b"], half);
+    assert!(matches!(
+        registration.scope.replace(0, json!({})).await,
+        Err(SettingsError::InvalidInput(_))
+    ));
+    assert_eq!(registration.scope.get().unwrap(), initial);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
     let (runtime, provider, service) = memory_runtime(json!({
         "agent": {"model":"stored", "nested":{"user":true}}

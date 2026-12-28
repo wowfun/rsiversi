@@ -5,9 +5,11 @@ This ordinary plugin owns the active Settings namespace registry. It accepts one
 validates every namespace
 at registration, and resolves objects recursively in `defaults -> base -> user`
 order while arrays and scalar values replace as complete values.
-A raw section that replaces all inherited content can serve as the resolved
-value directly. Only a distinct merge needs its own byte check. The namespace
-validator still runs on the resolved value, including for field assignments
+Registration admits defaults and base under the section byte limit. The
+resolved value shares a single admitted section when upper layers replace
+all inherited content or add no object properties. Only a distinct final
+merge needs its own byte check. The namespace validator still runs on the
+resolved value, including for field assignments
 and [field resets](../protocol/README.md). A reset removes all named
 properties in the same user section transaction.
 Registration runs the namespace validator once per proposed value, outside the
