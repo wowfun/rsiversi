@@ -11084,6 +11084,8 @@ async function checkSettingsMarks(context, origin, locale) {
     const sibling=page.locator('[data-settings-tab="models"]');
     const builtin=tab.locator('[data-icon="settings"]');
     await builtin.waitFor();
+    assert.equal(await builtin.getAttribute("data-weight"),"medium");
+    assert.equal(await sibling.locator('[data-icon="models"]').getAttribute("data-weight"),"medium");
     const icons=page.locator('[data-slot="settings.section.icon"]');
     const register=()=>page.evaluate(()=>{
       const env=window.__E2E__;

@@ -147,7 +147,7 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
   assert.ok(regular.children.length > 0);
   assert.equal(regular.children.some(c => c.tagName === "use"), false);
 
-  for (const name of ["presets", "remote", "globe", "alert"]) {
+  for (const name of ["models", "presets", "remote", "globe", "alert"]) {
     const glyph = icon(doc, name);
     assert.equal(glyph.getAttribute("data-icon"), name);
     assert.equal(glyph.getAttribute("viewBox"), "0 0 16 16");

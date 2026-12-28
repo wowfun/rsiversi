@@ -369,7 +369,7 @@ export function createSettingsDialogController(
         tabBtn.tabIndex = -1;
         tabBtn.id = "rsi-settings-tab-" + tabsBarEl.childElementCount;
         tabBtn.dataset.settingsTab = section.id;
-        if (section.icon) tabBtn.append(icon(doc, section.icon));
+        if (section.icon) tabBtn.append(icon(doc, section.icon, "medium"));
         tabBtn.append(section.titleKey ? t(section.titleKey) : section.title ?? section.id);
         tabBtn.addEventListener("click", () => {
           if (section === activeTab || tabBtn.parentElement !== view?.tabsBarEl) return;

@@ -2995,6 +2995,9 @@ to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
 Focus reveals the tab in the rail. Programmatic navigation also reveals a
 new selection when focus remains elsewhere.
+Settings tabs use medium-weight section icons. The Models tab and the
+compact model picker share a database and gear outline. The picker
+uses regular weight alongside the other composer controls.
 On phones the settings navigation lays out cells horizontally with their section
 icons and full single-line labels (`min-width: 108px`, `4px` gap), scrolling
 horizontally so the next cell peeks past the viewport edge and reveals the

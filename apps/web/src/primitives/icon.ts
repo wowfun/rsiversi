@@ -282,10 +282,14 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     nodes: [shieldOutline, ["path", "M12 7v5m0 3v.1"]],
   },
   models: {
-    viewBox: "0 0 24 24",
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.3,
+    nonScaling: true,
     nodes: [
-      ["ellipse", 12, 5.5, 8, 3],
-      ["path", "M4 5.5v12c0 4 16 4 16 0v-12m-16 6c0 4 16 4 16 0"],
+      ["ellipse", 7, 4, 5.5, 2],
+      ["path", "M1.5 4v8c0 1.1 2.5 2 5.5 2h1.5M1.5 8c0 1.1 2.5 2 5.5 2h1.5M12.5 4v4"],
+      ["path", "M12.3 10h.6l.6 1h1.1l.3.5-.5.9.5.9-.3.5h-1.1l-.6 1h-.6l-.6-1h-1.1l-.3-.5.5-.9-.5-.9.3-.5h1.1Z"],
     ],
   },
   presets: {
