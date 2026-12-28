@@ -1,4 +1,4 @@
-import type { createDockStore } from "../../kernel/dockkit.ts";
+import type { ChatDockTab, createDockStore } from "../../kernel/dockkit.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
 import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
@@ -513,7 +513,7 @@ export function createSideChat(
     view: SessionViewController;
     agent?: Subagent;
     tree?: SubagentCatalog["byParent"];
-    syncTabs?: () => void;
+    syncTabs?: (ids: ReadonlySet<string>) => void;
   }>();
   const retained = new Set<string>();
   function open(
@@ -537,7 +537,7 @@ export function createSideChat(
   function close(id?: string) {
     if (id) {
       release(id);
-      dock.closeChatTabs(item => item.id === id);
+      dock.closeChatTabs(id);
     } else {
       for (const {view} of records.values()) view.dispose();
       records.clear();
@@ -565,16 +565,14 @@ export function createSideChat(
     const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, trail);
     const siblings = root && tree?.size === 1 ? tree.get(root) : undefined;
     if (trail && siblings) {
-      record.syncTabs = () => {
-        const {chatTabs} = dock.store.getSnapshot();
-        const covered = siblings.length <= chatTabs.length &&
-          siblings.every(sibling => chatTabs.some(chat => chat.id === sibling.sessionId));
+      record.syncTabs = ids => {
+        const covered = siblings.length <= ids.size && siblings.every(sibling => ids.has(sibling.sessionId));
         if (covered !== trail.hidden) {
           trail.hidden = covered;
           history.updateHeader();
         }
       };
-      record.syncTabs();
+      record.syncTabs(openChatIds());
     }
     return () => {
       delete record.syncTabs;
@@ -587,8 +585,16 @@ export function createSideChat(
       }
     };
   }
-  function syncTabs() {
-    for (const record of records.values()) record.syncTabs?.();
+  function openChatIds() {
+    const ids = new Set<string>();
+    for (const tab of dock.store.getSnapshot().chatTabs) ids.add(tab.id);
+    return ids;
   }
-  return {open, openSession, close, mountPane, release, syncTabs};
+  function syncTabs(previous: readonly ChatDockTab[]) {
+    if (!records.size) return;
+    const ids = openChatIds();
+    for (const tab of previous) if (!ids.has(tab.id)) release(tab.id);
+    for (const record of records.values()) record.syncTabs?.(ids);
+  }
+  return {open, openSession, close, mountPane, syncTabs};
 }

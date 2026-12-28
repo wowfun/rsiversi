@@ -269,15 +269,28 @@ function without<T>(items: readonly T[], remove: (item:T, index:number) => boole
   return kept;
 }
 
+function withoutIds<T extends {id:string}>(items: readonly T[], ids?: Set<string>) {
+  return ids ? without(items, item => ids.has(item.id)) : items;
+}
+
 function removeTabs(s: DockLayoutState, remove: (tab: RightDockTab, index:number) => boolean): DockLayoutState {
-  const remaining = without(s.openTabs,remove);
+  const removed: Partial<Record<"document" | "chat" | "browser", Set<string>>> = {};
+  const floats = s.floating.length ? new Set(s.floating.map(item => item.tab)) : undefined;
+  const remaining = without(s.openTabs, (tab, index) => {
+    if (!remove(tab,index)) return false;
+    floats?.delete(tab);
+    if (tab.kind === "document" || tab.kind === "browser" || tab.kind === "chat") {
+      (removed[tab.kind] ??= new Set()).add(tab.id);
+    }
+    return true;
+  });
   if (remaining === s.openTabs) return s;
-  const floating = without(s.floating,item => !remaining.includes(item.tab));
-  const documents = without(s.documents,doc => !remaining.some(tab => tab.kind === "document" && doc.id === tab.id));
-  const browserTabs = without(s.browserTabs,item => !remaining.some(tab => tab.kind === "browser" && item.id === tab.id));
-  const chatTabs = without(s.chatTabs,item => !remaining.some(tab => tab.kind === "chat" && item.id === tab.id));
+  const floating = floats && floats.size !== s.floating.length ? s.floating.filter(item => floats.has(item.tab)) : s.floating;
+  const documents = withoutIds(s.documents,removed.document);
+  const browserTabs = withoutIds(s.browserTabs,removed.browser);
+  const chatTabs = withoutIds(s.chatTabs,removed.chat);
   const secondary = s.secondaryTab && remaining.includes(s.secondaryTab) ? s.secondaryTab : null;
-  const candidates = remaining.filter(tab => tab !== secondary && !floating.some(item => item.tab === tab));
+  const candidates = secondary || floats ? remaining.filter(tab => tab !== secondary && !floats?.has(tab)) : remaining;
   const rightTab = candidates.includes(s.rightTab) ? s.rightTab :
     candidates[Math.min(s.openTabs.indexOf(s.rightTab), candidates.length - 1)] ?? secondary ?? DEFAULT_RIGHT_DOCK_TAB;
   const empty = !remaining.includes(rightTab);
@@ -595,8 +608,8 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         return {...next,chatTabs:prior ? s.chatTabs.with(idx,chat) : [...s.chatTabs,chat]};
       });
     },
-    closeChatTabs:(predicate?:(chat:ChatDockTab) => boolean) => change(s => removeTabs(s,tab =>
-      tab.kind === "chat" && s.chatTabs.some(chat => chat.id === tab.id && (!predicate || predicate(chat))))),
+    closeChatTabs:(id?:string) => change(s => removeTabs(s,tab =>
+      tab.kind === "chat" && (id === undefined || tab.id === id))),
     openInSplit:(tab:RightDockTab) => change(s => place(s,tab,{split:true}),true),
     toggleSplit:() => change(s => {
       if (s.secondaryTab) return {...s, secondaryTab:null};

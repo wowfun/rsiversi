@@ -716,8 +716,7 @@ export function mountWorkbenchApp(
         return;
       }
       if (!dock.store.getSnapshot().chatTabs.length) return;
-      if (id) dock.closeChatTabs(item => item.id === id);
-      else dock.closeChatTabs();
+      dock.closeChatTabs(id);
     },
     mountPane(host: HTMLElement, id: string): () => void {
       if (realSideChat) return realSideChat.mountPane(host, id);
@@ -5936,12 +5935,7 @@ export function mountWorkbenchApp(
     if (primaryChanged || tabsChanged) clearChoices();
     if (compactChanged || next.rightOpen !== previous.rightOpen) syncHeaderEdges(next);
     if (slots.activeSessionId !== observedModel.activeSessionId) return;
-    if (next.chatTabs !== previous.chatTabs) {
-      for (const chat of previous.chatTabs) {
-        if (!next.chatTabs.some(item => item.id === chat.id)) realSideChat?.release(chat.id);
-      }
-      realSideChat?.syncTabs();
-    }
+    if (next.chatTabs !== previous.chatTabs) realSideChat?.syncTabs(previous.chatTabs);
 
     const hidden = !panelArea.hidden || (!next.rightOpen && !next.floating.length && !next.eagerTab);
     if (hidden !== rightAside.hidden || (!hidden && !dockTabs && !rightbar?.covered)) {

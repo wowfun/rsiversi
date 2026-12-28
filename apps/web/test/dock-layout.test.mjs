@@ -53,6 +53,37 @@ test("dockkit_undo_redo_is_geometry_only",t => {
   assert(!JSON.stringify(saved.read()).includes("Private"));
 });
 
+test("single and bulk close keep independent tabs with the same ID and preserve pane identity", () => {
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  const id = dock.openBrowserTab();
+  const browser = state().rightTab;
+  const doc = {id,type:"plan",seq:1};
+  dock.openDocument(doc);
+  const document = state().rightTab;
+  dock.openChatTab({id,title:"Sibling"});
+  dock.openChatTab({id:"peer",title:"Peer"});
+  const peer = state().rightTab;
+  dock.selectRightTab(review);
+  const original = state();
+  dock.closeTab(review);
+  assert.equal(state().documents, original.documents);
+  assert.equal(state().browserTabs, original.browserTabs);
+  assert.equal(state().chatTabs, original.chatTabs);
+  dock.closeChatTabs(id);
+  assert.deepEqual(state().openTabs,[browser,document,peer]);
+  assert.deepEqual(state().chatTabs.map(chat=>chat.id),["peer"]);
+  assert.equal(state().documents, original.documents);
+  assert.equal(state().browserTabs, original.browserTabs);
+  dock.closeChatTabs(id);
+  assert.deepEqual(state().openTabs,[browser,document,peer]);
+  dock.closeTabsToRight(browser);
+  assert.deepEqual(state().openTabs,[browser]);
+  assert.equal(state().browserTabs, original.browserTabs);
+  assert.deepEqual(state().documents,[]);
+  assert.deepEqual(state().chatTabs,[]);
+});
+
 test("dockkit_revoked_target_cannot_resurrect",t => {
   const saved = storage(t);
   const dock = createDockStore();

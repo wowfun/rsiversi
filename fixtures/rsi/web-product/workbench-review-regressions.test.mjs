@@ -21964,7 +21964,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     assert(await helpful.evaluate(el => el === document.activeElement));
     assert.deepEqual(await ratings(),[["sess_child_1",2]]);
     if (compact) await page.setViewportSize({width:390,height:844});
-    await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs(tab => tab.id === "second"));
+    await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs("second"));
     if (!compact) {
       const split = page.locator('[data-dock-action="split"]');
       await split.click();

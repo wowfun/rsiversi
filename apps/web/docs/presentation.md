@@ -84,6 +84,9 @@ filename. For same-named files, include the shortest distinguishing
 suffix of whole workspace-relative directories. A root file keeps its
 bare name. Compare each matching path from the end once, including
 when directories share a long suffix.
+Closing a tab removes metadata for its kind and ID. Documents, browsers
+and side chats may share an ID without affecting each other. Bulk close
+keeps both surviving tab order and the unrelated pane collections intact.
 The preview header shows the workspace-relative path with subdued
 directories and keeps its trailing components visible when space is tight.
 Its tooltip retains the complete relative path. Removing the selected plugin tab keeps a neighboring tab
