@@ -32,8 +32,11 @@ Compilation checks literal configuration before encoding it for source identity.
 Enabled siblings share their ordered ancestor IDs and declarations. Resolution
 checks a group's nominal isolation keys on first entering its enabled subtree.
 The binding pass keeps the current ancestor path, releasing each group as
-it leaves that subtree. Only effective bindings and stable positions survive
-that pass. A leaf and its resolved factory are shared with active membership
+it leaves that subtree. One index maps each instance to its position and
+effective bindings in the ordered target. Comparison, restart checks and
+convergence use that same index. Positions still occupied after failed
+compensation remain reusable without adding those members to the accepted
+target. A leaf and its resolved factory are shared with active membership
 and compensation without separate copies of provenance or update policy.
 Compensation reconstructs surviving leaves from their retained effective bindings,
 including leaves from a failed replacement whose markers the accepted resolver

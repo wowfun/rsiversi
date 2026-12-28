@@ -829,6 +829,17 @@ async fn restart_required_leaves_can_reorder_without_preparing_or_changing_gener
     ));
     assert_eq!(runtime.snapshot().fibers, original);
     assert_eq!(starts.load(Ordering::SeqCst), 2);
+    // An insertion or deletion is a restart change even when another
+    // instance takes the same ordinal and the remaining entries match.
+    for entries in [&[("a", 0)][..], &[("b", 0), ("c", 0), ("a", 0)]] {
+        write_ordered(&path, entries);
+        assert!(matches!(
+            control.reload().await.unwrap(),
+            ReloadOutcome::RestartRequired(_)
+        ));
+        assert_eq!(runtime.snapshot().fibers, original);
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+    }
     write_ordered(&path, &[("b", 1), ("a", 0)]);
     assert!(matches!(
         control.reload().await.unwrap(),

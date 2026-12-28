@@ -38,6 +38,7 @@ use rsi_meta::{
     MetaError, PendingReport, PluginFactory, PluginId, PreparedActivation, PreparedPlugin,
     ResolvedFactory, Runtime, UpdateMode,
 };
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -673,13 +674,13 @@ async fn mount_generation(
     if let Err(error) = publish_order(&candidate) {
         return rollback_generation(handle, error).await;
     }
-    for (index, (bound, proof)) in candidate.leaves.into_iter().zip(prepared).enumerate() {
+    for (index, (bound, proof)) in candidate.contexts.into_iter().zip(prepared).enumerate() {
         let leaf_target = candidate.target.leaves[index].clone();
         if cancellation.is_cancelled() {
             return rollback_generation(handle, ProfileError::Meta(MetaError::Cancelled)).await;
         }
         let outcome = {
-            let application = bound.context.apply_prepared(proof);
+            let application = bound.apply_prepared(proof);
             tokio::pin!(application);
             tokio::select! {
                 biased;
@@ -776,13 +777,13 @@ struct PreparedTarget {
 struct BoundTarget {
     parent: Context,
     target: Arc<ResolvedTarget>,
-    leaves: Vec<BoundLeaf>,
+    contexts: Vec<Context>,
 }
 
 impl BoundTarget {
     fn keeps(&self, active: &ActiveLeaf, index: usize) -> bool {
         resolved_leaf_equal(&active.resolved, &self.target.leaves[index])
-            && active.bindings == self.leaves[index].bindings
+            && active.bindings == self.target.bindings.effective[index]
             && matches!(
                 active.changes.borrow().state,
                 FiberState::Active | FiberState::Pending(_) | FiberState::Loading
@@ -798,20 +799,15 @@ struct RollbackTarget {
     diagnostic: Option<String>,
 }
 
-struct BoundLeaf {
-    context: Context,
-    bindings: EffectiveBindings,
-}
-
-impl BoundLeaf {
-    async fn activate(&self, resolved: &ResolvedLeaf, notify: &Arc<Notify>) -> Result<FiberHandle> {
-        let prepared = prepare_leaf(resolved, self.context.runtime(), None).await?;
-        self.context
+impl ResolvedLeaf {
+    async fn activate(&self, context: &Context, notify: &Arc<Notify>) -> Result<FiberHandle> {
+        let prepared = prepare_leaf(self, context.runtime(), None).await?;
+        context
             .apply_prepared(prepared.notify_on_change(notify))
             .await
             .map_err(|error| {
                 ProfileFailureKind::with_diagnostic(error, |reason| ProfileError::Application {
-                    instance: resolved.candidate.id().clone(),
+                    instance: self.candidate.id().clone(),
                     reason,
                 })
             })
@@ -1165,11 +1161,10 @@ impl Controller {
         // Reordering must address their occupied Runtime positions, not new ones.
         for leaf in &state.active {
             let id = leaf.resolved.candidate.id();
-            if previous.bindings.positions.get(id) != Some(&leaf.position) {
+            if previous.bindings.position(id) != Some(&leaf.position) {
                 Arc::make_mut(&mut previous)
                     .bindings
-                    .positions
-                    .insert(id.clone(), leaf.position.clone());
+                    .occupy(id, leaf.position.clone());
             }
         }
         self.refresh_members(state);
@@ -1185,10 +1180,10 @@ impl Controller {
                 source: prior.source.clone(),
                 leaves: Vec::with_capacity(state.active.len()),
                 status: prior.status.clone(),
-                bindings: BindingSnapshot {
-                    namespace: prior.bindings.namespace.clone(),
-                    ..BindingSnapshot::default()
-                },
+                bindings: BindingSnapshot::new(
+                    prior.bindings.namespace.clone(),
+                    state.active.len(),
+                ),
             };
             for leaf in &state.active {
                 if matches!(
@@ -1198,14 +1193,11 @@ impl Controller {
                     continue;
                 }
                 previous.leaves.push(leaf.resolved.clone());
-                previous
-                    .bindings
-                    .positions
-                    .insert(leaf.resolved.candidate.id().clone(), leaf.position.clone());
-                previous
-                    .bindings
-                    .effective
-                    .insert(leaf.resolved.candidate.id().clone(), leaf.bindings.clone());
+                previous.bindings.push(
+                    leaf.resolved.candidate.id(),
+                    leaf.position.clone(),
+                    leaf.bindings.clone(),
+                );
             }
             (
                 previous,
@@ -1215,25 +1207,19 @@ impl Controller {
                 state.watch_plan.clone(),
             )
         };
-        let leaves = previous
-            .leaves
+        let contexts = previous
+            .bindings
+            .positions
             .iter()
-            .map(|leaf| {
-                let id = leaf.candidate.id();
-                let bindings = previous.bindings.effective[id].clone();
-                Ok(BoundLeaf {
-                    context: bindings::apply(
-                        context.with_child_position(&previous.bindings.positions[id])?,
-                        &bindings,
-                    )?,
-                    bindings,
-                })
+            .zip(&previous.bindings.effective)
+            .map(|(position, bindings)| {
+                bindings::apply(context.with_child_position(position)?, bindings)
             })
             .collect::<Result<Vec<_>>>()?;
         let bound = BoundTarget {
             parent: context.clone(),
             target: Arc::new(previous),
-            leaves,
+            contexts,
         };
         Ok(RollbackTarget {
             bound,
@@ -1251,17 +1237,7 @@ impl Controller {
         keep_successful: bool,
     ) -> std::result::Result<(), ConvergenceFailure> {
         let mut failure = None;
-        let wanted = if active.is_empty() {
-            BTreeMap::new()
-        } else {
-            candidate
-                .target
-                .leaves
-                .iter()
-                .enumerate()
-                .map(|(index, leaf)| (leaf.candidate.id(), index))
-                .collect()
-        };
+        let wanted = &candidate.target.bindings.index;
         for index in (0..active.len()).rev() {
             let retained = wanted
                 .get(active[index].resolved.candidate.id())
@@ -1289,11 +1265,9 @@ impl Controller {
         publish_order(candidate)?;
         active.sort_by_key(|leaf| wanted[leaf.resolved.candidate.id()]);
         for leaf in active.iter_mut() {
-            debug_assert_eq!(
-                leaf.position,
-                candidate.target.bindings.positions[leaf.resolved.candidate.id()]
-            );
-            leaf.resolved = candidate.target.leaves[wanted[leaf.resolved.candidate.id()]].clone();
+            let index = wanted[leaf.resolved.candidate.id()];
+            debug_assert_eq!(leaf.position, candidate.target.bindings.positions[index]);
+            leaf.resolved = candidate.target.leaves[index].clone();
         }
         // The ordered retained subsequence is extended one leaf at a time. No
         // preparation proof or Fiber admission is reserved for a second graph.
@@ -1307,8 +1281,8 @@ impl Controller {
                 position += 1;
                 continue;
             }
-            let handle = match candidate.leaves[index]
-                .activate(resolved, &self.member_changed)
+            let handle = match resolved
+                .activate(&candidate.contexts[index], &self.member_changed)
                 .await
             {
                 Ok(handle) => handle,
@@ -1324,10 +1298,10 @@ impl Controller {
                 position,
                 ActiveLeaf {
                     changes,
-                    position: candidate.target.bindings.positions[resolved.candidate.id()].clone(),
+                    position: candidate.target.bindings.positions[index].clone(),
                     resolved: resolved.clone(),
                     handle,
-                    bindings: candidate.leaves[index].bindings.clone(),
+                    bindings: candidate.target.bindings.effective[index].clone(),
                 },
             );
             position += 1;
@@ -2000,11 +1974,8 @@ fn bind_resolved_target(
     previous: &BindingSnapshot,
 ) -> Result<BoundTarget> {
     let namespace = Namespace::select(base, previous)?;
-    let mut snapshot = BindingSnapshot {
-        namespace: Some(namespace.clone()),
-        ..BindingSnapshot::default()
-    };
-    let mut leaves = Vec::with_capacity(target.leaves.len());
+    let mut snapshot = BindingSnapshot::new(Some(namespace.clone()), target.leaves.len());
+    let mut contexts = Vec::with_capacity(target.leaves.len());
     let mut path: Vec<EffectiveBindings> = Vec::new();
     let mut previous_groups: &[String] = &[];
     let empty = EffectiveBindings::default();
@@ -2027,44 +1998,37 @@ fn bind_resolved_target(
         }
         previous_groups = groups;
         let id = leaf.candidate.id();
-        let (position, context) = match previous.positions.get(id) {
+        let (position, context) = match previous.position(id) {
             Some(position) => (position.clone(), base.with_child_position(position)?),
             None => base.reserve_child_context()?,
         };
         let context = bindings::apply(context, &effective)?;
-        snapshot.positions.insert(id.clone(), position);
-        snapshot.effective.insert(id.clone(), effective.clone());
-        leaves.push(BoundLeaf {
-            context,
-            bindings: effective,
-        });
+        snapshot.push(id, position, effective);
+        contexts.push(context);
     }
     target.bindings = snapshot;
     Ok(BoundTarget {
         parent: base.clone(),
         target: Arc::new(target),
-        leaves,
+        contexts,
     })
 }
 
 fn publish_order(target: &BoundTarget) -> Result<()> {
-    let positions = target
-        .target
-        .leaves
-        .iter()
-        .map(|leaf| target.target.bindings.positions[leaf.candidate.id()].clone())
-        .collect::<Vec<_>>();
-    target.parent.reorder_children(&positions)?;
+    target
+        .parent
+        .reorder_children(&target.target.bindings.positions)?;
     Ok(())
 }
 
 fn semantic_equal(left: &ResolvedTarget, right: &ResolvedTarget) -> bool {
     left.leaves.len() == right.leaves.len()
-        && left.leaves.iter().zip(&right.leaves).all(|(a, b)| {
-            resolved_leaf_equal(a, b)
-                && left.bindings.effective.get(a.candidate.id())
-                    == right.bindings.effective.get(b.candidate.id())
-        })
+        && left
+            .leaves
+            .iter()
+            .zip(&right.leaves)
+            .all(|(a, b)| resolved_leaf_equal(a, b))
+        && left.bindings.effective == right.bindings.effective
 }
 
 fn resolved_leaf_equal(left: &ResolvedLeaf, right: &ResolvedLeaf) -> bool {
@@ -2075,30 +2039,21 @@ fn resolved_leaf_equal(left: &ResolvedLeaf, right: &ResolvedLeaf) -> bool {
 }
 
 fn restart_required(left: &ResolvedTarget, right: &ResolvedTarget) -> bool {
-    let old = left
-        .leaves
-        .iter()
-        .map(|leaf| (leaf.candidate.id(), leaf))
-        .collect::<BTreeMap<_, _>>();
-    let new = right
-        .leaves
-        .iter()
-        .map(|leaf| (leaf.candidate.id(), leaf))
-        .collect::<BTreeMap<_, _>>();
-    let unchanged = |a: &ResolvedLeaf, b: &ResolvedLeaf| {
-        resolved_leaf_equal(a, b)
-            && left.bindings.effective.get(a.candidate.id())
-                == right.bindings.effective.get(b.candidate.id())
-    };
-    old.iter().any(|(id, leaf)| {
-        leaf.factory.update_mode() == UpdateMode::RestartRequired
-            && new.get(id).is_none_or(|next| !unchanged(leaf, next))
-    }) || new.iter().any(|(id, leaf)| {
-        leaf.factory.update_mode() == UpdateMode::RestartRequired
-            && old
-                .get(id)
-                .is_none_or(|previous| !unchanged(previous, leaf))
-    })
+    fn changed(from: &ResolvedTarget, to: &ResolvedTarget) -> bool {
+        from.leaves.iter().enumerate().any(|(i, leaf)| {
+            if leaf.factory.update_mode() != UpdateMode::RestartRequired {
+                return false;
+            }
+            let Some(&j) = to.bindings.index.get(leaf.candidate.id()) else {
+                return true;
+            };
+            to.leaves.get(j).is_none_or(|other| {
+                !resolved_leaf_equal(leaf, other)
+                    || from.bindings.effective[i] != to.bindings.effective[j]
+            })
+        })
+    }
+    changed(left, right) || changed(right, left)
 }
 
 fn settled_failure(instance: &rsi_meta::InstanceId, state: &FiberState) -> Option<String> {

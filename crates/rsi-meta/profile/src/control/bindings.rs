@@ -42,8 +42,46 @@ pub(super) type EffectiveBindings = Arc<BindingMap>;
 #[derive(Clone, Debug, Default)]
 pub(super) struct BindingSnapshot {
     pub(super) namespace: Option<Arc<Namespace>>,
-    pub(super) effective: BTreeMap<InstanceId, EffectiveBindings>,
-    pub(super) positions: BTreeMap<InstanceId, ChildPosition>,
+    pub(super) index: BTreeMap<InstanceId, usize>,
+    pub(super) positions: Vec<ChildPosition>,
+    pub(super) effective: Vec<EffectiveBindings>,
+}
+
+impl BindingSnapshot {
+    pub(super) fn new(namespace: Option<Arc<Namespace>>, count: usize) -> Self {
+        Self {
+            namespace,
+            index: BTreeMap::new(),
+            positions: Vec::with_capacity(count),
+            effective: Vec::with_capacity(count),
+        }
+    }
+
+    pub(super) fn push(
+        &mut self,
+        id: &InstanceId,
+        position: ChildPosition,
+        effective: EffectiveBindings,
+    ) {
+        self.index.insert(id.clone(), self.positions.len());
+        self.positions.push(position);
+        self.effective.push(effective);
+    }
+
+    pub(super) fn position(&self, id: &InstanceId) -> Option<&ChildPosition> {
+        self.index.get(id).map(|&i| &self.positions[i])
+    }
+
+    // The temporary reload base also covers positions held by surviving
+    // children outside the accepted target. They have no accepted leaf.
+    pub(super) fn occupy(&mut self, id: &InstanceId, position: ChildPosition) {
+        if let Some(&i) = self.index.get(id) {
+            self.positions[i] = position;
+        } else {
+            self.index.insert(id.clone(), self.positions.len());
+            self.positions.push(position);
+        }
+    }
 }
 
 impl Namespace {
