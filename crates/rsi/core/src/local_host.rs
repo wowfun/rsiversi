@@ -503,7 +503,7 @@ impl StandardServiceDaemon {
         parent: Option<&rsi_meta::Context>,
     ) -> crate::Result<Self> {
         let launch_key = composition
-            .host_launch_key(host_profile)?
+            .daemon_launch_key(host_profile)?
             .as_str()
             .to_owned();
         let paths = ServiceHostPaths::from_host_paths(composition.paths()).map_err(host_error)?;

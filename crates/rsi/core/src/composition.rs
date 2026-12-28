@@ -1262,6 +1262,23 @@ impl StandardComposition {
         self.host_identity(profile, &service)
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn daemon_launch_key(
+        &self,
+        profile: &HostProfileDocument,
+    ) -> crate::Result<HostLaunchKey> {
+        // Unix stages only after preflighting the actual daemon program. With
+        // no shared overlay, calculating the key needs only its declarations.
+        #[cfg(target_os = "linux")]
+        if profile.path.is_none() && self.addons().self_contained_service_entries() {
+            let shared = self
+                .linked_service(None)
+                .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
+            return self.host_identity(profile, &shared);
+        }
+        self.host_launch_key(profile)
+    }
+
     fn host_identity(
         &self,
         profile: &HostProfileDocument,
@@ -2830,6 +2847,7 @@ mod tests {
         let launch = composition.host_launch_key(&profile).unwrap();
         let preview = composition.preview_host(&profile).unwrap();
         assert_eq!(launch, preview.launch_key);
+        assert_eq!(launch, composition.daemon_launch_key(&profile).unwrap());
         assert!(
             preview
                 .factories
@@ -2837,6 +2855,81 @@ mod tests {
                 .any(|entry| entry.plugin == SESSION_FACTORY)
         );
         assert!(root.read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn daemon_key_leaves_native_selection_to_preflight_and_rejects_daemon_only_overlays() {
+        use rsi_meta_profile::{ProfilePatch, ProfileStep};
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let paths = HostPaths::new(
+            root.join("config"),
+            root.join("data"),
+            root.join("state"),
+            root.join("cache"),
+            root.join("tmp"),
+        )
+        .unwrap();
+        let apps = crate::ApplicationCatalogMetadata::default();
+        let profile = crate::ProfileCatalog::new(paths.clone(), apps.clone())
+            .host(&crate::HostProfileId::new("standard").unwrap())
+            .unwrap();
+        let base = StandardComposition::new(paths.clone(), BTreeMap::new(), None, apps);
+        let extend = |fragment| {
+            let mut builder = StandardAddonBuilder::new("fixture.addon");
+            builder
+                .register_linked(
+                    "fixture.service",
+                    "1",
+                    UpdateMode::Replayable,
+                    Arc::new(SessionJobsFinalizerFactory),
+                )
+                .unwrap();
+            builder.register_fragment(fragment).unwrap();
+            base.clone()
+                .with_addons(StandardAddonSet::new([builder.build().unwrap()]).unwrap())
+        };
+        for fragment in [
+            ProfileFragment::new(
+                "direct",
+                [ProfileEntry::new(
+                    "fixture.owner",
+                    "rsi.service.management",
+                    Value::Null,
+                )],
+            ),
+            ProfileFragment::program(
+                "patch",
+                [ProfileStep::Patch(ProfilePatch::SetEnabled {
+                    target: "rsi.service.management".into(),
+                    enabled: false,
+                })],
+            ),
+        ] {
+            let app = extend(fragment);
+            assert!(app.daemon_launch_key(&profile).is_err());
+        }
+        let app = extend(ProfileFragment::new(
+            "owned",
+            [ProfileEntry::new(
+                "fixture.owner",
+                "fixture.service",
+                Value::Null,
+            )],
+        ));
+        let expected = app.preview_host(&profile).unwrap().launch_key;
+        fs::create_dir(paths.config()).unwrap();
+        let invalid = paths.config().join("native-addons");
+        fs::write(&invalid, b"not a directory").unwrap();
+        assert_eq!(app.daemon_launch_key(&profile).unwrap(), expected);
+        assert!(
+            app.preflight_service(crate::service_program(&profile), Some(expected.as_str()))
+                .is_err()
+        );
+        assert_eq!(fs::read(invalid).unwrap(), b"not a directory");
+        assert!(!paths.data().exists());
+        assert!(!paths.cache().exists());
     }
 
     #[test]

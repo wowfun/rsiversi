@@ -503,6 +503,28 @@ impl StandardAddonSet {
         self.0.members.iter().map(|addon| addon.0.as_ref())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn self_contained_service_entries(&self) -> bool {
+        self.declarations().all(|addon| {
+            addon.fragments.iter().all(|(scope, fragment)| {
+                if *scope != AddonScope::Service {
+                    return true;
+                }
+                // Programmable fragments expose no flat entries. Their patches
+                // must resolve against the shared catalog before adding the daemon.
+                let entries = fragment.entries();
+                !entries.is_empty()
+                    && entries.iter().all(|entry| {
+                        rsi_counters::observe!(Verification);
+                        addon
+                            .factories
+                            .get(entry.plugin().as_str())
+                            .is_some_and(|factory| factory.scope == AddonScope::Service)
+                    })
+            })
+        })
+    }
+
     #[cfg(unix)]
     pub(crate) fn same_generation(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

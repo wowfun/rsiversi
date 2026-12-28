@@ -651,11 +651,19 @@ select another declared builder. Missing or conflicting selections fail before
 the Agent generation becomes current.
 Declaring a resolved factory borrows its identity for the [Host check](../../rsi-host/README.md#frozen-inputs).
 Reserving client IDs reads the [domain declarations](../client-composition/README.md).
-A Service launch computes its key from the same linked Host that preflight
-accepted. The Inspector and name reservations borrow that assembly. Only an
-explicit preview collects the full descriptions for its caller.
-When starting a Service, preflight also supplies the exact linked names
-reserved for native selection, including daemon-only plugins. An embedded
+The launch key identifies the shared linked Host. Linux daemon startup
+with the built-in root and self-contained linked leaves computes that
+identity from declarations alone. The daemon checks the complete program
+once before staging, including its ACP and management owners.
+File roots, programmable add-on fragments and references outside the
+declaring add-on must pass shared preflight first, so a daemon-only name
+cannot make a shared program valid. SDK attachment checks the shared
+program before selecting a running owner.
+
+The Inspector and name reservations borrow the linked assembly. Only an
+explicit preview collects the full descriptions for its caller. Service
+preflight supplies the exact linked names reserved for native selection,
+including daemon-only plugins. An embedded
 Service with an already staged catalog uses its accepted Host after Base
 storage admission. A newly staged generation still gets a new Host.
 Application staging combines its own plugin names with the linked Service
