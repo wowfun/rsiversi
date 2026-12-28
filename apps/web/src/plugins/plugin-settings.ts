@@ -5,18 +5,15 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
-import { isModelRef, modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
+import { changeSettings, isModelRef, modelRouteKey, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import {
-  changeSettings,
   credentialEditor,
   describeSettings,
   mountAccount,
   readRetrievalProviders,
-  resetSettingField,
   settingsError,
-  type Configuration,
   type RetrievalProviderInfo,
 } from "./plugin-configuration.ts";
 
@@ -662,7 +659,7 @@ function options(
     const finish = beginRequest(scalar ?? (fieldName === "default_model" ? defaultModelSelect : allowPolicySelect));
     notice.textContent = t("pluginSettings.saving");
     try {
-      const snapshot = await resetSettingField<Fields>(mux, namespace, accepted, fieldName, signal);
+      const snapshot = await changeSettings<Fields>(mux, namespace, accepted, {fields:[fieldName]}, signal);
       if (signal.aborted) return;
       accepted = snapshot;
       overridden.delete(fieldName);
@@ -733,16 +730,16 @@ function options(
       let current = accepted;
       const setKeys = Object.keys(setFields);
       if (setKeys.length > 0) {
-        current = await changeSettings<Fields>(mux, namespace, current, setFields, signal);
+        current = await changeSettings<Fields>(mux, namespace, current, {fields:setFields}, signal);
         if (signal.aborted) return;
         accepted = current;
         for (const key of setKeys) overridden.add(key);
       }
-      for (const fieldName of resetFields) {
-        current = await resetSettingField<Fields>(mux, namespace, current, fieldName, signal);
+      if (resetFields.length) {
+        current = await changeSettings<Fields>(mux, namespace, current, {fields:resetFields}, signal);
         if (signal.aborted) return;
         accepted = current;
-        overridden.delete(fieldName);
+        for (const fieldName of resetFields) overridden.delete(fieldName);
       }
       show(current);
       notice.textContent = t("pluginSettings.saved");

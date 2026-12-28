@@ -20,8 +20,8 @@ pub enum Operation {
     Replace,
     /// Set individual top-level fields.
     SetFields,
-    /// Restore inheritance for a single user override.
-    ResetField,
+    /// Restore inheritance for the named user overrides.
+    ResetFields,
     /// Clear operation.
     Clear,
 }
@@ -34,7 +34,7 @@ impl Operation {
         Self::Observe,
         Self::Replace,
         Self::SetFields,
-        Self::ResetField,
+        Self::ResetFields,
         Self::Clear,
     ];
     /// Local request and response policy for this operation.
@@ -49,7 +49,7 @@ impl Operation {
             Self::Observe => ("observe", OperationEffect::Read),
             Self::Replace => ("replace", OperationEffect::Mutation),
             Self::SetFields => ("set_fields", OperationEffect::Mutation),
-            Self::ResetField => ("reset_field", OperationEffect::Mutation),
+            Self::ResetFields => ("reset_fields", OperationEffect::Mutation),
             Self::Clear => ("clear", OperationEffect::Mutation),
         };
         OperationSpec {
@@ -114,10 +114,10 @@ pub(crate) struct SetFields {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ResetField {
+pub(crate) struct ResetFields {
     pub namespace: String,
     pub expected: SettingsVersion,
-    pub field: String,
+    pub fields: Vec<String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -208,7 +208,7 @@ mod tests {
         for operation in [
             Operation::Replace,
             Operation::SetFields,
-            Operation::ResetField,
+            Operation::ResetFields,
             Operation::Clear,
         ] {
             assert_eq!(

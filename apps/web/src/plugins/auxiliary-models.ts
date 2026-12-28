@@ -1,9 +1,9 @@
 import { t } from "../kernel/i18n.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import { modelDisplayName, modelRouteKey, SETTINGS_API, type ModelRefWire, type SettingsVersionWire } from "../models/setup-store.ts";
-import { modelOption, selectedModel } from "./model-option.ts";
-import { describeSettings, settingsError, type Configuration } from "./plugin-configuration.ts";
+import { changeSettings, modelDisplayName, modelRouteKey, type ModelRefWire, type SettingsVersionWire } from "../models/setup-store.ts";
+import { modelOption, selectedModel, selectSavedValue } from "./model-option.ts";
+import { describeSettings, settingsError } from "./plugin-configuration.ts";
 
 const namespace = "rsi.auxiliary-models";
 const tasks = {
@@ -84,10 +84,9 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
     reload.disabled = busy;
   }
 
-  function option(select:HTMLSelectElement, key:string, label:string, disabled = false) {
+  function option(select:HTMLSelectElement, key:string, label:string) {
     const item = element("option",label);
     item.value = key;
-    item.disabled = disabled;
     select.append(item);
   }
 
@@ -106,17 +105,11 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
       for (const item of catalog.configuredModels) {
         model.append(modelOption(doc,item,modelDisplayName(catalog.modelDisplayNames,item)));
       }
-    } else if (model.lastElementChild?.hasAttribute("disabled")) {
-      model.lastElementChild.remove();
     }
     const choice = task ? saved[task] : saved;
     const route = choice?.model ?? fallback;
     const key = typeof route === "string" ? route : modelRouteKey(route);
-    model.value = key;
-    if (model.selectedIndex < 0) {
-      option(model,key,t("auxiliary.unavailable",{value:key}),true);
-      model.value = key;
-    }
+    selectSavedValue(model,key);
     if (titles) titles.checked = saved.generate_titles ?? true;
     const target = route === "auxiliary" ? saved.model : route;
     const preview = !target || target === "primary" ? catalog.defaultModel : target;
@@ -130,8 +123,7 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
     option(effort,"",inherited && levels.includes(inherited)
       ? t("auxiliary.inherited",{value:inherited}) : t("composer.effort.default"));
     for (const level of levels) option(effort,level,level);
-    if (current && !levels.includes(current)) option(effort,current,t("auxiliary.unavailable",{value:current}),true);
-    effort.value = current;
+    selectSavedValue(effort,current);
     syncControls();
     if (preview && !description && catalog.configuredModels.some(item => modelRouteKey(item) === previewKey)) {
       void setup.describeModel(preview);
@@ -171,15 +163,12 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
     for (const key of Object.keys(patch) as (keyof Preferences)[]) {
       if (patch[key] === undefined) delete next[key];
     }
-    const value = Object.keys(next).length ? next : undefined;
-    const method = value ? "replace" : "clear";
+    const edit = Object.keys(next).length ? {value:next} : "clear";
     busy = true;
     syncControls();
     notice.textContent = t("pluginSettings.saving");
     try {
-      const {scope_id,revision} = await mux.call<Configuration<Preferences>>(
-        `/api/v2/${SETTINGS_API}/settings/${method}/1/mutation`,
-        value ? {namespace,expected:version,value} : {namespace,expected:version}, signal);
+      const {scope_id,revision} = await changeSettings<Preferences>(mux, namespace, version, edit, signal);
       if (signal.aborted) return;
       version = {scope_id,revision};
       saved = next;

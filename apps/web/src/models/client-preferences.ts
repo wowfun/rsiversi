@@ -3,7 +3,7 @@ import { t, type LocaleCode } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { createStore } from "../kernel/store.ts";
 import { defaultAppearance, fontSizeRoles, type Appearance } from "../kernel/theme.ts";
-import { SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
+import { changeSettings, SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
 
 export type ComposerKeys = {submit_key: "enter" | "mod_enter"; busy_submit: "queue" | "steer"};
 export type Delivery = "next_turn" | "steer";
@@ -257,12 +257,9 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       const fields = changes(accepted);
       if (!fields) return;
       try {
-        const operation = typeof fields === "string" ? "reset_field/1" : "set_fields/2";
-        const request = typeof fields === "string" ? {field:fields} : {parent:section, fields};
-        const snapshot = await mux.call<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/${operation}/mutation`, {
-          namespace, expected:version, ...request,
-        });
-        if (accepted.version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
+        const snapshot = await changeSettings<Values>(mux, namespace, version,
+          typeof fields === "string" ? {fields:[fields]} : {parent:section, fields});
+        if (accepted.version?.scope_id === version.scope_id) adopt(snapshot);
       } catch (error) {
         report(error instanceof Error ? error.message : String(error));
         if (error instanceof MuxCallError && error.kind === "outcome_unknown" && mux.connected) connect();

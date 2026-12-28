@@ -62,6 +62,90 @@ test("permission edits share the model revision, reconcile conflicts and lost re
   }
 });
 
+test("clearing a conversation default resets its model and effort once at the same revision", async () => {
+  for (const outcome of ["confirmed", "conflict", "outcome_unknown"]) {
+    const winner = {deployment:"other",model:"new"};
+    const initial = {deployment:"missing",model:"old"};
+    const writes = [];
+    let reads = 0;
+    const setup = new SetupController({async call(path, req) {
+      if (path.includes("settings/read")) {
+        return {scope_id:"agent",revision:++reads,value:{
+          default_model:reads === 1 ? initial : winner, default_reasoning_effort:"high",
+        }};
+      }
+      writes.push([path.split("/settings/")[1],req]);
+      if (outcome === "confirmed") return {scope_id:"agent",revision:2,value:{}};
+      throw new MuxCallError(outcome === "conflict" ? "domain" : outcome,"refused",{code:outcome});
+    }});
+    await setup.refreshAgentDefaults();
+    assert.equal(await setup.setDefaultConversationModel(null,null),outcome === "confirmed");
+    assert.deepEqual(writes,[["reset_fields/1/mutation",{
+      namespace:"rsi.agent",expected:{scope_id:"agent",revision:1},
+      fields:["default_model","default_reasoning_effort"],
+    }]]);
+    const state = setup.store.getSnapshot();
+    assert.deepEqual(state.defaultModel,outcome === "confirmed" ? null : winner);
+    assert.equal(state.defaultReasoningEffort,outcome === "confirmed" ? null : "high");
+    if (outcome === "conflict") assert.deepEqual(state.receipts[0].message,["settings.models.defaultChanged"]);
+    assert.equal(state.receipts[0].outcome,
+      outcome === "confirmed" ? "confirmed" : outcome === "conflict" ? "failed" : "unknown");
+  }
+});
+
+test("an unmatched settings receipt cannot confirm a reset or overwrite the new registration", async () => {
+  const response = {scope_id:"agent",revision:2,value:{}};
+  for (const receipt of [
+    null,
+    {...response,scope_id:"other"},
+    {...response,revision:1},
+    {...response,revision:3},
+    {...response,value:null},
+    {...response,value:[]},
+  ]) {
+    let reads = 0, writes = 0;
+    const selected = {deployment:"other",model:"new"};
+    const setup = new SetupController({async call(path) {
+      if (path.includes("settings/read")) {
+        reads++;
+        return {scope_id:reads === 1 ? "agent" : "fresh",revision:1,value:{default_model:selected}};
+      }
+      writes++;
+      return receipt;
+    }});
+    await setup.refreshAgentDefaults();
+    assert.equal(await setup.setDefaultConversationModel(null,null),false);
+    const state = setup.store.getSnapshot();
+    assert.equal(state.receipts[0].outcome,"unknown");
+    assert.equal(writes,1);
+    assert.equal(reads,2);
+    assert.deepEqual(state.agentSettingsVersion,{scope_id:"fresh",revision:1});
+    assert.deepEqual(state.defaultModel,selected);
+  }
+});
+
+test("late reads and confirmed resets cannot roll back a newer agent settings registration", async () => {
+  const initial = {scope_id:"old",revision:3,value:{default_model:{deployment:"old",model:"start"}}};
+  const winner = {scope_id:"current",revision:0,value:{
+    default_model:{deployment:"new",model:"winner"},default_reasoning_effort:"low",
+  }};
+  for (const action of ["read","reset"]) {
+    const held = Promise.withResolvers();
+    const replies = [initial,held.promise,winner];
+    const setup = new SetupController({async call(){return replies.shift();}});
+    await setup.refreshAgentDefaults();
+    const late = action === "read" ? setup.refreshAgentDefaults() : setup.setDefaultConversationModel(null,null);
+    await setup.refreshAgentDefaults();
+    held.resolve({scope_id:"old",revision:4,value:{}});
+    const saved = await late;
+    if (action === "reset") assert.equal(saved,true);
+    const state = setup.store.getSnapshot();
+    assert.deepEqual(state.agentSettingsVersion,{scope_id:"current",revision:0},action);
+    assert.deepEqual(state.defaultModel,winner.value.default_model,action);
+    assert.equal(state.defaultReasoningEffort,"low",action);
+  }
+});
+
 test("superseded Models reads cannot replace access, providers or diagnostics", async () => {
   for (const stage of ["access", "providers", "failure", "edit"]) {
     const started = Promise.withResolvers();

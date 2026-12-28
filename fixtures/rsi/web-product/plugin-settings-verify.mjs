@@ -309,9 +309,9 @@ async function exercise(locale) {
   await save();
   assert(await selectedChild.evaluate(option => option.isConnected && option.selected));
   await selectedChild.dispose();
-  const child = (await read('rsi.subagent')).value;
-  assert.deepEqual(child.default_model,route);
-  assert.deepEqual(child.allowed_models,[route]);
+  const child = await read('rsi.subagent');
+  assert.deepEqual(child.value.default_model,route);
+  assert.deepEqual(child.value.allowed_models,[route]);
   await back();
   await open('subagent');
   await allow.waitFor();
@@ -320,7 +320,9 @@ async function exercise(locale) {
   await input('default_model').selectOption('');
   await input('allowed_models_mode').selectOption('inherit');
   await save();
-  assert.deepEqual((await read('rsi.subagent')).value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
+  const inherited = await read('rsi.subagent');
+  assert.equal(inherited.revision,child.revision + 1);
+  assert.deepEqual(inherited.value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
   await page.setViewportSize(phone);
   await capture('subagent-phone');
   await back();

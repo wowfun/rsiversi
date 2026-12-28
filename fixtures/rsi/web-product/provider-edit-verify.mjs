@@ -315,6 +315,12 @@ try {
     expected_revision:prior.desired_revision, deployments:[...prior.deployments,imageOnly,other,shared,exclusive],
   });
   assert.equal(added.status,200);
+  const defaults = (await rsiApi(second,protocols.settings,'settings','read',1,'read',{namespace:'rsi.agent'})).body;
+  const linked = await rsiApi(second,protocols.settings,'settings','set_fields',2,'mutation',{
+    namespace:'rsi.agent',expected:{scope_id:defaults.scope_id,revision:defaults.revision},
+    fields:{default_reasoning_effort:'high'},
+  });
+  assert.equal(linked.status,200);
   const configOf = async name => (await read()).body.deployments.find(p => p.config.deployment === name).config;
   const save = async () => {
     await second.locator('[data-action="save-provider"]').click();
@@ -349,6 +355,30 @@ try {
   for (const field of ['reasoning_efforts','image_input','default_output_tokens']) {
     assert.deepEqual(after[field] ?? {},{},field);
   }
+  const defaultModel = second.locator('[data-setting="default-model"]');
+  const unavailable = el => [el.value,el.selectedOptions[0]?.disabled];
+  assert.deepEqual(await defaultModel.evaluate(unavailable),['collaboration / '+firstModel,true]);
+  assert.deepEqual(await second.locator('[data-setting="default-effort"]').evaluate(unavailable),['high',true]);
+  const intervening = await rsiApi(first,protocols.settings,'settings','set_fields',2,'mutation',{
+    namespace:'rsi.agent',expected:{scope_id:linked.body.scope_id,revision:linked.body.revision},
+    fields:{system_prompt:'Preserve this setting.'},
+  });
+  assert.equal(intervening.status,200);
+  await defaultModel.selectOption({label:'No default model'});
+  const latest = second.locator('.rsi-receipt-list > :first-child');
+  await latest.filter({hasText:'Review the current default model'}).waitFor();
+  assert.deepEqual((await rsiApi(first,protocols.settings,'settings','read',1,'read',{namespace:'rsi.agent'})).body,
+    intervening.body,'a stale reset must change neither the default model nor its effort');
+  assert.deepEqual(await defaultModel.evaluate(unavailable),['collaboration / '+firstModel,true]);
+  await defaultModel.press('Home');
+  await latest.filter({hasText:'Default conversation model cleared.'}).waitFor();
+  const agent = await rsiApi(second,protocols.settings,'settings','read',1,'read',{namespace:'rsi.agent'});
+  assert.equal(agent.status,200);
+  assert.equal(agent.body.revision,intervening.body.revision + 1);
+  assert(!Object.hasOwn(agent.body.value,'default_model'));
+  assert(!Object.hasOwn(agent.body.value,'default_reasoning_effort'));
+  assert.equal(agent.body.value.system_prompt,'Preserve this setting.');
+  assert.deepEqual(await sessionModel(active),before,'clearing the default must preserve the active Session');
   await second.locator('[data-action="add-provider"]').click();
   await openAdvanced(second, 'en');
   const deploymentInput = second.locator('#rsi-prov-deployment');
@@ -390,7 +420,8 @@ try {
   }));
   await writeFile(join(report,'profile.json'),JSON.stringify({
     platform:process.platform, preservedExplicitEmptyEffort:true, preservedImageOnly:true,
-    removedOverrides:true, providerRequests:service.provider.requests.length,
+    removedOverrides:true, staleDefaultPreserved:true, unavailableDefaultCleared:true,
+    providerRequests:service.provider.requests.length,
   }));
 
   // Custom named Responses route: editable request path, per-model image input,

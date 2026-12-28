@@ -20,8 +20,8 @@ pub enum SettingsMutation<'a> {
         /// Complete replacement values for the named fields.
         fields: &'a serde_json::Map<String, Value>,
     },
-    /// Remove this literal top-level user property.
-    ResetField(&'a str),
+    /// Remove these literal top-level user properties together.
+    ResetFields(&'a [String]),
     /// Remove the complete raw section.
     Clear,
 }

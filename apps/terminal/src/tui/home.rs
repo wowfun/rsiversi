@@ -1218,11 +1218,11 @@ mod tests {
         ) -> rsi_settings_protocol::Result<rsi_settings_protocol::SettingsObservation> {
             unreachable!()
         }
-        async fn reset_field(
+        async fn reset_fields(
             &self,
             _: &str,
             _: &SettingsVersion,
-            _: &str,
+            _: Vec<String>,
         ) -> rsi_settings_protocol::Result<SettingsSnapshot> {
             unreachable!()
         }

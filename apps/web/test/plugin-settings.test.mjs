@@ -194,7 +194,7 @@ test("closing a Shell form retires its pending save and keeps the controls locke
   const host = doc.createElement("div");
   doc.body.append(host);
   const value = {timeout_ms: 8000, output_bytes: 65536};
-  const version = {scope_id: "s", revision: "2"};
+  const version = {scope_id: "s", revision: 2};
   const reply = Promise.withResolvers();
   const calls = [];
   const mux = {
@@ -214,7 +214,7 @@ test("closing a Shell form retires its pending save and keeps the controls locke
   form.dispatchEvent({ type: "submit" });
   assert.equal(input.disabled, true);
   view.dispose();
-  reply.resolve({scope_id: "s", revision: "3", value: {...value, timeout_ms: 9500}});
+  reply.resolve({scope_id: "s", revision: 3, value: {...value, timeout_ms: 9500}});
   await flush();
   assert.equal(input.disabled, true);
   assert.equal(calls.length, 2);
@@ -226,7 +226,7 @@ test("shell settings shows Overridden badge and resets one field without disturb
   const host = doc.createElement("div");
   doc.body.append(host);
   const calls = [];
-  let rev = "3";
+  let rev = 3;
   let state = { timeout_ms: 8000, output_bytes: 8101 };
   let overridden = ["output_bytes", "timeout_ms"];
   const mux = {
@@ -241,12 +241,12 @@ test("shell settings shows Overridden badge and resets one field without disturb
           writable: true,
         };
       }
-      if (path.endsWith("/settings/reset_field/1/mutation")) {
+      if (path.endsWith("/settings/reset_fields/1/mutation")) {
         assert.equal(input.expected.revision, rev);
-        rev = String(Number(rev) + 1);
-        overridden = overridden.filter(k => k !== input.field);
-        if (input.field === "timeout_ms") state.timeout_ms = 120000;
-        if (input.field === "output_bytes") state.output_bytes = 65536;
+        rev++;
+        overridden = overridden.filter(k => !input.fields.includes(k));
+        if (input.fields.includes("timeout_ms")) state.timeout_ms = 120000;
+        if (input.fields.includes("output_bytes")) state.output_bytes = 65536;
         return { scope_id: "s1", revision: rev, value: { ...state } };
       }
       throw new Error("unexpected path " + path);
@@ -283,7 +283,8 @@ test("shell settings shows Overridden badge and resets one field without disturb
   assert.equal(timeoutReset.hidden, true);
   assert.equal(outputBadge.hidden, false);
   assert.equal(outputInput.value, "9999");
-  assert.ok(calls.some(([p, body]) => p.endsWith("/settings/reset_field/1/mutation") && body.field === "timeout_ms"));
+  assert.deepEqual(calls.filter(([path]) => path.endsWith("/settings/reset_fields/1/mutation"))
+    .map(([, body]) => body.fields), [["timeout_ms"]]);
   view.dispose();
 });
 
@@ -292,7 +293,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
   const doc = makeDoc();
   const host = doc.createElement("div");
   doc.body.append(host);
-  let rev = "1";
+  let rev = 1;
   let state = { max_depth: 8, max_live: 4095 };
   let overridden = [];
   const calls = [];
@@ -320,18 +321,18 @@ test("subagent settings saves default_model and allowed_models and resets them c
       }
       if (path.endsWith("/settings/set_fields/2/mutation")) {
         assert.equal(input.expected.revision, rev);
-        rev = String(Number(rev) + 1);
+        rev++;
         state = { ...state, ...input.fields };
         for (const k of Object.keys(input.fields)) {
           if (!overridden.includes(k)) overridden.push(k);
         }
         return { scope_id: "sub1", revision: rev, value: structuredClone(state) };
       }
-      if (path.endsWith("/settings/reset_field/1/mutation")) {
+      if (path.endsWith("/settings/reset_fields/1/mutation")) {
         assert.equal(input.expected.revision, rev);
-        rev = String(Number(rev) + 1);
-        delete state[input.field];
-        overridden = overridden.filter(k => k !== input.field);
+        rev++;
+        for (const field of input.fields) delete state[field];
+        overridden = overridden.filter(k => !input.fields.includes(k));
         return { scope_id: "sub1", revision: rev, value: structuredClone(state) };
       }
       throw new Error("unexpected path " + path);
@@ -388,7 +389,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
   assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, false);
   assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, false);
 
-  // Returning both to Inherit resets both fields via reset_field so unused keys stay absent.
+  // Returning both to Inherit should publish only one revision.
   defaultSelect.value = "";
   defaultSelect.dispatchEvent({ type: "change" });
   policySelect.value = "inherit";
@@ -397,6 +398,8 @@ test("subagent settings saves default_model and allowed_models and resets them c
   form.dispatchEvent({ type: "submit" });
   await flush();
 
+  assert.deepEqual(calls.filter(([path]) => path.endsWith("/settings/reset_fields/1/mutation"))
+    .map(([, body]) => body.fields), [["default_model", "allowed_models"]]);
   assert.equal("default_model" in state, false);
   assert.equal("allowed_models" in state, false);
   assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, true);
@@ -413,7 +416,7 @@ test("Subagent shares startup reads and only cancels a first catalog it started"
       return page.promise;
     }
     if (path.endsWith("/settings/describe/3/read")) return {
-      namespace:"rsi.subagent", version:{scope_id:"sub",revision:"1"}, writable:true,
+      namespace:"rsi.subagent", version:{scope_id:"sub",revision:1}, writable:true,
       value:{max_depth:2,max_live:4},
     };
     throw Error(path);
@@ -480,7 +483,7 @@ test("unavailable Subagent routes stay distinct on catalog failure and reconcile
       return {models:[saved], has_more:false};
     }
     if (path.endsWith("/settings/describe/3/read")) return {
-      namespace:"rsi.subagent",version:{scope_id:"sub1",revision:"1"},writable:true,
+      namespace:"rsi.subagent",version:{scope_id:"sub1",revision:1},writable:true,
       value:{max_depth:1,max_live:2,default_model:saved,allowed_models:[other]},
       overridden:["default_model","allowed_models"],
     };
@@ -513,7 +516,7 @@ test("web search settings preserve saved providers and drafts through failed dis
   const host = doc.createElement("div");
   doc.body.append(host);
   let providerCalls = 0;
-  let rev = "2";
+  let rev = 2;
   const state = { web_fetch: "local", web_search: "disabled" };
   const writes = [];
   const reads = [];
@@ -547,13 +550,13 @@ test("web search settings preserve saved providers and drafts through failed dis
       if (path.endsWith("/settings/set_fields/2/mutation")) {
         writes.push(input.fields);
         Object.assign(state, input.fields);
-        rev = String(Number(rev) + 1);
+        rev++;
         return { scope_id: "r1", revision: rev, value: { ...state } };
       }
-      if (path.endsWith("/settings/reset_field/1/mutation")) {
-        rev = String(Number(rev) + 1);
-        state[input.field] = "disabled";
-        overridden = overridden.filter(k => k !== input.field);
+      if (path.endsWith("/settings/reset_fields/1/mutation")) {
+        rev++;
+        for (const field of input.fields) state[field] = "disabled";
+        overridden = overridden.filter(k => !input.fields.includes(k));
         return { scope_id: "r1", revision: rev, value: { ...state } };
       }
       throw new Error("unexpected path " + path);

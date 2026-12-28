@@ -8,7 +8,7 @@ Neither acknowledges the failed mutation as durable.
 The [Settings contract](../protocol/README.md) owns the shared domain types and semantics.
 
 Ordinary endpoint and client plugins expose the registered-namespace
-`SettingsAccess` contract through versioned list, describe, read, observe, replace, set-fields, reset-field and clear operations.
+`SettingsAccess` contract through versioned list, describe, read, observe, replace, set-fields, reset-fields and clear operations.
 They do not expose registration, private scopes, validators, raw documents or unregistered
 sections. Namespaces and section values retain their protocol-owned bounds.
 Finite requests and snapshots use at most 8 MiB including envelope metadata;
@@ -19,8 +19,9 @@ subscription carries one snapshot per item. All finite operations use the Data l
 All writes carry both registration identity and revision. Successful
 responses must retain that identity and advance the revision exactly once.
 The `settings/set_fields/2` request can name the parent object of its fields.
-The `settings/reset_field/1` request takes the namespace, expected version
-and one literal top-level `field`. The application mutation policy receives
+The `settings/reset_fields/1` request takes the namespace, expected version
+and a nonempty `fields` array of literal top-level names. The complete
+request fits within 1 KiB. The application mutation policy receives
 the exact assignment or reset. `settings/describe/3` returns the resolved `value`,
 the names of overridden schema properties and the exact `version` for
 conditional edits in one capture. It uses the same bounded, non-secret
@@ -39,7 +40,7 @@ Writes require an explicitly composed SettingsMutationPolicy. Browser writes
 use the authenticated credential's own device, independent of any shared
 conversation principal.
 The policy receives the trusted connection origin, exact namespace and proposed
-change (replacement, named field assignments, or clear), and returns a retained admission lease. The endpoint
+change (replacement, named field assignments or resets, or clear), and returns a retained admission lease. The endpoint
 holds that lease through the complete domain mutation, including durable commit.
 This permits an application-owned grant to close admission and drain existing
 writes before acknowledging revocation. The policy cannot be selected or bypassed

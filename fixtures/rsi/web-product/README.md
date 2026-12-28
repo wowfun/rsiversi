@@ -148,7 +148,7 @@ itself negotiates the service connection.
   Check the current access notice, confirmed save and restored selections.
   Set a default Subagent model and an explicit allowlist. Check that the
   chosen option stays mounted through the save and that both settings can
-  return to inheritance after reopening the page.
+  return to inheritance together in one revision after reopening the page.
   Widen the Installed list, switch to a phone viewport and back, and
   check that the list width and unsaved Shell timeout both survive.
   Make a distinct concurrent edit to the output limit in each language.
@@ -439,6 +439,13 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     removal. Only valid edits from a live owner may reach its callback.
   - `provider-edit-verify.mjs` opens one provider in two registered editors and exercises named key storage and removal against the isolated Host. A third authenticated device without configuration access reads redacted statuses but cannot change either key. One editor commits a change and the other refreshes and tries to submit a stale draft. The committed configuration must remain intact. Saving a new default in the
     provider editor must preserve the active session's model and revision.
+    Remove that default from the catalog. Its saved route must remain
+    visible as unavailable until the user clears it and its effort in one
+    revision, without changing the active Session or another override.
+    An intervening edit from the first device must survive the second
+    device's stale reset and its subsequent keyboard reset.
+    The browser interaction check covers an empty catalog and
+    a saved effort the current model no longer supports.
     The browser interaction check also tries a malformed paste before both
     discovery and save. Both actions must focus the invalid key field without
     sending the key or deployment. Saved and pending key masks stay the same size.

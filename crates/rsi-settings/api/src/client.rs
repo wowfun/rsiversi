@@ -1,4 +1,4 @@
-use crate::wire::{Clear, Failure, List, Operation, Read, Replace, ResetField, SetFields};
+use crate::wire::{Clear, Failure, List, Operation, Read, Replace, ResetFields, SetFields};
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use rsi_api_protocol::{ApiClient, ApiClientContract, ApiError, ApiOutput, call_json};
@@ -171,21 +171,21 @@ impl SettingsAccess for SettingsClient {
         )
         .await
     }
-    async fn reset_field(
+    async fn reset_fields(
         &self,
         namespace: &str,
         expected: &SettingsVersion,
-        field: &str,
+        fields: Vec<String>,
     ) -> Result<SettingsSnapshot> {
         validate_namespace(namespace)?;
         self.call(
-            Operation::ResetField,
+            Operation::ResetFields,
             namespace,
             Some(expected),
-            &ResetField {
+            &ResetFields {
                 namespace: namespace.into(),
                 expected: expected.clone(),
-                field: field.into(),
+                fields,
             },
         )
         .await

@@ -416,9 +416,15 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
             ),
             (
                 "rsi.auxiliary-models",
-                "reset_field",
-                json!("generate_titles"),
+                "reset_fields",
+                json!(["generate_titles", "auto_review"]),
                 granted,
+            ),
+            (
+                "rsi.agent-presets",
+                "reset_fields",
+                json!(["default", "roots"]),
+                false,
             ),
             (
                 "rsi.agent-presets",
@@ -458,9 +464,7 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
             let mut input = json!({"namespace":namespace,"expected":before.version()});
             if name == "replace" {
                 input["value"] = value;
-            } else if name == "reset_field" {
-                input["field"] = value;
-            } else if name == "set_fields" {
+            } else if matches!(name, "set_fields" | "reset_fields") {
                 input["fields"] = value;
             } else if name == "grouped_fields" {
                 input["parent"] = json!("roots");
@@ -474,7 +478,7 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
                     &match name {
                         "replace" => rsi_settings_api::Operation::Replace,
                         "clear" => rsi_settings_api::Operation::Clear,
-                        "reset_field" => rsi_settings_api::Operation::ResetField,
+                        "reset_fields" => rsi_settings_api::Operation::ResetFields,
                         "set_fields" | "grouped_fields" => rsi_settings_api::Operation::SetFields,
                         _ => unreachable!(),
                     }

@@ -42,10 +42,13 @@ A field assignment updates the current raw user section or one named object
 within it in one revision. The optional `parent` is a literal property name.
 An absent target starts empty. Each supplied field replaces that whole
 property, including an explicit JSON null. Omitted fields retain their layer.
-An existing non-object target rejects the assignment. Resetting a single
-literal top-level field removes its user override and restores inheritance.
-An empty result removes the section. Reset neither copies defaults to disk
-nor interprets dots within field names as paths.
+An existing non-object target rejects the assignment.
+A reset names one or more literal top-level fields and removes their
+user overrides in one revision. Validate the resulting section once so
+related fields can return to inheritance together. Repeated names and
+already absent fields have the same effect as a single removal.
+An empty result removes the section. Other overrides stay untouched.
+Dots in field names do not imply paths.
 
 The package contains no files, environment access, plugin lifecycle, or global
 registry.
@@ -59,7 +62,7 @@ admission; provider and registry suites cover the stateful uses of those pure
 validators.
 
 `SettingsAccess` is the asynchronous namespace projection for clients. It exposes
-list, describe, read, observe, replace, set-fields, reset-field and clear for registered namespaces, with no registration
+list, describe, read, observe, replace, set-fields, reset-fields and clear for registered namespaces, with no registration
 or raw-document access. A snapshot includes an opaque registration identity and
 a revision. Remote writes compare both: the identity changes on re-registration
 and service restart, so revision zero from an old owner cannot authorize a write

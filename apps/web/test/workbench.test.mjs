@@ -3268,9 +3268,10 @@ test("shared options write only changes and remove the override when restored", 
   const snapshot = revision => ({scope_id:"device",revision,value:settings});
   const calls = [];
   const prefs = clientPreferences({async call(path, req) {
-    calls.push([path.split("/settings/")[1], req.expected.revision, req.fields ?? req.field]);
-    if (req.fields) settings = {...settings, ...req.fields};
-    else { settings = {...settings}; delete settings[req.field]; }
+    calls.push([path.split("/settings/")[1], req.expected.revision, req.fields]);
+    settings = {...settings};
+    if (Array.isArray(req.fields)) for (const field of req.fields) delete settings[field];
+    else Object.assign(settings,req.fields);
     return snapshot(req.expected.revision + 1);
   }}, assert.fail, snapshot(0));
   await prefs.setOption("desktop_tray",false);
@@ -3293,13 +3294,13 @@ test("shared options write only changes and remove the override when restored", 
   await prefs.setOption("action_cards_enabled",true);
   assert.deepEqual(calls, [
     ["set_fields/2/mutation",0,{desktop_tray:true}],
-    ["reset_field/1/mutation",1,"desktop_tray"],
+    ["reset_fields/1/mutation",1,["desktop_tray"]],
     ["set_fields/2/mutation",2,{coding_tools:false}],
     ["set_fields/2/mutation",3,{link_opening:"new-tab"}],
     ["set_fields/2/mutation",4,{action_cards_enabled:false}],
-    ["reset_field/1/mutation",5,"coding_tools"],
-    ["reset_field/1/mutation",6,"link_opening"],
-    ["reset_field/1/mutation",7,"action_cards_enabled"],
+    ["reset_fields/1/mutation",5,["coding_tools"]],
+    ["reset_fields/1/mutation",6,["link_opening"]],
+    ["reset_fields/1/mutation",7,["action_cards_enabled"]],
   ]);
 });
 

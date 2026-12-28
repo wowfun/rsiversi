@@ -4,8 +4,6 @@ import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { CONFIG_API, SETTINGS_API, type SettingsVersionWire } from "../models/setup-store.ts";
 
-export type Configuration<T> = SettingsVersionWire & { value: T };
-
 export interface SettingsDescription<T = Record<string, unknown>> {
   namespace: string;
   version: SettingsVersionWire;
@@ -17,18 +15,6 @@ export interface SettingsDescription<T = Record<string, unknown>> {
 
 export function describeSettings<T>(mux: MuxClient, namespace: string, signal: AbortSignal) {
   return mux.call<SettingsDescription<T>>(`/api/v2/${SETTINGS_API}/settings/describe/3/read`, { namespace }, signal);
-}
-
-export function changeSettings<T>(mux: MuxClient, namespace: string,
-    {scope_id, revision}: SettingsVersionWire, fields: Partial<T>, signal: AbortSignal) {
-  return mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
-    {namespace, expected: {scope_id, revision}, fields}, signal);
-}
-
-export function resetSettingField<T>(mux: MuxClient, namespace: string,
-    {scope_id, revision}: SettingsVersionWire, field: string, signal: AbortSignal) {
-  return mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/reset_field/1/mutation`,
-    {namespace, expected: {scope_id, revision}, field}, signal);
 }
 
 type RetrievalCredential = "exa" | "deepseek";

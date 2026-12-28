@@ -2235,7 +2235,7 @@ const mockMux = {
       settings[req.namespace]={...next,overridden:Object.keys(req.value??{})};
       return next;
     }
-    if (path.includes("settings/set_fields/2") || path.includes("settings/reset_field/1")) {
+    if (path.includes("settings/set_fields/2") || path.includes("settings/reset_fields/1")) {
       if (req.namespace === "rsi.agent-presets" && window.__E2E__.defaultWrite) {
         const conflict = await window.__E2E__.defaultWrite.promise;
         if (conflict) settings[req.namespace].revision++;
@@ -2244,9 +2244,11 @@ const mockMux = {
       const {scope_id, revision, value} = settings[req.namespace];
       if (req.expected.revision !== revision || req.expected.scope_id !== scope_id)
         throw new MuxCallError("domain", "conflict", {code:"conflict"});
-      const patch = req.parent ? {[req.parent]:{...value[req.parent],...req.fields}} : req.fields;
-      const next = {scope_id, revision:revision+1, value:{...value,...patch}};
-      if (req.field) delete next.value[req.field];
+      const next = {scope_id, revision:revision+1, value:{...value}};
+      if (Array.isArray(req.fields)) {
+        for (const field of req.fields) delete next.value[field];
+      } else if (req.parent) next.value[req.parent] = {...value[req.parent],...req.fields};
+      else Object.assign(next.value,req.fields);
       settings[req.namespace] = next;
       return next;
     }
@@ -10925,6 +10927,34 @@ async function checkProviderLifetime(context, origin, locale) {
       retained:true,draft:["test-draft",2,7],label:"deepseek-prod / Reasoner",
       efforts:["","medium","high"],selected:"high",
     });
+    const retiredDefaults = await name.evaluate(field => {
+      const {setup} = window.__E2E__.controller;
+      const {configuredModels,defaultModel} = setup.store.getSnapshot();
+      const route = document.querySelector('[data-setting="default-model"]');
+      const effort = document.querySelector('[data-setting="default-effort"]');
+      const description = setup.cachedDescription(route.value);
+      setup.rememberDescription({...description,profile:{
+        ...description.profile,reasoning_efforts:{supported:["medium"],default:"medium"},
+      }});
+      const retiredEffort = [effort.value, effort.selectedOptions[0]?.disabled, effort.disabled,
+        effort.selectedOptions[0]?.textContent];
+      setup.store.setState(s => ({...s,configuredModels:[]}));
+      const retiredRoute = [route.isConnected, route.value, route.selectedOptions[0]?.disabled, route.disabled,
+        route.selectedOptions[0]?.textContent,route.options[0].textContent];
+      setup.store.setState(s => ({...s,configuredModels}));
+      setup.rememberDescription(description);
+      return {
+        retiredEffort, retiredRoute, key:defaultModel.deployment+" / "+defaultModel.model,
+        restored:[route.selectedOptions[0]?.disabled, effort.value, effort.selectedOptions[0]?.disabled],
+        keptFocus:document.activeElement === field,
+      };
+    });
+    const unavailable = locale === "en" ? "Unavailable · " : "不可用 · ";
+    assert.deepEqual(retiredDefaults.retiredEffort,["high",true,false,unavailable+"high"]);
+    assert.deepEqual(retiredDefaults.retiredRoute,[true,retiredDefaults.key,true,false,
+      unavailable+retiredDefaults.key,locale === "en" ? "No default model" : "不设默认模型"]);
+    assert.deepEqual(retiredDefaults.restored,[false,"high",false]);
+    assert(retiredDefaults.keptFocus);
     const refreshed = await name.evaluate(async field => {
       const env = window.__E2E__;
       const from = env.rpcLog.length;

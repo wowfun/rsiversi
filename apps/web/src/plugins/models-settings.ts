@@ -3,7 +3,7 @@ import { createSlotRefresh, type SlotOutletController, type SlotRegistry } from 
 import { icon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { mountAuxiliaryModels } from "./auxiliary-models.ts";
-import { modelOption, selectedModel } from "./model-option.ts";
+import { modelOption, selectedModel, selectSavedValue } from "./model-option.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
   credentialMapKey,
@@ -152,6 +152,10 @@ function isExclusiveCredential(
   );
 }
 
+function showDefaultModel(state: SetupModelState): boolean {
+  return Boolean(state.configuredModels.length || state.defaultModel);
+}
+
 function mountDefaultModel(section: HTMLElement, setup: SetupController, signal: AbortSignal) {
   const doc = section.ownerDocument;
   const card = doc.createElement("div");
@@ -169,7 +173,7 @@ function mountDefaultModel(section: HTMLElement, setup: SetupController, signal:
     pair.append(makeField(doc, id, t(label), control));
     return control;
   }
-  const route = selector("default-model", "rsi-default-route", "settings.models.defaultRoute", "settings.models.selectDefault");
+  const route = selector("default-model", "rsi-default-route", "settings.models.defaultRoute", "settings.models.noDefault");
   const effort = selector("default-effort", "rsi-default-effort", "composer.effort.label", "composer.effort.default");
   card.append(pair);
   section.append(card);
@@ -195,11 +199,11 @@ function mountDefaultModel(section: HTMLElement, setup: SetupController, signal:
       }
     }
     if (routesChanged || previous?.defaultModel !== model) {
-      route.value = key;
-      if (route.selectedIndex < 0) route.selectedIndex = 0;
+      selectSavedValue(route, key);
     }
-    const description = setup.cachedDescription(key);
-    if (!description && model && (catalogChanged || previous?.defaultModel !== model)) void setup.describeModel(model);
+    const available = model && !route.selectedOptions[0]?.disabled;
+    const description = available ? setup.cachedDescription(key) : undefined;
+    if (!description && available && (catalogChanged || previous?.defaultModel !== model)) void setup.describeModel(model);
     const supported = description?.profile?.reasoning_efforts?.supported;
     if (levels !== supported) {
       effort.replaceChildren(effort.options[0]!);
@@ -210,11 +214,10 @@ function mountDefaultModel(section: HTMLElement, setup: SetupController, signal:
       }
     }
     if (levels !== supported || previous?.defaultReasoningEffort !== next.defaultReasoningEffort) {
-      effort.value = next.defaultReasoningEffort ?? "";
-      if (effort.selectedIndex < 0) effort.selectedIndex = 0;
+      selectSavedValue(effort, next.defaultReasoningEffort ?? "");
     }
     route.disabled = !next.allowed || !next.agentSettingsVersion || Boolean(next.busyOperation);
-    effort.disabled = route.disabled || !model;
+    effort.disabled = route.disabled || !available || effort.options.length < 2;
     levels = supported;
     previous = next;
   };
@@ -763,7 +766,7 @@ export function createModelsSettingsController(
       section.append(topErr);
     }
 
-    const syncDefault = setupSnap.configuredModels.length
+    const syncDefault = showDefaultModel(setupSnap)
       ? mountDefaultModel(section, controller.setup, lifetime.signal) : undefined;
     syncDefault?.(setupSnap);
 
@@ -2146,7 +2149,7 @@ export function createModelsSettingsController(
       if (next.allowed !== setupSnap.allowed || (!next.allowed && next.loading !== setupSnap.loading) ||
           next.busyOperation !== setupSnap.busyOperation || next.lastDiagnostic !== setupSnap.lastDiagnostic ||
           !sameProviderPage(next.providersSnapshot, setupSnap.providersSnapshot) ||
-          next.receipts !== setupSnap.receipts || Boolean(next.configuredModels.length) !== Boolean(syncDefault) ||
+          next.receipts !== setupSnap.receipts || showDefaultModel(next) !== Boolean(syncDefault) ||
           firstSetup !== (deployments.length === 0 && !next.defaultModel)) {
         return opts.rerender();
       }

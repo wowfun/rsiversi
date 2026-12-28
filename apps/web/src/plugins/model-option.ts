@@ -1,3 +1,4 @@
+import { t } from "../kernel/i18n.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 
 type ModelOption = HTMLOptionElement & {route?: ModelRefWire};
@@ -15,4 +16,17 @@ export function modelOption(doc: Document, route: ModelRefWire, displayName?: st
 
 export function selectedModel(select: HTMLSelectElement): ModelRefWire | null {
   return (select.selectedOptions[0] as ModelOption | undefined)?.route ?? null;
+}
+
+export function selectSavedValue(select: HTMLSelectElement, value: string): void {
+  const last = select.options[select.options.length - 1];
+  if (last?.disabled && last.value !== value) last.remove();
+  select.value = value;
+  if (select.selectedIndex >= 0) return;
+  const unavailable = select.ownerDocument.createElement("option");
+  unavailable.value = value;
+  unavailable.textContent = t("settings.models.unavailableChoice", {value});
+  unavailable.disabled = true;
+  unavailable.selected = true;
+  select.append(unavailable);
 }

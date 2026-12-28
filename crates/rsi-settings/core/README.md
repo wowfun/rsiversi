@@ -8,8 +8,8 @@ order while arrays and scalar values replace as complete values.
 A raw section that replaces all inherited content can serve as the resolved
 value directly. Only a distinct merge needs its own byte check. The namespace
 validator still runs on the resolved value, including for field assignments
-and single-field resets. The latter delete the property in the same user
-section transaction and clear the section when its last field is removed.
+and [field resets](../protocol/README.md). A reset removes all named
+properties in the same user section transaction.
 Registration runs the namespace validator once per proposed value, outside the
 registry mutex. Writes and recovered publications use the immutable declaration
 of the registration that admitted them. Raw sections in the registry have

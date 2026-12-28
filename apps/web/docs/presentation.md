@@ -2719,8 +2719,18 @@ selectors when the card is too narrow for both, so the inherited effort
 stays readable beside the Installed list. Route options stay mounted
 across saves. Unrelated setup updates leave the selected reasoning level and
 its options mounted. Loading effort choices
-for another route preserves a provider draft and its focus. Its default
-follows the primary conversation model. The Installed
+for another route preserves a provider draft and its focus. If the saved
+default model leaves the catalog or its effort is no longer supported,
+keep the saved value visible as unavailable. A writer can choose another
+model or clear the default even when the catalog is empty. Changing the
+route resets its effort and leaves active Sessions alone. Choosing
+`No default model` removes the saved model and effort in one
+[Settings reset](../../../crates/rsi-settings/api/README.md) under the
+current revision, preserving unrelated overrides. If another editor
+changed the settings first, load the accepted default for review and
+leave any retry to the user.
+
+The auxiliary default follows the primary conversation model. The Installed
 pages for Session titles, Auto review, Timeline reports and Translation each
 offer the shared, primary and fixed routes. Effort choices preview the
 [selected route](../../../crates/rsi/auxiliary-models/README.md) using the
@@ -3159,8 +3169,10 @@ the removed content. Closing the workspace retires its navigation callbacks.
 Numeric controls use their owners' ranges. Built-in plugin settings pages
 (Shell, Agent loop, Subagent and Web search and fetch) use one `settings/describe/3`
 response for the current values, edit version and user-overridden fields.
-These fields are marked with an Overridden badge and an explicit per-field Reset action (`settings/reset_field/1`) that
-restores the inherited value without rewriting unrelated overrides. Read-only
+These fields are marked with an Overridden badge and an explicit per-field
+[Reset action](../../../crates/rsi-settings/api/README.md) that restores
+the inherited value without rewriting unrelated overrides. A Subagent
+save that returns multiple fields to inheritance resets them together. Read-only
 settings providers disable editing and reset controls. Settings saves apply only
 edited fields under their original registration and revision. Discard restores
 the last accepted values locally. One accepted reply updates the displayed

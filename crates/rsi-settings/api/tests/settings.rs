@@ -287,27 +287,87 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
     assert_eq!(description.version, created.version());
     assert_eq!(description.value, created.value);
     let reset = access
-        .reset_field("ui", &description.version, "optional")
+        .reset_fields("ui", &description.version, vec!["optional".into()])
         .await
         .unwrap();
     assert!(reset.value.get("optional").is_none());
     assert_eq!(reset.value["selected"]["another"], 9);
     assert!(matches!(
         access
-            .reset_field("ui", &description.version, "selected")
+            .reset_fields("ui", &description.version, vec!["selected".into()])
             .await,
         Err(SettingsError::Conflict { .. })
     ));
-    let mut reset = reset;
-    for field in ["new.group", "selected", "keep"] {
-        reset = access
-            .reset_field("ui", &reset.version(), field)
-            .await
-            .unwrap();
-    }
-    assert_eq!(*reset.value, json!({"enabled":true}));
+    let fields = ["new.group", "selected", "keep"].map(str::to_owned);
+    let cleared = access
+        .reset_fields("ui", &reset.version(), fields.into())
+        .await
+        .unwrap();
+    assert_eq!(cleared.revision, reset.revision + 1);
+    assert_eq!(*cleared.value, json!({"enabled":true}));
     let durable: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(durable.get("ui").is_none());
+}
+
+#[tokio::test]
+async fn related_fields_reset_in_one_validated_commit_without_round_tripping_unrelated_values() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("settings.json");
+    let initial = json!({"ui":{"left":true,"right":false,"price":u64::MAX}});
+    let bytes = serde_json::to_vec(&initial).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let server = server(&path).await;
+    let settings = server.root().lookup_local::<SettingsContract>().unwrap();
+    let registration = settings
+        .register(SettingsSpec {
+            validator: Arc::new(ValidateWith(|value: &Value| {
+                if value.get("left").is_some() == value.get("right").is_some() {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidInput("expected a pair".into()))
+                }
+            })),
+            ..spec()
+        })
+        .unwrap();
+    let dispatch = server.root().lookup_local::<ApiDispatchContract>().unwrap();
+    let (client, _plugin) = client_composition(dispatch).await;
+    let access = client
+        .root()
+        .lookup_local::<SettingsAccessContract>()
+        .unwrap();
+    let version = registration.scope.get().unwrap().version();
+    for fields in [vec![], vec!["left".into()], vec!["right".into()]] {
+        assert!(matches!(
+            access.reset_fields("ui", &version, fields).await,
+            Err(SettingsError::InvalidInput(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    let reset = access
+        .reset_fields(
+            "ui",
+            &version,
+            vec![
+                "left".into(),
+                "right".into(),
+                "left".into(),
+                "absent".into(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(reset.revision, version.revision + 1);
+    assert_eq!(*reset.value, json!({"enabled":true,"price":u64::MAX}));
+    assert!(matches!(
+        access
+            .reset_fields("ui", &version, vec!["price".into(), "left".into()])
+            .await,
+        Err(SettingsError::Conflict { .. })
+    ));
+    assert_eq!(access.read("ui").await.unwrap(), reset);
+    let durable: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(durable, json!({"ui":{"price":u64::MAX}}));
 }
 
 #[tokio::test]

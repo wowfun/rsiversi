@@ -115,11 +115,11 @@ impl SettingsAccess for DefaultSettings {
     ) -> rsi_settings_protocol::Result<SettingsSnapshot> {
         panic!("Setup must leave unrelated fields in their original layer")
     }
-    async fn reset_field(
+    async fn reset_fields(
         &self,
         _: &str,
         _: &SettingsVersion,
-        _: &str,
+        _: Vec<String>,
     ) -> rsi_settings_protocol::Result<SettingsSnapshot> {
         unreachable!()
     }
@@ -357,11 +357,11 @@ impl SettingsAccess for NoSettings {
     ) -> rsi_settings_protocol::Result<rsi_settings_protocol::SettingsObservation> {
         unreachable!()
     }
-    async fn reset_field(
+    async fn reset_fields(
         &self,
         _: &str,
         _: &SettingsVersion,
-        _: &str,
+        _: Vec<String>,
     ) -> rsi_settings_protocol::Result<SettingsSnapshot> {
         unreachable!()
     }

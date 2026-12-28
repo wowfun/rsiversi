@@ -48,12 +48,12 @@ export interface PermissionPolicy {
   sandbox: PermissionMode;
   approval: "ask" | "never";
 }
-type AgentDefaults = SettingsVersionWire & {value: {
-  default_model?: ModelRefWire | null;
+type AgentDefaults = Configuration<{
+  default_model?: ModelRefWire;
   default_reasoning_effort?: string | null;
   sandbox?: PermissionMode;
   permission_default?: PermissionPolicy;
-}};
+}>;
 
 export interface ModelRefWire {
   deployment: string;
@@ -176,7 +176,27 @@ export interface SettingsVersionWire {
   revision: number;
 }
 
-type PresetSettings = SettingsVersionWire & { value: { default: string } };
+export type Configuration<T> = SettingsVersionWire & { value: T };
+
+export async function changeSettings<T extends object>(
+  mux: MuxClient, namespace: string, {scope_id, revision}: SettingsVersionWire,
+  edit: {fields: Partial<T> | string[]; parent?: string} | {value: T} | "clear",
+  signal?: AbortSignal,
+) {
+  const operation = edit === "clear" ? "clear/1" : "value" in edit ? "replace/1"
+    : Array.isArray(edit.fields) ? "reset_fields/1" : "set_fields/2";
+  const result = await mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/${operation}/mutation`, {
+    namespace, expected: {scope_id, revision}, ...(edit === "clear" ? undefined : edit),
+  }, signal);
+  if (result?.scope_id !== scope_id || !Number.isSafeInteger(result.revision) ||
+      result.revision !== revision + 1 || !result.value || typeof result.value !== "object" ||
+      Array.isArray(result.value)) {
+    throw new MuxCallError("outcome_unknown", t("pluginSettings.uncertain"));
+  }
+  return result;
+}
+
+type PresetSettings = Configuration<{ default: string }>;
 type PresetRoster = {presets: AgentPresetRow[]; default: string; version: SettingsVersionWire};
 
 type SetupMessage = string | [string, Record<string, string | number>?];
@@ -532,9 +552,11 @@ export class SetupController {
     return promise;
   }
 
-  #adoptAgentDefaults({scope_id, revision, value}: AgentDefaults): void {
+  #adoptAgentDefaults({scope_id, revision, value}: AgentDefaults, startedIn: string | undefined): void {
     const previous = this.store.getSnapshot().agentSettingsVersion;
-    if (previous?.scope_id === scope_id && previous.revision >= revision) return;
+    if (previous?.scope_id === scope_id) {
+      if (previous.revision >= revision) return;
+    } else if (previous?.scope_id !== startedIn) return;
     const model = value.default_model;
     const defaultModel = isModelRef(model) ? model : null;
     this.store.setState(s => ({
@@ -547,11 +569,12 @@ export class SetupController {
   }
 
   async refreshAgentDefaults(signal?: AbortSignal): Promise<void> {
+    const startedIn = this.store.getSnapshot().agentSettingsVersion?.scope_id;
     try {
       const snap = await this.mux.call<AgentDefaults>(
         `/api/v2/${SETTINGS_API}/settings/read/1/read`, {namespace:"rsi.agent"}, signal);
       if (!signal?.aborted && typeof snap?.scope_id === "string" && Number.isSafeInteger(snap.revision) && snap.value) {
-        this.#adoptAgentDefaults(snap);
+        this.#adoptAgentDefaults(snap, startedIn);
       }
     } catch {
       // Optional settings surface when ungranted or absent.
@@ -659,9 +682,8 @@ export class SetupController {
     if (receipt?.id !== request.id) throw new MuxCallError("outcome_unknown", t("preset.uncertain"));
   }
 
-  async setDefaultPreset(id: string, {scope_id, revision}: SettingsVersionWire) {
-    const save = this.#presetSave = this.mux.call<PresetSettings>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
-      {namespace: "rsi.agent-presets", expected: {scope_id, revision}, fields: {default: id}});
+  async setDefaultPreset(id: string, expected: SettingsVersionWire) {
+    const save = this.#presetSave = changeSettings(this.mux, "rsi.agent-presets", expected, {fields:{default:id}});
     try {
       return await save;
     } finally {
@@ -1036,10 +1058,11 @@ export class SetupController {
     model: ModelRefWire | null,
     reasoningEffort: string | null,
   ): Promise<boolean> {
-    const receipt = await this.#writeAgentDefaults("default-model", {
-      default_model: model,
-      default_reasoning_effort: reasoningEffort,
-    }, model ? "settings.models.defaultSaved" : "settings.models.defaultCleared");
+    const fields = model
+      ? {default_model:model, default_reasoning_effort:reasoningEffort}
+      : ["default_model", "default_reasoning_effort"];
+    const receipt = await this.#writeAgentDefaults("default-model", fields,
+      model ? "settings.models.defaultSaved" : "settings.models.defaultCleared");
     this.#pushReceipt(receipt.operation, receipt.outcome, receipt.message);
     return receipt.outcome === "confirmed";
   }
@@ -1052,7 +1075,7 @@ export class SetupController {
 
   async #writeAgentDefaults(
     operation: "default-model" | "default-permission",
-    fields: AgentDefaults["value"],
+    fields: AgentDefaults["value"] | string[],
     success: string,
   ): Promise<SetupReceipt> {
     const unavailable = operation === "default-permission"
@@ -1066,9 +1089,8 @@ export class SetupController {
 
     this.store.setState(s => ({...s, busyOperation:operation, lastDiagnostic:null}));
     try {
-      const snap = await this.mux.call<AgentDefaults>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
-        {namespace:"rsi.agent", expected, fields});
-      this.#adoptAgentDefaults(snap);
+      const snap = await changeSettings<AgentDefaults["value"]>(this.mux, "rsi.agent", expected, {fields});
+      this.#adoptAgentDefaults(snap, expected.scope_id);
       return {operation, outcome:"confirmed", message:[success]};
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
@@ -1083,9 +1105,8 @@ export class SetupController {
       }
       if (code === "conflict" || code === "concurrent_document_change" || code === "stale_registration") {
         await this.refreshAgentDefaults();
-        if (operation === "default-permission") {
-          return {operation, outcome:"failed", message:["settings.permission.changed"]};
-        }
+        return {operation, outcome:"failed", message:[operation === "default-permission"
+          ? "settings.permission.changed" : "settings.models.defaultChanged"]};
       }
       return {operation, outcome:"failed", message:err instanceof Error ? err.message : String(err)};
     } finally {

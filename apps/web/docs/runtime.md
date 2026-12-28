@@ -970,6 +970,21 @@ rows at the observed version. A connection probe is an explicit, separate action
 The editor never persists local drafts, credentials or scan results. A dropped
 save reply triggers a read of the current settings and status before another edit.
 
+## Settings writes
+
+The Web Settings editors use the
+[Settings API](../../../crates/rsi-settings/api/README.md) for field
+assignments, resets and complete sections. Confirm a write only when the
+reply carries the submitted registration identity, the next exact revision
+and a resolved object for the edited section. A missing or mismatched
+receipt leaves the outcome unknown. Reconcile by reading the current
+settings before another edit. Never replay a mutation to check its outcome.
+
+Agent defaults follow the current Settings registration. Within that
+registration only newer revisions can advance the displayed state.
+A late read or a confirmed write from a retired registration cannot
+replace the defaults of its successor.
+
 ## Auxiliary models
 
 Auxiliary model pages share the configured model catalog and its descriptions

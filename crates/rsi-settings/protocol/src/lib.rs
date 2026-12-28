@@ -285,12 +285,12 @@ pub trait SettingsAccess: fmt::Debug + Send + Sync + 'static {
         parent: Option<&str>,
         fields: serde_json::Map<String, Value>,
     ) -> Result<SettingsSnapshot>;
-    /// Removes one top-level user override, restoring its inherited value.
-    async fn reset_field(
+    /// Removes a nonempty list of literal top-level user overrides under a single revision.
+    async fn reset_fields(
         &self,
         namespace: &str,
         expected: &SettingsVersion,
-        field: &str,
+        fields: Vec<String>,
     ) -> Result<SettingsSnapshot>;
     /// Clears that namespace under registration and revision CAS.
     async fn clear(&self, namespace: &str, expected: &SettingsVersion) -> Result<SettingsSnapshot>;

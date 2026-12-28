@@ -310,13 +310,18 @@ impl SettingsAccess for Service {
         let scope = self.resolve_scope(namespace, Some(expected), false)?;
         scope.clear(expected.revision).await
     }
-    async fn reset_field(
+    async fn reset_fields(
         &self,
         namespace: &str,
         expected: &SettingsVersion,
-        field: &str,
+        fields: Vec<String>,
     ) -> Result<SettingsSnapshot> {
         let scope = self.resolve_scope(namespace, Some(expected), false)?;
+        if fields.is_empty() {
+            return Err(SettingsError::InvalidInput(
+                "field reset requires at least one field".into(),
+            ));
+        }
         scope
             .update(expected.revision, |raw| {
                 let Some(raw) = raw else { return Ok(None) };
@@ -326,7 +331,9 @@ impl SettingsAccess for Service {
                         SettingsError::InvalidInput("field reset requires an object section".into())
                     })?
                     .clone();
-                section.remove(field);
+                for field in fields {
+                    section.remove(&field);
+                }
                 Ok((!section.is_empty()).then_some(Value::Object(section)))
             })
             .await
