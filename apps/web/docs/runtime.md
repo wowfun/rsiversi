@@ -328,6 +328,10 @@ interactions through one `surface-observe/9` subscription. It starts after
 first paint at the snapshot's exact `(durable_seq, durable_control_seq)`
 watermarks. A stopped interaction source falls back to the two pending
 lists. A stopped model source leaves history and interactions attached.
+A separate subscription carries projections and, for published Sessions,
+background jobs and Agent terminals. Both subscriptions check the Session
+target before applying an update or a stop notice. A mismatch ends only
+the affected subscription.
 `session-surfaces/observe` remains independent for plugin-owned surfaces. The latest page seeds
 the Human input queue at this same cut. Acceptance, replacement, claim,
 discard, pause and resume arrive through the existing control stream. A

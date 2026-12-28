@@ -104,7 +104,7 @@ test("a captured Session clock clears on hold and resolves equal catalog times l
     subscribe(_path, _request, callbacks){channel=callbacks; return () => {};},
   }}, "one");
   subscription.setScope("published");
-  const emit=(seq,value)=>channel.onItem({source:"projections",body:{
+  const emit=(seq,value)=>channel.onItem({target:"one",source:"projections",body:{
     cursor:{kind:"durable",control_seq:seq,fact_seq:1},
     entries:[{producer:"rsi.schedule.next",content:{kind:"value",value}}],
   }});

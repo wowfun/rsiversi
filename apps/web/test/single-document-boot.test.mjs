@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {getEventListeners} from "node:events";
 import { MuxClient } from "../src/kernel/mux-client.ts";
+import { observeSession } from "../src/models/session-observations.ts";
 
 function sockets(t, accept = () => true) {
   const originalWebSocket = globalThis.WebSocket;
@@ -83,6 +84,37 @@ test("a delayed socket close and buffered messages cannot reach operations after
     ["outcome_unknown", "disconnected", "current", "survived"]);
   assert.deepEqual(events, ["current"]);
   assert.deepEqual(opened[1].sent.slice(3), ["07:4\n"]);
+});
+
+test("misrouted Session projections, jobs, terminal openings and stops retire only their own stream", async t => {
+  const {mux, opened:[ws]} = await seeded(t);
+  const received = [];
+  const controller = {
+    mux,
+    observeCommandRevision(id) { received.push(id); },
+    observeAgentTerminals(id) { received.push(id); },
+  };
+  const active = observeSession(controller, "active");
+  active.setScope("published");
+  const sample = {source:"projections", body:{cursor:{kind:"durable", control_seq:7, fact_seq:3}, entries:[]}};
+  const emit = (id, frame) => ws.receive(`85:${id}\n${JSON.stringify(frame)}`);
+  const frames = [
+    sample,
+    {source:"background_jobs", body:[{status:"running", id:"foreign"}]},
+    {source:"agent_terminals", body:[{key:"foreign"}]},
+    {source:"projections", stopped:true},
+  ];
+  for (const [i, frame] of frames.entries()) {
+    const other = observeSession(controller, "other");
+    other.setScope("published");
+    emit(i+2, {target:"active", ...frame});
+    assert.equal(ws.sent.at(-1), `07:${i+2}\n`);
+    assert.match(other.jobs.getSnapshot()?.error, /target mismatch/);
+    other.dispose();
+  }
+  emit(1, {target:"active", ...sample});
+  assert.deepEqual(received, ["active"]);
+  active.dispose();
 });
 
 test("failed sends leave no abort listener, operation or subscription", async t => {

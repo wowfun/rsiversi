@@ -1980,7 +1980,7 @@ test("draft commands, projection cursors, and revision conflicts keep model sele
 
     // 2. Projection stream advances draft revision (e.g. another command or window: rev 2 -> 3).
     draftRevision = 3;
-    emitSurface({ source: "projections", body: { cursor: { kind: "draft", revision: 3 }, entries: [] } });
+    emitSurface({ target: activeId, source: "projections", body: { cursor: { kind: "draft", revision: 3 }, entries: [] } });
     const thirdModel = { model: { deployment: "deepseek", model: "deepseek-flash" }, reasoning_effort: "low" };
     assert.equal(await controller.selectSessionModel(thirdModel), true);
     assert.equal(controller.store.getSnapshot().lastError, null);

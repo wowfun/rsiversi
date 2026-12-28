@@ -141,11 +141,12 @@ export function observeSession(controller: WorkbenchController, target: string) 
       if (scope === "published") failJobs(error);
     }
     try {
-      unsubscribe = mux.subscribe<Frame>(
+      unsubscribe = mux.subscribe<Frame & {target:string}>(
         `/api/v2/${SESSION_API}/session/surface-observe/9/stream`,
         {target, input:{sources, cursor:{control_seq:0, fact_seq:0}}},
         {
           onItem: frame => {
+            if (frame.target !== target) throw Error("Observation target mismatch");
             if (frame.source === "agent_terminals") {
               if (!frame.stopped) void controller.observeAgentTerminals(target, frame.body);
             } else if (frame.source === "projections") {

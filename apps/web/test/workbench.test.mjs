@@ -280,7 +280,7 @@ test("only a started Session projection names its fixed preset, until the stream
   const preset = observed.preset;
   const seen = [];
   preset.subscribe(() => seen.push(preset.getSnapshot()));
-  const emit = (cursor, selected_preset, preset_selectable) => stream.onItem({source:"projections", body:{
+  const emit = (cursor, selected_preset, preset_selectable) => stream.onItem({target:"current",source:"projections", body:{
     cursor, selected_preset, preset_selectable, entries:[],
   }});
   observed.setScope("draft");
@@ -296,7 +296,7 @@ test("only a started Session projection names its fixed preset, until the stream
   emit({kind:"durable",control_seq:6,fact_seq:1}, "notes");
   emit({kind:"durable",control_seq:7,fact_seq:2}, "notes");
   assert.deepEqual(seen, [queued,fixed]);
-  stream.onItem({source:"projections",stopped:true});
+  stream.onItem({target:"current",source:"projections",stopped:true});
   observed.retry();
   emit({kind:"durable",control_seq:7,fact_seq:2}, "notes");
   observed.setScope(null);
@@ -317,7 +317,7 @@ test("Team mode follows the shared projection stream, ignores fact-only updates 
     },
   }}, "root");
   observed.setScope("published");
-  const emit = (control_seq, fact_seq, value) => stream.onItem({source:"projections",body:{
+  const emit = (control_seq, fact_seq, value) => stream.onItem({target:"root",source:"projections",body:{
     cursor:{kind:"durable",control_seq,fact_seq},
     entries:[{producer:"rsi.team.view",content:{kind:"value",value}}],
   }});
@@ -330,7 +330,7 @@ test("Team mode follows the shared projection stream, ignores fact-only updates 
   emit(9, 9, null);
   assert.equal(observed.team.getSnapshot(),null);
   emit(10, 10, value);
-  stream.onItem({source:"projections",stopped:true});
+  stream.onItem({target:"root",source:"projections",stopped:true});
   assert.equal(observed.team.getSnapshot(),null);
   assert.equal(subscriptions,1);
   observed.dispose();
@@ -3226,7 +3226,7 @@ test("task progress uses the shared stream and only successful predecessors in l
     stream = handlers; return () => {};
   }}},"session");
   observed.setScope("published");
-  const emit = value => stream.onItem({source:"projections",body:{
+  const emit = value => stream.onItem({target:"session",source:"projections",body:{
     cursor:{kind:"durable",control_seq:3,fact_seq:2},
     entries:[{producer:"rsi.todo.view",content:{kind:"value",value}}],
   }});
