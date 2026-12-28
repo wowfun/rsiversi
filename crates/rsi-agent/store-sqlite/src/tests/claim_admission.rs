@@ -308,6 +308,10 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
         );
     }
     assert_eq!(page.facts.len(), 4);
+    for cursor in [2, 3] {
+        let suffix = store.read_facts(&id, cursor, 2, 1024 * 1024).await.unwrap();
+        assert_eq!(suffix.facts, page.facts[usize::try_from(cursor).unwrap()..]);
+    }
 }
 
 fn control(seq: u64, body: AgentControlRecordBody) -> AgentControlRecord {

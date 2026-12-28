@@ -194,14 +194,30 @@ impl<'a> FrameRecord<'a> {
 pub(super) fn frame_records(
     raw: &[u8],
 ) -> Result<impl Iterator<Item = Result<(usize, FrameRecord<'_>)>>> {
+    frame_records_after(raw, 0)
+}
+
+pub(super) fn frame_records_after(
+    raw: &[u8],
+    skip: usize,
+) -> Result<impl Iterator<Item = Result<(usize, FrameRecord<'_>)>>> {
     if !raw.is_empty() && raw.last() != Some(&b'\n') {
         return Err(StoreError::Corrupt(
             "unterminated compact session record".into(),
         ));
     }
     let cancel = crate::cold_validation::private_cancel();
-    let mut start = 0;
-    Ok(memchr::memchr_iter(b'\n', raw).map(move |newline| {
+    let mut lines = memchr::memchr_iter(b'\n', raw);
+    let mut start = if skip == 0 {
+        0
+    } else {
+        rsi_counters::observe!(Counting);
+        lines
+            .nth(skip - 1)
+            .ok_or_else(|| StoreError::Corrupt("missing indexed record in session tail".into()))?
+            + 1
+    };
+    Ok(lines.map(move |newline| {
         if let Some(stop) = cancel.as_ref() {
             crate::cold_validation::check_token(stop)?;
         }

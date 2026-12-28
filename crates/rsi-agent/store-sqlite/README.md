@@ -84,11 +84,14 @@ lengths before delivering either a projection or a canonical window.
 The Fact index decodes each length directly into the [protocol's bounded
 value](../session-protocol/README.md). The wire representation stays an
 unsigned integer.
-Ordered Fact and control pages scan compact envelopes through the last
-requested coordinate in each frame. Claim references still resolve their
-acceptance even when it follows the claim. The frame's size, checksum and
-final line terminator apply to the whole frame. Full replay and offline
-verification inspect all records, including any suffix outside the page.
+Ordered Fact and control pages stop at the last requested coordinate in
+each frame. In the open tail, Fact coordinates and control anchors locate
+the first required line. Readers can pass over unrelated earlier lines
+without parsing their envelopes. The selected records must still match
+their physical coordinates and byte lengths. Claim references resolve
+their acceptance even when it precedes the page or follows the claim.
+The frame's size, checksum and final line terminator apply to the whole
+frame. Full replay and offline verification inspect all records.
 Multi-source History scans reuse one open-tail decode buffer within the
 reader snapshot. An index that fits in the preceding tail can use that
 same space until the next tail is decoded. Larger indexes and sealed

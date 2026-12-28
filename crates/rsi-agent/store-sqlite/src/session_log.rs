@@ -146,6 +146,42 @@ impl TailMeta {
     pub fn is_empty(&self) -> bool {
         self.raw_len == 0 && self.facts.is_empty() && self.controls.is_empty()
     }
+
+    // Every append writes its Facts first. Its controls follow the last
+    // Fact in the batch, including when that Fact is in an earlier frame.
+    fn before_control(&self, seq: u64, anchor: u64) -> Result<usize> {
+        rsi_counters::observe!(Verification);
+        let facts = anchor
+            .checked_sub(self.first_fact_seq - 1)
+            .filter(|&count| count <= self.facts.len() as u64)
+            .ok_or_else(|| StoreError::Corrupt("control anchor outside session tail".into()))?;
+        Ok(usize::try_from(facts + (seq - self.first_control_seq)).expect("bounded tail"))
+    }
+
+    fn before_facts(&self, group: &[FactPosition]) -> Result<usize> {
+        let first = group[0].seq;
+        if first == self.first_fact_seq {
+            return Ok(0);
+        }
+        let earlier = self
+            .controls
+            .partition_point(|meta| meta.fact_seq() < first);
+        if earlier != 0 {
+            rsi_counters::observe!(Counting);
+            let acceptance = group
+                .iter()
+                .filter_map(|item| item.meta.acceptance_control_seq())
+                .filter(|&seq| seq >= self.first_control_seq)
+                .min();
+            if let Some(seq) = acceptance
+                && let Ok(index) = usize::try_from(seq - self.first_control_seq)
+                && index < earlier
+            {
+                return self.before_control(seq, self.controls[index].fact_seq());
+            }
+        }
+        Ok(usize::try_from(first - self.first_fact_seq).expect("bounded tail") + earlier)
+    }
 }
 
 /// Indexed turn boundary entry within a session.
@@ -3200,7 +3236,12 @@ pub(super) fn read_fact_positions(
     for group in positions.chunk_by(|a, b| a.source == b.source) {
         let (raw, mut controls) = frames.take(reader, session_id, state, cache, group[0].source)?;
         let mut wanted = group.iter().peekable();
-        for entry in frame_records(&raw)? {
+        let skip = if group[0].source == SegmentSource::Tail {
+            tail.before_facts(group)?
+        } else {
+            0
+        };
+        for entry in records::frame_records_after(&raw, skip)? {
             let (end, record) = entry?;
             if record.fact_watermark.is_some() {
                 controls.record_inline(end, record)?;
@@ -3393,7 +3434,16 @@ impl<'a> ControlReader<'a> {
         for group in admitted.chunk_by(|a, b| a.source == b.source) {
             let raw = self.load_frame(state, group[0].source)?;
             let mut selected = group.iter().peekable();
-            for entry in frame_records(&raw)? {
+            let first = &group[0];
+            let skip = if first.source == SegmentSource::Tail {
+                state
+                    .index
+                    .tail
+                    .before_control(first.seq, first.meta.fact_seq())?
+            } else {
+                0
+            };
+            for entry in records::frame_records_after(&raw, skip)? {
                 let (_, record) = entry?;
                 if let Some(anchor) = record.fact_watermark
                     && let Some(position) = selected.next_if(|p| p.seq == record.seq)
