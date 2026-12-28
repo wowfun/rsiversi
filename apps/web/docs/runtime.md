@@ -564,6 +564,14 @@ after reconnect. First-Turn and access changes replace the visible page even
 at an unchanged metadata revision. A replacement supersedes any older read
 or continuation. Additional pages add ordinary rows only. Finite queries
 serve pagination, explicit refresh and clients without a live transport.
+The sidebar ties cached archives and open search results to the current
+authorized first-page publication. Refresh the current search when this
+page changes, preserving the input, scope and any ongoing IME composition.
+For open conversations outside that page, only an explicit null in the
+authorized exact lookup confirms that the target was removed or became
+inaccessible. Close that conversation and its panels, keeping unsent
+drafts in memory for an explicit authorized return. A failed lookup or
+disconnect alone leaves the selection intact.
 
 The keyboard Stop gesture uses the same Session cancellation and queue
 pause as the visible Stop button. The Host requires its owner for this

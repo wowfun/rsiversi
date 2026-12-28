@@ -275,9 +275,19 @@ try {
   // A file preview can use an unpublished draft. Enroll it without starting a model turn.
   await submitSessionPrompt(page, sessionId, 'Remote directory verification', 'next_step');
   await waitUntil(remoteVisible, 'initial remote Session');
+  const composer = page.locator('[data-composer-input]').first();
+  const draft = 'Keep this edit with the authorized conversation';
+  const row = page.locator(`#rsi-navigation [data-session-id="${sessionId}"]`);
+  const search = page.locator('[data-action="search-history"]');
+  const result = page.locator(`search.rsi-history-search [data-session-id="${sessionId}"]`);
+  await row.waitFor();
+  await composer.fill(draft);
   grant(false);
   await heading(remoteId).waitFor({state:'detached'});
   await waitUntil(() => !remoteVisible(), 'remote Session disappeared');
+  await row.waitFor({state:'detached'});
+  await page.locator('.rsi-file-viewer pre').waitFor({state:'hidden'});
+  assert.equal(await composer.evaluate(el => el.value), '');
   await heading(localId).waitFor();
   assert.equal(await assertDenied(page), registration.id);
   assert([401, 403].includes((await remote('resolve-directory', currentRequest)).status()));
@@ -285,9 +295,19 @@ try {
   grant(true);
   await heading(remoteId).waitFor();
   await waitUntil(remoteVisible, 'restored remote Session');
+  assert.equal(await composer.evaluate(el => el.value), '');
+  await search.click();
+  await result.click();
+  await page.waitForFunction(expected => document.querySelector('[data-composer-input]')?.value === expected, draft);
+  await page.locator('.rsi-file-viewer pre').getByText(text, { exact: true }).waitFor();
+  await search.click();
+  await result.waitFor();
   grant(false);
-  await heading(remoteId).waitFor({state:'detached'});
   await waitUntil(() => !remoteVisible(), 'restored Session removed again');
+  await result.waitFor({state:'detached'});
+  await page.locator('[data-action="close-search"]').click();
+  await heading(remoteId).waitFor({state:'detached'});
+  checks.push('revocation closes the selected Session, preview and search result while keeping its draft for explicit return');
   await heading(localId).waitFor();
   checks.push('live SSH registration and Session removed and restored on grant changes without a reload');
 

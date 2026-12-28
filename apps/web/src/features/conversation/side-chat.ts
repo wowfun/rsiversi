@@ -573,7 +573,7 @@ export function createSideChat(
     if (parent && controller.store.getSnapshot().activeSessionId !== parent) return;
     const agent = typeof target === "string" ? undefined : target;
     const id = typeof target === "string" ? target : target.sessionId;
-    if (!records.has(id)) records.set(id, {view:controller.openSessionView(parent,target), agent, tree});
+    if (!records.has(id)) records.set(id, {view:controller.openSessionView(parent,target,close), agent, tree});
     dock.openChatTab({id, parentId:parent, title:label, readOnly:agent && !agent.continuable}, options);
   }
   function openSession(id:string, label:string, options?:{split?:boolean}) {
@@ -601,7 +601,7 @@ export function createSideChat(
     if (!records.has(id)) {
       const tab = dock.store.getSnapshot().chatTabs.find(item => item.id === id);
       if (!tab) return;
-      records.set(id, {view: controller.openSessionView(tab.parentId, id)});
+      records.set(id, {view: controller.openSessionView(tab.parentId, id, close)});
     }
     const record = records.get(id)!;
     const {view,agent,tree} = record;

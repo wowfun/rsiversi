@@ -73,7 +73,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const rowsShown = new Map<string, number>();
   let viewOptions: WorkspaceViewOptions = readWorkspaceViewOptions(doc);
   interface ArchivePage {
-    revision: string | null | undefined;
+    directory: WorkbenchController["directorySnapshot"];
     rows: Map<string, SessionSummaryItem>;
     next: object | null;
     request?: AbortController;
@@ -111,7 +111,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (!first && !page.rows.has(entry.session)) first = entry.session;
         page.rows.set(entry.session, navigationRow(entry));
       }
-      page.revision = reply.metadata_revision;
       page.next = reply.next;
       page.failed = false;
     } catch {
@@ -127,9 +126,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function mergeSessionsForFilter(sessions: readonly SessionSummaryItem[]): readonly SessionSummaryItem[] {
     if (viewOptions.archivedFilter === "default") return sessions;
-    if (!archives || archives.revision !== controller.directoryRevision) {
+    if (!archives || archives.directory !== controller.directorySnapshot) {
       clearArchives();
-      archives = {revision: controller.directoryRevision, rows: new Map(), next: null};
+      archives = {directory: controller.directorySnapshot, rows: new Map(), next: null};
       void readArchives(archives);
     }
     const {rows} = archives;

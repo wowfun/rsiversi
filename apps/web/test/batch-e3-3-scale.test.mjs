@@ -976,11 +976,11 @@ test("archive filter changes while searching defer directory reads until visible
       activeWorkspaceId:"ws", activeWorkspace:{path:"/ws",location:{kind:"local"}},
     }),
     hasRetainedWorkspaceDraft: () => false,
-    directoryRevision:"unread",
+    directorySnapshot:{revision:"unread"},
     async searchConversations(query, after, signal, archived) {
       assert.equal(query,"");
       assert.equal(archived,true);
-      const revision = this.directoryRevision;
+      const revision = this.directorySnapshot.revision;
       revisions.push(revision);
       return {metadata_revision:revision, entries:revision==="unread" ? [
         {session:"archived",workspace:"ws",path:"/ws",metadata:{archived:true,title:"Older title"}},
@@ -1000,7 +1000,7 @@ test("archive filter changes while searching defer directory reads until visible
     assert.ok(archived());
     browser.render();
     browser.hide();
-    controller.directoryRevision = "restored";
+    controller.directorySnapshot = {revision:"restored"};
     browser.setViewOptions({archivedFilter:"show"});
     assert.deepEqual(revisions,["unread"]);
     browser.render();
@@ -1026,7 +1026,7 @@ test("directory pages sparse archives separately and refreshes them after a fail
       recentNext:activePage, activeWorkspaceId:"ws", activeWorkspace:{path:"/ws",location:{kind:"local"}},
     }),
     hasRetainedWorkspaceDraft: () => false,
-    directoryRevision:"one",
+    directorySnapshot:{revision:"one"},
     searchConversations(query, after, signal, archived) {
       const {promise,resolve,reject} = Promise.withResolvers();
       reads.push({query, after, signal, archived, resolve, reject});
@@ -1040,8 +1040,8 @@ test("directory pages sparse archives separately and refreshes them after a fail
   const active = () => root.querySelector('[data-action="page-sessions"]');
   const empty = () => root.querySelector('[data-action="reset-archived-filter"]');
   const rows = () => root.querySelectorAll(".rsi-session-item").map(row => row.dataset.sessionId);
-  const complete = async (read, sessions, next = null) => {
-    read.resolve({metadata_revision:controller.directoryRevision,next,entries:sessions.map(session => ({
+  const complete = async (read, sessions, next = null, revision = controller.directorySnapshot.revision) => {
+    read.resolve({metadata_revision:revision,next,entries:sessions.map(session => ({
       session,workspace:"ws",path:"/ws",metadata:{archived:true,title:session},last_activity_ms:"10",
     }))});
     await new Promise(resolve => setImmediate(resolve));
@@ -1087,10 +1087,13 @@ test("directory pages sparse archives separately and refreshes them after a fail
     await old;
     assert.deepEqual(rows(),["archive","current"]);
     assert.ok(active() && archivePage());
-    controller.directoryRevision = "two";
+    // A grant change replaces the authorized page without a metadata write.
+    controller.directorySnapshot = {revision:"one"};
     browser.render();
+    assert.deepEqual(rows(),["current"]);
     assert.equal(reads[6].after,null);
-    await complete(reads[6],[]);
+    await complete(reads[6],[],null,"two");
+    assert.equal(reads.length,7, "a finite reply ahead of the live page does not trigger another read");
     assert.equal(archivePage(),null);
     assert.deepEqual(rows(),["current"]);
     browser.setViewOptions({archivedFilter:"only"});
@@ -1176,6 +1179,52 @@ test("history and the directory share archive scope for title and message hits a
     assert.deepEqual(restored,[["old","restore"]]);
     assert.equal(streams.length,4);
     assert.equal(doc.activeElement,input);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
+test("a new authorized directory retires prior search results without interrupting composition", () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const streams = [];
+  const controller = {
+    directorySnapshot:{revision:"7"},
+    store:createStore({sessions:[{sessionId:"remote",title:"Remote",cwd:"/ws"}]}),
+    mux:{ subscribe(_path, _input, handlers) {
+      streams.push(handlers);
+      return () => { handlers.stopped = true; };
+    }},
+    async searchConversations() { return {entries:[],next:null}; },
+  };
+  const search = createHistorySearch(doc,controller,() => {},historyDirectory());
+  doc.body.append(search.element);
+  try {
+    const form = search.element.querySelector("form");
+    const input = form.querySelector("input");
+    const row = () => form.querySelector("[data-session-id='remote']");
+    assert.ok(row());
+    input.value = "Remote";
+    form.dispatchEvent({type:"submit"});
+    search.syncDirectory();
+    assert.equal(streams.length,1);
+    assert.equal(streams[0].stopped,undefined);
+    row().focus();
+    controller.store.setState({sessions:[]});
+    controller.directorySnapshot = {revision:"7"};
+    search.syncDirectory();
+    assert.equal(row(),null);
+    assert.equal(doc.activeElement,input);
+    assert.equal(input.value,"Remote");
+    assert(streams[0].stopped);
+    input.value = "拼";
+    input.dispatchEvent({type:"input",isComposing:true});
+    controller.directorySnapshot = {revision:"8"};
+    search.syncDirectory();
+    assert.equal(form.getAttribute("aria-busy"),null);
+    assert.equal(streams.length,1);
   } finally {
     search.dispose();
     globalThis.window = previous;

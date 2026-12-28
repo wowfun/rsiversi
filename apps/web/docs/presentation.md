@@ -1499,8 +1499,10 @@ Only **Show archived** also offers ordinary paging. Both sources use the
 same row fields, including activity for sorting, pin and schedule marks.
 An archive read failure keeps loaded rows and offers **Refresh archived
 sessions** from the first page. Show **No archived sessions yet** only
-after a successful final page with no visible matches. A filter or
-metadata revision change retires the archive cursor and pending read.
+after a successful final page with no visible matches. A filter change or
+replacement of the authorized first page retires the archive cursor, rows
+and pending read, even at the same metadata revision. A reply ahead of the
+live directory can be shown without repeatedly fetching its first page.
 
 In flat view the heading reads Sessions. The Workspace section header exposes
 an inline search button, a `View options` trigger

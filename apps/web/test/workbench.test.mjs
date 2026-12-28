@@ -1750,6 +1750,67 @@ test("only a changed directory missing the active Session checks its exact archi
   assert.equal(state().activeSummary,activeSummary);
 });
 
+test("only a definitive off-page absence closes its conversation and keeps its unsent draft for a later return", async t => {
+  let revision = 0;
+  let unavailable = null;
+  const late = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {}, subscribe:() => () => {}, close(){},
+    async call(path, {target,sessions}) {
+      if (path.includes("/conversation-history/")) return {target,body:{
+        durable_seq:1, durable_control_seq:0, running:false, is_root:true, entries:[],
+      }};
+      if (path.includes("/query/")) return {entries:[], next:null, metadata_revision:String(++revision), can_archive:true};
+      if (!path.includes("/summaries/")) return {};
+      if (revision === 1) throw Error("Disconnected");
+      if (revision === 2) return {entries:[]};
+      if (revision === 3) {
+        waiting.resolve();
+        await late.promise;
+      }
+      return {entries:sessions.map(session => session === unavailable ? null : {
+        session, metadata:{title:session,archived:false},path:"/repo",location:{kind:"local"},
+      })};
+    },
+  });
+  t.after(() => controller.dispose());
+  const state = () => controller.store.getSnapshot();
+  const closed = [];
+  await controller.selectSession("A");
+  state().draft.text = "Saved for A";
+  const side = controller.openSessionView(undefined,"side", id => {
+    closed.push(id);
+    side.dispose();
+  });
+  side.store.getSnapshot().draft.text = "Saved for side";
+  await controller.refreshRecentSessions();
+  await controller.refreshRecentSessions();
+  assert.equal(state().activeSessionId,"A");
+  assert.deepEqual(closed,[]);
+  unavailable = "A";
+  const superseded = controller.refreshRecentSessions();
+  await waiting.promise;
+  await controller.selectSession("B");
+  late.resolve();
+  await superseded;
+  assert.equal(state().activeSessionId,"B");
+  await controller.selectSession("A");
+  await controller.refreshRecentSessions();
+  assert.equal(state().activeSessionId,null);
+  assert.equal(state().draft.text,"");
+  assert.equal(state().activeSummary,undefined);
+  assert.deepEqual(closed,[]);
+  unavailable = "side";
+  await controller.refreshRecentSessions();
+  assert.deepEqual(closed,["side"]);
+  unavailable = null;
+  await controller.selectSession("A");
+  assert.equal(state().draft.text,"Saved for A");
+  const reopened = controller.openSessionView(undefined,"side");
+  assert.equal(reopened.store.getSnapshot().draft.text,"Saved for side");
+});
+
 test("off-page side chats and their children share one exact archive read per directory change", async t => {
   const entry = (session, archived = false) => ({
     session, metadata:{title:session, archived, pinned:false}, path:"/repo", location:{kind:"local"},
@@ -1985,7 +2046,9 @@ test("one navigation stream publishes a blank and its first turn without a revis
   controller.store.setState(s => ({...s,activeSessionId:"s",activeSummary:row(),historyLoaded:true}));
   await controller.submitPrompt("First prompt");
   assert.equal(row().draftKind, "shared", "a queue receipt alone is not publication");
+  const firstPage = controller.directorySnapshot;
   announce("9007199254740992", "First prompt");
+  assert.notEqual(controller.directorySnapshot, firstPage);
   assert.equal(row().draftKind, undefined);
   assert.equal(row().title, "First prompt");
   announce("9007199254740993", "Peer edit");
@@ -1996,7 +2059,7 @@ test("one navigation stream publishes a blank and its first turn without a revis
 
 test("a failed initial navigation subscription waits for the authorized finite reply", async () => {
   const {controller, reads, observers, answer} = navigationReads();
-  const opening = controller.refreshRecentSessions().then(() => controller.directoryRevision);
+  const opening = controller.refreshRecentSessions().then(() => controller.directorySnapshot?.revision);
   observers[0].onError(Error("stream admission failed"));
   assert.equal(reads.length, 1);
   await Promise.resolve();

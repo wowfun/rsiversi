@@ -5775,7 +5775,8 @@ export function mountWorkbenchApp(
       next.recentNext !== prevModel.recentNext || next.recentError !== prevModel.recentError || next.canArchive !== prevModel.canArchive ||
       sessionChanged
     ) {
-      renderLeftSidebar(true);
+      if (historySearch) historySearch.syncDirectory();
+      else renderLeftSidebar(true);
     }
     if (sessionChanged) renderTopbar();
     else {

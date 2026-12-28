@@ -176,6 +176,8 @@ export function createHistorySearch(
     });
   }
   let sessions = controller.store.getSnapshot().sessions;
+  let publication = controller.directorySnapshot;
+  let composing = false;
   let index: ReturnType<typeof indexSessions> | undefined;
   let cachedWsSource: readonly unknown[] | undefined;
   let cachedWsMap: ReturnType<typeof workspaceLabels> | undefined;
@@ -270,6 +272,8 @@ export function createHistorySearch(
   function filterRecent(mode: "typing" | "composing" | "submit" = "typing") {
     scroll.scrollTop = 0;
     cancel();
+    composing = mode === "composing";
+    publication = controller.directorySnapshot;
     currentQuery = input.value.trim();
     const query = currentQuery.toLowerCase();
     const terms = query.match(/[^"\s]+/gu);
@@ -634,5 +638,11 @@ export function createHistorySearch(
     field.scrollIntoView({block:"nearest"});
     input.focus({preventScroll:true});
   }
-  return { element, scroll, focus, dismiss: () => { cancel(); close(false); }, dispose() { cancel(); conceal(); } };
+  function syncDirectory() {
+    if (!controller.directorySnapshot || publication === controller.directorySnapshot) return;
+    const restoreFocus = scroll.contains(doc.activeElement);
+    filterRecent(composing ? "composing" : "typing");
+    if (restoreFocus) input.focus({preventScroll:true});
+  }
+  return { element, scroll, focus, syncDirectory, dismiss: () => { cancel(); close(false); }, dispose() { cancel(); conceal(); } };
 }
