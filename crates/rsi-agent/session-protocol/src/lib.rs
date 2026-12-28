@@ -81,7 +81,7 @@ pub const MAXIMUM_LIVE_TURNS: usize = 256;
 
 mod application_tools;
 mod bounded_json;
-use bounded_json::Encoded;
+use bounded_json::{BodyBudget, Encoded};
 mod attribution;
 pub use attribution::MessageAttribution;
 mod step_input;
@@ -2916,14 +2916,14 @@ impl SessionFactBody {
     /// Revalidates all bounded semantic fields.
     pub fn validate(&self) -> Result<()> {
         if let Some(limit) = self.validate_at(None)? {
-            bounded_compact_json_len(self, limit)?;
+            bounded_compact_json_len(self, limit.maximum)?;
         }
         Ok(())
     }
 
-    /// Returns the separate body ceiling for settlement variants.
+    /// Returns the separate body budget for settlement variants.
     #[allow(clippy::too_many_lines)] // One exhaustive owning boundary for each semantic Fact variant.
-    fn validate_at(&self, coordinate: Option<(u64, u64)>) -> Result<Option<usize>> {
+    fn validate_at(&self, coordinate: Option<(u64, u64)>) -> Result<Option<BodyBudget>> {
         let seq = coordinate.map(|(seq, _)| seq);
         match self {
             Self::ImportedExchange {
@@ -3070,7 +3070,7 @@ impl SessionFactBody {
                             "manual compaction cannot schedule automatic retry".into(),
                         ));
                     }
-                    return Ok(Some(MAXIMUM_MODEL_ATTEMPT_BYTES));
+                    return Ok(Some(attempt.body_budget()));
                 }
             },
             Self::ModelIntent {
@@ -3143,7 +3143,7 @@ impl SessionFactBody {
                         "scheduled retry must start a distinct model effect".into(),
                     ));
                 }
-                return Ok(Some(MAXIMUM_MODEL_ATTEMPT_BYTES));
+                return Ok(Some(attempt.body_budget()));
             }
             Self::ToolIntent {
                 identity,

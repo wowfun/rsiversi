@@ -5,6 +5,12 @@ use super::{Result, SessionError};
 use serde::Serialize;
 use std::{fmt, io, sync::Arc};
 
+#[derive(Clone, Copy)]
+pub(super) struct BodyBudget {
+    pub(super) maximum: usize,
+    pub(super) reserve: usize,
+}
+
 struct BoundedVecWriter {
     bytes: Vec<u8>,
     maximum: usize,
@@ -58,15 +64,19 @@ impl Encoded {
         timestamp_ms: u64,
         kind: &'static str,
         maximum: usize,
-        body_limit: Option<usize>,
+        body_limit: Option<BodyBudget>,
     ) -> Result<Self> {
         // Flattening adds two scalar fields inside the existing braces.
         rsi_counters::observe!(Budgets);
         let extra = br#""seq":,"timestamp_ms":,"#.len()
             + (seq.ilog10() + timestamp_ms.ilog10() + 2) as usize;
+        let body_maximum =
+            body_limit.map_or(maximum - extra, |limit| limit.maximum.min(maximum - extra));
         let mut writer = BoundedVecWriter {
-            maximum: body_limit.map_or(maximum - extra, |limit| limit.min(maximum - extra)),
-            bytes: Vec::new(),
+            maximum: body_maximum,
+            bytes: Vec::with_capacity(
+                body_limit.map_or(0, |limit| limit.reserve.min(body_maximum)),
+            ),
             overflow: None,
         };
         rsi_counters::observe!(Serialization);
@@ -106,6 +116,22 @@ impl fmt::Debug for Encoded {
 mod tests {
     use super::*;
     use std::io::Write as _;
+
+    #[test]
+    fn initial_reservation_cannot_change_body_admission() {
+        for reserve in [0, 1, usize::MAX] {
+            let limit = Some(BodyBudget {
+                maximum: 8,
+                reserve,
+            });
+            let encoded = Encoded::new(&"abcdef", 1, 1, "test", 128, limit).unwrap();
+            assert_eq!(encoded.body.as_deref().unwrap(), br#""abcdef""#);
+            assert!(matches!(
+                Encoded::new(&"abcdefg", 1, 1, "test", 128, limit),
+                Err(SessionError::Encoding(_))
+            ));
+        }
+    }
 
     #[test]
     fn over_limit_write_keeps_the_prefix_and_never_grows_past_the_limit() {

@@ -1,6 +1,6 @@
 //! Canonical bounded evidence for one model attempt, independent of transport framing.
 
-use crate::{Result, SessionError};
+use crate::{BodyBudget, Result, SessionError};
 use rsi_ai_protocol::{
     ContentDeltaKind as DeltaKind, LanguageAssembler, LanguageAssemblyError, LanguageEvent,
     LanguageOutput, LanguageStreamValidator, TokenUsage, json_escaped_char_len,
@@ -14,7 +14,8 @@ use std::sync::Arc;
 pub const MAXIMUM_MODEL_ATTEMPT_BYTES: usize = 32 * 1024 * 1024;
 /// Bytes kept available for terminal evidence after accepting a prefix.
 pub const MODEL_ATTEMPT_TERMINAL_RESERVE: usize = 64 * 1024;
-const STREAM_BYTES: usize = MAXIMUM_MODEL_ATTEMPT_BYTES - 4096;
+const SETTLEMENT_ENVELOPE_BYTES: usize = 4096;
+const STREAM_BYTES: usize = MAXIMUM_MODEL_ATTEMPT_BYTES - SETTLEMENT_ENVELOPE_BYTES;
 /// `{"v":2,"retain_context":false,"records":[]}` exact JSON byte length.
 const STREAM_ENVELOPE_BASE_BYTES: usize = 43;
 const EVENT_FRAME_BYTES: usize = br#"{"k":"event","t":,"e":}"#.len();
@@ -354,10 +355,17 @@ pub struct ScheduledModelRetry {
 #[cfg_attr(any(test, feature = "schema"), schemars(with = "StreamData"))]
 pub struct ModelAttemptLog(Arc<IndexedStream>);
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct IndexedStream {
     data: StreamData,
     starts: Vec<u64>,
+    live_prefix_bytes: usize,
+}
+
+impl PartialEq for IndexedStream {
+    fn eq(&self, other: &Self) -> bool {
+        self.data == other.data
+    }
 }
 
 impl Serialize for ModelAttemptLog {
@@ -423,7 +431,21 @@ impl ModelAttemptLog {
             event_total += record.event_count() as u64;
         }
         Self::check_encoded_size(&data, event_total, validator.assembled_bytes())?;
-        Self::from_validated_stream(data, starts)
+        Self::from_validated_stream(data, starts, 0)
+    }
+
+    pub(super) fn body_budget(&self) -> BodyBudget {
+        // Sealing can merge runs, so this only sizes the scratch buffer.
+        // Keep the ordinary growth path for small attempts and replay.
+        let prefix = self.0.live_prefix_bytes;
+        BodyBudget {
+            maximum: MAXIMUM_MODEL_ATTEMPT_BYTES,
+            reserve: if prefix >= SETTLEMENT_ENVELOPE_BYTES {
+                prefix + SETTLEMENT_ENVELOPE_BYTES
+            } else {
+                0
+            },
+        }
     }
 
     fn check_encoded_size(data: &StreamData, events: u64, assembled_bytes: usize) -> Result<()> {
@@ -608,7 +630,11 @@ impl ModelAttemptLog {
         (text, reasoning, text_more || reasoning_more)
     }
 
-    fn from_validated_stream(data: StreamData, starts: Vec<u64>) -> Result<Self> {
+    fn from_validated_stream(
+        data: StreamData,
+        starts: Vec<u64>,
+        live_prefix_bytes: usize,
+    ) -> Result<Self> {
         let Some(ModelStreamRecord::Event {
             e: terminal @ (LanguageEvent::Failed { .. } | LanguageEvent::Finished { .. }),
             ..
@@ -624,7 +650,11 @@ impl ModelAttemptLog {
         {
             return Err(invalid("invalid scheduled retry for this settlement"));
         }
-        Ok(Self(Arc::new(IndexedStream { data, starts })))
+        Ok(Self(Arc::new(IndexedStream {
+            data,
+            starts,
+            live_prefix_bytes,
+        })))
     }
 
     /// Iterates the lossless normalized events without expanding the whole log.
@@ -1365,6 +1395,7 @@ impl ModelAttemptBuilder {
     ) -> Result<ModelAttemptLog> {
         use ModelStreamRecord::{Reasoning, Text, ToolArgs};
         self.seal_open();
+        let live_prefix_bytes = self.encoded_len();
         let mut coalesced = Vec::new();
         let mut starts = Vec::new();
         let mut last_elapsed = 0;
@@ -1422,6 +1453,7 @@ impl ModelAttemptBuilder {
                 records: coalesced,
             },
             starts,
+            live_prefix_bytes,
         )
     }
 }
@@ -1947,9 +1979,15 @@ mod tests {
                 },
             )
             .unwrap();
+        let recorded_bytes = builder.encoded_len();
         let log = builder.finish(true).unwrap();
+        assert_eq!(
+            log.body_budget().reserve,
+            recorded_bytes + SETTLEMENT_ENVELOPE_BYTES
+        );
         let decoded: ModelAttemptLog =
             serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        assert_eq!(decoded.body_budget().reserve, 0);
         assert_eq!(decoded, log);
         assert_eq!(
             decoded
@@ -2217,9 +2255,11 @@ mod tests {
             }}]
         });
         serde_json::from_value::<ModelAttemptLog>(body.clone()).unwrap();
-        body["assembled_bytes"] = 0.into();
-        assert!(serde_json::from_value::<ModelAttemptLog>(body.clone()).is_err());
-        body.as_object_mut().unwrap().remove("assembled_bytes");
+        for name in ["assembled_bytes", "live_prefix_bytes"] {
+            body[name] = 0.into();
+            assert!(serde_json::from_value::<ModelAttemptLog>(body.clone()).is_err());
+            body.as_object_mut().unwrap().remove(name);
+        }
         body["records"][0]["e"]["replay"]["encoded_len"] = 0.into();
         assert!(serde_json::from_value::<ModelAttemptLog>(body).is_err());
     }

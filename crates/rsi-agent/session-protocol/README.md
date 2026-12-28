@@ -810,10 +810,14 @@ reader. Newly admitted Facts and Agent control records encode their body
 once into bounded compact JSON. Their immutable body allocation is shared by
 clones, with the same field order and bytes as Serde. The exact flattened
 record length includes the sequence and timestamp. Model and manual-compaction
-settlements enforce their 32 MiB body limit in that pass. Records restored
-from a verified Store index may carry just the proven length. The optional
-encoded body is transient, independent of equality, and excluded from the wire
-and schema. Consumers own their outer envelopes, page and batch admission.
+settlements enforce their 32 MiB body limit in that pass. For large live
+attempts the encoder can reserve scratch space from the recorded prefix
+length and the settlement envelope allowance, capped by the body limit.
+This estimate is absent on replay and has no role in admission, equality
+or the wire format. Records restored from a verified Store index may carry
+just the proven length. The optional encoded body is transient, independent
+of equality, and excluded from the wire and schema. Consumers own their
+outer envelopes, page and batch admission.
 
 Compaction identifies each source by its immutable Session, Turn, exclusive
 start and inclusive end Fact positions. Summary eligibility also binds the
