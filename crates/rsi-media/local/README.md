@@ -32,12 +32,16 @@ namespace via private `.staging/` temporary files, coalescing incoming slices in
 reusable 512 KiB write buffer and computing SHA-256 on the blocking worker, enforcing
 a 32 MiB per-file limit, a 64-alias limit per digest, and an atomic cross-instance
 2 GiB / 4,096-digest physical store limit (hard-linking additional filename aliases to
-the existing published digest inode), cleaning orphaned `.staging/` files under an
-exclusive lock at startup and immediately unlinking incomplete files on drop or
-cancellation, then fsyncing and atomically hard-linking completed files into place to
-return `FileRef`. A live upload retains the staging lease until it finishes or is
-dropped, including when its writer is deactivated. An empty sweep does not
-flush the staging directory. The first publication opens or creates the shared
+the existing published digest inode). Completion syncs the bytes and atomically
+links the file before returning `FileRef`.
+
+Admission reserves one of 64 live uploads. Buffering needs no I/O slot. Each
+flush and final publication waits for one of 16 workers. The upload retains
+the staging lease through writer deactivation and any outstanding disk work.
+Cancellation while waiting unlinks the temporary file. Once dispatched, a
+worker finishes its own operation and cleans up even if the caller has gone.
+Only the final worker can publish. An exclusive startup sweep removes orphans
+left by an interrupted process. An empty sweep does not flush the staging directory. The first publication opens or creates the shared
 quota marker. Opening a writer and staging or cancelling an upload do not touch
 it. The writer acquires both lock files and publishes new digests and aliases
 through the retained directories. Publication loads usage on demand and

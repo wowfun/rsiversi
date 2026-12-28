@@ -304,84 +304,81 @@ fn create_staging_file(staging_dir: &native::Directory) -> Result<(PathBuf, File
 }
 
 struct StagingSink {
+    upload: Option<Upload>,
+    name: String,
+    declared_bytes: Option<u64>,
+    written: u64,
+}
+
+// Keep cleanup and the staging lease with the bytes, including while a
+// blocking worker outlives its caller.
+struct Upload {
     store: Arc<AttachmentStore>,
     staging_name: Option<PathBuf>,
     file: Option<File>,
     buffer: Vec<u8>,
-    name: String,
-    declared_bytes: Option<u64>,
-    written: u64,
-    digest: Option<Sha256>,
+    digest: Sha256,
     _live_permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl std::fmt::Debug for StagingSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StagingSink")
-            .field("staging_name", &self.staging_name)
             .field("written", &self.written)
             .finish_non_exhaustive()
     }
 }
 
-impl Drop for StagingSink {
+impl Drop for Upload {
     fn drop(&mut self) {
         drop(self.file.take());
-        if let Some(staging_name) = self.staging_name.take() {
-            let _ = self.store.staging_dir.remove_child(&staging_name);
+        if let Some(name) = &self.staging_name {
+            let _ = self.store.staging_dir.remove_child(name);
         }
     }
 }
 
-impl StagingSink {
-    async fn flush_buffer(&mut self) -> Result<()> {
-        if self.buffer.is_empty() {
-            return Ok(());
-        }
-        let existing_file = self.file.take();
-        let existing_name = self.staging_name.take();
-        let mut digest = self
-            .digest
-            .take()
-            .ok_or_else(|| MediaError::Io("staging digest already finalized".into()))?;
-        let mut buf = std::mem::take(&mut self.buffer);
-        let permit = self
-            .store
+impl Upload {
+    async fn io_slot(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.store
             .io
             .clone()
             .acquire_owned()
             .await
-            .expect("attachment writer semaphore open");
-        let store = self.store.clone();
+            .expect("attachment writer semaphore open")
+    }
+
+    fn flush(&mut self) -> Result<()> {
         #[cfg(test)]
         self.store.flush_tasks.fetch_add(1, Ordering::Relaxed);
-        let (staging_name, file, digest, mut buf, write_res) =
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                let (staging_name, mut file) = match (existing_name, existing_file) {
-                    (Some(name), Some(file)) => (name, file),
-                    _ => match create_staging_file(&store.staging_dir) {
-                        Ok(created) => created,
-                        Err(err) => return (None, None, digest, buf, Err(err)),
-                    },
-                };
-                let res = file.write_all(&buf).map_err(super::native::io_error);
-                if res.is_ok() {
-                    digest.update(&buf);
-                }
-                buf.clear();
-                (Some(staging_name), Some(file), digest, buf, res)
-            })
-            .await
-            .map_err(|e| super::join_error(&e))?;
-        if buf.capacity() > WRITE_COALESCE_BYTES * 2 {
-            buf.shrink_to(WRITE_COALESCE_BYTES);
-        }
-        self.staging_name = staging_name;
-        self.file = file;
-        self.digest = Some(digest);
-        self.buffer = buf;
-        write_res
+        let file = if let Some(file) = &mut self.file {
+            file
+        } else {
+            let (name, file) = create_staging_file(&self.store.staging_dir)?;
+            self.staging_name = Some(name);
+            self.file.insert(file)
+        };
+        file.write_all(&self.buffer)
+            .map_err(super::native::io_error)?;
+        self.digest.update(&self.buffer);
+        self.buffer.clear();
+        Ok(())
+    }
+
+    fn publish(mut self, name: String, written: u64) -> Result<FileRef> {
+        self.flush()?;
+        self.file
+            .take()
+            .expect("flushed file")
+            .sync_data()
+            .map_err(super::native::io_error)?;
+        let id = MediaId::new(hex::encode(std::mem::take(&mut self.digest).finalize()))?;
+        let file_ref = FileRef::new(id, name, written)?;
+        self.store.publish(
+            self.staging_name.as_deref().expect("flushed file"),
+            &file_ref,
+        )?;
+        Ok(file_ref)
     }
 }
 
@@ -411,25 +408,27 @@ impl FilePublish for LocalAttachmentWriter {
             .clone()
             .try_acquire_owned()
             .map_err(|_| MediaError::AdmissionFull("live attachment staging files".into()))?;
-        if self.store.io.available_permits() == 0 {
-            return Err(MediaError::AdmissionFull("attachment I/O workers".into()));
-        }
-
         let initial_cap = declared_bytes.map_or(64 * 1024, |len| {
-            usize::try_from(len.min(WRITE_COALESCE_BYTES as u64)).unwrap_or(WRITE_COALESCE_BYTES)
+            usize::try_from(len.min(WRITE_COALESCE_BYTES as u64)).expect("bounded upload buffer")
         });
         Ok(Box::new(StagingSink {
-            store: self.store.clone(),
-            staging_name: None,
-            file: None,
-            buffer: Vec::with_capacity(initial_cap),
+            upload: Some(Upload {
+                store: self.store.clone(),
+                staging_name: None,
+                file: None,
+                buffer: Vec::with_capacity(initial_cap),
+                digest: Sha256::new(),
+                _live_permit: live_permit,
+            }),
             name: options.name,
             declared_bytes,
             written: 0,
-            digest: Some(Sha256::new()),
-            _live_permit: live_permit,
         }))
     }
+}
+
+fn interrupted_write() -> MediaError {
+    MediaError::Io("previous attachment write interrupted".into())
 }
 
 #[async_trait]
@@ -452,77 +451,54 @@ impl FilePublishSink for StagingSink {
                 "file stream exceeds declared length".into(),
             ));
         }
-        if next_written > self.store.max_store_bytes {
+        let mut upload = self.upload.as_mut().ok_or_else(interrupted_write)?;
+        if next_written > upload.store.max_store_bytes {
             return Err(MediaError::AdmissionFull(
                 "attachment file exceeds store byte quota".into(),
             ));
         }
         let mut remaining = chunk;
         while !remaining.is_empty() {
-            let space = WRITE_COALESCE_BYTES.saturating_sub(self.buffer.len());
-            if space == 0 {
-                self.flush_buffer().await?;
-                continue;
+            // A full final buffer can share the publication dispatch.
+            if upload.buffer.len() == WRITE_COALESCE_BYTES {
+                let mut pending = self.upload.take().expect("active upload");
+                let permit = pending.io_slot().await;
+                let flushed = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    pending.flush()?;
+                    Ok::<_, MediaError>(pending)
+                })
+                .await
+                .map_err(|e| super::join_error(&e))??;
+                upload = self.upload.insert(flushed);
             }
-            let take = remaining.len().min(space);
-            self.buffer.extend_from_slice(&remaining[..take]);
+            let take = remaining
+                .len()
+                .min(WRITE_COALESCE_BYTES - upload.buffer.len());
+            upload.buffer.extend_from_slice(&remaining[..take]);
             remaining = &remaining[take..];
-            if self.buffer.len() >= WRITE_COALESCE_BYTES {
-                self.flush_buffer().await?;
-            }
         }
         self.written = next_written;
         Ok(())
     }
 
-    async fn finish(mut self: Box<Self>) -> Result<FileRef> {
-        if self.declared_bytes.is_some_and(|d| d != self.written) {
+    async fn finish(self: Box<Self>) -> Result<FileRef> {
+        let Self {
+            upload,
+            name,
+            declared_bytes,
+            written,
+        } = *self;
+        let upload = upload.ok_or_else(interrupted_write)?;
+        if declared_bytes.is_some_and(|d| d != written) {
             return Err(MediaError::InvalidInput(
                 "incomplete verbatim file stream".into(),
             ));
         }
-        let existing_file = self.file.take();
-        let existing_name = self.staging_name.take();
-        let mut digest = self
-            .digest
-            .take()
-            .ok_or_else(|| MediaError::Io("staging digest already finalized".into()))?;
-        if !self.buffer.is_empty() {
-            digest.update(&self.buffer);
-        }
-        let id = MediaId::new(hex::encode(digest.finalize()))?;
-        let file_ref = FileRef::new(id, std::mem::take(&mut self.name), self.written)?;
-        let permit = self
-            .store
-            .io
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("attachment writer semaphore open");
-        #[cfg(test)]
-        if !self.buffer.is_empty() || existing_file.is_none() {
-            self.store.flush_tasks.fetch_add(1, Ordering::Relaxed);
-        }
-
+        let permit = upload.io_slot().await;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let (staging_name, mut file) = match (existing_name, existing_file) {
-                (Some(name), Some(file)) => (name, file),
-                _ => create_staging_file(&self.store.staging_dir)?,
-            };
-            let result = (|| {
-                if !self.buffer.is_empty() {
-                    file.write_all(&self.buffer)
-                        .map_err(super::native::io_error)?;
-                }
-                file.sync_data().map_err(super::native::io_error)?;
-                drop(file);
-
-                self.store.publish(&staging_name, &file_ref)?;
-                Ok(file_ref)
-            })();
-            let _ = self.store.staging_dir.remove_child(&staging_name);
-            result
+            upload.publish(name, written)
         })
         .await
         .map_err(|_| super::publication_unknown())?
@@ -605,7 +581,8 @@ impl AttachmentStore {
                 "attachment file store byte quota exceeded".into(),
             ));
         }
-        let shard_index = u8::from_str_radix(shard, 16).expect("validated hex digest shard") as usize;
+        let shard_index =
+            u8::from_str_radix(shard, 16).expect("validated hex digest shard") as usize;
         let shard_word = shard_index >> 6;
         let shard_bit = 1u64 << (shard_index & 63);
         let need_files_dir_sync = (synced_shards[shard_word] & shard_bit) == 0;
@@ -681,6 +658,158 @@ mod tests {
     use super::*;
     use crate::LocalAttachmentReader;
     use rsi_media_protocol::FileRead as _;
+
+    async fn start(writer: &LocalAttachmentWriter) -> Box<dyn FilePublishSink> {
+        writer
+            .begin_publish(
+                FilePublishOptions {
+                    name: "test.bin".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn assert_waiting(future: impl Future) {
+        let mut pending = std::pin::pin!(future);
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(pending.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+    }
+
+    fn staged_count(root: &Path) -> usize {
+        std::fs::read_dir(root.join(".staging"))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".upload.")
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn cancelling_while_waiting_for_io_removes_staged_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+        let chunk = vec![1; 64 * 1024];
+        for finishing in [false, true] {
+            let mut sink = start(&writer).await;
+            for _ in 0..9 {
+                sink.write_chunk(&chunk).await.unwrap();
+            }
+            assert_eq!(staged_count(&root), 1);
+            let _held = writer.store.io.acquire_many(16).await.unwrap();
+            if finishing {
+                assert_waiting(sink.finish()).await;
+            } else {
+                assert_waiting(async {
+                    for _ in 0..8 {
+                        sink.write_chunk(&chunk).await.unwrap();
+                    }
+                })
+                .await;
+                assert!(matches!(sink.finish().await, Err(MediaError::Io(_))));
+            }
+            assert_eq!(staged_count(&root), 0, "finishing={finishing}");
+            assert_eq!(
+                writer.store.live_sinks.available_permits(),
+                MAXIMUM_LIVE_STAGING_SINKS
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn buffering_does_not_reserve_or_require_an_idle_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+        let held = writer.store.io.acquire_many(16).await.unwrap();
+        let mut sink = start(&writer).await;
+        sink.write_chunk(b"ok").await.unwrap();
+        assert_eq!(staged_count(&root), 0);
+        drop(held);
+        let reference = sink.finish().await.unwrap();
+        LocalAttachmentReader::open(root)
+            .await
+            .unwrap()
+            .verify(&reference)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn final_buffer_shares_the_publish_worker_even_at_an_exact_boundary() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+        let reader = LocalAttachmentReader::open(root.clone()).await.unwrap();
+        for (len, dispatches) in [
+            (0, 1),
+            (WRITE_COALESCE_BYTES, 1),
+            (2 * WRITE_COALESCE_BYTES + 1, 3),
+        ] {
+            let data = vec![7; len];
+            let reference = writer
+                .publish_bytes(
+                    FilePublishOptions {
+                        name: "test.bin".into(),
+                    },
+                    &data,
+                )
+                .await
+                .unwrap();
+            assert_eq!(reference.id().as_str(), hex::encode(Sha256::digest(data)));
+            reader.verify(&reference).await.unwrap();
+            assert_eq!(staged_count(&root), 0);
+            assert_eq!(
+                writer.store.flush_tasks.swap(0, Ordering::Relaxed),
+                dispatches
+            );
+        }
+    }
+
+    #[test]
+    fn a_dispatched_flush_owns_the_lease_and_cleanup_after_cancellation() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("attachments");
+            let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+            let mut sink = start(&writer).await;
+            let (release, hold) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || hold.recv());
+            let chunk = vec![1; 64 * 1024];
+            assert_waiting(async {
+                for _ in 0..9 {
+                    sink.write_chunk(&chunk).await.unwrap();
+                }
+            })
+            .await;
+            drop(sink);
+            let available = writer.store.live_sinks.available_permits();
+            release.send(()).unwrap();
+            blocker.await.unwrap().unwrap();
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+            assert_eq!(staged_count(&root), 0);
+            assert_eq!(available, MAXIMUM_LIVE_STAGING_SINKS - 1);
+            assert_eq!(
+                writer.store.live_sinks.available_permits(),
+                MAXIMUM_LIVE_STAGING_SINKS
+            );
+        });
+    }
 
     #[tokio::test]
     async fn idle_reopen_and_cancel_leave_publication_state_absent() {
