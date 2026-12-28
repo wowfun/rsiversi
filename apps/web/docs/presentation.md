@@ -565,10 +565,16 @@ separator divides hidden launchers from plugin actions visually and in the
 accessibility tree. It remains visible at 1× and disappears when no launcher
 is hidden. Use the menu tint over a 40px blurred backdrop. Use an opaque
 surface when transparency is reduced, contrast is increased or backdrop
-filtering is unavailable. Sidebar
-panel launchers and `More` menu rows use full-width 32 and 34 CSS
-pixel rows with a fine pointer. A pin in More has its own 34px square
-target. Touch rows, pin and unpin offer at least
+filtering is unavailable.
+
+Sidebar launchers and More entries share a highlight across the row and
+its pin. With a fine pointer, use 32px rows on the sidebar and 34px rows
+in More. The pin appears on row hover or keyboard focus, taking the place
+of a trailing mark. A pointer opening More does not leave the first pin
+visible after moving away. Keep the pin and mark separately visible on
+touch layouts. Use the primary label color when hovering or focusing a
+pin. Current launchers stay highlighted. Long names wrap in More.
+A pin in More has its own 34px square target. Touch rows, pin and unpin offer at least
 44 CSS pixels in each dimension. Neither action overlaps the
 launcher beside it or the rows above and below.
 More in the sidebar, the conversation view bar and the inspector guide opens
