@@ -1191,20 +1191,20 @@ async fn automatic_title_uses_the_first_human_text_once_across_restart() {
         3,
         "two primary requests and a single auxiliary request"
     );
-    let title = captured
+    let mut auxiliary = captured
         .iter()
-        .find(|request| {
-            request["messages"][0]["content"]
-                .to_string()
-                .contains("concise session title")
-        })
-        .unwrap();
-    assert!(title.get("tools").is_none());
-    assert_eq!(title["messages"].as_array().unwrap().len(), 2);
-    assert!(
-        title["messages"][1]["content"]
-            .to_string()
-            .contains("Read this file")
+        .filter(|request| request.get("tools").is_none());
+    let title = auxiliary.next().expect("one tool-free title request");
+    assert!(auxiliary.next().is_none());
+    let messages = title["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[1]["role"], "user");
+    let subject = messages[1]["content"][0]["text"].as_str().unwrap();
+    let (_, quoted) = subject.split_once('\n').unwrap();
+    assert_eq!(
+        serde_json::from_str::<String>(quoted).unwrap(),
+        "Read this file"
     );
     server.abort();
 }
