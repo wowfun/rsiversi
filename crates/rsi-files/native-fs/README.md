@@ -18,11 +18,15 @@ components cannot redirect an operation through a symlink. Parent traversal and
 absolute paths are rejected at relative entry points. Empty relative directory
 paths clone the supplied handle. Renaming the root leaves existing handles bound
 to the original directory.
-Relative opens borrow the retained parent for the first component, then
-descend through owned directories. A direct child needs just the returned
-handle. No nonempty descent duplicates the root or reopens its absolute path.
+A direct child needs just the returned handle. Linux uses the same
+single-descriptor rule for nested names that fit in one `openat2` call.
+The kernel resolves them below the retained directory without following
+links. Longer paths and kernels without that operation descend through
+owned directories, borrowing the retained parent for the first component.
+No nonempty descent duplicates the root or reopens its absolute path.
 Single-child kind lookup uses the retained directory without enumeration or link
-traversal; accumulated sibling archives cannot block a lookup by capacity.
+traversal. On Unix an operation taking one name accepts a nonempty component
+other than `.` and `..`, with no NUL or slash, including a trailing slash.
 
 An opened regular file's `FileStamp` supplies one opaque version for conditional
 edits and watch notifications. It carries the file identity, byte length and

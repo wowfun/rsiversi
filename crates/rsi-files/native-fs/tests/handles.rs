@@ -115,13 +115,13 @@ fn lock_files_reuse_only_regular_children_of_the_retained_directory() {
 }
 
 #[test]
-fn direct_child_opens_use_one_available_descriptor() {
+fn relative_opens_use_one_available_descriptor_when_supported() {
     const CHILD: &str = "RSI_NATIVE_FS_DESCRIPTOR_BUDGET_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "direct_child_opens_use_one_available_descriptor",
+                "relative_opens_use_one_available_descriptor_when_supported",
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -140,7 +140,8 @@ fn direct_child_opens_use_one_available_descriptor() {
     let temporary = tempfile::tempdir().unwrap();
     let base = temporary.path().canonicalize().unwrap();
     fs::write(base.join("value"), "inside").unwrap();
-    fs::create_dir(base.join("folder")).unwrap();
+    fs::create_dir_all(base.join("folder/child")).unwrap();
+    fs::write(base.join("folder/child/name"), "child").unwrap();
     let root = open_absolute_directory_no_follow(&base).unwrap();
     let limits = rustix::process::getrlimit(rustix::process::Resource::Nofile);
     rustix::process::setrlimit(
@@ -178,6 +179,13 @@ fn direct_child_opens_use_one_available_descriptor() {
         };
         if supported {
             open_absolute_directory_no_follow(&base.join("folder")).unwrap();
+            open_relative_directory_no_follow(&root, Path::new("folder/child")).unwrap();
+            let mut value = String::new();
+            open_relative_file_no_follow(&root, Path::new("folder/child/name"))
+                .unwrap()
+                .read_to_string(&mut value)
+                .unwrap();
+            assert_eq!(value, "child");
         }
     }
     let directory = open_relative_directory_no_follow(&root, Path::new("folder")).map(drop);
@@ -202,6 +210,38 @@ fn roots_can_exceed_the_kernel_path_buffer() {
     let created = create_absolute_directory_no_follow(&deep).unwrap();
     let reopened = open_absolute_directory_no_follow(&deep).unwrap();
     assert_eq!(created.stamp().unwrap(), reopened.stamp().unwrap());
+    let root = temporary.path().canonicalize().unwrap();
+    let relative = deep.strip_prefix(&root).unwrap();
+    let root = open_absolute_directory_no_follow(&root).unwrap();
+    let child = open_relative_directory_no_follow(&root, relative).unwrap();
+    assert_eq!(created.stamp().unwrap(), child.stamp().unwrap());
+    let missing = open_relative_file_no_follow(&root, &relative.join("missing")).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_single_name_is_an_exact_component() {
+    let temporary = tempfile::tempdir().unwrap();
+    let base = temporary.path().canonicalize().unwrap();
+    fs::create_dir(base.join("folder")).unwrap();
+    let root = open_absolute_directory_no_follow(&base).unwrap();
+    assert_eq!(
+        root.child_kind(Path::new("folder")).unwrap(),
+        EntryKind::Directory
+    );
+    for name in [
+        "folder/",
+        "folder/.",
+        "./folder",
+        "folder/child",
+        ".",
+        "..",
+        "",
+        "n\0ul",
+    ] {
+        let error = root.child_kind(Path::new(name)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
+    }
 }
 
 #[test]
@@ -211,6 +251,7 @@ fn roots_and_relative_opens_reject_links_and_parent_traversal() {
     fs::create_dir_all(base.join("inside/sub")).unwrap();
     fs::create_dir(base.join("outside")).unwrap();
     fs::write(base.join("outside/private"), "outside").unwrap();
+    fs::write(base.join("inside/value"), "inside").unwrap();
     symlink(base.join("outside"), base.join("inside/link")).unwrap();
     symlink(base.join("outside/private"), base.join("inside/file-link")).unwrap();
     symlink(base.join("inside"), base.join("alias")).unwrap();
@@ -218,7 +259,13 @@ fn roots_and_relative_opens_reject_links_and_parent_traversal() {
     assert!(open_absolute_directory_no_follow(&base.join("alias/sub")).is_err());
     assert!(open_absolute_directory_no_follow(Path::new("relative")).is_err());
     let root = open_absolute_directory_no_follow(&base.join("inside")).unwrap();
-    for path in ["../outside", "sub/../../outside", "/"] {
+    for path in [
+        "../outside",
+        "sub/../../outside",
+        "sub/../sub",
+        "./sub",
+        "/",
+    ] {
         assert!(
             open_relative_directory_no_follow(&root, Path::new(path)).is_err(),
             "{path}"
@@ -227,6 +274,8 @@ fn roots_and_relative_opens_reject_links_and_parent_traversal() {
     for path in [
         "../outside/private",
         "sub/../../outside/private",
+        "sub/../value",
+        "./value",
         "/outside/private",
         "link/private",
         "file-link",

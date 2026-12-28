@@ -444,51 +444,76 @@ pub fn open_relative_directory_no_follow(
     directory: &Directory,
     path: &Path,
 ) -> std::io::Result<Directory> {
-    use rustix::fs::{Mode, OFlags, openat};
-    use std::os::fd::AsFd as _;
-    use std::path::Component;
-
-    let mut current = None;
-    for component in path.components() {
-        let Component::Normal(component) = component else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "relative directory is not normalized",
-            ));
-        };
-        let next = openat(
-            current.as_ref().unwrap_or(directory).as_fd(),
-            Path::new(component),
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?;
-        current = Some(Directory(next.into()));
+    if path.as_os_str().is_empty() {
+        return directory.try_clone();
     }
-    current.map_or_else(|| directory.try_clone(), Ok)
+    open_relative(directory, path, rustix::fs::OFlags::DIRECTORY).map(Directory)
 }
 
 /// Open a relative path read-only and nonblocking; the caller checks its file type.
 pub fn open_relative_file_no_follow(directory: &Directory, path: &Path) -> std::io::Result<File> {
-    use rustix::fs::{Mode, OFlags, openat};
-    use std::os::fd::AsFd as _;
+    open_relative(directory, path, rustix::fs::OFlags::NONBLOCK)
+}
 
-    let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    let name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "file path has no name")
-    })?;
-    let opened_parent = if parent.as_os_str().is_empty() {
-        None
-    } else {
-        Some(open_relative_directory_no_follow(directory, parent)?)
+fn open_relative(
+    directory: &Directory,
+    path: &Path,
+    kind: rustix::fs::OFlags,
+) -> std::io::Result<File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use std::path::Component;
+
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "relative path requires normal components",
+        )
     };
-    let parent = opened_parent.as_ref().unwrap_or(directory);
-    let file = openat(
-        parent.as_fd(),
-        Path::new(name),
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )?;
-    Ok(file.into())
+    let mut ancestors = path.components();
+    let Some(Component::Normal(name)) = ancestors.next_back() else {
+        return Err(invalid());
+    };
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    #[cfg(target_os = "linux")]
+    if !ancestors.as_path().as_os_str().is_empty() {
+        use rustix::{
+            fs::{ResolveFlags, openat2},
+            io::Errno,
+        };
+        // BENEATH prevents escape but still permits "sub/../file".
+        if ancestors
+            .clone()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(invalid());
+        }
+        match openat2(
+            directory,
+            path.components().as_path(),
+            flags | kind,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        ) {
+            Ok(file) => return Ok(file.into()),
+            Err(Errno::NOSYS | Errno::NAMETOOLONG) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let mut current = None;
+    for component in ancestors {
+        let Component::Normal(part) = component else {
+            return Err(invalid());
+        };
+        let next = openat(
+            current.as_ref().unwrap_or(directory),
+            Path::new(part),
+            flags | OFlags::DIRECTORY,
+            Mode::empty(),
+        )?;
+        current = Some(Directory(next.into()));
+    }
+    let parent = current.as_ref().unwrap_or(directory);
+    Ok(openat(parent, Path::new(name), flags | kind, Mode::empty())?.into())
 }
 
 /// Whether a component open rejected a symlink or a non-directory parent.
@@ -507,21 +532,8 @@ pub fn create_directory_no_follow(
     parent: &Directory,
     name: &std::ffi::OsStr,
 ) -> Result<Directory, DirectoryCreationError> {
-    use std::path::Component;
     let path = Path::new(name);
-    let mut components = path.components();
-    if name.is_empty()
-        || name.as_encoded_bytes().contains(&0)
-        || !matches!(components.next(), Some(Component::Normal(_)))
-        || components.next().is_some()
-        || path.as_os_str() != name
-        || name.as_encoded_bytes().contains(&b'/')
-    {
-        return Err(DirectoryCreationError::NotCreated(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "single directory name required",
-        )));
-    }
+    single_name(path).map_err(DirectoryCreationError::NotCreated)?;
     rustix::fs::mkdirat(
         parent,
         path,
@@ -532,12 +544,8 @@ pub fn create_directory_no_follow(
 }
 
 fn single_name(path: &Path) -> std::io::Result<()> {
-    if path.components().count() != 1
-        || !matches!(
-            path.components().next(),
-            Some(std::path::Component::Normal(_))
-        )
-    {
+    let name = path.as_os_str().as_encoded_bytes();
+    if matches!(name, b"" | b"." | b"..") || name.iter().any(|b| matches!(b, 0 | b'/')) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "operation requires one component",
