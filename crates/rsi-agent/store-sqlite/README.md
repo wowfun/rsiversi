@@ -72,8 +72,13 @@ Canonical and Conversation reads keep both forms of context.
 History and Outline size the initial result buffer for a prompt and an
 answer per indexed Turn within the selected Fact budget. Tools, imports
 and older paged Turns can grow the result as needed.
-The durable index and frame readers check coordinate coverage and record lengths before
-delivering either a projection or a canonical window.
+The durable index and frame readers check coordinate coverage and record
+lengths before delivering either a projection or a canonical window.
+Ordered Fact and control pages scan compact envelopes through the last
+requested coordinate in each frame. Claim references still resolve their
+acceptance even when it follows the claim. The frame's size, checksum and
+final line terminator apply to the whole frame. Full replay and offline
+verification inspect all records, including any suffix outside the page.
 Multi-source History scans reuse one open-tail decode buffer within the
 reader snapshot. Each decode remains limited to that row's declared raw
 length. Immutable sealed segments and index frames use their own buffers.

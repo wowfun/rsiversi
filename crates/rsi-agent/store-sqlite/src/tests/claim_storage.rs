@@ -20,6 +20,19 @@ fn commit(append: AtomicSessionAppend) -> AtomicAgentCommit {
 }
 
 pub(super) async fn seed(store: &SqliteStore, together: bool) -> (SessionHeader, Vec<SessionFact>) {
+    seed_claim(
+        store,
+        together,
+        format!("ONE_COPY_BODY:{}", "字\n\"\\".repeat(4096)),
+    )
+    .await
+}
+
+async fn seed_claim(
+    store: &SqliteStore,
+    together: bool,
+    text: String,
+) -> (SessionHeader, Vec<SessionFact>) {
     let header = test_header("claim-storage");
     let message = AgentMessage {
         message_id: MessageId::new("input").unwrap(),
@@ -29,9 +42,7 @@ pub(super) async fn seed(store: &SqliteStore, together: bool) -> (SessionHeader,
                 source: serde_json::json!({"kind":"plugin:test", "nested":["保留",true]}),
             }),
         },
-        content: vec![AgentMessageContent::Text {
-            text: format!("ONE_COPY_BODY:{}", "字\n\"\\".repeat(4096)),
-        }],
+        content: vec![AgentMessageContent::Text { text }],
         options: MessageOptions::default(),
     };
     let mut acceptance = accepted_append(header.clone(), &message);
@@ -301,6 +312,17 @@ async fn check_read_limits(store: &SqliteStore, id: &SessionId, expected: &[Sess
     let suffix = store.read_fact_suffix(id, 64, bound - 1).await.unwrap();
     assert!(suffix.byte_limited);
     assert_eq!(suffix.facts, expected[3..]);
+}
+
+#[tokio::test]
+async fn history_can_resolve_a_later_acceptance_in_the_same_frame() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (header, expected) = seed_claim(&store, true, "inline text".repeat(64)).await;
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let state = session_log::load_live_session_log_state(&db, header.session_id()).unwrap();
+    assert!(state.index.segments.is_empty());
+    check_read_limits(&store, header.session_id(), &expected).await;
 }
 
 #[tokio::test]

@@ -13,7 +13,7 @@ mod compact_record;
 pub(super) use compact_record::{RawControlRow, RawFactRow};
 use compact_record::{raw_line, read_rows};
 
-fn catalog_blob(tail: &[u8], index: &SessionIndex) -> Vec<u8> {
+pub(super) fn catalog_blob(tail: &[u8], index: &SessionIndex) -> Vec<u8> {
     if tail.is_empty() && *index == SessionIndex::default() {
         return Vec::new();
     }

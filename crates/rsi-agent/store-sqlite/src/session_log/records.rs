@@ -191,27 +191,25 @@ impl<'a> FrameRecord<'a> {
     }
 }
 
-pub(super) fn iter_frame_records<'a>(
-    raw: &'a [u8],
-    mut visit: impl FnMut(usize, usize, FrameRecord<'a>) -> Result<()>,
-) -> Result<()> {
+pub(super) fn frame_records(
+    raw: &[u8],
+) -> Result<impl Iterator<Item = Result<(usize, FrameRecord<'_>)>>> {
+    if !raw.is_empty() && raw.last() != Some(&b'\n') {
+        return Err(StoreError::Corrupt(
+            "unterminated compact session record".into(),
+        ));
+    }
     let cancel = crate::cold_validation::private_cancel();
     let mut start = 0;
-    for newline in memchr::memchr_iter(b'\n', raw) {
+    Ok(memchr::memchr_iter(b'\n', raw).map(move |newline| {
         if let Some(stop) = cancel.as_ref() {
             crate::cold_validation::check_token(stop)?;
         }
         let record = FrameRecord::parse(&raw[start..newline])
             .ok_or_else(|| StoreError::Corrupt("invalid compact session record".into()))?;
-        visit(start, newline + 1, record)?;
         start = newline + 1;
-    }
-    if start != raw.len() {
-        return Err(StoreError::Corrupt(
-            "unterminated compact session record".into(),
-        ));
-    }
-    Ok(())
+        Ok((start, record))
+    }))
 }
 
 #[cfg(test)]
@@ -360,23 +358,27 @@ mod tests {
             line,
             "{\"k\":\"c\",\"s\":18446744073709551615,\"fs\":0,\"ms\":18446744073709551615,\"d\":{\"text\":\"上一行\\n下一行\"}}\n"
         );
-        iter_frame_records(&raw, |start, end, record| {
-            assert_eq!(start..end, 0..line.len());
-            assert_eq!(record.seq, u64::MAX);
-            assert_eq!(record.fact_watermark, Some(0));
-            assert_eq!(record.ms, u64::MAX);
-            assert_eq!(record.body, r#"{"text":"上一行\n下一行"}"#.as_bytes());
-            Ok(())
-        })
-        .unwrap();
+        let mut records = frame_records(&raw).unwrap();
+        let (end, record) = records.next().unwrap().unwrap();
+        assert_eq!(end - record.line_bytes..end, 0..line.len());
+        assert_eq!(record.seq, u64::MAX);
+        assert_eq!(record.fact_watermark, Some(0));
+        assert_eq!(record.ms, u64::MAX);
+        assert_eq!(record.body, r#"{"text":"上一行\n下一行"}"#.as_bytes());
+        assert!(records.next().is_none());
         for invalid in [
             line.trim_end().to_owned(),
+            format!("{line}{}", line.trim_end()),
             line.replace("\"fs\":0", "\"fs\":00"),
             line.replace("\"fs\":0", "\"fs\":+1"),
             line.replace("\"fs\":0", "\"fs\":18446744073709551616"),
             line.replace("\"ms\"", "\"timestamp_ms\""),
         ] {
-            assert!(iter_frame_records(invalid.as_bytes(), |_, _, _| Ok(())).is_err());
+            assert!(
+                frame_records(invalid.as_bytes())
+                    .and_then(|mut records| records.next().transpose())
+                    .is_err()
+            );
         }
     }
 }

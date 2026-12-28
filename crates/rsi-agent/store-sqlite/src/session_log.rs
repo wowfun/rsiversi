@@ -16,7 +16,7 @@ use super::{
     SessionFact, SessionFactBody, SessionId, StepId, StoreError, TurnId, cas, fs, io_error, params,
     sql_error,
 };
-use records::{FACT_LINE_OVERHEAD, FrameRecord, iter_frame_records};
+use records::{FACT_LINE_OVERHEAD, FrameRecord, frame_records};
 pub(super) use records::{RawLogRecord, fact_line};
 use rsi_agent_session_protocol::{
     AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
@@ -1837,7 +1837,8 @@ struct BuiltChunk {
 fn check_tail_records(raw: &[u8], meta: &TailMeta) -> Result<()> {
     let mut facts = 0;
     let mut controls = 0;
-    iter_frame_records(raw, |_, _, record| {
+    for entry in frame_records(raw)? {
+        let (_, record) = entry?;
         let (first, seen) = if record.fact_watermark.is_some() {
             (meta.first_control_seq, &mut controls)
         } else {
@@ -1851,8 +1852,7 @@ fn check_tail_records(raw: &[u8], meta: &TailMeta) -> Result<()> {
             ));
         }
         *seen += 1;
-        Ok(())
-    })?;
+    }
     if facts != meta.facts.len() as u64 || controls != meta.controls.len() as u64 {
         return Err(StoreError::Corrupt(
             "tail_frame record count disagrees with tail metadata".into(),
@@ -2579,7 +2579,8 @@ impl<T> FrameControls<T> {
             lines: Vec::new(),
             scanned_full: true,
         };
-        iter_frame_records(raw, |_, end, record| {
+        for entry in frame_records(raw)? {
+            let (end, record) = entry?;
             if let Some(fact_seq) = record.fact_watermark {
                 let body_end = end - 2; // closing envelope brace and LF
                 controls.push_control(
@@ -2592,8 +2593,7 @@ impl<T> FrameControls<T> {
                     }),
                 )?;
             }
-            Ok(())
-        })?;
+        }
         Ok(controls)
     }
 
@@ -3041,28 +3041,27 @@ pub(super) fn read_fact_positions(
     for group in positions.chunk_by(|a, b| a.source == b.source) {
         let (raw, mut controls) = frames.take(reader, session_id, state, cache, group[0].source)?;
         let mut wanted = group.iter().peekable();
-        iter_frame_records(&raw, |_, end, record| {
+        for entry in frame_records(&raw)? {
+            let (end, record) = entry?;
             if record.fact_watermark.is_some() {
                 controls.record_inline(end, record)?;
-                return Ok(());
+                continue;
             }
-            if let Some(position) = wanted.next_if(|p| p.seq == record.seq) {
-                let meta = position.meta;
-                let claim = match meta.acceptance_control_seq() {
-                    Some(seq) => {
-                        let claim = match claims.remove(&seq) {
-                            Some(claim) => claim,
-                            None => decode_claim(controls.acceptance(&raw, seq)?)?,
-                        };
-                        Some((seq, claim))
-                    }
-                    None if !mode.includes(record.body) => {
-                        record.check_direct_length(meta.logical_bytes())?;
-                        return Ok(());
-                    }
-                    None => None,
+            let Some(position) = wanted.next_if(|p| p.seq == record.seq) else {
+                continue;
+            };
+            let meta = position.meta;
+            let claim = if let Some(seq) = meta.acceptance_control_seq() {
+                let claim = match claims.remove(&seq) {
+                    Some(claim) => claim,
+                    None => decode_claim(controls.acceptance(&raw, seq)?)?,
                 };
-                let fact = decode_logical_fact(
+                Some((seq, claim))
+            } else {
+                None
+            };
+            if claim.is_some() || mode.includes(record.body) {
+                out.push(decode_logical_fact(
                     connection,
                     session_id,
                     &state.index,
@@ -3070,11 +3069,14 @@ pub(super) fn read_fact_positions(
                     meta,
                     record,
                     claim,
-                )?;
-                out.push(fact);
+                )?);
+            } else {
+                record.check_direct_length(meta.logical_bytes())?;
             }
-            Ok(())
-        })?;
+            if wanted.len() == 0 {
+                break;
+            }
+        }
         if wanted.next().is_some() {
             return Err(StoreError::Corrupt(
                 "indexed Fact missing from segment frame".into(),
@@ -3223,15 +3225,18 @@ impl<'a> ControlReader<'a> {
         for group in admitted.chunk_by(|a, b| a.source == b.source) {
             let raw = self.load_frame(state, group[0].source)?;
             let mut selected = group.iter().peekable();
-            iter_frame_records(&raw, |_, _, record| {
+            for entry in frame_records(&raw)? {
+                let (_, record) = entry?;
                 if let Some(anchor) = record.fact_watermark
                     && let Some(position) = selected.next_if(|p| p.seq == record.seq)
                 {
                     records.push(decode_admitted_control(record, position.meta)?);
                     fact_cursors.push(anchor);
+                    if selected.len() == 0 {
+                        break;
+                    }
                 }
-                Ok(())
-            })?;
+            }
             if selected.next().is_some() {
                 return Err(StoreError::Corrupt("missing control in frame".into()));
             }
@@ -3332,7 +3337,8 @@ fn decode_streamed_control_frame(
     visit: &mut impl FnMut(AgentControlRecord, u64) -> Result<()>,
 ) -> Result<()> {
     let mut cursor = 0_usize;
-    iter_frame_records(raw, |_, _, record| {
+    for entry in frame_records(raw)? {
+        let (_, record) = entry?;
         if let Some(fact_seq) = record.fact_watermark {
             let meta = *metas.get(cursor).ok_or_else(|| {
                 StoreError::Corrupt("extra control record in segment frame".into())
@@ -3346,8 +3352,7 @@ fn decode_streamed_control_frame(
             let parsed = decode_control(record, meta)?;
             visit(parsed, fact_seq)?;
         }
-        Ok(())
-    })?;
+    }
     if cursor != metas.len() {
         return Err(StoreError::Corrupt(
             "missing control record in segment frame".into(),
@@ -3478,7 +3483,8 @@ fn decode_streamed_fact_frame(
 ) -> Result<()> {
     let mut controls = FrameControls::default();
     let mut cursor = 0_usize;
-    iter_frame_records(raw, |_, end, record| {
+    for entry in frame_records(raw)? {
+        let (end, record) = entry?;
         if record.fact_watermark.is_some() {
             controls.record_inline(end, record)?;
         } else {
@@ -3533,8 +3539,7 @@ fn decode_streamed_fact_frame(
             )?;
             visit(fact, meta.turn_ord())?;
         }
-        Ok(())
-    })?;
+    }
     if cursor != metas.len() {
         return Err(StoreError::Corrupt(
             "missing Fact record in segment frame".into(),
@@ -4199,18 +4204,17 @@ mod frame_tests {
         // Inline control capture resolves seen controls without a second scan,
         // and lazily scans the full frame if a later control is requested.
         let mut inline = FrameControls::default();
-        iter_frame_records(&raw, |_, end, record| {
+        for entry in frame_records(&raw).unwrap() {
+            let (end, record) = entry.unwrap();
             if record.seq == 31 {
-                inline.record_inline(end, record)?;
+                inline.record_inline(end, record).unwrap();
                 assert!(!inline.scanned_full);
                 assert_eq!(inline.acceptance(&raw, 31).unwrap(), br#"{"first":1}"#);
                 assert!(!inline.scanned_full);
                 assert_eq!(inline.acceptance(&raw, 32).unwrap(), br#"{"second":2}"#);
                 assert!(inline.scanned_full);
             }
-            Ok(())
-        })
-        .unwrap();
+        }
         for invalid in [32, 34] {
             let raw = controls(&[(32, "{}"), (invalid, "{}")]);
             assert!(matches!(

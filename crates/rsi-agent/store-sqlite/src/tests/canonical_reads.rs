@@ -470,6 +470,49 @@ async fn canonical_pages_decode_only_selected_history() {
 }
 
 #[tokio::test]
+async fn ordered_pages_stop_before_an_unselected_envelope_in_the_same_frame() {
+    let (root, store, id) = damaged_store(|_, db, id| {
+        let state = session_log::load_live_session_log_state(db, id).unwrap();
+        let Some(session_log::TailFrame::Stored(tail)) = state.tail_frame else {
+            panic!("expected one mixed tail");
+        };
+        let mut raw =
+            session_log::decompress_frame(&tail, state.index.tail.raw_len as usize).unwrap();
+        let pos = memchr::memmem::find(&raw, br#"{"k":"c","s":3,"#).unwrap();
+        raw[pos + 2] = b'x';
+        let frame = session_log::compress_frame(&raw).unwrap();
+        let blob = super::log_tamper::catalog_blob(&frame, &state.index);
+        db.execute(
+            "UPDATE sessions SET log_blob = ?1 WHERE session_id = ?2",
+            params![blob, id.as_str()],
+        )
+        .unwrap();
+    })
+    .await;
+    let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    let facts = store.read_facts(&id, 0, 2, bytes).await.unwrap();
+    assert_eq!(facts.facts.len(), 2);
+    let history = store
+        .read_history_fact_windows(vec![(id.clone(), 0)], 2, bytes)
+        .await
+        .unwrap();
+    let window = history[0].as_ref().unwrap();
+    assert_eq!(window.through_seq, 2);
+    assert_eq!(window.facts, facts.facts[..1]);
+    let controls = store.read_controls(&id, 0, 2, bytes).await.unwrap();
+    assert_eq!(controls.fact_cursors, [1, 1]);
+    assert!(matches!(
+        store.read_controls(&id, 2, 1, bytes).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    drop(store);
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
 async fn canonical_control_pages_check_physical_coordinates_and_previous_anchor() {
     for case in 0..3_u8 {
         let (_root, store, id) = damaged_store(|root, db, id| {
