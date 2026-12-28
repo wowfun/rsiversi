@@ -953,7 +953,9 @@ With wrapping off, lines of one kind within a hunk share a selectable text block
 lines keep their line number and sign. Each gutter prints its source number once.
 In Unified, changes show the removed line number on the left or the new
 number on the right. Context keeps both numbers, even when they differ.
-Split uses one gutter per side. The Unified review fills the available
+Split uses one gutter per side. Size the gutters for the largest line
+number in the displayed hunks. Digits stay clear of the colored marker,
+including when the source wraps. The Unified review fills the available
 height beneath the controls. All hunks on a page share one horizontal scroll
 position and one line width. The background
 of a short change covers that full width. Each page starts at the

@@ -318,10 +318,12 @@ export function renderReviewLines(
     if (left && right) followScroll(left, right);
     const before = left ?? contents;
     let active: ParsedDiffHunk | undefined;
+    let lastLine = 0;
     for (const block of pageBlocks(hunks, layout[page - 1]!, split)) {
       const {hunk} = block;
       if (hunk !== active) {
         active = hunk;
+        lastLine = Math.max(lastLine, hunk.oldStart + hunk.oldLines - 1, hunk.newStart + hunk.newLines - 1);
         first = true;
         section(before, hunk);
         if (right) section(right, hunk);
@@ -334,6 +336,7 @@ export function renderReviewLines(
         if (split) (right ?? contents).append(cell(block, block.right, "new", offset, count));
       }
     }
+    body.style.setProperty("--rsi-diff-digits", String(lastLine).length + "ch");
     body.replaceChildren(contents);
     if (body.parentElement) body.scrollTop = body.scrollLeft = container.scrollTop = 0;
     clearHighlights = highlightPage(highlightTargets, lang);

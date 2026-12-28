@@ -9010,16 +9010,17 @@ async function checkAuxiliaryMasks(context, origin) {
 }
 
 async function checkReviewHighlights(page) {
-  const {colors, gutters} = await page.evaluate(async () => {
+  const {colors, gutters, fit} = await page.evaluate(async () => {
     const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
     const host = document.createElement("div");
+    host.style.cssText = "width:320px;--rsi-code-font-size:16px";
     document.body.append(host);
     const close = renderPatch(host, [
       "--- a/notes.ts", "+++ b/notes.ts",
       "@@ -1,2 +3,2 @@", " /* shared", "-const before", "+const after",
       "@@ -15,4 +15,4 @@", " const visible", "-/* old", "+// new",
       " const shared", "-const previous", "+const current",
-      "@@ -25 +25 @@", "-red", "+green",
+      "@@ -999999,2 +1000001,2 @@", " edge", "-red", "+green",
     ].join("\n"), "sample.patch");
     const comments = () => Array.from(CSS.highlights.get("rsi-tok-cmt") ?? [])
       .filter(range => host.contains(range.startContainer))
@@ -9030,18 +9031,35 @@ async function checkReviewHighlights(page) {
         .filter(range => host.contains(range.startContainer))
         .map(range => range.startContainer.substringData(range.startOffset, range.endOffset - range.startOffset)).sort();
       const highlights = () => [comments(), changes("old"), changes("new")];
+      const numberFits = () => {
+        const row = host.querySelector('.rsi-diff-del[data-ln="1000000"]');
+        const gutter = getComputedStyle(row, "::before");
+        const number = document.createElement("span");
+        number.style.cssText = "position:absolute;white-space:pre;width:max-content";
+        number.textContent = row.dataset.ln;
+        row.append(number);
+        const width = number.getBoundingClientRect().width;
+        number.remove();
+        const available = parseFloat(gutter.width) - parseFloat(gutter.paddingRight) - 3;
+        return gutter.whiteSpace === "pre" && available >= width;
+      };
+      const fit = [numberFits()];
       const unified = highlights();
       const gutters = Array.from(host.querySelectorAll(".rsi-diff-line[data-ln]")).slice(0, 3).map(el => [
         el.dataset.ln, el.dataset.lnOld ?? "", getComputedStyle(el,"::after").content !== "none",
       ]);
       host.querySelector('[data-review-tool="split"]').click();
       const split = highlights();
+      fit.push(numberFits());
       host.querySelector('[data-review-tool="wrap"]').click();
-      return {colors:[unified, split, highlights()], gutters};
+      fit.push(numberFits());
+      return {colors:[unified, split, highlights()], gutters, fit};
     } finally { close(); host.remove(); }
   });
   const expectedComments = ["const after","const before","const previous","const shared"];
   const expected = [expectedComments, ["* old","before","previous"], ["/ new","after","current"]];
+  assert.deepEqual(fit, [true,true,true],
+    "Line numbers must stay clear of the marker and fit on a single row even across a power of ten");
   assert.deepEqual(gutters, [["3","1",true],["2","",false],["4","",false]],
     "Only shared context needs both line numbers in Unified");
   assert.deepEqual(colors,[expected,expected,expected],
