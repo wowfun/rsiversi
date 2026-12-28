@@ -166,7 +166,7 @@ function renderCaution(box: HTMLElement, doc: Document, message: string) {
   const glyph = doc.createElement("span");
   glyph.className = "rsi-remote-caution-icon";
   glyph.setAttribute("aria-hidden", "true");
-  glyph.append(icon(doc, "alert"));
+  glyph.append(icon(doc, "alert", "medium"));
   const body = doc.createElement("div");
   body.className = "rsi-remote-caution-body";
   const lead = doc.createElement("p");

@@ -147,10 +147,13 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
   assert.ok(regular.children.length > 0);
   assert.equal(regular.children.some(c => c.tagName === "use"), false);
 
-  const presets = icon(doc, "presets");
-  const remote = icon(doc, "remote");
-  assert.equal(presets.getAttribute("data-icon"), "presets");
-  assert.equal(remote.getAttribute("data-icon"), "remote");
+  for (const name of ["presets", "remote", "globe", "alert"]) {
+    const glyph = icon(doc, name);
+    assert.equal(glyph.getAttribute("data-icon"), name);
+    assert.equal(glyph.getAttribute("viewBox"), "0 0 16 16");
+    assert.equal(glyph.getAttribute("aria-hidden"), "true");
+    assert.ok(glyph.children.every(path => path.getAttribute("vector-effect") === "non-scaling-stroke"));
+  }
 
   for (const name of [
     "chevron-down", "chevron-right", "trash", "drag-dots", "edit-outline", "plus-sm",

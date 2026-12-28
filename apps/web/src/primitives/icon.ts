@@ -201,11 +201,13 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
   },
   globe: {
     viewBox: "0 0 16 16",
-    strokeWidthRegular: 1.15,
-    strokeWidthMedium: 1.35,
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.3,
+    nonScaling: true,
     nodes: [
-      ["circle", 8, 8, 5.5],
-      ["path", "M2.7 8h10.6M8 2.5c1.5 1.5 2.2 3.4 2.2 5.5S9.5 12 8 13.5M8 2.5C6.5 4 5.8 5.9 5.8 8S6.5 12 8 13.5"],
+      ["circle", 8, 8, 6.09],
+      ["path", "M2.35 8h11.3"],
+      ["path", "M8 14.09C9.24 14.09 10.17 11.36 10.17 8S9.24 1.91 8 1.91S5.83 4.64 5.83 8S6.76 14.09 8 14.09Z"],
     ],
   },
   "guide-files": {
@@ -287,12 +289,16 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     ],
   },
   presets: {
-    viewBox: "0 0 24 24",
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.3,
+    nonScaling: true,
     nodes: [
-      ["circle", 12, 6, 2.5],
-      ["circle", 6.5, 16.5, 2.5],
-      ["circle", 17.5, 16.5, 2.5],
-      ["path", "M10.4 8.2 7.8 14.2M13.6 8.2l2.6 6M9 16.5h6"],
+      ["circle", 8, 3.68, 1.6],
+      ["circle", 3.94, 11.34, 1.6],
+      ["circle", 12.09, 11.34, 1.6],
+      ["path", "M6.16 12.9a4.91 4.91 0 0 0 4.9-.8M9.18 3.56a4.91 4.91 0 0 1 3.64 4.65M5 4.38a4.91 4.91 0 0 0-1.74 5.45",
+        {"stroke-width":"1.3", "stroke-linecap":"butt"}],
     ],
   },
   "open-external": {
@@ -359,10 +365,13 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     ],
   },
   remote: {
-    viewBox: "0 0 24 24",
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.35,
+    strokeWidthMedium: 1.5,
+    nonScaling: true,
     nodes: [
-      ["rect", 6, 3, 12, 18, 2.5],
-      ["path", "M10.5 17.5h3"],
+      ["rect", 3.48, 1.22, 9.04, 13.56, 2.7],
+      ["path", "M6 12.36h4", {"stroke-width":"1.25", "stroke-linecap":"butt"}],
     ],
   },
   clock: {
@@ -544,8 +553,14 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     nodes: [["path", "m4 12 5 5L20 6"]],
   },
   alert: {
-    viewBox: "0 0 24 24",
-    nodes: [["circle", 12, 12, 9], ["path", "M12 7v6m0 3v.1"]],
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.3,
+    nonScaling: true,
+    nodes: [
+      ["circle", 8, 8, 6.5],
+      ["path", "M8 4.29v5.5m0 .92v1", {"stroke-linecap":"butt"}],
+    ],
   },
   copy: {
     viewBox: "0 0 24 24",
