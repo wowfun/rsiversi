@@ -98,7 +98,6 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
   pre.className = "code-pre";
   pre.classList.toggle("is-wrapped",wrapped);
   pre.tabIndex = 0;
-  stage.replaceChildren(pre);
   const {starts,lines} = sourcePages(text);
   pre.style.setProperty("--line-digits",String(lines).length+"ch");
   const visible = new Set();
@@ -202,6 +201,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
     marker.classList.add("is-target");
     fade = setTimeout(clear,1800);
   }
+  stage.replaceChildren(pre);
   scrollToLine(line);
   if (!marker) {
     if (restore?.top || restore?.left) stage.scrollTo(restore.left,restore.top);

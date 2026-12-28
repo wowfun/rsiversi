@@ -290,7 +290,12 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       });
       document.body.append(area);
       window.showTestDocument = (pane,name,text,line) => panes[pane].render({name,mime:"text/plain",bytes:new TextEncoder().encode(text),line,locale,renderPatch});
+      const monitor = new MutationObserver(() => {});
+      monitor.observe(area,{subtree:true,childList:true});
       window.showTestDocument(0,"long.ts","/*\n"+"const let var\n".repeat(10005)+"*/\nconst final = 1;",10001);
+      const insertions = monitor.takeRecords().filter(r => r.target.matches?.(".code-pre"));
+      monitor.disconnect();
+      if (insertions.length > 1) throw Error("Initial source inserted in " + insertions.length + " operations");
       if (document.querySelector("#source-0 .code-chunk:first-child .code-line")) {
         throw Error("A line link should expand the target chunk before any unrelated source rows");
       }

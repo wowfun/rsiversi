@@ -958,10 +958,11 @@ and enforce the complete client composition contract:
     uses a shared nine-category tokenizer with line state across chunks
     and CSS Custom Highlight ranges scoped to each expanded chunk. Initial
     paint starts at the requested chunk for a line link and at the beginning
-    otherwise. A source link skips construction of a rendered article or
-    child frame. Load the Markdown renderer only in rendered mode.
-    Reserve an unruled gutter
-    wide enough for the last line number before and after expansion, so
+    otherwise. Attach the initial source chunks together so host observers
+    do not process each page as a separate insertion. A source link skips
+    construction of a rendered article or child frame. Load the Markdown
+    renderer only in rendered mode. Reserve an unruled gutter wide
+    enough for the last line number before and after expansion, so
     wrapped rows stay anchored as their syntax becomes visible. Direct jumps
     scan skipped chunks only for multiline delimiter state. The [long
     line rule](presentation.md) also applies to visible source, Markdown
