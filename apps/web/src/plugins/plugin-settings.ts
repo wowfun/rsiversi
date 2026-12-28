@@ -4,7 +4,8 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
-import type { ModelRefWire } from "../models/setup-store.ts";
+import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
+import { modelOption, selectedModel } from "./model-option.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import {
   changeSettings,
@@ -96,9 +97,7 @@ type FieldValue = number | string | ModelRefWire | ModelRefWire[];
 type Fields = Record<string, FieldValue | undefined>;
 type AllowPolicy = "inherit" | "disallow" | "allowlist";
 
-function routeKey(route: ModelRefWire): string {
-  return `${route.deployment}\0${route.model}`;
-}
+type ModelCheckbox = HTMLInputElement & {route: ModelRefWire};
 
 function isModelRef(value: unknown): value is ModelRefWire {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -329,11 +328,13 @@ function options(
   });
 
   // Subagent child model selection section (default_model & allowed_models)
-  let catalogRoutes: ModelRefWire[] = [];
+  let catalog: {groups: Map<string, ModelRefWire[]>; keys: Set<string>} | undefined;
+  let unavailableDefault: HTMLOptGroupElement | undefined;
   let catalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
   let draftDefaultModel: ModelRefWire | undefined;
   let draftAllowPolicy: AllowPolicy = "inherit";
   let draftAllowedSet = new Map<string, ModelRefWire>();
+  let allowedLimit = Infinity;
   let defaultModelSelect: HTMLSelectElement | undefined;
   let allowPolicySelect: HTMLSelectElement | undefined;
   let allowlistBox: HTMLFieldSetElement | undefined;
@@ -359,18 +360,13 @@ function options(
     defaultModelSelect.id = "rsi-subagent-default-model";
     defaultModelSelect.name = "default_model";
     defaultModelSelect.setAttribute("aria-describedby",modelHint.id);
+    const inherit = element("option", t("pluginSettings.subagent.defaultModelInherit"));
+    inherit.value = "";
+    defaultModelSelect.append(inherit);
     defaultModelSelect.addEventListener("change", () => {
-      const value = defaultModelSelect!.value;
-      if (!value) {
-        draftDefaultModel = undefined;
-      } else {
-        const sep = value.indexOf("\0");
-        draftDefaultModel = sep > 0
-          ? { deployment: value.slice(0, sep), model: value.slice(sep + 1) }
-          : undefined;
-      }
+      draftDefaultModel = selectedModel(defaultModelSelect!) ?? undefined;
       changed();
-    });
+    }, {signal});
     defWrap.append(defCopy, defaultModelSelect);
 
     const policyWrap = element("div", "", "rsi-subagent-permission");
@@ -394,9 +390,9 @@ function options(
     }
     allowPolicySelect.addEventListener("change", () => {
       draftAllowPolicy = allowPolicySelect!.value as AllowPolicy;
-      renderSubagentModelControls();
+      renderAllowlist();
       changed();
-    });
+    }, {signal});
     policyTop.append(policyHead, allowPolicySelect);
     const policyHint=element("p", t("pluginSettings.subagent.modelPolicyHint"), "rsi-plugin-hint");
     policyHint.id="rsi-subagent-policy-hint";
@@ -406,7 +402,14 @@ function options(
     catalogFeedback = element("div", "", "rsi-plugin-status-slot");
     allowlistBox = element("fieldset", "", "rsi-subagent-allowlist");
     allowlistBox.hidden = true;
-    allowlistError = element("p", t("pluginSettings.subagent.allowlistRequired"), "rsi-plugin-hint is-error");
+    allowlistBox.addEventListener("change", event => {
+      const input = event.target as ModelCheckbox;
+      const key = modelRouteKey(input.route);
+      if (input.checked) draftAllowedSet.set(key, input.route);
+      else draftAllowedSet.delete(key);
+      changed();
+    }, {signal});
+    allowlistError = element("p", "", "rsi-plugin-hint is-error");
     allowlistError.setAttribute("role", "alert");
     allowlistError.hidden = true;
 
@@ -436,51 +439,21 @@ function options(
   let busy = false;
 
   function renderSubagentModelControls() {
-    if (!isSubagent || !defaultModelSelect || !allowPolicySelect || !allowlistBox || !allowlistError || !catalogFeedback) return;
-    const grouped = new Map<string, ModelRefWire[]>();
-    const liveKeys = new Set<string>();
-    for (const route of catalogRoutes) {
-      const key = routeKey(route);
-      liveKeys.add(key);
-      let list = grouped.get(route.deployment);
-      if (!list) {
-        list = [];
-        grouped.set(route.deployment, list);
-      }
-      list.push(route);
+    if (!defaultModelSelect || !allowPolicySelect || !catalogFeedback) return;
+    const selected = draftDefaultModel ? modelRouteKey(draftDefaultModel) : "";
+    unavailableDefault?.remove();
+    unavailableDefault = undefined;
+    if (draftDefaultModel && !catalog?.keys.has(selected)) {
+      unavailableDefault = doc.createElement("optgroup");
+      unavailableDefault.label = t("pluginSettings.subagent.unavailableGroup");
+      const opt = modelOption(doc, draftDefaultModel);
+      opt.textContent = `${selected} (${t("pluginSettings.subagent.unavailableBadge")})`;
+      unavailableDefault.append(opt);
+      defaultModelSelect.append(unavailableDefault);
     }
-
-    // Default model select
-    const selectedDefaultKey = draftDefaultModel ? routeKey(draftDefaultModel) : "";
-    defaultModelSelect.replaceChildren();
-    const inheritOpt = element("option", t("pluginSettings.subagent.defaultModelInherit"));
-    inheritOpt.value = "";
-    inheritOpt.selected = selectedDefaultKey === "";
-    defaultModelSelect.append(inheritOpt);
-    for (const [deployment, list] of grouped) {
-      const group = doc.createElement("optgroup");
-      group.label = deployment;
-      for (const route of list) {
-        const key = routeKey(route);
-        const opt = element("option", `${deployment} / ${route.model}`);
-        opt.value = key;
-        opt.selected = key === selectedDefaultKey;
-        group.append(opt);
-      }
-      defaultModelSelect.append(group);
-    }
-    if (draftDefaultModel && !liveKeys.has(selectedDefaultKey)) {
-      const unavailableGroup = doc.createElement("optgroup");
-      unavailableGroup.label = t("pluginSettings.subagent.unavailableGroup");
-      const opt = element("option", `${draftDefaultModel.deployment}/${draftDefaultModel.model} (${t("pluginSettings.subagent.unavailableBadge")})`);
-      opt.value = selectedDefaultKey;
-      opt.selected = true;
-      unavailableGroup.append(opt);
-      defaultModelSelect.append(unavailableGroup);
-    }
-
-    // Policy select
+    defaultModelSelect.value = selected;
     allowPolicySelect.value = draftAllowPolicy;
+    renderAllowlist();
 
     // Catalog feedback
     catalogFeedback.replaceChildren();
@@ -497,17 +470,19 @@ function options(
       row.append(msg, retryBtn);
       catalogFeedback.append(row);
     }
+  }
 
-    // Allowlist checkboxes
+  function renderAllowlist() {
+    if (!allowlistBox) return;
     const showList = draftAllowPolicy === "allowlist";
     allowlistBox.hidden = !showList;
     if (showList) {
       allowlistBox.replaceChildren(element("legend", t("pluginSettings.subagent.allowedModels")));
       const unavailable: ModelRefWire[] = [];
       for (const [key, route] of draftAllowedSet) {
-        if (!liveKeys.has(key)) unavailable.push(route);
+        if (!catalog?.keys.has(key)) unavailable.push(route);
       }
-      if (grouped.size === 0 && unavailable.length === 0) {
+      if (!catalog?.groups.size && unavailable.length === 0) {
         if (catalogStatus === "ready") {
           allowlistBox.append(element("p", t("pluginSettings.subagent.catalogEmpty"), "rsi-muted-note"));
         }
@@ -516,19 +491,14 @@ function options(
           const groupEl = element("div", "", "rsi-subagent-group");
           groupEl.append(element("div", title, "rsi-subagent-group-title"));
           for (const route of routes) {
-            const key = routeKey(route);
+            const key = modelRouteKey(route);
             const lbl = element("label", "", "rsi-plugin-toggle");
-            const cb = element("input");
+            const cb = element("input") as ModelCheckbox;
             cb.type = "checkbox";
-            cb.dataset.subagentModel = `${route.deployment}/${route.model}`;
+            cb.route = route;
+            cb.dataset.subagentModel = key;
             cb.checked = draftAllowedSet.has(key);
-            cb.addEventListener("change", () => {
-              if (cb.checked) draftAllowedSet.set(key, route);
-              else draftAllowedSet.delete(key);
-              allowlistError!.hidden = draftAllowedSet.size > 0;
-              changed();
-            });
-            lbl.append(cb, element("span", `${route.deployment} / ${route.model}`));
+            lbl.append(cb, element("span", key));
             if (isUnavailable) {
               lbl.append(element("span", t("pluginSettings.subagent.unavailableBadge"), "rsi-pill"));
             }
@@ -536,23 +506,39 @@ function options(
           }
           allowlistBox!.append(groupEl);
         };
-        for (const [deployment, routes] of grouped) addGroup(deployment, routes, false);
+        for (const [deployment, routes] of catalog?.groups ?? []) addGroup(deployment, routes, false);
         if (unavailable.length > 0) addGroup(t("pluginSettings.subagent.unavailableGroup"), unavailable, true);
       }
-      allowlistError.hidden = draftAllowedSet.size > 0;
     } else {
-      allowlistError.hidden = true;
+      allowlistBox.replaceChildren();
     }
   }
 
   async function loadSubagentCatalog() {
-    if (!isSubagent) return;
+    if (!defaultModelSelect) return;
     catalogStatus = "loading";
     renderSubagentModelControls();
     try {
       if (!setup.store.getSnapshot().catalogLoaded) await setup.refreshConfiguredModels(signal);
       if (signal.aborted) return;
-      catalogRoutes = setup.store.getSnapshot().configuredModels;
+      const groups = new Map<string, ModelRefWire[]>();
+      const keys = new Set<string>();
+      for (const route of setup.store.getSnapshot().configuredModels) {
+        const list = groups.get(route.deployment);
+        if (list) list.push(route);
+        else groups.set(route.deployment, [route]);
+      }
+      for (const [deployment, routes] of groups) {
+        const group = doc.createElement("optgroup");
+        group.label = deployment;
+        for (const route of routes) {
+          const option = modelOption(doc, route);
+          keys.add(option.value);
+          group.append(option);
+        }
+        defaultModelSelect.append(group);
+      }
+      catalog = {groups, keys};
       catalogStatus = "ready";
     } catch {
       if (signal.aborted) return;
@@ -582,10 +568,10 @@ function options(
         }
       } else if (draftAllowPolicy === "disallow") {
         if (acceptedAllowed?.length !== 0) setFields.allowed_models = [];
-      } else if (!draftAllowedSet.size) {
+      } else if (!draftAllowedSet.size || draftAllowedSet.size > allowedLimit) {
         invalid = true;
       } else if (draftAllowedSet.size !== acceptedAllowed?.length ||
-          acceptedAllowed.some(route => !draftAllowedSet.has(routeKey(route)))) {
+          acceptedAllowed.some(route => !draftAllowedSet.has(modelRouteKey(route)))) {
         setFields.allowed_models = [...draftAllowedSet.values()];
       }
     }
@@ -598,6 +584,12 @@ function options(
       return;
     }
     const { setFields, resetFields, invalid } = pendingMutations();
+    if (allowlistError) {
+      allowlistError.hidden = !invalid;
+      if (invalid) allowlistError.textContent = draftAllowedSet.size
+        ? t("pluginSettings.subagent.allowlistLimit", {limit:allowedLimit})
+        : t("pluginSettings.subagent.allowlistRequired");
+    }
     const hasChanges = Object.keys(setFields).length > 0 || resetFields.length > 0;
     save.disabled = busy || !writable || !reload.hidden || invalid || !hasChanges;
     discard.hidden = !writable || !reload.hidden || !(hasChanges || invalid);
@@ -633,7 +625,7 @@ function options(
       draftAllowedSet.clear();
     } else {
       draftAllowPolicy = "allowlist";
-      draftAllowedSet = new Map(savedAllowed.map(route => [routeKey(route), route]));
+      draftAllowedSet = new Map(savedAllowed.map(route => [modelRouteKey(route), route]));
     }
     renderSubagentModelControls();
   }
@@ -670,7 +662,7 @@ function options(
       } else if (isSubagent && fieldName === "allowed_models") {
         const savedAllowed = readAllowedList(snapshot.value.allowed_models);
         draftAllowPolicy = savedAllowed === undefined ? "inherit" : savedAllowed.length === 0 ? "disallow" : "allowlist";
-        draftAllowedSet = new Map((savedAllowed ?? []).map(route => [routeKey(route), route]));
+        draftAllowedSet = new Map((savedAllowed ?? []).map(route => [modelRouteKey(route), route]));
         renderSubagentModelControls();
       }
       reload.hidden = true;
@@ -692,6 +684,11 @@ function options(
       if (signal.aborted) return;
       overridden = new Set(response.overridden);
       writable = response.writable;
+      if (isSubagent) {
+        const schema = response.metadata?.schema;
+        const max = typeof schema === "object" ? schema?.properties?.allowed_models?.maxItems : undefined;
+        allowedLimit = typeof max === "number" && Number.isSafeInteger(max) && max >= 0 ? max : Infinity;
+      }
       notice.textContent = "";
       show({...response.version, value:response.value});
     } catch (error) {

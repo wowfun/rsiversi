@@ -136,6 +136,9 @@ itself negotiates the service connection.
   Set a shared model and effort in Models. Exercise all four task overrides,
   return each to inheritance, and confirm title generation and the shared
   choice survive the other edits in both languages.
+  Set a default Subagent model and an explicit allowlist. Check that the
+  chosen option stays mounted through the save and that both settings can
+  return to inheritance after reopening the page.
   Widen the Installed list, switch to a phone viewport and back, and
   check that the list width and unsaved Shell timeout both survive.
   Make a distinct concurrent edit to the output limit in each language.

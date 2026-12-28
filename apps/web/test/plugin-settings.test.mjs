@@ -46,6 +46,9 @@ class FakeElement {
   get valueAsNumber() {
     return this.value === "" ? Number.NaN : Number(this.value);
   }
+  get selectedOptions() {
+    return this.findAll(el => el.tagName === "OPTION" && el.value === this.value);
+  }
   get childElementCount() {
     return this.children.length;
   }
@@ -294,8 +297,8 @@ test("subagent settings saves default_model and allowed_models and resets them c
       if (path.endsWith("/models/list/1/read")) {
         return {
           models: [
-            { deployment: "deepseek", model: "deepseek-flash" },
-            { deployment: "openai", model: "gpt-5-mini" },
+            { deployment: "lab/vendor", model: "chat" },
+            { deployment: "lab", model: "vendor/chat" },
           ],
           has_more: false,
         };
@@ -303,6 +306,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
       if (path.endsWith("/settings/describe/3/read")) {
         return {
           namespace: "rsi.subagent",
+          metadata: {schema:{properties:{allowed_models:{maxItems:1}}}},
           version: { scope_id: "sub1", revision: rev },
           value: structuredClone(state),
           overridden: [...overridden],
@@ -337,25 +341,45 @@ test("subagent settings saves default_model and allowed_models and resets them c
   const form = host.find(el => el.tagName === "FORM");
   const saveBtn = host.find(el => el.type === "submit");
 
-  // Select default model + allowlist with one model.
-  defaultSelect.value = "deepseek\0deepseek-flash";
+  const options = defaultSelect.findAll(el => el.tagName === "OPTION");
+  assert.deepEqual(options.map(opt => opt.value),["","lab/vendor / chat","lab / vendor/chat"]);
+  defaultSelect.value = "lab/vendor / chat";
   defaultSelect.dispatchEvent({ type: "change" });
   policySelect.value = "allowlist";
   policySelect.dispatchEvent({ type: "change" });
   // Empty allowlist must block save.
   assert.equal(saveBtn.disabled, true);
 
-  const flashCb = host.find(el => el.dataset.subagentModel === "deepseek/deepseek-flash");
-  assert.ok(flashCb);
-  flashCb.checked = true;
-  flashCb.dispatchEvent({ type: "change" });
+  assert.equal(defaultSelect.selectedOptions[0],options[1]);
+  const allowed = () => host.find(el => el.dataset.subagentModel === "lab / vendor/chat");
+  const old = allowed();
+  assert.ok(old);
+  policySelect.value = "disallow";
+  policySelect.dispatchEvent({ type: "change" });
+  policySelect.value = "allowlist";
+  policySelect.dispatchEvent({ type: "change" });
+  old.checked = true;
+  old.dispatchEvent({type:"change"});
+  assert.equal(saveBtn.disabled,true);
+  allowed().checked = true;
+  allowed().dispatchEvent({ type: "change" });
   assert.equal(saveBtn.disabled, false);
+  const extra = host.find(el => el.dataset.subagentModel === "lab/vendor / chat");
+  extra.checked = true;
+  extra.dispatchEvent({type:"change"});
+  assert.equal(saveBtn.disabled,true);
+  assert.match(host.find(el => el.getAttribute("role") === "alert" && !el.hidden).textContent,/1/);
+  assert.equal(allowed().checked,true);
+  extra.checked = false;
+  extra.dispatchEvent({type:"change"});
+  assert.equal(saveBtn.disabled,false);
 
   form.dispatchEvent({ type: "submit" });
   await flush();
 
-  assert.deepEqual(state.default_model, { deployment: "deepseek", model: "deepseek-flash" });
-  assert.deepEqual(state.allowed_models, [{ deployment: "deepseek", model: "deepseek-flash" }]);
+  assert.equal(defaultSelect.selectedOptions[0],options[1]);
+  assert.deepEqual(state.default_model, { deployment: "lab/vendor", model: "chat" });
+  assert.deepEqual(state.allowed_models, [{ deployment: "lab", model: "vendor/chat" }]);
   assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, false);
   assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, false);
 
@@ -372,6 +396,40 @@ test("subagent settings saves default_model and allowed_models and resets them c
   assert.equal("allowed_models" in state, false);
   assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, true);
   assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, true);
+  view.dispose();
+});
+
+test("unavailable Subagent routes stay distinct on catalog failure and reconcile on retry", async () => {
+  setLocale("en");
+  const doc = makeDoc();
+  const saved = {deployment:"lab/vendor", model:"chat"};
+  const other = {deployment:"lab", model:"vendor/chat"};
+  let reads = 0;
+  const mux = {async call(path) {
+    if (path.endsWith("/models/list/1/read")) {
+      if (!reads++) throw Error("offline");
+      return {models:[saved], has_more:false};
+    }
+    if (path.endsWith("/settings/describe/3/read")) return {
+      namespace:"rsi.subagent",version:{scope_id:"sub1",revision:"1"},writable:true,
+      value:{max_depth:1,max_live:2,default_model:saved,allowed_models:[other]},
+      overridden:["default_model","allowed_models"],
+    };
+    throw Error(path);
+  }};
+  const host = doc.body;
+  const view = mountPluginSettings(host,"subagent",{mux,setup:new SetupController(mux)},new SlotRegistry());
+  await flush();
+  const select = host.find(el => el.name === "default_model");
+  assert.equal(select.value,"lab/vendor / chat");
+  assert.match(select.selectedOptions[0].textContent,/lab\/vendor \/ chat \(Currently unavailable\)/);
+  host.find(el => el.dataset.action === "retry-subagent-models").click();
+  await flush();
+  assert.equal(select.selectedOptions.length,1);
+  assert.equal(select.selectedOptions[0].textContent,"lab/vendor / chat");
+  assert.equal(host.find(el => el.dataset.subagentModel === "lab/vendor / chat").checked,false);
+  assert.equal(host.find(el => el.dataset.subagentModel === "lab / vendor/chat").checked,true);
+  assert.equal(host.find(el => el.type === "submit").disabled,true);
   view.dispose();
 });
 

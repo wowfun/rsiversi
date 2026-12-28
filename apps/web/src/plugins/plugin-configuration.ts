@@ -11,6 +11,7 @@ export interface SettingsDescription<T = Record<string, unknown>> {
   value: T;
   overridden?: string[];
   writable: boolean;
+  metadata?: { schema: boolean | { properties?: Record<string, {maxItems?: unknown}> } };
 }
 
 export function describeSettings<T>(mux: MuxClient, namespace: string, signal: AbortSignal) {

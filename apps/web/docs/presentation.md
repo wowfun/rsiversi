@@ -2843,8 +2843,8 @@ collapsing to a single column with a mobile back bar below 768px): a sticky left
 navigation rail resizable between 228px and 320px via an 8px `role="separator"`
 handle, containing a 32px `R12` search box and 34px `R12` entry rows (`22×22px`
 artwork icon, title and an update dot or enabled switch only when supported) grouped into
-`data-mine-group="installed"`, `"builtin"` (`Shell`, `Agent loop`, `Subagent`,
-`Web search and fetch`, `Session titles`), `"connectors"` (with a `+` `Add MCP server` header
+`data-mine-group="installed"`, `"builtin"` (including the four auxiliary
+tasks), `"connectors"` (with a `+` `Add MCP server` header
 action and configured server entries), and `"experimental"` (official
 enhancements, diagnostics, workspace plugins, and host profile). Filtering inside
 the left rail matches names, summaries, package IDs, and English setting keys locally without
@@ -2955,8 +2955,13 @@ Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and
 A separate native selector shows which models agents can request explicitly
 (Any, None or Selected). Selected reveals an allowlist of exact deployment/model
 routes grouped by deployment, keeping unavailable saved routes visible so they
-can be removed. Clearing either
-choice resets its field so unused optional keys stay absent from settings.
+can be removed. A spaced slash separates the deployment and model in every
+choice, including unavailable routes. Changing the policy or saving keeps the
+loaded default model options in place. Retired checkboxes cannot change the
+current selection. Selected requires a nonempty list. If the Host declares
+a maximum, exceeding it keeps the choices visible and explains how many may
+be saved. Clearing either choice resets its field so unused optional keys
+stay absent from settings.
 Web search and fetch presents two provider sections (`Web search provider` and
 `Web fetch provider`) whose `34px` provider selectors map onto `rsi.retrieval`
 (`web_search` and `web_fetch`) and read `retrieval/providers/2` dynamically
