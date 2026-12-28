@@ -640,13 +640,24 @@ async function checkGuestChords(context,origin) {
       viewport.style.height = "100%";
       panel.append(viewport);
       document.body.append(panel);
-      const frames=[];
-      const guest=nativeBrowser({async invoke({action}) {
-        if ("bounds" in action) frames.push(action.bounds?.x ?? null);
-      }},"workspace",viewport,undefined,()=>{},()=>frames.push("failed"));
+      const frames=[], requests=[];
+      let source;
+      const guest=nativeBrowser({async invoke({tab,action}) {
+        if ("bounds" in action) {
+          frames.push(action.bounds?.x ?? null);
+          source=tab;
+        }
+      }},"workspace",viewport,undefined,()=>{},()=>frames.push("failed"),address=>requests.push(address));
+      const suggest=(url,tab=source)=>dispatchEvent(new CustomEvent("rsi-browser-open-requested",{detail:{tab,url}}));
       const draw=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       guest.open("https://fixture.invalid/");
       await draw();
+      suggest("https://stale.example/",source+1);
+      suggest("javascript:void(0)");
+      suggest(location.href);
+      suggest("https://a:b@example.org/");
+      suggest({ok:true,target:{url:"https://untrusted.example/"}});
+      suggest("https://ALLOWED.example:443/document");
       panel.dataset.dockMotion="";
       panel.style.translate="10px 0";
       await draw();
@@ -668,13 +679,18 @@ async function checkGuestChords(context,origin) {
       tip.showPopover();
       await shown;
       await draw();
+      suggest("https://covered.example/");
       tip.remove();
       await draw();
 
       guest.dispose();
-      return frames.map(x=>x===null ? x : x/devicePixelRatio);
+      suggest("https://retired.example/");
+      return {frames:frames.map(x=>x===null ? x : x/devicePixelRatio),requests};
     });
-    assert.deepEqual(layouts,[10,null,30,10,null,10]);
+    assert.deepEqual(layouts.frames,[10,null,30,10,null,10]);
+    assert.deepEqual(layouts.requests,[{
+      ok:true, target:{kind:"https",url:"https://allowed.example/document",title:"allowed.example"},
+    }]);
 
     await page.addStyleTag({url:origin+"/document/assets/workbench.css"});
     const state = await page.evaluate(async () => {
@@ -690,12 +706,13 @@ async function checkGuestChords(context,origin) {
         desktop:{async invoke({tab,action}) { if (action.kind === "open") opened.resolve(tab); }},
         onNavigate:target=>addresses.push(target.url),
       });
-      guest.loadUrl("https://one.example");
-      const tab = await opened.promise;
       const read = selector => container.querySelector(selector);
+      const address = read("input");
+      address.value = "https://one.example";
+      address.form.requestSubmit();
+      const tab = await opened.promise;
       const busy = () => read(".rsi-browser-content").getAttribute("aria-busy");
       const start = busy();
-      const address = read("input");
       const singleRow = read("form").offsetHeight <= 46 && address.offsetWidth >= 128;
       const report = url => dispatchEvent(new CustomEvent("rsi-browser", {detail:{
         tab, url, back:true, forward:false, busy:false, failed:false,

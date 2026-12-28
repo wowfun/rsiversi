@@ -28,7 +28,7 @@ export const SIDEBAR_BROWSER_SHORTCUT_DEFAULTS = {
 
 function deniedAddress(url: URL, applicationOrigin?: string): boolean {
   const host = url.hostname.replace(/\.+$/u,"");
-  const app = applicationOrigin && URL.canParse(applicationOrigin) ? new URL(applicationOrigin) : undefined;
+  const app = applicationOrigin && URL.parse(applicationOrigin);
   const port = (value: URL) => value.port || (value.protocol === "https:" ? "443" : "80");
   const local = host === "localhost" || host.endsWith(".localhost") ||
     /^127\.\d+\.\d+\.\d+$/u.test(host) || host === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:/u.test(host);
@@ -50,12 +50,8 @@ export function parseBrowserAddress(
   if (trimmed.length > MAX_BROWSER_URL_LENGTH || /[^\x20-\x7e]/u.test(trimmed)) return { ok: false, reason: "invalid" };
   const explicitScheme = /^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/u.test(trimmed);
   const candidate = explicitScheme ? trimmed : `https://${trimmed}`;
-  let url: URL;
-  try {
-    url = new URL(candidate);
-  } catch {
-    return { ok: false, reason: "invalid" };
-  }
+  const url = URL.parse(candidate);
+  if (!url) return { ok: false, reason: "invalid" };
   if (url.username !== "" || url.password !== "") {
     return { ok: false, reason: "credentials" };
   }

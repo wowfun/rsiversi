@@ -1,6 +1,6 @@
 import type { DesktopBridgeClient } from "../../kernel/desktop-bridge.ts";
 import type { ShortcutRegistry } from "../../kernel/shortcuts.ts";
-import { parseBrowserAddress } from "./url.ts";
+import { parseBrowserAddress, type BrowserAddressResult } from "./url.ts";
 
 interface GuestState {
   tab: number;
@@ -18,7 +18,7 @@ let nextTab = 1;
 export function nativeBrowser(
   bridge: DesktopBridgeClient, workspace: string | null, viewport: HTMLElement,
   shortcuts: ShortcutRegistry | undefined, changed: (state: GuestState) => void, failed: () => void,
-  openTab?: (url:string) => void, release?: () => void,
+  openTab?: (address:BrowserAddressResult) => void, release?: () => void,
 ) {
   const tab = nextTab++;
   const doc = viewport.ownerDocument;
@@ -84,7 +84,7 @@ export function nativeBrowser(
     const detail = (event as CustomEvent<{tab:number,url:string}>).detail;
     if (detail?.tab !== tab || !openTab || !visible() || typeof detail.url !== "string") return;
     const parsed = parseBrowserAddress(detail.url,win.location.origin);
-    if (parsed.ok) openTab(parsed.target.url);
+    if (parsed.ok) openTab(parsed);
   };
   const accelerator = (event: Event) => {
     const detail = (event as CustomEvent<{tab:number, binding:string}>).detail;

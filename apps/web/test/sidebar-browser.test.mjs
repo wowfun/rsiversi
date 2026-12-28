@@ -40,6 +40,10 @@ test("parseBrowserAddress enforces HTTP(S) allowlist, rejects credentials/scheme
   assert.equal(loopback.target.url, "http://127.0.0.1:5173/app");
 
   assert.deepEqual(parseBrowserAddress("   ", appOrigin), { ok: false, reason: "empty" });
+  assert.deepEqual(parseBrowserAddress("https://[broken", appOrigin), { ok: false, reason: "invalid" });
+  assert.deepEqual(parseBrowserAddress("http://localhost:5173", "null"), {
+    ok: false, reason: "application-origin",
+  });
   assert.deepEqual(parseBrowserAddress("file:///etc/passwd", appOrigin), { ok: false, reason: "protocol" });
   assert.deepEqual(parseBrowserAddress("javascript:alert(1)", appOrigin), { ok: false, reason: "protocol" });
   assert.deepEqual(parseBrowserAddress("data:text/html,hi", appOrigin), { ok: false, reason: "protocol" });

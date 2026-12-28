@@ -1028,6 +1028,11 @@ and enforce the complete client composition contract:
     right-dock `Browser` controller (`parseBrowserAddress`, `BrowserNavigation`
     `empty | loading | known | unknown` state machine, temporary per-tab
     sandbox toggle, and explicit post-restart Restore checkpoints).
+    Parse raw addresses at input, Chat link, saved checkpoint or guest
+    event ingress. A native popup can request a tab only after the visible
+    guest and destination have passed their checks. Carry the checked
+    result through lazy pane creation to keep the same destination or
+    rejection all the way to the address bar.
     Only Web iframe tabs mount the sandbox switch, warning and unknown-address
     indicators. The requested iframe's first load ends its busy state without
     replacing an address edit. A later navigation inside that frame marks the

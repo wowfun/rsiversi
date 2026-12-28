@@ -6,7 +6,7 @@ import type { DesktopBridgeClient } from "../../kernel/desktop-bridge.ts";
 import type { ShortcutRegistry } from "../../kernel/shortcuts.ts";
 import { nativeBrowser } from "./native-browser.ts";
 import { BrowserNavigation } from "./navigation.ts";
-import { parseBrowserAddress, type BrowserAddressFailure } from "./url.ts";
+import { parseBrowserAddress, type BrowserAddressFailure, type BrowserAddressResult } from "./url.ts";
 
 /** Fixed default iframe sandbox; top-navigation and direct downloads are withheld. */
 export const WEB_BROWSER_SANDBOX =
@@ -23,12 +23,12 @@ export interface SidebarBrowserPaneOptions {
   readonly restoreCheckpoint?: BrowserTarget;
   readonly applicationOrigin?: string;
   readonly onNavigate: (target: BrowserTarget) => void;
-  readonly onOpenTab?: (url:string) => void;
+  readonly onOpenTab?: (address:BrowserAddressResult) => void;
   readonly onRelease?: () => void;
 }
 
 export interface SidebarBrowserPaneHandle {
-  loadUrl: (url: string) => void;
+  loadAddress: (address: BrowserAddressResult) => void;
   focusAddress: () => void;
   reload: () => void;
   dispose: () => void;
@@ -285,8 +285,7 @@ export function mountSidebarBrowserPane(
     onNavigate(request.target);
   }
 
-  function loadUrl(value: string) {
-    const parsed = parseBrowserAddress(value, applicationOrigin);
+  function loadAddress(parsed: BrowserAddressResult) {
     if (!parsed.ok) {
       addressFailure = parsed.reason;
       syncUi();
@@ -320,7 +319,7 @@ export function mountSidebarBrowserPane(
 
   toolbar.addEventListener("submit", event => {
     event.preventDefault();
-    loadUrl(addressInput.value);
+    loadAddress(parseBrowserAddress(addressInput.value, applicationOrigin));
     if (event.submitter === go || doc.activeElement === addressInput) {
       (addressFailure ? addressInput : viewport).focus({ preventScroll: true });
     }
@@ -336,7 +335,7 @@ export function mountSidebarBrowserPane(
   syncUi();
 
   return {
-    loadUrl,
+    loadAddress,
     reload() { if (!reloadBtn.disabled) history("reload"); },
     focusAddress() {
       addressInput.focus();

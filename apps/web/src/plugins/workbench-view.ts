@@ -69,6 +69,8 @@ import { createFileTransferManager } from "../features/files/file-drag.ts";
 import { saveFilePicker } from "../features/files/file-actions.ts";
 import {
   isSidebarBrowserEnabled,
+  parseBrowserAddress,
+  type BrowserAddressResult,
   SIDEBAR_BROWSER_SHORTCUT_DEFAULTS,
   writeWebSidebarBrowserEnabled,
 } from "../features/sidebar-browser/url.ts";
@@ -4553,7 +4555,7 @@ export function mountWorkbenchApp(
     readonly statusButton?: HTMLButtonElement;
     openFile?: (line?: number) => void;
     focusAddress?: () => void;
-    loadUrl?: (url:string) => void;
+    loadAddress?: (address:BrowserAddressResult) => void;
     reload?: () => void;
     syncPreviewTheme?: () => void;
     syncFiles?: () => void;
@@ -4676,7 +4678,7 @@ export function mountWorkbenchApp(
     if (!link || link.hasAttribute("download") || (link.protocol !== "https:" && link.protocol !== "http:") ||
         controller.preferences.store.getSnapshot().link_opening === "new-tab") return;
     event.preventDefault();
-    openBrowser()?.loadUrl?.(link.href);
+    openBrowser()?.loadAddress?.(parseBrowserAddress(link.href, browserOrigin));
   });
 
   function dragDockTab(tab: RightDockTab, event: PointerEvent) {
@@ -5398,11 +5400,11 @@ export function mountWorkbenchApp(
       const workspace = state.activeWorkspaceId;
       content.classList.add("rsi-dock-body-browser");
       let focusFrom: Element | null = null;
-      let url: string | undefined;
+      let address: BrowserAddressResult | undefined;
       const pending: PaneControls = {
         tab:"browser",
         focusAddress() { focusFrom = doc.activeElement; },
-        loadUrl(target) { url = target; },
+        loadAddress(result) { address = result; },
         dispose() {},
       };
       entryHost.controls = pending;
@@ -5413,7 +5415,7 @@ export function mountWorkbenchApp(
           desktop:controller.desktopBridge, shortcuts, workspace,
           onOpenTab(target) {
             if (workspace && workspace === controller.store.getSnapshot().activeWorkspaceId) {
-              openBrowser()?.loadUrl?.(target);
+              openBrowser()?.loadAddress?.(target);
             }
           },
           onRelease() {
@@ -5423,7 +5425,7 @@ export function mountWorkbenchApp(
           onNavigate:target => dock.navigateBrowserTab(tab.id, target),
         });
         entryHost.controls = {tab:"browser", ...pane};
-        if (url !== undefined) pane.loadUrl(url);
+        if (address) pane.loadAddress(address);
         if (focusFrom && !entryHost.element.hidden &&
             (doc.activeElement === focusFrom || doc.activeElement === doc.body)) pane.focusAddress();
       }, () => {
