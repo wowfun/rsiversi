@@ -118,6 +118,16 @@ async fn apply_child(runtime: &Runtime) -> (u64, u64) {
     let rejected = rsi_counters::snapshot(true);
     assert_eq!(first, old);
     assert_ne!(next.0, last.0);
+    rsi_counters::snapshot(true);
+    context
+        .reorder_children(std::slice::from_ref(&old))
+        .unwrap();
+    let prefix = rsi_counters::snapshot(true);
+    assert_eq!(
+        prefix[Category::Counting as usize],
+        1,
+        "one sibling rank count"
+    );
     let prepare = || {
         runtime
             .prepare(resolver::resolved(Arc::new(Empty::default())), Value::Null)

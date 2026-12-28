@@ -117,14 +117,16 @@ impl CompositionOrder {
         let prefix = positions.iter().map(|position| position.0.id);
         // Ranks can have gaps after releases. A strictly increasing sequence
         // is already the prefix if it includes every sibling up to its end.
-        let end = state.ranks[&(owner, last.0.id)];
         if prefix
             .clone()
             .map(|id| state.ranks[&(owner, id)])
             .is_sorted_by(|a, b| a < b)
-            && siblings.clone().filter(|(_, rank)| **rank <= end).count() == positions.len()
         {
-            return Ok(());
+            let end = state.ranks[&(owner, last.0.id)];
+            rsi_counters::observe!(Counting);
+            if siblings.clone().filter(|(_, rank)| **rank <= end).count() == positions.len() {
+                return Ok(());
+            }
         }
         let mut selected: Vec<_> = prefix.clone().collect();
         selected.sort_unstable();
