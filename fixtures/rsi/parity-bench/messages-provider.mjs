@@ -47,8 +47,7 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
         ? body.messages.slice(body.messages.findLastIndex(message => message.role === 'assistant') + 1)
         : [last];
       const input = JSON.stringify(current);
-      const children = scriptedTurn?.children ?? (scriptedTurn?.child ? [scriptedTurn.child] : []);
-      const matchedChild = children.find(item => input.includes(item.prompt));
+      const matchedChild = scriptedTurn?.children?.find(item => input.includes(item.prompt));
       const prompt = matchedChild ? matchedChild.prompt
         : seed && input.includes(seed) ? seed
         : holdPrompt && input.includes(holdPrompt) ? holdPrompt
@@ -90,7 +89,7 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
         delta(reviewedToolReply);
         finish();
       } else if (!titleRequest && matchedChild) {
-        delta(matchedChild.answer);
+        delta(await matchedChild.answer);
         finish();
       } else if (!titleRequest && holdPrompt && prompt === holdPrompt) {
         assert(!finishHeld, 'only one workflow reply may be held');

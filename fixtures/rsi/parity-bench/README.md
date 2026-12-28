@@ -129,7 +129,12 @@ the workspace file and terminal actions on Start without launching either.
 spawn tool. The same child reply and a writable follow-up field must appear
 beside the restored parent. Completion notifications may prompt the parent.
 Each view reuses the original child and the provider must handle just one
-delegation and one child prompt.
+delegation and one child prompt. For `subagent-split-tabs` both providers
+release their two child answers once the parent's initial tool review is
+visible and generation has stopped. Each child must receive its prompt
+exactly once. Both answers and writable composers must be available side by
+side, or in succession on a compact display. Any subsequent parent turns
+are the product's own response to child completion.
 
 The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each

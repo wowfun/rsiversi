@@ -23,9 +23,15 @@ async function showChild(page, native) {
   const action = native ? panel.locator('.rsi-open-subagent').first() :
     panel.getByRole('button', {name:/^Open .+ in sidebar$|^在侧边栏打开 /}).first();
   await action.click();
-  const pane = page.locator(native ? '.rsi-child-chat' : '[data-sidebar-chat]').first();
-  await pane.getByText(child.answer, {exact:true}).waitFor();
-  assert.equal(await pane.locator(native ? 'textarea' : '[data-composer-input][contenteditable=true]').isEditable(), true);
+  await checkChild(page, native, child);
+}
+
+async function checkChild(page, native, {answer}) {
+  const pane = page.locator(native ? '.rsi-child-chat' : '[data-sidebar-chat]').filter({hasText:answer});
+  await pane.getByText(answer, {exact:true}).waitFor();
+  const editor = pane.locator(native ? 'textarea' : '[data-composer-input][contenteditable=true]');
+  await editor.waitFor();
+  assert.equal(await editor.isEditable(), true);
 }
 
 async function showSplitChildren(page, native, compact) {
@@ -35,8 +41,7 @@ async function showSplitChildren(page, native, compact) {
     ? panel.locator('li').filter({hasText: taskName}).locator('.rsi-open-subagent').first()
     : panel.getByRole('button', {name: new RegExp(`^(Open|在侧边栏打开)\\s+${taskName}`)}).first();
   await openBtn(child.task).click();
-  const panes = page.locator(native ? '.rsi-child-chat' : '[data-sidebar-chat]');
-  await panes.first().getByText(child.answer, {exact:true}).waitFor();
+  await checkChild(page, native, child);
   if (compact) {
     const closeInspector = native
       ? page.locator('#rsi-inspector [data-action="close-inspector"]').first()
@@ -44,7 +49,7 @@ async function showSplitChildren(page, native, compact) {
     await closeInspector.click();
     await showPanel(page, native);
     await openBtn(secondChild.task).click();
-    await panes.filter({hasText: secondChild.answer}).first().waitFor();
+    await checkChild(page, native, secondChild);
     return;
   }
   if (native) {
@@ -55,18 +60,24 @@ async function showSplitChildren(page, native, compact) {
   }
   await showPanel(page, native);
   await openBtn(secondChild.task).click();
-  await panes.filter({hasText: child.answer}).first().waitFor();
-  await panes.filter({hasText: secondChild.answer}).first().waitFor();
+  await checkChild(page, native, child);
+  await checkChild(page, native, secondChild);
+  await page.getByText('Reviewed: auxiliary').first().waitFor();
+  await waitForParent(page, native);
   if (native) {
-    await page.getByText('Reviewed: auxiliary').first().waitFor();
-    await page.locator('[data-action="stop-turn"]').waitFor({state:'hidden'});
     const earlier = page.locator('[data-action="earlier-history"]:visible');
-    if (await earlier.isVisible().catch(() => false)) {
+    if (await earlier.isVisible()) {
       await earlier.click();
       await page.getByText(seed, {exact:true}).first().waitFor();
     }
-    await page.mouse.move(0, 0);
   }
+  await page.mouse.move(0, 0);
+}
+
+async function waitForParent(page, native) {
+  const stop = native ? page.locator('[data-action="stop-turn"]')
+    : page.getByRole('button', {name:/^(Stop generating|停止生成)$/});
+  await stop.waitFor({state:'hidden'});
 }
 
 const todos = [
@@ -134,9 +145,7 @@ async function publish(page, native, workspace, tool, reply) {
     await sendReferenceSeed(editor, send, seed);
   }
   await page.getByText(reply, {exact:true}).last().waitFor();
-  const stop = native ? page.locator('[data-action="stop-turn"]')
-    : page.getByRole('button', {name: 'Stop generating', exact: true});
-  await stop.waitFor({state:'hidden'});
+  await waitForParent(page, native);
   const attribute = native ? 'data-session-id' : 'data-row-key';
   const row = page.locator(native ? '[data-session-id][aria-current="page"]' : '[data-row-key^="session:"][aria-selected="true"]');
   const identity = await row.getAttribute(attribute);
@@ -324,10 +333,12 @@ export async function startConversation(options) {
       ? {name:'apply_patch', input:{patch:'*** Begin Patch\n*** Update File: card.txt\n@@\n-before\n+after · parity\n*** End Patch\n'}}
       : {name:'read', input:{file_path:'card.txt'}}
     : null;
+  const parentSettled = isSplitSubagents ? Promise.withResolvers() : null;
+  const children = isSplitSubagents ? [child, secondChild].map(({prompt, answer}) => ({
+    prompt, answer:parentSettled.promise.then(() => answer),
+  })) : surface === 'subagent-sidechat' ? [child] : undefined;
   const scriptedTurn = {
-    seed, tool,
-    child: surface === 'subagent-sidechat' ? child : undefined,
-    children: isSplitSubagents ? [child, secondChild] : undefined,
+    seed, tool, children,
     onToolResult: isDiff && !native ? () => writeFileSync(join(workspace, 'card.txt'), 'after · parity\n') : undefined,
   };
   const reply = tool ? reviewedToolReply : answer;
@@ -406,7 +417,11 @@ export async function startConversation(options) {
             sessionRow = '[' + attribute + '=' + JSON.stringify(identity) + ']';
             return;
           }
-          sessionRow = await publish(page, native, workspace, tool, reply);
+          try {
+            sessionRow = await publish(page, native, workspace, tool, reply);
+          } finally {
+            parentSettled?.resolve();
+          }
         } else {
           if (compact) {
             const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
@@ -473,13 +488,12 @@ export async function startConversation(options) {
         if (surface === 'history-search') return openHistorySearch(page, native, compact);
         if (surface === 'diff-review') return showDiffReview(page, native);
         if (surface === 'sidebar-browser') return openSidebarBrowser(page, native);
-        if (surface === 'subagent-sidechat') {
-          await showChild(page,native);
-          assert.equal(provider.requests.filter(request => (request.prompt ?? request).includes(child.prompt)).length,1);
-          return;
-        }
-        if (surface === 'subagent-split-tabs') {
-          await showSplitChildren(page, native, compact);
+        if (children) {
+          if (isSplitSubagents) await showSplitChildren(page, native, compact);
+          else await showChild(page, native);
+          for (const {prompt} of children) {
+            assert.equal(provider.requests.filter(request => (request.prompt ?? request).includes(prompt)).length, 1, prompt);
+          }
           return;
         }
         if (surface === 'trajectory') {

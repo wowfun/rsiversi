@@ -85,20 +85,12 @@ async function startProvider(onRequest, scriptedTurn) {
         return;
       }
       response.writeHead(200, { "content-type": "text/event-stream" });
-      const scriptedChildren = scriptedTurn?.children ?? (scriptedTurn?.child ? [scriptedTurn.child] : []);
-      const matchedChild = scriptedChildren.find(item => prompt.includes(item.prompt));
+      const matchedChild = scriptedTurn?.children?.find(item => prompt.includes(item.prompt));
       if (matchedChild) {
-        if (scriptedChildren.length > 1) {
-          const deadline = Date.now() + 3_000;
-          while (!requests.some(item => item.completedTool) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 10));
-          }
-          await new Promise(resolve => setTimeout(resolve, 35));
-        }
-        response.end(sse({content:matchedChild.answer}));
+        response.end(sse({content:await matchedChild.answer}));
         return;
       }
-      if (scriptedChildren.length > 0 && prompt.startsWith("Subagent activation completed")) {
+      if (scriptedTurn?.children && prompt.startsWith("Subagent activation completed")) {
         response.end(sse({content:fixtureReply("auxiliary")}));
         return;
       }

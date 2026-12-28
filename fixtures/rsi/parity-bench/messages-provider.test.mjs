@@ -47,6 +47,23 @@ test('a visual turn completes only after its offered tool returns successfully',
   assert.deepEqual(provider.requests, [held, seed, 'auxiliary', 'auxiliary', 'tool-result']);
 });
 
+test('a delegated reply can wait for the initial review without blocking that review', async t => {
+  const {promise, resolve} = Promise.withResolvers();
+  const provider = await messagesProvider(undefined, {
+    seed:'review', tool:{name:'subagent'}, children:[{prompt:'inspect', answer:promise}],
+  });
+  t.after(() => provider.close());
+  const send = content => fetch(provider.origin + '/v1/messages', {
+    method:'POST', body:JSON.stringify({messages:[{role:'user', content}]}),
+  });
+  const child = await send('inspect');
+  const parent = await send([{type:'tool_result', tool_use_id:'fixture-tool-0'}]);
+  assert((await parent.text()).includes(reviewedToolReply));
+  resolve('inspection complete');
+  assert((await child.text()).includes('inspection complete'));
+  assert.deepEqual(provider.requests, ['inspect', 'tool-result']);
+});
+
 test('scale seeding ignores quoted prompts and injected context after a read', () => {
   const seed = 'FOLD_SEED_TURN_007: stage';
   const search = 'History Session 0040 — FTS_SEED_0040: inspect';
