@@ -25,33 +25,54 @@ impl PluginFactory for Provider {
         Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
-        let supply = plan.context().provide_local::<Self>(Arc::new(()))?;
-        self.0.set((supply, plan.context().clone())).unwrap();
+        if plan.config().is_null() {
+            let supply = plan.context().provide_local::<Self>(Arc::new(()))?;
+            self.0.set((supply, plan.context().clone())).unwrap();
+        }
+        rsi_counters::snapshot(true);
         Ok(())
     }
 }
 
 #[tokio::test]
-async fn joining_completed_disposals_reads_the_published_results_without_locking() {
+async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
+    use rsi_counters::{Category::Locking, snapshot};
     let runtime = Runtime::default();
+    let control = runtime
+        .root()
+        .apply(
+            resolver::resolved(Arc::new(Provider::default())),
+            Value::Bool(false),
+        )
+        .await
+        .unwrap();
+    let passive = snapshot(true)[Locking as usize];
+    assert!(control.dispose().await.is_clean());
     let provider = Arc::new(Provider::default());
     let fiber = runtime
         .root()
         .apply(resolver::resolved(provider.clone()), Value::Null)
         .await
         .unwrap();
+    let publishing = snapshot(true)[Locking as usize];
     let (supply, context) = provider.0.get().unwrap();
+    assert!(runtime.root().lookup_local::<Provider>().is_some());
     assert!(supply.dispose().await.is_clean());
     let dynamic = context.provide_local::<Provider>(Arc::new(())).unwrap();
     assert!(dynamic.dispose().await.is_clean());
     assert!(fiber.dispose().await.is_clean());
     rsi_counters::snapshot(true);
     assert!(supply.dispose().await.is_clean());
-    let supply_locks = rsi_counters::snapshot(true)[0];
+    let supply_locks = snapshot(true)[Locking as usize];
     assert!(dynamic.dispose().await.is_clean());
-    let effect_locks = rsi_counters::snapshot(true)[0];
+    let effect_locks = snapshot(true)[Locking as usize];
     assert!(fiber.dispose().await.is_clean());
-    let fiber_locks = rsi_counters::snapshot(true)[0];
+    let fiber_locks = snapshot(true)[Locking as usize];
     assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(runtime.resource_snapshot().services.current, 0);
     assert_eq!((supply_locks, effect_locks, fiber_locks), (0, 0, 0));
+    assert_eq!(
+        publishing, passive,
+        "a staged supply needs no second registry pass"
+    );
 }

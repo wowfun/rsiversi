@@ -346,35 +346,43 @@ impl Runtime {
         locals: &[LocalSlot],
         except: Option<FiberId>,
     ) {
-        if services.is_empty() && locals.is_empty() {
-            return;
-        }
-        let spawn = {
+        let wake = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            let affected = Self::dependent_ids(&state, services, locals, except);
-            if affected.is_empty() {
-                return;
-            }
-            for id in affected {
-                state.reconciliations.enqueue(id);
-            }
-            state.claim_scheduler()
+            Self::request_appearances_locked(&mut state, services, locals, except)
         };
-        self.start_reconciliation_requests(spawn);
+        if let Some(spawn) = wake {
+            self.start_reconciliation_requests(spawn);
+        }
     }
 
-    fn dependent_ids(
+    pub(super) fn request_appearances_locked<'a>(
+        state: &mut RuntimeState,
+        services: impl IntoIterator<Item = &'a ServiceSlot>,
+        locals: impl IntoIterator<Item = &'a LocalSlot>,
+        except: Option<FiberId>,
+    ) -> Option<bool> {
+        let affected = Self::dependent_ids(state, services, locals, except);
+        if affected.is_empty() {
+            return None;
+        }
+        for id in affected {
+            state.reconciliations.enqueue(id);
+        }
+        Some(state.claim_scheduler())
+    }
+
+    fn dependent_ids<'a>(
         state: &RuntimeState,
-        services: &[ServiceSlot],
-        locals: &[LocalSlot],
+        services: impl IntoIterator<Item = &'a ServiceSlot>,
+        locals: impl IntoIterator<Item = &'a LocalSlot>,
         except: Option<FiberId>,
     ) -> BTreeSet<FiberId> {
         services
-            .iter()
+            .into_iter()
             .filter_map(|slot| state.dependents.get(slot))
             .chain(
                 locals
-                    .iter()
+                    .into_iter()
                     .filter_map(|slot| state.local_dependents.get(slot)),
             )
             .flatten()

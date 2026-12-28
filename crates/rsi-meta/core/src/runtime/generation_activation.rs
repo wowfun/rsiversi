@@ -265,127 +265,88 @@ impl Runtime {
             return Err(MetaError::RuntimeTerminal(reason.clone()));
         }
         let mut data = fiber.data.lock().expect("fiber state poisoned");
+        let owner = Owner {
+            fiber: fiber.id,
+            generation,
+        };
         if data.disposed
             || fiber.disposal_requested.is_cancelled()
             || data.generation != generation
             || data.target_revision != target_revision
         {
-            return Err(MetaError::StaleContext {
-                fiber: fiber.id,
-                generation,
-            });
+            return Err(owner.stale());
         }
-        let (services, local_services) = {
-            let active = data.active.as_ref().ok_or(MetaError::StaleContext {
-                fiber: fiber.id,
-                generation,
-            })?;
-            let exact_attempt = data.attempt.as_ref().is_some_and(|attempt| {
-                attempt.id == active.attempt_id
-                    && attempt.desired_revision == target_revision
-                    && attempt.consumed
-            });
-            if !exact_attempt {
-                return Err(MetaError::StaleContext {
-                    fiber: fiber.id,
-                    generation,
-                });
-            }
-            if active.activation_cancellation.is_cancelled() {
-                return Err(MetaError::Cancelled);
-            }
-            if !Self::bindings_remain_active(
-                &state,
-                fiber,
-                &active.bindings,
-                &active.local_bindings,
-            ) {
-                return Err(MetaError::StaleContext {
-                    fiber: fiber.id,
-                    generation,
-                });
-            }
-            let portable = active
-                .services
-                .iter()
-                .map(|(slot, service)| (slot.clone(), Arc::clone(&service.binding)))
-                .collect::<Vec<_>>();
-            let local = active
-                .local_services
-                .iter()
-                .map(|(slot, service)| (*slot, Arc::clone(&service.binding)))
-                .collect::<Vec<_>>();
-            (portable, local)
-        };
-        let active = data.active.as_mut().expect("active generation exists");
+        let FiberData {
+            active, attempt, ..
+        } = &mut *data;
+        let active = active.as_mut().ok_or_else(|| owner.stale())?;
+        if !attempt.as_ref().is_some_and(|attempt| {
+            attempt.id == active.attempt_id
+                && attempt.desired_revision == target_revision
+                && attempt.consumed
+        }) {
+            return Err(owner.stale());
+        }
+        if active.activation_cancellation.is_cancelled() {
+            return Err(MetaError::Cancelled);
+        }
+        if !Self::bindings_remain_active(&state, fiber, &active.bindings, &active.local_bindings) {
+            return Err(owner.stale());
+        }
         activation_transaction.commit_setup(active)?;
-        Self::activate_loading_supplies(
-            &mut state,
-            &services,
-            &local_services,
-            fiber.id,
-            generation,
-        )?;
+        Self::activate_loading_supplies(&mut state, active, owner)?;
         active.published = true;
+        let wake = Self::request_appearances_locked(
+            &mut state,
+            active.services.keys(),
+            active.local_services.keys(),
+            Some(fiber.id),
+        );
         data.state = FiberState::Active;
         fiber.publish_snapshot(&data);
-        let changed = services
-            .into_iter()
-            .map(|(slot, _binding)| slot)
-            .collect::<Vec<_>>();
-        let local_changed = local_services
-            .into_iter()
-            .map(|(slot, _binding)| slot)
-            .collect::<Vec<_>>();
         drop(data);
         drop(state);
-        self.notify_appearances(&changed, &local_changed, Some(fiber.id));
+        if let Some(spawn) = wake {
+            self.start_reconciliation_requests(spawn);
+        }
         Ok(())
     }
 
     fn activate_loading_supplies(
         state: &mut RuntimeState,
-        services: &[(ServiceSlot, Arc<ProviderBinding>)],
-        local_services: &[(LocalSlot, Arc<LocalBinding>)],
-        fiber: FiberId,
-        generation: FiberGeneration,
+        active: &GenerationData,
+        owner: Owner,
     ) -> Result<()> {
-        let stale_context = || MetaError::StaleContext { fiber, generation };
-        for (slot, binding) in services {
-            let exact_loading = state.providers.get(slot).is_some_and(|entry| {
+        // Check the entire generation before exposing either lane.
+        for (slot, service) in &active.services {
+            if !state.providers.get(slot).is_some_and(|entry| {
                 entry.visibility == SupplyVisibility::Loading
-                    && entry.binding.supply == binding.supply
-                    && Arc::ptr_eq(&entry.binding, binding)
-            });
-            if !exact_loading {
-                return Err(stale_context());
+                    && Arc::ptr_eq(&entry.binding, &service.binding)
+            }) {
+                return Err(owner.stale());
             }
         }
-        for (slot, binding) in local_services {
-            let exact_loading = state.local_providers.get(slot).is_some_and(|entry| {
+        for (slot, service) in &active.local_services {
+            if !state.local_providers.get(slot).is_some_and(|entry| {
                 entry.visibility == SupplyVisibility::Loading
-                    && entry.binding.supply == binding.supply
-                    && Arc::ptr_eq(&entry.binding, binding)
-            });
-            if !exact_loading {
-                return Err(stale_context());
+                    && Arc::ptr_eq(&entry.binding, &service.binding)
+            }) {
+                return Err(owner.stale());
             }
         }
-        for (slot, binding) in services {
-            let entry = state
+        for slot in active.services.keys() {
+            state
                 .providers
                 .get_mut(slot)
-                .expect("validated Loading supply remains present under the registry lock");
-            debug_assert!(Arc::ptr_eq(&entry.binding, binding));
-            entry.visibility = SupplyVisibility::Active;
+                .expect("checked under registry lock")
+                .visibility = SupplyVisibility::Active;
         }
-        for (slot, binding) in local_services {
-            let entry = state
+        for slot in active.local_services.keys() {
+            state
                 .local_providers
                 .get_mut(slot)
-                .expect("validated Loading Local supply remains present under the registry lock");
-            debug_assert!(Arc::ptr_eq(&entry.binding, binding));
-            entry.visibility = SupplyVisibility::Active;
+                .expect("checked under registry lock")
+                .visibility = SupplyVisibility::Active;
         }
         Ok(())
     }
@@ -399,9 +360,7 @@ impl Runtime {
         let portable = bindings.iter().all(|(key, binding)| {
             let slot = fiber.base_context.service_slot(key);
             state.providers.get(&slot).is_some_and(|entry| {
-                entry.visibility == SupplyVisibility::Active
-                    && entry.binding.supply == binding.supply
-                    && Arc::ptr_eq(&entry.binding, binding)
+                entry.visibility == SupplyVisibility::Active && Arc::ptr_eq(&entry.binding, binding)
             })
         });
         portable
@@ -409,7 +368,6 @@ impl Runtime {
                 let slot = fiber.base_context.local_slot(*contract);
                 state.local_providers.get(&slot).is_some_and(|entry| {
                     entry.visibility == SupplyVisibility::Active
-                        && entry.binding.supply == binding.supply
                         && Arc::ptr_eq(&entry.binding, binding)
                 })
             })

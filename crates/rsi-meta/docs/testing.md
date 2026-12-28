@@ -119,6 +119,10 @@ after Unloading are rejected; the original
 owner of an already-open setup may still defer its exact undo before closing,
 but a closed or stale transaction cannot mutate a later generation.
 
+The isolated disposal test compares publication with and without a Local
+supply after the last setup operation. Publishing a supply with no waiting
+consumer needs no extra registry acquisition.
+
 Dynamic supply tests cover:
 
 - Loading slot occupation and duplicate rejection;
