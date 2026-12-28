@@ -741,20 +741,19 @@ function options(
     const finish = beginRequest();
     notice.textContent = t("pluginSettings.saving");
     try {
-      let current = accepted;
       const setKeys = Object.keys(setFields);
-      if (setKeys.length > 0) {
-        current = await changeSettings<Fields>(mux, namespace, current, {fields:setFields}, signal);
-        if (signal.aborted) return;
-        accepted = current;
-        for (const key of setKeys) overridden.add(key);
+      const mixed = setKeys.length > 0 && resetFields.length > 0;
+      if (mixed) {
+        // Subagent fields are complete overrides. Keep only the untouched explicit ones.
+        for (const key of overridden) {
+          if (!(key in setFields) && !resetFields.includes(key)) setFields[key] = accepted.value[key];
+        }
       }
-      if (resetFields.length) {
-        current = await changeSettings<Fields>(mux, namespace, current, {fields:resetFields}, signal);
-        if (signal.aborted) return;
-        accepted = current;
-        for (const fieldName of resetFields) overridden.delete(fieldName);
-      }
+      const edit = mixed ? {value:setFields} : {fields:resetFields.length ? resetFields : setFields};
+      const current = await changeSettings<Fields>(mux, namespace, accepted, edit, signal);
+      if (signal.aborted) return;
+      for (const key of setKeys) overridden.add(key);
+      for (const key of resetFields) overridden.delete(key);
       show(current);
       notice.textContent = t("pluginSettings.saved");
     } catch (error) {

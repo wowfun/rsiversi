@@ -3540,7 +3540,11 @@ response for the current values, edit version and user-overridden fields.
 These fields are marked with an Overridden badge and an explicit per-field
 [Reset action](../../../crates/rsi-settings/api/README.md) that restores
 the inherited value without rewriting unrelated overrides. A Subagent
-save that returns multiple fields to inheritance resets them together. Read-only
+save applies edits and returns fields to inheritance in one revision.
+For a mix of assignments and resets, send the remaining explicit overrides
+and the new values together as a conditional replacement. The
+[Subagent schema](../../../crates/rsi/core/src/settings.rs) has a closed set
+of complete, non-secret fields. Inherited limits stay absent. Read-only
 settings providers disable editing and reset controls. Settings saves apply only
 edited fields under their original registration and revision. Discard restores
 the last accepted values locally. One accepted reply updates the displayed

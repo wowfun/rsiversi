@@ -161,6 +161,8 @@ itself negotiates the service connection.
   chosen option stays mounted through the save, that changing the model
   policy warns before clearing a saved list and that both settings can
   return to inheritance together in one revision after reopening the page.
+  Clear the default while changing a limit. Check that the two edits
+  share one revision and preserve the other limit and the saved allowlist.
   Widen the Installed list, switch to a phone viewport and back, and
   check that the list width and unsaved Shell wait both survive. Check
   the hint for direct commands and program calls at the wait deadline.

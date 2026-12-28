@@ -337,6 +337,15 @@ async function exercise(locale) {
   await allow.waitFor();
   assert(await allow.isChecked());
   assert.equal(await input('default_model').inputValue(),childRoute);
+  await input('default_model').selectOption('');
+  await input('max_depth').fill('1');
+  await save();
+  const mixed = await read('rsi.subagent');
+  assert.equal(mixed.revision,child.revision + 1);
+  assert.deepEqual(mixed.value,{max_depth:1,max_live:child.value.max_live,allowed_models:[route]});
+  await input('default_model').selectOption(childRoute);
+  await input('max_depth').fill(String(child.value.max_depth));
+  await save();
   const clearsList = zh ? /保存.*清空.*列表/ : /saving clears.*list/i;
   await input('allowed_models_mode').selectOption('disallow');
   assert.match(await fieldHint('allowed_models_mode'),clearsList);
@@ -349,7 +358,7 @@ async function exercise(locale) {
   await save();
   assert.doesNotMatch(await fieldHint('allowed_models_mode'),clearsList);
   const inherited = await read('rsi.subagent');
-  assert.equal(inherited.revision,child.revision + 1);
+  assert.equal(inherited.revision,mixed.revision + 2);
   assert.deepEqual(inherited.value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
   await page.setViewportSize(phone);
   await capture('subagent-phone');
