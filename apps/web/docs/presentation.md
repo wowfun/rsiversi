@@ -76,10 +76,13 @@ single Start tab and adds Files, Diff Review, Terminal, Tasks, documents,
 browser tabs, multi-instance subagent or Session side-chat tabs, and
 `sidebar.right.tab` plugin contributions as open tabs when
 chosen. Plugin tabs follow built-ins in `(order, pluginId, id)` order when
-listed in Start. Truncate labels at 24 characters and keep the full title in
-the tooltip. File tabs use the filename. For same-named files, include
-as many trailing workspace-relative directories as needed to distinguish
-them. The preview header shows the workspace-relative path with subdued
+listed in Start. Limit labels to 24 Unicode code points including the
+ellipsis and keep the full title in the tooltip. File tabs use the
+filename. For same-named files, include the shortest distinguishing
+suffix of whole workspace-relative directories. A root file keeps its
+bare name. Compare each matching path from the end once, including
+when directories share a long suffix.
+The preview header shows the workspace-relative path with subdued
 directories and keeps its trailing components visible when space is tight.
 Its tooltip retains the complete relative path. Removing the selected plugin tab keeps a neighboring tab
 selected, falling back to Start if none remains. If that plugin opened the

@@ -27,6 +27,11 @@ test("file tabs distinguish repeated names with the shortest relative suffix", (
   assert.deepEqual(labels(first,root), ["src/index.ts","index.ts"]);
   assert.deepEqual(labels(first,second,root), ["one/src/index.ts","two/src/index.ts","index.ts"]);
   assert.deepEqual(labels(root,second,first), ["index.ts","two/src/index.ts","one/src/index.ts"]);
+  const plain = item("src/index.ts");
+  assert.deepEqual(labels(first,plain,item("lib/mysrc/index.ts")),
+    ["one/src/index.ts","src/index.ts","mysrc/index.ts"]);
+  const tail = "s/".repeat(1800) + "index.ts";
+  assert.deepEqual(labels(item("a/" + tail),item("b/" + tail)), ["a/" + tail,"b/" + tail]);
 });
 
 test("navigation resizing leaves room for content and for a visible inline inspector", () => {

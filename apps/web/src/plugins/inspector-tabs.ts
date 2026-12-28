@@ -51,15 +51,19 @@ export function inspectorTabTitle(
     if (item.type !== "file") return t("history." + item.type);
     const path = item.textPath;
     if (!path || path === item.name || state.documents.length === 1) return item.name;
-    let label = item.name;
+    const filename = path.length - item.name.length;
+    let start = filename;
     for (const other of state.documents) {
       if (other === item || other.type !== "file" || other.name !== item.name) continue;
       const peer = other.textPath ?? other.name;
-      while (label.length + 1 < path.length && (peer === label || peer.endsWith("/" + label))) {
-        label = path.slice(path.lastIndexOf("/", path.length - label.length - 2) + 1);
-      }
+      let i = filename, j = peer.length - other.name.length;
+      while (i > 0 && j > 0 && path.charCodeAt(i - 1) === peer.charCodeAt(j - 1)) { i--; j--; }
+      // If the entire peer is a suffix, include the preceding directory too.
+      if (j === 0 && path[i - 1] === "/") i--;
+      start = Math.min(start, path.lastIndexOf("/", i - 1) + 1);
+      if (!start) return path;
     }
-    return label;
+    return start === filename ? item.name : path.slice(start);
   }
   const plugin = plugins.get(tab.key);
   return plugin?.title?.trim() || plugin?.id || tab.key;
