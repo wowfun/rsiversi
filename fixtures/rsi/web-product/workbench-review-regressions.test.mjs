@@ -15734,11 +15734,17 @@ async function checkDrawerLeading(browser, origin, locale) {
     await page.keyboard.press("Escape");
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
       ...s, sessions:s.sessions.map(row => row.sessionId === s.activeSessionId ? {...row,title:"A"} : row),
+      entries:[{id:"first", role:"user", text:"Meeting"}],
     })));
     await page.locator(".rsi-session-rename").filter({hasText:/^A$/}).waitFor();
     for (const width of [320,390]) {
       await page.setViewportSize({width,height:844});
       await touchTargets(page.locator(".rsi-topbar button:visible"), 8);
+      const gap = await page.locator(".rsi-entry-user .rsi-entry-body").evaluate(bubble => {
+        const tab = document.querySelector('#rsi-tab-chat').getBoundingClientRect();
+        return bubble.getBoundingClientRect().top - tab.bottom;
+      });
+      assert.equal(gap,4,"the first message clears the full tab target at " + width);
     }
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, "blank"));
     const edges = await page.locator(".rsi-topbar:visible").evaluate(header => {

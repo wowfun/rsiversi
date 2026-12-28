@@ -14008,7 +14008,30 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-custom-header button,
   .rsi-composer-slot > div:not([data-slot-role]) button,
   [data-slot="shell.leading"] button { min-width: 44px; min-height: 44px; }
-  .rsi-topbar:has(> .rsi-conversation-identity) { padding: 0 4px; }
+  .rsi-pane-main:has(> .rsi-topbar:not([hidden]) > .rsi-conversation-identity) {
+    /* The lower 12px of the tab targets occupy the gap above the content. */
+    & > .rsi-topbar {
+      position: relative;
+      padding: 0 4px;
+      border-bottom: 0;
+    }
+    & > .rsi-topbar::before {
+      content: "";
+      position: absolute;
+      inset: auto 0 12px;
+      border-bottom: 0.5px solid var(--rsi-border-l3);
+      pointer-events: none;
+    }
+    & .rsi-conversation-body { overflow-clip-margin: 12px; }
+    & .rsi-transcript[aria-labelledby="rsi-tab-chat"] {
+      padding-block-start: 4px;
+      & > .rsi-transcript-rows > .rsi-entry-user:first-child { padding-block-start: 0; }
+    }
+    & .rsi-session-panel {
+      top: 0;
+      max-height: calc(100% - 12px);
+    }
+  }
   .rsi-topbar .rsi-conversation-identity { gap: 0; }
   .rsi-topbar .rsi-conversation-identity h1 { min-width: 44px; margin-inline: 4px; }
   .rsi-topbar .rsi-session-rename { min-width: 44px; min-height: 44px; text-align: start; }
@@ -14033,7 +14056,13 @@ button.rsi-history-notice { cursor: pointer; }
     padding-inline: 6px;
   }
   .rsi-topbar .rsi-segmented { margin-inline-start: 6px; }
-  .rsi-topbar [role="tab"] { min-width: 44px; min-height: 44px; }
+  .rsi-topbar [role="tab"] {
+    min-width: 44px;
+    min-height: 44px;
+    padding-block: 6px 22px;
+  }
+  .rsi-topbar [role="tab"][aria-selected="true"]::after { bottom: 12px; }
+  .rsi-topbar [data-action="more-views"] { border-block-width: 0 14px; }
 }
 [data-slot="conversation.session.panel.activity.icon"] {
   display: grid;

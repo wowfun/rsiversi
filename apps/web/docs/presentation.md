@@ -934,9 +934,11 @@ view when its tab is folded. A tab only references a mounted panel. When
 switching between Sessions, preserve the shared tabs and their keyboard
 focus. Close the previous view and menu before binding new content.
 The two rows normally occupy 76 pixels including the bottom rule. On touch
-screens each row needs at least 44 pixels. Navigation, title, panel, action
-and view buttons must leave adjacent targets clickable all the way to the
-edge. Extra controls can wrap with the title at narrow widths. Keyboard
+screens keep both rows at least 44 pixels tall. Extend the tab targets 12
+pixels below the rule into the space above the first message and Session
+panel. Leave the message and panel clear of the targets. Navigation, title,
+panel, action and view buttons must leave adjacent targets clickable all the
+way to the edge. Extra controls can wrap with the title at narrow widths. Keyboard
 order follows the visible rows.
 More conversation actions groups export formats, an Open in submenu for local
 Session workspaces (when desktop applications are available), feedback, and
