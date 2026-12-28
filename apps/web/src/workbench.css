@@ -5008,7 +5008,8 @@ form.rsi-interaction-card[data-question-id].is-minimized {
   padding-bottom: 0;
 }
 form.rsi-interaction-card[data-question-id] .rsi-review-controls {
-  flex: 1 1 auto;
+  max-height: clamp(160px, 60dvh, 520px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -5072,10 +5073,8 @@ form.rsi-interaction-card[data-question-id] .rsi-review-controls {
 }
 .rsi-question-body {
   display: flex;
-  flex: 1 1 auto;
   flex-direction: column;
-  min-height: 0;
-  max-height: min(60vh, 440px);
+  min-height: 44px;
   overflow-y: auto;
 }
 .rsi-question-body > .rsi-field { gap: 0; }
@@ -5244,7 +5243,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
 }
 form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   color: var(--rsi-text-muted);
-  background: var(--rsi-surface-muted);
+  background-color: var(--rsi-surface-muted);
   opacity: 1;
 }
 @media (max-width: 720px) {
@@ -5369,6 +5368,12 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   .rsi-interaction-card :is(button, input, textarea),
   form.rsi-interaction-card[data-question-id] :is(.rsi-input, .rsi-btn-primary, .rsi-question-choice) { min-block-size: 44px; }
   .rsi-question-icon-btn { min-inline-size: 44px; }
+  form.rsi-interaction-card[data-question-id] { padding-bottom: 6px; }
+  form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
+    border-block: 4px solid transparent;
+    background-clip: padding-box;
+    border-radius: var(--rsi-radius-sm) / calc(var(--rsi-radius-sm) + 4px);
+  }
   form.rsi-interaction-card[data-question-id] .rsi-question-header { padding-block-start: 0; }
   form.rsi-interaction-card[data-question-id] .rsi-question-choices { padding-block: 0; gap: 0; }
   form.rsi-interaction-card[data-question-id] .rsi-question-navigation { margin-block-start: 6px; flex-wrap: wrap; }

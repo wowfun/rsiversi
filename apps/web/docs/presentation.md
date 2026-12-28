@@ -1269,7 +1269,11 @@ leaves, restore the current Session's readings without another history or
 metrics read. Same-Session controls stay mounted.
 Skip defers an unanswered question when there is another unanswered prompt.
 It never sends an empty answer.
-Long documents scroll within the card. Answers and decision buttons wrap
+When a phone keyboard reduces the available height, bound the question and
+its controls together. Scroll the answer choices within the card so the
+collapse action and footer stay reachable, including while typing a custom
+answer. Keep a full touch target for Submit even with the compact visual
+inset. Long documents scroll within the card. Answers and decision buttons wrap
 within the visible column and keep the same controls across a resize.
 Switching conversations scopes outstanding answers to their original Session.
 A live countdown uses the Host deadline. Take time requests a hold across

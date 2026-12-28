@@ -19566,6 +19566,27 @@ async function checkDecisionControls(context, origin, locale) {
     const events = await page.evaluate(()=>window.__E2E__.events);
     console.info("decision controls",JSON.stringify(events));
     assert.deepEqual(events,["plan","plan","detail","detail"].flatMap(id=>[["mount",id],["retire",id]]));
+
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s=>({...s,
+      approvals:[], entries:[{id:"channel",role:"user",turnId:"q",factSeq:1,text:"Release"}],
+      questions:[{id:"channel",turn_id:"q",questions:[{id:"version",prompt:"Choose release channel",options:["Stable","Canary"]}]}],
+    })));
+    const question = page.locator('form[data-question-id="channel"]');
+    const answer = question.getByRole("textbox");
+    await answer.waitFor();
+    await page.setViewportSize({width:320,height:260});
+    const reachable = target => target.evaluate(el => {
+      const {x,y,width,height} = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(x+width/2,y+height/2));
+    });
+    await page.locator(".rsi-scroll-body").evaluate(el => { el.scrollTop=el.scrollHeight; });
+    assert(await reachable(question.locator(".rsi-question-prompt")), "question fits above the keyboard");
+    await answer.tap();
+    await answer.fill("Preview");
+    const submit = question.locator("button[type=submit]");
+    assert(await submit.isEnabled() && await reachable(submit) && (await submit.boundingBox()).height>=44);
+    assert(await reachable(question.locator(".rsi-question-header button")));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"question-short-"+locale+".png")});
   } finally { await page.close(); }
 }
 
