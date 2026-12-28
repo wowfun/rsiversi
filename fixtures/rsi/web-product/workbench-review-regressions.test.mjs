@@ -401,13 +401,16 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
 
     const longRows = await source.evaluate(() => {
       const long = "x".repeat(1500);
-      window.showTestDocument(0,"long.ts",["/*",long+" */","const restored = 1;",long+" /*","const hidden = 2;","*/"].join("\n"));
+      const exact = "const " + "x".repeat(994);
+      window.showTestDocument(0,"long.ts",["/*",long+" */","const restored = 1;",long+" /*","const hidden = 2;","*/",
+        exact+"\r",exact,exact+"y",exact].join("\n"));
       const matches = kind => Array.from(CSS.highlights.get("rsi-tok-" + kind) ?? [])
         .filter(range => range.startContainer.parentElement.closest("#source-0"))
         .map(range => range.startContainer.parentElement.dataset.line);
       return [matches("kw"),matches("cmt")];
     });
-    assert.deepEqual(longRows,[["3"],["1","5","6"]]);
+    assert.deepEqual(longRows,[["3","7","8","10"],["1","5","6"]],
+      "A line exactly at the syntax limit gets the same colors with CRLF, LF or no terminator");
 
     const layout = await page.evaluate(() => {
       const line = "const value = '" + "a".repeat(120) + "';";

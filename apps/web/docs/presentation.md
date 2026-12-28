@@ -958,9 +958,9 @@ When the same parsed patch returns, its page and line index survive.
 When CSS Custom Highlights are unavailable, code, Markdown and review
 previews skip syntax and change highlighting, including background work.
 Keep source text selectable and line numbers visible.
-Lines longer than 1,000 UTF-16 code
-units retain their sign and row background but omit syntax and inner
-change colors. Within each displayed hunk, track multiline
+Count the 1,000 UTF-16 code unit limit on the line's content, excluding
+LF or CRLF. Longer lines retain their sign and row background but omit
+syntax and inner change colors. Within each displayed hunk, track multiline
 comments and strings separately for the old and new files. Shared context
 advances both. Unified shows that context once in the old file's colors.
 Omitted lines between hunks can change either file's syntax, so start

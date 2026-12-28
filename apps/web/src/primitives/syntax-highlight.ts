@@ -390,7 +390,10 @@ export function createCodeHighlights() {
   if (!canHighlight()) return;
   const marks: Marks = new Map();
   function paint(source: Text, text: string, offset: number, lang: string, carry: ChunkCarryState) {
-    if (text.length > maxLineLength) return scanCarry(text,lang,carry);
+    if (text.length > maxLineLength) {
+      const newline = text.endsWith("\r\n") ? 2 : text.endsWith("\n") ? 1 : 0;
+      if (text.length - newline > maxLineLength) return scanCarry(text,lang,carry);
+    }
     tokenizeLine(text, lang, carry, (kind, from, to) =>
       mark(marks, "rsi-tok-" + kind, tokenRange(source, offset, from, to)));
   }
