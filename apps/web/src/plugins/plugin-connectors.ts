@@ -29,6 +29,11 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
   actions.className = "rsi-inline-row";
   let pending: Attempt | undefined;
   let configured = false;
+  const refreshAction = button("mcp.refresh", refresh, "rsi-btn-primary");
+  function acceptEnabled(enabled:boolean) {
+    refreshAction.disabled = refreshAction.hidden = !enabled;
+  }
+  acceptEnabled(server.enabled);
 
   function focusAction() {
     if (doc.activeElement === doc.body) actions.querySelector<HTMLElement>("a, button")?.focus();
@@ -38,8 +43,7 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
       actions.replaceChildren(button("connector.start", connect, "rsi-btn-primary"));
       return;
     }
-    actions.replaceChildren(button("connector.reconnect", connect), button("connector.disconnect", confirmRemoval));
-    if (server.enabled) actions.prepend(button("mcp.refresh", refresh, "rsi-btn-primary"));
+    actions.replaceChildren(refreshAction, button("connector.reconnect", connect), button("connector.disconnect", confirmRemoval));
   }
   async function refresh() {
     notice.textContent = t("connector.checking");
@@ -125,7 +129,7 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
       const result = await mcp<{status: Outcome}>(mux, "oauth-wait", request, signal);
       pending = undefined;
       if (signal.aborted) return;
-      notice.textContent = t(result.status === "connected" && !server.enabled
+      notice.textContent = t(result.status === "connected" && refreshAction.disabled
         ? "connector.saved" : "connector." + result.status);
       if (result.status === "connected") configured = true;
       if (["revoked", "unavailable", "changed"].includes(result.status)) {
@@ -140,6 +144,7 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
   signal.addEventListener("abort", stop, { once: true });
   section.append(notice, actions);
   void read();
+  return acceptEnabled;
 }
 
 /** Resolve by package identity only after the operator chooses Review. */

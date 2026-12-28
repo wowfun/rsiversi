@@ -27,7 +27,7 @@ export interface StdioServer extends BaseServer {
   };
 }
 export type Server = HttpServer | StdioServer;
-export interface Status { id:string; enabled:boolean; ready:boolean; tools:{name:string}[] }
+export interface Status { id:string; enabled:boolean; ready:boolean; credential?:Credential|null; tools:{name:string}[] }
 export interface Servers {
   version: SettingsVersionWire;
   can_manage_stdio: boolean;
@@ -57,6 +57,18 @@ export function mcp<T>(mux: MuxClient, operation: string, request: unknown, sign
 
 export function readServers(mux:MuxClient, signal:AbortSignal) {
   return mcp<Servers>(mux, "read", {}, signal);
+}
+
+export async function refreshConnector(mux:MuxClient, server:HttpServer, signal:AbortSignal) {
+  const reply = await mcp<{server:string; error:string|null; status:Servers["status"]}>(
+    mux, "refresh", {server:server.id}, signal,
+  );
+  if (reply.server !== server.id || reply.error !== null) return;
+  const observed = reply.status.servers.find(item => item.id === server.id);
+  const expected = server.transport.credential;
+  if (!observed?.ready || !expected || observed.credential?.owner !== expected.owner ||
+      observed.credential.slot !== expected.slot) return;
+  return {status:reply.status, observed};
 }
 
 /** Only the server's returned definitions replace a saved draft. A lost reply is reconciled by reading. */

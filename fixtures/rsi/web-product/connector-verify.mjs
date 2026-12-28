@@ -1,3 +1,4 @@
+import {openConnectors,serverSettings} from './mcp-editor-browser.mjs';
 import { replyToMcp } from './mcp-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
@@ -52,8 +53,8 @@ const provider = createServer(async (req,res) => {
 });
 await new Promise(resolve => provider.listen(0,'127.0.0.1',resolve));
 const origin = 'http://127.0.0.1:' + provider.address().port;
-const credential = {owner:'rsi.mcp',slot:'connector-notes'};
-const server = {id:'notes',enabled:true,tools:[],transport:{kind:'streamable_http',url:origin+'/mcp',credential,
+let credential;
+const draft = {id:'notes',enabled:true,tools:[],transport:{kind:'streamable_http',url:origin+'/mcp',
   oauth:{authorization_endpoint:origin+'/authorize',token_endpoint:origin+'/token',client_id:'public-connector',scope:'read'}}};
 const rpc = (page,name,input) => rsiApi(page,protocols.configuration,'mcp-configuration',name,1,
   ['oauth-wait','credential-status'].includes(name)?'read':'mutation',input);
@@ -85,9 +86,11 @@ async function closed(location) {
 }
 async function open(page) {
   await page.locator('[data-action=open-plugins]').click();
-  await page.locator('[data-plugin-tab=connectors]').click();
-  await page.locator('.rsi-connector summary').click();
-  return page.locator('.rsi-connector');
+  const panel = await openConnectors(page);
+  await page.locator('[data-server="notes"]').getByRole('button',{name:'notes',exact:true}).click();
+  const account = panel.locator('.rsi-connector');
+  await account.locator('summary').click();
+  return account;
 }
 async function begin(row) {
   await row.getByRole('button',{name:/^(Connect|Reconnect)$/}).click();
@@ -100,13 +103,13 @@ try {
   const editor = await registered('Laptop');
   const viewer = await registered('Office');
   const {page} = editor;
-  const read = () => rsiApi(page,protocols.settings,'settings','read',1,'read',{namespace:'rsi.mcp'});
-  const snapshot = await read();
-  assert.equal(snapshot.status,200);
-  const {scope_id,revision} = snapshot.body;
-  const saved = await rsiApi(page,protocols.settings,'settings','set_fields',2,'mutation',
-    {namespace:'rsi.mcp', expected:{scope_id,revision},fields:{servers:[server]}});
+  phase = 'provisioning the managed connector';
+  const saved = await rpc(page,'save',{expected:(await serverSettings(page)).version,
+    change:{action:'upsert',server:draft}});
   assert.equal(saved.status,200);
+  const server = saved.body.saved.servers.find(item=>item.id === draft.id);
+  credential = server.transport.credential;
+  assert.equal(credential.owner,'rsi.mcp');
   assert.equal(await state(page),'missing');
 
   phase = 'device and nonce binding';
@@ -130,6 +133,7 @@ try {
     return view.locator('[data-plugin-tab=installed]').evaluate(tab => tab === document.activeElement);
   }
 
+  phase = 'opening the saved connector';
   const row = await open(page);
   phase = 'leaving the account while connecting';
   await moveDuring(row.getByRole('button',{name:'Connect',exact:true}));
@@ -151,11 +155,12 @@ try {
   phase = 'editing the selected server';
   const beforeEdit = await begin(row);
   const target = page.locator('[data-server="notes"]');
-  const edit = target.getByRole('button',{name:'Edit',exact:true});
+  const edit = target.getByRole('button',{name:'notes',exact:true});
   await edit.click();
   await closed(beforeEdit);
-  await page.locator('#rsi-plugins-connectors form').getByRole('button',{name:'Cancel'}).click();
+  await page.locator('#rsi-plugins-connectors .rsi-plugin-back').click();
   assert(await edit.evaluate(button => document.activeElement === button));
+  await edit.press('Enter');
   await row.locator('summary').click();
   phase = 'leaving connectors';
   const abandoned = await begin(row);
@@ -168,7 +173,7 @@ try {
   await installed.press('Enter');
   await closed(abandoned);
   assert.equal(await state(page),'missing');
-  await page.locator('[data-plugin-tab=connectors]').click();
+  await edit.click();
   await row.locator('summary').click();
 
   phase = 'loopback binding';
@@ -193,13 +198,35 @@ try {
   await closed(link);
   phase = 'targeted tool verification';
   assert.equal(toolRequests,0);
+  const scope = page.locator('#rsi-plugins-connectors input[name=scope]');
+  await scope.fill('unsaved');
   const refresh = row.getByRole('button',{name:'Refresh tools'});
   await refresh.click();
   await row.getByText('Tools refreshed.').waitFor();
   assert(toolRequests > 0);
   assert(await refresh.evaluate(button => document.activeElement === button));
+  const tool = page.locator('#rsi-plugins-connectors input[name=tool][value=read_example]');
+  await tool.check();
+  await refresh.click();
+  await row.getByText('Tools refreshed.').waitFor();
+  assert(await tool.isChecked());
+  assert.equal(await scope.inputValue(),'unsaved');
   await page.screenshot({path:join(report,'connected.png')});
-  assert(!(await read()).rawText.includes('fixture-credential'));
+  phase = 'changing the saved enable switch';
+  const toggle = target.getByRole('switch');
+  await toggle.click();
+  await refresh.waitFor({state:'hidden'});
+  assert.equal(await toggle.getAttribute('aria-checked'),'false');
+  assert(await toggle.evaluate(button => document.activeElement === button));
+  await toggle.click();
+  await refresh.waitFor();
+  assert.equal(await toggle.getAttribute('aria-checked'),'true');
+  assert(await tool.isChecked());
+  assert.equal(await scope.inputValue(),'unsaved');
+  const current = await serverSettings(page);
+  assert(!JSON.stringify(current).includes('fixture-credential'));
+  assert.deepEqual(current.servers[0].tools,[]);
+  assert.equal(current.servers[0].transport.oauth.scope,'read');
 
   phase = 'grant revocation';
   const interrupted = await begin(row);
@@ -231,13 +258,9 @@ try {
   await service.restart();
   const next = await registered('Reopened');
   assert.equal(await state(next.page),'configured');
-  const original = await rsiApi(next.page,protocols.settings,'settings','read',1,'read',{namespace:'rsi.mcp'});
-  const {enabled, ...inactive} = server;
-  assert(enabled);
-  assert.equal((await rsiApi(next.page,protocols.settings,'settings','set_fields',2,'mutation', {
-    namespace:'rsi.mcp', expected:{scope_id:original.body.scope_id, revision:original.body.revision},
-    fields:{servers:[inactive]},
-  })).status,200);
+  assert(server.enabled);
+  assert.equal((await rpc(next.page,'save',{expected:(await serverSettings(next.page)).version,
+    change:{action:'upsert',server:{...server,enabled:false}}})).status,200);
   const after = await open(next.page);
   await after.getByRole('button',{name:'Disconnect'}).waitFor();
   assert.equal(await after.getByRole('button',{name:'Refresh tools'}).count(),0);

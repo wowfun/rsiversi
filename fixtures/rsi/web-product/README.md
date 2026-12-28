@@ -437,6 +437,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     widths, check that the tabs and split actions remain reachable before
     opening Discover.
   - `connector-verify.mjs` hosts an isolated OAuth authorization server.
+    Create the HTTP connector using its managed editor API and retain the
+    Host-assigned credential reference. Refresh tools against the saved
+    server with unsaved changes present. Keep draft selections, account
+    focus and the editor intact, including when the list switch changes.
     Moving keyboard focus past Connectors preserves authorization. Account
     controls respect focus moved during a request.
     Collapsing the account, selecting another page or editing the server closes the pending callback. Two browsers exercise initiation, PKCE, callback binding, cancellation, device and grant revocation, credential removal and reopening. Callback parameters and authorization links stay out of evidence.

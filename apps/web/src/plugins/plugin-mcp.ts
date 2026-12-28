@@ -3,7 +3,7 @@ import { pluginControls } from "./plugin-controls.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
-import { mcp, readServers, saveServers, type Change, type HttpServer, type Probe, type Server,
+import { mcp, readServers, refreshConnector, saveServers, type Change, type Probe, type Server,
   type Servers, type Status, type StdioServer } from "../models/mcp-servers.ts";
 import { connectorDetail, oauthEditor } from "./plugin-connectors.ts";
 import { mountAccount, settingsError } from "./plugin-configuration.ts";
@@ -176,24 +176,31 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     form.oninput = dirty;
     const fields = serverFields(inputs,server,current.can_manage_stdio,dirty);
     const tools = element("fieldset","","rsi-mcp-tools");
+    tools.append(element("legend",t("mcp.tools")),element("p",t("mcp.toolHint"),"rsi-muted-note"));
     const selected = new Set(server?.tools);
     function choices(known?:Status) {
-      tools.replaceChildren(element("legend",t("mcp.tools")),element("p",t("mcp.toolHint"),"rsi-muted-note"));
       const names = new Set([...selected,...(known?.tools.map(tool=>tool.name) ?? [])]);
+      for (const input of tools.querySelectorAll<HTMLInputElement>("input")) {
+        if (!names.delete(input.value) && !input.checked) input.parentElement!.remove();
+      }
       for (const name of names) {
         const option = field("tool",name,"checkbox");
         option.input.value = name;
         option.input.checked = selected.has(name);
         tools.append(option.row);
       }
-      tools.hidden = !names.size;
+      tools.hidden = !tools.querySelector("input");
     }
     const observed = current.status.servers.find(row=>row.id===server?.id);
     choices(observed);
     inputs.append(tools);
     footer.append(button(t("common.cancel"),()=>show()),submit);
+    let updateAccount: ((enabled:boolean) => void) | undefined;
+    let savedEnabled = server?.enabled ?? false;
     if (server) {
       acceptEnabled = enabled => {
+        savedEnabled = enabled;
+        updateAccount?.(enabled);
         fields.acceptEnabled(enabled);
         test.disabled = !enabled || !submit.disabled;
       };
@@ -211,12 +218,18 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     form.append(inputs,footer);
     body.append(form);
     if (server?.transport.kind === "streamable_http" && server.transport.oauth) {
+      const transport = server.transport;
       dismissAccount = mountAccount(body,slots,"mcp:"+server.id,t("mcp.oauth"),(host,signal)=>{
-        oauthEditor(host,mux,signal,server as HttpServer,async()=>{
-          const refreshed = await mcp<{error?:string}>(mux,"refresh",{server:server.id},signal);
-          if (!signal.aborted) void reload();
-          return !refreshed.error;
+        const saved = {...server, transport, enabled:savedEnabled};
+        updateAccount = oauthEditor(host,mux,signal,saved,async()=>{
+          const current = snapshot;
+          const refreshed = await refreshConnector(mux, saved, signal);
+          if (signal.aborted || !refreshed || !current || snapshot !== current) return false;
+          current.status = refreshed.status;
+          choices(refreshed.observed);
+          return true;
         });
+        signal.addEventListener("abort", () => { updateAccount = undefined; }, {once:true});
       });
     }
 

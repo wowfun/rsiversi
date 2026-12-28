@@ -1,12 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
-import { saveServers } from "../src/models/mcp-servers.ts";
+import { refreshConnector, saveServers } from "../src/models/mcp-servers.ts";
 
 const version = {scope_id:"scope",revision:1};
 const change = {action:"upsert", server:{id:"saved"}, secrets:{bearer:"private marker"}};
 const saved = {version:{scope_id:"scope",revision:2},servers:[{id:"saved"}]};
 const signal = new AbortController().signal;
+
+test("refresh uses only the requested connection's verified tool list", async () => {
+  const credential = {owner:"rsi.mcp",slot:"notes"};
+  const server = {id:"notes", transport:{credential}};
+  const observed = {id:"notes",credential,ready:true,tools:[{name:"draft"}]};
+  const status = {servers:[{...observed,id:"other"}, observed]};
+  const response = {server:"notes",error:null,status};
+  const refresh = reply => refreshConnector({async call(path,request) {
+    assert.match(path,/\/refresh\/1\/mutation$/);
+    assert.deepEqual(request, {server:"notes"});
+    return reply;
+  }}, server, signal);
+  assert.deepEqual(await refresh(response), {status,observed});
+  for (const patch of [{server:"other"}, {error:"failed"}, {status:{servers:[]}}]) {
+    assert.equal(await refresh({...response,...patch}),undefined);
+  }
+  for (const patch of [{ready:false},{credential:null},{credential:{...credential,slot:"another"}}]) {
+    assert.equal(await refresh({...response,status:{servers:[{...observed,...patch}]}}),undefined);
+  }
+});
 
 test("a lost MCP credential save reconciles by one authorized read without resending the secret", async ()=>{
   const calls = [];

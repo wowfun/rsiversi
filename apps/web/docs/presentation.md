@@ -3308,10 +3308,14 @@ detail releases its controls and event observer without changing the
 user's choice. Clear removes the entries and leaves recording enabled.
 Open a server's OAuth disclosure to check its saved credential on demand.
 Starting a connection provides a browser link to open on the host computer. The page reports cancellation, expiry and loss of
-access. Refresh tools inside OAuth contacts only that enabled server and
-uses its saved credential. Only an explicitly enabled server offers this
-action. The list action refreshes all enabled servers and applies pending
-changes, including removals. Signing in never initiates discovery by itself.
+access. Refresh tools inside OAuth contacts only that enabled server using
+its saved credential. The matching [refresh response](../../../crates/rsi/configuration-api/README.md#connector-management)
+updates the available tools in place, preserving draft fields, checked tools,
+the open account and focus. It requires no reread of the server definitions.
+The action follows the saved enable switch, including changes made from the
+list while the editor is open. The list action refreshes all enabled servers
+and applies pending changes, including removals. Signing in never initiates
+discovery by itself.
 Removing a saved credential is a separate confirmed action. A delayed
 account response leaves keyboard focus wherever the user moved it.
 Workspace shows the selected workspace's
