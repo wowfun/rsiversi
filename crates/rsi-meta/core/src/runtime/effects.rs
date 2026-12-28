@@ -2,94 +2,82 @@
 
 use super::*;
 
-#[derive(Debug)]
-pub(super) struct GenerationBudget {
-    limit: usize,
-    current: AtomicUsize,
+#[derive(Debug, Default)]
+pub(super) struct GenerationEffects {
+    pub(super) entries: AtomicUsize,
+    pub(super) transactions: AtomicUsize,
 }
 
-impl GenerationBudget {
-    pub(super) fn current(&self) -> usize {
-        self.current.load(Ordering::Acquire)
-    }
+type EntryReservation = EffectReservation<false>;
+type TransactionReservation = EffectReservation<true>;
 
-    pub(super) fn new(limit: usize) -> Self {
-        Self {
-            limit,
-            current: AtomicUsize::new(0),
-        }
-    }
-
-    fn try_reserve(self: &Arc<Self>) -> Option<GenerationReservation> {
-        rsi_counters::observe!(Budgets);
-        let mut current = self.current.load(Ordering::Acquire);
-        loop {
-            let next = current.checked_add(1)?;
-            if next > self.limit {
-                return None;
-            }
-            match self.current.compare_exchange_weak(
-                current,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    return Some(GenerationReservation {
-                        budget: Arc::clone(self),
-                    });
-                }
-                Err(observed) => current = observed,
-            }
-        }
-    }
-}
-
-struct GenerationReservation {
-    budget: Arc<GenerationBudget>,
-}
-
-impl Drop for GenerationReservation {
-    fn drop(&mut self) {
-        let previous = self.budget.current.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(previous > 0, "generation effect budget underflow");
-    }
-}
-
-struct EffectReservation {
-    _generation: GenerationReservation,
+struct EffectReservation<const TRANSACTION: bool> {
+    generation: Arc<GenerationEffects>,
     _runtime: ResourceReservation,
 }
 
-impl EffectReservation {
-    fn reserve(
-        generation: &Arc<GenerationBudget>,
-        runtime: &Arc<ResourceLedger>,
-        resource: &'static str,
-    ) -> Result<Self> {
-        let generation = generation.try_reserve().ok_or_else(|| {
-            runtime.record_rejection();
-            MetaError::CapacityExhausted { resource }
-        })?;
-        let reservation = runtime
-            .try_reserve(1)
-            .ok_or(MetaError::CapacityExhausted { resource })?;
+impl<const TRANSACTION: bool> EffectReservation<TRANSACTION> {
+    fn current(generation: &GenerationEffects) -> &AtomicUsize {
+        if TRANSACTION {
+            &generation.transactions
+        } else {
+            &generation.entries
+        }
+    }
+
+    fn reserve(generation: &Arc<GenerationEffects>, runtime: &Runtime) -> Result<Self> {
+        let topology = &runtime.inner.limits.topology;
+        let resources = &runtime.inner.resources;
+        let (limit, ledger, resource) = if TRANSACTION {
+            (
+                topology.maximum_effect_transactions_per_fiber,
+                &resources.effect_transactions,
+                "effect transactions",
+            )
+        } else {
+            (
+                topology.maximum_effects_per_fiber,
+                &resources.effects,
+                "effects",
+            )
+        };
+        let current = Self::current(generation);
+        rsi_counters::observe!(Budgets);
+        current
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < limit).then(|| count + 1)
+            })
+            .map_err(|_| {
+                ledger.record_rejection();
+                MetaError::CapacityExhausted { resource }
+            })?;
+        let Some(reservation) = ledger.try_reserve(1) else {
+            current.fetch_sub(1, Ordering::AcqRel);
+            return Err(MetaError::CapacityExhausted { resource });
+        };
         Ok(Self {
-            _generation: generation,
+            generation: Arc::clone(generation),
             _runtime: reservation,
         })
+    }
+}
+
+impl<const TRANSACTION: bool> Drop for EffectReservation<TRANSACTION> {
+    fn drop(&mut self) {
+        let previous = Self::current(&self.generation).fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0, "generation effect budget underflow");
     }
 }
 
 struct EffectEntry {
     label: String,
     cleanup: Cleanup,
-    _reservation: EffectReservation,
+    _reservation: EntryReservation,
 }
 
 struct EffectRecordState {
     claimed: bool,
-    transaction_reservation: Option<EffectReservation>,
+    transaction_reservation: Option<TransactionReservation>,
     next_entry: u64,
     effects: BTreeMap<u64, EffectEntry>,
 }
@@ -99,7 +87,7 @@ pub(super) struct EffectRecord {
     owner: Owner,
     label: String,
     run: SharedRun<CleanupReport>,
-    effect_budget: Arc<GenerationBudget>,
+    effect_budget: Arc<GenerationEffects>,
     open: AtomicBool,
     state: Mutex<EffectRecordState>,
     closed: Notify,
@@ -130,8 +118,8 @@ impl EffectRecord {
         id: u64,
         owner: Owner,
         label: String,
-        effect_budget: Arc<GenerationBudget>,
-        transaction_reservation: EffectReservation,
+        effect_budget: Arc<GenerationEffects>,
+        transaction_reservation: TransactionReservation,
     ) -> Self {
         Self {
             id,
@@ -196,12 +184,8 @@ impl EffectRecord {
         self.open.load(Ordering::Acquire)
     }
 
-    fn reserve_entry(&self, runtime: &Runtime) -> Result<EffectReservation> {
-        EffectReservation::reserve(
-            &self.effect_budget,
-            &runtime.inner.resources.effects,
-            "effects",
-        )
+    fn reserve_entry(&self, runtime: &Runtime) -> Result<EntryReservation> {
+        EntryReservation::reserve(&self.effect_budget, runtime)
     }
 
     // The owner has admitted the entire operation. No other task can see
@@ -209,7 +193,7 @@ impl EffectRecord {
     fn install_single(
         mut self,
         active: &mut GenerationData,
-        reservation: EffectReservation,
+        reservation: EntryReservation,
         cleanup: Cleanup,
     ) -> Arc<Self> {
         let state = self.state.get_mut().expect("new effect record");
@@ -609,11 +593,7 @@ impl Runtime {
         label: String,
         active: &GenerationData,
     ) -> Result<EffectRecord> {
-        let reservation = EffectReservation::reserve(
-            &active.effect_transaction_budget,
-            &self.inner.resources.effect_transactions,
-            "effect transactions",
-        )?;
+        let reservation = TransactionReservation::reserve(&active.effect_budget, self)?;
         let id = self
             .inner
             .next_effect

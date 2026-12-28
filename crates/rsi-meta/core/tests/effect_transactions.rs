@@ -563,7 +563,19 @@ async fn refused_single_cleanup_releases_its_wrapper_before_returning() {
         })
     ));
     let empty = context.begin_effect("reused wrapper").unwrap();
+    let usage = || {
+        let page = runtime
+            .inspect(rsi_meta::InspectionRequest::default())
+            .unwrap();
+        let owner = &page.fibers[0];
+        (
+            owner.retained_effect_transactions,
+            owner.retained_effect_entries,
+        )
+    };
+    assert_eq!(usage(), (2, 1));
     assert!(empty.abort().await.is_clean());
+    assert_eq!(usage(), (1, 1));
     assert_eq!(runtime.resource_snapshot().effects.rejected, 3);
     assert_eq!(runtime.resource_snapshot().effect_transactions.rejected, 0);
     assert!(fiber.dispose().await.is_clean());

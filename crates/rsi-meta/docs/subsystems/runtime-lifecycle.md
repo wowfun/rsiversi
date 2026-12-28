@@ -188,6 +188,10 @@ Fiber handle; a late successful activation is still disposed when its result is 
 
 ## Transactional effects
 
+Each generation owns one shared pair of effect counts. Entry and transaction
+limits apply independently. A charge lasts through cleanup, even after the
+generation has transferred its effect table to the retirement driver.
+
 Every activation attempt begins with an `EffectTxn` record already installed
 in the Fiber's cleanup ownership. Plugin code never runs in the gap before the
 wrapper exists. `defer` appends a bounded exact undo; explicit effect disposal

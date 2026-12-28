@@ -62,7 +62,7 @@ pub(crate) use capabilities::CapabilityEntry;
 pub use capabilities::DetachedCapability;
 pub(crate) use effects::CallbackLease;
 pub use effects::{CallerEffect, EffectHandle, EffectTxn};
-use effects::{EffectRecord, GenerationBudget, OwnedEffect};
+use effects::{EffectRecord, GenerationEffects, OwnedEffect};
 pub use limits::{
     DeadlineLimits, ExecutionLimits, MAXIMUM_JSON_DEPTH, MAXIMUM_OPERATION_DEADLINE,
     MAXIMUM_WATERFALL_LISTENERS_PER_SLOT, PayloadLimits, ResourceUsageSnapshot, RuntimeLimits,
@@ -267,8 +267,7 @@ struct GenerationData {
     activation_cancellation: CancellationToken,
     retirement: Option<CancellationToken>,
     effects: BTreeMap<u64, Arc<EffectRecord>>,
-    effect_budget: Arc<GenerationBudget>,
-    effect_transaction_budget: Arc<GenerationBudget>,
+    effect_budget: Arc<GenerationEffects>,
     services: BTreeMap<ServiceSlot, StagedService>,
     local_services: BTreeMap<LocalSlot, StagedLocalService>,
     local_listeners: BTreeMap<EventListenerId, LocalListener>,
