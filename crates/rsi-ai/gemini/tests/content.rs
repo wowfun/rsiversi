@@ -9,7 +9,7 @@ use rsi_ai_http_language::{Api, Dialect};
 use rsi_ai_protocol::{
     AiError, ContentBlock, DispatchStatus, ErrorKind, ErrorPhase, FinishReason, LanguageCallOrigin,
     LanguageEvent, LanguageModelLimits, LanguageRequest, Message, MessageContent, TokenUsage,
-    ToolChoice, ToolDefinition,
+    ToolCall, ToolChoice, ToolDefinition,
 };
 use rsi_ai_provider::{LanguageAdapter, ModelCatalog};
 use rsi_ai_testkit::{complete_language, language_context};
@@ -34,9 +34,22 @@ fn catalog_pages_and_rows_must_be_objects() {
 }
 
 async fn decode(event: Value) -> Result<Vec<LanguageEvent>, AiError> {
+    decode_for(event, "test".into(), &[]).await
+}
+
+async fn decode_for(
+    event: Value,
+    scope: String,
+    prior: &[&str],
+) -> Result<Vec<LanguageEvent>, AiError> {
     let body = stream::iter([Ok(format!("data: {event}\n\n").into())]);
     let sse = decode_sse(Box::pin(body), SseTermination::Eof, DEFAULT_SSE_FRAME_BYTES);
-    GenerateContent::decode(sse, "test").try_collect().await
+    GenerateContent::decode(
+        sse,
+        (scope, prior.iter().map(|id| (*id).to_owned()).collect()),
+    )
+    .try_collect()
+    .await
 }
 
 #[tokio::test]
@@ -68,11 +81,48 @@ async fn a_server_stop_and_a_malformed_function_call_have_distinct_failure_facts
 }
 
 #[tokio::test]
-async fn repeated_and_missing_call_ids_cannot_overwrite_another_signature() {
+async fn repeated_provider_ids_fail_the_stream_instead_of_changing_a_function_response_id() {
+    let error = decode(json!({"candidates":[{"content":{"parts":[
+        {"functionCall":{"name":"lookup","id":"same"}},
+        {"functionCall":{"name":"lookup","id":"same"},"thoughtSignature":"private"}
+    ]},"finishReason":"STOP"}]}))
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Protocol);
+    assert_eq!(error.phase(), ErrorPhase::Stream);
+    assert!(!format!("{error:?}").contains("private"));
+}
+
+#[tokio::test]
+async fn existing_ids_are_reserved_even_with_a_maximum_length_request_id() {
+    let scope = "r".repeat(rsi_ai_protocol::MAX_ID_BYTES);
+    let event = |id: Option<&str>| {
+        json!({"candidates":[{"content":{"parts":[
+        {"functionCall":{"name":"lookup","id":id}}
+    ]},"finishReason":"STOP"}]})
+    };
+    let error = decode_for(event(Some("prior")), scope.clone(), &["prior"])
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Protocol);
+    let events = decode_for(event(None), scope, &["gemini-0"]).await.unwrap();
+    let LanguageEvent::ContentStarted {
+        content: rsi_ai_protocol::ContentStart::ToolCall { id, .. },
+        ..
+    } = &events[0]
+    else {
+        panic!("expected a function")
+    };
+    assert_ne!(id, "gemini-0");
+    assert!(!id.is_empty() && id.len() <= rsi_ai_protocol::MAX_ID_BYTES);
+}
+
+#[tokio::test]
+async fn missing_call_ids_cannot_overwrite_another_signature() {
     let event = json!({"candidates":[{"content":{"parts":[
-        {"functionCall":{"name":"lookup","id":"gemini-test-2"},"thoughtSignature":"first"},
+        {"functionCall":{"name":"lookup","id":"gemini-test-0"},"thoughtSignature":"first"},
         {"text":"","functionCall":{"name":"lookup","id":"same"},"thoughtSignature":"second"},
-        {"functionCall":{"name":"lookup","id":"same"},"thoughtSignature":"third"},
+        {"functionCall":{"name":"lookup"},"thoughtSignature":"third"},
         {"functionCall":{"name":"lookup","id":""}},
         {"functionCall":{"name":"lookup"},"thoughtSignature":""}
     ]},"finishReason":"STOP"}]});
@@ -92,7 +142,7 @@ async fn repeated_and_missing_call_ids_cannot_overwrite_another_signature() {
         })
         .collect::<Vec<_>>();
     assert_eq!(ids.len(), 5);
-    assert_eq!(ids[..2], ["gemini-test-2", "same"]);
+    assert_eq!(ids[..2], ["gemini-test-0", "same"]);
     assert_eq!(
         ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
         5
@@ -161,6 +211,17 @@ data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args
             assert_eq!(result["response"]["output"],"done");
             assert_eq!(result["name"],"lookup");
             assert_eq!(call["functionCall"]["id"],result["id"]);
+            if body["tools"].is_array() {
+                if body["contents"].as_array().unwrap().len()==3 {
+                    return r#"data: {"candidates":[{"content":{"parts":[{"text":"another step","thought":true},{"functionCall":{"name":"lookup","args":{}},"thoughtSignature":"next-signature"}]},"finishReason":"STOP"}]}
+
+"#;
+                }
+                let next = &body["contents"][3]["parts"][0];
+                assert_ne!(call["functionCall"]["id"],next["functionCall"]["id"]);
+                assert_eq!(next["thoughtSignature"],"next-signature");
+                assert_eq!(next["functionCall"]["id"],body["contents"][4]["parts"][0]["functionResponse"]["id"]);
+            }
             "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"answer\"}]},\"finishReason\":\"STOP\"}]}\n\n"
         }))
 }
@@ -255,6 +316,30 @@ fn filtering_does_not_bypass_the_wire_row_limit() {
     }
 }
 
+fn with_lookup(rows: Vec<Message>) -> LanguageRequest {
+    LanguageRequest::new(rows)
+        .unwrap()
+        .with_tools(
+            vec![ToolDefinition::new("lookup", "Lookup", json!({"type":"object"})).unwrap()],
+            ToolChoice::Auto,
+        )
+        .unwrap()
+}
+
+fn append_lookup(rows: &mut Vec<Message>, call: &ToolCall) {
+    rows.push(Message::assistant(vec![MessageContent::ToolCall(call.clone())]).unwrap());
+    rows.push(
+        Message::tool_result(
+            &call.id,
+            vec![MessageContent::Text {
+                text: "done".into(),
+            }],
+            false,
+        )
+        .unwrap(),
+    );
+}
+
 #[tokio::test]
 async fn only_the_bound_live_tool_sequence_receives_function_signatures() {
     let (adapter, key, server) = fixture().await;
@@ -275,16 +360,10 @@ async fn only_the_bound_live_tool_sequence_receives_function_signatures() {
         session_id: Some("session".into()),
         ..Default::default()
     };
-    let with_tools = LanguageRequest::new(messages("find"))
-        .unwrap()
+    let with_tools = with_lookup(messages("find"))
         .with_settings(
             rsi_ai_protocol::LanguageSettings::default()
                 .with_reasoning_effort(rsi_ai_protocol::ReasoningEffortId::new("xhigh").unwrap()),
-        )
-        .unwrap()
-        .with_tools(
-            vec![ToolDefinition::new("lookup", "Lookup", json!({"type":"object"})).unwrap()],
-            ToolChoice::Auto,
         )
         .unwrap();
     let mut answer = complete_language(
@@ -324,25 +403,29 @@ async fn only_the_bound_live_tool_sequence_receives_function_signatures() {
                 .is_empty()
         );
     }
-    let follow = context("a").with_origin(origin);
+    let follow = context("a").with_origin(origin.clone());
     assert!(follow.origin().tool_replay.is_none());
     let mut rows = messages("find");
-    rows.push(Message::assistant(vec![MessageContent::ToolCall(call.clone())]).unwrap());
-    rows.push(
-        Message::tool_result(
-            &call.id,
-            vec![MessageContent::Text {
-                text: "done".into(),
-            }],
-            false,
-        )
-        .unwrap(),
+    append_lookup(&mut rows, call);
+    // The fixture repeats its request ID, as a fresh router can after restart.
+    let mut next = complete_language(&adapter, follow, "g-3.0", with_lookup(rows.clone()))
+        .await
+        .unwrap();
+    let ContentBlock::ToolCall(second) = &next.content[1] else {
+        panic!("expected another function")
+    };
+    assert_ne!(call.id, second.id);
+    origin.capture_tool_replay(
+        context("a").snapshot(),
+        &adapter.describe("g-3.0").unwrap(),
+        &mut next.replay,
     );
+    append_lookup(&mut rows, second);
     let result = complete_language(
         &adapter,
-        follow,
+        context("a").with_origin(origin),
         "g-3.0",
-        LanguageRequest::new(rows).unwrap(),
+        with_lookup(rows),
     )
     .await
     .unwrap();

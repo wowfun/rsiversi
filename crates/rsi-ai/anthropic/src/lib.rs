@@ -46,6 +46,7 @@ pub async fn discover_models(
 }
 
 impl Dialect for Messages {
+    type Correlation = ();
     const FAMILY: &'static str = "anthropic";
     const PROTOCOL: &'static str = "anthropic-messages";
     const VERSION: &'static str = "v1";
@@ -116,7 +117,7 @@ impl Dialect for Messages {
         Ok(())
     }
 
-    async fn body(input: Input<'_>) -> Result<JsonRequestBody, AiError> {
+    async fn body(input: Input<'_>) -> Result<(JsonRequestBody, Self::Correlation), AiError> {
         let request = input.request;
         let cap = input
             .context
@@ -179,11 +180,12 @@ impl Dialect for Messages {
                 body["output_config"]["effort"] = Value::String(level);
             }
         }
-        json_base64_body(body, media, MAX_PROVIDER_REQUEST_BODY_BYTES)
-            .map_err(invalid_request_error)
+        let body = json_base64_body(body, media, MAX_PROVIDER_REQUEST_BODY_BYTES)
+            .map_err(invalid_request_error)?;
+        Ok((body, ()))
     }
 
-    fn decode(stream: SseStream, _call_id: &str) -> LanguageAdapterStream {
+    fn decode(stream: SseStream, (): Self::Correlation) -> LanguageAdapterStream {
         messages(stream)
     }
 }

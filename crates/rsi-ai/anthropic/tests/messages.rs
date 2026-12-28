@@ -38,7 +38,7 @@ async fn decode(frames: Vec<Value>) -> Result<Vec<LanguageEvent>, AiError> {
         .chain([json!({"type":"message_stop"})]);
     let body = stream::iter(events.map(|event| Ok(format!("data: {event}\n\n").into())));
     let sse = decode_sse(Box::pin(body), SseTermination::Eof, DEFAULT_SSE_FRAME_BYTES);
-    Messages::decode(sse, "test").try_collect().await
+    Messages::decode(sse, ()).try_collect().await
 }
 
 #[tokio::test]

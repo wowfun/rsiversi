@@ -35,6 +35,9 @@ use tokio_util::sync::CancellationToken;
 
 /// Dialect-specific projection. HTTP lifetime and model admission are shared.
 pub trait Dialect: Debug + Send + Sync + 'static {
+    /// Correlation state produced while projecting the admitted messages.
+    type Correlation: Send;
+
     const FAMILY: &'static str;
     const PROTOCOL: &'static str;
     const VERSION: &'static str;
@@ -50,8 +53,10 @@ pub trait Dialect: Debug + Send + Sync + 'static {
     fn check(_request: &LanguageRequest) -> Result<(), AiError> {
         Ok(())
     }
-    fn body(input: Input<'_>) -> impl Future<Output = Result<JsonRequestBody, AiError>> + Send;
-    fn decode(stream: SseStream, call_id: &str) -> LanguageAdapterStream;
+    fn body(
+        input: Input<'_>,
+    ) -> impl Future<Output = Result<(JsonRequestBody, Self::Correlation), AiError>> + Send;
+    fn decode(stream: SseStream, correlation: Self::Correlation) -> LanguageAdapterStream;
     fn list_url(root: &str, cursor: Option<&str>) -> String;
     fn parse_models(
         bytes: &[u8],
@@ -465,7 +470,7 @@ impl<D: Dialect> LanguageAdapter for Adapter<D> {
                             )
                         })
                         .map_err(invalid_request_error)?;
-                    let body = D::body(Input {
+                    let (body, correlation) = D::body(Input {
                         context: &context,
                         model: &model,
                         request: &request,
@@ -490,7 +495,7 @@ impl<D: Dialect> LanguageAdapter for Adapter<D> {
                         |body| {
                             D::decode(
                                 decode_sse(body, SseTermination::Eof, DEFAULT_SSE_FRAME_BYTES),
-                                &context.snapshot().call_id,
+                                correlation,
                             )
                         },
                     )

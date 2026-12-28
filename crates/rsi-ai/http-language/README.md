@@ -22,6 +22,8 @@ document. Configuration and model description perform no provider I/O.
 A call translates admitted messages and starts one POST. An image is admitted
 only on an enabled route and uses streaming base64. Current tool results are
 text. Function schemas, calls, and results use the endpoint's own shapes.
+Request projection passes dialect-specific correlation state straight to
+the response decoder. The decoder does not retain the messages or credentials.
 Unsupported rich input, hosted tools, freeform calls, and private formats fail
 before dispatch. Discovery reads complete pages from the same endpoint using
 the same header policy. A listing can use 4 MiB and return 4,096 candidates.

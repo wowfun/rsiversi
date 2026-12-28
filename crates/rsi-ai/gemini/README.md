@@ -19,10 +19,13 @@ matching call. Gemini thinking levels are fixed to `minimal`, `low`, `medium`,
 one candidate's terminal reason and final token counts. Blocked or incomplete
 streams do not become successful empty responses.
 
-Each function in a response receives a distinct correlation ID. A nonempty
-provider ID is preserved on first use. Missing or repeated IDs receive a
-call-local ID that also avoids earlier provider IDs. Only a completed Tool
-sequence can supply thought signatures to the next request. The
+Each function has a distinct ID across the retained conversation.
+The [function response](https://ai.google.dev/api/generate-content) echoes a
+nonempty provider ID exactly. A provider that repeats an ID already in
+the history or this response fails the stream. Only omitted or empty IDs
+receive a local ID, which also avoids prior IDs when a process counter
+restarts. Only a completed Tool sequence can supply thought signatures
+to the next request. The
 [prepared route](../protocol/README.md) binds each original signature to
 the corresponding function and result by this ID.
 

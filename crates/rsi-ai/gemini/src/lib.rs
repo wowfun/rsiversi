@@ -19,7 +19,7 @@ use rsi_ai_transport::{
 use rsi_credentials_protocol::SecretValue;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Provider plugin for one Gemini deployment.
 pub type GeminiFactory = Factory<GenerateContent>;
@@ -41,6 +41,7 @@ pub async fn discover_models(
 }
 
 impl Dialect for GenerateContent {
+    type Correlation = (String, BTreeSet<String>);
     const FAMILY: &'static str = "gemini";
     const PROTOCOL: &'static str = "google-generative-ai";
     const VERSION: &'static str = "v1beta";
@@ -112,18 +113,24 @@ impl Dialect for GenerateContent {
         Ok(page.next_page_token)
     }
 
-    async fn body(input: Input<'_>) -> Result<JsonRequestBody, AiError> {
-        body(input).await
+    async fn body(input: Input<'_>) -> Result<(JsonRequestBody, Self::Correlation), AiError> {
+        let scope = if input.request.tools().is_empty() {
+            String::new()
+        } else {
+            input.context.snapshot().call_id.clone()
+        };
+        let (body, ids) = body(input).await?;
+        Ok((body, (scope, ids)))
     }
-    fn decode(stream: SseStream, call_id: &str) -> LanguageAdapterStream {
-        generate(stream, call_id.to_owned())
+    fn decode(stream: SseStream, (scope, ids): Self::Correlation) -> LanguageAdapterStream {
+        generate(stream, scope, ids)
     }
 }
 
-async fn body(input: Input<'_>) -> Result<JsonRequestBody, AiError> {
+async fn body(input: Input<'_>) -> Result<(JsonRequestBody, BTreeSet<String>), AiError> {
     let request = input.request;
     let mut media = Vec::new();
-    let mut body = contents(&input, &mut media).await?;
+    let (mut body, ids) = contents(&input, &mut media).await?;
     if !request.tools().is_empty() {
         let declarations = request.tools().iter().map(|tool|
             json!({"name":tool.name(),"description":tool.description(),"parametersJsonSchema":tool.input_schema()})
@@ -168,7 +175,9 @@ async fn body(input: Input<'_>) -> Result<JsonRequestBody, AiError> {
     if !generation.is_empty() {
         body["generationConfig"] = Value::Object(generation);
     }
-    json_base64_body(body, media, MAX_PROVIDER_REQUEST_BODY_BYTES).map_err(invalid_request_error)
+    let body = json_base64_body(body, media, MAX_PROVIDER_REQUEST_BODY_BYTES)
+        .map_err(invalid_request_error)?;
+    Ok((body, ids))
 }
 
 fn function_output(content: &[MessageContent]) -> String {
@@ -188,7 +197,7 @@ fn function_output(content: &[MessageContent]) -> String {
 async fn contents(
     input: &Input<'_>,
     media: &mut Vec<JsonBase64Replacement>,
-) -> Result<Value, AiError> {
+) -> Result<(Value, BTreeSet<String>), AiError> {
     let request = input.request;
     let mut system = Vec::new();
     let mut contents: Vec<Value> = Vec::new();
@@ -246,7 +255,7 @@ async fn contents(
                     content,
                     is_error,
                 } => {
-                    let name = calls.remove(call_id).expect("validated call/result pair");
+                    let name = calls.get(call_id).expect("validated call/result pair");
                     let mut wire =
                         json!({"functionResponse":{"name":name,"id":call_id,"response":{}}});
                     wire["functionResponse"]["response"]
@@ -282,7 +291,7 @@ async fn contents(
     if !system.is_empty() {
         body["systemInstruction"]["parts"] = Value::Array(system);
     }
-    Ok(body)
+    Ok((body, calls.into_keys().cloned().collect()))
 }
 
 #[derive(Deserialize)]
@@ -359,27 +368,16 @@ struct Usage {
     thoughts: Option<u64>,
 }
 
-fn function_id(
-    proposed: Option<String>,
-    request: &str,
-    index: u32,
-    calls: &Map<String, Value>,
-) -> String {
-    if let Some(id) = proposed.filter(|id| !id.is_empty() && !calls.contains_key(id)) {
-        return id;
-    }
-    let mut serial = u64::from(index);
-    loop {
-        let id = format!("gemini-{request}-{serial}");
-        if !calls.contains_key(&id) {
-            return id;
-        }
-        serial += 1;
-    }
-}
-
-fn generate(mut stream: SseStream, call_id: String) -> LanguageAdapterStream {
+fn generate(
+    mut stream: SseStream,
+    scope: String,
+    prior: BTreeSet<String>,
+) -> LanguageAdapterStream {
     Box::pin(try_stream! {
+        let mut fallback = (0u64..).map(|serial| {
+            let id = format!("gemini-{scope}-{serial}");
+            if id.len() > rsi_ai_protocol::MAX_ID_BYTES { format!("gemini-{serial}") } else { id }
+        });
         let mut index = 0;
         let mut open = None;
         let mut signatures = Map::new();
@@ -413,7 +411,13 @@ fn generate(mut stream: SseStream, call_id: String) -> LanguageAdapterStream {
                     }
                     if let Some(call) = part.function_call {
                         if open.take().is_some() {yield Event::ContentFinished {index}; index+=1;}
-                        let id = function_id(call.id, &call_id, index, &signatures);
+                        let available = |id:&String| !prior.contains(id) && !signatures.contains_key(id);
+                        let id = if let Some(id) = call.id.filter(|id| !id.is_empty()) {
+                            if !available(&id) { Err(protocol("repeated Gemini function ID"))?; }
+                            id
+                        } else {
+                            fallback.find(available).expect("finite conversation and response")
+                        };
                         if signatures.len() >= rsi_ai_protocol::MAX_CONTENT_BLOCKS || id.len() > rsi_ai_protocol::MAX_ID_BYTES {
                             Err(protocol("oversized Gemini function identities"))?;
                         }
