@@ -47,6 +47,8 @@ without teaching Kernel or generic composition about external protocol syntax.
 A source that only changes preset discovery can bind the new
 [catalog](../presets/README.md) to an existing publication. That
 publication supplies the compiler, executable contributions and seed together.
+Binding or withholding a generation seed shares both frozen catalogs, including
+discovery roots and the packaged candidate cache.
 The source owner may derive a private snapshot with another explicit preset
 catalog, exact factory replacements and a validated seed. Replacements preserve
 all nominal marker and isolation declarations, reject duplicate replacement IDs

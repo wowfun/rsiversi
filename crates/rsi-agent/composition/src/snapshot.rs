@@ -26,7 +26,7 @@ impl rsi_meta::LocalContract for ApplicationPresetSourceContract {
 #[derive(Clone)]
 pub struct AgentCompositionSnapshot {
     pub(crate) seeds: Result<rsi_agent_composition_protocol::AgentGenerationSeed, &'static str>,
-    pub(crate) presets: AgentPresetCatalog,
+    pub(crate) presets: Arc<AgentPresetCatalog>,
     pub(crate) contributions: Arc<AgentContributionCatalog>,
 }
 
@@ -52,7 +52,7 @@ impl AgentCompositionSnapshot {
         seed: rsi_agent_composition_protocol::AgentGenerationSeed,
     ) -> rsi_meta_profile::Result<Self> {
         Ok(Self {
-            presets,
+            presets: Arc::new(presets),
             contributions: Arc::new(self.contributions.replacing(replacements)?),
             seeds: Ok(seed),
         })
@@ -61,14 +61,14 @@ impl AgentCompositionSnapshot {
     #[must_use]
     pub fn with_preset_source(&self, catalog: AgentPresetCatalog) -> Self {
         Self {
-            presets: catalog.with_compiler_of(&self.presets),
+            presets: Arc::new(catalog.with_compiler_of(&self.presets)),
             contributions: Arc::clone(&self.contributions),
             seeds: self.seeds.clone(),
         }
     }
 
     /// Borrows the pure preset compiler/catalog without building generations.
-    pub const fn presets(&self) -> &AgentPresetCatalog {
+    pub fn presets(&self) -> &AgentPresetCatalog {
         &self.presets
     }
 
@@ -119,7 +119,7 @@ impl AgentCompositionSnapshot {
     pub fn new(presets: AgentPresetCatalog, contributions: AgentContributionCatalog) -> Self {
         Self {
             seeds: Ok(rsi_agent_composition_protocol::AgentGenerationSeed::default()),
-            presets,
+            presets: Arc::new(presets),
             contributions: Arc::new(contributions),
         }
     }

@@ -422,9 +422,13 @@ fn changing_discovery_preserves_the_publications_seed_authority() {
     let first = presets(&initial, &profile("initial"));
     let second = presets(&service, &profile("service"));
     let publication = snapshot(&first, "linked", &Arc::new(Probe::default()));
-    let blocked =
-        Arc::unwrap_or_clone(publication).with_unavailable_generation_seed("missing inputs");
+    let blocked = publication
+        .as_ref()
+        .clone()
+        .with_unavailable_generation_seed("missing inputs");
+    assert!(std::ptr::eq(publication.presets(), blocked.presets()));
     let derived = blocked.with_preset_source(second.clone());
+    assert!(!std::ptr::eq(derived.presets(), blocked.presets()));
     assert_eq!(
         derived.presets().launch_identity(),
         second.launch_identity()
