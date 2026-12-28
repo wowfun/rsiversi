@@ -25876,7 +25876,20 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await row.click();
     assert(await field("day").isDisabled(),"reopening a pending draft cannot send a second save");
     assert.equal(await field("day").inputValue(),"27");
-    await page.evaluate(()=>window.releaseWorkspaceSave());
+    await page.evaluate(()=>{
+      window.deferWorkspaceCatalog=true;
+      window.releaseWorkspaceSave();
+    });
+    assert.equal(await field("frequency").inputValue(),"monthly","an edit receipt cannot restore the previous rule");
+    assert(await field("day").isDisabled());
+    await other.click();
+    await row.click();
+    assert.equal(await field("day").inputValue(),"27");
+    assert(await action("toggle-reminder").isDisabled());
+    await page.evaluate(()=>{
+      window.deferWorkspaceCatalog=false;
+      window.replayWorkspaceCatalog();
+    });
     await page.waitForFunction(()=>!document.querySelector(".rsi-schedule-editor fieldset").disabled);
     assert(await action("save-reminder").isDisabled());
     await field("title").fill("Unsaved title");

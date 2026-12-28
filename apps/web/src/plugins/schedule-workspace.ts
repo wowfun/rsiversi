@@ -309,6 +309,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const units = new Map<string, Intl.NumberFormat>();
 
   const drafts=new Map<string,Draft>();
+  function catalogStillAtBase(draft:Draft) {
+    const base=draft.entry?.workspace;
+    return base && workspaceTasks.some(task=>task.reminder.id===base.reminder.id && task.revision===base.revision);
+  }
   function rowKey(id:string,session="") {return session+"\0"+id;}
   let editor:ReturnType<typeof scheduleEditor>|undefined;
   let creating=false;
@@ -338,7 +342,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       settled(draft,id){
         if(disposed || drafts.get(key)!==draft) return;
         const saved=draft.failure===undefined;
-        if(saved) drafts.delete(key);
+        if(saved) {
+          if(catalogStillAtBase(draft)) draft.saving="catalog";
+          else drafts.delete(key);
+        }
         if(key!==(creating?"new":selected?.key)) return;
         // Disabling the submitting control can return focus to the document.
         const restoreFocus=doc.activeElement===doc.body || editor?.form.contains(doc.activeElement);
@@ -352,8 +359,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           showTasks(id?"all":"active");
           if(restoreFocus) (selected||creating?name:search).focus();
         } else {
-          mountEditor();
-          syncActions();
+          if(draft.saving!=="catalog") {
+            mountEditor();
+            syncActions();
+          }
           if(restoreFocus) (saved?name:editor)?.focus();
         }
       },
@@ -737,6 +746,9 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     renderList();
     function received(previousWorkspace?:WorkspaceTask[]) {
       if (!catalogReady || !workspaceReady || failure) return;
+      if (!ready || previousWorkspace) for (const [key,draft] of drafts) {
+        if (draft.saving==="catalog" && !catalogStillAtBase(draft)) drafts.delete(key);
+      }
       ready=true;
       entries = orderedTasks(pages, workspaceTasks);
       reflectCatalog(controller, entries, previousWorkspace);

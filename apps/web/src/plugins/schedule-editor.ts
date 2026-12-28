@@ -26,7 +26,7 @@ export type Draft = {
   original:Fields;
   entry?:TaskEntry;
   retry?:{target:string; input: CommandInput};
-  saving?:boolean;
+  saving?:"request"|"catalog";
   failure?:{message:string; checkTasks?:boolean};
 };
 
@@ -388,7 +388,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       refresh(current);
       return;
     }
-    submitted.saving=true;
+    submitted.saving="request";
     submitted.failure=undefined;
     refresh(current);
     let id:string|undefined;
@@ -409,7 +409,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
         id=receipt.id;
       }
     } catch(error) {
-      submitted.saving=false;
+      submitted.saving=undefined;
       const unknown=uncertainCommandOutcome(error);
       if(!unknown) submitted.retry=undefined;
       submitted.failure=unknown && !entry && current.target!=="linked"

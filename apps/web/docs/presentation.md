@@ -2519,9 +2519,11 @@ available. If neither side fits or anchors are unavailable, center them
 in the remaining viewport. Keep them reachable after a resize.
 A text-only edit preserves the existing schedule. A task keeps its
 unsaved changes, pending save and failure message when switching rows.
-Returning to a pending edit shows the submitted values until the result
-arrives. The result belongs to that task and cannot replace a different
-draft. A manual Workspace creation can finish before its catalog update.
+Returning to a pending edit shows the submitted values. If a Workspace
+edit receipt arrives before its catalog update, keep those values in
+view and the task's mutations disabled until the catalog replaces the
+edited revision. The result belongs to that task and cannot replace a
+different draft. A manual Workspace creation can finish before its catalog update.
 Clear the search, switch to All and keep the submitted detail in view
 until the saved task appears, even when it has already run. Switching
 tasks, filtering or closing the detail cancels automatic selection.
