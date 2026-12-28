@@ -214,7 +214,7 @@ pub(super) fn read_admission(
     connection: &Connection,
     session: &SessionId,
 ) -> Result<rsi_agent_store_protocol::StoreDomainAdmissionSnapshot> {
-    let state = session_log::load_live_session_log_state(connection, session)?;
+    let state = session_log::load_live_session_index(connection, session)?;
     let cut = current_domain_cut(&state.index, None)?;
     rsi_agent_store_protocol::StoreDomainAdmissionSnapshot::new(
         StoreDomainWatermarks {
@@ -230,7 +230,7 @@ pub(super) fn read_watermarks(
     connection: &Connection,
     session: &SessionId,
 ) -> Result<StoreDomainWatermarks> {
-    let state = session_log::load_live_session_log_state(connection, session)?;
+    let state = session_log::load_live_session_index(connection, session)?;
     Ok(StoreDomainWatermarks {
         fact_seq: state.durable_seq,
         control_seq: state.control_seq,
@@ -362,7 +362,7 @@ pub(super) fn read_turn_usage(
     session: &SessionId,
     turn: &rsi_agent_session_protocol::TurnId,
 ) -> Result<rsi_agent_store_protocol::StoreTurnDomainUsage> {
-    let state = session_log::load_live_session_log_state(connection, session)?;
+    let state = session_log::load_live_session_index(connection, session)?;
     let (records, bytes) = turn_domain_usage(connection, session, &state.index, turn.as_str())?;
     Ok(rsi_agent_store_protocol::StoreTurnDomainUsage {
         durable_fact_seq: state.durable_seq,

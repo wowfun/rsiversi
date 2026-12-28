@@ -29,7 +29,12 @@ const TITLE_BYTES: usize = 37;
 static PROMPT_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 static LONG_ID_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 static TITLE_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static TAIL_BYTES: AtomicUsize = AtomicUsize::new(0);
+static TAIL_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 fn observe(size: usize) {
+    if size == TAIL_BYTES.load(Ordering::Relaxed) {
+        TAIL_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
     if size == PROMPT_BYTES {
         PROMPT_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
@@ -144,6 +149,7 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     excessive_ready_rows_do_not_grow_aggregate_peak().await;
     atomic_append_borrows_the_callers_prompt().await;
     cached_boundary_lookup_borrows_unrelated_turns().await;
+    index_reads_borrow_the_compressed_tail().await;
     projected_keys_reuse_the_admitted_header().await;
     #[cfg(feature = "parity-counters")]
     history_page_locks_are_independent_of_its_row_count().await;
@@ -285,6 +291,78 @@ async fn cached_boundary_lookup_borrows_unrelated_turns() {
         copies, 0,
         "a warm lookup cloned an unrelated indexed Turn ID"
     );
+}
+
+async fn index_reads_borrow_the_compressed_tail() {
+    use std::fmt::Write as _;
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("warm-index");
+    let id = header.session_id().clone();
+    let turn = TurnId::new("turn").unwrap();
+    let mut prompt = String::new();
+    for n in 0..4096_u32 {
+        write!(prompt, "{:08x}", n.wrapping_mul(2_654_435_761)).unwrap();
+    }
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![text_fact(turn.as_str(), prompt).into()],
+        })
+        .await
+        .unwrap();
+    let db = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let size: [u8; 4] = db
+        .query_row(
+            "SELECT substr(log_blob, 1, 4) FROM sessions WHERE session_id = ?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let tail = u32::from_le_bytes(size) as usize;
+    assert!(tail > 8192);
+    let point = ForkPoint::before(&turn);
+    let read = || async {
+        assert_eq!(store.queue_mutation_count(&id).await.unwrap(), 0);
+        assert_eq!(store.read_domain_watermarks(&id).await.unwrap().fact_seq, 1);
+        assert_eq!(
+            store
+                .read_turn_domain_usage(&id, &turn)
+                .await
+                .unwrap()
+                .records,
+            0
+        );
+        assert!(
+            store
+                .previous_model_intent(&id, 2, ModelEventPurpose::Conversation)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .resolve_fork_boundary(&id, &point, ForkTurnSelection::None)
+                .await
+                .unwrap()
+                .effective_turns,
+            0
+        );
+    };
+    read().await;
+    TAIL_ALLOCATIONS.store(0, Ordering::Relaxed);
+    TAIL_BYTES.store(tail, Ordering::Relaxed);
+    let baseline = begin_peak();
+    for _ in 0..8 {
+        read().await;
+    }
+    let (_, allocated) = end_peak(baseline);
+    TAIL_BYTES.store(0, Ordering::Relaxed);
+    let copies = TAIL_ALLOCATIONS.load(Ordering::Relaxed);
+    println!("indexed_reads reads=40 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
+    assert_eq!(copies, 0, "index reads copied the compressed tail");
 }
 
 async fn atomic_append_borrows_the_callers_prompt() {

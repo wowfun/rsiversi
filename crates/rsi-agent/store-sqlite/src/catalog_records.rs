@@ -137,13 +137,6 @@ impl AsRef<str> for MetaText<'_> {
 }
 
 impl SessionCatalogMeta {
-    pub(super) fn from_row(row: &rusqlite::Row<'_>) -> Result<Self> {
-        Self::decode_bytes(
-            super::text::optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
-                .map_err(sql_error)?,
-        )
-    }
-
     pub(super) fn encode(&self) -> Result<String> {
         rsi_counters::observe!(Verification);
         self.validate()?;
@@ -160,6 +153,16 @@ impl SessionCatalogMeta {
 }
 
 impl<T: AsRef<str>> SessionMeta<T> {
+    pub(super) fn from_row<'a>(row: &'a rusqlite::Row<'_>) -> Result<Self>
+    where
+        Self: Deserialize<'a>,
+    {
+        Self::decode_bytes(
+            super::text::optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
+                .map_err(sql_error)?,
+        )
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         if self.ls > self.cs {
             return Err(StoreError::Corrupt(

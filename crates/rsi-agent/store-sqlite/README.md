@@ -223,7 +223,10 @@ as one JSON line. Each subsequent frame contains newline-terminated compact JSON
 records. Event range reads and ordinary appends project the log state without
 loading the immutable Header. Both append paths read the session head once in
 the writer transaction and check the expected sequences before decoding the
-compressed index. Fact-only appends require the Fact sequence. Atomic Agent
+compressed index. Index-only reads validate the same stream positions
+and compressed tail framing while the SQLite row is borrowed. Only readers
+of record bodies and writers retain the tail bytes beyond the row.
+Fact-only appends require the Fact sequence. Atomic Agent
 appends also require the control sequence. Creation sets the initial activity
 timestamp from the Header. A single typed decoder checks the compact
 catalog metadata. The reader selects each requested text column once,

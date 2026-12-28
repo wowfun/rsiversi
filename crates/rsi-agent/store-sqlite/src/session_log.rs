@@ -608,9 +608,10 @@ static SEALED_DICT_COMPRESSORS: EncoderPool = [FrameCache::new()];
 static PLAIN_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
 static DICT_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
 #[derive(Clone, Default)]
-struct DecodedIndex {
-    index: Arc<SessionIndex>,
-    ends: (u64, u64),
+pub(super) struct DecodedIndex {
+    pub index: Arc<SessionIndex>,
+    pub durable_seq: u64,
+    pub control_seq: u64,
 }
 
 static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, DecodedIndex>> = FrameCache::new();
@@ -914,8 +915,10 @@ fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<De
             "session_index page_bounds length disagrees with page_count".into(),
         ));
     }
+    let (durable_seq, control_seq) = index.stream_ends()?;
     let index = DecodedIndex {
-        ends: index.stream_ends()?,
+        durable_seq,
+        control_seq,
         index: Arc::new(index),
     };
     if let Some(cache) = cache {
@@ -1593,6 +1596,20 @@ pub(super) struct SessionLogState {
     pub tail_frame: Option<TailFrame>,
 }
 
+pub(super) fn load_live_session_index(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<DecodedIndex> {
+    let mut statement = prepare_state_query(connection, true)?;
+    with_state_row(&mut statement, session_id, |row| {
+        let meta = super::catalog_records::ActivityMeta::from_row(row)?;
+        let (index, _) =
+            decode_log_index(meta.fs, meta.cs, row.get_ref(1).map_err(sql_error)?, None)?;
+        Ok(index)
+    })?
+    .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
+}
+
 pub(super) fn load_live_session_log_state(
     connection: &Connection,
     session_id: &SessionId,
@@ -1649,6 +1666,24 @@ fn read_state_row(
     check_head: impl FnOnce(u64, u64) -> Result<()>,
     scan: Option<&mut ScanDecoders>,
 ) -> Result<Option<SessionLogState>> {
+    with_state_row(statement, session_id, |row| {
+        let meta = super::catalog_records::SessionCatalogMeta::from_row(row)?;
+        check_head(meta.fs, meta.cs)?;
+        decode_log_state(
+            session_id,
+            meta,
+            row.get_ref(1).map_err(sql_error)?,
+            active,
+            scan,
+        )
+    })
+}
+
+fn with_state_row<T>(
+    statement: &mut rusqlite::Statement<'_>,
+    session_id: &SessionId,
+    read: impl FnOnce(&rusqlite::Row<'_>) -> Result<T>,
+) -> Result<Option<T>> {
     let mut rows = statement
         .query(params![
             session_id.as_str(),
@@ -1664,19 +1699,7 @@ fn read_state_row(
             .expect("bounded log blob"),
         ])
         .map_err(sql_error)?;
-    let Some(row) = rows.next().map_err(sql_error)? else {
-        return Ok(None);
-    };
-    let meta = super::catalog_records::SessionCatalogMeta::from_row(row)?;
-    check_head(meta.fs, meta.cs)?;
-    decode_log_state(
-        session_id,
-        meta,
-        row.get_ref(1).map_err(sql_error)?,
-        active,
-        scan,
-    )
-    .map(Some)
+    rows.next().map_err(sql_error)?.map(read).transpose()
 }
 
 pub(super) fn decode_log_state(
@@ -1686,6 +1709,31 @@ pub(super) fn decode_log_state(
     active: Option<ActiveTail>,
     scan: Option<&mut ScanDecoders>,
 ) -> Result<SessionLogState> {
+    let (decoded, tail_slice) = decode_log_index(meta.fs, meta.cs, blob, scan)?;
+    let tail_frame = tail_slice.map(|frame| match active {
+        Some(tail)
+            if tail.session_id == *session_id
+                && blob == rusqlite::types::ValueRef::Blob(&tail.buffers.log) =>
+        {
+            TailFrame::Active(tail)
+        }
+        _ => TailFrame::Stored(frame.to_vec()),
+    });
+    Ok(SessionLogState {
+        durable_seq: decoded.durable_seq,
+        control_seq: decoded.control_seq,
+        meta,
+        index: decoded.index,
+        tail_frame,
+    })
+}
+
+fn decode_log_index<'a>(
+    durable_seq: u64,
+    control_seq: u64,
+    blob: rusqlite::types::ValueRef<'a>,
+    scan: Option<&mut ScanDecoders>,
+) -> Result<(DecodedIndex, Option<&'a [u8]>)> {
     let log_blob = match blob {
         rusqlite::types::ValueRef::Blob(bytes) => bytes,
         rusqlite::types::ValueRef::Null => {
@@ -1696,27 +1744,15 @@ pub(super) fn decode_log_state(
         _ => return Err(StoreError::Corrupt("sessions.log_blob is not BLOB".into())),
     };
     let (tail_slice, index_slice) = super::catalog_records::decode_log_blob(log_blob)?;
-    let DecodedIndex { index, ends } = read_session_index(index_slice, scan)?;
+    let decoded = read_session_index(index_slice, scan)?;
     rsi_counters::observe!(Verification);
-    if ends != (meta.fs, meta.cs) {
+    if decoded.durable_seq != durable_seq || decoded.control_seq != control_seq {
         return Err(StoreError::Corrupt(
             "session watermarks disagree with its log index".into(),
         ));
     }
-    validate_tail_meta(&index.tail, tail_slice)?;
-    let tail_frame = tail_slice.map(|frame| match active {
-        Some(tail) if tail.session_id == *session_id && tail.buffers.log == log_blob => {
-            TailFrame::Active(tail)
-        }
-        _ => TailFrame::Stored(frame.to_vec()),
-    });
-    Ok(SessionLogState {
-        durable_seq: meta.fs,
-        control_seq: meta.cs,
-        meta,
-        index,
-        tail_frame,
-    })
+    validate_tail_meta(&decoded.index.tail, tail_slice)?;
+    Ok((decoded, tail_slice))
 }
 
 pub(super) fn read_header_json(connection: &Connection, session_id: &SessionId) -> Result<String> {

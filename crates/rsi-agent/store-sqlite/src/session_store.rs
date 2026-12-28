@@ -385,7 +385,7 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
     use rsi_agent_session_protocol::ForkPoint;
 
     let session = &key.session;
-    let mut state = session_log::load_live_session_log_state(transaction, session)?;
+    let mut state = session_log::load_live_session_index(transaction, session)?;
     let source = key.point.turn_id();
     let step = match key.point {
         ForkPoint::BeforeStep {
@@ -470,7 +470,7 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
 }
 
 fn step_interval(
-    state: &session_log::SessionLogState,
+    state: &session_log::DecodedIndex,
     ordinal: usize,
     intent: u64,
     limit: usize,
@@ -772,7 +772,7 @@ impl SessionStore for SqliteStore {
         let id = session_id.clone();
         self.with_reader(move |connection| {
             let tx = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&tx, &id)?;
+            let state = session_log::load_live_session_index(&tx, &id)?;
             let upper = before.saturating_sub(1).min(state.durable_seq);
             if upper == 0 {
                 return Ok(None);
@@ -801,7 +801,7 @@ impl SessionStore for SqliteStore {
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
             reference_index::available(&transaction, &session_id)?;
-            let state = match session_log::load_live_session_log_state(&transaction, &session_id) {
+            let state = match session_log::load_live_session_index(&transaction, &session_id) {
                 Ok(state) => state,
                 Err(StoreError::NotFound(_)) => return Ok(false),
                 Err(error) => return Err(error),
@@ -1325,7 +1325,7 @@ impl SessionStore for SqliteStore {
 
     async fn queue_mutation_count(&self, session: &SessionId) -> Result<usize> {
         self.with_mailbox_snapshot(session, |db, session| {
-            let state = session_log::load_live_session_log_state(db, session)?;
+            let state = session_log::load_live_session_index(db, session)?;
             Ok(super::queue::count(&state.index))
         })
         .await
@@ -2557,7 +2557,7 @@ impl SessionStore for SqliteStore {
     async fn agent_message_exists(&self, session: &SessionId, message: &MessageId) -> Result<bool> {
         let message = message.clone();
         self.with_mailbox_snapshot(session, move |db, session| {
-            let state = session_log::load_live_session_log_state(db, session)?;
+            let state = session_log::load_live_session_index(db, session)?;
             append::message_exists_in_state(db, session, &state.index, &message)
         })
         .await
@@ -2866,7 +2866,7 @@ impl SessionStore for SqliteStore {
         let turn_id = turn_id.clone();
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
+            let state = session_log::load_live_session_index(&transaction, &session_id)?;
             let tail = state.durable_seq;
             if after_seq >= tail {
                 return Ok(None);
