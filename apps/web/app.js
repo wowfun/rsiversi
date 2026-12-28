@@ -113,6 +113,7 @@ const copy = LAUNCHER_COPY[launcherLocale];
 document.documentElement.lang = launcherLocale;
 
 let desktopHello;
+let launcherClose;
 if (
   (window.top === undefined || window === window.top) &&
   typeof window.__RSI_DESKTOP_INVOKE__ === "function"
@@ -123,11 +124,12 @@ if (
     window
       .__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol, operation }))
       .catch(() => {});
-  window.addEventListener("rsi-native-close", ev => {
+  launcherClose = ev => {
     if (!workbenchMounted && typeof ev.detail === "number") {
       call({ kind: "close", attempt: ev.detail, ready: true });
     }
-  });
+  };
+  window.addEventListener("rsi-native-close", launcherClose);
   desktopHello = call({ kind: "hello" });
 }
 
@@ -216,6 +218,7 @@ async function enterWorkbench(bootstrap) {
     const [mod] = await pending;
     failure = copy.initFailed;
     await mod.bootOwnedWorkbench(bootstrap ?? null, {
+      desktopHello,
       mounted() {
         workbenchMounted = true;
         delete document.body.dataset.rsiLauncher;
@@ -232,6 +235,7 @@ async function enterWorkbench(bootstrap) {
         arc.setAttribute("stroke-dasharray", (index + 1) + " " + (total + 1));
       },
     });
+    if (launcherClose) window.removeEventListener("rsi-native-close", launcherClose);
     launcherShell.hidden = true;
     launcherShell.remove();
   } catch (error) {

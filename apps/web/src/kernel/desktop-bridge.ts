@@ -318,7 +318,7 @@ export class DesktopBridgeClient {
     await this.invoke({ kind: "export_cancel", token }).catch(() => {});
   }
 
-  bindLifecycle(): () => void {
+  bindLifecycle(hello?: Promise<unknown>): () => void {
     if (!this.isDesktop) {
       return () => {};
     }
@@ -338,7 +338,7 @@ export class DesktopBridgeClient {
       })();
     };
     window.addEventListener("rsi-native-close", onNativeClose);
-    this.release = this.invoke({ kind: "hello" }).then(
+    this.release = (hello ?? this.invoke({ kind: "hello" })).then(
       greeting => (greeting as { desktop: DesktopRelease } | null)?.desktop, () => undefined,
     );
     return () => {

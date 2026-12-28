@@ -271,7 +271,9 @@ itself negotiates the service connection.
   explicit keyboard action. The probe counts zero workbench script and stylesheet
   requests on login and recovery screens and one of each on successful entry.
   Failing either asset leaves the launcher in charge of keyboard recovery.
-  Reusing the authenticated root costs no recovery
+  A simulated Desktop bridge in the boot test records one greeting per
+  document and one close reply from the current owner, including when
+  activation fails. Reusing the authenticated root costs no recovery
   request. In a fresh context the rejected link and an explicit reconnect
   each make one request. The reconnect message must report the missing
   session in the selected launcher language. A public tab can reconnect

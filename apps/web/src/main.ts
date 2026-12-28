@@ -15,7 +15,7 @@ export interface WorkbenchBootPayload {
 }
 
 export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null,
-    progress?: {mounted(): void; activating: ActivationProgress}): Promise<void> {
+    launcher?: {mounted(): void; activating: ActivationProgress; desktopHello?: Promise<unknown>}): Promise<void> {
   if (typeof document === "undefined") return;
 
   const rawPrefs = document.documentElement.dataset.rsiPreferences;
@@ -40,9 +40,9 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
   const root = document.getElementById("root") ?? document.body;
   let mounted: ReturnType<typeof mountWorkbenchApp> | undefined;
   try {
-    const app = mountWorkbenchApp(root, {controller});
+    const app = mountWorkbenchApp(root, {controller, desktopHello:launcher?.desktopHello});
     mounted = app;
-    progress?.mounted();
+    launcher?.mounted();
 
     const bootManifest = bootstrap?.boot_manifest ?? readBootManifestFromDocument(document);
     const loader = new GovernedModuleLoader({
@@ -81,7 +81,7 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     await Promise.all([
       controller.initialize(),
       bootManifest
-        ? loader.applyBootManifest(bootManifest, notifyRelease, progress?.activating)
+        ? loader.applyBootManifest(bootManifest, notifyRelease, launcher?.activating)
         : Promise.resolve(),
     ]);
     const stopModuleObservation = loader.startLiveObservation(mux, notifyRelease);

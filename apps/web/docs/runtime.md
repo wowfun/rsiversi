@@ -69,9 +69,13 @@ preferences. Its stand-alone stylesheet provides light and dark login and
 recovery states with 44 CSS pixel minimum form control heights, including
 before a workbench theme exists. After authentication the same page imports the workbench
 and reports connection and initial module activation in place, detaching the
-launcher shell once activation completes. Mounting
-hands native close handling to the workbench. A failed import, initialization
-or required module transition leaves a localized diagnostic and Reload
+launcher shell once activation completes. On Desktop the launcher listens
+for native close before requesting one greeting. Mounting hands close
+handling to the workbench, which uses the same reply for the running
+release without blocking startup. A workbench mounted without the launcher
+requests its own greeting. A failed import, initialization or required
+module transition returns close handling to the launcher and leaves a
+localized diagnostic and Reload
 action. It releases the partial mount, keeps access receipts out of errors
 and does not replay a launch ticket or module transition. The login panel shows the [device registration command](../../../crates/rsi/docs/subsystems/applications-and-sessions.md)
 once, alongside the localized instruction to run it on the Host. An invalid link

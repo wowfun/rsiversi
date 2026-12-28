@@ -11,6 +11,20 @@ export async function verifyBootPage(context, origin, browser) {
     await page.emulateMedia({reducedMotion:"reduce"});
     const retry = page.locator("#retry-boot");
     const alert = page.locator("#error");
+    await page.addInitScript(() => {
+      window.lifecycle = [];
+      window.__RSI_DESKTOP_INVOKE__ = async payload => {
+        const {operation} = JSON.parse(payload);
+        if (operation.kind === "hello" || operation.kind === "close") window.lifecycle.push(operation);
+        if (operation.kind === "hello") return {reopen:false, desktop:{version:"fixture",package:null}};
+      };
+    });
+    async function expectClose(attempt) {
+      await page.evaluate(detail => window.dispatchEvent(new CustomEvent("rsi-native-close", {detail})), attempt);
+      await page.waitForFunction(() => window.lifecycle.some(({kind}) => kind === "close"));
+      assert.deepEqual(await page.evaluate(() => window.lifecycle),
+        [{kind:"hello"}, {kind:"close",attempt,ready:true}]);
+    }
 
     for (const asset of ["css", "js"]) {
       const url = "**/assets/workbench." + asset;
@@ -22,10 +36,12 @@ export async function verifyBootPage(context, origin, browser) {
       assert(await retry.evaluate(el => el === document.activeElement));
       assert(await page.locator("#login-panel").isHidden());
       assert.equal(await page.locator("#root > *").count(),0);
+      await expectClose(asset === "css" ? 1 : 2);
       await page.unroute(url);
     }
     await retry.click();
     await waitForWorkbench(page);
+    await expectClose(3);
 
     await page.addInitScript(() => {
       const observer = new MutationObserver(() => {
@@ -65,6 +81,7 @@ export async function verifyBootPage(context, origin, browser) {
     assert.equal(await page.locator("#root > *").count(),0);
     assert(await page.locator("#login-panel").isHidden());
     assert(await progress.isHidden());
+    await expectClose(4);
     if (report) await page.screenshot({path:join(report,browser+"-boot-failed.png")});
   } finally { await page.close(); }
 }

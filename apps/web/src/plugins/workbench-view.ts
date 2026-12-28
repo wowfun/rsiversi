@@ -220,6 +220,7 @@ export function mountWorkbenchApp(
     controller?: WorkbenchController;
     slots?: SlotRegistry;
     bridge?: DesktopBridgeClient;
+    desktopHello?: Promise<unknown>;
     sandboxWin?: Window & typeof globalThis;
     sandboxPool?: SandboxFramePool;
     sandboxInitTimeoutMs?: number;
@@ -6025,7 +6026,7 @@ export function mountWorkbenchApp(
     if (dockTabs) syncInspectorPanes(dock.store.getSnapshot());
   });
 
-  const unsubBridge = bridge.bindLifecycle();
+  const unsubBridge = bridge.bindLifecycle(options?.desktopHello);
 
   const unsubKey = (() => {
     if (typeof window === "undefined") return () => {};

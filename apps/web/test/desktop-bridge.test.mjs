@@ -44,6 +44,13 @@ test("Desktop release identity comes from the existing native greeting", async t
   assert.deepEqual(await bridge.release,desktop);
   assert.deepEqual(calls,["hello"]);
   unbind();
+
+  const launched = new DesktopBridgeClient();
+  const reply = {desktop:{version:"managed",package:null},reopen:true};
+  const dispose = launched.bindLifecycle(Promise.resolve(reply));
+  assert.deepEqual(await launched.release,reply.desktop);
+  assert.deepEqual(calls,["hello"],"a launched document already sent its greeting");
+  dispose();
 });
 
 function fakeElement(tagName, attrs = {}) {
