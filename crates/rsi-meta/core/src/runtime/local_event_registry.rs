@@ -204,11 +204,7 @@ impl Runtime {
         let binding = Arc::new(LocalEventBinding::new(id, handler, once));
         let slot = LocalEventSlot {
             event: TypeId::of::<E>(),
-            isolation: context
-                .event_isolation
-                .get(&TypeId::of::<E>())
-                .copied()
-                .unwrap_or(LocalIsolationId(0)),
+            isolation: context.scope.event_isolation(TypeId::of::<E>()),
         };
         let publication = removal.publish(|| {
             let maximum_slot_listeners = (TypeId::of::<E::Mode>() == TypeId::of::<Waterfall>())
@@ -292,11 +288,7 @@ impl Runtime {
         let _runtime_admission = self.begin_admission()?;
         let slot = LocalEventSlot {
             event: TypeId::of::<E>(),
-            isolation: context
-                .event_isolation
-                .get(&TypeId::of::<E>())
-                .copied()
-                .unwrap_or(LocalIsolationId(0)),
+            isolation: context.scope.event_isolation(TypeId::of::<E>()),
         };
         let bindings = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");

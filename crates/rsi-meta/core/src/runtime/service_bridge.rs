@@ -23,10 +23,7 @@ impl Runtime {
                 .ok_or_else(|| MetaError::ServiceUnavailable {
                     service: key.clone(),
                 })?;
-            let slot = ServiceSlot {
-                key: key.clone(),
-                isolation: Self::isolation_for(&context.isolation, key),
-            };
+            let slot = context.scope.service_slot(key);
             let binding = if let Some(supply) = active.services.get(&slot) {
                 Arc::clone(&supply.binding)
             } else if let Some(binding) = active.bindings.get(key) {
@@ -73,21 +70,10 @@ impl Runtime {
             self.provider_context(&handle.entry.binding, &handle.holder, call_id)?;
         let provider_message_context = provider_context.clone();
         let immediate_caller = caller_owner.fiber;
-        let origin = handle
-            .holder
-            .trace
-            .as_ref()
-            .map_or(immediate_caller, |trace| trace.origin);
-        let lineage_call = handle
-            .holder
-            .trace
-            .as_ref()
-            .map_or(call_id, |trace| trace.lineage_call);
-        let parent_call = handle
-            .holder
-            .trace
-            .as_ref()
-            .and_then(|trace| trace.parent_call);
+        let caller = handle.holder.scope.trace.as_ref();
+        let origin = caller.map_or(immediate_caller, |trace| trace.origin);
+        let lineage_call = caller.map_or(call_id, |trace| trace.lineage_call);
+        let parent_call = caller.and_then(|trace| trace.parent_call);
         let cancellation = CancellationToken::new();
         let invocation = InvocationContext::new(
             call_id,
@@ -229,15 +215,13 @@ impl Runtime {
             }
         }
         let mut context = provider.context(binding.generation);
-        context.trace = Some(CallTrace {
-            origin: caller.trace.as_ref().map_or_else(
+        let lineage = caller.scope.trace.as_ref();
+        context.scope.trace = Some(CallTrace {
+            origin: lineage.map_or_else(
                 || caller.owner.map_or(ROOT_FIBER, |owner| owner.fiber),
                 |trace| trace.origin,
             ),
-            lineage_call: caller
-                .trace
-                .as_ref()
-                .map_or(call_id, |trace| trace.lineage_call),
+            lineage_call: lineage.map_or(call_id, |trace| trace.lineage_call),
             parent_call: Some(call_id),
         });
         Ok(context)

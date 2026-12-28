@@ -390,13 +390,12 @@ struct CallTrace {
     parent_call: Option<CallId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ContextScope {
-    isolation: Arc<BTreeMap<ServiceKey, IsolationId>>,
-    local_isolation: Arc<BTreeMap<TypeId, LocalIsolationId>>,
-    event_isolation: Arc<BTreeMap<TypeId, LocalIsolationId>>,
-    entries: usize,
-    encoded_bytes: usize,
+    isolation: Option<Arc<BTreeMap<String, IsolationId>>>,
+    local_isolation: Option<Arc<BTreeMap<TypeId, LocalIsolationId>>>,
+    event_isolation: Option<Arc<BTreeMap<TypeId, LocalIsolationId>>>,
+    retained: context_scope::IsolationUsage,
     trace: Option<CallTrace>,
 }
 
@@ -407,12 +406,7 @@ pub struct Context {
     runtime: Runtime,
     owner: Option<Owner>,
     setup_effect: Option<Arc<EffectRecord>>,
-    isolation: Arc<BTreeMap<ServiceKey, IsolationId>>,
-    local_isolation: Arc<BTreeMap<TypeId, LocalIsolationId>>,
-    event_isolation: Arc<BTreeMap<TypeId, LocalIsolationId>>,
-    entries: usize,
-    encoded_bytes: usize,
-    trace: Option<CallTrace>,
+    scope: ContextScope,
 }
 
 impl fmt::Debug for Context {
@@ -420,7 +414,7 @@ impl fmt::Debug for Context {
         formatter
             .debug_struct("Context")
             .field("owner", &self.owner)
-            .field("isolation", &self.isolation)
+            .field("isolation", &self.scope.isolation)
             .finish_non_exhaustive()
     }
 }
@@ -428,7 +422,7 @@ impl fmt::Debug for Context {
 impl Context {
     pub(crate) fn install_activation_lineage(&mut self, origin: FiberId, lineage: CallId) {
         debug_assert_ne!(lineage, CallId(0));
-        self.trace = Some(CallTrace {
+        self.scope.trace = Some(CallTrace {
             origin,
             lineage_call: lineage,
             parent_call: None,
@@ -436,7 +430,7 @@ impl Context {
     }
 
     pub(crate) fn activation_lineage(&self) -> Option<CallId> {
-        self.trace.as_ref().map(|trace| trace.lineage_call)
+        self.scope.trace.as_ref().map(|trace| trace.lineage_call)
     }
 }
 
@@ -538,12 +532,7 @@ impl Runtime {
             owner: None,
             child_position: None,
             setup_effect: None,
-            isolation: Arc::new(BTreeMap::new()),
-            local_isolation: Arc::new(BTreeMap::new()),
-            event_isolation: Arc::new(BTreeMap::new()),
-            entries: 0,
-            encoded_bytes: 0,
-            trace: None,
+            scope: ContextScope::default(),
         }
     }
 
@@ -637,14 +626,7 @@ impl Runtime {
         if !runtime.ptr_eq(&owner_runtime) {
             return Err(MetaError::PreparedForDifferentRuntime);
         }
-        let base_context = ContextScope {
-            isolation: Arc::clone(&parent.isolation),
-            local_isolation: Arc::clone(&parent.local_isolation),
-            event_isolation: Arc::clone(&parent.event_isolation),
-            entries: parent.entries,
-            encoded_bytes: parent.encoded_bytes,
-            trace: parent.trace.clone(),
-        };
+        let base_context = parent.scope.clone();
         let required_slots = attempt
             .required_services()
             .map(|service| base_context.service_slot(service))
@@ -751,13 +733,6 @@ impl Runtime {
             fiber: owner.fiber,
             generation: owner.generation,
         })
-    }
-
-    fn isolation_for(
-        isolations: &BTreeMap<ServiceKey, IsolationId>,
-        key: &ServiceKey,
-    ) -> IsolationId {
-        isolations.get(key).copied().unwrap_or(IsolationId(0))
     }
 }
 

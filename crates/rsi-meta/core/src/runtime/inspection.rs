@@ -401,12 +401,7 @@ fn dependencies(
                 key: requirement.key.clone(),
                 contract: requirement.contract.clone(),
                 version: requirement.version,
-                isolation: fiber
-                    .base_context
-                    .isolation
-                    .get(&requirement.key)
-                    .copied()
-                    .unwrap_or(IsolationId(0)),
+                isolation: fiber.base_context.service_isolation(&requirement.key),
             },
             provider: active
                 .and_then(|active| active.bindings.get(&requirement.key))
@@ -426,10 +421,8 @@ fn dependencies(
                 key: requirement.key.clone(),
                 isolation: fiber
                     .base_context
-                    .local_isolation
-                    .get(&requirement.contract)
-                    .copied()
-                    .unwrap_or(LocalIsolationId(0)),
+                    .local_slot(requirement.contract)
+                    .isolation,
             },
             provider: active
                 .and_then(|active| active.local_bindings.get(&requirement.contract))

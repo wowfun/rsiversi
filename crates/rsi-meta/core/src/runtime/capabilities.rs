@@ -86,12 +86,7 @@ pub(crate) struct CapabilityEntry {
 struct DetachedHolder {
     runtime: Weak<RuntimeInner>,
     owner: Option<Owner>,
-    isolation: Arc<BTreeMap<ServiceKey, IsolationId>>,
-    local_isolation: Arc<BTreeMap<TypeId, LocalIsolationId>>,
-    event_isolation: Arc<BTreeMap<TypeId, LocalIsolationId>>,
-    entries: usize,
-    encoded_bytes: usize,
-    trace: Option<CallTrace>,
+    scope: ContextScope,
 }
 
 /// Capability possession that does not keep its holder Runtime alive.
@@ -116,12 +111,7 @@ impl DetachedCapability {
                 owner: self.holder.owner,
                 setup_effect: None,
                 child_position: None,
-                isolation: Arc::clone(&self.holder.isolation),
-                local_isolation: Arc::clone(&self.holder.local_isolation),
-                event_isolation: Arc::clone(&self.holder.event_isolation),
-                entries: self.holder.entries,
-                encoded_bytes: self.holder.encoded_bytes,
-                trace: self.holder.trace.clone(),
+                scope: self.holder.scope.clone(),
             },
             entry: Arc::clone(&self.entry),
         })
@@ -151,12 +141,7 @@ impl Capability {
             holder: DetachedHolder {
                 runtime: Arc::downgrade(&holder.runtime.inner),
                 owner: holder.owner,
-                isolation: holder.isolation,
-                local_isolation: holder.local_isolation,
-                event_isolation: holder.event_isolation,
-                entries: holder.entries,
-                encoded_bytes: holder.encoded_bytes,
-                trace: holder.trace,
+                scope: holder.scope,
             },
             entry,
         }

@@ -39,9 +39,11 @@ deterministic quiescence boundary.
 
 A cloned `Context` retains its Runtime, owner generation, lane-specific
 isolation maps, and Portable call trace. Builders consume the selected value
-and use copy-on-write storage, so cloned siblings remain independent. Isolation
-identifiers, entry count, and retained key bytes are validated before the new
-Context exists. Product scope and settings use explicit wrappers or Local
+and share unchanged isolation maps. A lane allocates its map at the first
+selection. Repeating a selection leaves it shared. Changing one lane copies
+only that lane when another Context retains it. A closed Runtime refuses
+selection before inspecting the key. A new entry consumes one slot and the
+bytes for its key and isolation ID. Replacement keeps that charge. Product scope and settings use explicit wrappers or Local
 contracts above core; Context has no generic extension store or JSON intercept
 map.
 

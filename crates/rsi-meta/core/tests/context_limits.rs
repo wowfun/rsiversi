@@ -80,12 +80,47 @@ fn service_apis_validate_identifiers_before_resolving_context_ownership() {
 
 #[tokio::test]
 async fn completed_shutdown_rejects_context_structural_mutations_before_validation() {
-    let runtime = Runtime::default();
+    struct LongName;
+    impl rsi_meta::LocalContract for LongName {
+        const KEY: &'static str = "local";
+        type Service = ();
+    }
+    impl rsi_meta::LocalEvent for LongName {
+        const KEY: &'static str = "event";
+        type Value = ();
+        type Error = std::convert::Infallible;
+        type Mode = rsi_meta::Emit;
+    }
+
+    let runtime = Runtime::new(RuntimeLimits {
+        payloads: PayloadLimits {
+            maximum_identifier_bytes: 4,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
     let root = runtime.root();
+    assert!(matches!(
+        root.clone().isolate_local_fresh::<LongName>(),
+        Err(MetaError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        root.clone().isolate_event_fresh::<LongName>(),
+        Err(MetaError::InvalidInput(_))
+    ));
     assert!(runtime.shutdown().await.is_complete());
     let resources = runtime.resource_snapshot();
     let revision = runtime.snapshot().revision;
-    let oversized_key = "x".repeat(PayloadLimits::default().maximum_identifier_bytes + 1);
+    let oversized_key = "portable";
+    assert!(matches!(
+        root.clone().isolate_local::<LongName>(LocalIsolationId(1)),
+        Err(MetaError::RuntimeShuttingDown)
+    ));
+    assert!(matches!(
+        root.clone().isolate_event_fresh::<LongName>(),
+        Err(MetaError::RuntimeShuttingDown)
+    ));
 
     assert!(matches!(
         root.clone().isolate("echo", IsolationId(1)),
@@ -101,4 +136,55 @@ async fn completed_shutdown_rejects_context_structural_mutations_before_validati
     ));
     assert_eq!(runtime.resource_snapshot(), resources);
     assert_eq!(runtime.snapshot().revision, revision);
+}
+
+#[tokio::test]
+async fn replacing_a_selection_does_not_charge_the_context_again() {
+    let runtime = Runtime::new(RuntimeLimits {
+        topology: rsi_meta::TopologyLimits {
+            maximum_context_entries: 3,
+            ..Default::default()
+        },
+        payloads: PayloadLimits {
+            maximum_context_bytes: 27,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let baseline = runtime.resource_snapshot();
+    let marker = TypeId::of::<NoopEndpoint>();
+    let original = runtime
+        .root()
+        .isolate("x", IsolationId(1))
+        .unwrap()
+        .isolate_local_type(marker, "x", LocalIsolationId(2))
+        .unwrap();
+    let replaced = original
+        .clone()
+        .isolate("x", IsolationId(4))
+        .unwrap()
+        .isolate_local_type(marker, "x", LocalIsolationId(5))
+        .unwrap();
+    for scope in [original, replaced] {
+        assert!(matches!(
+            scope
+                .clone()
+                .isolate_event_type(marker, "xx", LocalIsolationId(6)),
+            Err(MetaError::PayloadTooLarge { maximum: 27 })
+        ));
+        let full = scope
+            .isolate_event_type(marker, "x", LocalIsolationId(6))
+            .unwrap()
+            .isolate_event_type(marker, "x", LocalIsolationId(7))
+            .unwrap();
+        assert!(matches!(
+            full.isolate("y", IsolationId(8)),
+            Err(MetaError::CapacityExhausted {
+                resource: "context entries"
+            })
+        ));
+    }
+    assert_eq!(runtime.resource_snapshot(), baseline);
+    assert!(runtime.shutdown().await.is_clean());
 }

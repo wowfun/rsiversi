@@ -106,14 +106,7 @@ impl Runtime {
             })?
             + 1;
         let id = LocalSupplyId::new(owner.fiber, owner.generation, token);
-        let slot = LocalSlot {
-            contract: TypeId::of::<C>(),
-            isolation: context
-                .local_isolation
-                .get(&TypeId::of::<C>())
-                .copied()
-                .unwrap_or(LocalIsolationId(0)),
-        };
+        let slot = context.scope.local_slot(TypeId::of::<C>());
         let binding = Arc::new(LocalBinding::new::<C>(
             id,
             owner.fiber,
@@ -132,14 +125,7 @@ impl Runtime {
         &self,
         context: &Context,
     ) -> Option<Arc<C::Service>> {
-        let slot = LocalSlot {
-            contract: TypeId::of::<C>(),
-            isolation: context
-                .local_isolation
-                .get(&TypeId::of::<C>())
-                .copied()
-                .unwrap_or(LocalIsolationId(0)),
-        };
+        let slot = context.scope.local_slot(TypeId::of::<C>());
         let state = self.inner.state.lock().expect("runtime state poisoned");
         if let Some(owner) = context.owner {
             drop(owner.live_in(&state.fibers).ok()?);

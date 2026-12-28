@@ -2,6 +2,12 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+enum LocalKey {
+    Contract(TypeId),
+    Event(TypeId),
+}
+
 impl Context {
     pub(crate) fn ensure_same_authority(&self, other: &Self) -> Result<()> {
         rsi_counters::observe!(Verification);
@@ -71,11 +77,6 @@ impl Context {
 
     /// Consumes this value and selects an explicit isolation for one Local contract.
     pub fn isolate_local<C: LocalContract>(self, isolation: LocalIsolationId) -> Result<Self> {
-        if C::KEY.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "Local contract identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
         self.isolate_local_type(TypeId::of::<C>(), C::KEY, isolation)
     }
 
@@ -85,36 +86,18 @@ impl Context {
     /// [`TypeId`]. The Runtime derives accounting from that exact key. Product plugins should prefer
     /// [`Self::isolate_local`].
     pub fn isolate_local_type(
-        mut self,
+        self,
         contract: TypeId,
         catalog_key: &str,
         isolation: LocalIsolationId,
     ) -> Result<Self> {
-        let _runtime_admission = self.runtime.begin_admission()?;
-        if catalog_key.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "Local contract identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        if !self.local_isolation.contains_key(&contract) {
-            self.entries = self.next_context_entry_count()?;
-            self.encoded_bytes = self.next_context_bytes(
-                catalog_key
-                    .len()
-                    .checked_add(std::mem::size_of::<LocalIsolationId>())
-                    .ok_or(MetaError::PayloadTooLarge {
-                        maximum: self.runtime.inner.limits.payloads.maximum_context_bytes,
-                    })?,
-            )?;
-        }
-        Arc::make_mut(&mut self.local_isolation).insert(contract, isolation);
-        Ok(self)
+        self.select_local(LocalKey::Contract(contract), catalog_key, Some(isolation))
+            .map(|(context, _)| context)
     }
 
     /// Consumes this value and selects a newly allocated Local isolation identity.
     pub fn isolate_local_fresh<C: LocalContract>(self) -> Result<(Self, LocalIsolationId)> {
-        let isolation = self.runtime.next_local_isolation_id()?;
-        Ok((self.isolate_local::<C>(isolation)?, isolation))
+        self.isolate_local_type_fresh(TypeId::of::<C>(), C::KEY)
     }
 
     /// Allocates and selects an isolation for one resolver-validated Local type.
@@ -123,56 +106,29 @@ impl Context {
         contract: TypeId,
         catalog_key: &str,
     ) -> Result<(Self, LocalIsolationId)> {
-        let isolation = self.runtime.next_local_isolation_id()?;
-        Ok((
-            self.isolate_local_type(contract, catalog_key, isolation)?,
-            isolation,
-        ))
+        self.select_local(LocalKey::Contract(contract), catalog_key, None)
     }
 
     /// Consumes this value and selects an explicit isolation for one typed Local event.
     pub fn isolate_event<E: LocalEvent>(self, isolation: LocalIsolationId) -> Result<Self> {
-        if E::KEY.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "Local event identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
         self.isolate_event_type(TypeId::of::<E>(), E::KEY, isolation)
     }
 
     /// Selects an explicit isolation for one resolver-validated Local event type.
     /// The Runtime derives accounting from the exact resolver-owned `catalog_key`.
     pub fn isolate_event_type(
-        mut self,
+        self,
         event: TypeId,
         catalog_key: &str,
         isolation: LocalIsolationId,
     ) -> Result<Self> {
-        let _runtime_admission = self.runtime.begin_admission()?;
-        if catalog_key.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "Local event identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        if !self.event_isolation.contains_key(&event) {
-            self.entries = self.next_context_entry_count()?;
-            self.encoded_bytes = self.next_context_bytes(
-                catalog_key
-                    .len()
-                    .checked_add(std::mem::size_of::<LocalIsolationId>())
-                    .ok_or(MetaError::PayloadTooLarge {
-                        maximum: self.runtime.inner.limits.payloads.maximum_context_bytes,
-                    })?,
-            )?;
-        }
-        Arc::make_mut(&mut self.event_isolation).insert(event, isolation);
-        Ok(self)
+        self.select_local(LocalKey::Event(event), catalog_key, Some(isolation))
+            .map(|(context, _)| context)
     }
 
     /// Consumes this value and selects a newly allocated typed-event isolation.
     pub fn isolate_event_fresh<E: LocalEvent>(self) -> Result<(Self, LocalIsolationId)> {
-        let isolation = self.runtime.next_local_isolation_id()?;
-        Ok((self.isolate_event::<E>(isolation)?, isolation))
+        self.isolate_event_type_fresh(TypeId::of::<E>(), E::KEY)
     }
 
     /// Allocates and selects an isolation for one resolver-validated event type.
@@ -181,11 +137,32 @@ impl Context {
         event: TypeId,
         catalog_key: &str,
     ) -> Result<(Self, LocalIsolationId)> {
-        let isolation = self.runtime.next_local_isolation_id()?;
-        Ok((
-            self.isolate_event_type(event, catalog_key, isolation)?,
+        self.select_local(LocalKey::Event(event), catalog_key, None)
+    }
+
+    fn select_local(
+        mut self,
+        key: LocalKey,
+        catalog_key: &str,
+        isolation: Option<LocalIsolationId>,
+    ) -> Result<(Self, LocalIsolationId)> {
+        let _admission = self.runtime.begin_admission()?;
+        let isolation = match isolation {
+            Some(id) => id,
+            None => self.runtime.next_local_isolation_id()?,
+        };
+        let (lane, marker) = match key {
+            LocalKey::Contract(contract) => (&mut self.scope.local_isolation, contract),
+            LocalKey::Event(event) => (&mut self.scope.event_isolation, event),
+        };
+        self.scope.retained.select(
+            lane,
+            &marker,
             isolation,
-        ))
+            catalog_key.len(),
+            &self.runtime.inner.limits,
+        )?;
+        Ok((self, isolation))
     }
 
     /// Registers one effect-owned synchronous [`crate::Emit`] listener.
@@ -312,21 +289,13 @@ impl Context {
     }
 
     fn isolate_admitted(mut self, service: &str, isolation: IsolationId) -> Result<Self> {
-        self.validate_context_key(service)?;
-        let service = ServiceKey::new(service);
-        if !self.isolation.contains_key(&service) {
-            self.entries = self.next_context_entry_count()?;
-            self.encoded_bytes = self.next_context_bytes(
-                service
-                    .as_str()
-                    .len()
-                    .checked_add(std::mem::size_of::<IsolationId>())
-                    .ok_or(MetaError::PayloadTooLarge {
-                        maximum: self.runtime.inner.limits.payloads.maximum_context_bytes,
-                    })?,
-            )?;
-        }
-        Arc::make_mut(&mut self.isolation).insert(service, isolation);
+        self.scope.retained.select(
+            &mut self.scope.isolation,
+            service,
+            isolation,
+            service.len(),
+            &self.runtime.inner.limits,
+        )?;
         Ok(self)
     }
 
@@ -338,42 +307,6 @@ impl Context {
             self.isolate_admitted(service.as_ref(), isolation)?,
             isolation,
         ))
-    }
-
-    fn validate_context_key(&self, service: &str) -> Result<()> {
-        if service.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "context service identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn next_context_entry_count(&self) -> Result<usize> {
-        let entries = self
-            .entries
-            .checked_add(1)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "context entries",
-            })?;
-        if entries > self.runtime.inner.limits.topology.maximum_context_entries {
-            return Err(MetaError::CapacityExhausted {
-                resource: "context entries",
-            });
-        }
-        Ok(entries)
-    }
-
-    fn next_context_bytes(&self, added: usize) -> Result<usize> {
-        let maximum = self.runtime.inner.limits.payloads.maximum_context_bytes;
-        let bytes = self
-            .encoded_bytes
-            .checked_add(added)
-            .ok_or(MetaError::PayloadTooLarge { maximum })?;
-        if bytes > maximum {
-            return Err(MetaError::PayloadTooLarge { maximum });
-        }
-        Ok(bytes)
     }
 
     /// Prepares and applies a factory as a child of this Context.
@@ -791,12 +724,7 @@ impl Fiber {
             }),
             setup_effect: None,
             child_position: None,
-            isolation: Arc::clone(&self.base_context.isolation),
-            local_isolation: Arc::clone(&self.base_context.local_isolation),
-            event_isolation: Arc::clone(&self.base_context.event_isolation),
-            entries: self.base_context.entries,
-            encoded_bytes: self.base_context.encoded_bytes,
-            trace: self.base_context.trace.clone(),
+            scope: self.base_context.clone(),
         }
     }
 

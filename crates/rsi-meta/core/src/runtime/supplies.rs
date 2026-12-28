@@ -330,7 +330,7 @@ impl Runtime {
         let id = SupplyId::new(owner.fiber, owner.generation, token);
         let slot = ServiceSlot {
             key: key.clone(),
-            isolation: Self::isolation_for(&context.isolation, &key),
+            isolation: context.scope.service_isolation(&key),
         };
         let binding = Arc::new(ProviderBinding {
             supply: id,

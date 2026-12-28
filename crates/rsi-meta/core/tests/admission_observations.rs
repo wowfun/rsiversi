@@ -38,6 +38,19 @@ async fn a_full_runtime_attempts_one_preparation_slot_and_one_fiber_reservation(
     .unwrap();
     let root = runtime.root();
     rsi_counters::snapshot(true);
+    let isolated = root
+        .clone()
+        .isolate("echo", rsi_meta::IsolationId(1))
+        .unwrap();
+    let initial = rsi_counters::snapshot(true)[rsi_counters::Category::Budgets as usize];
+    let _changed = isolated.isolate("echo", rsi_meta::IsolationId(2)).unwrap();
+    let replacement = rsi_counters::snapshot(true)[rsi_counters::Category::Budgets as usize];
+    assert_eq!(
+        (initial, replacement),
+        (3, 1),
+        "only new keys reserve entries and bytes"
+    );
+
     let position = root.child_position().unwrap();
     let selected = root.with_child_position(&position).unwrap();
     let root_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
