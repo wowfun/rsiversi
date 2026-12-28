@@ -136,6 +136,16 @@ export interface WorkspaceItem extends WorkspaceCoordinates {
   environmentRevision: number;
 }
 
+function withSshCaptions(workspaces: WorkspaceItem[], choices?: Map<string, SshTargetChoice>): WorkspaceItem[] {
+  let rows: WorkspaceItem[] | undefined;
+  for (const [index, row] of workspaces.entries()) {
+    if (row.location.kind === "local") continue;
+    const sshName = choices?.get(row.location.target)?.name;
+    if (sshName !== row.sshName) (rows ??= workspaces.slice())[index] = { ...row, sshName };
+  }
+  return rows ?? workspaces;
+}
+
 function orderedWorkspaces(workspaces: WorkspaceItem[], ids: readonly string[]): WorkspaceItem[] {
   const byId = new Map(workspaces.map(item => [item.id, item]));
   const ordered: WorkspaceItem[] = [];
@@ -2006,11 +2016,14 @@ export class WorkbenchController {
 
   #connectionChanged(connected: boolean, signInRequired = false): void {
     const prevConnected = this.store.getSnapshot().connected;
+    const reconnect = connected && !prevConnected && this.#wasDisconnected;
+    if (reconnect) this.#stopSshTargets();
     this.store.setState(s => ({
       ...s,
       connected,
       signInRequired,
       canArchive: connected && s.canArchive,
+      workspaces: reconnect ? withSshCaptions(s.workspaces) : s.workspaces,
       liveSurfaces: connected ? s.liveSurfaces : [],
       workspacePlugins: connected ? s.workspacePlugins : [],
       mountedWorkspacePlugins: connected ? s.mountedWorkspacePlugins : [],
@@ -2034,11 +2047,11 @@ export class WorkbenchController {
       this.attention.connect();
       const { activeSessionId } = this.store.getSnapshot();
       this.#watchWorkspacePlugins();
-      if (this.#wasDisconnected) {
+      if (reconnect) {
         void this.#loadCatalogs();
         for (const side of this.#sideViews) void side.refresh();
       }
-      if (this.#wasDisconnected && activeSessionId) {
+      if (reconnect && activeSessionId) {
         void this.#attachSession(activeSessionId);
         for (const tab of this.#terminals) {
           if (tab.sessionId === activeSessionId) this.#observeTerminal(tab);
@@ -2539,13 +2552,8 @@ export class WorkbenchController {
     if (choices.size > 1 && distinguish(choice => choice.endpoint)) distinguish((_, id) => id);
 
     const state = this.store.getSnapshot();
-    let rows: WorkspaceItem[] | undefined;
-    for (const [index, row] of state.workspaces.entries()) {
-      if (row.location.kind === "local") continue;
-      const sshName = choices.get(row.location.target)?.name;
-      if (sshName !== row.sshName) (rows ??= state.workspaces.slice())[index] = { ...row, sshName };
-    }
-    if (rows) this.store.setState({ ...state, workspaces: rows });
+    const workspaces = withSshCaptions(state.workspaces, choices);
+    if (workspaces !== state.workspaces) this.store.setState({ ...state, workspaces });
     return choices;
   }
 

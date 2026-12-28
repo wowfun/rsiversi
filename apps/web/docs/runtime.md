@@ -558,7 +558,11 @@ access was withdrawn, keep the picker open and prompt the operator to
 choose again. In HTTP-only mode a finite listing supplies the same
 initial data. A pending listing keeps local additions, removals, edits
 and the complete manual order accepted during that read. SSH captions
-cannot replace the name or folder set in the reply. Losing a registration
+cannot replace the name or folder set in the reply. Within one connection,
+workspace rows sharing a target reuse its display name. On reconnect,
+retire previous captions and pending lookups. If the new inventory includes
+SSH workspaces, share the fresh target lookup with the directory picker.
+Show the target ID while names are unavailable. Losing a registration
 removes the group while preserving its
 conversations and any draft for the selected conversation.
 

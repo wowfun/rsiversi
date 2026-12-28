@@ -535,9 +535,10 @@ test("the HTTP fallback keeps a confirmed manual move without losing a peer edit
   } finally { controller.dispose(); }
 });
 
-function pendingSshCatalog() {
+function pendingSshCatalog(connected = true) {
   const calls = [];
-  const peer = reconnectingWorkbench(true,(op,signal) => {
+  const peer = reconnectingWorkbench(connected,(op,signal) => {
+    if (op === "workspace/list") return {records:[sshBuild]};
     if (op !== "ssh-targets/catalog") throw Error(op);
     const request = Promise.withResolvers();
     calls.push({...request,signal});
@@ -545,6 +546,53 @@ function pendingSshCatalog() {
   });
   return {calls,peer,controller:peer.controller};
 }
+
+test("a new connection refreshes SSH captions for the same target and only if it remains visible", async () => {
+  const {calls,peer,controller} = pendingSshCatalog();
+  const name = () => controller.store.getSnapshot().workspaces[0]?.sshName;
+  try {
+    await publishFirstInventory(peer,[sshBuild]);
+    calls[0].resolve(buildCatalog("Previous"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(name(),"Previous");
+    peer.connect(false);
+    peer.connect(true);
+    assert.equal(calls.length,1);
+    peer.workspaces([sshBuild]);
+    peer.sessions();
+    assert.equal(name(),undefined);
+    assert.equal(calls.length,2);
+    const picker = controller.sshDirectoryTargets(new AbortController().signal);
+    assert.equal(calls.length,2);
+    calls[1].resolve(buildCatalog("Renamed"));
+    await picker;
+    peer.workspaces([{...sshBuild,name:"Docs"}]);
+    assert.equal(name(),"Renamed");
+    peer.connect(false);
+    peer.connect(true);
+    peer.workspaces([localRegistration("local")]);
+    peer.sessions();
+    assert.equal(calls.length,2);
+  } finally { controller.dispose(); }
+});
+
+test("a delayed HTTP caption lookup cannot rename a target on the new connection", async () => {
+  const {calls,peer,controller} = pendingSshCatalog(false);
+  try {
+    await controller.initialize();
+    assert.equal(calls.length,1);
+    peer.connect(true);
+    peer.workspaces([sshBuild]);
+    peer.sessions();
+    assert.equal(calls[0].signal.aborted,true);
+    assert.equal(calls.length,2);
+    calls[1].resolve(buildCatalog("Current"));
+    await new Promise(resolve => setImmediate(resolve));
+    calls[0].resolve(buildCatalog("Superseded"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(controller.store.getSnapshot().workspaces[0].sshName,"Current");
+  } finally { controller.dispose(); }
+});
 
 test("pending SSH captions serve repeat inventories and the picker, and retire on grant loss", async () => {
   const {calls,peer,controller} = pendingSshCatalog();
