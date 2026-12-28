@@ -28,7 +28,11 @@ in its own language. The ordinary first-prompt label remains available during
 generation. Disabling Navigation skips titles and leaves the other selectors
 available. The title request contains up to 4 KiB of human text, no tools,
 attachments, working directory, previous transcript or hidden reasoning.
-It runs off the conversation path with a 60-second deadline. Only a valid
+Frame the text as a single JSON string after an explicit request for a title
+in the message's original language. The model should name the topic without
+translating or answering the message. A language mismatch does not trigger a
+second model call. The request runs off the conversation path with a
+60-second deadline. Only a valid
 [language stream](../../rsi-ai/protocol/README.md) ending at a normal stop
 is eligible. The reader joins visible text in block order, retaining up to
 256 bytes and discarding reasoning. Tool calls, late errors and multiline
