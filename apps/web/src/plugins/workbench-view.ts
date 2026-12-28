@@ -90,7 +90,7 @@ import { createContextMenu } from "../primitives/context-menu.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
-import { distinctPathStart } from "../primitives/path-label.ts";
+import { fileOptionStart } from "../primitives/path-label.ts";
 import { bindFloatGrip, createPanelDrag, createSplitDivider, createWidthDivider } from "../primitives/inspector-divider.ts";
 import { createVirtualList, nearListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
@@ -4927,17 +4927,7 @@ export function mountWorkbenchApp(
         const {path} = file;
         const previous = "previous_path" in file && file.previous_path;
         const counts = "added" in file && (!previous || file.added || file.removed) ? ` (+${file.added} -${file.removed})` : "";
-        const filename = path.lastIndexOf("/") + 1;
-        let start = filename;
-        if (filename) {
-          const leaf = path.slice(filename);
-          const suffix = "/" + leaf;
-          for (const peer of options) {
-            if (peer.path === path || (peer.path !== leaf && !peer.path.endsWith(suffix))) continue;
-            start = Math.min(start, distinctPathStart(path, peer.path, filename));
-            if (!start) break;
-          }
-        }
+        const start = fileOptionStart(path, options);
         const opt = doc.createElement("option");
         opt.value = opt.title = path;
         const directory = start ? " · " + path.slice(0, start) : "";

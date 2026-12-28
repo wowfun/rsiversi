@@ -884,7 +884,8 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     const links = await page.evaluate(async () => {
       const {packDocument} = await import("/document/assets/plugins/document-preview.js");
       const html = '<link rel="stylesheet" href="local.js"><script src="local.css"></script>' +
-        '<link rel="STYLESHEET" href="local.css"><script src="local.js"></script><script src="local.js"></script>';
+        '<link rel="STYLESHEET" href="local.css"><link rel="stylesheet" href="local.css?v=2">' +
+        '<script src="local.js"></script><script src="local.js"></script>';
       const reads = [];
       const bytes = new TextEncoder().encode(html);
       const owner = document.implementation.createHTMLDocument();
@@ -906,19 +907,21 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       // Real panes can transfer, and thereby detach, the source bytes to the viewer.
       structuredClone(bytes,{transfer:[bytes.buffer]});
       const initial = {templates,reads:reads.length};
-      await new Promise(resolve => {
+      const {data} = await new Promise(resolve => {
         linked.onmessage = resolve;
         linked.postMessage({path:"undeclared.js"});
         linked.postMessage(null);
       });
       linked.close();
       retired.close();
-      return {initial,templates,reads};
+      return {initial,templates,reads,shared:data.has("local.css") && data.get("local.css") === data.get("local.css?v=2")};
     });
     await page.setContent('<iframe sandbox="allow-scripts" src="/preview-local.html"></iframe>');
     await page.evaluate(locale => {
       window.__TAURI_INTERNALS__ = {invoke(){ throw Error("Native IPC must be inaccessible"); }};
       const html = '<h1>Quarterly</h1><link rel="STYLESHEET" href="local.css"><script src="local.js"></script>' +
+        '<link rel="stylesheet" href="assets/light/theme.css"><link rel="stylesheet" href="assets/light/theme.css?v=2">' +
+        '<link rel="stylesheet" href="assets/dark/theme.css">' +
         '<script type="module" src="local.js"></script>' +
         '<script>document.querySelector("h1").textContent = window.local; ' +
         'fetch("/blocked-by-preview").catch(()=>document.body.dataset.blocked="true");</script>' +
@@ -929,9 +932,12 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       port1.onmessage = ({data}) => {
         if (data !== null) throw Error("Preview cannot request a path");
         window.activations++;
+        const light = {kind:"stylesheet",data:"p{color:navy}"};
         window.reply = () => port1.postMessage(new Map([
           ["local.js",{kind:"script",data:'window.local="Executed";'}],
           ["local.css",{kind:"stylesheet",data:"h1{color:rgb(11,93,83)}"}],
+          ["assets/light/theme.css",light],["assets/light/theme.css?v=2",light],
+          ["assets/dark/theme.css",{kind:"stylesheet",data:"p{color:white}"}],
         ]));
       };
       document.querySelector("iframe").contentWindow.postMessage({
@@ -958,16 +964,6 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await controls.first().click();
     await staticTitle.waitFor();
     await page.evaluate(() => window.reply());
-    await controls.nth(2).click();
-    const linked = outer.locator(".linked-source");
-    const colored = kind => outer.locator("pre").evaluate((pre,kind) =>
-      Array.from(CSS.highlights.get("rsi-tok-" + kind) ?? []).some(range => pre.contains(range.startContainer)), kind);
-    await linked.selectOption("local.css");
-    assert(await colored("num"), "The linked stylesheet uses CSS colors");
-    await linked.selectOption("local.js");
-    assert(await colored("str"), "The linked script uses JavaScript colors");
-    await linked.selectOption("");
-    assert.equal(await outer.locator("iframe").count(),0);
     await controls.nth(1).click();
     const title = inner.getByRole("heading",{name:"Executed"});
     await title.waitFor();
@@ -976,7 +972,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       links, color:await title.evaluate(el=>getComputedStyle(el).color),
       modules:await inner.locator('script[type="module"]').count(),
     },{
-      links:{initial:{templates:0,reads:0},templates:1,reads:["docs/local.css","docs/local.js"]},
+      links:{initial:{templates:0,reads:0},templates:1,reads:["docs/local.css","docs/local.js"],shared:true},
       color:"rgb(11, 93, 83)",modules:0,
     });
     assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"allow-scripts");
@@ -989,8 +985,30 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     };
     assert.equal(await title.evaluate(refused),true);
     assert.equal(await outer.locator("body").evaluate(refused),true);
-    await outer.locator(".preview-bar button").nth(2).click();
-    await outer.locator("pre").waitFor();
+    const linked = outer.locator(".linked-source");
+    assert.equal(await linked.count(),0,"Preview does not build a hidden source picker");
+    await controls.nth(2).click();
+    await linked.waitFor();
+    assert(await linked.evaluate(el => {
+      const find = el.closest(".preview-bar")?.querySelector("button[aria-expanded]");
+      if (!find) return false;
+      const picker = el.getBoundingClientRect(), button = find.getBoundingClientRect();
+      return picker.right <= button.left && button.top < picker.bottom && button.bottom > picker.top;
+    }), "Keep the source file picker and Find together in a narrow viewer");
+    assert.equal(await linked.getAttribute("aria-label"),locale === "en" ? "Source file" : "源码文件");
+    assert.deepEqual(await linked.locator("option").allTextContents(),
+      ["report.html","local.js","local.css","light/theme.css","dark/theme.css"]);
+    await linked.selectOption("assets/dark/theme.css");
+    assert.equal(await linked.getAttribute("title"),"assets/dark/theme.css");
+    assert.equal(await outer.locator("pre").textContent(),"p{color:white}");
+    const colored = kind => outer.locator("pre").evaluate((pre,kind) =>
+      Array.from(CSS.highlights.get("rsi-tok-" + kind) ?? []).some(range => pre.contains(range.startContainer)), kind);
+    await linked.selectOption("local.css");
+    assert(await colored("num"), "The linked stylesheet uses CSS colors");
+    await linked.selectOption("local.js");
+    assert(await colored("str"), "The linked script uses JavaScript colors");
+    await linked.selectOption("");
+    assert.equal(await linked.getAttribute("title"),"report.html");
     assert.equal(await outer.locator("iframe").count(),0);
     assert.match(await outer.locator("pre").evaluate(el => getComputedStyle(el).fontFamily),/monospace/);
     const find = outer.getByRole("button",{name:locale==="en" ? "Find in file" : "在文件中查找"});

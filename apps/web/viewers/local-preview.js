@@ -1,6 +1,7 @@
 import {fitWidthZoom,orientedSize,paintPage,quarterTurn} from "./pdf-raster.js";
 import {MAX_SHEET_CELLS} from "./workbook-layout.js";
 import {mountSource} from "./source-view.js";
+import {fileOptionStart} from "../src/primitives/path-label.ts";
 import {createCodeHighlights, languageFromPath as langFromName} from "../src/primitives/syntax-highlight.ts";
 
 const labels = {
@@ -28,6 +29,7 @@ const labels = {
     ...(__RSI_PREVIEW_FRAME__ ? {
       timeout: "The document took too long to open.",
       staticSafe: "Static safe",
+      sourceFile: "Source file",
       preview: "Preview",
       scripted: "Run local scripts in an isolated preview",
     } : {
@@ -69,6 +71,7 @@ const labels = {
     ...(__RSI_PREVIEW_FRAME__ ? {
       timeout: "打开文档超时。",
       staticSafe: "安全静态",
+      sourceFile: "源码文件",
       preview: "预览",
       scripted: "在独立预览中运行本地脚本",
     } : {
@@ -172,16 +175,26 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
         linked.close();
         linked = undefined;
         assets = data;
-        if (assets?.size) {
-          file = node("select","linked-source");
-          file.setAttribute("aria-label",strings.source);
-          file.add(new Option(name,""));
-          for (const key of assets.keys()) file.add(new Option(key,key));
-          file.addEventListener("change",() => render());
-          file.hidden = mode !== "source";
-          shell.append(file);
-        }
         if (mode === "preview") render();
+        else if (mode === "source") showSourceFile();
+      }
+
+      function showSourceFile() {
+        if (!assets?.size) return;
+        if (!file) {
+          // Multiple references to a single file share the same transferred asset.
+          const paths = new Map();
+          for (const [path,asset] of assets) if (!paths.has(asset)) paths.set(asset,path);
+          file = node("select","linked-source");
+          file.setAttribute("aria-label",strings.sourceFile);
+          file.add(new Option(name,""));
+          for (const path of paths.values()) {
+            file.add(new Option(path.slice(fileOptionStart(path,paths.values())),path));
+          }
+          file.addEventListener("change",() => render());
+          bar.querySelector('[aria-pressed="true"]').after(file);
+        }
+        file.title = file.value || name;
       }
 
       function render(line) {
@@ -199,6 +212,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
         }
         if (file) file.hidden = mode !== "source";
         if (mode === "source") {
+          showSourceFile();
           const source = assets?.get(file?.value);
           const language = !source ? "html" : source.kind === "script" ? "js" : "css";
           sourceView = mountSource(stage,source?.data ?? text,language,

@@ -294,10 +294,18 @@ in-document previews inside `.rsi-file-viewer` alongside opaque-origin
 layer, `0°/90°/180°/270°` rotation, `ZoomControls`), `.xlsx`/`.xls`/`.csv`/`.tsv`
 (cell styles, formula notice, worksheet switcher, zoom), `.docx`/`.pptx` paginated
 OOXML preview, Markdown (`Rendered | Source` toggle + YAML Frontmatter table),
-Sandboxed HTML (`Preview | Static Safe | Source` inside `/preview-local.html`), Image/SVG (`<img>` Blob URL +
+Sandboxed HTML (`Static safe | Preview | Source` inside `/preview-local.html`), Image/SVG (`<img>` Blob URL +
 `25%–400%` `ZoomControls` + grab/grabbing pan), and syntax-highlighted Code &
 `Unified | Split` Diff with non-copied line numbers (also available in the Review
-pane). Code and diff use nine syntax categories with GitHub light and dark
+pane).
+
+When an HTML document has linked source files, put the Source file
+picker next to the mode and Find controls. Wrap it with them in narrow
+panes. Offer the document and one choice per loaded file. Use the same
+distinguishing filenames as Review and keep the full link spelling in
+the selected value and tooltip.
+
+Code and diff use nine syntax categories with GitHub light and dark
 palettes. Find offers case, whole-word and regular-expression matches and
 reports 10,000+ for larger sets. In a source file, keep Previous and Next
 disabled until a match exists. Enter and Shift+Enter preserve an invalid
