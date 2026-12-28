@@ -109,15 +109,15 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     statistics.update(view.targetSessionId, meter?.summary ?? null,
       controller.preferences.displayStore.getSnapshot().performance_usage);
   }
-  function refreshMeter(visible:boolean) {
-    if (!visible) {
-      if (reading) {
-        reading.abort();
-        reading = undefined;
-        terminal = undefined;
-      }
-      return;
+  function pause() {
+    if (picker) menu.hidePopover();
+    if (reading) {
+      reading.abort();
+      reading = undefined;
+      terminal = undefined;
     }
+  }
+  function refreshMeter() {
     const {lastTerminalTurn,activeSessionRunning} = view.store.getSnapshot();
     const settled = lastTerminalTurn ?? null;
     if (activeSessionRunning || form.hidden || terminal === settled) return;
@@ -229,7 +229,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   function takeOver(active:boolean, header:HTMLElement) {
     if (form.hidden === active) return;
     if (active) {
-      if (picker) menu.hidePopover();
+      pause();
       statistics.release(form);
       header.append(cancel);
     } else right.prepend(cancel);
@@ -240,7 +240,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   showReadings();
   syncStop();
   render();
-  return {form, input, takeOver, render, syncStop, syncArchive, refreshMeter, showReadings, dispose() {
+  return {form, input, takeOver, render, syncStop, syncArchive, refreshMeter, showReadings, pause, dispose() {
     reading?.abort();
     statistics.release(form);
     unwatchMedia();
@@ -330,13 +330,8 @@ function mountHistory(
   size.observe(body);
   size.observe(scroll);
   size.observe(live);
-  let visible = false;
-  const visibility = new IntersectionObserver(entries => {
-    visible = entries[entries.length-1]!.isIntersecting;
-    if (!visible) statistics.release(region);
-    composer?.refreshMeter(visible);
-  });
-  visibility.observe(region);
+  let visible: boolean | undefined;
+  let preferences = controller.preferences.displayStore.getSnapshot();
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
   type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail};
   let rows = new Map<string, ChatRow>();
@@ -395,7 +390,7 @@ function mountHistory(
 
   function renderHistory() {
     const {entries, inheritedEntries, activeSessionRunning} = view.store.getSnapshot();
-    const pref = controller.preferences.displayStore.getSnapshot();
+    const pref = preferences;
     const turns = assembleConversationTurns(entries, previous?.entries, false, false);
     const detailed = pref.performance_usage === "detailed";
     const projection = projectFoldedChatItems(turns, {
@@ -470,12 +465,18 @@ function mountHistory(
     header.hidden = hide;
     if (restore) body.focus({preventScroll:true});
   }
-  function render() {
+  function render(revealing = false) {
+    // An eager tab still prepares its first history page.
+    if (!visible && previous?.historyLoaded) return;
     const snap = view.store.getSnapshot();
+    const display = controller.preferences.displayStore.getSnapshot();
+    const displayChanged = display !== preferences;
+    preferences = display;
     const {historyLoaded, loadingEarlierHistory, entries, liveEntries, lastError} = snap;
     const changed = entries !== previous?.entries || snap.inheritedEntries !== previous.inheritedEntries ||
       snap.activeSessionRunning !== previous.activeSessionRunning;
-    if (changed) renderHistory();
+    if (changed || displayChanged) renderHistory();
+    if (displayChanged) composer?.showReadings();
     if (liveEntries !== previous?.liveEntries) {
       live.textContent = liveEntries.length > 1 ? liveEntries.map(entry => entry.text || entry.reasoning).join("\n")
         : liveEntries[0]?.text || liveEntries[0]?.reasoning || "";
@@ -509,9 +510,9 @@ function mountHistory(
       if (asking && editing) interactions.querySelector<HTMLFormElement>("form[data-question-id]")?.focus({preventScroll:true});
       else if (!asking && answering) composer.input.focus({preventScroll:true});
     }
-    if (visible && (questionsChanged || snap.lastTerminalTurn !== previous?.lastTerminalTurn ||
+    if (visible && (revealing || questionsChanged || snap.lastTerminalTurn !== previous?.lastTerminalTurn ||
         snap.activeSessionRunning !== previous?.activeSessionRunning || historyLoaded !== previous?.historyLoaded)) {
-      composer?.refreshMeter(true);
+      composer?.refreshMeter();
     }
     const message = lastError ?? (historyLoaded && !rows.size && !liveEntries.length ? t("childChat.empty") : "");
     if (notice.textContent !== message) {
@@ -521,21 +522,26 @@ function mountHistory(
     previous = snap;
   }
   const unsubscribe = view.store.subscribe(render);
-  const unsubscribeDisplay = controller.preferences.displayStore.subscribe(() => {
-    renderHistory();
-    composer?.showReadings();
-  });
+  const unsubscribeDisplay = controller.preferences.displayStore.subscribe(render);
   const unsubscribeOwner = controller.hostOwner.subscribe(() => {
     composer?.syncStop();
     if (view.store.getSnapshot().archivedBy) composer?.syncArchive();
     cards.render(true);
   });
-  render();
-  return {updateHeader, dispose() {
+  function setVisible(shown: boolean) {
+    if (visible === shown) return;
+    visible = shown;
+    if (!previous || shown) render(shown);
+    cards.setVisible(shown);
+    if (!shown) {
+      statistics.release(region);
+      composer?.pause();
+    }
+  }
+  return {updateHeader, setVisible, dispose() {
     unsubscribe();
     unsubscribeDisplay();
     unsubscribeOwner();
-    visibility.disconnect();
     size.disconnect();
     composer?.dispose();
     composer = undefined;
@@ -594,7 +600,7 @@ export function createSideChat(
     const primary = controller.store.getSnapshot().activeSessionId;
     if (!records.has(id)) {
       const tab = dock.store.getSnapshot().chatTabs.find(item => item.id === id);
-      if (!tab) return () => {};
+      if (!tab) return;
       records.set(id, {view: controller.openSessionView(tab.parentId, id)});
     }
     const record = records.get(id)!;
@@ -618,7 +624,7 @@ export function createSideChat(
       };
       record.syncTabs(openChatIds());
     }
-    return () => {
+    return {setVisible: history.setVisible, dispose() {
       delete record.syncTabs;
       history.dispose();
       if (records.get(id)?.view !== view) return;
@@ -627,7 +633,7 @@ export function createSideChat(
         retained.add(id);
         if (retained.size > 6) release(retained.values().next().value!);
       }
-    };
+    }};
   }
   function openChatIds() {
     const ids = new Set<string>();

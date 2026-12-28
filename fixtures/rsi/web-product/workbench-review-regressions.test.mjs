@@ -2909,6 +2909,7 @@ Object.assign(window.__E2E__, {
     await checkSideRootQuestion(context,serverOrigin,locale);
     await checkReopenChildSplit(context, serverOrigin, locale);
     await checkSideMeterVisibility(context, serverOrigin);
+    await checkPausedSideChat(context, serverOrigin);
     await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
     await checkSelectionGuide(context, serverOrigin, locale);
@@ -22522,6 +22523,93 @@ async function checkSideMeterVisibility(context, origin) {
     await history.waitFor();
     await page.setViewportSize({width:1440,height:720});
     assert.equal(await settledTop(),320,"a reader away from the end keeps their position");
+  } finally { await page.close(); }
+}
+
+async function checkPausedSideChat(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.clock.install();
+    await openWorkbench(page,origin);
+    const target = 'usage-fixture';
+    await page.evaluate(id => {
+      const {controller,app} = window.__E2E__;
+      controller.setup.store.setState(s => ({...s,configuredModels:[{deployment:"lab",model:"fast"}]}));
+      app.dock.openChatTab({id,title:"Usage"});
+    },target);
+    const pane = page.locator('[data-sidebar-chat="usage-fixture"]');
+    const input = pane.locator(".rsi-child-composer textarea");
+    await input.fill("Keep this draft");
+    await pane.locator('[data-composer-stat=usage] button').waitFor();
+    await pane.locator(".rsi-child-model-trigger").click();
+    await pane.locator(".rsi-child-model-menu:popover-open").waitFor();
+    const {countdown,...paint} = await pane.evaluate(async (region, target) => {
+      const {streams,app:{dock}} = window.__E2E__;
+      const stream = [...streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") &&
+        s.req.target === target && s.req.input.sources === 7);
+      const send = (source,body) => stream.handlers.onItem({source,target,body},new Uint8Array());
+      window.__E2E__.ask = questions => send("interactions",{questions,approvals:[]});
+      const turn_id = "follow-up";
+      const history = region.querySelector(".rsi-child-history");
+      const input = region.querySelector("textarea");
+      const show = () => dock.selectRightTab({kind:"chat",id:target});
+      const hide = () => dock.selectRightTab({kind:"builtin",tab:"guide"});
+      const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+
+      hide();
+      const pickerClosed = !region.querySelector(".rsi-child-model-menu:popover-open");
+      let mutations = 0;
+      const observer = new MutationObserver(records => mutations += records.length);
+      observer.observe(history, {childList:true,subtree:true,characterData:true});
+      send("history",{kind:"fact",fact:{seq:17,body:{type:"message_turn_accepted",turn_id}}});
+      send("history",{kind:"fact",fact:{seq:18,body:{type:"input_message_claimed",turn_id,
+        source:{type:"human",message_id:"message3"},content:[{type:"text",text:"Date of release?"}]}}});
+      for (const [index,text] of ["Release"," on"," Friday"].entries()) {
+        send("model",{session_id:target,turn_id,effect_id:"reply",purpose:"conversation",
+          revision:index+1,after_seq:index ? undefined : 18,offset:index,count:1,index:0,
+          events:index+1,encoded_bytes:512+index*128,status:{state:"streaming"},
+          records:[{k:"text",i:0,t0:index,s:[text]}]});
+        await nextFrame();
+      }
+      await nextFrame();
+      observer.disconnect();
+      show();
+      const result = {mutations,pickerClosed,latest:history.querySelector(".rsi-child-live").textContent,
+        message:history.textContent.includes("Date of release?"),same:region.querySelector("textarea")===input,
+        draft:input.value};
+
+      const request = {id:"hidden-question",session_id:target,turn_id,questions:[
+        {id:"scope",prompt:"Include release notes?",multi_select:false,options:["Yes","No"]},
+      ]};
+      window.__E2E__.ask([{request,deadline_ms:Date.now()+30000}]);
+      result.countdown = region.querySelector('[role="timer"]').textContent;
+      hide();
+      result.sameStream = [...streams.values()].includes(stream);
+      return result;
+    },target);
+    assert.deepEqual(paint,{mutations:0,pickerClosed:true,latest:"Release on Friday",message:true,
+      same:true,draft:"Keep this draft",sameStream:true});
+
+    await page.clock.fastForward(10_000);
+    const timer = pane.locator('[role="timer"]');
+    assert.equal(await timer.textContent(),countdown,"a hidden question has no active countdown");
+    const refreshed = await timer.evaluate((el,id) => {
+      const {app:{dock},ask} = window.__E2E__;
+      dock.selectRightTab({kind:"chat",id});
+      const current = el.textContent;
+      dock.selectRightTab({kind:"builtin",tab:"guide"});
+      ask([]);
+      dock.selectRightTab({kind:"chat",id});
+      return current;
+    },target);
+    assert.notEqual(refreshed,countdown,"showing the tab synchronously refreshes the remaining time");
+    assert.equal(await pane.locator("form[data-question-id]").count(),0);
+    assert(await input.isVisible());
+    assert.equal(await input.inputValue(),"Keep this draft");
+    await page.evaluate(id => window.__E2E__.app.dock.closeChatTabs(id),target);
+    await pane.waitFor({state:"detached"});
+    assert(await page.evaluate(id => ![...window.__E2E__.streams.values()].some(s => s.req?.target===id),target));
   } finally { await page.close(); }
 }
 

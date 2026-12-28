@@ -720,18 +720,6 @@ export function mountWorkbenchApp(
       if (!dock.store.getSnapshot().chatTabs.length) return;
       dock.closeChatTabs(id);
     },
-    mountPane(host: HTMLElement, id: string): () => void {
-      if (realSideChat) return realSideChat.mountPane(host, id);
-      let cancelled = false;
-      let disposeInner: (() => void) | undefined;
-      void ensureSideChat().then(cc => {
-        if (!cancelled && cc && host.isConnected) disposeInner = cc.mountPane(host, id);
-      });
-      return () => {
-        cancelled = true;
-        disposeInner?.();
-      };
-    },
   };
   const sessionPanel = createSessionPanel({
     doc,
@@ -4552,6 +4540,7 @@ export function mountWorkbenchApp(
   interface PaneControls {
     tab: "guide" | "files" | "tasks" | "terminal" | "document" | "chat" | "plugin" | "browser" | "review";
     reveal?: () => void;
+    setVisible?: (shown: boolean) => void;
     readonly statusButton?: HTMLButtonElement;
     openFile?: (line?: number) => void;
     focusAddress?: () => void;
@@ -5358,6 +5347,7 @@ export function mountWorkbenchApp(
       content.removeAttribute("aria-label");
       element.removeAttribute("style");
     }
+    host.controls?.setVisible?.(!element.hidden);
     const status = host.controls?.statusButton;
     if (status) {
       const header = primary ? dockTabs?.header : secondary ? secondaryHeader?.header : host.floating;
@@ -5440,10 +5430,17 @@ export function mountWorkbenchApp(
     }
 
     if (dockState.rightTab.kind === "chat") {
-      entryHost.controls = {
-        tab: "chat",
-        dispose: sideChat.mountPane(content, dockState.rightTab.id),
+      const {id} = dockState.rightTab;
+      const mount = (chat: ReturnType<typeof createSideChat>) => {
+        const pane = chat.mountPane(content, id);
+        if (pane) entryHost.controls = {tab:"chat", ...pane};
       };
+      if (realSideChat) mount(realSideChat);
+      else void ensureSideChat().then(chat => {
+        if (!chat || !content.isConnected || entryHost.content !== content) return;
+        mount(chat);
+        entryHost.controls?.setVisible?.(!entryHost.element.hidden);
+      });
       return content;
     }
 

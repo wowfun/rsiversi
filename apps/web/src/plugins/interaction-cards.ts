@@ -438,6 +438,7 @@ export function createInteractionCards(
   const doc = zone.ownerDocument;
   let previous = new Map<string, Card>();
   let timer:number | undefined;
+  let visible = true;
 
   function countdown(card:Card, deadline:number | null, hold:()=>Promise<void>) {
     if (deadline == null) {
@@ -471,6 +472,7 @@ export function createInteractionCards(
   }
 
   function tick() {
+    if (!visible || !previous.size) return;
     const now = Date.now();
     let running = false;
     for (const {wait} of previous.values()) {
@@ -480,7 +482,8 @@ export function createInteractionCards(
       if (wait.remaining.textContent !== text) wait.remaining.textContent = text;
       running ||= seconds > 0;
     }
-    if (running && timer === undefined) timer = doc.defaultView?.setTimeout(() => {
+    if (!running) stopCountdown();
+    else if (timer === undefined) timer = doc.defaultView?.setTimeout(() => {
       timer = undefined;
       tick();
     },1000);
@@ -503,9 +506,14 @@ export function createInteractionCards(
     card.outlet?.dispose();
   }
 
-  function clear() {
+  function stopCountdown() {
+    if (timer === undefined) return;
     doc.defaultView?.clearTimeout(timer);
     timer = undefined;
+  }
+
+  function clear() {
+    stopCountdown();
     for (const card of previous.values()) retire(card);
     previous.clear();
     zone.hidden = true;
@@ -612,5 +620,10 @@ export function createInteractionCards(
     tick();
     return next.values().next().value?.requestKey;
   }
-  return {render, dispose:clear};
+  return {render, dispose:clear, setVisible(shown:boolean) {
+    if (visible === shown) return;
+    visible = shown;
+    if (shown) tick();
+    else stopCountdown();
+  }};
 }
