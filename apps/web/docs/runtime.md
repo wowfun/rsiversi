@@ -728,8 +728,10 @@ revision. Resolve images from the rendered Markdown tree using the
 workspace image reader. Changing to Source, replacing the revision or
 retiring the viewer cancels pending image reads. Reuse completed images
 only within that document. Direct HTML dependencies are limited to local stylesheets and
-classic JavaScript sources. A base URL disables collection. Static Safe
-reads no linked files. The pane identifies eligible targets in the selected
+classic JavaScript sources. Check the relation, script type and matching
+file extension before deduplicating references. An ineligible element
+cannot suppress a later valid one. A base URL disables collection.
+Static Safe reads no linked files. The pane identifies eligible targets in the selected
 HTML and gives the opaque renderer one activation port for that fixed set.
 Selecting Preview or Source starts those reads once. The port accepts no
 path or other input. Replacing the document cancels pending reads and

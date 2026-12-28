@@ -5,6 +5,7 @@ import { mountPresentations } from "./presentations.ts";
 import { createBoundedPreviewTask, type BoundedPreviewTask, type WorkspaceFileSelection } from "../kernel/dockkit.ts";
 import { fileExtension } from "../primitives/file-type-icon.ts";
 import { relativeAsset, workspacePathHex } from "../features/files/file-path.ts";
+import { linkedHtmlReference } from "../features/files/html-link.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 
 function viewerKind(extension: string) {
@@ -114,14 +115,8 @@ function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
   template.innerHTML = source;
   if (template.content.querySelector("base[href]")) return;
   for (const el of template.content.querySelectorAll("link[href],script[src]")) {
-    if (el.localName === "script") {
-      const type = el.getAttribute("type")?.trim().toLowerCase();
-      if (!type || type === "text/javascript" || type === "application/javascript") {
-        yield [el.getAttribute("src")!,"script"];
-      }
-    } else if (el.getAttribute("rel")?.toLowerCase().split(/\s+/).includes("stylesheet")) {
-      yield [el.getAttribute("href")!,"stylesheet"];
-    }
+    const reference = linkedHtmlReference(el);
+    if (reference) yield [reference, el.localName === "script" ? "script" : "stylesheet"];
   }
 }
 
@@ -130,9 +125,9 @@ function assetTargets(base:string, references:Iterable<[string,AssetKind]>) {
   const seenRefs = new Set<string>();
   for (const [reference, type] of references) {
     if (seenRefs.has(reference)) continue;
-    seenRefs.add(reference);
     const path = relativeAsset(base, reference);
     if (!path || (type === "script" && !/\.js$/i.test(path)) || (type === "stylesheet" && !/\.css$/i.test(path))) continue;
+    seenRefs.add(reference);
     let entry = targets.get(path);
     if (!entry) {
       if (targets.size >= 64) break;

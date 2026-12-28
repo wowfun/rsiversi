@@ -987,8 +987,11 @@ and enforce the complete client composition contract:
     Styles and data images may render. Preview is an explicit choice which
     replaces that child with an opaque `sandbox="allow-scripts"` document.
     It can run inline code and classic scripts collected alongside local
-    stylesheets by the [owning pane](runtime.md). Neither child receives
-    native bindings, network, form, worker, popup or navigation permissions.
+    stylesheets by the [owning pane](runtime.md). Match the stylesheet
+    relation without regard to case. Only classic script elements can
+    consume a linked script, even when a module names the same path.
+    Neither child receives native bindings, network, form, worker, popup
+    or navigation permissions.
     Changing mode discards the previous child. Source shows the original text
     and directly referenced scripts and stylesheets.
     Only Preview and Source use the finite linked bundle. The renderer

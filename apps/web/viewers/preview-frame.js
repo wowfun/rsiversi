@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import {linkedHtmlReference} from "../src/features/files/html-link.ts";
 import {createLocalPreviewRenderer} from "./local-preview.js";
 
 function packedHtml(text, assets, scripted) {
@@ -19,11 +20,12 @@ function packedHtml(text, assets, scripted) {
   for (const el of fragment.querySelectorAll(excluded.join(","))) el.remove();
   for (const el of fragment.querySelectorAll("link,script[src]")) {
     const script = el.localName === "script";
-    const asset = assets?.get(el.getAttribute(script ? "src" : "href"));
+    const reference = linkedHtmlReference(el);
+    const asset = reference && assets?.get(reference);
     if (script && asset?.kind === "script") {
       el.removeAttribute("src");
       el.textContent = asset.data.replace(/<\/script/gi,"<\\/script");
-    } else if (!script && asset?.kind === "stylesheet" && el.relList.contains("stylesheet")) {
+    } else if (!script && asset?.kind === "stylesheet") {
       const sheet = document.createElement("style");
       sheet.textContent = asset.data.replace(/<\/style/gi,"<\\/style");
       if (el.media) sheet.media = el.media;

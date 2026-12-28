@@ -583,10 +583,29 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     });
     await page.route("**/blocked-by-preview",route => { network++; return route.abort(); });
     await openWorkbench(page, origin);
+    const links = await page.evaluate(async () => {
+      const {packDocument} = await import("/document/assets/plugins/document-preview.js");
+      const html = '<link rel="stylesheet" href="local.js"><script src="local.css"></script>' +
+        '<link rel="STYLESHEET" href="local.css"><script src="local.js"></script><script src="local.js"></script>';
+      const reads = [];
+      const bytes = new TextEncoder().encode(html);
+      const {linked} = packDocument(document,"html","docs/page.html",bytes,async path => {
+        reads.push(new TextDecoder().decode(Uint8Array.fromHex(path)));
+        return {mime:"text/plain",bytes};
+      },new AbortController().signal);
+      if (!linked) return reads;
+      await new Promise(resolve => {
+        linked.onmessage = resolve;
+        linked.postMessage(null);
+      });
+      linked.close();
+      return reads;
+    });
     await page.setContent('<iframe sandbox="allow-scripts" src="/preview-local.html"></iframe>');
     await page.evaluate(locale => {
       window.__TAURI_INTERNALS__ = {invoke(){ throw Error("Native IPC must be inaccessible"); }};
-      const html = '<h1>Quarterly</h1><link rel="stylesheet" href="local.css"><script src="local.js"></script>' +
+      const html = '<h1>Quarterly</h1><link rel="STYLESHEET" href="local.css"><script src="local.js"></script>' +
+        '<script type="module" src="local.js"></script>' +
         '<script>document.querySelector("h1").textContent = window.local; ' +
         'fetch("/blocked-by-preview").catch(()=>document.body.dataset.blocked="true");</script>' +
         '<iframe src="/blocked-by-preview"></iframe><a href="/blocked-by-preview">Blocked</a>';
@@ -625,7 +644,10 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     const title = inner.getByRole("heading",{name:"Executed"});
     await title.waitFor();
     await inner.locator('body[data-blocked="true"]').waitFor();
-    assert.equal(await title.evaluate(el=>getComputedStyle(el).color),"rgb(11, 93, 83)");
+    assert.deepEqual({
+      links, color:await title.evaluate(el=>getComputedStyle(el).color),
+      modules:await inner.locator('script[type="module"]').count(),
+    },{links:["docs/local.css","docs/local.js"],color:"rgb(11, 93, 83)",modules:0});
     assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"allow-scripts");
     const refused = el => {
       if (window.origin !== "null" || window.__TAURI_INTERNALS__) return false;
