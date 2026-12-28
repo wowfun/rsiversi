@@ -16550,20 +16550,38 @@ async function checkConversationScroll(context, origin, locale) {
       const burst = await reader.evaluate(async el => {
         const store = window.__E2E__.controller.store;
         // Several chunks can arrive together before the next paint.
+        const readHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight").get;
+        let reads = 0;
+        Object.defineProperty(el, "scrollHeight", {configurable:true, get() {
+          reads++;
+          return readHeight.call(el);
+        }});
         for (const count of [360, 720, 1080]) {
           const text = "Long live reply with an additional line every few words. ".repeat(count);
           store.setState(s => ({...s, liveEntries:[
             {id:"partial", role:"assistant", turnId:"next", text, streaming:true},
           ]}));
         }
+        delete el.scrollHeight;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        return el.scrollHeight - el.clientHeight - el.scrollTop;
+        return {remaining:el.scrollHeight - el.clientHeight - el.scrollTop, reads};
       });
-      assert(Math.abs(burst) <= 1, JSON.stringify({length, burst}));
+      assert(Math.abs(burst.remaining) <= 1, JSON.stringify({length, burst}));
+      if (length === 8) assert.equal(burst.reads, 0, "Fully mounted replies wait for layout before following a burst");
       if (length === 8) {
         const nextTurn = await reader.evaluate(async el => {
           const {store} = window.__E2E__.controller;
           const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          // A programmatic scroll event can arrive after the following fragment.
+          el.scrollTop = 0;
+          el.dispatchEvent(new Event("scroll"));
+          document.querySelector('[data-action="jump-to-latest"]').click();
+          store.setState(s => ({...s, liveEntries:[{
+            ...s.liveEntries[0], text:s.liveEntries[0].text + "\n\nExtra line.".repeat(50),
+          }]}));
+          el.dispatchEvent(new Event("scroll"));
+          await paint();
+          if (el.scrollHeight - el.clientHeight - el.scrollTop > 1) throw Error("Lost a scroll landing during growth");
           store.setState(s => ({
             ...s, activeSessionRunning:false, liveEntries:[],
             entries:[...s.entries, {id:"next", role:"user", turnId:"next", text:"Long answer"},
@@ -17292,7 +17310,7 @@ https://operator:${password}@example.invalid  `;
 }
 
 async function checkTranscriptAnchor(page) {
-  const offsets = await page.evaluate(() => {
+  const offsets = await page.evaluate(async () => {
     const store = window.__E2E__.controller.store;
     const transcript = document.querySelector("[data-conversation-scroll]");
     const rows = prefix => Array.from({length:40}, (_, i) => ({
@@ -17313,9 +17331,13 @@ async function checkTranscriptAnchor(page) {
         store.setState(s => ({...s, viewMode}));
         positions.push(offset());
       }
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      positions.push(offset());
       store.setState(s => ({...s, loadingEarlierHistory:true}));
       store.setState(s => ({...s, inheritedEntries:[...rows("earlier-"), ...inheritedEntries],
         loadingEarlierHistory:false, earlierHistoryBefore:null}));
+      positions.push(offset());
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       positions.push(offset());
     }
     store.setState(s => ({...s, entries:[], inheritedEntries:[]}));

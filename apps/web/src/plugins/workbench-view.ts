@@ -674,7 +674,7 @@ export function mountWorkbenchApp(
   toBottom.dataset.action = "jump-to-latest";
   toBottom.append(icon(doc, "chevron-down"));
   toBottom.onclick = () => {
-    scrollBody.scrollTop = scrollBody.scrollHeight;
+    followLatest();
     transcript.focus({preventScroll:true});
   };
 
@@ -829,8 +829,16 @@ export function mountWorkbenchApp(
       syncActiveTurnFromScroll();
     });
   };
+  let followedTo = -1;
+  function followLatest() {
+    scrollBody.scrollTop = scrollBody.scrollHeight;
+    followedTo = scrollBody.scrollTop;
+    toBottom.hidden = true;
+  }
   function updateScrollPosition() {
-    const atEnd = displayedChat === null || nearListEnd(scrollBody);
+    // Our scroll event may arrive after the next fragment has already enlarged the transcript.
+    const atEnd = displayedChat === null || scrollBody.scrollTop === followedTo || nearListEnd(scrollBody);
+    if (!atEnd) followedTo = -1;
     if (toBottom.hidden !== atEnd) toBottom.hidden = atEnd;
     scheduleActiveTurn();
     scheduleReading();
@@ -1131,21 +1139,25 @@ export function mountWorkbenchApp(
   conversationBody.append(scrollBody, transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle);
   let composerHeight = 0, viewportHeight = 0;
   const seatSize = new doc.defaultView!.ResizeObserver(entries => {
-    const before = viewportHeight - composerHeight;
+    let seatChanged = false;
     for (const entry of entries) {
+      if (entry.target === transcript) continue;
+      seatChanged = true;
       const height = entry.borderBoxSize[0]!.blockSize;
       if (entry.target === composerSeat) composerHeight = height;
       else viewportHeight = height;
     }
-    const room = viewportHeight - composerHeight;
-    const following = displayedChat !== null && nearListEnd(scrollBody, before - room);
-    const pinned = room >= 44;
+    if (displayedChat && !flowSource && (durableRows.isVirtualized() ? durableRows.isPinnedToEnd() : toBottom.hidden)) {
+      followLatest();
+    }
+    if (!seatChanged) return;
+    const pinned = viewportHeight - composerHeight >= 44;
     composerSeat.classList.toggle("is-inline", !pinned);
     const inset = pinned ? composerHeight + "px" : "0px";
     transcriptArea.style.bottom = inset;
     scrollBody.style.scrollPaddingBottom = inset;
-    if (following) scrollBody.scrollTop = scrollBody.scrollHeight;
   });
+  seatSize.observe(transcript, {box:"border-box"});
   seatSize.observe(scrollBody, {box:"border-box"});
   seatSize.observe(composerSeat, {box:"border-box"});
   function syncStatistics() {
@@ -4157,7 +4169,7 @@ export function mountWorkbenchApp(
   }
   const flowHost = doc.createElement("div");
   flowHost.hidden = true;
-  const running = runningStatus(scrollBody, durableRows.retryLabel);
+  const running = runningStatus(doc, durableRows.retryLabel);
   transcript.append(flowHost, durableRows.root, running.element, surfaceStrip);
 
   function syncRunning() {
@@ -4310,11 +4322,14 @@ export function mountWorkbenchApp(
     }
     const savedAnchor = state.viewMode === "trajectory" ? pendingTrajectoryAnchor : undefined;
     pendingTrajectoryAnchor = undefined;
-    const nearEnd = (foldOnly || modeChanged) && durableRows.isVirtualized()
-      ? durableRows.isPinnedToEnd()
-      : modeChanged && state.viewMode === "trajectory"
-        ? scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96
-        : nearListEnd(scrollBody);
+    const virtual = durableRows.isVirtualized();
+    const followLayout = displayedChat !== null && !pendingSessionOpenAnchor && !modeChanged && !virtual;
+    let nearEnd: boolean;
+    if (followLayout) nearEnd = toBottom.hidden === true;
+    else if (virtual && (foldOnly || modeChanged)) nearEnd = durableRows.isPinnedToEnd();
+    else if (modeChanged && state.viewMode === "trajectory") {
+      nearEnd = scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96;
+    } else nearEnd = nearListEnd(scrollBody);
     const anchorToEnd = savedAnchor ? savedAnchor.anchorToEnd : !flowSource && !prepended && !trajectoryQuery && (
       pendingSessionOpenAnchor || nearEnd
     );
@@ -4382,7 +4397,8 @@ export function mountWorkbenchApp(
     const changed = displayedChat !== chat;
     if (changed) {
       displayedChat = chat;
-      toBottom.hidden = true;
+      followedTo = -1;
+      toBottom.hidden = !chat || anchorToEnd;
       if (!chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
       chatFlow?.show(chat !== null);
       readingWidth.setActive(chat !== null);
@@ -4432,9 +4448,7 @@ export function mountWorkbenchApp(
       const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
       if (trajectory.status.textContent !== status) trajectory.status.textContent = status;
     }
-    if (matches && anchorToEnd && !durableRows.isVirtualized()) {
-      scrollBody.scrollTop = scrollBody.scrollHeight;
-    }
+    if (matches && anchorToEnd && !followLayout && !durableRows.isVirtualized()) followLatest();
     if (pendingReveal) {
       const target = pendingReveal;
       pendingReveal = undefined;

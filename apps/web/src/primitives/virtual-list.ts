@@ -55,8 +55,8 @@ function remainingScroll(port: HTMLElement): number {
   return port.scrollHeight - port.scrollTop - port.clientHeight;
 }
 
-export function nearListEnd(port: HTMLElement, growth = 0): boolean {
-  return remainingScroll(port) - growth <= FOLLOW_DISTANCE;
+export function nearListEnd(port: HTMLElement): boolean {
+  return remainingScroll(port) <= FOLLOW_DISTANCE;
 }
 
 export function createVirtualList<T, M extends string = string>(
