@@ -1143,11 +1143,18 @@ async function checkPreviewRace(browser, origin, locale) {
     });
     const nav = page.locator('#rsi-file-navigator');
     await nav.locator('.rsi-file-dir-summary').click();
-    const readsAtSelection = await nav.getByRole('button',{name:'notes.txt',exact:true}).evaluate(file => {
+    const selected = await nav.getByRole('button',{name:'notes.txt',exact:true}).evaluate(file => {
       file.click();
-      return window.__E2E__.reads;
+      const toolbar = document.querySelector('#rsi-inspector-content .rsi-file-preview > header');
+      return {
+        reads:window.__E2E__.reads,
+        name:toolbar.hidden ? null : toolbar.querySelector('bdi').textContent,
+        controls:[...toolbar.querySelectorAll('button:not([hidden])')].map(button=>button.getAttribute('aria-label')),
+      };
     });
-    assert.equal(readsAtSelection, 1, "a warm navigator must start reading in the selection event");
+    assert.equal(selected.reads, 1, "a warm navigator must start reading in the selection event");
+    assert.equal(selected.name, "notes.txt", "the file title is visible before the read completes");
+    assert.deepEqual(selected.controls,locale==="en" ? ["File navigator","Close file preview"] : ["文件导航","关闭文件预览"]);
     const preview = page.locator('.rsi-file-viewer');
     const status = preview.getByRole("status");
     const frame = preview.locator(".rsi-inline-preview");
@@ -1350,6 +1357,14 @@ async function checkPreviewRace(browser, origin, locale) {
     await untilRevision("copy the new revision");
     await page.locator('[data-menu-action="copy-source"]').tap();
     assert.equal(await page.evaluate(()=>window.__E2E__.copied),"Read this line.\n".repeat(250)+"copy the new revision");
+    await toggle.press("Enter");
+    const browsing = page.locator('.rsi-file-preview .rsi-file-navigator:visible');
+    await browsing.getByRole("button",{name:"notes.txt",exact:true}).waitFor();
+    await refresh("while browsing");
+    await untilRevision("while browsing");
+    assert.equal(await toggle.getAttribute("aria-expanded"),"true","watch updates leave the navigator open");
+    assert(await browsing.evaluate(el => el.contains(document.activeElement)), "browsing focus survives a watched edit");
+    await toggle.press("Enter");
     const back = await page.evaluate(() => {
       const {store} = window.__E2E__.app.dock;
       const updates = [];

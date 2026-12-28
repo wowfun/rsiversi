@@ -266,9 +266,12 @@ retires its menu.
 Every file opens in its own document tab with its own scroll, find and
 selection state. Source and Markdown code, both inline and fenced, follow
 Code font and Code font size in Settings while the file is open.
-The preview toolbar's Close action retires its tab and
-returns to Files in one dock update, restoring focus to the file when it
-is still listed. Closing the tab from the strip selects a remaining tab.
+The selected filename, navigator toggle and Close button are available
+during the first read. A new tab focuses its navigator toggle unless the
+user has moved focus. Finishing a read or refreshing a watched file leaves
+an open navigator and its focus in place. Choosing a file explicitly
+returns to the viewer. Close retires the tab and returns to Files in one
+dock update, restoring focus to the file when it is still listed. Closing the tab from the strip selects a remaining tab.
 A resizable navigator pushes the viewer at wide sizes,
 overlays it in a narrow pane and fills a phone drawer. The navigator
 groups search results under expandable parent folders and follows the

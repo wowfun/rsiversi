@@ -247,8 +247,13 @@ export function mountWorkspaceFiles(
     workspace: () => controller.localSessionWorkspace,
     onStatus: showActionStatus,
   });
-  toolbar.append(heading, previewActionsBtn, openInApp.element, toggle, back);
-  toolbar.hidden = true;
+  toolbar.append(heading, toggle, back);
+  toolbar.hidden = !selected;
+
+  function revealActions() {
+    if (!previewActionsBtn.parentNode) toggle.before(previewActionsBtn);
+    if (openInApp.element.parentNode !== toolbar) toggle.before(openInApp.element);
+  }
   const layout = doc.createElement("div");
   layout.className = "rsi-file-layout";
   const viewer = doc.createElement("div");
@@ -479,22 +484,6 @@ export function mountWorkspaceFiles(
   async function open(forceReload = false) {
     if (!selected) return;
     const {line} = selected;
-    if (!viewer.parentNode) layout.prepend(viewer);
-    const opener = doc.activeElement;
-    const needsReveal = viewer.hidden || !tree.hidden;
-    let revealed = false;
-    const revealLayout = () => {
-      if (revealed) return;
-      revealed = true;
-      if (needsReveal) {
-        const active = doc.activeElement;
-        const shouldFocusToggle =
-          !active || active === doc.body || active === opener || active === selected.button;
-        hideNavigator();
-        toolbar.hidden = false;
-        if (shouldFocusToggle) toggle.focus({preventScroll:true});
-      }
-    };
 
     if (!forceReload && (documentView?.covered || (reader && (!reader.displayed || previewWatch)))) {
       if (line && reader?.displayed) {
@@ -502,7 +491,6 @@ export function mountWorkspaceFiles(
         else viewerFrame?.frame.contentWindow?.postMessage({type:"line",line},"*");
         selected.line = undefined;
       }
-      revealLayout();
       return;
     }
     reader?.abort();
@@ -511,13 +499,12 @@ export function mountWorkspaceFiles(
       () => void open(true),
       () => showNavigator().focusSelection(), () => toggle.focus({preventScroll:true}));
     controls.clearFailure();
-    if (openInApp.element.parentNode !== toolbar) toolbar.insertBefore(openInApp.element,toggle);
     openInApp.element.dataset.size = "compact";
     if (controls.covered) {
       releaseReader();
       controls.ready();
       viewer.hidden = false;
-      revealLayout();
+      revealActions();
       return;
     }
     const view = controls.kind === "html" || controls.format === "xls" ? ensureFrame() : undefined;
@@ -541,7 +528,7 @@ export function mountWorkspaceFiles(
       viewer.hidden = false;
       previewStatus.textContent = text;
       previewStatus.hidden = false;
-      revealLayout();
+      revealActions();
     };
     const loading = setTimeout(() => {
       if (current()) showStatus(t("files.loading"));
@@ -553,7 +540,7 @@ export function mountWorkspaceFiles(
       selected.line = undefined;
       active.displayed = true;
       controls.ready();
-      revealLayout();
+      revealActions();
     } catch (error) {
       if (current()) {
         active.abort();
@@ -1152,8 +1139,16 @@ export function mountWorkspaceFiles(
     };
   }
 
-  if (initialFile) void open();
-  else showNavigator();
+  if (selected) {
+    layout.prepend(viewer);
+    const opener = doc.activeElement;
+    void open();
+    // The tab host attaches after mounting its content.
+    queueMicrotask(() => {
+      const active = doc.activeElement;
+      if (!active || active === doc.body || active === opener) toggle.focus({preventScroll:true});
+    });
+  } else showNavigator();
 
   function syncFiles() {
     if (!tree.hidden) navigatorBody?.reconnect();
@@ -1195,6 +1190,10 @@ export function mountWorkspaceFiles(
     },
     openFile(line?: number) {
       if (selected) selected.line = line;
+      if (!tree.hidden) {
+        hideNavigator();
+        toggle.focus({preventScroll:true});
+      }
       return open();
     },
     focusFiles(path?:string) {
