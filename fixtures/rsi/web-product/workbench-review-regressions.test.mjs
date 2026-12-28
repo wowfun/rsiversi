@@ -8964,6 +8964,34 @@ async function checkAuxiliaryMasks(context, origin) {
   } finally { await page.close(); }
 }
 
+async function checkReviewHighlights(page) {
+  const colors = await page.evaluate(async () => {
+    const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const close = renderPatch(host, [
+      "--- a/notes.ts", "+++ b/notes.ts",
+      "@@ -1,2 +1,2 @@", " /* shared", "-const before", "+const after",
+      "@@ -15,4 +15,4 @@", " const visible", "-/* old", "+// new",
+      " const shared", "-const previous", "+const current",
+    ].join("\n"), "sample.patch");
+    const comments = () => Array.from(CSS.highlights.get("rsi-tok-cmt") ?? [])
+      .filter(range => host.contains(range.startContainer))
+      .map(range => range.startContainer.substringData(range.startOffset, range.endOffset - range.startOffset))
+      .filter(text => text.startsWith("const")).sort();
+    try {
+      const unified = comments();
+      host.querySelector('[data-review-tool="split"]').click();
+      const split = comments();
+      host.querySelector('[data-review-tool="wrap"]').click();
+      return [unified, split, comments()];
+    } finally { close(); host.remove(); }
+  });
+  const expectedComments = ["const after","const before","const previous","const shared"];
+  assert.deepEqual(colors,[expectedComments,expectedComments,expectedComments],
+    "Use both files' syntax on context lines and restart on disjoint hunks");
+}
+
 async function checkReviewRows(context, origin, locale) {
   const page=await context.newPage();
   try {
@@ -9125,6 +9153,7 @@ async function checkReviewRows(context, origin, locale) {
       return {retained,aborted:signal.aborted,calls,status:controller.store.getSnapshot().reviewStatus};
     });
     assert.deepEqual(lifecycle,{retained:true,aborted:true,calls:["latest"],status:"idle"});
+    await checkReviewHighlights(page);
   } finally { await page.close(); }
 }
 
@@ -19897,7 +19926,7 @@ async function checkCodeFenceHighlights(page) {
   const result = await page.evaluate(async () => {
     const { loadMarkdownGrammar, streamMarkdown, renderSafeMarkdown } = await import('/document/assets/plugins/markdown.js');
     await loadMarkdownGrammar();
-    const { applyCssHighlights } = await import('/document/assets/primitives/syntax-highlight.js');
+    const { createCodeHighlights } = await import('/document/assets/primitives/syntax-highlight.js');
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;top:120vh;left:0;width:340px;background:var(--rsi-surface)';
     document.body.append(host);
@@ -19925,7 +19954,11 @@ async function checkCodeFenceHighlights(page) {
       renderSafeMarkdown(other, '```js\nlet x = 1;\n```\n```unknown\nlet y\n```\n```ts\nconst ' + 'x'.repeat(1000) + '\n```');
       await paint();
       const counts = [...other.querySelectorAll('pre code')].map(code => source(code.firstChild).length);
-      const paintPane = () => applyCssHighlights([{ textNode:text, text:text.data, offset:0 }], 'ts');
+      const paintPane = () => {
+        const marks = createCodeHighlights();
+        marks.paint(text,text.data,0,'ts',{});
+        return marks.clear;
+      };
       const firstPane = paintPane(), secondPane = paintPane();
       const layer = CSS.highlights.get('rsi-tok-kw');
       let liveRemovals = 0;

@@ -914,8 +914,13 @@ loaded hunks change. Reopening hides the old patch during authorization.
 When the same parsed patch returns, its page and line index survive.
 Review keeps source text selectable and line numbers visible
 even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
-units display as plain text. Syntax highlights belong to the mounted review
-and leave the document registry when the user closes or replaces it.
+units display as plain text. Within each displayed hunk, track multiline
+comments and strings separately for the old and new files. Shared context
+advances both. Unified shows that context once in the old file's colors.
+Omitted lines between hunks can change either file's syntax, so start
+fresh at the next hunk. Discard the input list after highlighting. Only
+the mounted review owns its ranges. Closing or replacing it cancels
+unfinished highlighting and removes those ranges from the document.
 With wrapping off, lines of one kind within a hunk share a selectable text block. Empty
 lines keep their line number and sign. The Unified review fills the available
 height beneath the controls. All hunks on a page share one horizontal scroll

@@ -242,14 +242,6 @@ function scanCarry(text:string, lang:string, carry:ChunkCarryState) {
   }
 }
 
-export interface HighlightTarget {
-  readonly textNode: Text;
-  readonly text: string;
-  readonly offset: number;
-  readonly side?: "old" | "new";
-  readonly compare?: string;
-}
-
 function tokenRange(source: Text, offset: number, start: number, end: number): StaticRange {
   return new StaticRange({
     startContainer: source, startOffset: offset + start,
@@ -404,22 +396,4 @@ export function createCodeHighlights() {
     if (range) mark(marks,"rsi-diff-" + side,tokenRange(source,offset,range.start,range.end));
   }
   return {paint, compare, clear: () => releaseMarks(marks), scan:scanCarry};
-}
-
-export function applyCssHighlights(targets: readonly HighlightTarget[], lang: string) {
-  const highlights = createCodeHighlights();
-  const carry = {old:{} as ChunkCarryState, new:{} as ChunkCarryState};
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let i = 0;
-  function paint() {
-    const end = Math.min(targets.length, i === 0 ? 64 : i + 320);
-    for (; i < end; i++) {
-      const {textNode,text,offset,compare,side = "new"} = targets[i]!;
-      highlights.paint(textNode,text,offset,lang,carry[side]);
-      if (compare !== undefined) highlights.compare(textNode,text,offset,compare,side);
-    }
-    if (i < targets.length) timer = setTimeout(paint, 0);
-  }
-  paint();
-  return () => { clearTimeout(timer); highlights.clear(); };
 }

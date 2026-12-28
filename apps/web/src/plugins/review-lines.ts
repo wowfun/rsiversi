@@ -1,9 +1,9 @@
 import { t } from "../kernel/i18n.ts";
 import { icon } from "../primitives/icon.ts";
 import {
-  applyCssHighlights,
+  createCodeHighlights,
   languageFromPath,
-  type HighlightTarget,
+  type ChunkCarryState,
 } from "../primitives/syntax-highlight.ts";
 import { StreamingDiffParser, type ParsedDiffHunk } from "../models/review-diff.ts";
 
@@ -128,6 +128,40 @@ export function* pageBlocks(hunks: ParsedDiffHunk[], first: Cursor, split: boole
   }
 }
 
+interface HighlightTarget {
+  textNode: Text;
+  text: string;
+  offset: number;
+  side: "old" | "new" | "both";
+  compare?: string;
+  first: boolean;
+}
+
+function highlightPage(targets: HighlightTarget[], lang: string) {
+  const marks = createCodeHighlights();
+  const old: ChunkCarryState = {}, updated: ChunkCarryState = {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let i = 0;
+  function paint() {
+    const end = Math.min(targets.length, i === 0 ? 64 : i + 320);
+    for (; i < end; i++) {
+      const {textNode, text, offset, side, compare, first} = targets[i]!;
+      if (first) old.end = updated.end = undefined;
+      // Unified displays shared context once. Scan it again only if an edit left the two sides in different states.
+      const same = side === "both" && old.end === updated.end;
+      marks.paint(textNode, text, offset, lang, side === "new" ? updated : old);
+      if (same) updated.end = old.end;
+      else if (side === "both") marks.scan(text, lang, updated);
+      else if (compare !== undefined) marks.compare(textNode, text, offset, compare, side);
+    }
+    if (i < targets.length) timer = setTimeout(paint, 0);
+    // The mounted cleanup shares this closure. Only the registered ranges need to survive.
+    else targets.length = 0;
+  }
+  paint();
+  return () => { clearTimeout(timer); marks.clear(); };
+}
+
 function followScroll(left: HTMLElement, right: HTMLElement) {
   const a = {scrollLeft:0, scrollTop:0};
   const b = {scrollLeft:0, scrollTop:0};
@@ -209,6 +243,7 @@ export function renderReviewLines(
     clearHighlights?.();
     const contents = doc.createDocumentFragment();
     const highlightTargets: HighlightTarget[] = [];
+    let first = true;
 
     function cell({hunk, compare, left, right}: Block, start: number | null, side: "old" | "new", offset: number, count: number) {
       const el = doc.createElement("div");
@@ -249,9 +284,10 @@ export function renderReviewLines(
         const peer = partner == null ? undefined : lines[partner + i];
         const change = (kind === "add" && peer?.kind === "del") || (kind === "del" && peer?.kind === "add");
         if (kind !== "meta" && (lang !== "text" || change)) {
-          highlightTargets.push({textNode, text:line.text, offset:text.length,
-            side:kind === "add" ? "new" : kind === "del" ? "old" : side,
+          highlightTargets.push({textNode, text:line.text, offset:text.length, first,
+            side:split ? side : kind === "context" ? "both" : kind === "add" ? "new" : "old",
             compare:change ? peer?.text : undefined});
+          first = false;
         }
         text += line.text;
       }
@@ -298,6 +334,7 @@ export function renderReviewLines(
       const {hunk} = block;
       if (hunk !== active) {
         active = hunk;
+        first = true;
         section(before, hunk);
         if (right) section(right, hunk);
       }
@@ -311,7 +348,7 @@ export function renderReviewLines(
     }
     body.replaceChildren(contents);
     body.scrollTop = body.scrollLeft = container.scrollTop = 0;
-    clearHighlights = applyCssHighlights(highlightTargets, lang);
+    clearHighlights = highlightPage(highlightTargets, lang);
   }
 
   splitBtn.onclick = () => {
