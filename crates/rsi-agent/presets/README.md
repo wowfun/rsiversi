@@ -8,7 +8,9 @@ An exact system preset may supply immutable packaged Profile sources and
 display metadata. The catalog reads these directly. The first display read
 interprets the package's embedded metadata. Catalogs sharing that immutable
 package reuse its display fields, including absent or invalid fields. A
-compiler change invalidates only the compiled candidate. Filesystem metadata
+compiler change invalidates only the compiled candidate. Cloned catalogs
+share their frozen compiler. A catalog may adopt another catalog's compiler
+without changing its own roots, authoring or default selection authority. Filesystem metadata
 is read afresh for each roster or document request. A local directory request or
 authoring copy asks the package owner to publish its files. Authored presets
 continue to use the current filesystem sources and their transitive includes.

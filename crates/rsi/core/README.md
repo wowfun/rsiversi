@@ -800,7 +800,10 @@ shadow a built-in factory, including a factory from another declared role.
 Installation-only index changes do not rebuild the executable catalog.
 
 The manager implements `AgentCompositionSource`. Capturing a snapshot reads the
-bounded desired metadata but never loads code. Pending or failed refresh rejects
+bounded desired metadata once and never loads code. The Service uses the
+[admitted publication](../../rsi-agent/composition/README.md) for both its
+cache identity and its compiler and contributions. Its discovery roots,
+defaults and authoring authority come from the Service's own preset catalog. Pending or failed refresh rejects
 new selection instead of returning a stale cached catalog. Existing pins retain
 their own immutable factories. `close` closes future selection; it does not
 revoke existing pins or claim that native cleanup has finished. The manager

@@ -57,6 +57,16 @@ impl AgentCompositionSnapshot {
             seeds: Ok(seed),
         })
     }
+    /// Binds discovery to this publication's compiler, executable contributions and seed.
+    #[must_use]
+    pub fn with_preset_source(&self, catalog: AgentPresetCatalog) -> Self {
+        Self {
+            presets: catalog.with_compiler_of(&self.presets),
+            contributions: Arc::clone(&self.contributions),
+            seeds: self.seeds.clone(),
+        }
+    }
+
     /// Borrows the pure preset compiler/catalog without building generations.
     pub const fn presets(&self) -> &AgentPresetCatalog {
         &self.presets

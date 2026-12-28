@@ -450,7 +450,7 @@ pub struct AgentPresetCatalog {
     user_root: Option<PathBuf>,
     base_default: AgentPresetId,
     defaults: Arc<dyn AgentPresetDefaultStore>,
-    compiler: AgentPresetProfileCompiler,
+    compiler: Arc<AgentPresetProfileCompiler>,
     mutations: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -465,7 +465,11 @@ impl AgentPresetCatalog {
     /// Replaces the frozen compiler while preserving discovery, default and
     /// shared authoring authority. Existing clones keep their own compiler.
     #[must_use]
-    pub fn with_compiler(mut self, compiler: AgentPresetProfileCompiler) -> Self {
+    pub fn with_compiler(mut self, compiler: impl Into<Arc<AgentPresetProfileCompiler>>) -> Self {
+        let compiler = compiler.into();
+        if Arc::ptr_eq(&self.compiler, &compiler) {
+            return self;
+        }
         self.compiler = compiler;
         for package in self
             .roots
@@ -475,6 +479,12 @@ impl AgentPresetCatalog {
             package.candidate = Arc::default();
         }
         self
+    }
+
+    /// Adopts only the other catalog's frozen compiler and contribution policy.
+    #[must_use]
+    pub fn with_compiler_of(self, other: &Self) -> Self {
+        self.with_compiler(Arc::clone(&other.compiler))
     }
 
     /// Binds future default selection to a product-owned store without changing roots or compiler identity.
@@ -492,7 +502,7 @@ impl AgentPresetCatalog {
     /// [`MAX_ROOTS`] roots.
     pub fn new(
         config: AgentPresetCatalogConfig,
-        compiler: AgentPresetProfileCompiler,
+        compiler: impl Into<Arc<AgentPresetProfileCompiler>>,
     ) -> Result<Self> {
         Self::with_default_store(config, Arc::new(NoDefaultOverride), compiler)
     }
@@ -506,7 +516,7 @@ impl AgentPresetCatalog {
     pub fn with_default_store(
         config: AgentPresetCatalogConfig,
         defaults: Arc<dyn AgentPresetDefaultStore>,
-        compiler: AgentPresetProfileCompiler,
+        compiler: impl Into<Arc<AgentPresetProfileCompiler>>,
     ) -> Result<Self> {
         let mut roots = Vec::new();
         for source in config.system_sources {
@@ -563,7 +573,7 @@ impl AgentPresetCatalog {
             user_root: config.user_root,
             base_default: config.base_default,
             defaults,
-            compiler,
+            compiler: compiler.into(),
             mutations: Arc::new(tokio::sync::Mutex::new(())),
         })
     }

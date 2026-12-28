@@ -267,7 +267,7 @@ impl NativeAddonManager {
             }
         }
         let addons = self.load_catalog(&before.enabled)?;
-        let snapshot = self.make_snapshot(&self.presets, &before.enabled, &addons)?;
+        let snapshot = self.make_snapshot(&before.enabled, &addons)?;
         let after = self.store.snapshot()?;
         if after.enabled != before.enabled {
             return Err(NativeAddonUpdateError::Selection(
@@ -341,7 +341,6 @@ impl NativeAddonManager {
 
     fn make_snapshot(
         &self,
-        presets: &AgentPresetCatalog,
         selected: &[NativeAddonRecord],
         addons: &StandardAddonSet,
     ) -> Result<Arc<AgentCompositionSnapshot>> {
@@ -355,8 +354,10 @@ impl NativeAddonManager {
         let contributions = addons
             .agent_catalog()
             .map_err(|_| NativeAddonUpdateError::Selection("Agent contribution catalog"))?;
-        let snapshot =
-            AgentCompositionSnapshot::new(presets.clone().with_compiler(compiler), contributions);
+        let snapshot = AgentCompositionSnapshot::new(
+            self.presets.clone().with_compiler(compiler),
+            contributions,
+        );
         Ok(Arc::new(snapshot))
     }
 
@@ -369,6 +370,10 @@ impl NativeAddonManager {
     /// Captures the current immutable role catalog without loading or activating code.
     /// Pending, failed or retained staging rejects new selection; existing snapshots live on.
     pub fn catalog(&self) -> Result<StandardAddonSet> {
+        self.admitted(|current| current.catalog.clone())
+    }
+
+    fn admitted<T>(&self, select: impl FnOnce(&Staged) -> T) -> Result<T> {
         self.check_admission()?;
         let source = self.store.snapshot()?;
         let state = self.state();
@@ -383,7 +388,7 @@ impl NativeAddonManager {
             return Err(NativeAddonUpdateError::Selection("native refresh pending"));
         }
         self.check_admission()?;
-        Ok(current.catalog.clone())
+        Ok(select(current))
     }
 
     /// Startup keeps linked management available without admitting a failed candidate.
@@ -531,38 +536,11 @@ impl NativeAddonManager {
 
 impl AgentCompositionSource for NativeAddonManager {
     fn snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
-        self.capture(None)
-    }
-}
-
-impl NativeAddonManager {
-    fn capture(
-        &self,
-        presets: Option<&AgentPresetCatalog>,
-    ) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
-        let capture = || -> Result<_> {
-            self.check_admission()?;
-            let source = self.store.snapshot()?;
-            let state = self.state();
-            if state.failed {
-                return Err(NativeAddonUpdateError::Selection("last refresh failed"));
-            }
-            let current = state
-                .current
-                .as_ref()
-                .ok_or(NativeAddonUpdateError::Closed)?;
-            if current.selected != source.enabled {
-                return Err(NativeAddonUpdateError::Selection("native refresh pending"));
-            }
-            self.check_admission()?;
-            match presets {
-                None => Ok(Arc::clone(&current.snapshot)),
-                Some(presets) => self.make_snapshot(presets, &current.selected, &current.catalog),
-            }
-        };
-        capture().map_err(|_| rsi_meta_profile::ProfileError::Source {
-            message: "native Agent catalog is unavailable; inspect the local addon manager".into(),
-        })
+        self.admitted(|current| Arc::clone(&current.snapshot))
+            .map_err(|_| rsi_meta_profile::ProfileError::Source {
+                message: "native Agent catalog is unavailable; inspect the local addon manager"
+                    .into(),
+            })
     }
 }
 

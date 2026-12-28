@@ -44,6 +44,9 @@ instead of falling back to a global catalog. Generic callers use
 The resulting pin must still match the Header preset. This permits a protocol
 application to finish private provider preparation before draft publication,
 without teaching Kernel or generic composition about external protocol syntax.
+A source that only changes preset discovery can bind the new
+[catalog](../presets/README.md) to an existing publication. That
+publication supplies the compiler, executable contributions and seed together.
 The source owner may derive a private snapshot with another explicit preset
 catalog, exact factory replacements and a validated seed. Replacements preserve
 all nominal marker and isolation declarations, reject duplicate replacement IDs

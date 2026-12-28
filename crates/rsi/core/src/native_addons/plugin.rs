@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{NativeAddonStore, StandardAddonSet};
 use async_trait::async_trait;
-use rsi_agent_composition::AgentCompositionSourceContract;
+use rsi_agent_composition::{AgentCompositionSource, AgentCompositionSourceContract};
 use rsi_agent_presets::AgentPresetCatalog;
 use rsi_host::HostPaths;
 use rsi_meta::{
@@ -118,7 +118,6 @@ struct ServiceSnapshot {
 #[cfg(test)]
 #[test]
 fn unchanged_service_capture_reuses_its_compiler_and_catalog_snapshot() {
-    use rsi_agent_composition::AgentCompositionSource as _;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let paths = HostPaths::new(
@@ -146,7 +145,32 @@ fn unchanged_service_capture_reuses_its_compiler_and_catalog_snapshot() {
         manager: manager.clone(),
         cached: Mutex::new(None),
     };
+    #[cfg(target_os = "linux")]
+    let watch = {
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+        let index = root.join("addons/state.json");
+        std::fs::write(
+            &index,
+            r#"{"format":2,"revision":1,"installed":{},"enabled":{}}"#,
+        )
+        .unwrap();
+        let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+        inotify::add_watch(&watch, &index, WatchFlags::OPEN | WatchFlags::CLOSE_NOWRITE).unwrap();
+        watch
+    };
     let first = source.snapshot().unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::inotify::{ReadFlags, Reader};
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 256];
+        let mut events = Reader::new(watch, &mut buffer);
+        assert_eq!(events.next().unwrap().events(), ReadFlags::OPEN);
+        assert_eq!(events.next().unwrap().events(), ReadFlags::CLOSE_NOWRITE);
+        assert!(
+            matches!(events.next(), Err(rustix::io::Errno::AGAIN)),
+            "cold capture read two source selections"
+        );
+    }
     assert!(Arc::ptr_eq(&first, &source.snapshot().unwrap()));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _cached = source.cached.lock().unwrap();
@@ -159,23 +183,24 @@ fn unchanged_service_capture_reuses_its_compiler_and_catalog_snapshot() {
         "cached publication cannot bypass fresh admission failure"
     );
 }
-impl rsi_agent_composition::AgentCompositionSource for ServiceAgentSource {
+impl AgentCompositionSource for ServiceAgentSource {
     fn snapshot(
         &self,
     ) -> rsi_meta_profile::Result<Arc<rsi_agent_composition::AgentCompositionSnapshot>> {
-        let publication = self.manager.capture(None)?;
-        if let Some(cached) = self.cached.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+        let publication = self.manager.snapshot()?;
+        let mut cache = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = cache.as_ref()
             && Arc::ptr_eq(&publication, &cached.publication)
         {
-            return Ok(cached.snapshot.clone());
+            return Ok(Arc::clone(&cached.snapshot));
         }
-        let snapshot = self.manager.capture(Some(&self.presets))?;
-        *(self.cached.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ServiceSnapshot {
+        let snapshot = Arc::new(publication.with_preset_source(self.presets.clone()));
+        *cache = Some(ServiceSnapshot {
             publication,
-            snapshot: snapshot.clone(),
+            snapshot: Arc::clone(&snapshot),
         });
         Ok(snapshot)
     }
@@ -289,12 +314,11 @@ impl PluginFactory for NativeAddonFactory {
         let manager = receive.await.map_err(|_| {
             MetaError::Activation("native addon worker did not initialize".into())
         })??;
-        let source: Arc<dyn rsi_agent_composition::AgentCompositionSource> =
-            if self.capture_service_inputs {
-                crate::integration_source::capture(&plan, manager.clone(), &self.paths)?
-            } else {
-                manager.clone()
-            };
+        let source: Arc<dyn AgentCompositionSource> = if self.capture_service_inputs {
+            crate::integration_source::capture(&plan, manager.clone(), &self.paths)?
+        } else {
+            manager.clone()
+        };
         plan.context()
             .provide_local::<AgentCompositionSourceContract>(source)?;
         let control: Arc<dyn NativeAddonControl> = Arc::new(Control {

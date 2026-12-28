@@ -93,6 +93,18 @@ async fn replacing_a_compiler_keeps_root_and_default_authority_without_changing_
     );
     let rebound = original.clone().with_compiler(replacement);
     assert_eq!(original.launch_identity(), rebound.launch_identity());
+    let alternate = rebound
+        .with_config(AgentPresetCatalogConfig::new(
+            AgentPresetId::new("alternate").unwrap(),
+        ))
+        .unwrap();
+    let shared = original.clone().with_compiler_of(&alternate);
+    assert_eq!(original.launch_identity(), shared.launch_identity());
+    assert!(
+        shared
+            .compile(&AgentPresetId::new("standard").unwrap())
+            .is_err()
+    );
     assert!(
         original
             .compile(&AgentPresetId::new("standard").unwrap())

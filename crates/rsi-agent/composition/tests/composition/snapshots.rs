@@ -415,6 +415,24 @@ fn snapshot(
     ))
 }
 
+#[test]
+fn changing_discovery_preserves_the_publications_seed_authority() {
+    let initial = tempfile::tempdir().unwrap();
+    let service = tempfile::tempdir().unwrap();
+    let first = presets(&initial, &profile("initial"));
+    let second = presets(&service, &profile("service"));
+    let publication = snapshot(&first, "linked", &Arc::new(Probe::default()));
+    let blocked =
+        Arc::unwrap_or_clone(publication).with_unavailable_generation_seed("missing inputs");
+    let derived = blocked.with_preset_source(second.clone());
+    assert_eq!(
+        derived.presets().launch_identity(),
+        second.launch_identity()
+    );
+    assert_eq!(blocked.presets().launch_identity(), first.launch_identity());
+    assert_eq!(derived.generation_seed().unwrap_err(), "missing inputs");
+}
+
 #[tokio::test]
 async fn cold_recovery_selects_current_executable_without_retargeting_old_pins() {
     use rsi_agent_composition_protocol::AgentGenerationSeed;
