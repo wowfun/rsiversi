@@ -550,7 +550,7 @@ impl TurnService for AgentKernel {
     }
 
     async fn prepare_resume(&self, session_id: &SessionId) -> TurnResult<PreparedResumeSession> {
-        self.prepare_resume_session(session_id).await
+        self.prepare_resume_session(session_id, None).await
     }
 
     async fn tree_sessions(&self, session_id: &SessionId) -> TurnResult<Vec<SessionId>> {

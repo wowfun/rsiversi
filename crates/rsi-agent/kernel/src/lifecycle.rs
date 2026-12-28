@@ -833,7 +833,7 @@ impl AgentKernel {
                 let prepared = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Ok(false),
-                    result = self.prepare_resume(&message.session_id) => result?,
+                    result = self.prepare_resume_session(&message.session_id, Some(header)) => result?,
                 };
                 let prepared = if let Some(execution) = execution {
                     prepared.with_execution(execution)?
@@ -1081,6 +1081,7 @@ impl AgentKernel {
     pub(super) async fn prepare_resume_session(
         &self,
         session_id: &SessionId,
+        mut admitted_header: Option<SessionHeader>,
     ) -> TurnResult<PreparedResumeSession> {
         loop {
             match self.resume_state(session_id)? {
@@ -1091,29 +1092,21 @@ impl AgentKernel {
                 }
                 ResumeState::Cold => {}
             }
-            let header = read_header_bounded(&self.inner, session_id)
-                .await
-                .map_err(turn_store_error)?;
+            let header = match admitted_header.take() {
+                Some(header) => header,
+                None => read_header_bounded(&self.inner, session_id)
+                    .await
+                    .map_err(turn_store_error)?,
+            };
             let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
                 .await
                 .map_err(turn_store_error)?;
-            let composition = match async {
+            let composition = async {
                 let composition = self.pin_cold_composition(&header, &page).await?;
                 generations::prepare_adoption(&header, &composition, &page, None).await?;
-                Ok(composition)
+                Ok::<_, TurnError>(composition)
             }
-            .await
-            {
-                Ok(composition) => composition,
-                Err(error) => match self.resume_state(session_id)? {
-                    ResumeState::Resident(prepared) => return Ok(prepared),
-                    ResumeState::Loading(load) => {
-                        load.wait().await?;
-                        continue;
-                    }
-                    ResumeState::Cold => return Err(error),
-                },
-            };
+            .await;
             match self.resume_state(session_id)? {
                 ResumeState::Resident(prepared) => return Ok(prepared),
                 ResumeState::Loading(load) => {
@@ -1122,7 +1115,7 @@ impl AgentKernel {
                 ResumeState::Cold => {
                     return self.inner.resume_issuer.issue(
                         header,
-                        composition,
+                        composition?,
                         Some(page.domain_control_seq),
                     );
                 }
@@ -1242,7 +1235,7 @@ impl AgentKernel {
         session_id: &SessionId,
         admission: SubmissionAdmissionLease,
     ) -> TurnResult<SubmissionAdmissionLease> {
-        let prepared = self.prepare_resume_session(session_id).await?;
+        let prepared = self.prepare_resume_session(session_id, None).await?;
         self.ensure_prepared_session_loaded(&prepared, admission)
             .await
     }

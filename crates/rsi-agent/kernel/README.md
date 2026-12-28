@@ -849,8 +849,10 @@ continue while another Session waits. Shutdown drains accepted suffixes as well
 as already selected batches; the ordinary timeout leaves its owned drain alive.
 
 Cold resume and cold resource/projection reads obtain immutable Header metadata
-and prepare history for the current Domain cut. The committed selection on that
-cut selects a matching retained pin first. Only a new composition needs an opaque
+and prepare history for the current Domain cut. During ready-message activation
+the scheduler passes the Header checked for execution admission into cold resume.
+A competing load takes precedence, and hydration still checks the Domain cut.
+The committed selection on that cut selects a matching retained pin first. Only a new composition needs an opaque
 seed built from the snapshots. Resume checks still-declared states during
 adoption. Read-only resolution checks them against the selected catalog without
 adopting it. Each path checks the codec and canonical references once per

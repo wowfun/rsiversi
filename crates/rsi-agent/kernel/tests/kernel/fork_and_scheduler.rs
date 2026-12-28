@@ -867,6 +867,40 @@ async fn a_busy_session_message_does_not_block_an_idle_child_in_the_same_tree() 
 }
 
 #[tokio::test]
+async fn cold_ready_claim_uses_the_execution_admission_header_once() {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let worker = kernel.start_workers();
+    let session = header("session-cold-ready");
+    kernel
+        .submit_message(SubmitMessage {
+            session: fresh(session.clone()),
+            message: mailbox_message("message-cold-ready"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let _executor = kernel.register("executor-cold-ready".into()).unwrap();
+    store.reset_header_read_attempts();
+    let claim = kernel
+        .claim("executor-cold-ready", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.header(), &session);
+    assert_eq!(store.header_read_attempts(), 1);
+
+    kernel
+        .finish_turn(&claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel.shutdown(worker).await.unwrap();
+}
+
+#[tokio::test]
 async fn concurrent_executor_lanes_contend_for_one_ready_message_without_failure() {
     let store = Arc::new(MemoryStore::new());
     let kernel = kernel(store).await;
