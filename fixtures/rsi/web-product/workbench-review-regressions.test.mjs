@@ -12239,6 +12239,8 @@ async function checkInspectorGuide(context, origin, locale) {
     const picker=terminal.getByRole("button",{name:locale==="en"?"Shell for new tabs":"新标签页的 Shell"});
     const [main,shell]=await Promise.all([launch.boundingBox(),picker.boundingBox()]);
     assert(main.x+main.width<=shell.x && shell.width>=44 && shell.height>=44);
+    const lineSpacing = card => card.locator(".rsi-guide-title").evaluate(el => getComputedStyle(el).lineHeight);
+    assert.equal(await lineSpacing(launch),await lineSpacing(files),"Start cards share title line spacing");
     const title = await launch.locator(".rsi-guide-title").boundingBox();
     const glyph = await picker.locator("svg").boundingBox();
     assert(Math.abs(title.y + title.height/2 - glyph.y - glyph.height/2) <= 1, "shell chooser aligns with title");

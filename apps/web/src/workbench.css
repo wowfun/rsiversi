@@ -2200,7 +2200,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
-.rsi-guide-shell .rsi-guide-title { line-height: 20px; }
+.rsi-guide-shell .rsi-guide-title { min-height: 20px; }
 .rsi-guide-shells {
   align-items: flex-start;
   justify-content: center;

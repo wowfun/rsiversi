@@ -131,10 +131,11 @@ optional Browser, and More tools for Diff Review, Tasks, Browser toggle on Web,
 and plugins) and hosts the `sidebar.right.tab.guide` extension slots.
 Each card uses the 20-pixel corner radius. Start reserves the same space above
 the cards for both tab-strip heights. Captions use the same contrast as
-composer hints. When changing themes, update the card and caption together. The terminal card has adjacent controls for starting the
-default shell and choosing a different one. Its title aligns with the
-chooser on a 20-pixel line. Each control owns its full hit area and focus
-ring. Browser and More tools share the final row from 320 pixels wide. Choosing
+composer hints. When changing themes, update the card and caption together.
+The terminal card has adjacent controls for starting the default shell and
+choosing a different one. All card titles use the same type and line spacing.
+Center the terminal title and chooser in a row at least 20 pixels high.
+Each control owns its full hit area and focus ring. Browser and More tools share the final row from 320 pixels wide. Choosing
 a card replaces Start unless the user has pinned it. A destination chosen
 from the secondary pane opens in that pane, preserving the primary view.
 Keyboard focus follows the destination. If it is already the primary
