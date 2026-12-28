@@ -1938,6 +1938,7 @@ export class WorkbenchController {
   #firstWorkspaceSelection?: number;
   #workspaceRead?: { cancel: AbortController; done: Promise<void> };
   #stopWorkspaceObserve?: () => void;
+  #workspacePublication = 0;
   onTurnFailure?: (code: string) => void;
   readonly #turnUsage = new TurnUsageWindow();
   canOfferAction(turn: string) { return !!this.#primary?.isRoot && this.#turnUsage.answered(turn); }
@@ -2344,9 +2345,14 @@ export class WorkbenchController {
       if (initial !== state.workspaces) {
         // A live inventory supersedes an HTTP read from the disconnected client.
         if (this.#stopWorkspaceObserve) return;
-        const previous = new Set(initial);
+        const previous = new Map(initial.map(w => [w.id, w]));
         const merged = new Map(workspaces.map(w => [w.id, w]));
-        for (const w of state.workspaces) if (!previous.has(w)) merged.set(w.id, w);
+        for (const w of state.workspaces) {
+          const prior = previous.get(w.id);
+          if (!prior || prior !== w && merged.has(w.id)) merged.set(w.id, w);
+          previous.delete(w.id);
+        }
+        for (const removed of previous.keys()) merged.delete(removed);
         workspaces = [...merged.values()];
       }
       this.#publishWorkspaces(workspaces);
@@ -2430,6 +2436,7 @@ export class WorkbenchController {
   }
 
   #publishWorkspaces(workspaces: WorkspaceItem[]) {
+    ++this.#workspacePublication;
     this.#firstWorkspaceSelection = undefined;
     const state = this.store.getSnapshot();
     // Captions never hold up a workspace list or a Session restore.
@@ -2540,24 +2547,48 @@ export class WorkbenchController {
   }
 
   async registerWorkspace(location: WorkspaceLocation, path: string, sshName?: string): Promise<string> {
-    const record = await this.mux.call<WorkspaceRecord>(
+    const owner = this.#stopWorkspaceObserve;
+    const publication = this.#workspacePublication;
+    const initial = this.store.getSnapshot().workspaces;
+    let record = await this.mux.call<WorkspaceRecord>(
       `/api/v2/${WORKSPACE_API}/workspace/register/7/mutation`, { location, path },
     );
-    const workspace = workspaceItem(record, sshName);
-    this.store.setState(s => ({
-      ...s,
-      workspaces: s.workspaces.some(item => item.id === workspace.id)
-        ? s.workspaces.map(item => item.id === workspace.id ? workspace : item)
-        : [workspace, ...s.workspaces],
-    }));
-    return workspace.id;
+    const {id} = record;
+    if (owner !== this.#stopWorkspaceObserve) throw Error(t("workspace.listChanged"));
+    if (publication !== this.#workspacePublication) {
+      if (this.store.getSnapshot().workspaces.some(w => w.id === id)) return id;
+      if (initial.some(w => w.id === id)) throw Error(t("workspace.listChanged"));
+      const checking = this.#workspacePublication;
+      // A publication may precede this creation or already omit it after a grant change.
+      try {
+        record = await this.mux.call<WorkspaceRecord>(`/api/v2/${WORKSPACE_API}/workspace/get/7/read`, {id});
+      } catch (error) {
+        const code = error instanceof MuxCallError && (error.detail as {code?:string})?.code;
+        if (code === "unknown" || code === "unauthorized") throw Error(t("workspace.listChanged"));
+        throw error;
+      }
+      if (owner !== this.#stopWorkspaceObserve || record.id !== id) throw Error(t("workspace.listChanged"));
+      if (checking !== this.#workspacePublication) {
+        if (this.store.getSnapshot().workspaces.some(w => w.id === id)) return id;
+        throw Error(t("workspace.listChanged"));
+      }
+    }
+    const current = this.store.getSnapshot().workspaces;
+    const index = current.findIndex(w => w.id === id);
+    const workspace = workspaceItem(record, sshName ?? current[index]?.sshName);
+    const workspaces = index < 0 ? [workspace, ...current] : current.with(index, workspace);
+    this.store.setState(s => ({...s, workspaces}));
+    return id;
   }
 
   async moveWorkspace(id: string, before: string | null): Promise<void> {
+    const publication = this.#workspacePublication;
     const order = await this.mux.call<{ids: string[]}>(
       `/api/v2/${WORKSPACE_API}/workspace/insert_before/7/mutation`, {id, before},
     );
-    this.store.setState(s => ({...s, workspaces: orderedWorkspaces(s.workspaces, order.ids)}));
+    if (publication === this.#workspacePublication) {
+      this.store.setState(s => ({...s, workspaces: orderedWorkspaces(s.workspaces, order.ids)}));
+    }
   }
 
   checkWorkspaceFolders(id: string, folders: string[], signal: AbortSignal): Promise<("ok" | "missing_directory")[]> {
@@ -2565,15 +2596,19 @@ export class WorkbenchController {
   }
 
   async updateWorkspace(workspaceId: string, change: {name?: string; folders?: string[]}): Promise<WorkspaceItem> {
+    const publication = this.#workspacePublication;
     const record = await this.mux.call<WorkspaceRecord>(
       `/api/v2/${WORKSPACE_API}/workspace/update/7/mutation`, { id: workspaceId, ...change },
     );
-    const sshName = record.coordinates.location.kind === "ssh"
-      ? this.store.getSnapshot().workspaces.find(w => w.id === workspaceId)?.sshName : undefined;
-    const workspace = workspaceItem(record, sshName);
+    const current = this.store.getSnapshot().workspaces;
+    const index = current.findIndex(w => w.id === workspaceId);
+    const row = current[index];
+    if (!row || record.id !== workspaceId) throw Error(t("workspace.listChanged"));
+    if (publication !== this.#workspacePublication) return row;
+    const workspace = workspaceItem(record, row.sshName);
     this.store.setState(s => ({
       ...s,
-      workspaces: s.workspaces.map(item => item.id === workspace.id ? workspace : item),
+      workspaces: current.with(index, workspace),
       activeWorkspace: !s.activeSessionId && s.activeWorkspaceId === workspace.id ? workspace : s.activeWorkspace,
     }));
     return workspace;

@@ -99,13 +99,13 @@ function reconnectingWorkbench(connected, route) {
       if (path.endsWith("/navigation/observe/2/stream")) navigation = handlers;
       return () => {};
     },
-    async call(path, _request, signal) {
+    async call(path, request, signal) {
       const operation = path.split("/").slice(-4,-2).join("/");
       requests.push(operation);
       if (operation === "configuration/status") return {allowed:!this.connected};
       if (operation === "models/list") return {models:[],has_more:false};
       if (operation === "settings/read") return null;
-      return route(operation, signal);
+      return route(operation, signal, request);
     },
   };
   const controller = new WorkbenchController(mux);
@@ -113,9 +113,161 @@ function reconnectingWorkbench(connected, route) {
     controller, requests,
     connect(value) { mux.connected = value; status(value); },
     workspaces(records) { directory.onItem({first:true,records,next:null}); },
+    endWorkspaces() { directory.onEnd(); },
     sessions() { navigation.onItem({host_epoch:mux.hostEpoch,page:{entries:[],metadata_revision:"1",next:null}}); },
   };
 }
+
+function localRegistration(id) {
+  return {id, coordinates:{location:{kind:"local"}, path:"/"+id}, environment_revision:1};
+}
+
+async function publishFirstInventory(peer, records) {
+  const opening = peer.controller.initialize();
+  await new Promise(resolve => setImmediate(resolve));
+  peer.workspaces(records);
+  peer.sessions();
+  await opening;
+}
+
+test("a revocation beats a delayed registration and keeps the SSH draft private", async () => {
+  const reply = Promise.withResolvers();
+  const remote = {id:"build",coordinates:{location:{kind:"ssh",target:"build"},path:"/private"}};
+  const peer = reconnectingWorkbench(true, op => {
+    if (op === "workspace/register") return reply.promise;
+    if (op === "ssh-targets/catalog") return {targets:[]};
+    throw Error(op);
+  });
+  const {controller} = peer;
+  try {
+    await publishFirstInventory(peer, [remote]);
+    const before = controller.store.getSnapshot();
+    before.draft.text = "keep out of unassigned";
+    const pending = controller.registerWorkspace(remote.coordinates.location, remote.coordinates.path);
+    peer.workspaces([]);
+    reply.resolve(remote);
+    await assert.rejects(pending);
+    const state = controller.store.getSnapshot();
+    assert.equal(state.workspaces.length,0);
+    assert.equal(state.activeWorkspaceId,null);
+    assert.equal(state.draft.text,"");
+    assert(controller.hasRetainedWorkspaceDraft(remote.id));
+    assert.deepEqual(peer.requests.filter(op => op.startsWith("workspace/")),["workspace/register"]);
+  } finally { controller.dispose(); }
+});
+
+test("a retired directory cannot publish replies from its former owner", async () => {
+  const local = localRegistration("a"), created = localRegistration("b");
+  const peer = reconnectingWorkbench(true, op => {
+    if (op === "workspace/register") return created;
+    if (op === "workspace/update") return {...local,name:"Old"};
+    throw Error(op);
+  });
+  try {
+    await publishFirstInventory(peer, [local]);
+    const registration = peer.controller.registerWorkspace(created.coordinates.location,created.coordinates.path);
+    const edit = peer.controller.updateWorkspace(local.id,{name:"Old"});
+    peer.endWorkspaces();
+    await Promise.all([assert.rejects(registration), assert.rejects(edit)]);
+    const state = peer.controller.store.getSnapshot();
+    assert.equal(state.workspaces.length,0);
+    assert.equal(state.activeWorkspace,undefined);
+    assert(!peer.requests.includes("workspace/get"));
+  } finally { peer.controller.dispose(); }
+});
+
+test("newer Workspace edits and order survive delayed mutation replies", async () => {
+  const reply = Promise.withResolvers();
+  const a = localRegistration("a"), b = localRegistration("b"), c = localRegistration("c");
+  const peer = reconnectingWorkbench(true, async op => {
+    await reply.promise;
+    if (op === "workspace/update") return {...a,name:"Older"};
+    if (op === "workspace/insert_before") return {ids:["b","a","c"]};
+    if (op === "workspace/register") return b;
+    throw Error(op);
+  });
+  const {controller} = peer;
+  try {
+    await publishFirstInventory(peer, [a,b,c]);
+    const edit = controller.updateWorkspace("a",{name:"Older"});
+    const move = controller.moveWorkspace("b","a");
+    const create = controller.registerWorkspace(b.coordinates.location, b.coordinates.path);
+    peer.workspaces([c,{...a,name:"Edited"},{...b,name:"Adopted"}]);
+    const published = controller.store.getSnapshot().workspaces;
+    reply.resolve();
+    await Promise.all([edit,move,create]);
+    const state = controller.store.getSnapshot();
+    assert.deepEqual(state.workspaces.map(w => w.name), ["c","Edited","Adopted"]);
+    assert.equal(state.activeWorkspace.name,"Edited");
+    assert(state.workspaces === published,"a stale receipt must not republish the directory");
+    assert.deepEqual(peer.requests.filter(op => op.startsWith("workspace/")),
+      ["workspace/update","workspace/insert_before","workspace/register"]);
+  } finally { controller.dispose(); }
+});
+
+async function withAmbiguousRegistration(lookup, verify) {
+  const a = localRegistration("a"), b = localRegistration("b");
+  const peer = reconnectingWorkbench(true, (op, _signal, request) => {
+    if (op === "workspace/register") return b;
+    if (op === "workspace/get") {
+      assert.deepEqual(request,{id:b.id});
+      return lookup(b);
+    }
+    throw Error(op);
+  });
+  try {
+    await publishFirstInventory(peer, [a]);
+    const pending = peer.controller.registerWorkspace(b.coordinates.location,b.coordinates.path);
+    peer.workspaces([{...a,name:"Edited"}]);
+    await verify(peer,pending);
+    assert.deepEqual(peer.requests.filter(op => op.startsWith("workspace/")),["workspace/register","workspace/get"]);
+  } finally { peer.controller.dispose(); }
+}
+
+test("an unrelated publication during first registration checks only the missing id", async () => {
+  await withAmbiguousRegistration(row => ({...row,name:"Fresh"}), async ({controller},pending) => {
+    controller.selectWorkspace(await pending,"blank");
+    const state = controller.store.getSnapshot();
+    assert.equal(state.activeWorkspace.name,"Fresh");
+    assert.deepEqual(state.workspaces.map(w => w.name),["Fresh","Edited"]);
+  });
+});
+
+test("a Workspace lookup cannot return another registration on the same path", async () => {
+  await withAmbiguousRegistration(row => ({...row,id:"other"}), async ({controller},pending) => {
+    await assert.rejects(pending);
+    assert.deepEqual(controller.store.getSnapshot().workspaces.map(w => w.id),["a"]);
+  });
+});
+
+test("an ambiguous registration reports a lost workspace separately from a failed connection", async () => {
+  for (const [kind,code] of [["domain","unknown"],["api","unauthorized"],["disconnected",null]]) {
+    const failure = new MuxCallError(kind,"Connection lost",{code});
+    await withAmbiguousRegistration(() => { throw failure; }, async ({controller},pending) => {
+      await assert.rejects(pending, error => code ? error.message === t("workspace.listChanged") : error === failure);
+      assert.equal(controller.store.getSnapshot().workspaces.length,1);
+    });
+  }
+});
+
+test("an in-flight Workspace lookup cannot supersede a newer directory publication", async () => {
+  for (const visible of [true,false]) {
+    const lookup = Promise.withResolvers();
+    const sent = Promise.withResolvers();
+    await withAmbiguousRegistration(row => {
+      sent.resolve(row);
+      return lookup.promise;
+    }, async (peer,pending) => {
+      const b = await sent.promise;
+      peer.workspaces(visible ? [{...b,name:"Newer"}] : []);
+      const published = peer.controller.store.getSnapshot().workspaces;
+      lookup.resolve({...b,name:"Older"});
+      if (visible) assert.equal(await pending,b.id);
+      else await assert.rejects(pending);
+      assert(peer.controller.store.getSnapshot().workspaces === published);
+    });
+  }
+});
 
 test("a failed first handshake recovers both live inventories and rechecks model access", async () => {
   const stale = Promise.withResolvers();
@@ -341,6 +493,56 @@ test("late registry pages bind a searched Session only to its attached execution
     assert.deepEqual(attachmentReads, []);
     controller.selectWorkspace(null);
     assert.equal(controller.store.getSnapshot().draft, unassigned);
+  } finally { controller.dispose(); }
+});
+
+test("display-only SSH captions do not suppress a valid edit or reorder in HTTP fallback", async () => {
+  const remote = {id:"build",coordinates:{location:{kind:"ssh",target:"build"},path:"/work"}};
+  const local = {id:"local",coordinates:{location:{kind:"local"},path:"/home"}};
+  const names = Promise.withResolvers();
+  const receipts = Promise.withResolvers();
+  const {controller} = reconnectingWorkbench(false,async op => {
+    if (op === "workspace/list") return {records:[remote,local]};
+    if (op === "ssh-targets/catalog") return names.promise;
+    await receipts.promise;
+    if (op === "workspace/update") return {...remote,name:"Edited"};
+    if (op === "workspace/insert_before") return {ids:[local.id,remote.id]};
+    throw Error(op);
+  });
+  try {
+    await controller.refreshWorkspaces();
+    const edit = controller.updateWorkspace(remote.id,{name:"Edited"});
+    const move = controller.moveWorkspace(local.id,remote.id);
+    names.resolve({targets:[{permissions:{use_target:true},candidate:{
+      target:"build",name:"CI",endpoint:{user:"dev",host:"host",port:22},
+    }}]});
+    await new Promise(resolve => setImmediate(resolve));
+    const rows = () => controller.store.getSnapshot().workspaces;
+    assert.equal(rows()[0].sshName,"CI");
+    receipts.resolve();
+    await Promise.all([edit,move]);
+    assert.deepEqual(rows().map(w => w.name),["home","Edited"]);
+    assert.equal(rows()[1].sshName,"CI");
+  } finally { controller.dispose(); }
+});
+
+test("an HTTP listing cannot restore a Workspace deleted before the reply", async () => {
+  const row = localRegistration("a");
+  const listing = Promise.withResolvers();
+  let reads = 0;
+  const {controller} = reconnectingWorkbench(false, op => {
+    if (op === "workspace/list") return ++reads === 1 ? {records:[row]} : listing.promise;
+    if (op === "workspace/delete") return true;
+    throw Error(op);
+  });
+  try {
+    await controller.refreshWorkspaces();
+    const pending = controller.refreshWorkspaces();
+    await controller.deleteWorkspace("a");
+    listing.resolve({records:[row]});
+    await pending;
+    assert.equal(controller.store.getSnapshot().workspaces.length,0);
+    assert.equal(reads,2);
   } finally { controller.dispose(); }
 });
 

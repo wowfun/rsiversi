@@ -304,6 +304,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "workspace.addFolder": "Add folder",
     "workspace.duplicateFolder": "This folder is already listed.",
     "workspace.folderHint": "New conversations start in the main folder. Existing conversations pick up changes on the next turn.",
+    "workspace.listChanged": "The workspace list changed. Choose a workspace again.",
     "workspace.invalidFolders": "Check that the folders are available on this host.",
     "workspace.reorderHint": "Use Alt+Up or Alt+Down to move this workspace.",
     "workspace.renameField": "Workspace name",

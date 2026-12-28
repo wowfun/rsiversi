@@ -546,9 +546,19 @@ Each command still checks authority on the Host.
 The connected sidebar follows the [Workspace inventory](../../../crates/rsi-workspace/api/README.md).
 Its first complete inventory serves as the startup read. It also replaces
 the previous inventory after reconnect. Local mutations apply their receipts
-without another list call. In HTTP-only mode a finite listing supplies the
-same initial data. Losing a registration removes the group while preserving
-its conversations and any draft for the selected conversation.
+without another list call. A newer directory publication takes precedence
+over delayed edit and reorder receipts. Track the last complete publication
+only in the controller. An SSH caption change or an edit to another row
+leaves pending commands intact. If a register reply arrives after a
+publication, use the published row. Never restore a removed registration
+from an older reply. For a new id absent from both views, resolve that
+exact id with one caller-scoped `workspace/get/7` before selecting it.
+A newer publication supersedes that lookup too. If the record is gone or
+access was withdrawn, keep the picker open and prompt the operator to
+choose again. In HTTP-only mode a finite listing supplies the same
+initial data and retains local additions and removals committed during
+the read. Losing a registration removes the group while preserving its
+conversations and any draft for the selected conversation.
 
 The sidebar uses the [attention feed](../../../crates/rsi/navigation-api/README.md)
 to distinguish approvals from questions and show visible running subagents.

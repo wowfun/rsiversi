@@ -298,6 +298,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "workspace.addFolder": "添加文件夹",
     "workspace.duplicateFolder": "已添加此文件夹。",
     "workspace.folderHint": "新会话在主文件夹中开始。现有会话将在下一轮使用更改后的文件夹。",
+    "workspace.listChanged": "工作区列表已更新，请重新选择工作区。",
     "workspace.invalidFolders": "请检查此主机上是否可以访问这些文件夹。",
     "workspace.reorderHint": "使用 Alt+↑ 或 Alt+↓ 移动此工作区。",
     "workspace.renameField": "工作区名称",
