@@ -8,31 +8,34 @@ import { createSlotRefresh, type RegisteredSlotContribution, type SlotOutletCont
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import type { ModelsSettingsController } from "./models-settings.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
+import { lazyView } from "./lazy-view.ts";
 
 export function lazySection<T>(
   load: () => Promise<T>,
   mount: (module: T, host: HTMLElement, ctx: SlotRenderContext) => void | (() => void),
 ): SlotRenderer {
-  let imported: Promise<T> | undefined;
+  const open = lazyView(load);
   return (host, ctx) => {
     let release: void | (() => void);
-    const status = host.ownerDocument.createElement("p");
-    status.setAttribute("role", "status");
-    status.textContent = t("workspace.loading");
-    host.ariaBusy = "true";
-    host.append(status);
-    const loading = imported ??= load();
-    void loading.then(module => {
+    let status: HTMLParagraphElement | undefined;
+    function report(message: string) {
+      status ??= host.ownerDocument.createElement("p");
+      status.setAttribute("role", "status");
+      status.textContent = message;
+      host.replaceChildren(status);
+    }
+    open(module => {
       if (!ctx.isActionValid()) return;
-      status.remove();
+      status?.remove();
       host.ariaBusy = null;
       release = mount(module, host, ctx);
-    }).catch(() => {
-      if (imported === loading) imported = undefined;
+    }, () => {
       if (!ctx.isActionValid()) return;
-      status.textContent = t("pluginSettings.failed");
-      host.replaceChildren(status);
+      report(t("pluginSettings.failed"));
       host.ariaBusy = null;
+    }, () => {
+      host.ariaBusy = "true";
+      report(t("workspace.loading"));
     });
     return () => release?.();
   };

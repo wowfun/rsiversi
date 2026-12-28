@@ -18,6 +18,13 @@ lazy ESM route/viewer chunks (`assets/chunks/*`), and one stylesheet (`assets/wo
 The Models editor loads its provider defaults, catalog names and capacity
 helpers on first use. The startup shell reads available conversation models
 from the Host. The package market and plugin detail views load with Plugins.
+Settings editors, Plugins and Automation tasks share an in-flight import
+for each view. Once the code is available, opening the view mounts fresh
+controls immediately. A failed import leaves the next visit free to try
+again. A browser that retains a failed module request may require a reload.
+Only the active placement can mount controls or report an import failure.
+If a main panel fails to load, restore the conversation and its opener
+before reporting the error.
 Chat actions and Desktop updates use the same small confirmation dialog
 without opening or downloading either view.
 The Files navigator and diff renderer load on first use. The tab host owns

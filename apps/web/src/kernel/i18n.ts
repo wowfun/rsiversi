@@ -641,6 +641,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "nav.untitled": "Untitled",
     "nav.settings": "Settings",
     "nav.plugins": "Plugins",
+    "nav.panelLoadFailed": "Could not open {name}. Check the connection and reload.",
     "nav.morePanels": "More",
     "nav.footerMenu": "More",
     "nav.accountMenu": "Account menu",

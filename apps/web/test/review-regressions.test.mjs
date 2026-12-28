@@ -247,8 +247,8 @@ test("Settings shares editor imports across visits and only mounts live placemen
   assert.equal(second.ariaBusy, null);
   close();
   const closeThird = open(third, active);
-  await Promise.resolve();
   assert.equal(loads, 1);
+  assert.notEqual(third.ariaBusy, "true");
   assert.deepEqual(visits, [second, "released", third]);
   closeThird();
   assert.equal(visits.at(-1), "released");

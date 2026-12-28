@@ -636,6 +636,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "nav.untitled": "未命名",
     "nav.settings": "设置",
     "nav.plugins": "插件",
+    "nav.panelLoadFailed": "无法打开“{name}”。请检查网络连接并重新加载。",
     "nav.morePanels": "更多",
     "nav.footerMenu": "更多",
     "nav.accountMenu": "账号菜单",

@@ -2682,6 +2682,7 @@ Object.assign(window.__E2E__, {
     await checkGeneralChoices(context, serverOrigin, locale);
     await checkDesktopUpdates(context, serverOrigin, locale);
     await checkSettingsLoading(context, serverOrigin, locale);
+    await checkPanelLoading(context, serverOrigin, locale);
     await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
     await checkSectionFactory(context, serverOrigin, locale);
@@ -9881,6 +9882,56 @@ async function checkSettingsLoading(context, origin, locale) {
     assert.deepEqual(errors, []);
   } finally {
     loading.resolve();
+    await page.close();
+  }
+}
+
+async function checkPanelLoading(context, origin, locale) {
+  const page = await context.newPage();
+  const loading = Promise.withResolvers();
+  const retired = Promise.withResolvers();
+  try {
+    await page.setViewportSize({width:1280, height:900});
+    await openWorkbench(page, origin);
+    const action = name => page.locator(`[data-action="${name}"]:visible`).first();
+    const plugins = "**/plugins/plugin-workspace.js";
+    await page.route(plugins, async route => {
+      await loading.promise;
+      await route.continue();
+    });
+    const [request] = await Promise.all([page.waitForRequest(plugins), action("open-plugins").click()]);
+    await action("open-schedules").click();
+    await action("close-schedules").waitFor();
+    loading.resolve();
+    await page.evaluate(async url => { await import(url); }, request.url());
+    assert.equal(await page.evaluate(() => document.activeElement.id), "rsi-schedules-title");
+    await action("close-schedules").click();
+    for (const kind of ["plugins", "schedules"]) {
+      assert.equal(await action("open-" + kind).evaluate(button => {
+        button.click();
+        return document.activeElement.id;
+      }), "rsi-" + kind + "-title");
+      await action("close-" + kind).click();
+    }
+    await openWorkbench(page, origin);
+    await page.route(plugins, async route => {
+      await retired.promise;
+      await route.abort();
+    });
+    const [abandoned] = await Promise.all([page.waitForRequest(plugins), action("open-plugins").click()]);
+    await page.keyboard.press("Escape");
+    await page.locator("#rsi-main-panel").waitFor({state:"hidden"});
+    retired.resolve();
+    await page.evaluate(async url => { await import(url).catch(() => {}); }, abandoned.url());
+    assert(await page.locator(".rsi-error-banner").isHidden());
+    await page.route("**/plugins/schedule-workspace.js", route => route.abort());
+    await action("open-schedules").click();
+    await page.locator(".rsi-error-banner").filter({hasText:locale === "en" ? /Automation tasks/ : /自动化任务/}).waitFor();
+    assert(await page.locator("#rsi-main-panel").isHidden());
+    assert(await action("open-schedules").evaluate(button => document.activeElement === button));
+  } finally {
+    loading.resolve();
+    retired.resolve();
     await page.close();
   }
 }

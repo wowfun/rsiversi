@@ -52,23 +52,6 @@ function createEmptyIllustration(doc: Document): SVGSVGElement {
   return svg;
 }
 
-export function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
-  return slots.forGeneration("rsi.plugins", "rsi.plugins").register({
-    slot: "settings.navigation.action", id: "plugins", order: 15,
-    render(host) {
-      const doc = host.ownerDocument;
-      const button = doc.createElement("button");
-      button.type = "button";
-      const label = doc.createTextNode(t("nav.plugins"));
-      button.append(icon(doc, "plugins"), label);
-      button.onclick = open;
-      host.append(button);
-      const stop = localeStore.subscribe(() => { label.data = t("nav.plugins"); });
-      return () => { button.onclick = null; stop(); };
-    },
-  });
-}
-
 function renderWorkspace(panel: HTMLElement, controller: WorkbenchController, signal: AbortSignal) {
   const {element} = pluginControls(panel.ownerDocument);
   const {workspacePlugins, workspacePluginsSupported} = controller.store.getSnapshot();

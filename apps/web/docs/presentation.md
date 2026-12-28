@@ -2874,10 +2874,9 @@ register at orders 0 and 10. The owner-only preset editor uses 20 and
 Remote connections uses 30. Other sections participate in the same order.
 The dialog, tab selection and focus are available as soon as the launcher
 reports expanded. Escape during a section load dismisses the dialog and
-cancels placement. Only the selected section loads its editor. Each built-in
-registration shares its pending import and reuses the loaded module on later
-visits. Each visit mounts fresh controls under the current registration and
-reads its own settings. While the editor loads, its host announces progress.
+cancels placement. Only the selected section loads its editor. Each visit
+uses the [view loader](runtime.md) and reads the current settings under its
+own registration. While the editor loads, its host announces progress.
 A failed import leaves the other tabs available and can be retried by reopening
 the section.
 A section owns its visible panel and receives a close action for that mount.

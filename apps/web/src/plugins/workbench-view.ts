@@ -200,7 +200,11 @@ import { transcriptClocks } from "./message-clock.ts";
 import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
 import { serviceIndicators } from "./service-status.ts";
 import { createSettingsDialogController, lazySection } from "./settings-view.ts";
+import { lazyView } from "./lazy-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
+
+const openPluginWorkspace = lazyView(() => import("./plugin-workspace.ts"));
+const openScheduleWorkspace = lazyView(() => import("./schedule-workspace.ts"));
 
 type PanelContent = {dispose(): void; navigate?(target: PluginDestination, signal?: AbortSignal): void};
 
@@ -1794,17 +1798,23 @@ export function mountWorkbenchApp(
       },
     };
     activePanel = proxy;
+    const failed = () => {
+      if (disposed || activePanel !== proxy) return;
+      close();
+      const name = t(kind === "plugins" ? "nav.plugins" : "tasks.schedules");
+      controller.store.setState(s => ({...s, lastError:t("nav.panelLoadFailed", {name})}));
+    };
     if (typeof kind !== "string") {
       resolved = mountPluginPanel(slots, panelArea, toggle, kind, close);
     } else if (kind === "plugins") {
-      void import("./plugin-workspace.ts").then(({ mountPluginWorkspace }) => {
+      openPluginWorkspace(({ mountPluginWorkspace }) => {
         if (disposed || activePanel !== proxy) return;
         resolved = mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles);
         if (pending && !pending.signal?.aborted) resolved.navigate?.(pending.target, pending.signal);
         pending = undefined;
-      });
+      }, failed);
     } else {
-      void import("./schedule-workspace.ts").then(({ mountScheduleWorkspace }) => {
+      openScheduleWorkspace(({ mountScheduleWorkspace }) => {
         if (disposed || activePanel !== proxy) return;
         resolved = mountScheduleWorkspace(panelArea, controller, slots, toggle, close, startDraftWith, id => {
           showConversation();
@@ -1812,7 +1822,7 @@ export function mountWorkbenchApp(
           promptInput.focus();
         }, pick => openWorkspacePicker(panelArea, controller, pick, bridge, slots, composition.handles["workspace.picker.directoryFlow"],
           t("workspace.scheduleDirectory")),task);
-      });
+      }, failed);
     }
   }
   function startDraftWith(prompt: string, creator = false) {
