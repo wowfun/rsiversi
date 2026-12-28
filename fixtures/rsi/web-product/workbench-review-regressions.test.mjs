@@ -246,22 +246,34 @@ async function checkFilePrompts(browser, origin, locale) {
 
 async function checkSourceContrast(host) {
   const themes = await host.evaluate(el=>{
+    const sample = document.createElement("div");
     const line = document.createElement("span");
     line.className = "code-line is-target";
-    el.append(line);
-    const token = name => getComputedStyle(line,"::highlight(rsi-"+name+")");
+    const diff = document.createElement("span");
+    diff.className = "rsi-diff-line";
+    const code = document.createElement("code");
+    sample.append(line,diff,code);
+    el.append(sample);
+    const token = (owner,name) => getComputedStyle(owner,"::highlight("+name+")");
+    const palette = owner => ["kw","str","cmt","num","typ","tag","fn"].map(k=>token(owner,"rsi-tok-"+k).color);
     const colors = ["light","dark"].map(theme=>{
-      line.style.colorScheme = theme;
+      sample.style.colorScheme = theme;
       return {
         theme,
-        inks:["kw","str","cmt","num","typ","tag","fn"].map(k=>token("tok-"+k).color),
-        fills:[getComputedStyle(line).backgroundColor,token("diff-old").backgroundColor,token("diff-new").backgroundColor],
+        inks:palette(line), diff:palette(diff), code:palette(code),
+        fills:[getComputedStyle(line).backgroundColor,token(diff,"rsi-diff-old").backgroundColor,token(diff,"rsi-diff-new").backgroundColor],
+        find:token(line,"source-match").backgroundColor,
+        outside:[token(sample,"rsi-tok-kw").color, token(sample,"source-match").backgroundColor],
       };
     });
-    line.remove();
+    sample.remove();
     return colors;
   });
-  for (const {theme,inks,fills} of themes) {
+  for (const {theme,inks,fills,diff,code,find,outside} of themes) {
+    assert.deepEqual(diff,inks);
+    assert.deepEqual(code,inks);
+    assert.notEqual(outside[0],inks[0], 'syntax colors stay on code');
+    assert.notEqual(outside[1],find, 'Find targets source lines');
     for (const ink of inks) for (const fill of fills) {
       const ratio = colorContrast(ink,fill);
       assert(ratio >= 4.5, JSON.stringify({theme,ink,fill,ratio}));

@@ -1013,6 +1013,10 @@ and enforce the complete client composition contract:
     preambles and inter-file headers. They share the Review parser,
     paged line layout, inner-line comparison, and synchronized columns.
     Code fences, source chunks and review panes own their highlight ranges.
+    Resolve syntax colors on the text that can carry those ranges, using
+    its local color scheme. Source lines alone carry the Find background
+    and review lines alone carry inner-change backgrounds. Ordinary
+    controls and the surrounding shell have no syntax palette.
     Release a retired owner's ranges together, keeping other owners' ranges
     in each shared layer. When a fence grows, retire the unfinished line's
     ranges together, preserving completed lines. The current Find match
