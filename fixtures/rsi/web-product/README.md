@@ -328,6 +328,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   successful and failed image loads without referrers, a read-only sandbox
   label for a paired device, selective fork lineage (`atSeq` preserving `parentSessionId`), and a file
   upload that reaches the Host after the user switches to another conversation.
+  A paired device answers a two-part question with a suggestion and free
+  text. Check the waiting disclosure while the card is active, then match
+  each reply with its prompt after settlement and after reopening the
+  original Session. The next model request receives both answers in order.
   Staged transcript quotes follow the original draft through the switch and
   remain individually removable.
   With an unsent draft, Escape or Cancel keeps focus on Sign Out without

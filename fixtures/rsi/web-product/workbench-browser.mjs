@@ -675,10 +675,11 @@ export async function readSessionHistory(page, sessionId, limit = 128) {
   return resp.body.body;
 }
 
-/** For a single submitted turn with one top-level tool. */
-export async function revealTool(page, name) {
-  const tool = page.locator(`.rsi-tool-result[data-tool-name="${name}"]`);
-  const closed = page.locator('.rsi-turn-fold-toggle[aria-expanded=false]:visible');
+/** Reveal the single top-level tool in the requested turn. */
+export async function revealTool(page, name, turnNumber) {
+  const rows = turnNumber ? page.locator(`[data-turn-number="${turnNumber}"]`) : page;
+  const tool = rows.locator(`.rsi-tool-result[data-tool-name="${name}"]`);
+  const closed = rows.locator('.rsi-turn-fold-toggle[aria-expanded=false]:visible');
   await tool.or(closed).first().waitFor();
   for (const action of ['toggle-turn-fold', 'toggle-step-fold', 'toggle-subcalls']) {
     if (await tool.isVisible()) break;

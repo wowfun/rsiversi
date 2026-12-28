@@ -15,6 +15,7 @@ import { openSidebarSettings,
   verifySignOut,
   launchBrowserOptions,
   registerWorkspace,
+  revealTool,
   selectBlankWorkspace,
   waitForWorkbench,
 } from './workbench-browser.mjs';
@@ -49,7 +50,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   if (!selectedBrowsers.includes(name)) continue;
   const serviceReport = join(report, name);
   await mkdir(serviceReport, { recursive: true });
-  const service = await startService({ binary, assets, report: serviceReport });
+  let modelReply;
+  const service = await startService({
+    binary, assets, report:serviceReport,
+    onRequest({messages}, turn) {
+      if (turn.completedTool) modelReply = messages.findLast(message => message.role === 'tool')?.content;
+    },
+  });
   const browser = await engine.launch(launchBrowserOptions());
   const errors = [];
   const exchanges = [];
@@ -239,12 +246,28 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const originalSession = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
     assert(originalSession);
 
-    // Exercise multi-question `ask_user` interaction card through the mounted DOM!
+    const prompts = ['Which accent should the workspace use?', 'What matters for this change?'];
+    const answers = ['Teal', 'High contrast clarity'];
+    const verifyReplies = async () => {
+      const question = await revealTool(page, 'ask_user', 2);
+      const summary = question.locator('summary');
+      assert.equal((await summary.innerText()).trim(), 'Your reply');
+      if (!await question.evaluate(el => el.open)) await summary.press('Enter');
+      const record = question.locator('.rsi-question-record');
+      await record.waitFor();
+      assert.deepEqual(await record.locator('dt').allTextContents(), prompts);
+      assert.deepEqual(await record.locator('dd').allTextContents(), answers);
+    };
     await page.locator('[data-composer-input]').fill('Please ask a question about [same.png]');
     await page.locator('button[data-action="send-prompt"]').click();
     await page.locator('.rsi-interaction-card[data-question-id]').waitFor({ state: 'visible' });
-    await page.locator('.rsi-interaction-card[data-question-id] button', { hasText: 'Teal' }).click();
-    await page.getByRole('textbox',{name:'What matters for this change?'}).fill('High contrast clarity');
+    const waiting = await revealTool(page, 'ask_user', 2);
+    await waiting.getByText('Waiting for reply', {exact:true}).waitFor();
+    await waiting.locator('summary').press('Enter');
+    await waiting.locator('p').last().waitFor();
+    assert.deepEqual(await waiting.locator('p').allTextContents(), prompts);
+    await page.locator('.rsi-interaction-card[data-question-id] button', { hasText: answers[0] }).click();
+    await page.getByRole('textbox',{name:prompts[1]}).fill(answers[1]);
     await page.locator('.rsi-interaction-card[data-question-id] button[type="submit"]').click();
 
     await waitUntil(async () => {
@@ -253,6 +276,9 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       const lastText = await page.locator('.rsi-entry-assistant').nth(count - 1).textContent().catch(() => '');
       return lastText.includes('The tool result has been reviewed');
     }, 'multi-question answer settlement');
+    assert.deepEqual(JSON.parse(modelReply).answers, answers);
+    await verifyReplies();
+    await page.screenshot({path:join(serviceReport, 'question-replies.png')});
 
     await verifyImages();
 
@@ -274,6 +300,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator('.rsi-session-item[data-session-id="' + originalSession + '"]').click();
     await page.locator('.rsi-entry-user').filter({hasText:'[same.png]'}).nth(1).waitFor();
     await verifyImages();
+    await verifyReplies();
     await page.locator('.rsi-session-item[data-session-id="' + fork + '"]').click();
     await page.locator('.rsi-entry-user').filter({hasText:'Continue from forked turn'}).waitFor();
     await verifyConversationDrafts(page);
