@@ -128,6 +128,19 @@ impl RuntimeState {
         Completion { waiters, snapshot }
     }
 
+    pub(super) fn queue_reconfiguration(
+        &mut self,
+        id: FiberId,
+        data: &FiberData,
+    ) -> (oneshot::Receiver<FiberSnapshot>, bool) {
+        data.cancel_loading_activation();
+        let (answer, reply) = oneshot::channel();
+        self.reconciliations
+            .enqueue(id)
+            .push(Waiter::Snapshot(answer));
+        (reply, self.claim_scheduler())
+    }
+
     pub(super) fn claim_scheduler(&mut self) -> bool {
         !std::mem::replace(&mut self.reconciliation_worker_running, true)
     }
@@ -203,9 +216,17 @@ tokio::task_local! {
 
 impl Fiber {
     fn cancel_loading_activation(&self) {
-        let data = self.data.lock().expect("fiber state poisoned");
-        if matches!(data.state, FiberState::Loading)
-            && let Some(active) = data.active.as_ref()
+        self.data
+            .lock()
+            .expect("fiber state poisoned")
+            .cancel_loading_activation();
+    }
+}
+
+impl FiberData {
+    fn cancel_loading_activation(&self) {
+        if matches!(self.state, FiberState::Loading)
+            && let Some(active) = self.active.as_ref()
         {
             active.activation_cancellation.cancel();
         }
@@ -235,24 +256,6 @@ impl Drop for PendingApplyOwnership {
 }
 
 impl Runtime {
-    pub(super) fn request_reconciliation(
-        &self,
-        id: FiberId,
-    ) -> Option<oneshot::Receiver<FiberSnapshot>> {
-        let (answer, reply) = oneshot::channel();
-        let spawn = {
-            let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            state.fibers.get(&id)?.cancel_loading_activation();
-            state
-                .reconciliations
-                .enqueue(id)
-                .push(Waiter::Snapshot(answer));
-            state.claim_scheduler()
-        };
-        self.start_reconciliation_requests(spawn);
-        Some(reply)
-    }
-
     pub(super) fn retry_reconciliation(&self, id: FiberId) {
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
         // Called by the current transition before it has installed Loading.
@@ -764,6 +767,19 @@ mod tests {
         assert!(queue.is_idle());
     }
 
+    fn request_snapshot(
+        runtime: &Runtime,
+        fiber: &FiberHandle,
+    ) -> oneshot::Receiver<FiberSnapshot> {
+        let (reply, spawn) = {
+            let mut state = runtime.inner.state.lock().unwrap();
+            let data = fiber.fiber.data.lock().unwrap();
+            state.queue_reconfiguration(fiber.id(), &data)
+        };
+        runtime.start_reconciliation_requests(spawn);
+        reply
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_waiter_receives_the_first_result_including_its_request() {
         let runtime = Runtime::default();
@@ -781,7 +797,7 @@ mod tests {
             .await
             .unwrap();
         let replies = (0..1024)
-            .map(|_| runtime.request_reconciliation(fiber.id()).unwrap())
+            .map(|_| request_snapshot(&runtime, &fiber))
             .collect::<Vec<_>>();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             for reply in replies {
@@ -878,9 +894,7 @@ mod tests {
 
         // Register work and request disposal without yielding, so the one
         // scheduler worker observes both intents in its first poll.
-        let ticket = runtime
-            .request_reconciliation(fiber.id())
-            .expect("a registered Fiber accepts reconciliation");
+        let ticket = request_snapshot(&runtime, &fiber);
         runtime.request_disposal(&fiber.fiber);
 
         let report = fiber.dispose().await;

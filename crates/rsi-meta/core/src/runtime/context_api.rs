@@ -704,7 +704,7 @@ impl FiberHandle {
                     .map_err(|error| {
                         super::diagnostics::bound_error(error, maximum_diagnostic_bytes)
                     })?;
-                let (retired_desired, retired_attempts) = {
+                let (retired, ticket, spawn) = {
                     let mut state = runtime.inner.state.lock().expect("runtime state poisoned");
                     let mut data = fiber.data.lock().expect("fiber state poisoned");
                     if data.disposed {
@@ -712,11 +712,8 @@ impl FiberHandle {
                     }
                     data.target_revision = desired.revision;
                     let retired_desired = data.desired.replace(desired);
-                    let mut retired_attempts = Vec::new();
-                    if data.active.is_some() {
-                        if let Some(previous) = data.replacement.replace(attempt) {
-                            retired_attempts.push(previous);
-                        }
+                    let retired_attempts = if data.active.is_some() {
+                        (None, data.replacement.replace(attempt))
                     } else {
                         let previous = data
                             .attempt
@@ -730,27 +727,20 @@ impl FiberHandle {
                                 .as_ref()
                                 .expect("replacement attempt was installed"),
                         );
-                        retired_attempts.push(previous);
-                        if let Some(replacement) = data.replacement.take() {
-                            retired_attempts.push(replacement);
-                        }
-                    }
+                        (Some(previous), data.replacement.take())
+                    };
                     if matches!(data.state, FiberState::Failed(_)) && data.active.is_none() {
                         data.state = FiberState::Pending(PendingReport::default());
                     }
                     fiber.publish_snapshot(&data);
-                    (retired_desired, retired_attempts)
+                    let (ticket, spawn) = state.queue_reconfiguration(fiber.id, &data);
+                    ((retired_desired, retired_attempts), ticket, spawn)
                 };
-                drop(retired_desired);
-                drop(retired_attempts);
-                let snapshot = if let Some(ticket) = runtime.request_reconciliation(fiber.id) {
-                    ticket
-                        .await
-                        .expect("an admitted replacement receives its transition result")
-                } else {
-                    fiber.snapshot()
-                };
-                Ok(snapshot)
+                drop(retired);
+                runtime.start_reconciliation_requests(spawn);
+                Ok(ticket
+                    .await
+                    .expect("an admitted replacement receives its transition result"))
             });
             deadline
                 .timeout(operation)
