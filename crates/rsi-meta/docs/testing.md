@@ -60,6 +60,9 @@ Evidence covers:
   attempt, or topology resource;
 - mutual missing requirements reporting missing values without a fabricated
   dependency cycle;
+- initial child admission taking only the parent guard beyond the cost of
+  root admission, with stale selection unable to install a child or retain
+  preparation resources;
 - coalesced intents, exact completion and rerun ordering, nested transition-slot
   yield, bounded independent concurrency, one scheduler worker, and disjoint
   FIFO ready/active/rerun frontiers under mass active re-requests, including a

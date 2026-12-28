@@ -67,7 +67,7 @@ impl Context {
 
     fn registration_position(&self) -> Result<ChildPosition> {
         let _admission = self.runtime.begin_admission()?;
-        self.with_live_position(|position, _| {
+        self.with_live_position(|position| {
             position.ok_or_else(|| {
                 MetaError::InvalidInput("the root context cannot own a registration".into())
             })

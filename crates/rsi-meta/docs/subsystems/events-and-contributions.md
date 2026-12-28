@@ -37,8 +37,8 @@ indexed by listener identity.
 child. `with_child_position` derives a Context selecting that identity for apply.
 `reserve_child_context` binds a new position and returns it with its derived
 Context in one admission. Root operations need only the order registry.
-A nested operation reads the live parent once. An ordinary apply reserves
-its position at admission and checks the parent again at publication. At most one live Fiber may
+A nested operation reads the live parent once. [Child admission](runtime-lifecycle.md#context-and-ownership)
+claims the position for the inserting Fiber. At most one live Fiber may
 occupy a position. Rebuilding after disposal may reuse it. Positions belong to
 one Runtime and exact parent generation; another parent or stale generation
 cannot apply or reorder them. `reorder_children` atomically publishes ranks for

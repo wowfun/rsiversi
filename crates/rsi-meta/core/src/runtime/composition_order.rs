@@ -1,8 +1,8 @@
-use super::{Context, FiberId, MetaError, Owner, Result, Runtime};
+use super::{Context, FiberData, FiberId, MetaError, Owner, Result, Runtime, RuntimeState};
 use rsi_counters::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 /// Stable identity of one direct child's composition position.
 ///
@@ -250,7 +250,7 @@ impl Context {
     /// Reserves a stable direct-child position in this exact parent generation.
     pub fn child_position(&self) -> Result<ChildPosition> {
         let _admission = self.runtime.begin_admission()?;
-        self.with_live_position(|parent, _| {
+        self.with_live_position(|parent| {
             self.runtime
                 .inner
                 .composition_order
@@ -262,7 +262,7 @@ impl Context {
     /// At most one admitted live Fiber may occupy the selected position.
     pub fn with_child_position(&self, position: &ChildPosition) -> Result<Self> {
         let _admission = self.runtime.begin_admission()?;
-        self.with_live_position(|_, _| {
+        self.with_live_position(|_| {
             position.validate(&self.runtime.inner.composition_order, self.owner)
         })?;
         Ok(self.select_position(position))
@@ -281,28 +281,30 @@ impl Context {
         context
     }
 
-    pub(super) fn claim_child(&self) -> Result<(FiberId, usize, PositionOccupancy)> {
-        self.with_live_position(|parent, depth| {
-            if depth >= self.runtime.inner.limits.topology.maximum_fiber_depth {
-                return Err(MetaError::CapacityExhausted {
-                    resource: "fiber depth",
-                });
-            }
-            let fiber = self.runtime.next_fiber_id()?;
-            // Only selection can introduce a position into this immutable Context.
-            let occupancy = match &self.child_position {
-                Some(position) => position.claim(fiber)?,
-                None => PositionOccupancy {
-                    position: self.runtime.inner.composition_order.allocate(
-                        self.owner,
-                        parent,
-                        Some(fiber),
-                    )?,
-                    fiber,
-                },
-            };
-            Ok((fiber, depth + 1, occupancy))
-        })
+    pub(super) fn claim_child(
+        &self,
+        depth: usize,
+        parent: Option<&FiberData>,
+    ) -> Result<(FiberId, PositionOccupancy)> {
+        if depth >= self.runtime.inner.limits.topology.maximum_fiber_depth {
+            return Err(MetaError::CapacityExhausted {
+                resource: "fiber depth",
+            });
+        }
+        let fiber = self.runtime.next_fiber_id()?;
+        // Only selection can introduce a position into this immutable Context.
+        let occupancy = match &self.child_position {
+            Some(position) => position.claim(fiber)?,
+            None => PositionOccupancy {
+                position: self.runtime.inner.composition_order.allocate(
+                    self.owner,
+                    parent.map(parent_position),
+                    Some(fiber),
+                )?,
+                fiber,
+            },
+        };
+        Ok((fiber, occupancy))
     }
 
     /// Atomically updates only this parent's composition order.
@@ -322,7 +324,7 @@ impl Context {
                 resource: "composition order inputs",
             });
         }
-        self.with_live_position(|_, _| {
+        self.with_live_position(|_| {
             self.runtime
                 .inner
                 .composition_order
@@ -332,17 +334,30 @@ impl Context {
 
     pub(super) fn with_live_position<T>(
         &self,
-        operation: impl FnOnce(Option<ChildPosition>, usize) -> Result<T>,
+        operation: impl FnOnce(Option<ChildPosition>) -> Result<T>,
     ) -> Result<T> {
-        let Some(owner) = self.owner else {
-            return operation(None, 0);
-        };
+        if self.owner.is_none() {
+            return operation(None);
+        }
         let state = self
             .runtime
             .inner
             .state
             .lock()
             .expect("runtime state poisoned");
+        let (_, data) = self.live_parent(&state)?;
+        let position = data.as_deref().map(parent_position);
+        drop(data);
+        operation(position)
+    }
+
+    pub(super) fn live_parent<'a>(
+        &self,
+        state: &'a RuntimeState,
+    ) -> Result<(usize, Option<MutexGuard<'a, FiberData>>)> {
+        let Some(owner) = self.owner else {
+            return Ok((0, None));
+        };
         let fiber = state
             .fibers
             .get(&owner.fiber)
@@ -352,15 +367,16 @@ impl Context {
             })?;
         let data = fiber.data.lock().expect("fiber state poisoned");
         Runtime::validate_live_owner_data(owner, &data)?;
-        let position = data
-            .position
-            .as_ref()
-            .expect("live Fiber occupies a position")
-            .position
-            .clone();
-        drop(data);
-        operation(Some(position), fiber.depth)
+        Ok((fiber.depth, Some(data)))
     }
+}
+
+fn parent_position(data: &FiberData) -> ChildPosition {
+    data.position
+        .as_ref()
+        .expect("live Fiber occupies a position")
+        .position
+        .clone()
 }
 
 #[cfg(test)]

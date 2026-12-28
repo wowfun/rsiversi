@@ -611,11 +611,10 @@ impl Runtime {
             fiber_reservation,
             notify,
         } = prepared;
-        if !runtime.ptr_eq(&Arc::downgrade(&self.inner)) {
+        let owner_runtime = Arc::downgrade(&self.inner);
+        if !runtime.ptr_eq(&owner_runtime) {
             return Err(MetaError::PreparedForDifferentRuntime);
         }
-        self.ensure_admitting()?;
-        let (id, depth, position) = parent.claim_child()?;
         let base_context = ContextScope {
             isolation: Arc::clone(&parent.isolation),
             local_isolation: Arc::clone(&parent.local_isolation),
@@ -633,69 +632,62 @@ impl Runtime {
             .map(|requirement| base_context.local_slot(requirement.contract))
             .collect::<Vec<_>>();
 
-        let initial = FiberSnapshot {
-            id,
-            generation: FiberGeneration(0),
-            factory: identity.clone(),
-            update_mode,
-            state: FiberState::Pending(PendingReport::default()),
-        };
-        let (watch, _) = watch::channel(initial);
-        let fiber = Arc::new(Fiber {
-            id,
-            depth,
-            runtime: Arc::downgrade(&self.inner),
-            executor: self.inner.execution.clone(),
-            parent: parent.owner,
-            base_context,
-            configuration: Arc::new(AsyncMutex::new(())),
-            apply_cancellation: CancellationToken::new(),
-            disposal_requested: CancellationToken::new(),
-            disposal: Arc::default(),
-            cleanup_phase: Mutex::new(CleanupPhase::Scheduled),
-            data: Mutex::new(FiberData {
-                position: Some(position),
-                identity,
-                update_mode,
-                factory: Some(factory),
-                desired: Some(desired),
-                attempt: Some(attempt),
-                replacement: None,
-                fiber_reservation: Some(fiber_reservation),
-                target_revision: 1,
-                generation: FiberGeneration(0),
-                state: FiberState::Pending(PendingReport::default()),
-                disposed: false,
-                active: None,
-            }),
-            watch,
-            notify,
-        });
-
-        let (ticket, spawn) = {
+        let configuration = Arc::new(AsyncMutex::new(()));
+        let apply_cancellation = CancellationToken::new();
+        let disposal_requested = CancellationToken::new();
+        let disposal = Arc::default();
+        let (fiber, ticket, spawn) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             self.ensure_admitting()?;
-            if let Some(owner) = parent.owner {
-                let parent_fiber =
-                    state
-                        .fibers
-                        .get(&owner.fiber)
-                        .cloned()
-                        .ok_or(MetaError::StaleContext {
-                            fiber: owner.fiber,
-                            generation: owner.generation,
-                        })?;
-                let mut data = parent_fiber.data.lock().expect("fiber state poisoned");
-                Self::validate_live_owner_data(owner, &data)?;
+            let (depth, mut owner) = parent.live_parent(&state)?;
+            let (id, position) = parent.claim_child(depth, owner.as_deref())?;
+            let initial = FiberSnapshot {
+                id,
+                generation: FiberGeneration(0),
+                factory: identity.clone(),
+                update_mode,
+                state: FiberState::Pending(PendingReport::default()),
+            };
+            let (watch, _) = watch::channel(initial);
+            let fiber = Arc::new(Fiber {
+                id,
+                depth: depth + 1,
+                runtime,
+                executor: self.inner.execution.clone(),
+                parent: parent.owner,
+                base_context,
+                configuration,
+                apply_cancellation,
+                disposal_requested,
+                disposal,
+                cleanup_phase: Mutex::new(CleanupPhase::Scheduled),
+                data: Mutex::new(FiberData {
+                    position: Some(position),
+                    identity,
+                    update_mode,
+                    factory: Some(factory),
+                    desired: Some(desired),
+                    attempt: Some(attempt),
+                    replacement: None,
+                    fiber_reservation: Some(fiber_reservation),
+                    target_revision: 1,
+                    generation: FiberGeneration(0),
+                    state: FiberState::Pending(PendingReport::default()),
+                    disposed: false,
+                    active: None,
+                }),
+                watch,
+                notify,
+            });
+
+            if let Some(data) = owner.as_mut() {
                 data.active
                     .as_mut()
-                    .ok_or(MetaError::StaleContext {
-                        fiber: owner.fiber,
-                        generation: owner.generation,
-                    })?
+                    .expect("live parent owns its generation")
                     .children
                     .push(Arc::clone(&fiber));
             }
+            drop(owner);
             for slot in required_slots {
                 state.dependents.entry(slot).or_default().insert(id);
             }
@@ -705,15 +697,16 @@ impl Runtime {
             state.fibers.insert(id, Arc::clone(&fiber));
             let ticket = state.reconciliations.barrier(id);
             state.advance_revision();
-            (ticket, state.claim_scheduler())
+            (fiber, ticket, state.claim_scheduler())
         };
         // Registry membership now owns every durable reservation and is part
         // of the shutdown root snapshot; the proof's external admission can
         // be released before reconciliation continues.
         drop(admission);
+        let id = fiber.id;
         let ownership = PendingApplyOwnership {
-            runtime: Arc::downgrade(&self.inner),
-            fiber: Arc::clone(&fiber),
+            runtime: owner_runtime,
+            fiber,
             armed: true,
         };
         self.start_reconciliation_requests(spawn);
