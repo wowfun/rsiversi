@@ -665,8 +665,27 @@ impl IsolationSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CandidateLeaf {
     entry: ProfileEntry,
+    path: Option<Arc<GroupPath>>,
+}
+
+#[derive(Debug, PartialEq)]
+struct GroupPath {
     groups: Vec<String>,
     isolations: Vec<IsolationSpec>,
+}
+
+impl GroupPath {
+    fn capture(ancestors: &[&GroupNode]) -> Option<Arc<Self>> {
+        (!ancestors.is_empty()).then(|| {
+            Arc::new(Self {
+                groups: ancestors.iter().map(|group| group.id.clone()).collect(),
+                isolations: ancestors
+                    .iter()
+                    .map(|group| group.isolation.clone())
+                    .collect(),
+            })
+        })
+    }
 }
 
 impl CandidateLeaf {
@@ -687,12 +706,12 @@ impl CandidateLeaf {
 
     /// Ordered enabled ancestor group IDs.
     pub fn groups(&self) -> &[String] {
-        &self.groups
+        self.path.as_ref().map_or(&[], |path| &path.groups)
     }
 
     /// Ordered isolation declarations matching `groups` positions that isolate.
     pub fn isolations(&self) -> &[IsolationSpec] {
-        &self.isolations
+        self.path.as_ref().map_or(&[], |path| &path.isolations)
     }
 }
 
@@ -891,7 +910,9 @@ impl ProfileCompiler {
     ) -> Result<()> {
         let mut state = CompileState::new(self, false)?;
         state.execute(program, None)?;
-        visit_enabled(&state.tree, &mut Vec::new(), &mut |entry, _| check(entry))
+        visit_enabled(&state.tree, &mut Vec::new(), &|_| (), &mut |entry, ()| {
+            check(entry)
+        })
     }
 }
 
@@ -1985,18 +2006,19 @@ impl<'a> CompileState<'a> {
     }
 
     fn finish(self, digest: Sha256) -> Result<ProfileCandidate> {
-        let mut leaves = Vec::new();
-        visit_enabled(&self.tree, &mut Vec::new(), &mut |entry, ancestors| {
-            leaves.push(CandidateLeaf {
-                entry: entry.clone(),
-                groups: ancestors.iter().map(|group| group.id.clone()).collect(),
-                isolations: ancestors
-                    .iter()
-                    .map(|group| group.isolation.clone())
-                    .collect(),
-            });
-            Ok(())
-        })?;
+        let mut leaves = Vec::with_capacity(self.tree.len());
+        visit_enabled(
+            &self.tree,
+            &mut Vec::new(),
+            &GroupPath::capture,
+            &mut |entry, path| {
+                leaves.push(CandidateLeaf {
+                    entry: entry.clone(),
+                    path: path.clone(),
+                });
+                Ok(())
+            },
+        )?;
         let source_digest = hex_lower(digest.finalize().as_slice());
         Ok(ProfileCandidate {
             leaves,
@@ -2174,19 +2196,26 @@ fn validate_isolation(isolation: &IsolationSpec, state: &CompileState<'_>) -> Re
     Ok(())
 }
 
-fn visit_enabled<'a>(
+fn visit_enabled<'a, T>(
     nodes: &'a [TreeNode],
     ancestors: &mut Vec<&'a GroupNode>,
-    visit: &mut impl FnMut(&ProfileEntry, &[&GroupNode]) -> Result<()>,
+    capture: &impl Fn(&[&GroupNode]) -> T,
+    visit: &mut impl FnMut(&ProfileEntry, &T) -> Result<()>,
 ) -> Result<()> {
+    let mut path = None;
     for node in nodes {
         match node {
             TreeNode::Group(group) if group.enabled => {
                 ancestors.push(group);
-                visit_enabled(&group.children, ancestors, visit)?;
+                visit_enabled(&group.children, ancestors, capture, visit)?;
                 ancestors.pop();
             }
-            TreeNode::Plugin(plugin) if plugin.enabled => visit(&plugin.entry, ancestors)?,
+            TreeNode::Plugin(plugin) if plugin.enabled => {
+                visit(
+                    &plugin.entry,
+                    path.get_or_insert_with(|| capture(ancestors)),
+                )?;
+            }
             TreeNode::Group(_) | TreeNode::Plugin(_) => {}
         }
     }

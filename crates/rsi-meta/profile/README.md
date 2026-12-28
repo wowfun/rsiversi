@@ -28,7 +28,12 @@ shared for the resolved target's lifetime. The ordered tree, enabled leaves,
 resolved targets and active leaves share immutable entries. A replacement changes
 only the compiled copy of that entry and leaves the frozen source intact.
 Compilation checks literal configuration before encoding it for source identity.
-Group binding deltas are a binding-pass cache. Only effective bindings and stable positions survive that pass.
+Enabled siblings share their ordered ancestor IDs and declarations. Resolution
+checks a group's nominal isolation keys on first entering its enabled subtree.
+The binding pass keeps the current ancestor path, releasing each group as
+it leaves that subtree. Only effective bindings and stable positions survive
+that pass. A leaf and its resolved factory are shared with active membership
+and compensation without separate copies of provenance or update policy.
 Compensation reconstructs surviving leaves from their retained effective bindings,
 including leaves from a failed replacement whose markers the accepted resolver
 does not know. Shutdown releases controller locks before destroying retained

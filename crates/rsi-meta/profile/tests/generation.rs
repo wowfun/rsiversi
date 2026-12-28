@@ -280,6 +280,56 @@ fn unknown_factory_is_rejected_while_resolving_the_opaque_plan() {
 }
 
 #[test]
+fn nominal_resolution_enters_each_enabled_group_once() {
+    use rsi_meta_profile::{IsolationSpec, ProfileGroup, ProfileNode, ProfileStep};
+    #[derive(Debug, Default)]
+    struct Resolver(AtomicUsize);
+    impl ProfileResolver for Resolver {
+        fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+            Ok(ResolvedFactory::linked(
+                plugin.clone(),
+                "1",
+                UpdateMode::Replayable,
+                Arc::new(PendingFactory),
+            ))
+        }
+        fn local_contract_type(&self, _: &str) -> rsi_meta_profile::Result<std::any::TypeId> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(std::any::TypeId::of::<MissingContract>())
+        }
+    }
+    let group = |name, nodes| {
+        ProfileGroup::new(name, nodes).isolation(IsolationSpec::new(
+            [MissingContract::KEY.into()],
+            [],
+            [],
+        ))
+    };
+    let leaf = |id| ProfileNode::Plugin(ProfileEntry::new(id, "test", Value::Null));
+    let root = group(
+        "root",
+        vec![
+            leaf("first"),
+            ProfileNode::Group(group("child", vec![leaf("a"), leaf("b")])),
+            ProfileNode::Group(group("disabled", vec![leaf("hidden")]).enabled(false)),
+            leaf("last"),
+        ],
+    );
+    let program = ProfileProgram::from_profile(Profile::program([ProfileStep::Node(
+        ProfileNode::Group(root),
+    )]));
+    let candidate = ProfileCompiler::new(
+        ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+        ProfileLimits::default(),
+    )
+    .compile(&program)
+    .unwrap();
+    let resolver = Arc::new(Resolver::default());
+    ProfileGenerationPlan::resolve(candidate, resolver.clone()).unwrap();
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn unknown_fresh_and_named_markers_fail_before_any_factory_prepares() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("profile.toml");

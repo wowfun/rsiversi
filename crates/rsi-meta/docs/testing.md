@@ -244,7 +244,8 @@ remain in product tests; the scope crate does not invent generic policy tests.
 JSON-compatible TOML, pure frozen Rhai environment, global identities, patch
 operation whitelist, early rejection of oversized groups and appends,
 source depth/count/byte bounds, one rebuild-wide Rhai
-operation budget, and redacted diagnostics.
+operation budget, and redacted diagnostics. A frozen resolver counts nominal
+lookups across sibling plugins, nested subgroups and a return to the parent.
 Control tests cross real Runtime Fibers for preflight before mutation and
 [ordered per-leaf preparation](../profile/README.md),
 Pending acceptance, healthy equality, restart-required publication,

@@ -135,7 +135,7 @@ impl Namespace {
     }
 }
 
-pub(super) fn resolve_contract(
+fn resolve_contract(
     resolver: &dyn ProfileResolver,
     lane: IsolationLane,
     key: &str,

@@ -439,12 +439,9 @@ impl ProfileBootstrap {
     }
 }
 
-#[derive(Clone)]
 struct ResolvedLeaf {
-    candidate: Arc<CandidateLeaf>,
+    candidate: CandidateLeaf,
     factory: ResolvedFactory,
-    identity: FactoryIdentity,
-    update_mode: UpdateMode,
 }
 
 impl fmt::Debug for ResolvedLeaf {
@@ -452,8 +449,8 @@ impl fmt::Debug for ResolvedLeaf {
         formatter
             .debug_struct("ResolvedLeaf")
             .field("id", self.candidate.id())
-            .field("factory", &self.identity)
-            .field("update_mode", &self.update_mode)
+            .field("factory", self.factory.identity())
+            .field("update_mode", &self.factory.update_mode())
             .field("config", &"<redacted>")
             .finish()
     }
@@ -462,7 +459,7 @@ impl fmt::Debug for ResolvedLeaf {
 #[derive(Clone, Debug)]
 struct ResolvedTarget {
     candidate: Arc<ProfileCandidate>,
-    leaves: Vec<ResolvedLeaf>,
+    leaves: Vec<Arc<ResolvedLeaf>>,
     bindings: BindingSnapshot,
     status: Arc<[ProfileTargetStatus]>,
 }
@@ -798,7 +795,7 @@ impl BoundLeaf {
 #[derive(Debug)]
 struct ActiveLeaf {
     changes: watch::Receiver<rsi_meta::FiberSnapshot>,
-    resolved: ResolvedLeaf,
+    resolved: Arc<ResolvedLeaf>,
     handle: FiberHandle,
     position: rsi_meta::ChildPosition,
     bindings: EffectiveBindings,
@@ -1936,38 +1933,52 @@ impl TaskOwner {
     }
 }
 
+// Enabled leaves are in depth-first order. A group ID is globally unique,
+// so one matching ID implies every ancestor above that position matches too.
+fn common_depth(previous: &[String], current: &[String]) -> usize {
+    let mut depth = previous.len().min(current.len());
+    while depth > 0 && previous[depth - 1] != current[depth - 1] {
+        depth -= 1;
+    }
+    depth
+}
+
 fn resolve_target(
     resolver: &dyn ProfileResolver,
     candidate: ProfileCandidate,
 ) -> Result<ResolvedTarget> {
+    let mut previous: &[String] = &[];
     for leaf in candidate.leaves() {
-        for isolation in leaf.isolations() {
-            for (lane, keys) in [
-                (crate::IsolationLane::Local, isolation.local()),
-                (crate::IsolationLane::Event, isolation.events()),
-            ] {
-                for key in keys {
-                    bindings::resolve_contract(resolver, lane, key)?;
-                }
+        let shared = common_depth(previous, leaf.groups());
+        for isolation in &leaf.isolations()[shared..] {
+            for key in isolation.local() {
+                resolver.local_contract_type(key)?;
+            }
+            for key in isolation.events() {
+                resolver.local_event_type(key)?;
             }
             for named in isolation.named() {
-                bindings::resolve_contract(resolver, named.lane(), named.key())?;
+                match named.lane() {
+                    crate::IsolationLane::Local => {
+                        resolver.local_contract_type(named.key())?;
+                    }
+                    crate::IsolationLane::Event => {
+                        resolver.local_event_type(named.key())?;
+                    }
+                    crate::IsolationLane::Portable => {}
+                }
             }
         }
+        previous = leaf.groups();
     }
     let leaves = candidate
         .leaves()
         .iter()
         .map(|leaf| {
-            let factory = resolver.resolve(leaf.plugin())?;
-            let identity = factory.identity().clone();
-            let update_mode = factory.update_mode();
-            Ok(ResolvedLeaf {
-                candidate: Arc::new(leaf.clone()),
-                factory,
-                identity,
-                update_mode,
-            })
+            Ok(Arc::new(ResolvedLeaf {
+                factory: resolver.resolve(leaf.plugin())?,
+                candidate: leaf.clone(),
+            }))
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(ResolvedTarget {
@@ -1975,7 +1986,7 @@ fn resolve_target(
             .iter()
             .map(|leaf| ProfileTargetStatus {
                 id: leaf.candidate.id().clone(),
-                factory: leaf.identity.clone(),
+                factory: leaf.factory.identity().clone(),
             })
             .collect(),
         candidate: Arc::new(candidate),
@@ -1996,28 +2007,27 @@ fn bind_resolved_target(
         ..BindingSnapshot::default()
     };
     let mut leaves = Vec::with_capacity(target.leaves.len());
-    let mut groups: BTreeMap<_, EffectiveBindings> = BTreeMap::new();
+    let mut path: Vec<EffectiveBindings> = Vec::new();
+    let mut previous_groups: &[String] = &[];
     let empty = EffectiveBindings::default();
     for leaf in &target.leaves {
-        let mut effective = empty.clone();
-        for (group, isolation) in leaf
-            .candidate
-            .groups()
+        let groups = leaf.candidate.groups();
+        let shared = common_depth(previous_groups, groups);
+        path.truncate(shared);
+        let mut effective = path.last().unwrap_or(&empty).clone();
+        for (group, isolation) in groups[shared..]
             .iter()
-            .zip(leaf.candidate.isolations())
+            .zip(&leaf.candidate.isolations()[shared..])
         {
-            if let Some(cached) = groups.get(group) {
-                effective = cached.clone();
-            } else {
-                let delta = namespace.delta(base, resolver, group, isolation)?;
-                if !delta.is_empty() {
-                    let mut inherited = (*effective).clone();
-                    inherited.extend(delta);
-                    effective = Arc::new(inherited);
-                }
-                groups.insert(group.clone(), effective.clone());
+            let delta = namespace.delta(base, resolver, group, isolation)?;
+            if !delta.is_empty() {
+                let mut inherited = (*effective).clone();
+                inherited.extend(delta);
+                effective = Arc::new(inherited);
             }
+            path.push(effective.clone());
         }
+        previous_groups = groups;
         let id = leaf.candidate.id();
         let (position, context) = match previous.positions.get(id) {
             Some(position) => (position.clone(), base.with_child_position(position)?),
@@ -2071,8 +2081,8 @@ fn semantic_equal(left: &ResolvedTarget, right: &ResolvedTarget) -> bool {
 fn resolved_leaf_equal(left: &ResolvedLeaf, right: &ResolvedLeaf) -> bool {
     left.candidate.id() == right.candidate.id()
         && left.candidate.config() == right.candidate.config()
-        && left.identity == right.identity
-        && left.update_mode == right.update_mode
+        && left.factory.identity() == right.factory.identity()
+        && left.factory.update_mode() == right.factory.update_mode()
 }
 
 fn restart_required(left: &ResolvedTarget, right: &ResolvedTarget) -> bool {
@@ -2092,10 +2102,10 @@ fn restart_required(left: &ResolvedTarget, right: &ResolvedTarget) -> bool {
                 == right.bindings.effective.get(b.candidate.id())
     };
     old.iter().any(|(id, leaf)| {
-        leaf.update_mode == UpdateMode::RestartRequired
+        leaf.factory.update_mode() == UpdateMode::RestartRequired
             && new.get(id).is_none_or(|next| !unchanged(leaf, next))
     }) || new.iter().any(|(id, leaf)| {
-        leaf.update_mode == UpdateMode::RestartRequired
+        leaf.factory.update_mode() == UpdateMode::RestartRequired
             && old
                 .get(id)
                 .is_none_or(|previous| !unchanged(previous, leaf))

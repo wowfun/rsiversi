@@ -33,8 +33,12 @@ fn compiled_fanout_and_candidate_copies_share_immutable_isolation_lane_storage()
     )
     .compile(&program)
     .unwrap();
-    for snapshot in [candidate.clone(), candidate] {
+    let copy = candidate.clone();
+    let first = &candidate.leaves()[0];
+    for snapshot in [&copy, &candidate] {
         for leaf in snapshot.leaves() {
+            assert!(std::ptr::eq(leaf.groups(), first.groups()));
+            assert!(std::ptr::eq(leaf.isolations(), first.isolations()));
             let bound = &leaf.isolations()[0];
             assert!(Arc::ptr_eq(&isolation.local, &bound.local));
             assert!(Arc::ptr_eq(&isolation.events, &bound.events));
