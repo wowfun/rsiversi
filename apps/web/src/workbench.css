@@ -1903,6 +1903,7 @@ button.rsi-float-title {
     min-height: 44px;
     padding-inline: 6px;
   }
+  .rsi-browser-toolbar .rsi-browser-address:focus { font-size: 16px; }
   .rsi-browser-toolbar .rsi-browser-address:not(:focus) { text-overflow: ellipsis; }
   .rsi-browser-pane .rsi-btn {
     min-width: 44px;
@@ -5338,6 +5339,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   form.rsi-interaction-card[data-question-id] :is(.rsi-input, .rsi-btn-primary, .rsi-question-choice) { min-block-size: 44px; }
   .rsi-question-icon-btn { min-inline-size: 44px; }
   form.rsi-interaction-card[data-question-id] { padding-bottom: 6px; }
+  form.rsi-interaction-card[data-question-id] .rsi-input { font-size: 16px; }
   form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
     border-block: 4px solid transparent;
     background-clip: padding-box;

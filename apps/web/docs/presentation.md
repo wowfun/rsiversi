@@ -325,8 +325,10 @@ that refuse embedding or change address. The Desktop child uses native
 navigation history and always retains its isolation. Go and Enter submit
 the same address. Compact panes hide the unavailable Back and Forward pair
 until navigation creates history. When these actions or the changed-address
-warning would crowd the field, the address and Go share their own row. Touch controls in the browser toolbar and tab strip have a
-44 px target. After successful submission the address field yields focus to
+warning would crowd the field, the address and Go share their own row.
+Touch controls in the browser toolbar and tab strip have a 44 px target.
+On touch devices the address uses 16 px type while editing and returns
+to its compact display on blur. After successful submission it yields focus to
 the page and shows the leading scheme and host. A rejected address keeps
 focus for correction. If a native redirect changes a focused address,
 the replacement stays selected so typing still replaces it. The tab
@@ -1368,6 +1370,7 @@ leaves, restore the current Session's readings without another history or
 metrics read. Same-Session controls stay mounted.
 Skip defers an unanswered question when there is another unanswered prompt.
 It never sends an empty answer.
+On touch devices the answer editor uses 16 px type.
 When a phone keyboard reduces the available height, bound the question and
 its controls together. Scroll the answer choices within the card so the
 collapse action and footer stay reachable, including while typing a custom

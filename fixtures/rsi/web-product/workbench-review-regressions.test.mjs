@@ -1697,7 +1697,11 @@ async function checkSidebarBrowser(browser, origin, locale) {
     assert.equal(await address.inputValue(),"");
     assert(await action("back").isHidden() && await action("forward").isHidden());
     assert((await address.boundingBox()).width >= 128);
+    assert(await address.evaluate(el => el === document.activeElement && parseFloat(getComputedStyle(el).fontSize) >= 16),
+      "touch address entry uses at least 16 px while focused");
     assert((await page.locator("#rsi-inspector-content .rsi-browser-toolbar").boundingBox()).height <= 46);
+    await address.fill("docs.example");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`browser-address-${locale}.png`)});
     await page.locator("[data-close-browser-tab]").last().click();
     await action("restore").waitFor();
     assert.equal(await page.locator(".rsi-browser-frame").count(),0);
@@ -23131,6 +23135,8 @@ async function checkSideRootQuestion(context, origin, locale, compact = false) {
     assert(await stop.isVisible());
     if (compact) await page.setViewportSize({width:320,height:260});
     await answer.focus();
+    if (compact) assert(await answer.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16),
+      "touch question answers use at least 16 px");
     await page.keyboard.insertText("Draft reply · 柔和");
     await publish();
     assert(await answer.evaluate(el => el === document.activeElement));
