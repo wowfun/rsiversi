@@ -123,7 +123,8 @@ assembles already built artifacts. The `web` export preserves the
 [Web bundle](../web/docs/runtime.md) under `assets/` so its directory can
 also be used directly with `--assets`. Only the public `assets/` and workbench
 `document/` trees may accompany the root files. The `workbench` export points
-to that same `assets/document/` subtree. Both exports admit regular files
+to that same `assets/document/` subtree. The built-in workbench is packaged
+once there, including its source maps and workers. Both exports admit regular files
 without following links and share the package file limit.
 Output must be new. The manifest validator accepts the same payload-tree, process and importer export
 kinds as PackageStore. The store owns descriptor parsing and exact path admission.

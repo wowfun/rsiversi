@@ -52,7 +52,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       page.on('pageerror', error => errors.push(error.message));
       const checkWorkbenchLoads = async (target, expected) => {
         const loads = await target.evaluate(() => ["js", "css"].map(extension =>
-          performance.getEntriesByName(new URL("/assets/workbench." + extension, location.href).href, "resource").length));
+          performance.getEntriesByName(new URL("/document/assets/workbench." + extension, location.href).href, "resource").length));
         assert.deepEqual(loads, [expected, expected], "Workbench script and stylesheet loads");
       };
 
@@ -126,6 +126,10 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
 
       // A consumed ticket cannot create a second authenticated browser; manual device receipt sign-in works.
       const stranger = await browser.newContext();
+      for (const path of ['/assets/workbench.js', '/document/assets/workbench.js']) {
+        const result = await stranger.request.get(new URL(path, link).href, {maxRedirects:0});
+        assert([401, 403, 404].includes(result.status()), `Unexpected anonymous ${path} status ${result.status()}`);
+      }
       const waiting = await stranger.newPage();
       await waiting.setViewportSize({ width: 320, height: 700 });
       await waiting.goto(new URL(link).origin);

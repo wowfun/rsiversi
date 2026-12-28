@@ -1,5 +1,5 @@
 import { hash } from "node:crypto";
-import { link, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -413,15 +413,6 @@ export async function writeOwnedWorkbenchToDirectory(destination, options = {}) 
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, bytes);
     totalPayloadBytes += bytes.byteLength;
-    if (rel.startsWith("assets/")) {
-      const publicTarget = join(destination, rel);
-      await mkdir(dirname(publicTarget), { recursive: true });
-      try {
-        await link(target, publicTarget);
-      } catch {
-        await writeFile(publicTarget, bytes);
-      }
-    }
   }
   return {
     uncompressedBytes: totalPayloadBytes,

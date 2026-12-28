@@ -26,7 +26,7 @@ function releaseFileNavigator() {
 
 export function loadLegacyParser(unavailable: string) {
   if (legacy) return legacy;
-  const request = fetch("assets/preview-xls.js").then(response => {
+  const request = fetch("/document/assets/preview-xls.js").then(response => {
     if (!response.ok) throw new Error(unavailable);
     return response.blob();
   });

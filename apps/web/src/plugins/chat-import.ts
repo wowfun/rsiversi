@@ -242,7 +242,7 @@ function chatImportDialog(host: HTMLElement, controller: WorkbenchController) {
     saved = skipped = total = 0;
     notice = "reading";
     try {
-      const reader = new Worker("/assets/chat-import.js");
+      const reader = new Worker("/document/assets/chat-import.js");
       worker = reader;
       reader.onerror = () => finish("failed");
       reader.onmessage = async ({ data }) => {

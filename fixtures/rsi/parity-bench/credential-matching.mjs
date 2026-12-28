@@ -10,10 +10,10 @@ const plugin = await readFile(join(process.argv[2], 'packages/client/ui-secret-m
 const release = process.argv[3];
 const modules = new Map();
 if (release) {
-  const shell = await readFile(join(release, 'assets/workbench.js'), 'utf8');
+  const shell = await readFile(join(release, 'document/assets/workbench.js'), 'utf8');
   const link = /\/\/# sourceMappingURL=(sha256-([0-9a-f]{64})\.map)\s*$/.exec(shell);
   assert(link, 'missing linked credential source map');
-  const bytes = await readFile(join(release, 'assets', link[1]));
+  const bytes = await readFile(join(release, 'document/assets', link[1]));
   assert.equal(hash('sha256', bytes), link[2], 'credential source map digest mismatch');
   const { sources, sourcesContent } = JSON.parse(bytes);
   for (const [index, source] of sources.entries()) {

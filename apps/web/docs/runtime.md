@@ -38,7 +38,7 @@ Each mounted preview applies theme changes to its own active renderer.
 Every bundled shell, stylesheet, worker and lazy chunk links its Source Map v3
 by relative basename `sha256-<64 lowercase hex digits>.map` in the same
 directory. The name commits to the final, unmodified map bytes, including
-the source text. Both public and authenticated routes resolve the same link.
+the source text. The authenticated workbench route serves the map.
 The [asset provider](../../../crates/rsi/web-assets/README.md) verifies those
 bytes on demand. The development profile exposes
 individual source modules for browser inspection. Both builds resolve the QR
@@ -103,11 +103,13 @@ Leaving a selection discards its outstanding replies, even if the user reopens
 the same entry before a reply arrives. Transport failure never replays an action.
 
 At launch, `GET /` serves the single-document shell with `/launcher.css`.
-After a successful bootstrap the launcher loads the public
-`/assets/workbench.js` and `/assets/workbench.css` in parallel with opening
-the mux. Mounting waits for both files. A failed stylesheet or script load
-offers the same Reload action. Login and ticket recovery do not request
-either asset.
+After a successful bootstrap the launcher loads
+`/document/assets/workbench.js` and `/document/assets/workbench.css` in parallel
+with opening the mux. The root and the authenticated document use one workbench
+tree for scripts, styles, workers, source maps and lazy chunks. The public
+launcher has no copy of that tree. Mounting waits for both files. A failed
+stylesheet or script load offers the same Reload action. Login and ticket
+recovery do not request either asset.
 `app.js` immediately strips any one-use `#rsi-launch=` fragment from the URL via
 `history.replaceState`. An explicit `#rsi-launch=` ticket always takes precedence
 over any server-inlined authenticated bootstrap: on loopback HTTP it exchanges

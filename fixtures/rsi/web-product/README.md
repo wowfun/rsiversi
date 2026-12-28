@@ -279,7 +279,9 @@ itself negotiates the service connection.
   fallback login (`POST /api/v2/login`). The probe verifies the registration command shown
   on the page and signs in with its receipt. A rejected launch waits for an
   explicit keyboard action. The probe counts zero workbench script and stylesheet
-  requests on login and recovery screens and one of each on successful entry.
+  requests on login and recovery screens and one of each from the authenticated
+  document on successful entry. An anonymous request cannot retrieve the
+  workbench through the public launcher or the document.
   Failing either asset leaves the launcher in charge of keyboard recovery.
   A simulated Desktop bridge in the boot test records one greeting per
   document and one close reply from the current owner, including when

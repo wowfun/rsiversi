@@ -202,12 +202,12 @@ async function enterWorkbench(bootstrap) {
     const styles = new Promise((resolve, reject) => {
       const link = document.createElement("link");
       link.rel = "stylesheet";
-      link.href = "/assets/workbench.css";
+      link.href = "/document/assets/workbench.css";
       link.onload = resolve;
       link.onerror = reject;
       document.head.prepend(link);
     });
-    const pending = Promise.all([import("/assets/workbench.js"), styles]);
+    const pending = Promise.all([import("/document/assets/workbench.js"), styles]);
     if (bootstrap?.device_id && bootstrap?.host_epoch && typeof WebSocket === "function") {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const subprotocol = `rsi-mux-v2.${bootstrap.device_id}.${bootstrap.host_epoch}`;

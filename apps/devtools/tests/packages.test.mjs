@@ -130,16 +130,17 @@ test('Web requires the Host interfaces used by its packaged launcher and workben
     assert.deepEqual(manifest.exports.web, {kind: 'web_assets', path: 'assets'});
     assert.deepEqual(manifest.exports.workbench, {kind: 'web_assets', path: 'assets/document'});
     for (const path of ['index.html', 'plugin-sandbox.html', 'preview-local.html',
-      'assets/workbench.js', 'assets/workbench.css', 'assets/kernel/mux-client.js',
+      'document/assets/workbench.js', 'document/assets/kernel/mux-client.js',
       'document/index.html', 'document/assets/main.js', 'document/assets/workbench.css']) {
       const packaged = manifest.exports.web.path + '/' + path;
       assert.ok(manifest.files.some(file => file.path === packaged), packaged);
       assert.deepEqual(await readFile(join(root, 'web-out', packaged)), await readFile(join(complete, path)));
     }
+    assert(!manifest.files.some(file => file.path.startsWith('assets/assets/')));
     await mkdir(join(complete, 'private'));
     await assert.rejects(assemble('web', join(root, 'extra-tree'), complete), /Invalid Web bundle root entry: private/);
     await rm(join(complete, 'private'), {recursive: true});
-    await symlink(incomplete, join(complete, 'assets', 'redirect'), process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(incomplete, join(complete, 'document', 'assets', 'redirect'), process.platform === 'win32' ? 'junction' : 'dir');
     await assert.rejects(assemble('web', join(root, 'redirect'), complete), /symlink/);
   } finally {
     await cleanup(root);
