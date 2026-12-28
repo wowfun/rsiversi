@@ -3111,7 +3111,12 @@ fetching Host data. The padded search label focuses the field. On touch devices
 the search label and the Add MCP server action each provide at least 44 × 44
 CSS pixels of hit area. On phones the chevron belongs to the row button,
 so tapping the arrow opens the same detail as tapping the label. Keep the
-server switch a separate target. While filtering, collapsed entries in an enabled group
+server switch a separate target. A rail button identifies the current detail
+with `aria-current="page"`, including a custom server opened from the server
+overview. Only tabs use `aria-selected`. The collapsed Connectors list keeps
+six official services visible, including the selected one. Back reveals its
+origin when needed to restore focus. Custom server switches remain available
+outside the disclosure. While filtering, collapsed entries in an enabled group
 participate and disabled groups contribute no matches. Tab follows the displayed
 order. A keyboard-focused settings entry shows its summary below the name.
 Back restores focus to the originating row, or to search if the row was

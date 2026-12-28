@@ -170,6 +170,9 @@ itself negotiates the service connection.
   Check the Installed search label and Add MCP server touch targets, then
   open the empty editor from the Connectors group on a phone.
   Verify that disabled connectors do not suppress the empty-filter message.
+  Open a collapsed official connector from search, clear the query and collapse
+  the list. The same connector must remain current and regain focus on Back.
+  Opening a custom server from its overview must mark its rail row current.
   The Host status disclosure must be visible and leave the bottom row
   tappable. Tab and filter submission follow the visible list order.
   Verify a readable summary on keyboard focus and focus restoration when

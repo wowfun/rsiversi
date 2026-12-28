@@ -534,6 +534,11 @@ async function exercise(locale) {
   await servers.getByRole('status').filter({hasText:/Server settings applied|已应用服务器设置/}).waitFor();
   const latest = await serverSettings(page);
   assert(latest.servers[0].tools.includes('read_example'));
+  phase = locale + ' selecting a server from the overview';
+  await openConnectors(page);
+  await servers.locator('.rsi-mcp-server').click();
+  assert.equal(await row.getByRole('button').getAttribute('aria-current'),'page');
+  assert.equal(await shortcuts.locator('[aria-current=page]').count(),1);
   phase = locale + ' Installed server switches preserve the editor draft';
   const serverToggle = row.getByRole('switch');
   const quickAdd = shortcuts.locator('[data-action=add-mcp-server]');
@@ -592,6 +597,24 @@ async function exercise(locale) {
   assert.equal(await input('id').inputValue(),'');
   await page.setViewportSize(desktop);
   await servers.locator('.rsi-plugin-back').click();
+  phase = locale + ' folding the current official connector';
+  const linear = shortcuts.locator('[data-aux-row=connector-linear]');
+  const showMore = shortcuts.locator('.rsi-mine-more-btn');
+  assert(!await linear.isVisible());
+  await search.fill('linear');
+  await search.press('Enter');
+  await servers.getByRole('heading',{name:'Linear',exact:true}).waitFor();
+  await search.press('Escape');
+  const visibleServices = shortcuts.locator('[data-aux-row^=connector-]:visible');
+  for (const [action,count] of [['clear',6],['expand',7],['collapse',6]]) {
+    if (action !== 'clear') await showMore.press('Enter');
+    assert.equal(await visibleServices.count(),count,action);
+    assert(await linear.isVisible(),action);
+    assert.equal(await linear.getAttribute('aria-current'),'page',action);
+  }
+  await servers.locator('.rsi-plugin-back').press('Enter');
+  assert(await linear.evaluate(node => node === document.activeElement));
+  assert.equal(await shortcuts.locator('[aria-current=page]').count(),0);
   await open('diagnostics');
   await input('diagnostics').check();
   await page.reload();

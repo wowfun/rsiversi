@@ -351,10 +351,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     const artwork = page === "mcp" || page === "diagnostics" ? experimentalArtwork(page) : icon(doc, pageArtwork[page]);
     const {button:btn, label} = addEntry(parent, artwork);
     btn.dataset.settingsPage = page;
-    if (page === "mcp") {
-      btn.dataset.pluginTab = "connectors";
-      btn.setAttribute("aria-selected", "false");
-    }
+    if (page === "mcp") btn.dataset.pluginTab = "connectors";
     const hint = element("small");
     label.id = "rsi-plugin-" + page + "-label";
     hint.id = "rsi-plugin-" + page + "-hint";
@@ -372,10 +369,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   ) {
     const {button:btn, label} = addEntry(experimentalGroup, experimentalArtwork(key));
     btn.dataset.auxRow = key;
-    if (tabKey) {
-      btn.dataset.pluginTab = tabKey;
-      btn.setAttribute("aria-selected", "false");
-    }
+    if (tabKey) btn.dataset.pluginTab = tabKey;
     btn.addEventListener("click", () => onClick(btn), {signal});
     return {button: btn, label};
   }
@@ -506,29 +500,24 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     "linear",
   ] as const;
   const CONNECTOR_VISIBLE_CAP = 6;
+  let currentEntry: HTMLButtonElement | undefined;
   let connectorsExpanded = false;
-  const extraConnectors = element("div", "", "rsi-mine-entries");
-  extraConnectors.id = "rsi-more-connectors";
-  const connectorEntries = CONNECTOR_CATALOG.map((id, idx) => {
-    const parent = idx < CONNECTOR_VISIBLE_CAP ? connectorsGroup : extraConnectors;
-    const {button:btn, label} = addEntry(parent, connectorArtwork(doc, id));
+  const officialList = element("div", "", "rsi-mine-entries");
+  officialList.id = "rsi-official-connectors";
+  const connectorEntries = CONNECTOR_CATALOG.map(id => {
+    const {row, button:btn, label} = addEntry(officialList, connectorArtwork(doc, id));
     btn.dataset.auxRow = "connector-" + id;
     btn.addEventListener("click", () => {
       openSubView("connectors",btn);
       connectors?.official(id,connectorArtwork(doc,id));
     }, {signal});
-    return {id, button: btn, label};
+    return {id, row, button: btn, label};
   });
   const connectorsMoreBtn = doc.createElement("button");
   connectorsMoreBtn.type = "button";
   connectorsMoreBtn.className = "rsi-mine-more-btn";
-  connectorsMoreBtn.setAttribute("aria-expanded", "false");
-  connectorsMoreBtn.setAttribute("aria-controls", extraConnectors.id);
-  connectorsMoreBtn.addEventListener("click", () => {
-    connectorsExpanded = !connectorsExpanded;
-    connectorsMoreBtn.setAttribute("aria-expanded", String(connectorsExpanded));
-    labelConnectorsButton();
-  }, {signal});
+  connectorsMoreBtn.setAttribute("aria-controls", officialList.id);
+  connectorsMoreBtn.addEventListener("click", () => expandConnectors(!connectorsExpanded), {signal});
   const customList = element("div","","rsi-mine-entries");
   customList.addEventListener("click", event => {
     if (!(event.target instanceof Element)) return;
@@ -542,13 +531,28 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       connectors?.show(id);
     }
   }, {signal});
-  connectorsGroup.append(extraConnectors, connectorsMoreBtn, customList);
+  connectorsGroup.append(officialList, connectorsMoreBtn, customList);
 
-  function labelConnectorsButton() {
-    extraConnectors.hidden = !connectorsExpanded;
+  function expandConnectors(expanded: boolean) {
+    connectorsExpanded = expanded;
+    connectorsMoreBtn.setAttribute("aria-expanded", String(expanded));
     connectorsMoreBtn.textContent = connectorsExpanded
       ? t("plugins.mineCollapse")
-      : t("plugins.mineExpandMore", {count: extraConnectors.childElementCount});
+      : t("plugins.mineExpandMore", {count: connectorEntries.length - CONNECTOR_VISIBLE_CAP});
+    filterOfficialConnectors(filter.value.trim().toLowerCase());
+  }
+
+  function filterOfficialConnectors(query: string) {
+    setHidden(connectorsMoreBtn, !!query);
+    const selected = connectorEntries.findIndex(entry => entry.button === currentEntry);
+    const limit = selected >= CONNECTOR_VISIBLE_CAP ? CONNECTOR_VISIBLE_CAP - 1 : CONNECTOR_VISIBLE_CAP;
+    let visible = false;
+    for (const [i, entry] of connectorEntries.entries()) {
+      const show = query ? matchesEntry(entry.button, query) : connectorsExpanded || i < limit || i === selected;
+      setHidden(entry.row, !show);
+      visible ||= show;
+    }
+    return visible;
   }
 
   // Host inventory collapsible block (kept accessible at bottom of rail/detail when needed)
@@ -651,12 +655,17 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function syncRailSelection(activeBtn?: HTMLButtonElement) {
     syncHeaderRefresh();
-    for (const row of rail.querySelectorAll<HTMLElement>(".rsi-mine-entry-row")) {
-      row.classList.toggle("is-selected", Boolean(activeBtn && row.contains(activeBtn)));
-    }
-    for (const key of subViews) {
-      const btn = rail.querySelector<HTMLButtonElement>(`[data-plugin-tab="${key}"]`);
-      if (btn) btn.setAttribute("aria-selected", String(activeBtn === btn || activeSubView === key));
+    if (currentEntry !== activeBtn) {
+      const previous = currentEntry;
+      previous?.removeAttribute("aria-current");
+      previous?.closest(".rsi-mine-entry-row")?.classList.remove("is-selected");
+      currentEntry = activeBtn;
+      if (currentEntry !== addMcpServerBtn) currentEntry?.setAttribute("aria-current", "page");
+      currentEntry?.closest(".rsi-mine-entry-row")?.classList.add("is-selected");
+      if (!connectorsExpanded && !filter.value.trim() &&
+          (officialList.contains(previous ?? null) || officialList.contains(currentEntry ?? null))) {
+        filterOfficialConnectors("");
+      }
     }
     if (installedPanel) {
       if (activeBtn || activeSubView) installedPanel.dataset.mobileDetail = "true";
@@ -672,7 +681,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function closeDetail() {
     const previous = settings;
-    previous?.entry.removeAttribute("aria-current");
     settings = undefined;
     previous?.dispose();
     delete detail.dataset.pluginSettings;
@@ -689,6 +697,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function backToList(entry: HTMLButtonElement) {
     showOverview();
+    if (officialList.contains(entry) && !filter.value.trim() && entry.closest("[hidden]")) expandConnectors(true);
     if (!entry.isConnected) summary.focus();
     else (entry.closest("[hidden]") ? filter : entry).focus();
   }
@@ -721,15 +730,17 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     connectors = mountMcpSettings(host,controller.mux,slots,{
       host:screen,
       update:serverRows,
-      error(text) {notice.textContent = text; notice.hidden = false;},
-      back() {
-        const selected = rail.querySelector<HTMLButtonElement>(".is-selected .rsi-mine-entry-btn");
-        backToList(selected ?? connectorsEntry.button);
+      select(id) {
+        if (activeSubView !== "connectors") return;
+        const row = id ? customList.querySelector<HTMLButtonElement>(`[data-server="${CSS.escape(id)}"] .rsi-mine-entry-btn`) : undefined;
+        syncRailSelection(row ?? (id === "" ? addMcpServerBtn : connectorsEntry.button));
       },
+      error(text) {notice.textContent = text; notice.hidden = false;},
+      back() {backToList(currentEntry ?? connectorsEntry.button);},
     });
   }
 
-  function openSubView(view: SubPluginView, trigger?: HTMLButtonElement, focusHeading = false) {
+  function openSubView(view: SubPluginView, trigger: HTMLButtonElement, focusHeading = false) {
     if (selected !== "installed") selectTopTab("installed");
     if (activeSubView === "connectors" && view !== "connectors") connectors?.dismiss();
     closeDetail();
@@ -757,7 +768,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       if (view === "workspace" && !workspaceActions) updateWorkspace();
       if (view === "enhancements") enhancements?.refresh();
     }
-    syncRailSelection(trigger ?? rail.querySelector<HTMLButtonElement>(`[data-plugin-tab="${view}"]`) ?? undefined);
+    syncRailSelection(trigger);
     if (focusHeading || (doc.defaultView?.innerWidth ?? 1024) < 768) {
       panel.querySelector<HTMLElement>("h2")?.focus();
     }
@@ -785,7 +796,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     hideAllSubPanels();
     closeDetail();
-    entry.setAttribute("aria-current", "page");
     emptyState.hidden = true;
     detail.hidden = false;
     detailPane.scrollTop = 0;
@@ -862,16 +872,15 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function filterSettings() {
     const query = filter.value.trim().toLowerCase();
-    setHidden(extraConnectors, !query && !connectorsExpanded);
-    setHidden(connectorsMoreBtn, !!query);
     let found = false;
     for (const group of groups) {
       if (group === connectorsGroup && !connectorsEnabled) {
         setHidden(group, true);
         continue;
       }
-      let visible = false;
-      for (const entry of group.querySelectorAll<HTMLButtonElement>(".rsi-mine-entry-btn")) {
+      let visible = group === connectorsGroup && filterOfficialConnectors(query);
+      const list = group === connectorsGroup ? customList : group;
+      for (const entry of list.querySelectorAll<HTMLButtonElement>(".rsi-mine-entry-btn")) {
         const match = !query || matchesEntry(entry, query);
         setHidden(entry.parentElement!, !match);
         visible ||= match;
@@ -1203,7 +1212,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       item.label.textContent = t("plugins.connector." + item.id);
       item.button.setAttribute("aria-label", item.label.textContent);
     }
-    labelConnectorsButton();
+    expandConnectors(connectorsExpanded);
     addConnector.textContent = t("mcp.addServer");
     if (activeSubView === "features") showFeature();
     indexesAux.label.textContent = t("plugins.customIndexes");

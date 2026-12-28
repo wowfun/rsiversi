@@ -13,6 +13,7 @@ import { importServers } from "./plugin-server-import.ts";
 interface Rail {
   host:HTMLElement;
   update(servers:Server[], selected?:string):void;
+  select(id?:string):void;
   error(message:string):void;
   back():void;
 }
@@ -79,6 +80,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     if (!snapshot) return;
     const server = snapshot.servers.find(s => s.id === id);
     if (id && !server) active = undefined;
+    rail.select(active);
     if (active === undefined) overview(snapshot);
     else edit(snapshot,server);
     if (!panel.closest("[hidden]")) title.focus({preventScroll:true});

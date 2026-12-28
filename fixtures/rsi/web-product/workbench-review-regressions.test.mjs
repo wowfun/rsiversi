@@ -19691,7 +19691,8 @@ async function checkPlugins(page, locale, compact) {
     await installed.click();
     const workspace = page.locator('[data-plugin-tab="workspace"]');
     await workspace.click();
-    assert.equal(await workspace.getAttribute('aria-selected'), 'true');
+    assert.equal(await workspace.getAttribute('aria-current'), 'page');
+    assert.equal(await main.locator('.rsi-mine-rail [aria-selected]').count(), 0);
     if (!compact) assert.equal(await workspace.evaluate(el => document.activeElement === el), true);
     const forgetBtn = page.locator('button[data-action="forget-workspace-plugin-ws_stale_disabled"]');
     await forgetBtn.waitFor({ state: 'visible' });
@@ -19706,7 +19707,8 @@ async function checkPlugins(page, locale, compact) {
     if (compact) await installed.click();
     const profileTab = page.locator('[data-plugin-tab="profile"]');
     await profileTab.click();
-    assert.equal(await profileTab.getAttribute('aria-selected'), 'true');
+    assert.equal(await profileTab.getAttribute('aria-current'), 'page');
+    assert.equal(await workspace.getAttribute('aria-current'), null);
     const workspaceReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/workspace-plugins/list/')).length);
     const readsBeforeReturn = await workspaceReads();
     const oldWorkspace = await main.evaluateHandle(el => [...el.querySelectorAll('#rsi-plugins-workspace button')]);
@@ -19735,7 +19737,8 @@ async function checkPlugins(page, locale, compact) {
     if (compact) await installed.click();
     const connectors = page.locator('[data-plugin-tab="connectors"]');
     await connectors.click();
-    assert.equal(await connectors.getAttribute('aria-selected'), 'true');
+    assert.equal(await connectors.getAttribute('aria-current'), 'page');
+    assert.equal(await profileTab.getAttribute('aria-current'), null);
     if (compact) await installed.click();
     await workspace.click();
     await main.getByText('Latest update (ws_card_a)', {exact:true}).waitFor();
