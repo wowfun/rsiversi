@@ -1105,7 +1105,8 @@ Opening a conversation or switching views near the bottom synchronously mounts t
 window at the scroll bottom. Read the old scroll position before changing
 tabs or panel geometry. Apply the destination panel inset, composer statistics
 and reading width together before positioning the rows. An opening with no rows keeps
-its initial anchor for the first content. A jump to the end also keeps the last row in
+its initial anchor for the first content. The opening anchor does not
+require measuring the empty transcript. A jump to the end also keeps the last row in
 view while the visible range and spacer heights change. Preserve the
 reader's distance from the end when a layout pass temporarily shortens
 the list. A reader within 25 CSS pixels of the end follows

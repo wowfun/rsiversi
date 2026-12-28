@@ -4211,15 +4211,16 @@ export function mountWorkbenchApp(
     pendingTrajectoryAnchor = undefined;
     const virtual = durableRows.isVirtualized();
     const followLayout = displayedChat !== null && !pendingSessionOpenAnchor && !modeChanged && !virtual;
-    let nearEnd: boolean;
-    if (followLayout) nearEnd = toBottom.hidden === true;
-    else if (virtual && (foldOnly || modeChanged)) nearEnd = durableRows.isPinnedToEnd();
-    else if (modeChanged && state.viewMode === "trajectory") {
-      nearEnd = scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96;
-    } else nearEnd = nearListEnd(scrollBody);
-    const anchorToEnd = savedAnchor ? savedAnchor.anchorToEnd : !flowSource && !prepended && !trajectoryQuery && (
-      pendingSessionOpenAnchor || nearEnd
-    );
+    let anchorToEnd = false;
+    if (savedAnchor) anchorToEnd = savedAnchor.anchorToEnd;
+    else if (!flowSource && !prepended && !trajectoryQuery) {
+      if (pendingSessionOpenAnchor) anchorToEnd = true;
+      else if (followLayout) anchorToEnd = toBottom.hidden === true;
+      else if (virtual && (foldOnly || modeChanged)) anchorToEnd = durableRows.isPinnedToEnd();
+      else if (modeChanged && state.viewMode === "trajectory") {
+        anchorToEnd = scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96;
+      } else anchorToEnd = nearListEnd(scrollBody);
+    }
     const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
     const inheritedAnchor = savedAnchor
       ? savedAnchor.inheritedAnchor

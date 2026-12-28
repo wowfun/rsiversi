@@ -14733,6 +14733,22 @@ async function checkEmptySessionLayout(context, origin, locale) {
     await page.setViewportSize({width:1440,height:900});
     await openWorkbench(page, origin);
     const hero = page.locator('.rsi-empty-state');
+    const emptyReads = await page.locator('[data-conversation-scroll]').evaluate(el => {
+      const read = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight').get;
+      let count = 0;
+      Object.defineProperty(el, 'scrollHeight', {configurable:true, get() {
+        count++;
+        return read.call(el);
+      }});
+      try {
+        const {store} = window.__E2E__.controller;
+        store.setState(s => ({...s, entries:[]}));
+      } finally {
+        delete el.scrollHeight;
+      }
+      return count;
+    });
+    assert.equal(emptyReads, 0, 'Refreshing an empty transcript must not force layout');
     const bar = page.locator('.rsi-composer');
     const heading = hero.locator('h2');
     const handles = page.locator('.rsi-width-handle:visible');
