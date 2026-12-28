@@ -410,8 +410,10 @@ and reasoning tail its own cursor. It reuses that object only for contiguous
 growth in the same block. A renderer can therefore consume several appends
 in one frame, starting at its own last rendered length. Changing blocks,
 replacing a block or snapshot, inserting earlier text or reconnecting
-invalidates that identity. A settled answer can extend the visible tail
-only when its text contains the exact rendered prefix. Otherwise reparse
+invalidates that identity. A live reply and its settlement share a row by
+Turn and model effect. Two effects in the same Turn cannot share a row,
+even if their answers are identical. A settled answer can extend its
+visible tail only when its text contains the exact rendered prefix. Otherwise reparse
 from the beginning. Reference definitions can invalidate even earlier
 blocks. Cursors never cross the wire.
 The first observation establishes a running reply immediately. The first

@@ -17554,6 +17554,15 @@ async function checkStreamingMarkdown(page) {
     if (divider() !== separator) throw Error("Streaming replaced the inherited history separator");
     const {assistantEntryId, LiveTurnReconciler} = await import('/document/assets/models/model-live.js');
     const entries = store.getSnapshot().entries;
+    const liveReply = {role:'assistant', turnId:'turn', text:prefix};
+    store.setState(state => ({...state, entries:[], liveEntries:[
+      {...liveReply,id:assistantEntryId('turn','discarded'),effectId:'discarded',streaming:true},
+    ]}));
+    const discarded = document.querySelector('.rsi-entry-assistant .rsi-md-codebar button');
+    store.setState(state => ({...state,liveEntries:[],entries:[
+      {...liveReply,id:assistantEntryId('turn','distinct'),effectId:'distinct',factSeq:2},
+    ]}));
+    if (discarded.isConnected) throw Error('Distinct model effects shared a reply control');
     for (const [effect, final] of [['kept',prefix], ['revised','Final replacement']]) {
       const live = new LiveTurnReconciler();
       const id = assistantEntryId('turn',effect);

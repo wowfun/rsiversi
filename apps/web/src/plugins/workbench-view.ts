@@ -3941,17 +3941,7 @@ export function mountWorkbenchApp(
         const turnNumber = item?.turnNumber ?? 0;
         const showReasoning = item?.showReasoning ?? true;
         const displayText = item?.displayText;
-        let existing = reconciledEntries.get(entry.id);
-        if (!existing && entry.role === "assistant" && !entry.streaming && entry.turnId) {
-          for (const [k, candidate] of reconciledEntries) {
-            if (candidate.entry.role === "assistant" && candidate.entry.streaming && candidate.entry.turnId === entry.turnId && !candidate.el.parentNode) {
-              reconciledEntries.delete(k);
-              reconciledEntries.set(entry.id, candidate);
-              existing = candidate;
-              break;
-            }
-          }
-        }
+        const existing = reconciledEntries.get(entry.id);
         const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry, inherited:!ownHistory};
         const el = row.el;
         if (existing) {
