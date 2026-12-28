@@ -2120,7 +2120,15 @@ fn next_child_path<'a>(
 impl AgentKernel {
     #[allow(clippy::too_many_lines)] // Child identity, lineage, source admission and initial message form one preparation protocol.
     async fn spawn_agent_prepared(&self, request: SpawnAgentRequest) -> TurnResult<SpawnedAgent> {
-        self.validate_agent_caller(&request.caller)?;
+        // The started Tool pins the generation. Its claim's reporting Tool and
+        // delegation wrapper belong to the parent alone.
+        let parent_composition = {
+            let state = lock_state(&self.inner);
+            self.validated_agent_turn(&state, &request.caller)?;
+            state.sessions[request.caller.session_id()]
+                .composition
+                .clone()
+        };
         if let Some(role) = &request.role {
             role.validate()
                 .map_err(|error| TurnError::Invalid(error.to_string()))?;
@@ -2155,7 +2163,10 @@ impl AgentKernel {
                 .acquire_pair(&request.child_session_id, Some(parent_session_id))
                 .await?
         };
-        if let Some(existing) = self.existing_spawn(&request, &selection).await? {
+        if let Some(existing) = self
+            .existing_spawn(&request, &selection, parent_composition.preset_id())
+            .await?
+        {
             return Ok(existing);
         }
         limits.authorize_explicit_model(request.model.as_ref())?;
@@ -2240,7 +2251,6 @@ impl AgentKernel {
             path: path.clone(),
             task_name: request.task_name,
         };
-        let parent_composition = self.composition(request.caller.claim())?;
         let selected = self
             .current_permission(parent_header, &parent_composition)
             .await?;
@@ -2351,6 +2361,7 @@ impl AgentKernel {
         &self,
         request: &SpawnAgentRequest,
         selection: &rsi_agent_session_protocol::ModelSelection,
+        preset: &rsi_agent_session_protocol::AgentPresetId,
     ) -> TurnResult<Option<SpawnedAgent>> {
         let header =
             match read_validated_header_bounded(&self.inner, &request.child_session_id).await {
@@ -2398,10 +2409,6 @@ impl AgentKernel {
             ));
         }
         let parent = request.caller.header();
-        let preset = self
-            .composition(request.caller.claim())?
-            .preset_id()
-            .clone();
         let expected = parent
             .forked_child(
                 request.child_session_id.clone(),
@@ -2410,7 +2417,7 @@ impl AgentKernel {
                 role_selection(request, saved).unwrap_or(selection).clone(),
                 Some(header.coordinates()),
             )
-            .and_then(|expected| expected.with_agent_preset_id(preset))
+            .and_then(|expected| expected.with_agent_preset_id(preset.clone()))
             .and_then(|expected| {
                 expected.with_execution_policy(
                     header.settings().sandbox(),

@@ -5,6 +5,100 @@ use rsi_agent_session_protocol::{
 use rsi_agent_store_protocol::MailboxRead;
 
 #[tokio::test]
+async fn step_forks_keep_reporting_private_to_each_claim() {
+    for delegated in [false, true] {
+        step_fork_output_scope(delegated).await;
+    }
+}
+
+async fn step_fork_output_scope(delegated: bool) {
+    use rsi_agent_session_protocol::{
+        DelegationPolicy, InitialOutputContract, MessageDelivery, REPORT_RESULT_TOOL,
+    };
+
+    let kernel = kernel(Arc::new(MemoryStore::new())).await;
+    let worker = kernel.start_workers();
+    let message = mailbox_message("parent-input");
+    let parent_contract = OutputContract::new(serde_json::json!({"type":"object"})).unwrap();
+    let parent = header("structured-parent")
+        .with_delegation_policy(delegated.then(|| {
+            DelegationPolicy::freeze(None, ["fixture_control".into()].into(), None).unwrap()
+        }))
+        .unwrap()
+        .with_initial_output(Some(InitialOutputContract {
+            message_id: message.message_id.clone(),
+            contract: parent_contract.clone(),
+        }))
+        .unwrap();
+    kernel
+        .submit_message(SubmitMessage {
+            session: fresh(parent),
+            message,
+            delivery: MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let _parent_lease = kernel.register("parent-worker".into()).unwrap();
+    let parent = kernel
+        .claim("parent-worker", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let caller = control_tool_caller(&kernel, &parent).await;
+    let _child_lease = kernel.register("child-worker".into()).unwrap();
+    let own_contract =
+        OutputContract::new(serde_json::json!({"type":"object","additionalProperties":false}))
+            .unwrap();
+    for (name, contract) in [("plain", None), ("structured", Some(own_contract))] {
+        kernel
+            .spawn_agent(SpawnAgentRequest {
+                output_contract: contract.clone(),
+                role: None,
+                model: None,
+                reasoning_effort: None,
+                cancellation: CancellationToken::new(),
+                caller: caller.clone(),
+                child_session_id: SessionId::new(name).unwrap(),
+                task_name: name.into(),
+                message_id: MessageId::new(name).unwrap(),
+                message: "return a result".into(),
+                fork_turns: ForkTurnSelection::All,
+            })
+            .await
+            .unwrap();
+        let child = kernel
+            .claim("child-worker", CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        let pin = kernel.composition(&child).unwrap();
+        assert_eq!(pin.output_contract(), contract.as_ref());
+        assert_eq!(
+            pin.tool_names().contains(REPORT_RESULT_TOOL),
+            contract.is_some()
+        );
+        let allowed = child.header().delegation_policy().unwrap().tools();
+        assert!(!allowed.contains(REPORT_RESULT_TOOL));
+        assert!(allowed.contains("fixture_control"));
+        assert_eq!(allowed.contains("echo"), !delegated);
+        kernel
+            .finish_turn(&child, &TurnOutcome::Completed)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        kernel.composition(&parent).unwrap().output_contract(),
+        Some(&parent_contract)
+    );
+    tool_origin::finish_control_tool(&kernel, &parent).await;
+    kernel
+        .finish_turn(&parent, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel.shutdown(worker).await.unwrap();
+}
+
+#[tokio::test]
 async fn foreign_tool_cannot_forge_a_structured_conclusion() {
     structured_result("echo").await;
 }

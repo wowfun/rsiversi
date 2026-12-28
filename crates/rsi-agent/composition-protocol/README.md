@@ -573,6 +573,9 @@ resident Turn and survives executor replacement; it is not a shared catalog edit
 A claim pin exposes `output_contract()` only when its private reporting Tool was
 installed for that Turn. The Kernel selects this from the initial message binding;
 Executor settlement uses the selected pin rather than a Session-wide Header hint.
+A Step fork shares the producing Session's generation. The child applies its own
+delegation policy within the ancestor ceiling and installs a private reporter
+only for its own initial output contract.
 Delegation restricts Tool discovery and preparation. Retained result query, wait
 and commit still use the provider's exact identity protocol for recovery of already
 admitted effects; this wrapper is not an isolation boundary between trusted Rust
