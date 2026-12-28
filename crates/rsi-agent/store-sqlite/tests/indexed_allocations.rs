@@ -361,6 +361,21 @@ async fn index_reads_borrow_the_compressed_tail() {
     assert!(tail > 8192);
     let point = ForkPoint::before(&turn);
     let read = || async {
+        let page = store
+            .read_fact_window(&id, 0, 1, MAXIMUM_REFERENCE_SCAN_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(page.facts.len(), 1);
+        let history = store
+            .read_history_fact_windows(
+                vec![(id.clone(), 0), (id.clone(), 1)],
+                1,
+                MAXIMUM_REFERENCE_SCAN_BYTES,
+            )
+            .await
+            .unwrap();
+        assert_eq!(history[0].as_ref().unwrap().facts.len(), 1);
+        assert!(history[1].as_ref().unwrap().facts.is_empty());
         assert_eq!(store.queue_mutation_count(&id).await.unwrap(), 0);
         assert_eq!(store.read_domain_watermarks(&id).await.unwrap().fact_seq, 1);
         assert_eq!(
@@ -397,7 +412,7 @@ async fn index_reads_borrow_the_compressed_tail() {
     let (_, allocated) = end_peak(baseline);
     TAIL_BYTES.store(0, Ordering::Relaxed);
     let copies = TAIL_ALLOCATIONS.load(Ordering::Relaxed);
-    println!("indexed_reads reads=40 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
+    println!("indexed_reads reads=56 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
     assert_eq!(copies, 0, "index reads copied the compressed tail");
 }
 

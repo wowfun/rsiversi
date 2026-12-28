@@ -86,7 +86,7 @@ fn fact_window_in_tx(
     request: &WindowRequest,
     admitted: &mut Vec<FactPosition>,
     mode: session_log::FactReadMode,
-    state: &session_log::SessionLogState,
+    state: session_log::LogView<'_>,
     #[cfg(any(test, feature = "test-support"))] materializations: &std::sync::atomic::AtomicU64,
 ) -> Result<StoreHistoryWindow> {
     let after_seq = request.after_seq;
@@ -109,7 +109,7 @@ fn fact_window_in_tx(
         visit_fact_slices_forward(
             reader.connection,
             session_id,
-            &state.index,
+            state.index,
             &mut cache,
             after_seq + 1,
             durable_seq.min(after_seq.saturating_add(request.facts as u64)),
@@ -144,20 +144,25 @@ impl SqliteStore {
         let materializations = self.inner.fact_materializations.clone();
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
-            let window = fact_window_in_tx(
-                &mut session_log::FactReader::new(&root, &transaction),
+            let window = session_log::WindowReader::new(&root, &transaction, 1)?.with_live(
                 &session_id,
-                &WindowRequest {
-                    after_seq,
-                    facts: limit,
-                    original_bytes: maximum_bytes,
-                    available_bytes: maximum_bytes,
+                |reader, state| {
+                    fact_window_in_tx(
+                        reader,
+                        &session_id,
+                        &WindowRequest {
+                            after_seq,
+                            facts: limit,
+                            original_bytes: maximum_bytes,
+                            available_bytes: maximum_bytes,
+                        },
+                        &mut Vec::new(),
+                        session_log::FactReadMode::All,
+                        state,
+                        #[cfg(any(test, feature = "test-support"))]
+                        materializations.as_ref(),
+                    )
                 },
-                &mut Vec::new(),
-                session_log::FactReadMode::All,
-                &session_log::load_live_session_log_state(&transaction, &session_id)?,
-                #[cfg(any(test, feature = "test-support"))]
-                materializations.as_ref(),
             )?;
             transaction.commit().map_err(sql_error)?;
             Ok(StoreFactWindow {
@@ -211,17 +216,17 @@ impl SqliteStore {
             }
             let mut view = Some(blanks);
             let mut reader =
-                session_log::FactReader::history(&owner.root, &transaction, requests.len())?;
+                session_log::WindowReader::new(&owner.root, &transaction, requests.len())?;
             for ((session_id, after_seq), blank) in requests.into_iter().zip(&compact) {
                 if *blank {
                     results.push(blank_window(after_seq).map(Into::into));
                     continue;
                 }
-                let state = reader.load_live(&session_id);
-                view.take();
-                let entry = state.and_then(|state| {
+                let blanks = view.take();
+                let entry = reader.with_live(&session_id, |reader, state| {
+                    drop(blanks);
                     fact_window_in_tx(
-                        &mut reader,
+                        reader,
                         &session_id,
                         &WindowRequest {
                             after_seq,
@@ -231,7 +236,7 @@ impl SqliteStore {
                         },
                         &mut admitted,
                         session_log::FactReadMode::HistoryReferenceOnly,
-                        &state,
+                        state,
                         #[cfg(any(test, feature = "test-support"))]
                         owner.fact_materializations.as_ref(),
                     )

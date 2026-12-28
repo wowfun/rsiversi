@@ -59,7 +59,7 @@ impl SqliteStore {
             let facts = session_log::read_fact_positions(
                 &mut session_log::FactReader::new(&root, &transaction),
                 &session_id,
-                &state,
+                state.view(),
                 &mut cache,
                 &admitted,
                 session_log::FactReadMode::All,

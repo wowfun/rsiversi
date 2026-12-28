@@ -144,7 +144,7 @@ pub(super) fn read(
         let page = session_log::read_fact_positions(
             &mut session_log::FactReader::new(root, tx),
             id,
-            state,
+            state.view(),
             &mut cache,
             &selected,
             FactReadMode::Outline,

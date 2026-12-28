@@ -958,7 +958,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 let facts = session_log::read_fact_positions(
                     &mut session_log::FactReader::new(root, transaction),
                     &id,
-                    &state,
+                    state.view(),
                     &mut reader.pages,
                     &admitted_facts,
                     session_log::FactReadMode::All,

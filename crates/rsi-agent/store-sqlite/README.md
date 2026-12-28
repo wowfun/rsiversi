@@ -52,7 +52,10 @@ can invalidate the cache even if it later rolls back. Reads, writes affecting ze
 and ordinary blank stubs keep the same epoch. Promotion changes the SQLite rows.
 The SQLite reader takes ownership of each History request vector, including its Session IDs.
 Batched history reads share one reader snapshot and one encoded-byte allowance across
-the requested sources. Each window uses the live Session cut, the selected
+the requested sources. Forward Fact windows borrow the compressed tail
+and Session metadata from the current SQLite row. A window finishes before
+the statement advances and decompresses the tail only when selected.
+Each window uses the live Session cut, the selected
 index pages and the frames containing the admitted Facts and their claim
 anchors. The ordered index walk passes each contiguous frame slice and its
 location directly to the window. A fitting slice consumes its logical bytes
@@ -83,8 +86,10 @@ acceptance even when it follows the claim. The frame's size, checksum and
 final line terminator apply to the whole frame. Full replay and offline
 verification inspect all records, including any suffix outside the page.
 Multi-source History scans reuse one open-tail decode buffer within the
-reader snapshot. Each decode remains limited to that row's declared raw
-length. Immutable sealed segments and index frames use their own buffers.
+reader snapshot. An index that fits in the preceding tail can use that
+same space until the next tail is decoded. Larger indexes and sealed
+segments use separate buffers. The decoder limits each reused slice to
+the new frame's declared raw length.
 Header reads and recent-session lists use the stored watermarks.
 The process reuses at most 2,048 immutable decoded headers with exact
 encoded keys of at most 4 KiB each (8 MiB of keys). Larger headers retain
