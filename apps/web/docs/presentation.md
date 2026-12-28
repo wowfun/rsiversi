@@ -1475,7 +1475,9 @@ response with no continuation leaves the local results and their focus
 intact. After a
 150 ms pause in typing, Navigation searches saved titles, identities and workspace
 paths, including available pins. Older matches load on request, even when the
-preceding scan returned no visible rows. When a title search observes a changed
+preceding scan returned no visible rows. In that case, put the continuation
+after the message matches so a late title response cannot move a result
+out from under a pointer. When a title search observes a changed
 Navigation metadata revision, the sidebar rereads the saved directory and pin
 order. Directory updates keep sidebar controls mounted so keyboard focus can
 return to the opener. Subsequent local searches use the updated directory. Editing or closing cancels the

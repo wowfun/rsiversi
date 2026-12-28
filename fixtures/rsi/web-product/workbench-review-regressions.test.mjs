@@ -1727,6 +1727,11 @@ const mockMux = {
           {session: "stale-id", path: "/delayed", metadata: {title:"Stale conversation"}},
         ], next: null});
       });
+      if (req.filter.query === "empty page") return req.after
+        ? {entries:[{session:"page",path:"/repo/a",metadata:{title:"After the empty page"}}], next:null}
+        : new Promise(resolve => {
+          window.__E2E__.continueTitles = () => resolve({entries:[],next:{token:"more-titles"}});
+        });
       if (req.filter.query !== "older") return {entries: [], next: null};
       return req.after
         ? {entries: [{session: "old-id", path: "/older", metadata: {title: "Older saved conversation"}}], next: null}
@@ -5676,6 +5681,19 @@ Object.assign(window.__E2E__, {
     assert.equal(await search.getByRole('button', {name:'Stale conversation'}).count(), 0);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
       c.path.endsWith('/navigation/query/6/read') && c.req.filter.query === 'older').map(c => c.req.after)), [null, {token:'next-cut'}]);
+    await query.fill('empty page');
+    const excerptRow = search.locator('[data-history="messages"] > div');
+    await page.waitForFunction(() => !!window.__E2E__.continueTitles);
+    const beforeTitles = await excerptRow.boundingBox();
+    await page.evaluate(() => window.__E2E__.continueTitles());
+    const moreTitles = search.locator('[data-action="more-conversations"]');
+    await moreTitles.waitFor();
+    assert.deepEqual(await excerptRow.boundingBox(), beforeTitles);
+    assert.ok((await moreTitles.boundingBox()).y >= beforeTitles.y + beforeTitles.height);
+    await moreTitles.click();
+    const nextTitle = search.getByRole('button', {name:'After the empty page'});
+    assert.ok(await nextTitle.evaluate(el => el === document.activeElement));
+    assert.ok((await nextTitle.boundingBox()).y < (await excerptRow.boundingBox()).y);
     await query.fill('ssnb');
     assert.equal(await search.locator('[data-history="recent"] button').count(), 1);
     assert.equal(await search.locator('[data-history="recent"] button').textContent(), 'Session B');

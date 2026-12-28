@@ -247,18 +247,17 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     clearTitles();
     let positions: Map<string, number> | undefined;
     let start = 0;
-    let visibleStart = 0;
     let next: object | null = null;
     let canRestore = false;
     const withMessages = !!query && mode !== "composing" && !archived.checked;
-    function page(focusRow?: string) {
+    function page(focusRow?: string, offset = start) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
-      if (visibleStart !== start) {
+      if (offset !== start) {
         for (const group of recent.children) {
           if ((group as HTMLElement).dataset.history === "messages") results.append(group.firstElementChild!);
         }
         clearTitles();
-        visibleStart = start;
+        start = offset;
       }
       const snap = controller.store.getSnapshot();
       const wsList = snap.workspaces ?? [];
@@ -281,6 +280,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
           continue;
         }
         const title = conversationTitle(item.title, item.draftKind);
+        if (!position && scroll.firstElementChild !== recent) scroll.insertBefore(recent, results);
         const before = recent.children[position++] ?? null;
         const previous = recentRows.get(id);
         const activate = () => select(item);
@@ -334,10 +334,12 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         if (id === focused && doc.activeElement !== row) row.focus();
       }
       while (recent.childElementCount > position) recent.lastElementChild!.remove();
-      if (start) recent.append(button(t("workspace.back"), () => { start -= 32; page(found[start]?.sessionId); }));
+      // A cursor without a title must not displace an already visible message.
+      if (!position && scroll.firstElementChild === recent) scroll.insertBefore(recent, titleSkeleton);
+      if (start) recent.append(button(t("workspace.back"), () => page(found[start - 32]?.sessionId, start - 32)));
       if (found.length > start + 32 || next) {
         const more = button(t("history.moreTitles"), () => {
-          if (found.length > start + 32) { start += 32; page(found[start]?.sessionId); }
+          if (found.length > start + 32) page(found[start + 32]?.sessionId, start + 32);
           else { more.disabled = true; void searchTitles(next); }
         });
         more.dataset.action = "more-conversations";
@@ -366,9 +368,9 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
           }
         }
         next = matches.next;
-        if (after && previousCount === start + 32 && found.length > previousCount) start += 32;
+        const offset = after && previousCount === start + 32 && found.length > previousCount ? previousCount : start;
         const focus = after && (doc.activeElement === doc.body || recent.contains(doc.activeElement));
-        page(focus ? found[previousCount]?.sessionId : undefined);
+        page(focus ? found[previousCount]?.sessionId : undefined, offset);
         if (focus && found.length === previousCount) {
           (recent.querySelector<HTMLElement>('[data-action="more-conversations"]') ?? input).focus();
         }
