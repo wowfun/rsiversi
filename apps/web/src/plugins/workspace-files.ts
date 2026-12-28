@@ -387,11 +387,10 @@ export function mountWorkspaceFiles(
       : [await file];
     signal.throwIfAborted();
     const packed = viewerKind === "markdown" || viewerKind === "html"
-      ? await packDocument(doc,viewerKind,textPath,reply.bytes,fileBytes,signal)
+      ? packDocument(doc,viewerKind,textPath,reply.bytes,fileBytes,signal)
       : undefined;
-    signal.throwIfAborted();
     const entry = {...reply, format, parser, ...packed};
-    if (previewWatch && !reply.changing && !packed?.assets && !packed?.linked && reply.bytes.byteLength <= 16 * 1024 * 1024) {
+    if (previewWatch && !reply.changing && !packed?.markdown?.prepare && !packed?.linked && reply.bytes.byteLength <= 16 * 1024 * 1024) {
       retained = entry;
     }
     return entry;

@@ -51,7 +51,7 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
     policy_checks(async_script, report)
     code = '// Native preview · 界\nfn main() { println!("hello"); }\n'
     updated = code.replace('hello', 'updated')
-    markdown = '---\nstatus: Ready\n---\n# Native report\n\nA **local** document.\n\n<script>window.markdownRan = true</script>'
+    markdown = '---\nstatus: Ready\n---\n# Native report\n\nA **local** document.\n\n<script>window.markdownRan = true</script>\n\n![Workspace](diagram.svg)'
     svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320"><rect width="640" height="320" fill="#0b716c"/><text x="30" y="160" font-size="36" fill="white">Workspace preview</text></svg>'
     linked_script = 'window.linked = "workspace";'
     (workspace / 'linked.js').write_text(linked_script, encoding='utf-8')
@@ -116,6 +116,17 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         (workspace / 'sample.rs').write_text(updated, encoding='utf-8')
         until(lambda: script("return document.querySelector('pre')?.textContent") == updated)
     with open_file('report.md'):
+        until(lambda: script("return Boolean(document.querySelector('.md-frontmatter td'))"))
+        illustration = until(lambda: script("""
+            const image = document.querySelector('.md-body img[alt="Workspace"]');
+            return image?.naturalWidth > 0 && image.src;
+        """))
+        assert illustration.startswith('blob:')
+        assert script("""
+            const image = document.querySelector('.md-body img[alt="Workspace"]');
+            return image.width > 0 && image.width <= image.parentElement.clientWidth &&
+                Math.abs(image.width - image.height * 2) <= 1;
+        """)
         assert script("""
             return document.querySelector('.md-frontmatter td')?.textContent === 'Ready' &&
                 document.querySelector('.md-body h1')?.textContent === 'Native report' &&
@@ -124,6 +135,8 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         capture('markdown')
         click('.rsi-file-viewer .rsi-inline-preview .preview-bar button:nth-child(2)')
         assert script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview pre').textContent") == markdown
+        click('.rsi-file-viewer .rsi-inline-preview .preview-bar button:first-child')
+        until(lambda: script("return document.querySelector('.md-body img')?.src") == illustration)
     with open_file('diagram.svg'):
         until(lambda: script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview img.preview-image')?.naturalWidth > 0"))
         click('.rsi-file-viewer .rsi-inline-preview .preview-bar button:last-child')

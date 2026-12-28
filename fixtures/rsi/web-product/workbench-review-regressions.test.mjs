@@ -686,11 +686,17 @@ async function checkImageViewer(context, origin, locale) {
       window.showImage = content => renderer.render({
         name:"sample.svg",mime:"image/svg+xml",bytes:new TextEncoder().encode(content),locale,
       });
-      window.showIllustration = () => {
-        const data = new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"/>'],{type:"image/svg+xml"});
-        const asset = Object.freeze({kind:"image",data});
-        const assets = new Map([["icon.svg",asset],["./icon.svg",asset]]);
-        renderer.render({name:"readme.md",locale,assets,bytes:new TextEncoder().encode("![A](icon.svg) ![B](./icon.svg)")});
+      const {packDocument} = await import("/document/assets/plugins/document-preview.js");
+      window.imageReads = [];
+      window.showIllustration = hold => {
+        const encoder = new TextEncoder();
+        const bytes = encoder.encode("![A](icon.svg) ![B](./icon.svg)");
+        const packed = packDocument(document,"markdown","docs/readme.md",bytes,async (path,image,signal)=>{
+          window.imageReads.push({path,image,signal});
+          if (hold) await new Promise(resolve => { window.finishImage = resolve; });
+          return {mime:"image/svg+xml",bytes:encoder.encode('<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"/>')};
+        },new AbortController().signal);
+        renderer.render({name:"readme.md",locale,line:1,bytes,...packed});
       };
     },locale);
     const send = content => page.evaluate(content => window.showImage(content),content);
@@ -766,14 +772,30 @@ async function checkImageViewer(context, origin, locale) {
     await viewer.getByRole("status").filter({hasText: locale === "en" ? "could not be read" : "无法"}).waitFor();
     assert.equal(await image.count(),0);
     assert.equal(await page.evaluate(() => window.releasedImages[0]),firstImage);
-    await page.evaluate(() => window.showIllustration());
+    const rendered = viewer.getByRole("button",{name:locale === "en" ? "Rendered" : "渲染视图"});
+    const source = viewer.getByRole("button",{name:locale === "en" ? "Source" : "源码"});
+    await page.evaluate(() => window.showIllustration(true));
+    await viewer.locator("pre").waitFor();
+    assert.equal(await page.evaluate(()=>window.imageReads.length),0);
+    await rendered.click();
+    await page.waitForFunction(()=>window.imageReads.length === 1);
+    await source.click();
+    assert(await page.evaluate(()=>window.imageReads[0].signal.aborted));
+    await page.evaluate(()=>window.finishImage());
+    await rendered.click();
+    await page.waitForFunction(()=>window.imageReads.length === 2);
+    await page.evaluate(()=>window.showIllustration(false));
+    assert(await page.evaluate(()=>window.imageReads[1].signal.aborted));
+    await page.evaluate(()=>window.finishImage());
+    await rendered.click();
     await image.nth(1).waitFor();
     const icon = await image.first().getAttribute("src");
     assert.match(icon,/^blob:/);
     assert.equal(await image.nth(1).getAttribute("src"),icon);
-    await viewer.getByRole("button",{name:locale === "en" ? "Source" : "源码"}).click();
-    await viewer.getByRole("button",{name:locale === "en" ? "Rendered" : "渲染视图"}).click();
+    await source.click();
+    await rendered.click();
     assert.equal(await image.first().getAttribute("src"),icon);
+    assert.deepEqual(await page.evaluate(()=>window.imageReads.map(read=>read.image)),[true,true,true]);
     const releases = () => page.evaluate(icon => window.releasedImages.filter(url=>url===icon).length,icon);
     assert.equal(await releases(),0);
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));

@@ -315,13 +315,15 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     }
 
     /* ---------- Markdown + YAML Frontmatter ---------- */
-    function mountMarkdown(text, strings, assets, parsed, line) {
+    function mountMarkdown(text, strings, prepare, line) {
       const shell = node("div", "preview-shell");
       const bar = node("div", "preview-bar");
       const stage = node("div", "preview-stage");
       let source = !!line;
-      let observer, tokenHighlights;
+      let observer, tokenHighlights, pending, bundle;
       function clearArticle() {
+        pending?.abort();
+        pending = undefined;
         observer?.disconnect();
         observer = undefined;
         tokenHighlights?.clear();
@@ -330,13 +332,13 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
 
       function showArticle({markdownDocument}) {
         tokenHighlights ??= createCodeHighlights();
-        const {article, more} = markdownDocument(text,assets,node,strings,tokenHighlights,
-          asset => imageUrl(asset,asset.data),parsed);
+        const {article, more} = markdownDocument(text,bundle?.assets,node,strings,tokenHighlights,
+          asset => imageUrl(asset,asset.data),bundle?.parsed);
         if (more()) {
           const sentinel = node("div","md-tail-sentinel");
           article.append(sentinel);
-          observer = new win.IntersectionObserver(entries => {
-            if (!entries.some(e => e.isIntersecting)) return;
+          observer = new win.IntersectionObserver((entries, current) => {
+            if (current !== observer || !entries.some(e => e.isIntersecting)) return;
             sentinel.remove();
             if (more()) article.append(sentinel);
             else observer.disconnect();
@@ -354,8 +356,29 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         } else {
           sourceView?.dispose();
           sourceView = undefined;
-          stage.replaceChildren();
-          load(import("./markdown-document.js"),strings,showArticle);
+          const renderer = import("./markdown-document.js");
+          if (!prepare) {
+            stage.replaceChildren();
+            load(renderer,strings,showArticle);
+            return;
+          }
+          const status = node("p","notice",strings.loading);
+          status.setAttribute("role","status");
+          stage.replaceChildren(status);
+          pending = prepare();
+          const ready = pending.promise.catch(error => {
+            if (error?.name === "TimeoutError") return {};
+            if (error?.name !== "AbortError") throw error;
+          });
+          load(Promise.all([renderer,ready]),strings,([module, result]) => {
+            pending = undefined;
+            if (!result) return;
+            if (result.parsed) {
+              bundle = result;
+              prepare = undefined;
+            }
+            showArticle(module);
+          });
         }
       }
       function select(toSource, line) {
@@ -776,7 +799,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     }
 
     showDocument = (payload, strings, ext) => {
-      const {bytes,mime,name,format,assets,line} = payload;
+      const {bytes,mime,name,format,line} = payload;
       if (typeof mime === "string" && mime.startsWith("image/")) {
         mountImage(bytes,mime,name,strings);
         return;
@@ -805,7 +828,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
           mountSheet(readDelimited(bytes, format, MAX_SHEET_CELLS),strings);
         });
       } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
-        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,assets,payload.markdown,line);
+        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,payload.markdown?.prepare,line);
       } else if ((ext === "diff" || ext === "patch") && bytes.length && payload.renderPatch) {
         activeCleanups.push(payload.renderPatch(hostElement,new TextDecoder().decode(bytes),name));
       } else {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {mkdir, rename, writeFile} from 'node:fs/promises';
+import {png} from './png.mjs';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
@@ -26,11 +27,16 @@ try {
     if (/\/chunks\/katex-[\w-]+\.js$/.test(new URL(request.url()).pathname)) imports++;
   });
   let documentReads = 0;
+  const imageReads = [];
   let ratingReads = 0;
   const presence = [];
   page.on("websocket", socket => socket.on("framesent", ({payload}) => {
     if (typeof payload === "string" && payload.includes("/files/read-lines/1/read")) documentReads++;
     if (typeof payload === "string" && payload.includes("/session/message-feedback/1/read")) ratingReads++;
+    if (typeof payload === "string" && payload.includes("/files/workspace-image/1/read")) {
+      const {input} = JSON.parse(payload.slice(payload.indexOf("\n") + 1));
+      imageReads.push(Buffer.from(input,"hex").toString());
+    }
     if (typeof payload === "string" && payload.includes("/files/presence/1/read")) {
       const request = JSON.parse(payload.slice(payload.indexOf("\n") + 1));
       presence.push(request.input.map(hex => Buffer.from(hex, "hex").toString()));
@@ -41,6 +47,10 @@ try {
   await writeFile(join(ws.coordinates.path, 'sample.md'), '# Local preview\n\nThe link reached the workspace.');
   await mkdir(join(ws.coordinates.path, "guides"));
   await writeFile(join(ws.coordinates.path, "guides", "first draft.md"), "# Quoted file");
+  const illustrated = join(ws.coordinates.path,"guides","diagram.md");
+  await writeFile(illustrated,"# Local diagrams\n\n![First](plot.png)\n\n![Alias](./plot.png)");
+  await writeFile(join(ws.coordinates.path,"guides","plot.png"),png(160,52,[32,120,145,255]));
+  await writeFile(join(ws.coordinates.path,"guides","later.png"),png(240,62,[140,50,102,255]));
   const sourceText = Array.from({length:6000},(_,i) => "const row" + (i+1) + " = " + i + ";").join("\n");
   await writeFile(join(ws.coordinates.path,"example.ts"),sourceText);
   async function turn(prompt, marker) {
@@ -55,7 +65,7 @@ try {
   const blankGrammarLoads = grammars;
   const ordinary = await turn([
     'Release notes &euro; &constructor;', 'See @example.ts#L4900, @example.ts#L12 and @guides/ with @"guides/first draft.md". @absent.ts @../outside', '', '这里**「完成」**了。 Read [the file](./sample.md).', '',
-    'Jump to [line 4900](./example.ts#L4900) or [line 12](./example.ts#L12).',
+    'Jump to [line 4900](./example.ts#L4900), [line 12](./example.ts#L12) or [diagram source](./guides/diagram.md#L3).',
     '> The change is ready.', '', '- [x] ~~Old~~ *New*', '- [ ] Follow up',
     '', '```diff', '@@ -1 +1 @@', '-old', '+new', '```',
   ].join('\n'), 'Release notes');
@@ -157,9 +167,33 @@ try {
   }), "opening the same line in a retained preview must reveal the target again");
   assert.equal(documentReads, previousReads, "a retained preview must not fetch the same file again");
   await page.screenshot({path:join(report, 'workspace-link-return.png')});
+  await links.filter({hasText:"diagram source"}).click();
+  const diagram = page.locator('.rsi-file-viewer .rsi-inline-preview[title="diagram.md"]');
+  const render = diagram.getByRole("button",{name:"Rendered"});
+  await diagram.locator('[data-line="3"].is-target').waitFor();
+  assert.deepEqual(imageReads,[]);
+  await render.click();
+  const plots = diagram.locator("img");
+  await plots.nth(1).waitFor();
+  const firstPlot = await plots.first().getAttribute("src");
+  assert.equal(await plots.nth(1).getAttribute("src"),firstPlot);
+  assert.equal(await plots.first().evaluate(async el=>{await el.decode();return el.naturalWidth;}),160);
+  await diagram.getByRole("button",{name:"Source"}).click();
+  await render.click();
+  assert.equal(await plots.first().getAttribute("src"),firstPlot);
+  assert.deepEqual(imageReads,["guides/plot.png"]);
+  await writeFile(illustrated+".pending","# Revised diagram\n\n![Second](later.png)");
+  await rename(illustrated+".pending",illustrated);
+  await diagram.getByText("Revised diagram").waitFor();
+  await render.click();
+  const replacement = diagram.getByRole("img",{name:"Second"});
+  assert.equal(await replacement.evaluate(async el=>{await el.decode();return el.naturalWidth;}),240);
+  assert.notEqual(await replacement.getAttribute("src"),firstPlot);
+  assert.deepEqual(imageReads,["guides/plot.png","guides/later.png"]);
+  await page.screenshot({path:join(report,"illustrated-revision.png")});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, blankGrammarLoads, grammars, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, retainedLineReveal:true, workspacePreview:true, systemPromptPreview:true});
+    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, blankGrammarLoads, grammars, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, retainedLineReveal:true, imageReads, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }

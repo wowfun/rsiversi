@@ -2,7 +2,7 @@ import {loadMarkdownGrammar} from "./markdown.ts";
 import type {parseMarkdownFile} from "./markdown-grammar.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
 import { mountPresentations } from "./presentations.ts";
-import { createBoundedPreviewTask, type WorkspaceFileSelection } from "../kernel/dockkit.ts";
+import { createBoundedPreviewTask, type BoundedPreviewTask, type WorkspaceFileSelection } from "../kernel/dockkit.ts";
 import { fileExtension } from "../primitives/file-type-icon.ts";
 import { relativeAsset, workspacePathHex } from "../features/files/file-path.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -103,7 +103,7 @@ export function mountDocument(
 
 type AssetKind = "image" | "script" | "stylesheet";
 type Asset = {kind:"image"; data:Blob} | {kind:"script" | "stylesheet"; data:string};
-export type PreviewAssets = Map<string,Asset>;
+type PreviewAssets = Map<string,Asset>;
 type AssetTargets = Map<string, {type: AssetKind; refs: string[]}>;
 type AssetRead = (path:string, image:boolean, signal:AbortSignal) => Promise<{mime:string; bytes:Uint8Array<ArrayBuffer>}>;
 
@@ -125,27 +125,7 @@ function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
   }
 }
 
-export interface PackedDocument {
-  assets?: PreviewAssets;
-  linked?: MessagePort;
-  markdown?: ReturnType<typeof parseMarkdownFile>;
-}
-
-export async function packDocument(doc:Document, kind:"markdown"|"html", base:string|null, bytes:Uint8Array,
-  read:AssetRead, signal:AbortSignal):Promise<PackedDocument> {
-  if (kind === "markdown" && !bytes.includes(33)) return {};
-  if (!base) return {};
-  const source = new TextDecoder().decode(bytes);
-  let markdown: PackedDocument["markdown"];
-  let references: Iterable<[string, AssetKind]>;
-  if (kind === "markdown") {
-    const grammar = await loadMarkdownGrammar();
-    signal.throwIfAborted();
-    markdown = grammar.parseMarkdownFile(source);
-    references = grammar.markdownImages(markdown.tokens);
-  } else {
-    references = packHtml(doc,source);
-  }
+function assetTargets(base:string, references:Iterable<[string,AssetKind]>) {
   const targets: AssetTargets = new Map();
   const seenRefs = new Set<string>();
   for (const [reference, type] of references) {
@@ -162,24 +142,52 @@ export async function packDocument(doc:Document, kind:"markdown"|"html", base:st
       entry.refs.push(reference);
     }
   }
-  if (!targets.size) return {markdown};
+  return targets;
+}
+
+export interface PackedDocument {
+  linked?: MessagePort;
+  markdown?: {
+    source:string;
+    prepare?: () => BoundedPreviewTask<{
+      parsed:ReturnType<typeof parseMarkdownFile>;
+      assets:PreviewAssets | undefined;
+    }>;
+  };
+}
+
+export function packDocument(doc:Document, kind:"markdown"|"html", base:string|null, bytes:Uint8Array,
+  read:AssetRead, signal:AbortSignal):PackedDocument {
+  if (!base) return {};
+  const source = new TextDecoder().decode(bytes);
   const remaining = 32 * 1024 * 1024 - bytes.length;
-  if (kind === "html") {
-    // The frame can activate this document's fixed bundle once. No address crosses back.
-    const {port1,port2} = new MessageChannel();
-    const close = () => port1.close();
-    signal.addEventListener("abort", close, {once:true});
-    port1.onmessage = async () => {
-      port1.onmessage = null;
-      const task = createBoundedPreviewTask(active => readAssets(targets, remaining, read, active), signal);
-      const assets = await task.promise.catch(() => undefined);
-      if (!signal.aborted) port1.postMessage(assets);
-      signal.removeEventListener("abort", close);
-      close();
-    };
-    return {linked:port2};
+  if (kind === "markdown") {
+    if (!source.includes("![")) return {markdown:{source}};
+    const prepare = () => createBoundedPreviewTask(async active => {
+      const grammar = await loadMarkdownGrammar();
+      active.throwIfAborted();
+      const parsed = grammar.parseMarkdownFile(source);
+      const targets = assetTargets(base,grammar.markdownImages(parsed.tokens));
+      const assets = await readAssets(targets,remaining,read,active);
+      return {parsed,assets};
+    },signal);
+    return {markdown:{source,prepare}};
   }
-  return {markdown, assets:await readAssets(targets, remaining, read, signal)};
+  const targets = assetTargets(base,packHtml(doc,source));
+  if (!targets.size) return {};
+  // The frame can activate this document's fixed bundle once. No address crosses back.
+  const {port1,port2} = new MessageChannel();
+  const close = () => port1.close();
+  signal.addEventListener("abort", close, {once:true});
+  port1.onmessage = async () => {
+    port1.onmessage = null;
+    const task = createBoundedPreviewTask(active => readAssets(targets, remaining, read, active), signal);
+    const assets = await task.promise.catch(() => undefined);
+    if (!signal.aborted) port1.postMessage(assets);
+    signal.removeEventListener("abort", close);
+    close();
+  };
+  return {linked:port2};
 }
 
 async function readAssets(targets:AssetTargets, remaining:number, read:AssetRead, signal:AbortSignal) {

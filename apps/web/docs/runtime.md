@@ -713,8 +713,12 @@ cannot launch a local app, restart a search or recreate directory watches.
 For local documents the pane resolves relative asset paths against the
 selected file's directory. Use the Session's confined workspace reads.
 Ignore malformed escapes, absolute paths, URL schemes and attempts to
-leave the workspace. A Markdown image goes through the workspace image
-reader. Direct HTML dependencies are limited to local stylesheets and
+leave the workspace. Markdown Source reads no images and needs no parse
+of the article. Only Rendered activates the pane's resolver for that
+revision. Resolve images from the rendered Markdown tree using the
+workspace image reader. Changing to Source, replacing the revision or
+retiring the viewer cancels pending image reads. Reuse completed images
+only within that document. Direct HTML dependencies are limited to local stylesheets and
 classic JavaScript sources. A base URL disables collection. Static Safe
 reads no linked files. The pane identifies eligible targets in the selected
 HTML and gives the opaque renderer one activation port for that fixed set.

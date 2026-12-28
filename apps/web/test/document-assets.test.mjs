@@ -5,12 +5,31 @@ import {relativeAsset,workspacePathText} from "../src/features/files/file-path.t
 
 const utf8 = new TextEncoder();
 const doc = "手册/intro.md";
-const pack = (source,read,signal = new AbortController().signal) =>
-  packDocument(null,"markdown",doc,utf8.encode(source),read,signal).then(result=>result.assets);
+const prepare = (source,read,signal = new AbortController().signal) =>
+  packDocument(null,"markdown",doc,utf8.encode(source),read,signal).markdown?.prepare;
+const pack = async (...args) => (await prepare(...args)?.().promise)?.assets;
+
+test("source needs no image reads and only the active rendered revision can resolve them",async()=>{
+  const seen = [];
+  const first = new AbortController();
+  const read = async (path,image) => {
+    assert.equal(image,true);
+    seen.push(workspacePathText(path));
+    return {mime:"image/png",bytes:Uint8Array.of(0)};
+  };
+  const stale = prepare("![old](old.png)",read,first.signal);
+  assert.equal(typeof stale,"function");
+  assert.deepEqual(seen,[]);
+  first.abort();
+  await assert.rejects(stale().promise,{name:"AbortError"});
+  await pack("![new](new.png)",read);
+  assert.deepEqual(seen,["手册/new.png"]);
+  assert.equal(prepare("Ready! No images!",read),undefined);
+});
 
 test("a byte-only document cannot resolve text asset references", async () => {
   const calls = [];
-  const packed = await packDocument(null,"markdown",null,utf8.encode("![a](photo.png)"),
+  const packed = packDocument(null,"markdown",null,utf8.encode("![a](photo.png)"),
     path => calls.push(path),new AbortController().signal);
   assert.deepEqual(calls,[]);
   assert.deepEqual(packed,{});
