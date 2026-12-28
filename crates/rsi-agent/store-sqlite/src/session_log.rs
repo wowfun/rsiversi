@@ -1853,14 +1853,24 @@ fn prepare_state_query(
     connection: &Connection,
     require_live: bool,
 ) -> Result<rusqlite::CachedStatement<'_>> {
-    const SQL: &str = "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
-            CASE WHEN octet_length(log_blob) <= ?3 THEN log_blob END
-        FROM sessions WHERE session_id = ?1";
-    static LIVE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!("{SQL} AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)")
+    use super::catalog_records::{MAXIMUM_LOG_BLOB_BYTES, MAXIMUM_SESSION_META_BYTES};
+    use std::sync::LazyLock;
+
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "SELECT CASE WHEN octet_length(meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN meta_json END,
+                    CASE WHEN octet_length(log_blob) <= {MAXIMUM_LOG_BLOB_BYTES} THEN log_blob END
+             FROM sessions WHERE session_id = ?1"
+        )
+    });
+    static LIVE_SQL: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "{} AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
+            SQL.as_str()
+        )
     });
     connection
-        .prepare_cached(if require_live { &LIVE_SQL } else { SQL })
+        .prepare_cached(if require_live { &LIVE_SQL } else { &SQL })
         .map_err(sql_error)
 }
 
@@ -1889,21 +1899,9 @@ fn with_state_row<T>(
     session_id: &SessionId,
     read: impl FnOnce(&rusqlite::Row<'_>) -> Result<T>,
 ) -> Result<Option<T>> {
-    let mut rows = statement
-        .query(params![
-            session_id.as_str(),
-            i64::try_from(rsi_counters::observe!(
-                Budgets,
-                super::catalog_records::MAXIMUM_SESSION_META_BYTES
-            ))
-            .expect("bounded session meta"),
-            i64::try_from(rsi_counters::observe!(
-                Budgets,
-                super::catalog_records::MAXIMUM_LOG_BLOB_BYTES
-            ))
-            .expect("bounded log blob"),
-        ])
-        .map_err(sql_error)?;
+    rsi_counters::observe!(Budgets); // meta_json
+    rsi_counters::observe!(Budgets); // log_blob
+    let mut rows = statement.query([session_id.as_str()]).map_err(sql_error)?;
     rows.next().map_err(sql_error)?.map(read).transpose()
 }
 
@@ -4196,6 +4194,40 @@ mod frame_tests {
             );
             assert_eq!(hot[..4], u32::try_from(index).unwrap().to_le_bytes());
             assert_eq!(hot[4..], compress_frame(&json).unwrap());
+        }
+    }
+
+    #[test]
+    fn prepared_log_reads_reuse_independent_column_limits() {
+        use crate::catalog_records::{
+            MAXIMUM_LOG_BLOB_BYTES as LOG, MAXIMUM_SESSION_META_BYTES as META,
+        };
+        use rusqlite::types::Type::{Blob, Null, Text};
+
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE sessions(session_id TEXT PRIMARY KEY, meta_json TEXT, log_blob BLOB);
+             CREATE TABLE store_records(record_key TEXT);
+             INSERT INTO sessions VALUES
+                ('exact', printf('%*s', {META}, ''), zeroblob({LOG})),
+                ('meta', printf('%*s', {META} + 1, ''), X''),
+                ('log', 'ok', zeroblob({LOG} + 1));"
+        ))
+        .unwrap();
+        for live in [false, true] {
+            let mut statement = prepare_state_query(&db, live).unwrap();
+            assert_eq!(statement.parameter_count(), 1);
+            for (id, types) in [
+                ("exact", [Text, Blob]),
+                ("meta", [Null, Blob]),
+                ("log", [Text, Null]),
+            ] {
+                let row = with_state_row(&mut statement, &SessionId::new(id).unwrap(), |row| {
+                    Ok([0, 1].map(|i| row.get_ref_unwrap(i).data_type()))
+                })
+                .unwrap();
+                assert_eq!(row, Some(types));
+            }
         }
     }
 

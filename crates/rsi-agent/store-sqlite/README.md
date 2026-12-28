@@ -52,8 +52,10 @@ can invalidate the cache even if it later rolls back. Reads, writes affecting ze
 and ordinary blank stubs keep the same epoch. Promotion changes the SQLite rows.
 The SQLite reader takes ownership of each History request vector, including its Session IDs.
 Batched history reads share one reader snapshot and one encoded-byte allowance across
-the requested sources. Forward Fact windows borrow the compressed tail
-and Session metadata from the current SQLite row. A window finishes before
+the requested sources. The prepared Session log query binds only the Session
+ID. It checks the metadata and log blob against their separate byte limits
+before selecting either value. Forward Fact windows borrow the compressed
+tail and Session metadata from the current SQLite row. A window finishes before
 the statement advances and decompresses the tail only when selected.
 Each window uses the live Session cut, the selected
 index pages and the frames containing the admitted Facts and their claim
