@@ -8,6 +8,7 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { mountDocument, packDocument, type PackedDocument } from "./document-preview.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
+import { copyButton, type CopyText } from "../primitives/copy-button.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { createPanelDrag, createWidthDivider } from "../primitives/inspector-divider.ts";
@@ -41,6 +42,7 @@ function parentDirOf(relPath: string): string {
 type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean};
 
 interface InlinePreviewRenderer {
+  readonly sourceText?: string;
   readonly findSource?: () => void;
   readonly textActions?: ContextAction[];
   render(payload: Record<string, unknown>): Blob | undefined;
@@ -59,6 +61,7 @@ export function mountWorkspaceFiles(
   {target, permission, directories:sharedListings}: SessionObservations,
   transfers: FileTransferManager,
   launcher: LocalLauncher,
+  copyText: CopyText,
   slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"],
   initialFile: WorkspaceFileSelection | undefined,
@@ -160,11 +163,12 @@ export function mountWorkspaceFiles(
     return view;
   }
 
-  function createInlineView(create: (host: HTMLDivElement) => InlinePreviewRenderer) {
+  function createInlineView(create: (host: HTMLDivElement,
+    options: {sourceCopy(text: string): HTMLButtonElement}) => InlinePreviewRenderer) {
     const host = doc.createElement("div");
     host.className = "rsi-inline-preview";
     host.hidden = true;
-    const renderer = create(host);
+    const renderer = create(host, {sourceCopy:text => copyButton(doc, "source", () => text, copyText)});
     viewer.append(host);
     inlineView = {host, renderer};
   }
@@ -313,14 +317,14 @@ export function mountWorkspaceFiles(
     link.remove();
   }
 
-  async function transfer(task: Promise<unknown>, copy = false) {
+  async function transfer(task: Promise<unknown>, success = "", failure = t("files.saveFailed")) {
     showActionStatus("");
     pendingTransfer = task;
     try {
       await task;
-      if (pendingTransfer === task) showActionStatus(copy ? t("files.copyImageDone") : "");
+      if (pendingTransfer === task) showActionStatus(success);
     } catch {
-      if (pendingTransfer === task) showActionStatus(t(copy ? "files.copyImageFailed" : "files.saveFailed"));
+      if (pendingTransfer === task) showActionStatus(failure);
     }
   }
 
@@ -353,7 +357,8 @@ export function mountWorkspaceFiles(
         items.push({
           id: "copy-image",
           label: t("files.copyImage"),
-          onSelect: () => transfer(copyImage(imageBlob(entry.path), lifetime.signal), true),
+          onSelect: () => transfer(copyImage(imageBlob(entry.path), lifetime.signal),
+            t("files.copyImageDone"), t("files.copyImageFailed")),
         });
       }
     }
@@ -395,7 +400,13 @@ export function mountWorkspaceFiles(
     };
     const items = buildActionsForEntry(entry);
     const actions = inlineView?.renderer.textActions;
-    if (actions) items.unshift(...actions);
+    if (actions) items.unshift(...actions, {
+      id:"copy-source", icon:"copy", label:t("files.copyText"),
+      onSelect() {
+        const text = inlineView?.renderer.sourceText;
+        if (text !== undefined) return transfer(copyText(text), t("message.copied"), t("message.copyFailed"));
+      },
+    });
     contextMenu.open(previewActionsBtn, items);
   }, listeners);
 

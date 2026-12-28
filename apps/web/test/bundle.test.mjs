@@ -49,7 +49,7 @@ test("the HTML and XLS frame excludes inline document controls", async () => {
   assert.match(frame, /<style>[^<]*\.source-find/);
   assert.doesNotMatch(frame, /@import\b|<link\b/);
   assert.doesNotMatch(frame, /img-stage|is-panning|md-frontmatter|md-chunk|md-tail-sentinel|ooxml-page|pdf-page/);
-  assert.doesNotMatch(frame, /sourcePosition|textActions|wrap-source|rotateLeft|pageNotice|frontmatter/);
+  assert.doesNotMatch(frame, /sourcePosition|textActions|wrap-source|sourceCopy|rsi-copy-source|rotateLeft|pageNotice|frontmatter/);
 });
 
 test("development workbench keeps shared preview styles in the shell", async () => {

@@ -44,7 +44,7 @@ function packedHtml(text, assets, scripted) {
 }
 
 if (window !== window.top) {
-  const renderer = createLocalPreviewRenderer(document.body, packedHtml);
+  const renderer = createLocalPreviewRenderer(document.body, {packedHtml});
   window.addEventListener("message", function receive(event) {
     if (event.source !== parent) return;
     const data = event.data ?? {};

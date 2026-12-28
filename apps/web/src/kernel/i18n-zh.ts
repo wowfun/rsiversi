@@ -1326,6 +1326,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "files.moreDeliveries": "更多文件（{count}）",
     "files.download": "下载",
     "files.saveAs": "另存为…",
+    "files.copyText": "复制预览文本",
     "files.copyImage": "复制图片",
     "files.copyImageDone": "图片已复制到剪贴板。",
     "files.copyImageFailed": "无法复制图片。请检查剪贴板权限，或下载原文件。",

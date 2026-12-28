@@ -90,7 +90,7 @@ const labels = {
 
 let nextSheetId = 0;
 
-export function createLocalPreviewRenderer(hostElement, packedHtml) {
+export function createLocalPreviewRenderer(hostElement, options = {}) {
   const doc = hostElement.ownerDocument;
   const win = doc.defaultView || window;
   let sourceView, onRevealLine;
@@ -211,7 +211,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         frame.referrerPolicy = "no-referrer";
         frame.setAttribute("aria-busy","true");
         frame.addEventListener("load",() => frame.setAttribute("aria-busy","false"),{once:true});
-        frame.srcdoc = packedHtml(text,assets,scripted);
+        frame.srcdoc = options.packedHtml(text,assets,scripted);
         stage.replaceChildren(frame);
       }
 
@@ -324,7 +324,9 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       }
       shell.append(stage);
       hostElement.replaceChildren(shell);
-      sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{bar,line,wrapped,restore});
+      sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{
+        bar,line,wrapped,restore,copyButton:bar && options.sourceCopy?.(text),
+      });
       onRevealLine = sourceView.scrollToLine;
     }
 
@@ -373,7 +375,9 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         if (source) {
           renderGeneration++;
           clearArticle();
-          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,{bar,wrapped:true,line,restore});
+          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,{
+            bar,wrapped:true,line,restore,copyButton:options.sourceCopy?.(text),
+          });
         } else {
           sourceView?.dispose();
           sourceView = undefined;
@@ -1234,6 +1238,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
   if (__RSI_PREVIEW_FRAME__) return { render, reset, revealLine };
   return {
     render,
+    get sourceText() { return sourceView?.text; },
     get findSource() { return sourceView?.openFind; },
     get textActions() {
       if (!sourceView?.pre.parentElement.classList.contains("is-plain-text")) return;

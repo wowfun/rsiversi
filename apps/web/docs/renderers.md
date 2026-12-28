@@ -965,9 +965,12 @@ and enforce the complete client composition contract:
     keep their original spelling without resolving references. Invalid mappings
     stay visible as verbatim YAML. The source viewer
     uses a shared nine-category tokenizer with line state across chunks
-    and CSS Custom Highlight ranges scoped to each expanded chunk. Initial
-    paint starts at the requested chunk for a line link and at the beginning
-    otherwise. Attach the initial source chunks together so host observers
+    and CSS Custom Highlight ranges scoped to each expanded chunk. The
+    built-in inline source reader passes its displayed source string to the
+    window clipboard only on an explicit copy request. This requires no
+    file read or serialization from the DOM. The opaque HTML and XLS
+    viewer has no clipboard bridge. Initial paint starts at the requested
+    chunk for a line link and at the beginning otherwise. Attach the initial source chunks together so host observers
     do not process each page as a separate insertion. A source link skips
     construction of a rendered article or child frame. Load the Markdown
     renderer only in rendered mode. Reserve an unruled gutter wide

@@ -1305,6 +1305,11 @@ async function checkPreviewRace(browser, origin, locale) {
     await page.locator('[data-menu-action="find-source"]').tap();
     assert(await search.isVisible(),"a menu action addresses the current revision");
     await search.press("Escape");
+    await action.tap();
+    await refresh("copy the new revision");
+    await untilRevision("copy the new revision");
+    await page.locator('[data-menu-action="copy-source"]').tap();
+    assert.equal(await page.evaluate(()=>window.__E2E__.copied),"Read this line.\n".repeat(250)+"copy the new revision");
     const back = await page.evaluate(() => {
       const {store} = window.__E2E__.app.dock;
       const updates = [];
@@ -1342,6 +1347,38 @@ async function checkPreviewRace(browser, origin, locale) {
     assert(await primary.locator(".source-find input").evaluate(focused));
     assert.equal(await secondary.locator(".source-find input").inputValue(),"answer");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"split-find-"+locale+".png")});
+    const copyName = locale === "en" ? "Copy preview text" : "复制预览文本";
+    const copied = locale === "en" ? "Copied" : "已复制";
+    const code = "const emoji = '🍃';\r\n" + "// hello\n".repeat(180) + "// 终";
+    await page.evaluate(body=>{
+      const env = window.__E2E__;
+      env.nextPreview = () => ({version:"second",body});
+      [...env.fileWatches].find(w=>w.input.path==="b.ts").invalidate();
+    },code);
+    await page.waitForFunction(()=>document.querySelector("#rsi-inspector-secondary pre")?.textContent.endsWith("// 终"));
+    const reads = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(item=>item.path.endsWith("/files/read-lines/1/read")).length);
+    const beforeCopy = await reads();
+    for (const [host,expected] of [[secondary,code],[primary,"const answer = 42;"]]) {
+      const button = host.getByRole("button",{name:copyName,exact:true});
+      await touchTargets(button,1);
+      await button.press("Enter");
+      assert.equal(await page.evaluate(()=>window.__E2E__.copied),expected);
+      assert(await host.getByRole("button",{name:copied,exact:true}).isVisible());
+    }
+    assert.equal(await reads(),beforeCopy,"copy the displayed source without reopening the file");
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.bridge.copyText = async () => { throw Error("permission denied"); };
+      env.nextPreview = () => ({version:"first",body:"# Head\n\nText"});
+      const path = "6e6f74652e6d64";
+      env.app.dock.openDocument({type:"file",id:"file-"+path,path,name:"note.md",textPath:"note.md",line:3});
+    });
+    await primary.getByRole("button",{name:copyName,exact:true}).press("Enter");
+    const failed = primary.getByRole("button",{name:locale==="en" ? "Copy failed" : "复制失败",exact:true});
+    await failed.waitFor();
+    await primary.locator('.preview-bar button[aria-pressed="false"]').click();
+    await primary.getByRole("heading",{name:"Head"}).waitFor();
+    assert.equal(await primary.locator(".rsi-copy-source").count(),0,"the rendered article has no stale source action");
     console.info("changing file", JSON.stringify({initial:3,afterInvalidation:4,noticeCleared:true,inactive,resumed:6,back}));
   } finally { await page.close(); }
 }
@@ -1391,6 +1428,7 @@ async function checkLinkedPreview(browser, origin, locale) {
     const reader = page.frame({url:"**/preview-local.html"});
     const source = reader.locator(".code-pre");
     assert.equal(await source.evaluate(el => getComputedStyle(el).fontSize),"14px");
+    assert.equal(await reader.locator(".rsi-copy-source").count(),0,"opaque source has no clipboard bridge");
     await source.press("Control+f");
     const search = reader.locator(".source-find input");
     await search.fill("Replacement");

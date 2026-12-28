@@ -1331,6 +1331,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "files.moreDeliveries": "More files ({count})",
     "files.download": "Download",
     "files.saveAs": "Save as…",
+    "files.copyText": "Copy preview text",
     "files.copyImage": "Copy image",
     "files.copyImageDone": "Image copied to clipboard.",
     "files.copyImageFailed": "Could not copy this image. Check clipboard access or download the file.",

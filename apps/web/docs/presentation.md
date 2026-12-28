@@ -303,8 +303,12 @@ document and terminal viewports extend to the edges of the inspector
 on the same background as the conversation. File browsing and the
 terminal grid keep their own content inset. Plain text keeps line targets
 without a numbered gutter or file type bar. Its File actions menu offers
-Find in file and toggles line wrapping. Code and Markdown or HTML source
-offer Find directly in the preview bar. Primary+F opens Find from the
+Find in file, Copy preview text and a line wrap toggle. Code and Markdown
+source offer Copy preview text beside Find. Copy uses the current decoded
+preview, including text outside the viewport, with its original line
+endings and no line numbers. Show success or failure for the requested
+copy. Leave keyboard Copy and native text selection alone. HTML source
+offers Find directly in its isolated preview bar. Primary+F opens Find from the
 focused source or its toolbar. Enter and Shift+Enter move between matches,
 and Escape returns focus to the source. Keep the options together and
 the match count next to its navigation controls. In a narrow pane wrap

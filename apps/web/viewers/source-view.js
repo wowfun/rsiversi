@@ -68,7 +68,7 @@ export function createSourceSearch(text) {
   };
 }
 
-export function mountSource(stage, text, lang, strings, createHighlights, {bar, wrapped = false, line, restore} = {}) {
+export function mountSource(stage, text, lang, strings, createHighlights, {bar, wrapped = false, line, restore, copyButton} = {}) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
@@ -207,6 +207,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     trigger.setAttribute("aria-expanded","false");
     trigger.onclick = () => form ? close() : openFind();
     bar.append(trigger);
+    if (copyButton) bar.append(copyButton);
   }
   function close() {
     clear();
@@ -323,10 +324,11 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   }
   scope?.addEventListener("keydown",onKey);
   return {
-    pre, scrollToLine, openFind,
+    pre, text, scrollToLine, openFind,
     dispose() {
       scope?.removeEventListener("keydown",onKey);
       trigger?.remove();
+      copyButton?.remove();
       observer.disconnect();
       observer.takeRecords(); // Firefox keeps already queued intersections after disconnect.
       doc.removeEventListener("selectionchange",sync);

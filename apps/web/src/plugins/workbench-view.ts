@@ -5048,7 +5048,7 @@ export function mountWorkbenchApp(
     let focus: string | undefined;
     function mount({mountWorkspaceFiles}: typeof import("./workspace-files.ts")) {
       const files = mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers,
-        localLauncher, slots, composition.handles, file, selected => {
+        localLauncher, copyText, slots, composition.handles, file, selected => {
           const split = !!content.closest(".rsi-dock-secondary");
           if (selected) return openPresentedFile(selected, split);
           if (!file) return;
