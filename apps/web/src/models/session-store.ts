@@ -100,6 +100,8 @@ interface WorkspacePage {
   display_order?: string[];
 }
 
+interface SshTargetChoice { name: string; endpoint: string; connected: boolean }
+
 export interface CreatedDirectory {
   name: string;
   parent: string;
@@ -1936,7 +1938,8 @@ export class WorkbenchController {
   #localDrafts = new Map<string, SessionSummaryItem>();
   #startingBlank = new Map<string, { presetId: string | null; attempt: Promise<string | null> }>();
   #firstWorkspaceSelection?: number;
-  #workspaceRead?: { cancel: AbortController; done: Promise<void> };
+  #workspaceRead?: { cancel: AbortController; done: Promise<void>; order?: string[] };
+  #sshTargetRead?: { cancel: AbortController; done: Promise<Map<string, SshTargetChoice>>; picker?: AbortSignal };
   #stopWorkspaceObserve?: () => void;
   #workspacePublication = 0;
   onTurnFailure?: (code: string) => void;
@@ -2021,6 +2024,7 @@ export class WorkbenchController {
       this.preferences.disconnect();
       this.attention.disconnect();
       this.#stopWorkspaceObserve?.();
+      this.#stopSshTargets();
       this.#stopNavigationObserve?.();
       this.#wasDisconnected = true;
       this.#clearAttachmentPreviews();
@@ -2337,7 +2341,6 @@ export class WorkbenchController {
         for (const record of page.records) workspaces.push(workspaceItem(record));
         after = page.next;
       } while (after);
-      if (order) workspaces = orderedWorkspaces(workspaces, order);
       if (initialSessions && !initial.length && !workspaces.length) {
         return this.#initializeDefaultWorkspace(initialSessions, initial);
       }
@@ -2349,13 +2352,15 @@ export class WorkbenchController {
         const merged = new Map(workspaces.map(w => [w.id, w]));
         for (const w of state.workspaces) {
           const prior = previous.get(w.id);
-          if (!prior || prior !== w && merged.has(w.id)) merged.set(w.id, w);
+          const edited = prior && (prior.name !== w.name || prior.environmentRevision !== w.environmentRevision);
+          if (!prior || edited && merged.has(w.id)) merged.set(w.id, w);
           previous.delete(w.id);
         }
         for (const removed of previous.keys()) merged.delete(removed);
         workspaces = [...merged.values()];
+        order = this.#workspaceRead?.order ?? order;
       }
-      this.#publishWorkspaces(workspaces);
+      this.#publishWorkspaces(order ? orderedWorkspaces(workspaces, order) : workspaces);
     } catch (error) {
       if (!signal.aborted) this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
     }
@@ -2452,7 +2457,9 @@ export class WorkbenchController {
         if (sshName) workspaces[index] = { ...row, sshName };
         else missing = true;
       }
-      if (missing) void this.sshDirectoryTargets().catch(() => {});
+      if (missing && !this.#sshTargetRead) void this.sshDirectoryTargets().catch(() => {});
+    } else if (this.#sshTargetRead && !this.#sshTargetRead.picker) {
+      this.#stopSshTargets();
     }
     if (state.activeSessionId) {
       const item = state.sessions.find(row => row.sessionId === state.activeSessionId);
@@ -2474,21 +2481,48 @@ export class WorkbenchController {
     if (changed) this.#watchWorkspacePlugins();
   }
 
-  async sshDirectoryTargets(signal?: AbortSignal) {
+  #stopSshTargets() {
+    this.#sshTargetRead?.cancel.abort();
+    this.#sshTargetRead = undefined;
+  }
+
+  async sshDirectoryTargets(picker?: AbortSignal) {
+    picker?.throwIfAborted();
+    if (!this.#sshTargetRead) {
+      const cancel = new AbortController();
+      const done = this.#readSshTargets(cancel.signal).finally(() => {
+        if (this.#sshTargetRead?.cancel === cancel) this.#sshTargetRead = undefined;
+      });
+      this.#sshTargetRead = {cancel, done};
+    }
+    const read = this.#sshTargetRead;
+    if (!picker) return read.done;
+    read.picker = picker;
+    const leave = () => {
+      if (this.#sshTargetRead !== read || read.picker !== picker) return;
+      read.picker = undefined;
+      if (!this.store.getSnapshot().workspaces.some(w => w.location.kind === "ssh" && !w.sshName)) this.#stopSshTargets();
+    };
+    picker.addEventListener("abort", leave, {once:true});
+    try { return await read.done; }
+    finally { picker.removeEventListener("abort", leave); }
+  }
+
+  async #readSshTargets(signal: AbortSignal) {
     const { targets } = await this.mux.call<{ targets: {
       candidate: { target: string; name: string; endpoint: { host: string; port: number; user: string } };
       connected: boolean;
       permissions: { use_target: boolean };
     }[] }>(`/api/v2/${CONFIG_API}/ssh-targets/catalog/1/read`, {}, signal);
-    type Target = { name: string; endpoint: string; connected: boolean };
-    const choices = new Map<string, Target>();
+    signal.throwIfAborted();
+    const choices = new Map<string, SshTargetChoice>();
     for (const { candidate, connected, permissions } of targets) {
       if (!permissions.use_target) continue;
       const { target, name, endpoint: { user, host, port } } = candidate;
       choices.set(target, { name, endpoint: `${user}@${host}:${port}`, connected });
     }
 
-    function distinguish(detail: (choice: Target, id: string) => string) {
+    function distinguish(detail: (choice: SshTargetChoice, id: string) => string) {
       const first = new Map<string, string>();
       for (const [id, choice] of choices) {
         const { name } = choice;
@@ -2587,6 +2621,7 @@ export class WorkbenchController {
       `/api/v2/${WORKSPACE_API}/workspace/insert_before/7/mutation`, {id, before},
     );
     if (publication === this.#workspacePublication) {
+      if (this.#workspaceRead) this.#workspaceRead.order = order.ids;
       this.store.setState(s => ({...s, workspaces: orderedWorkspaces(s.workspaces, order.ids)}));
     }
   }
@@ -5281,6 +5316,7 @@ export class WorkbenchController {
     ++this.#selectionSeq;
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.#leaveDocument);
     this.#workspaceRead?.cancel.abort();
+    this.#stopSshTargets();
     this.#recentRead?.abort();
     this.#ownerRead?.abort();
     this.preferences.disconnect();

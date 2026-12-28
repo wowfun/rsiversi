@@ -496,8 +496,105 @@ test("late registry pages bind a searched Session only to its attached execution
   } finally { controller.dispose(); }
 });
 
+const sshBuild = {id:"build",environment_revision:1,coordinates:{location:{kind:"ssh",target:"build"},path:"/work"}};
+function buildCatalog(name) {
+  return {targets:[{permissions:{use_target:true},candidate:{
+    target:"build",name,endpoint:{user:"dev",host:"host",port:22},
+  }}]};
+}
+
+test("the HTTP fallback keeps a confirmed manual move without losing a peer edit to a captioned workspace", async () => {
+  const local = localRegistration("local");
+  const captions = Promise.withResolvers(), listing = Promise.withResolvers();
+  let first = true;
+  const {controller} = reconnectingWorkbench(false,op => {
+    if (op === "workspace/list") {
+      if (!first) return listing.promise;
+      first = false;
+      return {records:[sshBuild,local]};
+    }
+    if (op === "ssh-targets/catalog") return captions.promise;
+    if (op === "workspace/insert_before") return {ids:[local.id,sshBuild.id]};
+    if (op === "workspace/update") return {...local,name:"Edited here"};
+    throw Error(op);
+  });
+  try {
+    await controller.refreshWorkspaces();
+    const refresh = controller.refreshWorkspaces();
+    captions.resolve(buildCatalog("CI"));
+    await controller.moveWorkspace(local.id,sshBuild.id);
+    await controller.updateWorkspace(local.id,{name:"Edited here"});
+    listing.resolve({records:[{...sshBuild,name:"Peer edit",extra_paths:["/second"],environment_revision:2},local],
+      display_order:[sshBuild.id,local.id]});
+    await refresh;
+    const {workspaces,activeWorkspace} = controller.store.getSnapshot();
+    assert.deepEqual(workspaces.map(w => [w.id,w.name]), [["local","Edited here"],["build","Peer edit"]]);
+    assert.equal(activeWorkspace.sshName,"CI");
+    assert.equal(activeWorkspace.environmentRevision,2);
+    assert.deepEqual(activeWorkspace.extraPaths,["/second"]);
+  } finally { controller.dispose(); }
+});
+
+function pendingSshCatalog() {
+  const calls = [];
+  const peer = reconnectingWorkbench(true,(op,signal) => {
+    if (op !== "ssh-targets/catalog") throw Error(op);
+    const request = Promise.withResolvers();
+    calls.push({...request,signal});
+    return request.promise;
+  });
+  return {calls,peer,controller:peer.controller};
+}
+
+test("pending SSH captions serve repeat inventories and the picker, and retire on grant loss", async () => {
+  const {calls,peer,controller} = pendingSshCatalog();
+  try {
+    await publishFirstInventory(peer,[sshBuild]);
+    peer.workspaces([{...sshBuild,name:"Changed"}]);
+    const picker = new AbortController();
+    const choices = controller.sshDirectoryTargets(picker.signal);
+    picker.abort();
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].signal.aborted,false);
+    peer.workspaces([]);
+    assert.equal(calls[0].signal.aborted,true);
+    peer.workspaces([sshBuild]);
+    assert.equal(calls.length,2);
+    calls[1].resolve(buildCatalog("Current"));
+    await new Promise(resolve => setImmediate(resolve));
+    calls[0].resolve(buildCatalog("Retired"));
+    await assert.rejects(choices,{name:"AbortError"});
+    assert.equal(controller.store.getSnapshot().workspaces[0].sshName,"Current");
+    peer.workspaces([sshBuild]);
+    assert.equal(calls.length,2);
+  } finally { controller.dispose(); }
+});
+
+test("a directory picker can release a catalog read or let an arriving SSH inventory finish it", async () => {
+  const {calls,peer,controller} = pendingSshCatalog();
+  try {
+    await publishFirstInventory(peer,[localRegistration("local")]);
+    assert.equal(calls.length,0);
+    const retiring = new AbortController();
+    const old = controller.sshDirectoryTargets(retiring.signal);
+    retiring.abort();
+    assert.equal(calls[0].signal.aborted,true);
+    const current = new AbortController();
+    const fresh = controller.sshDirectoryTargets(current.signal);
+    calls[0].resolve(buildCatalog("Old"));
+    await assert.rejects(old,{name:"AbortError"});
+    peer.workspaces([sshBuild]);
+    current.abort();
+    assert.equal(calls.length,2);
+    assert.equal(calls[1].signal.aborted,false);
+    calls[1].resolve(buildCatalog("Current"));
+    await fresh;
+    assert.equal(controller.store.getSnapshot().workspaces[0].sshName,"Current");
+  } finally { controller.dispose(); }
+});
+
 test("display-only SSH captions do not suppress a valid edit or reorder in HTTP fallback", async () => {
-  const remote = {id:"build",coordinates:{location:{kind:"ssh",target:"build"},path:"/work"}};
+  const remote = sshBuild;
   const local = {id:"local",coordinates:{location:{kind:"local"},path:"/home"}};
   const names = Promise.withResolvers();
   const receipts = Promise.withResolvers();
@@ -513,9 +610,7 @@ test("display-only SSH captions do not suppress a valid edit or reorder in HTTP 
     await controller.refreshWorkspaces();
     const edit = controller.updateWorkspace(remote.id,{name:"Edited"});
     const move = controller.moveWorkspace(local.id,remote.id);
-    names.resolve({targets:[{permissions:{use_target:true},candidate:{
-      target:"build",name:"CI",endpoint:{user:"dev",host:"host",port:22},
-    }}]});
+    names.resolve(buildCatalog("CI"));
     await new Promise(resolve => setImmediate(resolve));
     const rows = () => controller.store.getSnapshot().workspaces;
     assert.equal(rows()[0].sshName,"CI");

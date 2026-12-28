@@ -556,8 +556,10 @@ exact id with one caller-scoped `workspace/get/7` before selecting it.
 A newer publication supersedes that lookup too. If the record is gone or
 access was withdrawn, keep the picker open and prompt the operator to
 choose again. In HTTP-only mode a finite listing supplies the same
-initial data and retains local additions and removals committed during
-the read. Losing a registration removes the group while preserving its
+initial data. A pending listing keeps local additions, removals, edits
+and the complete manual order accepted during that read. SSH captions
+cannot replace the name or folder set in the reply. Losing a registration
+removes the group while preserving its
 conversations and any draft for the selected conversation.
 
 The sidebar uses the [attention feed](../../../crates/rsi/navigation-api/README.md)

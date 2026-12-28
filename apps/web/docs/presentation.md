@@ -1937,8 +1937,11 @@ for workspaces with the same display name on the same host. Known SSH
 targets use the same captions as the picker. The workspace preview,
 accessible path and Environment details retain the exact target id.
 A window with SSH registrations loads those captions in the background
-from one catalog read. Local inventories need no catalog. A missing
-caption falls back to the id. Captions stay out of saved state, file
+from one catalog read. Inventory updates and a picker opened during
+that read share the result. Closing the picker leaves an active caption
+request alone. Losing the last registration retires a background read.
+Local inventories need no catalog. A missing caption falls back to
+the id. Captions stay out of saved state, file
 coordinates and access decisions.
 An empty Session uses the same workspace button. If its registration
 disappears, the button offers a workspace choice without the previous
