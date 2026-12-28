@@ -3584,7 +3584,10 @@ The disclosure also accepts a comma-separated list of local font families for
 interface and conversation text, code, and terminal output. Each family field
 describes where it applies and links to the shared list instructions. Enter or leaving
 the field applies the list. Enter during IME composition keeps the editor
-active. Each list precedes the role's built-in fallback fonts. Code and
+active. Each list precedes the role's built-in fallback fonts. The interface
+and conversation keep the Apple and Windows system faces first, then Arial
+or its system substitute. Chinese fallbacks include Noto Sans CJK SC after
+the Apple and Windows families. Code and
 terminal stacks end in the generic `monospace` family to preserve cell widths
 when the named fonts are missing. Clearing a field restores the built-in
 fallback in every connected window.

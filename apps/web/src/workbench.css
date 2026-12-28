@@ -74,7 +74,7 @@
   color-scheme: light dark;
   --rsi-font-size: 14px;
   --rsi-terminal-font-size: 13px;
-  --rsi-system-fonts: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --rsi-system-fonts: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Helvetica, sans-serif;
   --rsi-brand-fonts: "Montserrat", var(--rsi-system-fonts);
   --rsi-text-font: var(--rsi-system-fonts);
   --rsi-terminal-font: var(--rsi-mono-fonts);

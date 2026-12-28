@@ -323,6 +323,10 @@ createInterface({input: process.stdin}).on('line', line => {
       return result;
     });
     assert.match(styles[0], /^"?Georgia"?, serif, .*sans-serif$/);
+    const textFallbacks = styles[0].split(',').map(font => font.trim().replaceAll('"', ''));
+    const windows = textFallbacks.indexOf('Segoe UI');
+    assert.deepEqual(textFallbacks.slice(windows, windows + 6),
+      ['Segoe UI', 'Arial', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC']);
     assert.match(styles[1], /^"Fira Code", monospace, .*monospace$/);
     assert.match(styles[2], /^"?Consolas"?, .*monospace$/);
     await page.screenshot({path:join(report,locale+'-font-families.png')});
