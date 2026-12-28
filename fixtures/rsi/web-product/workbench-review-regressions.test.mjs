@@ -12510,10 +12510,13 @@ async function checkInspectorBodies(context, origin, locale) {
       env.renderTab("files");
       env.renderTab("terminal");
       env.renderTab("ext.notes:scratchpad");
-      env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
-      env.app.dock.syncTerminalTabs(["executor"]);
-      env.app.dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"},{mode:"background-lazy"});
     },locale);
+    await provideBoundTerminal(page);
+    await page.evaluate(()=>{
+      const {dock}=window.__E2E__.app;
+      dock.selectRightTab({kind:"builtin",tab:"files"});
+      dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"},{mode:"background-lazy"});
+    });
     const panel=page.locator("#rsi-inspector-content");
     const selected=page.locator("#rsi-inspector-selected");
     const native=key=>panel.locator('[data-native-tab="'+key+'"]');
@@ -12542,7 +12545,7 @@ async function checkInspectorBodies(context, origin, locale) {
     await clickTab("plugin:ext.notes:scratchpad");
     await native("plugin:ext.notes:scratchpad").focus();
     const covered=await rpc();
-    assert.deepEqual(covered,[0,0,0]);
+    assert.deepEqual(covered,[0,1,0]);
     assert.equal((await page.evaluate(()=>window.__E2E__.getDockStats())).dockMountCount,0);
     await page.evaluate(()=>window.__E2E__.bodies[0].props.showNative());
     assert(await native("plugin:ext.notes:scratchpad").isVisible());
@@ -12561,16 +12564,16 @@ async function checkInspectorBodies(context, origin, locale) {
     assert(await (shortcut ? search : selected).evaluate(el=>el===document.activeElement));
     await page.waitForFunction(()=>window.__E2E__.rpcLog.some(c=>c.path.endsWith("/files/tree/1/read")));
     const restored=await rpc();
-    assert.deepEqual(restored,[1,0,0]);
+    assert.deepEqual(restored,[1,1,0]);
     await clickTab("terminal:executor");
     await native("terminal:executor").focus();
-    await provideBoundTerminal(page);
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("custom-terminal@1"));
     await panel.locator(".rsi-terminal-pane").waitFor();
     assert.equal(await page.locator(".rsi-dock-header").count(),1);
     await page.evaluate(()=>{window.__E2E__.removeTerminal=window.__E2E__.renderTab("terminal");});
     await native("terminal:executor").waitFor();
     assert(!await panel.locator(".rsi-terminal-pane").count());
+    assert.deepEqual(await rpc(),restored);
     await selected.waitFor({state:"attached"});
     await page.evaluate(()=>window.__E2E__.app.dock.toggleRight());
     const retired=await page.evaluate(()=>window.__E2E__.bodies.map(ctx=>ctx.isActionValid()));
@@ -23712,10 +23715,6 @@ async function provideBoundTerminal(page) {
     id:"agent-build", size:{columns:80,rows:24}, phase:{state:"running"}, controller:"agent",
     controller_epoch:1, sandbox:"workspace-write",
   }});
-}
-
-async function checkTerminalReturn(page,locale,compact) {
-  await provideBoundTerminal(page);
   await page.evaluate(()=>{
     const env = window.__E2E__;
     const surface = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources !== 7);
@@ -23725,8 +23724,13 @@ async function checkTerminalReturn(page,locale,compact) {
   });
   const badge = page.locator('[data-terminal-tab=executor] .rsi-terminal-tag');
   await badge.waitFor();
-  assert.equal(await badge.textContent(),locale === "en" ? "Agent" : "智能体");
   assert.deepEqual(await page.evaluate(()=>window.__E2E__.rpcLog.filter(e=>e.path.includes("/session/terminal")).map(e=>e.req.input?.operation?.type)),["attach"]);
+  return badge;
+}
+
+async function checkTerminalReturn(page,locale,compact) {
+  const badge=await provideBoundTerminal(page);
+  assert.equal(await badge.textContent(),locale === "en" ? "Agent" : "智能体");
   const take = page.locator('[data-action=takeover-terminal]');
   const handBack = page.locator('[data-action=hand-back-terminal]');
   const confirm = page.locator('[data-action=confirm-hand-back]');
