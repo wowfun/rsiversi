@@ -205,15 +205,19 @@ successfully registered; code that performs an external side effect before
 registering cleanup remains responsible for that unowned interval.
 
 `Context::registration_context` issues a narrow Local registrar credential for
-one exact non-root generation. It cannot apply children, resolve dependencies,
-provide services, or impersonate another Context. Local registrars install exact
-undo through this credential before publishing a contribution. Loading joins
-the existing setup transaction. An Active owner installs one committed cleanup.
-One Runtime admission covers the operation. Publication obtains the current
-position, checks generation and shutdown, and serializes with exact removal. The bounded
-publication closure only mutates the owning registrar and never invokes plugin
-callbacks or waits. Business callbacks run after capturing a snapshot and
-releasing all registrar and lifecycle locks.
+one exact non-root generation. Retaining the credential keeps only the Runtime
+identity and weak access to the owner and its setup. It cannot pin a Runtime,
+Fiber, position or isolation scope. It cannot apply children, resolve
+dependencies, provide services, or impersonate another Context.
+
+One Runtime admission covers registration. The registrar visits the exact
+Fiber once to check its generation, capture its position and install undo.
+Loading joins the open setup transaction. An Active owner installs one
+committed cleanup. Publication checks shutdown and the captured generation's
+retirement claim while serialized with exact removal. The bounded publication
+closure only mutates the owning registrar and never invokes plugin callbacks
+or waits. Business callbacks run after capturing a snapshot and releasing all
+registrar and lifecycle locks.
 
 The returned registration lease closes new admission immediately when disposed
 or dropped. Generation retirement uses the same exact removal, and retained

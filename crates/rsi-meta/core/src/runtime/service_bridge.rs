@@ -158,7 +158,7 @@ impl Runtime {
 
 impl Owner {
     fn acquire_call(self, state: &RuntimeState) -> Result<LeaseGuard> {
-        let (_, data) = self.generation_in(&state.fibers)?;
+        let data = self.generation_on(self.registered(&state.fibers)?)?;
         // Existing holders can call during cleanup. Retirement cannot replace
         // this generation until the driver and inbox both release the lease.
         if !matches!(

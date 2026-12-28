@@ -367,35 +367,40 @@ impl Owner {
         }
     }
 
-    fn generation_in(
-        self,
-        fibers: &BTreeMap<FiberId, Arc<Fiber>>,
-    ) -> Result<(usize, MutexGuard<'_, FiberData>)> {
-        rsi_counters::observe!(Verification);
-        let fiber = fibers.get(&self.fiber).ok_or_else(|| self.stale())?;
+    fn generation_on(self, fiber: &Fiber) -> Result<MutexGuard<'_, FiberData>> {
         let data = fiber.data.lock().expect("fiber state poisoned");
         if data.generation != self.generation {
             return Err(self.stale());
         }
-        Ok((fiber.depth, data))
+        Ok(data)
+    }
+
+    fn live_on(self, fiber: &Fiber) -> Result<MutexGuard<'_, FiberData>> {
+        let data = self.generation_on(fiber)?;
+        if !matches!(data.state, FiberState::Loading | FiberState::Active) {
+            return Err(self.stale());
+        }
+        Ok(data)
+    }
+
+    fn registered(self, fibers: &BTreeMap<FiberId, Arc<Fiber>>) -> Result<&Arc<Fiber>> {
+        rsi_counters::observe!(Verification);
+        fibers.get(&self.fiber).ok_or_else(|| self.stale())
     }
 
     fn live_in(
         self,
         fibers: &BTreeMap<FiberId, Arc<Fiber>>,
     ) -> Result<(usize, MutexGuard<'_, FiberData>)> {
-        let live = self.generation_in(fibers)?;
-        if !matches!(live.1.state, FiberState::Loading | FiberState::Active) {
-            return Err(self.stale());
-        }
-        Ok(live)
+        let fiber = self.registered(fibers)?;
+        Ok((fiber.depth, self.live_on(fiber)?))
     }
 
     fn active_in(
         self,
         fibers: &BTreeMap<FiberId, Arc<Fiber>>,
     ) -> Result<MutexGuard<'_, FiberData>> {
-        let (_, data) = self.generation_in(fibers)?;
+        let data = self.generation_on(self.registered(fibers)?)?;
         if data.state != FiberState::Active {
             return Err(self.stale());
         }
@@ -744,14 +749,8 @@ impl Runtime {
     }
 
     fn owner_fiber(&self, owner: Owner) -> Result<Arc<Fiber>> {
-        {
-            let state = self.inner.state.lock().expect("runtime state poisoned");
-            state.fibers.get(&owner.fiber).cloned()
-        }
-        .ok_or(MetaError::StaleContext {
-            fiber: owner.fiber,
-            generation: owner.generation,
-        })
+        let state = self.inner.state.lock().expect("runtime state poisoned");
+        owner.registered(&state.fibers).cloned()
     }
 }
 

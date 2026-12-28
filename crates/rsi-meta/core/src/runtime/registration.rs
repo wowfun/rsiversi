@@ -1,14 +1,20 @@
 use super::ownership::{RegistrationEffect, RegistrationRemoval, RemovalAction};
-use super::{ChildPosition, CleanupReport, Context, MetaError, RegistrationOwnership, Result};
+use super::{
+    ChildPosition, CleanupReport, Context, EffectRecord, Fiber, FiberState, MetaError, Owner,
+    RegistrationOwnership, Result, Runtime, RuntimeIdentity,
+};
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 
 /// Narrow authority for a Local registrar to own one exact generation's effects.
 /// It has no service, child-application, or Portable invocation authority.
 #[derive(Clone, Debug)]
 pub struct RegistrationContext {
-    context: Context,
+    identity: RuntimeIdentity,
+    owner: Owner,
+    fiber: Weak<Fiber>,
+    setup: Weak<EffectRecord>,
 }
 
 /// Immutable registration identity and position; it grants no mutation authority.
@@ -58,49 +64,29 @@ impl Context {
     /// Issues a narrow Local registration credential for this exact generation.
     /// Root and stale owners are rejected.
     pub fn registration_context(&self) -> Result<RegistrationContext> {
-        self.registration_position()?;
-        Ok(RegistrationContext {
-            context: self.clone(),
-        })
-    }
-
-    fn registration_position(&self) -> Result<ChildPosition> {
         self.runtime.ensure_admitting()?;
-        self.with_live_position(|position| {
-            position.ok_or_else(|| {
-                MetaError::InvalidInput("the root context cannot own a registration".into())
-            })
-        })
-    }
-
-    pub(super) fn own_registration(
-        &self,
-        removal: &Arc<RegistrationRemoval>,
-        label: String,
-    ) -> Result<RegistrationOwnership> {
         let owner = self.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot own a registration".into())
         })?;
-        if let Some(setup) = self.setup_effect.as_ref().filter(|setup| setup.is_open()) {
-            let effect = setup.defer_owned(&self.runtime, label, removal.cleanup())?;
-            Ok(RegistrationOwnership::new(
-                removal.clone(),
-                RegistrationEffect::Setup(effect),
-            ))
-        } else {
-            let effect = self.runtime.defer_active(owner, label, removal.cleanup())?;
-            Ok(RegistrationOwnership::new(
-                removal.clone(),
-                RegistrationEffect::Dynamic(effect),
-            ))
-        }
+        let fiber = self.runtime.owner_fiber(owner)?;
+        drop(owner.live_on(&fiber)?);
+        Ok(RegistrationContext {
+            identity: self.runtime_identity(),
+            owner,
+            fiber: Arc::downgrade(&fiber),
+            setup: self
+                .setup_effect
+                .as_ref()
+                .map(Arc::downgrade)
+                .unwrap_or_default(),
+        })
     }
 }
 
 impl RegistrationContext {
     /// Identifies the Runtime whose exact generation owns this registration.
-    pub fn runtime_identity(&self) -> super::RuntimeIdentity {
-        self.context.runtime_identity()
+    pub fn runtime_identity(&self) -> RuntimeIdentity {
+        self.identity.clone()
     }
 
     /// Installs exact undo before publishing one Local contribution.
@@ -116,23 +102,13 @@ impl RegistrationContext {
         undo: impl FnOnce() -> std::result::Result<(), String> + Send + 'static,
         publish: impl FnOnce(RegistrationPosition) -> Result<T>,
     ) -> Result<(T, RegistrationLease)> {
-        let runtime = &self.context.runtime;
+        let owner = self.owner;
+        rsi_counters::observe!(Verification);
+        let fiber = self.fiber.upgrade().ok_or_else(|| owner.stale())?;
+        let runtime = Runtime {
+            inner: fiber.runtime.upgrade().ok_or_else(|| owner.stale())?,
+        };
         let _admission = runtime.begin_admission()?;
-        // Active owners are checked when the cleanup is installed. A setup
-        // transaction may still append undo during retirement, but it cannot
-        // authorize a new registration.
-        if self
-            .context
-            .setup_effect
-            .as_ref()
-            .is_some_and(|setup| setup.is_open())
-        {
-            self.context.registration_position()?;
-        }
-        let owner = self
-            .context
-            .owner
-            .expect("registration credential has an exact owner");
         let sequence = runtime
             .inner
             .next_registration
@@ -146,20 +122,43 @@ impl RegistrationContext {
         let label = label.into();
         runtime.validate_effect_label(&label)?;
         let removal = RegistrationRemoval::new(
-            runtime,
+            &runtime,
             owner,
             RemovalAction::Local(Box::new(undo)),
             label.clone(),
         );
-        let ownership = self.context.own_registration(&removal, label)?;
-        // The returned lease can be retained by a Runtime-owned plugin object:
-        // it must not close a structural strong Runtime cycle.
+        let (position, retirement, effect) = {
+            let mut data = owner.live_on(&fiber)?;
+            let position = data
+                .position
+                .as_ref()
+                .expect("live Fiber occupies a position")
+                .position();
+            let published = data.state == FiberState::Active;
+            let active = data.active.as_mut().expect("live Fiber has a generation");
+            let effect = if let Some(setup) = self.setup.upgrade().filter(|setup| setup.is_open()) {
+                RegistrationEffect::Setup(setup.defer_owned(&runtime, label, removal.cleanup())?)
+            } else if published {
+                let effect =
+                    runtime.install_single_effect(owner, active, label, removal.cleanup())?;
+                RegistrationEffect::registry_dynamic(&runtime, effect.record)
+            } else {
+                return Err(owner.stale());
+            };
+            (position, Arc::clone(&active.cleanup), effect)
+        };
         let lease = RegistrationLease {
-            ownership: ownership.registry_clone(),
+            ownership: RegistrationOwnership::new(Arc::clone(&removal), effect),
         };
         let result = removal.publish(|| {
+            runtime.ensure_admitting()?;
+            // The exact generation claims cleanup under the Fiber lock before Unloading.
+            rsi_counters::observe!(Verification);
+            if retirement.started.load(Ordering::Acquire) {
+                return Err(owner.stale());
+            }
             publish(RegistrationPosition {
-                position: self.context.registration_position()?,
+                position,
                 sequence,
                 removal: removal.clone(),
             })

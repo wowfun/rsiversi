@@ -23,19 +23,24 @@ pub(in crate::runtime) struct RegistryEffectHandle {
 }
 
 impl RegistryEffectHandle {
-    fn new(effect: &EffectHandle) -> Self {
-        Self {
-            runtime: Arc::downgrade(&effect.runtime.inner),
-            record: Arc::clone(&effect.record),
-        }
-    }
-
     pub(super) fn upgrade(&self) -> Option<EffectHandle> {
         Some(EffectHandle {
             runtime: Runtime {
                 inner: self.runtime.upgrade()?,
             },
             record: Arc::clone(&self.record),
+        })
+    }
+}
+
+impl RegistrationEffect {
+    pub(in crate::runtime) fn registry_dynamic(
+        runtime: &Runtime,
+        record: Arc<EffectRecord>,
+    ) -> Self {
+        Self::RegistryDynamic(RegistryEffectHandle {
+            runtime: Arc::downgrade(&runtime.inner),
+            record,
         })
     }
 }
@@ -73,7 +78,7 @@ impl RegistrationOwnership {
         let effect = match &self.effect {
             RegistrationEffect::Setup(effect) => RegistrationEffect::Setup(effect.clone()),
             RegistrationEffect::Dynamic(effect) => {
-                RegistrationEffect::RegistryDynamic(RegistryEffectHandle::new(effect))
+                RegistrationEffect::registry_dynamic(&effect.runtime, Arc::clone(&effect.record))
             }
             RegistrationEffect::RegistryDynamic(effect) => {
                 RegistrationEffect::RegistryDynamic(effect.clone())

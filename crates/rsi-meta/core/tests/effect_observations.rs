@@ -25,7 +25,7 @@ impl EmitEventHandler<Tick> for Tick {
 
 #[derive(Debug, Default)]
 struct Plugin {
-    observed: OnceLock<(Context, u64, u64)>,
+    observed: OnceLock<(Context, u64, u64, u64)>,
     log: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -54,8 +54,16 @@ impl PluginFactory for Plugin {
         )?;
         let setup = locks();
         context.on_emit::<Tick, _>(Arc::new(Tick), LocalEventOptions::default())?;
+        let listener = locks();
+        let registrar = context.registration_context()?;
+        locks();
+        let (position, lease) = registrar.register("setup entry", || Ok(()), Ok)?;
+        let loading = locks();
+        assert!(position.is_admitting());
+        assert!(lease.dispose().await.is_clean());
+        assert!(!position.is_admitting());
         self.observed
-            .set((context.clone(), setup, locks()))
+            .set((context.clone(), setup, listener, loading))
             .unwrap();
         Ok(())
     }
@@ -70,7 +78,7 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
         .apply(resolver::resolved(plugin.clone()), Value::Null)
         .await
         .unwrap();
-    let (context, setup, listener) = plugin.observed.get().unwrap();
+    let (context, setup, listener, loading) = plugin.observed.get().unwrap();
     locks();
     let mut effect = context.begin_effect("active").unwrap();
     let active = locks();
@@ -98,22 +106,29 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
     drop(lease);
     let retired = locks();
     assert!(fiber.dispose().await.is_clean());
+    locks();
+    assert!(context.registration_context().is_err());
+    let missing = rsi_counters::snapshot(true);
+    assert_eq!(missing[rsi_counters::Category::Verification as usize], 1);
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(*plugin.log.lock().unwrap(), ["dynamic", "setup"]);
     assert_eq!(runtime.resource_snapshot().effects.current, 0);
     assert_eq!(runtime.resource_snapshot().effect_transactions.current, 0);
     // Append holds the record. Dynamic begin visits the registry and Fiber.
     assert_eq!((*setup, active), (1, 2));
+    assert_eq!(
+        (
+            *loading,
+            registration[rsi_counters::Category::Locking as usize]
+        ),
+        (3, 2),
+        "one owner and one removal guard, plus one setup append while loading"
+    );
     assert_eq!(retired, 0, "dropping an already disposed registration");
     assert_eq!(
         registration[rsi_counters::Category::Budgets as usize],
         5,
         "one label and four reservations"
-    );
-    assert_eq!(
-        registration[rsi_counters::Category::Locking as usize],
-        5,
-        "one registry and owner pair for installation and publication, one removal guard"
     );
     assert_eq!(runtime.resource_snapshot().listeners.current, 0);
     assert_eq!(

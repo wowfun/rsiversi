@@ -351,15 +351,14 @@ impl PluginFactory for RetainedRegistration {
         if plan.config().as_bool() == Some(true) {
             let ((), lease) = credential.register("retained setup", || Ok(()), |_| Ok(()))?;
             *self.lease.lock().unwrap() = Some(lease);
-        } else {
-            *self.credential.lock().unwrap() = Some(credential);
         }
+        *self.credential.lock().unwrap() = Some(credential);
         Ok(())
     }
 }
 
 #[tokio::test]
-async fn runtime_owned_registration_lease_does_not_form_a_last_owner_cycle() {
+async fn retained_credential_and_registration_lease_do_not_form_a_last_owner_cycle() {
     for loading in [true, false] {
         let runtime = Runtime::default();
         let factory = Arc::new(RetainedRegistration::default());
@@ -370,20 +369,59 @@ async fn runtime_owned_registration_lease_does_not_form_a_last_owner_cycle() {
             .await
             .unwrap();
         if !loading {
-            let credential = factory.credential.lock().unwrap().take().unwrap();
+            let credential = factory.credential.lock().unwrap().clone().unwrap();
             let ((), lease) = credential
                 .register("retained active", || Ok(()), |_| Ok(()))
                 .unwrap();
             *factory.lease.lock().unwrap() = Some(lease);
         }
+        let credential = factory.credential.lock().unwrap().clone().unwrap();
+        let identity = credential.runtime_identity();
         drop(factory);
         drop(fiber);
         drop(runtime);
         assert!(
             weak.upgrade().is_none(),
-            "registration lease retained its Runtime (loading={loading})"
+            "credential or lease retained its Runtime (loading={loading})"
         );
+        assert_eq!(credential.runtime_identity(), identity);
+        assert!(matches!(
+            credential.register::<()>(
+                "stale",
+                || panic!("stale undo"),
+                |_| panic!("stale publish")
+            ),
+            Err(rsi_meta::MetaError::StaleContext { .. })
+        ));
     }
+}
+
+#[tokio::test]
+async fn retained_registration_cannot_follow_a_fiber_into_its_next_generation() {
+    let runtime = Runtime::default();
+    let factory = Arc::new(RetainedRegistration::default());
+    let fiber = runtime
+        .root()
+        .apply(resolved(factory.clone()), Value::Bool(false))
+        .await
+        .unwrap();
+    let credential = factory.credential.lock().unwrap().take().unwrap();
+    let active = fiber.snapshot().generation;
+    fiber.reconfigure(Value::Bool(true)).await.unwrap();
+    assert_ne!(fiber.snapshot().generation, active);
+    assert!(matches!(
+        credential.register::<()>(
+            "stale",
+            || panic!("stale undo"),
+            |_| panic!("stale publish")
+        ),
+        Err(rsi_meta::MetaError::StaleContext { .. })
+    ));
+    let fresh = factory.credential.lock().unwrap().take().unwrap();
+    let ((), lease) = fresh.register("fresh", || Ok(()), |_| Ok(())).unwrap();
+    assert!(lease.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(runtime.resource_snapshot().effects.current, 0);
 }
 
 #[derive(Debug)]

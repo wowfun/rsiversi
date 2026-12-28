@@ -413,23 +413,12 @@ impl Runtime {
         let capability = if capture {
             let fiber = self.owner_fiber(owner)?;
             let capabilities = {
-                let data = fiber.data.lock().expect("fiber state poisoned");
-                if data.generation != owner.generation
-                    || !matches!(data.state, FiberState::Loading | FiberState::Active)
-                {
-                    return Err(MetaError::StaleContext {
-                        fiber: owner.fiber,
-                        generation: owner.generation,
-                    });
-                }
+                let data = owner.live_on(&fiber)?;
                 Arc::clone(
                     &data
                         .active
                         .as_ref()
-                        .ok_or(MetaError::StaleContext {
-                            fiber: owner.fiber,
-                            generation: owner.generation,
-                        })?
+                        .expect("live Fiber has a generation")
                         .capabilities,
                 )
             };
@@ -453,10 +442,9 @@ impl Runtime {
         let Ok(fiber) = self.owner_fiber(owner) else {
             return;
         };
-        let mut data = fiber.data.lock().expect("fiber state poisoned");
-        if data.generation != owner.generation {
+        let Ok(mut data) = owner.generation_on(&fiber) else {
             return;
-        }
+        };
         let Some(active) = data.active.as_mut() else {
             return;
         };

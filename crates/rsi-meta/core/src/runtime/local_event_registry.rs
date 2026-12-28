@@ -1,7 +1,7 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::composition_order::OrderView;
-use super::ownership::{RegistrationRemoval, RemovalAction};
+use super::ownership::{RegistrationEffect, RegistrationRemoval, RemovalAction};
 use super::*;
 use crate::Waterfall;
 use crate::local_events::LocalEventBindings;
@@ -197,7 +197,16 @@ impl Runtime {
             RemovalAction::Listener(id),
             cleanup_label.clone(),
         );
-        let ownership = context.own_registration(&removal, cleanup_label)?;
+        let effect = if let Some(setup) = context.setup_effect.as_ref().filter(|s| s.is_open()) {
+            RegistrationEffect::Setup(setup.defer_owned(self, cleanup_label, removal.cleanup())?)
+        } else {
+            RegistrationEffect::Dynamic(self.defer_active(
+                owner,
+                cleanup_label,
+                removal.cleanup(),
+            )?)
+        };
+        let ownership = RegistrationOwnership::new(Arc::clone(&removal), effect);
         // Only once listeners need a removal claim. Its weak Runtime link
         // prevents a registry -> binding -> effect -> Runtime cycle.
         let once = options.once.then(|| Box::new(ownership.registry_clone()));
