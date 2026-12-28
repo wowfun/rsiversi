@@ -8,6 +8,7 @@ import type { RegisteredSlotContribution, SlotOutletController, SlotRegistry } f
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
+import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { distinctPathStart } from "../primitives/path-label.ts";
 
@@ -15,20 +16,20 @@ export function inspectorKey(tab: RightDockTab) {
   return tab.kind === "plugin" ? tab.key : tab.kind === "builtin" ? tab.tab : tab.kind;
 }
 
-export function inspectorTabIcon(
-  tab: RightDockTab,
-  plugins?: ReadonlyMap<string, RegisteredSlotContribution>,
-): WorkbenchIcon | null {
+function inspectorTabIcon(
+  doc: Document, tab: RightDockTab, title: string,
+  plugins: ReadonlyMap<string, RegisteredSlotContribution>,
+) {
   if (tab.kind === "chat") return null;
-  if (tab.kind === "terminal") return "terminal";
-  if (tab.kind === "browser") return "globe";
-  if (tab.kind === "document") return "file";
-  if (tab.kind === "plugin") return plugins?.get(tab.key)?.icon ?? "cube";
+  if (tab.kind === "terminal") return icon(doc, "terminal");
+  if (tab.kind === "browser") return icon(doc, "globe");
+  if (tab.kind === "document") return createFileTypeIcon(doc, { path: title, size: 14 });
+  if (tab.kind === "plugin") return icon(doc, plugins.get(tab.key)?.icon ?? "cube");
   switch (tab.tab) {
-    case "guide": return "compass";
-    case "files": return "folder";
+    case "guide": return icon(doc, "compass");
+    case "files": return createFileTypeIcon(doc, { kind: "folder", size: 14 });
     case "review": return null;
-    case "tasks": return "activity";
+    case "tasks": return icon(doc, "activity");
   }
 }
 
@@ -563,42 +564,31 @@ export function createInspectorTabs(
     row.close.setAttribute("aria-label", `${row.close.title}: ${title}`);
   }
 
-  function renderChipTitle(row: TabRow, tabId: string, title: string, current: boolean) {
-    const label = truncateDockTabTitle(title);
-    const glyph = inspectorTabIcon(row.tab, plugins);
-    const paintDefault = (host: HTMLElement) => {
+  function renderChipTitle(row: TabRow, tabId: string) {
+    if (row.titleSlot) return row.titleSlot.update();
+    function paintDefault(host: HTMLElement) {
+      const title = row.titleText!;
       const text = doc.createElement("span");
       text.className = "rsi-dock-tab-label";
-      text.textContent = label;
-      if (!glyph) {
-        host.replaceChildren(text);
-        return;
-      }
-      const svg = icon(doc, glyph);
-      svg.classList.add("rsi-dock-tab-icon");
-      if (row.tab.kind === "builtin" && row.tab.tab === "files") svg.classList.add("is-folder");
-      else if (isGuideTab(row.tab)) svg.classList.add("is-guide");
-      host.replaceChildren(svg, text);
+      text.textContent = truncateDockTabTitle(title);
+      const svg = inspectorTabIcon(doc, row.tab, title, plugins);
+      svg?.classList.add("rsi-dock-tab-icon");
+      if (svg) host.replaceChildren(svg, text);
+      else host.replaceChildren(text);
       if (row.badge) {
         const badge = doc.createElement("span");
         badge.className = "rsi-terminal-tag";
         badge.textContent = row.badge;
         text.before(badge);
       }
-    };
-    if (titles) {
-      const options = {
-        props: { tabId, title, selected: current },
-        mountFallback(host: HTMLElement) {
-          paintDefault(host);
-          return undefined;
-        },
-      };
-      if (row.titleSlot) row.titleSlot.update(options);
-      else row.titleSlot = titles.mountOutlet(row.titleEl, { ...options, entryKey: inspectorKey(row.tab), instanceId: tabId });
-    } else {
-      paintDefault(row.titleEl);
+      return undefined;
     }
+    if (!titles) return paintDefault(row.titleEl);
+    row.titleSlot = titles.mountOutlet(row.titleEl, {
+      entryKey: inspectorKey(row.tab), instanceId: tabId,
+      props: () => ({ tabId, title: row.titleText, selected: row.current }),
+      mountFallback: paintDefault,
+    });
   }
 
   function update(state: DockLayoutState) {
@@ -620,18 +610,15 @@ export function createInspectorTabs(
       const closable = isTabClosable(state, tab);
       const quiet = !closable && state.openTabs.length === 1;
 
-      const needsRowUpdate = row.titleText !== title || row.current !== current || row.quiet !== quiet || row.badge !== terminal?.badge;
-      if (needsRowUpdate) {
+      const titleChanged = row.titleText !== title || row.badge !== terminal?.badge;
+      const currentChanged = row.current !== current;
+      if (titleChanged || currentChanged || row.quiet !== quiet) {
         if (menu?.opener === row.chip) {
           menu.close();
           row.chip.focus();
         }
-        const currentChanged = row.current !== current;
-        row.titleText = title;
-        row.badge = terminal?.badge;
-        row.current = current;
-        row.quiet = quiet;
         if (currentChanged) {
+          row.current = current;
           row.chip.setAttribute("aria-selected", String(current));
           row.chip.classList.toggle("is-active", current);
           if (current) {
@@ -644,14 +631,23 @@ export function createInspectorTabs(
             row.chip.removeAttribute("aria-controls");
           }
         }
-        row.chip.classList.toggle("is-quiet", quiet);
-        if (quiet) row.chip.dataset.dockTabQuiet = "true";
-        else delete row.chip.dataset.dockTabQuiet;
-        row.chip.title = row.badge ? `${title} · ${row.badge}` : title;
-        row.chip.setAttribute("aria-label", row.chip.title);
-        renderChipTitle(row, tabId, title, current);
+        if (row.quiet !== quiet) {
+          row.quiet = quiet;
+          row.chip.classList.toggle("is-quiet", quiet);
+          if (quiet) row.chip.dataset.dockTabQuiet = "true";
+          else delete row.chip.dataset.dockTabQuiet;
+        }
+        if (titleChanged) {
+          row.titleText = title;
+          row.badge = terminal?.badge;
+          row.chip.title = row.badge ? `${title} · ${row.badge}` : title;
+          row.chip.setAttribute("aria-label", row.chip.title);
+          renderChipTitle(row, tabId);
+        } else if (currentChanged && titles && slots.contributionsFor(titles.name).some(item => item.key === inspectorKey(tab))) {
+          row.titleSlot?.update();
+        }
       }
-      if (needsRowUpdate || row.closable !== closable) {
+      if (titleChanged || row.closable !== closable) {
         row.closable = closable;
         ensureCloseButton(row, title, closable);
       }

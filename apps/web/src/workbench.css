@@ -1494,7 +1494,6 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   flex: none;
   width: 14px;
   height: 14px;
-  color: currentColor;
 }
 .rsi-dock-tab-title {
   display: inline-flex;

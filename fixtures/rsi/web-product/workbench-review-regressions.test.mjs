@@ -12963,6 +12963,33 @@ async function checkInspectorTitles(context, origin, locale) {
     });
     console.info("tab navigation",JSON.stringify(navigation));
     assert.deepEqual(navigation,[true,true,true]);
+    const toggles = await page.evaluate(()=>{
+      const {app:{dock},slots}=window.__E2E__;
+      const previous=dock.store.getSnapshot().rightTab;
+      const tasks={kind:"builtin",tab:"tasks"};
+      dock.selectRightTab(tasks);
+      const title=document.querySelector('#rsi-inspector-selected .rsi-dock-tab-title');
+      const changes=new MutationObserver(()=>{});
+      changes.observe(title,{subtree:true,childList:true,characterData:true});
+      dock.selectRightTab(previous);
+      const mutations=changes.takeRecords().length;
+      changes.disconnect();
+      const mounted=[];
+      const remove=slots.forGeneration("late@1","late").register({
+        id:"activity",key:"tasks",slot:"sidebar.right.pane.tab.title",
+        render(host,ctx) {
+          mounted.push(ctx.props.selected);
+          host.textContent=ctx.props.title;
+        },
+      });
+      dock.selectRightTab(tasks);
+      dock.selectRightTab(previous);
+      remove();
+      dock.closeTab(tasks);
+      return {mutations,mounted};
+    });
+    console.info("tab caption selection",JSON.stringify(toggles));
+    assert.deepEqual(toggles,{mutations:0,mounted:[false,true,false]});
     const selected=page.locator("#rsi-inspector-selected");
     const browser=page.locator('[data-dock-strip-tab^="browser:"]');
     await page.evaluate(()=>{
@@ -13004,6 +13031,7 @@ async function checkInspectorTitles(context, origin, locale) {
       }
       const first=document.querySelector('[data-dock-strip-tab="document:file-a"]');
       const paired=first.title;
+      const type=first.querySelector(".rsi-dock-tab-icon")?.dataset.fileType;
       const controls=new MutationObserver(()=>{});
       for (const button of document.querySelectorAll(".rsi-dock-header [data-dock-action]")) {
         controls.observe(button,{attributes:true});
@@ -13016,9 +13044,9 @@ async function checkInspectorTitles(context, origin, locale) {
       dock.closeTab({kind:"document",id:"file-b"});
       const single=first.getAttribute("aria-label");
       dock.closeTab({kind:"document",id:"file-a"});
-      return {paired,updates,single};
+      return {paired,type,updates,single};
     });
-    assert.deepEqual(labels,{paired:"a/x.ts",updates:[0,0],single:"x.ts"});
+    assert.deepEqual(labels,{paired:"a/x.ts",type:"typescript",updates:[0,0],single:"x.ts"});
     assert(await browser.evaluate(el=>document.activeElement===el));
     await page.evaluate(()=>{
       const {dock}=window.__E2E__.app;
