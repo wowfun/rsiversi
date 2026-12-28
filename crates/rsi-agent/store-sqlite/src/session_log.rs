@@ -614,7 +614,6 @@ fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
 }
 
 const INDEX_CACHE_CAPACITY: usize = 16;
-const SEGMENT_CACHE_CAPACITY: usize = 8;
 
 type FrameCache<T> = std::sync::OnceLock<rsi_counters::Mutex<T>>;
 type EncoderPool = [FrameCache<Option<zstd::bulk::Compressor<'static>>>; 1];
@@ -626,7 +625,6 @@ struct ScanDecoders {
     plain: Option<Decoder>,
     dictionary: Option<Decoder>,
 }
-type SegmentCache = hashlink::LruCache<(PathBuf, u64, u32), Arc<[u8]>>;
 
 static PLAIN_COMPRESSORS: EncoderPool = [FrameCache::new()];
 static DICT_COMPRESSORS: EncoderPool = [FrameCache::new()];
@@ -635,7 +633,6 @@ static PLAIN_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
 static DICT_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
 static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, Arc<SessionIndex>>> =
     FrameCache::new();
-static SEGMENT_CACHE: FrameCache<SegmentCache> = FrameCache::new();
 
 fn release_if_idle<T>(cache: &FrameCache<T>, empty: impl FnOnce() -> T) {
     if let Some(pool) = cache.get()
@@ -667,9 +664,6 @@ pub fn trim_idle_caches() {
     }
     release_if_idle(&INDEX_CACHE, || {
         hashlink::LruCache::new(INDEX_CACHE_CAPACITY)
-    });
-    release_if_idle(&SEGMENT_CACHE, || {
-        hashlink::LruCache::new(SEGMENT_CACHE_CAPACITY)
     });
 }
 
@@ -2430,21 +2424,6 @@ fn read_sealed_segment_bytes(
             "segment byte range exceeds committed log_bytes watermark".into(),
         ));
     }
-    let seg_cache = SEGMENT_CACHE
-        .get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(SEGMENT_CACHE_CAPACITY)));
-    let cache_key = (seg.raw_len as usize <= 256 * 1024).then(|| {
-        (
-            session_log_path(root, session_id),
-            seg.byte_offset,
-            seg.byte_len,
-        )
-    });
-    if let Some(ref key) = cache_key
-        && let Ok(mut guard) = seg_cache.lock()
-        && let Some(hit) = guard.get(key)
-    {
-        return Ok(hit.to_vec());
-    }
     // The handle and cursor belong to this snapshot. Publish the next
     // position only after the full segment has been read.
     let (mut file, position) = if let Some(open) = log_file.take() {
@@ -2480,13 +2459,7 @@ fn read_sealed_segment_bytes(
         }
     })?;
     *log_file = Some((file, end_offset));
-    let decoded = decompress_frame(&compressed, seg.raw_len as usize)?;
-    if let Some(key) = cache_key
-        && let Ok(mut guard) = seg_cache.lock()
-    {
-        guard.insert(key, std::sync::Arc::from(decoded.as_slice()));
-    }
-    Ok(decoded)
+    decompress_frame(&compressed, seg.raw_len as usize)
 }
 
 struct ControlLocation {

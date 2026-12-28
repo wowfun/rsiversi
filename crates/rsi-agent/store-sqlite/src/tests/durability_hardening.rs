@@ -146,6 +146,28 @@ async fn seed_sealed_history(store: &SqliteStore, header: SessionHeader) {
         .unwrap();
 }
 
+#[tokio::test]
+async fn closed_verification_rereads_sealed_bytes_at_the_same_path_and_extent() {
+    let root = private_tempdir();
+    let header = test_header("replaced-segment");
+    let path = session_log_path(root.path(), header.session_id());
+    {
+        let store = SqliteStore::open(root.path()).unwrap();
+        seed_sealed_history(&store, header).await;
+    }
+    SqliteStore::verify(root.path()).unwrap();
+
+    let mut bytes = std::fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    let checked = SqliteStore::verify(root.path());
+    assert!(
+        matches!(checked, Err(StoreError::Corrupt(_))),
+        "{checked:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
 fn check_crash_reconciliation(root: &Path, id: &SessionId, committed_len: u64) {
     // 3. Simulate a hard crash between `.log.zst` extension and SQLite commit (leaving `.intent` +
     //    trailing uncommitted bytes): `SqliteStore::verify` reconciles and succeeds!

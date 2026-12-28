@@ -275,8 +275,13 @@ It never keys by Session identity alone. A writer obtains exclusive
 ownership before modifying an index. A merge takes ownership only when
 the catalog actually refers to historical pages.
 
-Startup reclamation may discard idle Zstandard pools and decoded index and
-segment caches. It skips unused or busy pools and frees detached entries
+Sealed log frames belong to the reading snapshot. Their path, offset and
+length do not establish their contents. Readers open the committed log,
+check its bounds and decode checksummed bytes. A closed Store verification
+or a later open always reads the current file, even in the same process.
+
+Startup reclamation may discard idle Zstandard pools and the decoded index
+cache. It skips unused or busy pools and frees detached entries
 outside the pool locks. Each encoder class retains one idle context, each
 decoder class up to two. Normal frame reads and writes do no idle tracking.
 
