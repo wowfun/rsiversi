@@ -91,10 +91,9 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
     {
         let mut writer = store.test_catalog().writer.lock().unwrap();
         let active = writer.active.take();
-        let state = session_log::query_session_log_state(
+        let state = session_log::query_write_state(
             writer.connection.as_ref().unwrap(),
             &id,
-            true,
             active,
             |_, _| Ok(()),
         )
@@ -142,10 +141,9 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
     {
         let mut writer = store.test_catalog().writer.lock().unwrap();
         let active = writer.active.take().unwrap();
-        let state = session_log::query_session_log_state(
+        let state = session_log::query_write_state(
             writer.connection.as_ref().unwrap(),
             &id,
-            true,
             Some(active),
             |_, _| Ok(()),
         )
@@ -158,6 +156,79 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
     }
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
+}
+
+#[tokio::test]
+async fn appending_preserves_shared_index_snapshots() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let first = active_batch("first", 1);
+    let second = active_batch("second", 1);
+    let a = first.session_id.clone();
+    let b = second.session_id.clone();
+    store.append(first).await.unwrap();
+    store.append(second).await.unwrap();
+    let held = {
+        let writer = store.test_catalog().writer.lock().unwrap();
+        session_log::load_live_session_index(writer.connection.as_ref().unwrap(), &a).unwrap()
+    };
+    // The sessions have identical index bytes. The writer can take a cache
+    // entry, while an outstanding reader still owns its original snapshot.
+    store.append(active_batch("second", 2)).await.unwrap();
+    assert_eq!(held.index.stream_ends().unwrap(), (1, 0));
+    assert_eq!(store.read_domain_watermarks(&a).await.unwrap().fact_seq, 1);
+    assert_eq!(store.read_domain_watermarks(&b).await.unwrap().fact_seq, 2);
+}
+
+#[tokio::test]
+async fn index_reads_check_the_current_tail_after_warming_the_index() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let mut batch = active_batch("same-index", 1);
+    let id = batch.session_id.clone();
+    batch
+        .facts
+        .extend((2..=128).map(|seq| test_fact(seq).into()));
+    store.append(batch).await.unwrap();
+    for _ in 0..8 {
+        assert_eq!(
+            store.read_domain_watermarks(&id).await.unwrap().fact_seq,
+            128
+        );
+    }
+    let original: Vec<u8> = store
+        .with_writer(|db| {
+            db.query_row("SELECT log_blob FROM sessions", [], |r| r.get(0))
+                .map_err(sql_error)
+        })
+        .await
+        .unwrap();
+    let (frame, index) = crate::catalog_records::decode_log_blob(&original).unwrap();
+    let mut decoded = Arc::unwrap_or_clone(session_log::decode_session_index(index).unwrap());
+    let limit = session_log::max_zstd_frame_bytes(decoded.tail.raw_len as usize);
+    let invalid_frame = |len: u32| {
+        let mut blob = len.to_le_bytes().to_vec();
+        blob.resize(4 + len as usize, 0);
+        blob.extend_from_slice(index);
+        blob
+    };
+    decoded.tail.raw_len += 1;
+    for broken in [
+        invalid_frame(0),
+        invalid_frame(u32::try_from(limit + 1).unwrap()),
+        log_tamper::catalog_blob(frame.unwrap(), &decoded),
+    ] {
+        store
+            .with_writer(move |db| {
+                db.execute("UPDATE sessions SET log_blob=?1", [broken])
+                    .map_err(sql_error)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let result = store.read_domain_watermarks(&id).await;
+        assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
+    }
 }
 
 #[tokio::test]

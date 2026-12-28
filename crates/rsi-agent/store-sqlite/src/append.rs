@@ -222,12 +222,8 @@ fn admit_session_append(
     active: Option<session_log::ActiveTail>,
     references: &super::reference_index::Writer<'_>,
 ) -> Result<SessionLogState> {
-    let existing = session_log::query_session_log_state(
-        transaction,
-        session_id,
-        false,
-        active,
-        |fact, control| {
+    let existing =
+        session_log::query_write_state(transaction, session_id, active, |fact, control| {
             if fact != expected_fact {
                 return Err(StoreError::Conflict {
                     expected: expected_fact,
@@ -244,8 +240,7 @@ fn admit_session_append(
                 });
             }
             Ok(())
-        },
-    )?;
+        })?;
     match (existing, header) {
         (None, Some(header)) => {
             insert_session(transaction, header, references)?;

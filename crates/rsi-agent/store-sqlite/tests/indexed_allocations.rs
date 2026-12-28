@@ -148,7 +148,7 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     );
     excessive_ready_rows_do_not_grow_aggregate_peak().await;
     atomic_append_borrows_the_callers_prompt().await;
-    cached_boundary_lookup_borrows_unrelated_turns().await;
+    warm_index_reads_and_appends_avoid_cloning_unrelated_turns().await;
     index_reads_borrow_the_compressed_tail().await;
     projected_keys_reuse_the_admitted_header().await;
     #[cfg(feature = "parity-counters")]
@@ -257,7 +257,7 @@ async fn projected_keys_reuse_the_admitted_header() {
     );
 }
 
-async fn cached_boundary_lookup_borrows_unrelated_turns() {
+async fn warm_index_reads_and_appends_avoid_cloning_unrelated_turns() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     let header = test_header("cached-index");
@@ -267,7 +267,14 @@ async fn cached_boundary_lookup_borrows_unrelated_turns() {
             session_id: id.clone(),
             expected_seq: 0,
             header: Some(header),
-            facts: vec![test_fact(&"x".repeat(LONG_ID_BYTES)).into()],
+            facts: (1..=128)
+                .map(|seq| {
+                    let fact = test_fact(&format!("{seq:0LONG_ID_BYTES$}"));
+                    SessionFact::new(seq, seq, fact.body().clone())
+                        .unwrap()
+                        .into()
+                })
+                .collect(),
         })
         .await
         .unwrap();
@@ -290,6 +297,35 @@ async fn cached_boundary_lookup_borrows_unrelated_turns() {
     assert_eq!(
         copies, 0,
         "a warm lookup cloned an unrelated indexed Turn ID"
+    );
+    let mut allocations = [0; 2];
+    for (observed, expected_seq) in allocations.iter_mut().zip([128, 129]) {
+        let seq = expected_seq + 1;
+        let fact = test_fact(&format!("fresh-{seq}"));
+        let batch = AppendBatch {
+            session_id: id.clone(),
+            expected_seq,
+            header: None,
+            facts: vec![
+                SessionFact::new(seq, seq, fact.body().clone())
+                    .unwrap()
+                    .into(),
+            ],
+        };
+        let before = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed);
+        let baseline = begin_peak();
+        store.append(batch).await.unwrap();
+        let (_, allocated) = end_peak(baseline);
+        let copies = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
+        println!(
+            "append at={expected_seq} allocated={allocated} exact_turn_id_allocations={copies}"
+        );
+        *observed = copies;
+    }
+    assert_eq!(allocations[0], 0, "a writer cloned the cached index");
+    assert!(
+        allocations[1] <= 128,
+        "a writer cloned a freshly decoded index"
     );
 }
 

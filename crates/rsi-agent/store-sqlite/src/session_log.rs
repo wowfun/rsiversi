@@ -496,27 +496,19 @@ pub(super) fn validate_segment_meta(seg: &LogSegmentMeta) -> Result<()> {
     Ok(())
 }
 
-fn validate_tail_meta(tail: &TailMeta, tail_frame: Option<&[u8]>) -> Result<()> {
-    rsi_counters::observe!(Verification);
+fn validate_tail_meta(tail: &TailMeta) -> Result<()> {
     if tail.is_empty() {
-        if tail.first_fact_seq != 0 || tail.first_control_seq != 0 || tail_frame.is_some() {
+        if tail.first_fact_seq != 0 || tail.first_control_seq != 0 {
             return Err(StoreError::Corrupt(
-                "empty session tail metadata disagrees with tail_frame".into(),
+                "empty session tail has nonzero coordinates".into(),
             ));
         }
         return Ok(());
     }
-    let frame = tail_frame
-        .ok_or_else(|| StoreError::Corrupt("non-empty tail metadata lacks tail_frame".into()))?;
     let raw_len = tail.raw_len as usize;
     if rsi_counters::observe!(Budgets, raw_len == 0 || raw_len > SESSION_LOG_SEAL_BYTES) {
         return Err(StoreError::Corrupt(
             "session tail raw_len outside the open tail bound".into(),
-        ));
-    }
-    if rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(raw_len)) {
-        return Err(StoreError::Corrupt(
-            "session tail_frame compressed size out of bounds".into(),
         ));
     }
     validate_record_extents(&tail.facts, &tail.controls, raw_len)
@@ -612,6 +604,12 @@ pub(super) struct DecodedIndex {
     pub index: Arc<SessionIndex>,
     pub durable_seq: u64,
     pub control_seq: u64,
+}
+
+pub(super) enum IndexAccess<'a> {
+    Read,
+    Write,
+    Scan(&'a mut ScanDecoders),
 }
 
 static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, DecodedIndex>> = FrameCache::new();
@@ -874,10 +872,10 @@ pub(super) fn append_log_index(blob: &mut Vec<u8>, json: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 pub(super) fn decode_session_index(blob: &[u8]) -> Result<Arc<SessionIndex>> {
-    Ok(read_session_index(blob, None)?.index)
+    Ok(read_session_index(blob, IndexAccess::Read)?.index)
 }
 
-fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<DecodedIndex> {
+fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedIndex> {
     if blob.is_empty() {
         return Ok(DecodedIndex::default());
     }
@@ -887,6 +885,11 @@ fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<De
             "session_index blob size out of bounds".into(),
         ));
     }
+    let (write, scan) = match access {
+        IndexAccess::Read => (false, None),
+        IndexAccess::Write => (true, None),
+        IndexAccess::Scan(scan) => (false, Some(scan)),
+    };
     let cache =
         (scan.is_none() && rsi_counters::observe!(Budgets, blob.len() <= 64 * 1024)).then(|| {
             INDEX_CACHE.get_or_init(|| {
@@ -895,9 +898,15 @@ fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<De
         });
     if let Some(cache) = cache
         && let Ok(mut guard) = cache.lock()
-        && let Some(hit) = guard.get(blob)
     {
-        return Ok(hit.clone());
+        let hit = if write {
+            guard.remove(blob)
+        } else {
+            guard.get(blob).cloned()
+        };
+        if let Some(hit) = hit {
+            return Ok(hit);
+        }
     }
     let raw_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
     if raw_len == 0 || rsi_counters::observe!(Budgets, raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES) {
@@ -916,12 +925,13 @@ fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<De
         ));
     }
     let (durable_seq, control_seq) = index.stream_ends()?;
+    validate_tail_meta(&index.tail)?;
     let index = DecodedIndex {
         durable_seq,
         control_seq,
         index: Arc::new(index),
     };
-    if let Some(cache) = cache {
+    if !write && let Some(cache) = cache {
         let key = blob.into();
         if let Ok(mut guard) = cache.lock() {
             guard.insert(key, index.clone());
@@ -1603,8 +1613,12 @@ pub(super) fn load_live_session_index(
     let mut statement = prepare_state_query(connection, true)?;
     with_state_row(&mut statement, session_id, |row| {
         let meta = super::catalog_records::ActivityMeta::from_row(row)?;
-        let (index, _) =
-            decode_log_index(meta.fs, meta.cs, row.get_ref(1).map_err(sql_error)?, None)?;
+        let (index, _) = decode_log_index(
+            meta.fs,
+            meta.cs,
+            row.get_ref(1).map_err(sql_error)?,
+            IndexAccess::Read,
+        )?;
         Ok(index)
     })?
     .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
@@ -1629,19 +1643,31 @@ fn load_session_log_state_inner(
     session_id: &SessionId,
     require_live: bool,
 ) -> Result<SessionLogState> {
-    query_session_log_state(connection, session_id, require_live, None, |_, _| Ok(()))?
-        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
+    let mut statement = prepare_state_query(connection, require_live)?;
+    read_state_row(
+        &mut statement,
+        session_id,
+        None,
+        |_, _| Ok(()),
+        IndexAccess::Read,
+    )?
+    .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
 }
 
-pub(super) fn query_session_log_state(
+pub(super) fn query_write_state(
     connection: &Connection,
     session_id: &SessionId,
-    require_live: bool,
     active: Option<ActiveTail>,
     check_head: impl FnOnce(u64, u64) -> Result<()>,
 ) -> Result<Option<SessionLogState>> {
-    let mut statement = prepare_state_query(connection, require_live)?;
-    read_state_row(&mut statement, session_id, active, check_head, None)
+    let mut statement = prepare_state_query(connection, false)?;
+    read_state_row(
+        &mut statement,
+        session_id,
+        active,
+        check_head,
+        IndexAccess::Write,
+    )
 }
 
 fn prepare_state_query(
@@ -1664,7 +1690,7 @@ fn read_state_row(
     session_id: &SessionId,
     active: Option<ActiveTail>,
     check_head: impl FnOnce(u64, u64) -> Result<()>,
-    scan: Option<&mut ScanDecoders>,
+    access: IndexAccess<'_>,
 ) -> Result<Option<SessionLogState>> {
     with_state_row(statement, session_id, |row| {
         let meta = super::catalog_records::SessionCatalogMeta::from_row(row)?;
@@ -1674,7 +1700,7 @@ fn read_state_row(
             meta,
             row.get_ref(1).map_err(sql_error)?,
             active,
-            scan,
+            access,
         )
     })
 }
@@ -1707,9 +1733,9 @@ pub(super) fn decode_log_state(
     meta: super::catalog_records::SessionCatalogMeta,
     blob: rusqlite::types::ValueRef<'_>,
     active: Option<ActiveTail>,
-    scan: Option<&mut ScanDecoders>,
+    access: IndexAccess<'_>,
 ) -> Result<SessionLogState> {
-    let (decoded, tail_slice) = decode_log_index(meta.fs, meta.cs, blob, scan)?;
+    let (decoded, tail_slice) = decode_log_index(meta.fs, meta.cs, blob, access)?;
     let tail_frame = tail_slice.map(|frame| match active {
         Some(tail)
             if tail.session_id == *session_id
@@ -1732,7 +1758,7 @@ fn decode_log_index<'a>(
     durable_seq: u64,
     control_seq: u64,
     blob: rusqlite::types::ValueRef<'a>,
-    scan: Option<&mut ScanDecoders>,
+    access: IndexAccess<'_>,
 ) -> Result<(DecodedIndex, Option<&'a [u8]>)> {
     let log_blob = match blob {
         rusqlite::types::ValueRef::Blob(bytes) => bytes,
@@ -1744,14 +1770,30 @@ fn decode_log_index<'a>(
         _ => return Err(StoreError::Corrupt("sessions.log_blob is not BLOB".into())),
     };
     let (tail_slice, index_slice) = super::catalog_records::decode_log_blob(log_blob)?;
-    let decoded = read_session_index(index_slice, scan)?;
+    let decoded = read_session_index(index_slice, access)?;
     rsi_counters::observe!(Verification);
     if decoded.durable_seq != durable_seq || decoded.control_seq != control_seq {
         return Err(StoreError::Corrupt(
             "session watermarks disagree with its log index".into(),
         ));
     }
-    validate_tail_meta(&decoded.index.tail, tail_slice)?;
+    rsi_counters::observe!(Verification);
+    let tail = &decoded.index.tail;
+    if tail.is_empty() != tail_slice.is_none() {
+        return Err(StoreError::Corrupt(
+            "session tail metadata disagrees with tail_frame".into(),
+        ));
+    }
+    if let Some(frame) = tail_slice
+        && rsi_counters::observe!(
+            Budgets,
+            frame.len() > max_zstd_frame_bytes(tail.raw_len as usize)
+        )
+    {
+        return Err(StoreError::Corrupt(
+            "session tail_frame compressed size out of bounds".into(),
+        ));
+    }
     Ok((decoded, tail_slice))
 }
 
@@ -2240,10 +2282,8 @@ fn prepare_seal_one_session_in_tx(
     tx: &Connection,
     session_id: &SessionId,
 ) -> Result<Option<PendingLogWrite>> {
-    let state = match load_any_session_log_state(tx, session_id) {
-        Ok(state) => state,
-        Err(StoreError::NotFound(_)) => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(state) = query_write_state(tx, session_id, None, |_, _| Ok(()))? else {
+        return Ok(None);
     };
     if state.tail_frame.is_none() {
         return Ok(None);
@@ -2382,7 +2422,7 @@ impl<'a> FactReader<'a> {
             id,
             None,
             |_, _| Ok(()),
-            Some(&mut scan.decoders),
+            IndexAccess::Scan(&mut scan.decoders),
         )?
         .ok_or_else(|| StoreError::NotFound(id.to_string()))
     }

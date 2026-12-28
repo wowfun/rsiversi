@@ -168,7 +168,7 @@ fn read_replay(
         meta,
         row.get_ref(5).map_err(sql_error)?,
         None,
-        None,
+        session_log::IndexAccess::Read,
     )?;
     Ok((header, activity, state))
 }

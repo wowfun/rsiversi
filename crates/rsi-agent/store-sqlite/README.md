@@ -283,15 +283,19 @@ durable bytes. No cache state is persisted.
 
 Decoding a Session index establishes both contiguous stream ends in one
 walk from the spill offsets through the sealed segments and open tail.
-Readers share the resulting ends and immutable index for an exact compressed
-blob. Each catalog read compares both ends with the row's current watermarks
-before exposing either one. Append conflicts still precede decoding. A writer
-uses those admitted ends until it advances the streams in its transaction.
+The open tail's indexed record lengths must fit its declared raw extent.
+Readers share those checks and the immutable index for exact compressed
+index bytes. Each catalog read checks the current tail frame's presence
+and compressed length and compares both ends with the row's current
+watermarks before exposing either one. Append conflicts still precede decoding.
+A writer uses those admitted ends until it advances the streams in its transaction.
 These checks neither open historical pages nor parse unselected bodies.
 The process cache holds up to 16 entries keyed by at most 64 KiB each.
-It never keys by Session identity alone. A writer obtains exclusive
-ownership before modifying an index. A merge takes ownership only when
-the catalog actually refers to historical pages.
+It never keys by Session identity alone. An append or seal takes an exact
+cache hit out of the cache and keeps a newly decoded index private. Any
+reader still holding the same index keeps its immutable snapshot through
+copy-on-write. A merge takes ownership only when the catalog actually
+refers to historical pages.
 
 Sealed log frames belong to the reading snapshot. Their path, offset and
 length do not establish their contents. Readers open the committed log,
