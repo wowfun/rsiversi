@@ -351,7 +351,9 @@ are separate [History API](../../../crates/rsi/history-api/README.md) checks.
 
 `--workspace-review` applies a native patch in a dirty Git workspace, opens the
 Review pane in WebKitGTK and verifies the selected file and its removed and added
-lines. It records `workspace-review.json` and a screenshot and requires system Git.
+lines. Open file must show the exact current document in the same inspector.
+It records `workspace-review.json` and screenshots of both views and requires
+system Git.
 
 `--language /absolute/rust-analyzer` runs a provider-free scenario. It opens a definition
 in the native window through the authenticated Service extensions view, then

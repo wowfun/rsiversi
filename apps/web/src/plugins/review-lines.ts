@@ -183,7 +183,7 @@ export function renderReviewLines(
   hunks: ParsedDiffHunk[],
   view: ReviewView,
   filePath?: string,
-  fileControls?: HTMLElement,
+  controls?: {bar: HTMLElement; actions?: HTMLElement},
 ) {
   const doc = container.ownerDocument;
   const lang = languageFromPath(filePath);
@@ -194,9 +194,7 @@ export function renderReviewLines(
   let pages: number;
   let updatePager: (() => void) | undefined;
 
-  const tools = doc.createElement("div");
-  tools.className = "rsi-diff-tools";
-  if (fileControls) tools.append(fileControls);
+  const tools = controls?.bar ?? doc.createElement("div");
   const toolbar = doc.createElement("div");
   toolbar.className = "rsi-diff-toolbar";
   toolbar.setAttribute("role", "group");
@@ -212,7 +210,8 @@ export function renderReviewLines(
   wrapBtn.setAttribute("aria-label", t("review.wrap"));
   wrapBtn.append(icon(doc, "wrap"));
   toolbar.append(splitBtn, wrapBtn);
-  tools.append(toolbar);
+  if (controls?.actions) controls.actions.prepend(toolbar);
+  else tools.append(toolbar);
 
   function syncMode() {
     const wrap = Boolean(view.wrap);
@@ -414,7 +413,11 @@ export function renderReviewLines(
   }
   syncMode();
   paint(view.page);
-  container.append(tools, body);
+  if (!controls) {
+    tools.className = "rsi-diff-tools";
+    container.append(tools);
+  }
+  container.append(body);
   return () => clearHighlights?.();
 }
 

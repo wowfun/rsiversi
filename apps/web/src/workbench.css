@@ -2259,9 +2259,9 @@ button.rsi-float-title {
 .rsi-file-directory { color: var(--rsi-text-muted); }
 .rsi-file-preview > p, .rsi-file-viewer > p { padding-inline: 12px; }
 .rsi-file-preview > header > .rsi-open-in-split { flex: none; }
-.rsi-file-preview .rsi-open-in-split > button { background: transparent; }
+:is(.rsi-file-preview, .rsi-review-actions) .rsi-open-in-split > button { background: transparent; }
 .rsi-file-preview > header > button:is(:hover, [aria-expanded="true"]),
-.rsi-file-preview .rsi-open-in-split > button:is(:hover, [aria-expanded="true"]) { background: var(--rsi-surface-muted); }
+:is(.rsi-file-preview, .rsi-review-actions) .rsi-open-in-split > button:is(:hover, [aria-expanded="true"]) { background: var(--rsi-surface-muted); }
 @container (width < 264px) {
   .rsi-file-preview > header { flex-wrap: wrap; }
   .rsi-file-preview > header > strong { flex-basis: 100%; }
@@ -6796,13 +6796,15 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 .rsi-review-files {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   min-inline-size: 0;
   flex: 1 1 auto;
 }
 .rsi-review-files select {
-  flex: 0 1 auto;
+  inline-size: 96px;
+  flex: 1 1 auto;
   text-overflow: ellipsis;
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -6821,22 +6823,22 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   display: flex;
   flex-direction: column;
 }
-.rsi-diff-tools:has(> .rsi-diff-pager:not([hidden])) {
-  flex-wrap: wrap;
-  height: auto;
-  padding-block: 4px;
+.rsi-dock-body:has(> .rsi-diff-tools) > p {
+  padding-inline: 12px;
+  overflow-wrap: anywhere;
 }
+.rsi-diff-tools:has(> .rsi-diff-pager:not([hidden])) { padding-block: 4px; }
 .rsi-diff-tools {
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   box-sizing: border-box;
-  height: 38px;
   min-block-size: 38px;
   padding: 0 6px 0 8px;
   margin-block-end: 8px;
@@ -6882,8 +6884,9 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   .rsi-dock-body .rsi-diff-header { padding-block: 0; }
 }
 
-.rsi-diff-toolbar {
+.rsi-diff-toolbar, .rsi-review-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   margin-inline-start: auto;

@@ -34,5 +34,13 @@ def verify(script, click, until, screenshot, workspace, report):
     """), interval=1)
     assert result == {'file': 'card.txt', 'removed': '-before', 'added': '+after · 界'}, result
     screenshot('review-diff.png')
+    click('#rsi-inspector [data-review-tool="open-file"]')
+    current = until(lambda: script("""
+        const source = document.querySelector('#rsi-inspector .rsi-inline-preview[data-preview-name="card.txt"] pre');
+        if (source?.getClientRects().length) return source.textContent;
+    """))
+    assert current == (workspace / 'card.txt').read_text(encoding='utf-8'), current
+    result['preview'] = current
+    screenshot('review-file.png')
     (report / 'workspace-review.json').write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')

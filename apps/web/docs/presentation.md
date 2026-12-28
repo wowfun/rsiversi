@@ -972,6 +972,16 @@ clamped to the last available page. Reopening Review without a loaded comparison
 requests it for the current Session. Refresh and new terminal actions
 remain explicit.
 
+Open file shows the current workspace version of the selected path in
+Files, in the same pane as Review. When Git reports a rename, show the
+source path in the comparison and open the destination. A removed file can
+still be reviewed. Opening it reports the current file's availability.
+Keep the recorded patch independent of that read.
+Both Open file and eligible local launch actions retire when the user
+selects another file or page. Keep the picker, page controls and actions
+reachable in narrow panes. Loading the diff renderer keeps those controls
+and their focus in place.
+
 Service extensions opens a dialog for the attached Session. It loads one
 catalog page on demand and lets the user select an extension, return to the
 list or close with Escape. The selected extension uses the same plain text,
@@ -2140,7 +2150,8 @@ until the Host confirms the close. On failure the user can retry.
 
 For Local sessions where the caller holds Host desktop authority and the Host
 exposes verified installed applications (`directory/open-targets/2/read`), the
-Session header menu, file preview and presented files offer **Open in** (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
+Session header menu, file preview, Diff Review and presented files offer
+**Open in** (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
 terminals). File targets offer the OS default opener, verified editors and Reveal in
 the file manager. A Default badge marks the selected handler. The **Open locally** shortcut
 opens the current workspace. Launcher controls lazily fetch verified icons via

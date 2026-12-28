@@ -1589,6 +1589,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "review.none": "No workspace comparison is available.",
     "review.pending": "This comparison is still being captured.",
     "review.changedFile": "Changed file",
+    "review.renamedFrom": "Renamed from {path}",
     "review.turnFiles": "Compare workspace for turn {turn}",
     "review.loading": "Loading comparison…",
     "review.failed": "Couldn’t load the comparison. Refresh to try again.",

@@ -1584,6 +1584,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "review.none": "暂无工作区变更记录。",
     "review.pending": "正在记录本次变更。",
     "review.changedFile": "变更文件",
+    "review.renamedFrom": "原名为 {path}",
     "review.turnFiles": "比较第 {turn} 轮的工作区变更",
     "review.loading": "正在加载比较结果…",
     "review.failed": "无法加载比较结果，请刷新重试。",

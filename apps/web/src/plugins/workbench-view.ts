@@ -4814,6 +4814,7 @@ export function mountWorkbenchApp(
 
   type ReviewRenderer = typeof import("./review-lines.ts").renderReviewLines;
   let reviewRenderer: ReviewRenderer | "loading" | "failed" | undefined;
+  let finishReviewBody: ((result: ReviewRenderer | "failed") => void) | undefined;
   let renderMountedReview: ((state: WorkbenchModelState) => void) | undefined;
   function cancelUnmountedReview() {
     if (!renderMountedReview && !workbenchDisposed) controller.cancelPendingReview();
@@ -4828,33 +4829,73 @@ export function mountWorkbenchApp(
     );
     function complete(result: ReviewRenderer | "failed") {
       reviewRenderer = result;
-      const state = controller.store.getSnapshot();
-      if (state.reviewStatus === "ready" && state.reviewHunks.length) renderMountedReview?.(state);
+      finishReviewBody?.(result);
+      finishReviewBody = undefined;
     }
   }
 
   let clearReviewHighlights: (() => void) | undefined;
   let reviewActions: (() => void) | undefined;
   function releaseReview() {
+    finishReviewBody = undefined;
     reviewActions?.();
     reviewActions = undefined;
     clearReviewHighlights?.();
     clearReviewHighlights = undefined;
   }
 
-  function renderReviewResult(content: HTMLElement, state: WorkbenchModelState, fileControls?: HTMLElement) {
-    releaseReview();
+  function reviewFileActions(content: HTMLElement, path: string, session: string) {
+    const actions = doc.createElement("div");
+    actions.className = "rsi-review-actions";
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const current = () => session === controller.store.getSnapshot().activeSessionId;
+    const inSplit = () => !!content.closest(".rsi-dock-secondary");
+    const selectedTab = (split: boolean) => doc.getElementById(split ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected");
+    function preview() {
+      if (!actions.isConnected || !current()) return;
+      const split = inSplit();
+      openPresentedFile({path:workspacePathHex(path), textPath:path, name}, split);
+      if (doc.activeElement === doc.body) selectedTab(split)?.focus();
+    }
+    const open = iconButton("file", t("review.openFile") + " · " + path, preview);
+    open.className = "rsi-diff-tool";
+    open.dataset.reviewTool = "open-file";
+    actions.append(open);
+    const local = controller.localSessionWorkspace && localLauncher.button({
+      workspace:() => current() ? controller.localSessionWorkspace : undefined,
+      path, name:path,
+      onStatus(message) {
+        if (message) controller.store.setState(s => ({...s,lastError:message}));
+      },
+    });
+    if (local) actions.append(local.element);
+
     const owner = composition.handles["deliverables.review.file.actions"];
-    const path = state.reviewFile;
-    if (owner && path && state.reviewStatus === "ready") {
-      const name = path.slice(path.lastIndexOf("/") + 1);
-      const show = createFileActions(content, name, path,
-        () => openWorkspacePath(path),
-        () => doc.getElementById("rsi-inspector-selected")?.focus());
+    let unmount: (() => void) | undefined;
+    if (owner) {
+      const show = createFileActions(content, name, path, preview, () => selectedTab(inSplit())?.focus());
       const sync = () => show(slots.contributionsFor(owner.name).length ? owner : undefined);
       const stop = slots.subscribe(owner.name, sync);
-      reviewActions = () => { stop(); show(); };
+      unmount = () => { stop(); show(); };
       sync();
+    }
+    reviewActions = () => { if (local) local.dispose(); unmount?.(); };
+    return actions;
+  }
+
+  function renderReviewResult(content: HTMLElement, state: WorkbenchModelState, fileControls?: HTMLElement) {
+    releaseReview();
+    let controls: {bar: HTMLElement; actions?: HTMLElement} | undefined;
+    if (fileControls) {
+      const bar = doc.createElement("div");
+      bar.className = "rsi-diff-tools";
+      bar.append(fileControls);
+      controls = {bar};
+      if (state.reviewFile && state.activeSessionId) {
+        controls.actions = reviewFileActions(content, state.reviewFile, state.activeSessionId);
+        bar.append(controls.actions);
+      }
+      content.append(bar);
     }
     const review = state.reviewPage;
     if (state.reviewTurn) {
@@ -4896,21 +4937,31 @@ export function mountWorkbenchApp(
       content.append(refresh);
     } else if (state.reviewHunks.length === 0 && (review?.phase !== "partial" || review.changed_files > 0)) {
       const empty = doc.createElement("p");
-      empty.textContent = t(!review ? "review.none" : review.changed_files === 0 ? "review.empty" : "review.noHunks");
+      const previous = state.reviewFiles.find(file => file.path === state.reviewFile)?.previous_path;
+      empty.textContent = previous ? t("review.renamedFrom", {path:previous}) :
+        t(!review ? "review.none" : review.changed_files === 0 ? "review.empty" : "review.noHunks");
       content.appendChild(empty);
     } else if (state.reviewHunks.length) {
-      loadReviewLinesModule();
-      if (typeof reviewRenderer === "function") {
-        clearReviewHighlights = reviewRenderer(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined, fileControls);
-        return;
-      }
+      const {reviewHunks,reviewFile} = state;
+      const draw = (render: ReviewRenderer) => {
+        clearReviewHighlights = render(content, reviewHunks, reviewView, reviewFile ?? undefined, controls);
+      };
+      if (typeof reviewRenderer === "function") return draw(reviewRenderer);
       const notice = doc.createElement("p");
       notice.setAttribute("role", "status");
-      notice.textContent = reviewRenderer === "failed"
-        ? t("nav.panelLoadFailed", {name:t("dock.review")}) : t("review.loading");
       content.append(notice);
+      const finish = (result: ReviewRenderer | "failed") => {
+        if (result === "failed") notice.textContent = t("nav.panelLoadFailed", {name:t("dock.review")});
+        else {
+          notice.remove();
+          draw(result);
+        }
+      };
+      if (reviewRenderer === "failed") return finish(reviewRenderer);
+      notice.textContent = t("review.loading");
+      finishReviewBody = finish;
+      loadReviewLinesModule();
     }
-    if (fileControls) content.prepend(fileControls);
   }
 
   function renderReviewPane(content: HTMLElement, closeBtn: HTMLElement, state: WorkbenchModelState) {
@@ -4931,7 +4982,8 @@ export function mountWorkbenchApp(
         ? [...page, {path:selected}] : page;
       for (const file of options) {
         const {path} = file;
-        const counts = "added" in file ? ` (+${file.added} -${file.removed})` : "";
+        const previous = "previous_path" in file && file.previous_path;
+        const counts = "added" in file && (!previous || file.added || file.removed) ? ` (+${file.added} -${file.removed})` : "";
         const filename = path.lastIndexOf("/") + 1;
         let start = filename;
         if (filename) {
@@ -4945,7 +4997,9 @@ export function mountWorkbenchApp(
         }
         const opt = doc.createElement("option");
         opt.value = opt.title = path;
-        opt.textContent = start ? path.slice(start) + counts + " · " + path.slice(0, start) : path + counts;
+        const directory = start ? " · " + path.slice(0, start) : "";
+        const origin = previous && counts ? " · " + t("review.renamedFrom", {path:previous}) : "";
+        opt.textContent = path.slice(start) + counts + directory + origin;
         if (path === selected) opt.selected = true;
         fileSelect.append(opt);
       }

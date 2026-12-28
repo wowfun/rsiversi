@@ -2230,7 +2230,9 @@ const mockMux = {
   async callRaw(path, req) {
     if (path.endsWith("/files/read-lines/1/read") || path.endsWith("/files/workspace-image/1/read")) {
       rpcLog.push({ path, req });
-      if (window.__E2E__.failFileRead) throw new Error("File read interrupted");
+      const failure = window.__E2E__.failFileRead;
+      if (typeof failure === "string") throw new MuxCallError("domain","Domain operation failed",failure);
+      if (failure) throw new Error("File read interrupted");
       const image = path.endsWith("/workspace-image/1/read");
       const preview = !image && window.__E2E__.nextPreview?.();
       return {
@@ -3303,6 +3305,7 @@ Object.assign(window.__E2E__, {
     await checkHistoryDocuments(context, serverOrigin, locale);
     await checkDeferredReview(context, serverOrigin);
     await checkReopenReview(context, serverOrigin);
+    await checkReviewTargets(context, serverOrigin, locale);
     await checkRecordedEdits(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
@@ -5548,6 +5551,8 @@ Object.assign(window.__E2E__, {
       .filter(call => call.path.endsWith('/directory/open-targets/2/read')).length);
     const revealName = locale === 'en' ? 'Show workspace in file manager' : '在文件管理器中显示工作区';
     const reveal = page.getByRole('button', {name:revealName});
+    assert.equal(await page.locator('.rsi-diff-tools [data-open-target]').count(), 0);
+    await page.locator('.rsi-diff-tools [data-review-tool="open-file"]').waitFor();
     const beforeRemoteFiles = await catalogReads();
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     await page.locator('.rsi-file-dir-summary').first().waitFor();
@@ -9124,6 +9129,12 @@ async function checkReviewRows(context, origin, locale) {
       });
     }),"File paging controls must fit the toolbar and leave the evidence visible");
     const picker = toolbar.getByRole("combobox");
+    const [previousBox, pickerBox, nextBox, toolsBox] = await Promise.all(
+      [previousFile, picker, nextFile, toolbar].map(el => el.boundingBox()));
+    assert(Math.abs(pickerBox.y - previousBox.y) < 4 && Math.abs(pickerBox.y - nextBox.y) < 4,
+      "Both page arrows belong beside the file picker");
+    assert(toolsBox.height <= 2 * 44 + 8 && toolsBox.y + toolsBox.height + 4 * 22 <= 260,
+      "Keep room for at least four lines of the patch in a short touch viewport");
     const names = await picker.locator("option").allTextContents();
     assert.deepEqual(names.map(name => name.split(" ")[0]), ["left/three.txt", "right/three.txt"]);
     assert(names.every(name => name.includes("+1 -1") && name.includes(prefix)));
@@ -22675,6 +22686,92 @@ async function checkHistoryDocuments(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkReviewTargets(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1960,height:860});
+    await openWorkbench(page,origin);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.reviewSummary = {id:"changes", changed_files:2};
+      env.reviewNames = ["docs/new.txt","removed.txt"];
+      env.fileBody = "Current workspace document";
+      env.waitForDeleted = Promise.withResolvers();
+      const read = env.controller.mux.call.bind(env.controller.mux);
+      env.controller.mux.call = async (path,req,signal) => {
+        const result = await read(path,req,signal);
+        if (path.includes("/workspace_review/files/")) result.files[0].previous_path = "docs/old.txt";
+        if (path.includes("/workspace_review/diff/") && req.path === "removed.txt") {
+          await env.waitForDeleted.promise;
+          result.text = "@@ -1 +0,0 @@\n-old text\n";
+        }
+        return result;
+      };
+      const {dock} = env.app;
+      dock.selectRightTab({kind:"builtin",tab:"tasks"});
+      dock.openInSplit({kind:"builtin",tab:"review"});
+    });
+    const peer = page.locator("#rsi-inspector-secondary");
+    const open = peer.locator('[data-review-tool="open-file"]');
+    const local = peer.locator('.rsi-diff-tools [data-action="open-in-app"]');
+    const choose = peer.locator('.rsi-diff-tools [data-action="open-in-app-menu"]');
+    const launches = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.endsWith("/directory-picker/open-app/1/mutation")).map(call => call.req));
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.endsWith("/files/read-lines/1/read")).map(call => call.req.input.path));
+    await peer.locator(".rsi-diff-add").waitFor();
+    assert.equal(await open.count(),1);
+    const picker = peer.locator('[data-review-control="file"]');
+    assert.match(await picker.locator("option:checked").textContent(), /docs\/old\.txt/);
+    assert.match(await open.getAttribute("aria-label"), /docs\/new\.txt$/);
+    assert.match(await local.getAttribute("title"), /\ndocs\/new\.txt$/);
+    await choose.press("ArrowDown");
+    await page.keyboard.press("Escape");
+    assert(await choose.evaluate(el=>document.activeElement===el));
+    await local.press("Enter");
+    const appId = await page.evaluate(() => localStorage.getItem("rsi.open-in-app.choice"));
+    assert.deepEqual(await launches(),[{app_id:appId ?? "system-default",path:"/repo/a/docs/new.txt"}]);
+    assert.deepEqual(await reads(),[]);
+    await open.press("Enter");
+    await peer.locator(".rsi-inline-preview pre").filter({hasText:"Current workspace document"}).waitFor();
+    assert.deepEqual(await reads(),[Buffer.from("docs/new.txt").toString("hex")]);
+    assert.equal(await page.locator("#rsi-inspector-selected").getAttribute("data-dock-strip-tab"),"tasks");
+    assert(await peer.locator(".rsi-file-preview button[aria-controls]").evaluate(node => node === document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-open-"+locale+".png")});
+    await page.evaluate(() => window.__E2E__.app.dock.openInSplit({kind:"builtin",tab:"review"}));
+    await open.waitFor();
+    const oldPreview = await open.elementHandle(), oldLaunch = await local.elementHandle();
+    await picker.selectOption("removed.txt");
+    await peer.locator('[data-review-control="loading"]').waitFor();
+    assert.equal(await open.count(),0);
+    await oldPreview.evaluate(el=>el.click());
+    await oldLaunch.evaluate(el=>el.click());
+    assert.equal((await launches()).length,1);
+    assert.equal((await reads()).length,1);
+    await page.evaluate(() => {
+      window.__E2E__.failFileRead = "missing";
+      window.__E2E__.waitForDeleted.resolve();
+    });
+    await peer.locator(".rsi-diff-del").filter({hasText:"old text"}).waitFor();
+    await open.press("Enter");
+    const preview = peer.locator(".rsi-file-preview:visible");
+    const status = preview.getByRole("status");
+    await status.filter({hasText:locale === "en" ? "This file is missing from the workspace." : "工作区中没有此文件。"}).waitFor();
+    assert.equal(await preview.locator('[data-action="open-in-app"]').count(),0);
+    assert.equal((await reads()).at(-1), Buffer.from("removed.txt").toString("hex"));
+    const retry = status.getByRole("button", {name: locale === "en" ? "Try again" : "重试", exact:true});
+    await page.evaluate(() => { window.__E2E__.failFileRead = "unavailable"; });
+    await retry.press("Enter");
+    await status.filter({hasText:locale === "en" ? "Could not preview this file." : "无法预览此文件。"}).waitFor();
+    assert.doesNotMatch(await status.textContent(), /Domain operation failed/);
+    await page.evaluate(() => { window.__E2E__.failFileRead = false; window.__E2E__.fileBody = "Restored text"; });
+    await retry.press("Enter");
+    await preview.locator("pre").filter({hasText:"Restored text"}).waitFor();
+    await preview.locator('header [data-action="open-in-app"]').waitFor();
+    assert.equal(await page.evaluate(()=>window.__E2E__.rpcLog.filter(r=>r.path.endsWith("/directory/open-targets/2/read")).length),1);
+  } finally { await page.close(); }
+}
+
 async function checkReopenReview(context, origin) {
   const page = await context.newPage();
   try {
@@ -22758,18 +22855,24 @@ async function checkDeferredReview(context, origin) {
       return state.reviewFile === "two.txt" && state.reviewStatus === "ready";
     });
     await file.focus();
+    const actions = await pane.locator(".rsi-review-actions").elementHandle();
+    const selected = await file.elementHandle();
     await pane.evaluate(element => {
       const env = window.__E2E__;
       env.reviewDraws = 0;
       new MutationObserver(records => {
         for (const {addedNodes} of records) {
-          for (const node of addedNodes) if (node.querySelector?.(".rsi-diff-toolbar")) env.reviewDraws++;
+          for (const node of addedNodes) {
+            if (node.matches?.(".rsi-diff-toolbar") || node.querySelector?.(".rsi-diff-toolbar")) env.reviewDraws++;
+          }
         }
-      }).observe(element, {childList:true});
+      }).observe(element, {childList:true,subtree:true});
     });
     resume();
     await pane.locator(".rsi-diff-add").filter({hasText:"+++ two.txt"}).waitFor();
     assert.equal(await page.evaluate(() => window.__E2E__.reviewDraws), 1);
+    assert(await selected.evaluate(node => node.isConnected), "The diff must keep the live file picker");
+    assert(await actions.evaluate(node => node.isConnected), "The diff must keep the existing file controls");
     assert.equal(await file.inputValue(), "two.txt");
     assert.equal(await file.evaluate(node => node === document.activeElement), true);
   } finally {
