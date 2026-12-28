@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {paired, closePaired} from './paired-env.mjs';
-import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
+import {startService, waitUntil} from './service.mjs';
+import {connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, fixtureDefaultWorkspace, rsiApi, chooseConversationAction, isSessionSettled} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const results = [];
@@ -256,6 +256,74 @@ async function checkPausedPeer(browser, service, owner, session, directory) {
   }
 }
 
+async function checkDockedArchive(browser, service, owner, primary, directory) {
+  await owner.locator('[data-action="new-session"]').click();
+  const prompt = 'Independent conversation in the side pane';
+  await owner.locator('[data-composer-input]').fill(prompt);
+  await owner.locator('[data-action="send-prompt"]').click();
+  await owner.getByText('Reviewed: ' + prompt,{exact:false}).first().waitFor();
+  const id = await owner.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
+  assert(id && id !== primary);
+  await waitUntil(() => isSessionSettled(owner,id),'side conversation creation');
+  const context = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});
+  try {
+    async function openSide(page, role) {
+      await page.setViewportSize({width:1680,height:900});
+      const row = session => page.locator(`.rsi-session-scroll [data-session-id="${session}"]`);
+      await row(primary).click();
+      const main = page.locator('[data-composer-input]');
+      const primaryDraft = role+' main draft';
+      await main.fill(primaryDraft);
+      const dock = page.locator('#rsi-inspector');
+      if (!await dock.isVisible()) await page.locator('[data-action="open-inspector"]').click();
+      await row(id).dragTo(dock,{targetPosition:{x:80,y:230}});
+      const pane = page.locator(`[data-sidebar-chat="${id}"]`);
+      const editor = pane.locator('.rsi-child-composer');
+      const input = editor.locator('textarea');
+      await input.waitFor();
+      return {page, main, primaryDraft, input, draft:role+' side draft', send:editor.locator('.rsi-send'),
+        notice:editor.locator('.rsi-composer-archive'), stop:pane.getByRole('button',{name:'Stop',exact:true})};
+    }
+    const peer = await context.newPage();
+    await connectWithDeviceReceipt(peer,service.origin,service.register('side reader'));
+    const local = await openSide(owner,'owner');
+    const remote = await openSide(peer,'peer');
+    await remote.input.fill('Please hold this turn');
+    await remote.send.click();
+    await remote.stop.waitFor();
+    assert(await remote.stop.isDisabled());
+    await owner.locator(`[data-sidebar-chat="${id}"]`).getByText('Waiting for cancellation.',{exact:true}).waitFor();
+    await local.stop.click();
+    await remote.stop.waitFor({state:'hidden'});
+    for (const side of [local,remote]) await side.input.fill(side.draft);
+    const result = await rsiApi(owner, protocols.navigation,'navigation','archive',1,'mutation',{session:id,action:'archive'});
+    assert.equal(result.status,200);
+    for (const side of [local,remote]) {
+      await side.notice.waitFor();
+      await side.input.press('Enter');
+      assert(await side.send.isDisabled());
+      assert.equal(await side.input.inputValue(),side.draft);
+    }
+    assert.equal(await remote.notice.getByRole('button').count(),0);
+    await chooseConversationAction(peer,'[data-dock-tab="files"]');
+    await remote.input.waitFor({state:'hidden'});
+    await peer.locator(`[data-dock-strip-tab="chat:${id}"]`).click();
+    await remote.notice.waitFor();
+    assert(await remote.send.isDisabled());
+    await owner.screenshot({path:join(directory,'archived-side.png')});
+    await local.notice.getByRole('button',{name:'Unarchive session',exact:true}).click();
+    for (const side of [local,remote]) {
+      await side.notice.waitFor({state:'detached'});
+      assert(await side.send.isEnabled());
+      assert.equal(await side.input.inputValue(),side.draft);
+      assert.equal(await side.main.evaluate(el => el.value),side.primaryDraft);
+      assert.equal(await side.page.locator('.rsi-session-item.is-active').getAttribute('data-session-id'),primary);
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 const browser = await launchWorkbenchBrowser();
 try {
   for (const [locale, width, height] of [['en', 1440, 900], ['zh-CN', 390, 844]]) {
@@ -413,7 +481,8 @@ try {
       assert(await query(false));
       if (width !== 390) await checkPausedPeer(browser, service, page, session, directory);
       await checkScheduleArchive(page, session, directory, locale);
-      results.push({locale, width, height, session, menuRename:true, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true, scheduleHeldAndRestored:true, retainedArchivedDraft:true, pausedPeer:width !== 390});
+      if (width !== 390) await checkDockedArchive(browser, service, page, session, directory);
+      results.push({locale, width, height, session, menuRename:true, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true, scheduleHeldAndRestored:true, retainedArchivedDraft:true, pausedPeer:width !== 390, archivedSide:width !== 390});
     } finally {
       await context.close();
       await service.close();

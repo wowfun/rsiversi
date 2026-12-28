@@ -31,6 +31,7 @@ import {
   navigationRow,
   observeNavigation,
   readConversations,
+  readNavigationEntries,
   readNavigationEntry,
   renameConversation,
   reorderWorkspaceSession,
@@ -1269,7 +1270,9 @@ async function readHistoryPage(
 type SessionViewState = Pick<WorkbenchModelState,
   "activeSessionId" | "draft" | "queue" | "entries" | "modelRequests" | "liveEntries" | "historyLoaded" | "lastTerminalTurn" |
   "activeSessionRunning" | "completedThrough" | "earlierHistoryBefore" | "inheritedEntries" |
-  "loadingEarlierHistory" | "approvals" | "questions" | "lastError">;
+  "loadingEarlierHistory" | "approvals" | "questions" | "lastError"> & {
+    archivedBy?: ConversationLabel;
+  };
 
 interface SessionViewStore extends ReadableStore<SessionViewState> {
   setState(update:<S extends SessionViewState>(state:S) => S):void;
@@ -1317,6 +1320,11 @@ export class SessionViewController {
   get signal() { return this.#scope.signal; }
   get observing() { return !!this.#stopObservation && !this.#historyStopped; }
   get writable() { return this.#writable && !this.signal.aborted; }
+  get archiveRoot() { return this.parentSessionId ?? this.targetSessionId; }
+  updateArchive(root: ConversationLabel | undefined) {
+    if (!root || !!root.archived === !!this.store.getSnapshot().archivedBy) return;
+    this.store.setState(s => ({...s, archivedBy:root.archived ? root : undefined}));
+  }
   get mux() { return this.#owner.mux; }
   get hostOwner() { return this.#owner.hostOwner; }
   get questionDrafts() { return this.#owner.questionDrafts; }
@@ -2603,13 +2611,34 @@ export class WorkbenchController {
         this.mux, "", after, read.signal, false, pageLimit,
       );
       if (read.signal.aborted) return;
-      // An archive from another client removes the selection from the active
-      // page. It may also just be beyond the cursor, so ask about that ID.
+      // Another client can archive any open root, removing it from the
+      // active page. Omission alone could just mean it is beyond the cursor.
       const active = this.store.getSnapshot().activeSessionId;
-      const offPage = !after && active && this.#directoryRevision !== metadata_revision &&
-        !this.#localDrafts.has(active) && !entries.some(row => row.session === active)
-        ? await readNavigationEntry(this.mux, active, read.signal).catch(() => null) : null;
-      if (read.signal.aborted) return;
+      let offPage: Map<string, SessionSummaryItem> | undefined;
+      if (!after && this.#directoryRevision !== metadata_revision) {
+        let missing: Set<string> | undefined;
+        if (active && !this.#localDrafts.has(active) && !entries.some(entry => entry.session === active)) {
+          missing = new Set([active]);
+        }
+        if (this.#sideViews.size) {
+          missing ??= new Set();
+          for (const view of this.#sideViews) missing.add(view.archiveRoot);
+          for (const entry of entries) missing.delete(entry.session);
+        }
+        if (missing?.size) {
+          offPage = new Map();
+          const ids = [...missing];
+          for (let i = 0; i < ids.length; i += 64) {
+            const exact = await readNavigationEntries(this.mux, ids.slice(i, i+64), read.signal).catch(() => []);
+            if (read.signal.aborted) return;
+            for (const [index, entry] of exact.entries()) {
+              if (entry && entry.session === ids[i+index]) {
+                offPage.set(entry.session, navigationRow(entry, this.#observedFactSeq ? active : null));
+              }
+            }
+          }
+        }
+      }
       if (this.#pendingDirectoryRevision && isNewerDirectoryRevision(this.#pendingDirectoryRevision, metadata_revision)) {
         return this.refreshRecentSessions();
       }
@@ -2629,7 +2658,11 @@ export class WorkbenchController {
       }
       this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null, canArchive:can_archive === true,
         activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ??
-          (offPage?.session === s.activeSessionId ? navigationRow(offPage, published) : s.activeSummary) : undefined}));
+          offPage?.get(s.activeSessionId) ?? s.activeSummary : undefined}));
+      for (const view of this.#sideViews) {
+        const id = view.archiveRoot;
+        view.updateArchive(rows.get(id) ?? offPage?.get(id));
+      }
       this.#ensureNavigationObserver();
     } catch (error) {
       if (!read.signal.aborted) {
@@ -3476,6 +3509,8 @@ export class WorkbenchController {
     });
     const view = new SessionViewController(this, id, store, new TurnUsageWindow(), parentSessionId);
     this.#sideViews.add(view);
+    const state = this.store.getSnapshot();
+    if (state.activeSummary?.sessionId === view.archiveRoot) view.updateArchive(state.activeSummary);
     view.onDispose = () => {
       this.#sideViews.delete(view);
       if (!draft.retained) this.#sideDrafts.delete(id);

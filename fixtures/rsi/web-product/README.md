@@ -429,7 +429,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     observe another client's archive and restore while a queue is paused.
     The reader cannot stop the Turn by button or Escape and can withdraw
     its own queued input. Neither Send nor Resume may consume input during
-    the archive.
+    the archive. Drag an independent Session into the inspector on two
+    clients and check Stop permissions, archive and restore for that target
+    without changing either primary selection or any draft.
   - `market-verify.mjs` serves locally signed repositories to Discover.
     It checks the empty catalog's single action, keyboard access to source
     setup, and direct Add from My plugins before any repository request.

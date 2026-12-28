@@ -26,7 +26,7 @@ import { createReadingWidthController } from "../features/conversation/reading-w
 import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { entryMenu, registerConversationMenu } from "../features/entry-menu.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
-import { runningStatus } from "../features/conversation/running-status.ts";
+import { runningStatus, syncStopPermission } from "../features/conversation/running-status.ts";
 import { renderNotice, renderTurnTrigger } from "../features/conversation/recorded-notice.ts";
 import { agentBreadcrumb, type AgentLocation } from "../features/conversation/session-activity.ts";
 import type { createSideChat } from "../features/conversation/side-chat.ts";
@@ -615,15 +615,6 @@ export function mountWorkbenchApp(
   stopBtn.addEventListener("click", () => {
     if (stopBtn.ariaDisabled !== "true") void controller.cancelActiveTurn();
   });
-  function syncStopPermission() {
-    if (controller.hostOwner.getSnapshot() === false) {
-      stopBtn.ariaDisabled = "true";
-      stopBtn.title = t("composer.stopOwner");
-    } else {
-      stopBtn.ariaDisabled = null;
-      stopBtn.removeAttribute("title");
-    }
-  }
 
   const sendBtn = doc.createElement("button");
   sendBtn.type = "button";
@@ -701,7 +692,7 @@ export function mountWorkbenchApp(
         quotePreview.addQuote(text);
         if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
         promptInput.focus();
-      }, attachmentThumbnail,
+      }, attachmentThumbnail, bindArchiveComposer,
     );
   }
   const sideChat = {
@@ -1505,7 +1496,7 @@ export function mountWorkbenchApp(
   const previewLabel = doc.createElement("small");
   heroTitle.append(headline, previewLabel);
   emptyHeading.append(heroMark.element, heroTitle);
-  const {run:archive, runWorkspace:archiveWorkspace, dismissNotice} = createArchiveAction(shell, controller, slots, composition);
+  const {run:archive, runWorkspace:archiveWorkspace, dismissNotice, bindArchiveComposer} = createArchiveAction(shell, controller, slots, composition);
   const localLauncher = createLocalLauncher(root, controller.mux);
   function openInCommands(path: string, dismiss?: () => void) {
     const {apps, busy} = localLauncher.state.getSnapshot();
@@ -3049,39 +3040,16 @@ export function mountWorkbenchApp(
     sessionPanel.setFoldMode(controller.preferences.displayStore.getSnapshot().transcript_view);
     syncStatistics();
   });
-  let archivedNotice: HTMLDivElement | undefined;
-  function renderArchive(state: WorkbenchModelState) {
-    if (archivedNotice?.contains(doc.activeElement)) promptInput.focus({preventScroll:true});
-    archivedNotice?.remove();
-    archivedNotice = undefined;
-    const target = state.activeSummary;
-    if (!target?.archived) return;
-    dismissNotice(target.sessionId);
-    const notice = archivedNotice = doc.createElement("div");
-    notice.className = "rsi-composer-archive";
-    const label = doc.createElement("span");
-    label.setAttribute("role", "status");
-    label.textContent = t(state.canArchive ? "archive.send" : "archive.askOwner");
-    notice.append(label);
-    if (state.canArchive) {
-      const restore = doc.createElement("button");
-      restore.className = "rsi-btn";
-      restore.type = "button";
-      restore.dataset.action = "unarchive-active";
-      restore.textContent = t("nav.unarchive");
-      restore.onclick = () => { if (notice.isConnected) void archive(target); };
-      notice.append(restore);
-    }
-    composerCard.prepend(notice);
-  }
+  const renderArchive = bindArchiveComposer(composerCard, promptInput);
   const renderComposerLabels = () => {
-    renderArchive(controller.store.getSnapshot());
+    const state = controller.store.getSnapshot();
+    renderArchive(state.activeSummary, state.canArchive);
     renderHint();
     promptInput.ariaLabel = t("composer.input");
     addButton.title = t("composer.actions");
     addButton.setAttribute("aria-label", addButton.title);
     stopBtn.textContent = t("composer.cancel");
-    syncStopPermission();
+    syncStopPermission(stopBtn, controller.hostOwner.getSnapshot());
     renderSubmission();
   };
 
@@ -5664,7 +5632,7 @@ export function mountWorkbenchApp(
 
   const stopOwner = controller.hostOwner.subscribe(() => {
     firstEscape = undefined;
-    syncStopPermission();
+    syncStopPermission(stopBtn, controller.hostOwner.getSnapshot());
     if (controller.store.getSnapshot().approvals.length) interactions.render(true);
     preset.sync();
     updatePlanMode();
@@ -5740,7 +5708,7 @@ export function mountWorkbenchApp(
     const archiveChanged = !!next.activeSummary?.archived !== !!prevModel.activeSummary?.archived;
     if (sessionChanged || next.queue !== prevModel.queue || archiveChanged) inputQueue.render(next);
     if (archiveChanged || (next.activeSummary?.archived && (sessionChanged || next.canArchive !== prevModel.canArchive))) {
-      renderArchive(next);
+      renderArchive(next.activeSummary, next.canArchive);
       updateComposer(next);
     }
     if (!sessionChanged && (next.draft !== prevModel.draft || Boolean(next.queue.items.length) !== Boolean(prevModel.queue.items.length) ||

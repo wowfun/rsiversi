@@ -186,5 +186,28 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     }
     pending = false;
   }
-  return {run, runWorkspace, dismissNotice};
+  function bindArchiveComposer(card: HTMLElement, input: HTMLElement) {
+    let notice: HTMLDivElement | undefined;
+    return (target: ConversationLabel | undefined, canArchive: boolean) => {
+      if (notice?.contains(doc.activeElement)) input.focus({preventScroll:true});
+      notice?.remove();
+      notice = undefined;
+      if (!target?.archived) return;
+      dismissNotice(target.sessionId);
+      const row = notice = doc.createElement("div");
+      row.className = "rsi-composer-archive";
+      const label = doc.createElement("span");
+      label.setAttribute("role", "status");
+      label.textContent = t(canArchive ? "archive.send" : "archive.askOwner");
+      row.append(label);
+      if (canArchive) {
+        const restore = button(doc, t("nav.unarchive"));
+        restore.dataset.action = "unarchive-active";
+        restore.onclick = () => { if (row.isConnected) void run(target); };
+        row.append(restore);
+      }
+      card.prepend(row);
+    };
+  }
+  return {run, runWorkspace, dismissNotice, bindArchiveComposer};
 }

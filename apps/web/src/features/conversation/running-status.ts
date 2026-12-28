@@ -5,6 +5,16 @@ import { icon } from "../../primitives/icon.ts";
 
 type Retry = NonNullable<ModelRequest["retry"]>;
 
+export function syncStopPermission(button: HTMLButtonElement, owner: boolean | null) {
+  if (owner === false) {
+    button.ariaDisabled = "true";
+    button.title = t("composer.stopOwner");
+  } else {
+    button.ariaDisabled = null;
+    button.removeAttribute("title");
+  }
+}
+
 export function liveRetry(requests:readonly ModelRequest[]) {
   const latest = requests.at(-1);
   if (!latest) return;

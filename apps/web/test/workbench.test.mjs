@@ -1742,6 +1742,46 @@ test("only a changed directory missing the active Session checks its exact archi
   assert.equal(state().activeSummary,activeSummary);
 });
 
+test("off-page side chats and their children share one exact archive read per directory change", async t => {
+  const entry = (session, archived = false) => ({
+    session, metadata:{title:session, archived, pinned:false}, path:"/repo", location:{kind:"local"},
+  });
+  const reads = [];
+  let entries = [entry("visible")], revision = "1", owner = true;
+  const controller = new WorkbenchController({
+    connected:true, subscribe:() => () => {}, onStatusChange:() => () => {}, close(){},
+    async call(path, {target,sessions}) {
+      if (path.includes("/conversation-history/")) return {target,body:{
+        durable_seq:1, durable_control_seq:0, running:false, is_root:target === "side", entries:[],
+      }};
+      if (path.includes("/query/")) return {entries, next:null, metadata_revision:revision, can_archive:owner};
+      assert.match(path,/summaries\/6\/read$/);
+      reads.push(sessions);
+      return {entries:sessions.map(id => entry(id,true))};
+    },
+  });
+  t.after(() => controller.dispose());
+  controller.store.setState(s => ({...s,activeSessionId:"main"}));
+  const side = controller.openSessionView(undefined,"side");
+  const child = controller.openSessionView("main",{sessionId:"child",continuable:true});
+  const archiveRoot = view => view.store.getSnapshot().archivedBy?.sessionId;
+  await controller.refreshRecentSessions();
+  assert.equal(archiveRoot(side),"side");
+  assert.equal(archiveRoot(child),"main");
+  const sibling = controller.openSessionView("main",{sessionId:"sibling",continuable:true});
+  assert.equal(archiveRoot(sibling),"main");
+  assert.deepEqual(controller.store.getSnapshot().sessions.map(item => item.sessionId),["visible"]);
+  owner = false;
+  await controller.refreshRecentSessions();
+  assert.equal(controller.hostOwner.getSnapshot(),false);
+  assert.equal(archiveRoot(side),"side");
+  revision = "2";
+  entries = [entry("side"),entry("main")];
+  await controller.refreshRecentSessions();
+  assert.deepEqual(reads,[["main","side"]]);
+  for (const view of [side,child,sibling]) assert.equal(archiveRoot(view),undefined);
+});
+
 test("a failed stop reads the archived identity before closing the selected session", async () => {
   const writes = [];
   const controller = new WorkbenchController({

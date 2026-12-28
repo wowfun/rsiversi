@@ -6432,7 +6432,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 
 .rsi-btn:disabled { opacity: .45; cursor: default; }
-.rsi-btn-danger[aria-disabled="true"] {
+.rsi-btn-danger[aria-disabled="true"],
+.rsi-child-composer-right .rsi-btn-ghost[aria-disabled="true"] {
   color: var(--rsi-text-muted);
   background: var(--rsi-bg);
   border-color: var(--rsi-border);

@@ -19,6 +19,10 @@ import { workDisclosures } from "./work-disclosure.ts";
 import { renderNotice, renderTurnTrigger, turnTrigger } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "./copy-button.ts";
+import { syncStopPermission } from "./running-status.ts";
+import type { createArchiveAction } from "../../plugins/archive-session.ts";
+
+type ArchiveComposer = ReturnType<typeof createArchiveAction>["bindArchiveComposer"];
 
 type Readings = ReturnType<typeof createUsageControls>;
 type Thumbnail = Parameters<typeof createAttachmentRow>[3];
@@ -35,7 +39,7 @@ function action(doc: Document, label: string, glyph?: Parameters<typeof icon>[1]
 }
 
 function mountComposer(doc: Document, controller: WorkbenchController, view: SessionViewController,
-  thumbnail: Thumbnail, statistics:Readings) {
+  thumbnail: Thumbnail, statistics:Readings, bindArchive: ArchiveComposer) {
   const {draft} = view.store.getSnapshot();
   const form = doc.createElement("form");
   form.className = "rsi-child-composer";
@@ -88,6 +92,15 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   actions.append(plus, pickerInput, model, menu, right);
   card.append(attachments.element, input, actions);
   form.append(card, statistics.dock);
+  const renderArchive = bindArchive(card, input);
+  function syncArchive() {
+    const {archivedBy} = view.store.getSnapshot();
+    renderArchive(archivedBy, controller.hostOwner.getSnapshot() === true);
+    updateSubmit();
+  }
+  function syncStop() {
+    syncStopPermission(cancel, controller.hostOwner.getSnapshot());
+  }
 
   let terminal: string | null | undefined;
   let reading: AbortController | undefined;
@@ -123,7 +136,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   let picker: ReturnType<typeof createSearchableModelPicker> | undefined;
   function updateSubmit() {
     const {files, uploading} = draft.media.getSnapshot();
-    submit.disabled = !!draft.submitting || !!uploading || !files.every(isPublished) ||
+    submit.disabled = !!view.store.getSnapshot().archivedBy || !!draft.submitting || !!uploading || !files.every(isPublished) ||
       (!files.length && !draft.text.trim());
   }
   function showModel() {
@@ -151,6 +164,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     updateSubmit();
   }
   cancel.onclick = async () => {
+    if (cancel.ariaDisabled === "true") return;
     cancel.disabled = true;
     try { await view.stop(); }
     catch (error) { view.setError(error); }
@@ -224,8 +238,9 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   const unwatchMedia = draft.media.subscribe(() => { attachments.update(); updateSubmit(); });
   const unwatchSetup = controller.setup.store.subscribe(render);
   showReadings();
+  syncStop();
   render();
-  return {form, input, takeOver, render, refreshMeter, showReadings, dispose() {
+  return {form, input, takeOver, render, syncStop, syncArchive, refreshMeter, showReadings, dispose() {
     reading?.abort();
     statistics.release(form);
     unwatchMedia();
@@ -239,7 +254,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
 function mountHistory(
   host: HTMLElement, controller: WorkbenchController, view: SessionViewController, slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
-  dock: ReturnType<typeof createDockStore>, trail?: HTMLElement,
+  dock: ReturnType<typeof createDockStore>, bindArchive: ArchiveComposer, trail?: HTMLElement,
 ) {
   const doc = host.ownerDocument;
   const copy = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
@@ -476,13 +491,16 @@ function mountHistory(
       readOnly.hidden = !historyLoaded || view.writable;
       if (view.writable) {
         if (!composer) {
-          composer = mountComposer(doc, controller, view, thumbnail, statistics);
+          composer = mountComposer(doc, controller, view, thumbnail, statistics, bindArchive);
           region.append(composer.form);
         } else composer.render();
       } else {
         composer?.dispose();
         composer = undefined;
       }
+    }
+    if (composer && (snap.archivedBy !== previous?.archivedBy || historyLoaded !== previous?.historyLoaded)) {
+      composer.syncArchive();
     }
     if (composer && questionsChanged) {
       const asking = questionTakesComposer(snap.questions);
@@ -507,7 +525,11 @@ function mountHistory(
     renderHistory();
     composer?.showReadings();
   });
-  const unsubscribeOwner = controller.hostOwner.subscribe(() => cards.render(true));
+  const unsubscribeOwner = controller.hostOwner.subscribe(() => {
+    composer?.syncStop();
+    if (view.store.getSnapshot().archivedBy) composer?.syncArchive();
+    cards.render(true);
+  });
   render();
   return {updateHeader, dispose() {
     unsubscribe();
@@ -529,6 +551,7 @@ function mountHistory(
 export function createSideChat(
   controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
+  bindArchive: ArchiveComposer,
 ) {
   const records = new Map<string, {
     view: SessionViewController;
@@ -583,7 +606,7 @@ export function createSideChat(
         close(id);
         open(root, sibling, sibling.taskName || sibling.sessionId, tree);
       }) : undefined;
-    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, trail);
+    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, bindArchive, trail);
     const siblings = root && tree?.size === 1 ? tree.get(root) : undefined;
     if (trail && siblings) {
       record.syncTabs = ids => {

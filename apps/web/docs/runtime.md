@@ -529,11 +529,13 @@ it in place. This replaces Undo for the same Session. Queue edits and
 withdrawals remain available. Restoring neither
 submits a draft nor resumes the queue.
 
-The recent directory supplies archive state for its visible Sessions. If
-a metadata revision changes and the first active page omits the selected
-conversation, check that identity through Navigation's authorized summaries.
-An off-page conversation may still be active. Only the current selection can
-receive that result. The Host decides whether work can run at execution.
+The recent directory supplies archive state for its visible Sessions. When
+a metadata revision changes, check the selected conversation and open side
+chats omitted by the first active page through Navigation's authorized
+summaries. One batch can resolve 64 distinct identities. A delegated child
+shares the status of the root that opened it. A missing page row alone does
+not imply archival. Only the current views can receive their own results.
+The Host decides whether work can run at execution.
 
 Submitting a message search discovers sources and reads the first page in one
 request. Loading more matches uses the result cursor. Continuing an incomplete
@@ -921,7 +923,9 @@ in its own history reply. Neither a saved key nor a label grants access.
 [Session access and membership](../../../crates/rsi/session-api/README.md)
 are always enforced by the Host. Reads, live replies and uploads must belong
 to the view's target. Continuation is available only to roots and activation
-children. Stop in an embedded view addresses the observed Turn ID.
+children. Stop in an embedded view addresses the observed Turn ID and uses
+the same Host owner indication as the main Stop. Restoring a root from a
+side pane leaves the primary selection and both drafts intact.
 
 An interaction stream is attached to a target but can include approvals
 owned by descendants. Keep the owning Session ID and approval ID together
