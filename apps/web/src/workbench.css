@@ -4186,7 +4186,7 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
 .rsi-record-detail [data-section] > summary { padding: 5px 0; font-weight: 500; }
 .rsi-record-detail :is(ins,del) { display: block; min-height: 1lh; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rsi-record-detail ins { color: var(--rsi-success); }
-.rsi-record-detail del { color: var(--rsi-danger); }
+.rsi-record-detail del { color: var(--rsi-danger-ink); }
 .rsi-record-inspector pre, .rsi-json { overflow: auto; max-height: 40dvh; font: 12px/20px monospace; }
 .rsi-record-inspector summary { cursor: pointer; }
 .rsi-json { white-space: pre; tab-size: 2; }

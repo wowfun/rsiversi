@@ -622,8 +622,7 @@ function recordPreview(entry:Entry, summarize:Summarize) {
   let source = entry.text;
   if (entry.role !== "request") {
     if (entry.imported && entry.isError) source = t("history." + entry.imported);
-    else if (!source && entry.notice) source = entry.notice.kind === "system_prompt"
-      ? t("trajectory.initialSystemPrompt") : noticeLabel(entry);
+    else if (!source && entry.notice) source = noticeLabel(entry);
     else return trajectoryPreview(source || entry.reasoning || "");
   }
   return compact(source.slice(0,previewLimit),source.length > previewLimit);

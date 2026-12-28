@@ -1054,8 +1054,11 @@ The resizable inspector opens one selected record at a time. Its separator
 reports the displayed height as a percentage of the viewport. Up and Down
 resize by 24 CSS pixels from the actual edge, including fractional positions.
 Dragging uses one pointer. Enter or double-click restores automatic height.
-For requests it can compare a recorded prompt with the preceding loaded request or show
-the Host's Tool schema comparison. Fetch full sections only on selection.
+A prepared prompt uses the same source name for the preview and search.
+Its presence in a page cannot establish whether the prompt is the first or
+has changed. For requests the inspector can compare two consecutive loaded
+prompts or show the Host's Tool schema comparison. Removed and added lines
+use distinct decorations and readable text colors in both themes. Fetch full sections only on selection.
 Show the recorded first-output delay and output tokens per second only
 when the corresponding measurements are available. Exclude the initial delay
 from generation time. Never extrapolate missing timings or read a parent's

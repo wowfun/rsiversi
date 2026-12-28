@@ -579,7 +579,6 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "trajectory.failed": "无法加载此记录。",
     "trajectory.details": "记录详情",
     "trajectory.jump": "在轨迹中检查",
-    "trajectory.initialSystemPrompt": "初始系统提示词",
     "tool.bash": "运行命令",
     "tool.inspect": "查看",
     "fold.activityRunCommands": "执行了命令",

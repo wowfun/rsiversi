@@ -21838,6 +21838,7 @@ async function checkTrajectoryRequests(context, origin, locale) {
       const attempt = {turn_id:"turn",model:"native",deployment_id:"test",timestamp_ms:100};
       controller.store.setState(s=>({...s,viewMode:"trajectory",entries:[
         {id:"user",role:"user",factSeq:1,turnId:"turn",text:"first"},
+        {id:"later",role:"system",factSeq:6,turnId:"turn",text:"",notice:{kind:"system_prompt"}},
         {id:"final",role:"assistant",factSeq:10,turnId:"turn",text:"done"},
       ],modelRequests:[
         {...attempt,seq:3,intent_seq:3,effect_id:"earlier"},
@@ -21859,6 +21860,24 @@ async function checkTrajectoryRequests(context, origin, locale) {
     await select("systemDiff").locator('del').waitFor();
     assert.equal(await select("systemDiff").locator('del').innerText(),"initial");
     assert.equal(await select("systemDiff").locator('ins').innerText(),"限制");
+    const changes = await select("systemDiff").evaluate(section => {
+      const panel = section.closest(".rsi-record-inspector > div");
+      const colors = ["light","dark"].map(theme => {
+        panel.style.colorScheme = theme;
+        return {
+          theme, background:getComputedStyle(panel).backgroundColor,
+          inks:[...section.querySelectorAll("ins,del")].map(line=>getComputedStyle(line).color),
+        };
+      });
+      panel.style.colorScheme = "";
+      return colors;
+    });
+    for (const {theme,background,inks} of changes) for (const ink of inks) {
+      const ratio = colorContrast(ink,background);
+      assert(ratio >= 4.5, JSON.stringify({theme,background,ink,ratio}));
+    }
+    const promptLabel = page.locator('[data-entry-id="later"] .rsi-record-toggle');
+    await promptLabel.getByText(locale === "en" ? "System prompt" : "系统提示词",{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>window.evidenceReads.map(([seq,name,offset])=>[seq,name,offset>0])),
       [[8,"system",false],[3,"system",false],[3,"system",true],[8,"system",true]]);
     await select("toolDiff").locator('summary').click();

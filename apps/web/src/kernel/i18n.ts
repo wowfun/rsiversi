@@ -584,7 +584,6 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "trajectory.failed": "Couldn’t load this record.",
     "trajectory.details": "Record details",
     "trajectory.jump": "Inspect in Trajectory",
-    "trajectory.initialSystemPrompt": "Initial System Prompt",
     "tool.bash": "Bash",
     "tool.inspect": "Inspect",
     "fold.activityRunCommands": "Ran commands",
