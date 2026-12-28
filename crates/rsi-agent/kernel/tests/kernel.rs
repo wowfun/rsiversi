@@ -110,6 +110,7 @@ struct FactReadRaceStore {
     stale_domain_read: AtomicBool,
     projection_reads: AtomicUsize,
     domain_admission_reads: AtomicUsize,
+    model_intent_reads: AtomicUsize,
     selected_domain_reads: AtomicUsize,
     watermark_reads: tokio::sync::Semaphore,
     pause_domain_read: AtomicBool,
@@ -208,6 +209,7 @@ impl FactReadRaceStore {
             stale_domain_read: AtomicBool::new(false),
             projection_reads: AtomicUsize::new(0),
             domain_admission_reads: AtomicUsize::new(0),
+            model_intent_reads: AtomicUsize::new(0),
             selected_domain_reads: AtomicUsize::new(0),
             watermark_reads: tokio::sync::Semaphore::new(0),
             pause_domain_read: AtomicBool::new(false),
@@ -493,6 +495,18 @@ impl FactReadRaceStore {
 
 #[async_trait]
 impl SessionStore for FactReadRaceStore {
+    async fn contains_model_intent(
+        &self,
+        session: &SessionId,
+        turn: &TurnId,
+        effect: &EffectId,
+    ) -> rsi_agent_store_protocol::Result<bool> {
+        self.model_intent_reads.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .contains_model_intent(session, turn, effect)
+            .await
+    }
+
     async fn read_message_feedback(
         &self,
         id: &SessionId,

@@ -618,10 +618,7 @@ impl TurnExecution for AgentKernel {
                 return Ok(composition.clone());
             }
             let session = &state.sessions[claim.session_id()];
-            (
-                session.composition.clone(),
-                structured::contract(claim.header(), turn).cloned(),
-            )
+            (session.composition.clone(), turn.output_contract.clone())
         };
         // Provider catalog callbacks and schema construction must not hold the global lock.
         let composition = super::generations::narrow(claim, composition, output)?;
@@ -1321,36 +1318,36 @@ async fn validate_model_identities(
     claim: &TurnClaim,
     bodies: &[SessionFactBody],
 ) -> TurnResult<()> {
-    let mut identities = std::collections::BTreeSet::new();
-    for body in bodies {
-        if let SessionFactBody::ModelIntent { effect_id, .. } = body
-            && !identities.insert(effect_id)
-        {
-            return Err(TurnError::Invalid(
-                "model effect identity was reused within a Turn".into(),
-            ));
-        }
-    }
-    if identities.is_empty() {
+    let reused = || TurnError::Invalid("model effect identity was reused within a Turn".into());
+    let mut intents = bodies.iter().filter_map(|body| match body {
+        SessionFactBody::ModelIntent { effect_id, .. } => Some(effect_id),
+        _ => None,
+    });
+    let Some(first) = intents.next() else {
         return Ok(());
+    };
+    let mut rest = BTreeSet::new();
+    if intents.any(|id| id == first || !rest.insert(id)) {
+        return Err(reused());
     }
     {
         let state = lock_state(&kernel.inner);
-        kernel.validate_claim(&state, claim)?;
-        let session = state
-            .sessions
-            .get(claim.session_id())
-            .expect("validated claim session exists");
+        let turn = kernel.validate_claim(&state, claim)?;
+        let Some(first_seq) = turn.first_model_intent_seq else {
+            return Ok(());
+        };
+        let session = &state.sessions[claim.session_id()];
         if session.pending.iter().any(|fact| {
             matches!(fact.body(), SessionFactBody::ModelIntent { turn_id, effect_id, .. }
-            if turn_id == claim.turn_id() && identities.contains(effect_id))
+            if turn_id == claim.turn_id() && (effect_id == first || rest.contains(effect_id)))
         }) {
-            return Err(TurnError::Invalid(
-                "model effect identity was reused within a Turn".into(),
-            ));
+            return Err(reused());
+        }
+        if first_seq > session.durable_seq {
+            return Ok(());
         }
     }
-    for effect in identities {
+    for effect in std::iter::once(first).chain(rest) {
         if kernel
             .inner
             .store
@@ -1358,9 +1355,7 @@ async fn validate_model_identities(
             .await
             .map_err(turn_store_error)?
         {
-            return Err(TurnError::Invalid(
-                "model effect identity was reused within a Turn".into(),
-            ));
+            return Err(reused());
         }
     }
     Ok(())
@@ -1524,8 +1519,8 @@ pub(super) fn validate_tool_admission(
         _ => None,
     };
     if let Some((name, id, origin, role)) = registration {
-        if let Some(owner) = turn.application.get(name) {
-            if owner != id.owner_id()
+        if let Some(binding) = turn.application_binding(name) {
+            if binding.owner != id.owner_id()
                 || *role != rsi_tools_protocol::ToolProgramRole::Unavailable
                 || !matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. })
             {
@@ -1535,8 +1530,8 @@ pub(super) fn validate_tool_admission(
             }
         } else if turn
             .application
-            .values()
-            .any(|owner| owner == id.owner_id())
+            .as_deref()
+            .is_some_and(|rows| rows.iter().any(|binding| binding.owner == id.owner_id()))
         {
             return Err(TurnError::Invalid(
                 "application Tool owner belongs to another name".into(),
@@ -1563,7 +1558,7 @@ pub(super) fn validate_tool_admission(
             .delegation_policy()
             .is_some_and(|policy| !policy.tools().contains(name))
         && !(name == rsi_agent_session_protocol::REPORT_RESULT_TOOL
-            && super::structured::contract(header, turn).is_some())
+            && turn.output_contract.is_some())
     {
         return Err(TurnError::Invalid(
             "ToolIntent is outside the frozen delegation policy".into(),

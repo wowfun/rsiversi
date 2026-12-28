@@ -744,16 +744,16 @@ struct TurnControl {
     pending_inputs: BTreeMap<u64, u32>,
     input_rejected: bool,
     execution: Option<rsi_execution::ExecutionLease>,
-    initial_messages: BTreeSet<MessageId>,
+    output_contract: Option<rsi_agent_session_protocol::OutputContract>,
     claim_composition: Option<AgentCompositionPin>,
     conclusion: Option<(u64, rsi_agent_session_protocol::ToolConclusion)>,
 
     tool_source: Option<Arc<tool_origin::ToolSource>>,
+    first_model_intent_seq: Option<u64>,
     unconfirmed_summary: Option<(EffectId, u64)>,
     region: Option<Arc<RegionEffect>>,
     selected_tools: Option<Arc<[String]>>,
-    application: Arc<BTreeMap<String, String>>,
-    application_registrations: Arc<BTreeMap<String, (String, String)>>,
+    application: Option<Arc<[rsi_agent_session_protocol::ApplicationToolBinding]>>,
 
     accepted_at_ms: u64,
     accepted_seq: u64,
@@ -855,7 +855,7 @@ enum ActiveEffect {
 
 impl TurnControl {
     // Both live acceptance and recovery have selected an acceptance Fact.
-    fn accepted(fact: &SessionFact) -> Self {
+    fn accepted(header: &SessionHeader, fact: &SessionFact) -> Self {
         let mut control = Self::new(fact.timestamp_ms(), fact.seq());
         match fact.body() {
             SessionFactBody::TurnAccepted { .. } => {
@@ -867,11 +867,25 @@ impl TurnControl {
                 ..
             } => {
                 control.activation_id = Some(activation_id.clone());
-                control.initial_messages = message_ids.iter().cloned().collect();
+                control.output_contract = header
+                    .initial_output()
+                    .filter(|output| message_ids.contains(&output.message_id))
+                    .map(|output| output.contract.clone());
             }
             _ => {}
         }
         control
+    }
+
+    fn application_binding(
+        &self,
+        name: &str,
+    ) -> Option<&rsi_agent_session_protocol::ApplicationToolBinding> {
+        let rows = self.application.as_deref()?;
+        let index = rows
+            .binary_search_by(|binding| binding.name.as_str().cmp(name))
+            .ok()?;
+        Some(&rows[index])
     }
 
     fn new(accepted_at_ms: u64, accepted_seq: u64) -> Self {
@@ -879,15 +893,15 @@ impl TurnControl {
             pending_inputs: BTreeMap::new(),
             input_rejected: false,
             execution: None,
-            initial_messages: BTreeSet::new(),
+            output_contract: None,
             claim_composition: None,
             conclusion: None,
             tool_source: None,
+            first_model_intent_seq: None,
             unconfirmed_summary: None,
             region: None,
             selected_tools: None,
-            application: Arc::default(),
-            application_registrations: Arc::default(),
+            application: None,
 
             accepted_at_ms,
             accepted_seq,

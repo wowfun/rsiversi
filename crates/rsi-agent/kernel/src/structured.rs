@@ -1,16 +1,7 @@
 //! Kernel ownership of output admission, terminal references and exact reads.
 use super::*;
-use rsi_agent_session_protocol::{AgentResultRef, OutputContract, REPORT_RESULT_TOOL};
+use rsi_agent_session_protocol::{AgentResultRef, REPORT_RESULT_TOOL};
 
-pub(super) fn contract<'a>(
-    header: &'a SessionHeader,
-    turn: &TurnControl,
-) -> Option<&'a OutputContract> {
-    header
-        .initial_output()
-        .filter(|output| turn.initial_messages.contains(&output.message_id))
-        .map(|output| &output.contract)
-}
 pub(super) fn validate_conclusion(
     header: &SessionHeader,
     turn: &TurnControl,
@@ -39,7 +30,7 @@ pub(super) fn validate_conclusion(
             }
         }
         if matches!(outcome, TurnOutcome::Completed)
-            && contract(header, turn).is_some()
+            && turn.output_contract.is_some()
             && (turn.conclusion.is_none() || result.is_none())
         {
             return Err(TurnError::Invalid(
@@ -72,7 +63,7 @@ pub(super) fn validate_conclusion(
             "structured conclusion requires its exact report_result Intent".into(),
         ));
     }
-    match (contract(header, turn), &conclusion.structured) {
+    match (turn.output_contract.as_ref(), &conclusion.structured) {
         (Some(contract), Some(summary))
             if contract
                 .summarize(&result.value)
@@ -86,13 +77,9 @@ pub(super) fn validate_conclusion(
         )),
     }
 }
-pub(super) fn completion_outcome(
-    header: &SessionHeader,
-    turn: &TurnControl,
-    proposed: &TurnOutcome,
-) -> TurnOutcome {
+pub(super) fn completion_outcome(turn: &TurnControl, proposed: &TurnOutcome) -> TurnOutcome {
     if matches!(proposed, TurnOutcome::Completed)
-        && contract(header, turn).is_some()
+        && turn.output_contract.is_some()
         && turn.conclusion.is_none()
     {
         TurnOutcome::Failed {

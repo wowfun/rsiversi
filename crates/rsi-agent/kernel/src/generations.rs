@@ -365,7 +365,7 @@ impl AgentKernel {
                 {
                     continue;
                 }
-                structured::contract(claim.header(), turn).cloned()
+                turn.output_contract.clone()
             };
             break (admission, previous, candidate, live, output);
         };

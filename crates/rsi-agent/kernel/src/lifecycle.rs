@@ -1367,7 +1367,7 @@ impl AgentKernel {
             .sessions
             .get_mut(&session_id)
             .expect("accepted session exists");
-        let mut turn = TurnControl::accepted(&fact);
+        let mut turn = TurnControl::accepted(&session.header, &fact);
         turn.execution = execution;
         session.turns.insert(turn_id.clone(), turn);
         session.turn_order.push(turn_id.clone());

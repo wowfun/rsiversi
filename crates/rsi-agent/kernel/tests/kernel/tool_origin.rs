@@ -302,18 +302,25 @@ async fn application_registration_binds_owner_without_forcing_approval() {
             SessionFactBody::StepPrepared {
                 turn_id: turn.clone(),
                 step_id: step,
-                names: vec!["file_read".into(), "other".into()],
+                names: vec![
+                    "alpha".into(),
+                    "file_read".into(),
+                    "other".into(),
+                    "zeta".into(),
+                ],
                 prompt: Some(rsi_agent_session_protocol::StepPrompt::AppendToHeader {
                     sections: vec![],
                 }),
                 application: Some(ApplicationToolView::Ready {
                     generation: "worker".into(),
 
-                    tools: vec![ApplicationToolBinding {
-                        name: "file_read".into(),
-                        owner: "application-owner".into(),
-                        registration: "original".into(),
-                    }],
+                    tools: ["alpha", "file_read", "zeta"]
+                        .map(|name| ApplicationToolBinding {
+                            name: name.into(),
+                            owner: format!("owner-{name}"),
+                            registration: format!("registration-{name}"),
+                        })
+                        .into(),
                 }),
             },
         ],
@@ -341,8 +348,9 @@ async fn application_registration_binds_owner_without_forcing_approval() {
     };
     for invalid in [
         intent("replacement", "file_read", "call", Unavailable),
-        intent("application-owner", "other", "other-call", Unavailable),
-        intent("application-owner", "file_read", "call", Callable),
+        intent("owner-alpha", "file_read", "call", Unavailable),
+        intent("owner-zeta", "other", "other-call", Unavailable),
+        intent("owner-file_read", "file_read", "call", Callable),
     ] {
         assert!(matches!(
             kernel.publish(&claim, vec![invalid]).await,
@@ -352,12 +360,7 @@ async fn application_registration_binds_owner_without_forcing_approval() {
     flush_bodies(
         &kernel,
         &claim,
-        vec![intent(
-            "application-owner",
-            "file_read",
-            "call",
-            Unavailable,
-        )],
+        vec![intent("owner-file_read", "file_read", "call", Unavailable)],
     )
     .await;
     drop(lease);

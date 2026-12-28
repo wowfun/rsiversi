@@ -17,7 +17,7 @@ pub(super) fn apply_recovered_fact(
                     "durable session exceeds the live turn bound".into(),
                 ));
             }
-            let control = TurnControl::accepted(fact);
+            let control = TurnControl::accepted(header, fact);
             if turns.insert(turn_id.clone(), control).is_some() {
                 return Err(KernelError::Invariant(
                     "durable turn was accepted more than once".into(),
@@ -99,8 +99,11 @@ pub(super) fn apply_executor_body(
             ));
         }
         SessionFactBody::ToolReviewStarted { .. } => {}
-        SessionFactBody::ModelIntent { .. }
-        | SessionFactBody::ModelStarted { .. }
+        SessionFactBody::ModelIntent { .. } => {
+            apply_model_body(turn, body, seq)?;
+            turn.first_model_intent_seq.get_or_insert(seq);
+        }
+        SessionFactBody::ModelStarted { .. }
         | SessionFactBody::ModelAttemptSettled { .. }
         | SessionFactBody::ContextCompactionInstalled { .. } => apply_model_body(turn, body, seq)?,
         SessionFactBody::ImageIntent { .. }
@@ -175,8 +178,7 @@ fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> 
     match body {
         SessionFactBody::StepStarted { step_id, .. } => {
             turn.selected_tools = None;
-            turn.application = Arc::default();
-            turn.application_registrations = Arc::default();
+            turn.application = None;
             turn.tool_source = None;
             if turn.current_step.replace(step_id.clone()).is_some() {
                 return Err(TurnError::Invalid(
@@ -226,32 +228,12 @@ fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> 
                         "Step preparation precedes outstanding Tool call settlement".into(),
                     ));
                 }
-                turn.selected_tools = Some(names.clone().into());
-                if let Some(rsi_agent_session_protocol::ApplicationToolView::Ready {
-                    tools, ..
-                }) = application
-                {
-                    turn.application = Arc::new(
-                        tools
-                            .iter()
-                            .map(|row| (row.name.clone(), row.owner.clone()))
-                            .collect(),
-                    );
-                    turn.application_registrations = Arc::new(
-                        tools
-                            .iter()
-                            .map(|row| {
-                                (
-                                    row.name.clone(),
-                                    (row.owner.clone(), row.registration.clone()),
-                                )
-                            })
-                            .collect(),
-                    );
-                } else {
-                    turn.application = Arc::default();
-                    turn.application_registrations = Arc::default();
-                }
+                turn.selected_tools = Some(Arc::from(names.as_slice()));
+                turn.application = application
+                    .as_ref()
+                    .map(rsi_agent_session_protocol::ApplicationToolView::bindings)
+                    .filter(|rows| !rows.is_empty())
+                    .map(Arc::from);
             }
         }
         SessionFactBody::StepEnded { step_id, .. } => {
@@ -760,10 +742,11 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         pending_inputs: turn.pending_inputs.clone(),
         input_rejected: turn.input_rejected,
         execution: None,
-        initial_messages: turn.initial_messages.clone(),
+        output_contract: turn.output_contract.clone(),
         claim_composition: turn.claim_composition.clone(),
         conclusion: turn.conclusion.clone(),
         tool_source: turn.tool_source.clone(),
+        first_model_intent_seq: turn.first_model_intent_seq,
         unconfirmed_summary: turn.unconfirmed_summary.clone(),
         region: turn.region.clone(),
 
@@ -773,7 +756,6 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         current_step: turn.current_step.clone(),
         selected_tools: turn.selected_tools.clone(),
         application: turn.application.clone(),
-        application_registrations: turn.application_registrations.clone(),
         terminal: turn.terminal.clone(),
         terminal_seq: turn.terminal_seq,
         cancel_requested: turn.cancel_requested,

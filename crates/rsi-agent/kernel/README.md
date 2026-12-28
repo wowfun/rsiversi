@@ -141,8 +141,9 @@ Startup enumerates the open-Turn index once per selected Session. The same
 snapshot supplies both watermarks for the repair commit.
 
 For an application tool, the producing request's `StepPrepared` binds the
-tool name to its native result owner and external registration. Kernel checks
-the owner on admission, including rejections. A new request can capture a new
+tool name to its native result owner and external registration. Admission and
+recovery share one ordered set of these bindings. Kernel checks the owner on
+admission, including rejections. A new request can capture a new
 registration only after outstanding calls from the preceding request settle.
 An exact model call can be rejected while another call is active: recording a
 refusal starts no effect and consumes only that unconsumed source identity.
@@ -264,11 +265,14 @@ pending Facts. It grants no claim or durability authority. Snapshot pages are at
 slow consumers resynchronize instead of stalling execution. Settlement is
 announced as durable only after its atomic Fact commit. Abandonment is explicit.
 
-Only the Executor publication lane admits model attempt settlements. Model identities are scoped to a Turn. Before admitting a new intent, Kernel
-checks the bounded pending suffix and the Store's durable intent lookup while
-holding Session admission. Reuse fails before live publication; completed
-identities do not accumulate in resident Turn state. The Store's uniqueness
-constraint independently protects direct append paths.
+Only the Executor publication lane admits model attempt settlements. Model
+identities are scoped to a Turn. Under Session admission the Kernel rejects
+duplicates within each batch. Publication and replay record the first model
+intent's Fact sequence. Once an intent exists the Kernel checks the pending
+suffix, then consults the Store only if the durable prefix reaches that first
+intent. Reuse fails before live publication. Completed identities do not
+accumulate in resident Turn state. The Store's uniqueness constraint
+independently protects direct append paths.
 An active effect's map key is its sole in-memory identity. Transitions still
 require that key, the matching effect kind and the expected started state;
 model purpose, Tool result identity and image ordering remain separate checks.
@@ -856,6 +860,8 @@ or installs Tools after the catalog is sealed. A new fork selects the current
 composition and applies the existing per-Domain fork policy; integrations whose
 catalog must stay with their selected generation reset to their initial state.
 
+At acceptance and replay the Kernel binds the Header's shared output contract
+only to an activation that claims the initial output message.
 A structured conclusion must settle the exact started `report_result` Intent,
 including its effect and retained-result identity, under the initial activation's
 frozen output contract. Other Tools cannot publish structured conclusions even
@@ -904,9 +910,9 @@ Store-read capacity. A Store returning shorter pages can exhaust the page bound
 before the byte bound; lower global read capacity does not force one-Fact pages.
 Read failures and exhausted scan bounds produce an explicit omission notice;
 optional reply extraction cannot prevent durable terminal settlement.
-Omitted or truncated replies are explicit. Public reply
-projection runs after the child's publication drain and flush, before
-acquiring the parent/child submission pair. Waiting-ancestor settlement scans
+Omitted or truncated replies are explicit. Only public reply projection needs
+the child's flushed prefix before acquiring the parent/child submission pair.
+It runs after the child's publication drain. Waiting-ancestor settlement scans
 the immutable terminal Turn before taking that pair and then rechecks its
 activation and Fact watermark. Slow reply reads cannot hold parent admission.
 Cancellation may still append during the scan, so live completion resamples and

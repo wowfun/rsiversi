@@ -9,7 +9,7 @@ pub(super) fn ending_facts(
     base_seq: u64,
     proposed: &TurnOutcome,
 ) -> TurnResult<Vec<SessionFact>> {
-    let outcome = super::structured::completion_outcome(claim.header(), &original, proposed);
+    let outcome = super::structured::completion_outcome(&original, proposed);
     let terminal = canonicalize_terminal(
         SessionFactBody::TurnTerminal {
             turn_id: claim.turn_id().clone(),

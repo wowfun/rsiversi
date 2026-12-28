@@ -38,10 +38,13 @@ impl AgentKernel {
         let drain = self.drain_agent_mutations(claim).await?;
         // The drain fences new Fact publication and joins already admitted settlements.
         // Outcome selection therefore observes the same conclusion as terminal staging.
-        let effective = {
+        let (effective, has_contract) = {
             let state = lock_state(&self.inner);
             let turn = self.validate_claim(&state, claim)?;
-            super::structured::completion_outcome(claim.header(), turn, proposed_outcome)
+            (
+                super::structured::completion_outcome(turn, proposed_outcome),
+                turn.output_contract.is_some(),
+            )
         };
         let proposed_outcome = &effective;
         if !matches!(proposed_outcome, TurnOutcome::Completed) {
@@ -91,16 +94,13 @@ impl AgentKernel {
         }
 
         let parent_session_id = claim.header().completion_parent().cloned();
-        let live_seq = self.flush_claim_tail(claim).await?;
-        let read_reply =
-            parent_session_id.is_some() && matches!(proposed_outcome, TurnOutcome::Completed) && {
-                let state = lock_state(&self.inner);
-                let turn = self.validate_claim(&state, claim)?;
-                super::structured::contract(claim.header(), turn).is_none()
-            };
+        let read_reply = parent_session_id.is_some()
+            && matches!(proposed_outcome, TurnOutcome::Completed)
+            && !has_contract;
         // The drain fences child publication; scan its flushed prefix without
         // retaining either submission key or a process admission slot.
         let reply = if read_reply {
+            let live_seq = self.flush_claim_tail(claim).await?;
             completion_reply::read(&self.inner, claim.session_id(), claim.turn_id(), live_seq).await
         } else {
             None

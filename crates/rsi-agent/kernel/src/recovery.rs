@@ -54,7 +54,9 @@ pub(super) async fn repair_unfinished_session(
                     effect_id: effect_id.clone(),
                     name: name.clone(),
                     identity: identity.clone(),
-                    application_registration: turn.application_registrations.get(name).cloned(),
+                    application_registration: turn
+                        .application_binding(name)
+                        .map(|binding| (binding.owner.clone(), binding.registration.clone())),
                 };
                 if let Some(mut result) = reader.read_receipt(&query).await? {
                     if !matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. }) {

@@ -124,7 +124,7 @@ async fn claim_fact_page_keeps_captured_suffix_across_flush() {
     ] {
         session
             .turns
-            .insert(id.clone(), TurnControl::accepted(&entry));
+            .insert(id.clone(), TurnControl::accepted(&header, &entry));
         session.turn_order.push(id.clone());
         push_pending(&kernel.inner, &mut session, entry).unwrap();
     }
@@ -1249,9 +1249,9 @@ async fn claimed_model_with_output(
     );
     let effect_fence = Arc::new(AtomicBool::new(true));
     let mut turn = TurnControl::new(1, 1);
-    if let Some(output) = header.initial_output() {
-        turn.initial_messages.insert(output.message_id.clone());
-    }
+    turn.output_contract = header
+        .initial_output()
+        .map(|output| output.contract.clone());
     turn.current_step = Some(step_id);
     turn.claim = Some(ClaimOwner {
         background: std::sync::OnceLock::default(),

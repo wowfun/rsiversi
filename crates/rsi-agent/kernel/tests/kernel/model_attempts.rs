@@ -6,7 +6,10 @@ use rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES as FACT_PAGE_BYTES;
 use rsi_agent_turn_protocol::ModelLiveStatus;
 
 pub(super) fn source_bodies(turn: &TurnId) -> Vec<SessionFactBody> {
-    let effect = EffectId::new("cut").unwrap();
+    attempt_bodies(turn, EffectId::new("cut").unwrap())
+}
+
+fn attempt_bodies(turn: &TurnId, effect: EffectId) -> Vec<SessionFactBody> {
     vec![
         model_intent_fact(1, turn, &effect).body().clone(),
         model_started_fact(2, turn, &effect).body().clone(),
@@ -38,6 +41,7 @@ async fn model_identity_is_per_turn_and_rejected_before_live_publication() {
         } else {
             Arc::new(MemoryStore::new())
         };
+        let store = Arc::new(FactReadRaceStore::new(store));
         let kernel =
             AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
                 .await
@@ -67,16 +71,37 @@ async fn model_identity_is_per_turn_and_rejected_before_live_publication() {
                 .unwrap()
                 .unwrap();
             tool_origin::prepare_claimed_inputs(&kernel, &claim).await;
-            for body in source_bodies(claim.turn_id()) {
-                tool_origin::flush_bodies(&kernel, &claim, vec![body]).await;
-            }
-            let before = store.read_watermarks(claim.session_id()).await.unwrap();
+            let batch = source_bodies(claim.turn_id());
+            let duplicate = batch[0].clone();
+            let mut repeated = batch.clone();
+            repeated.push(duplicate.clone());
             assert!(matches!(
-                kernel
-                    .publish(&claim, vec![source_bodies(claim.turn_id()).remove(0)])
-                    .await,
+                kernel.publish(&claim, repeated).await,
                 Err(TurnError::Invalid(_))
             ));
+            store.pause_next_append();
+            kernel.publish(&claim, batch).await.unwrap().published();
+            assert!(matches!(
+                kernel.publish(&claim, vec![duplicate.clone()]).await,
+                Err(TurnError::Invalid(_))
+            ));
+            let next = attempt_bodies(claim.turn_id(), EffectId::new("next").unwrap());
+            let pending = kernel.publish(&claim, next).await.unwrap().published();
+            assert_eq!(store.model_intent_reads.load(Ordering::Relaxed), turn_index);
+            store.release_blocked_append();
+            kernel
+                .flush(&claim, pending.last().unwrap().seq())
+                .await
+                .unwrap();
+            let before = store.read_watermarks(claim.session_id()).await.unwrap();
+            assert!(matches!(
+                kernel.publish(&claim, vec![duplicate]).await,
+                Err(TurnError::Invalid(_))
+            ));
+            assert_eq!(
+                store.model_intent_reads.load(Ordering::Relaxed),
+                turn_index + 1
+            );
             assert_eq!(
                 store.read_watermarks(claim.session_id()).await.unwrap(),
                 before
