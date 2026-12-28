@@ -359,9 +359,7 @@ test("model rows and retry editor mount inner controls lazily and report validat
     disabled: false,
     removable: true,
     signal: abort.signal,
-    registerProtocolSync: () => {},
     onRemove: () => {},
-    onToggle: () => {},
   });
   assert.equal(entry.querySelector(".rsi-models-advanced"), null, "folded model row must mount zero advanced controls");
   assert.equal(entry.querySelector("#rsi-model-img-0"), null);
@@ -558,9 +556,7 @@ test("model display names round-trip, validate, render on folded/expanded rows, 
     disabled: false,
     removable: true,
     signal: rowAbort.signal,
-    registerProtocolSync: () => {},
     onRemove: () => {},
-    onToggle: () => {},
   });
   assert.equal(rowEl.querySelector(".rsi-models-summary-name")?.textContent, "DeepSeek 极速版");
   rowEl.querySelector('[data-action="toggle-model-row-0"]').dispatch("click");

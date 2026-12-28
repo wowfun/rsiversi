@@ -787,8 +787,6 @@ export function createModelsSettingsController(
       section.append(defCard);
     }
 
-    const rowAborts: AbortController[] = [];
-
     const switchProviderOnDraft = (
       d: ProviderEditorDraft,
       nextProvider: ProviderKind,
@@ -859,7 +857,6 @@ export function createModelsSettingsController(
       }
 
       // Reusable controls whose references are needed across sections
-      const protocolSyncs: (() => void)[] = [];
       let updateDiscoverState: (() => void) | undefined;
 
       const secretInput = (d.keyField ??= doc.createElement("input"));
@@ -1215,8 +1212,8 @@ export function createModelsSettingsController(
       }, listeners);
 
       let protocolOrPathField: HTMLElement | undefined;
-      if (d.provider === "deepseek") {
-        const protoSelect = doc.createElement("select");
+      const protoSelect = d.provider === "deepseek" ? doc.createElement("select") : undefined;
+      if (protoSelect) {
         protoSelect.className = "rsi-models-input rsi-models-select";
         protoSelect.disabled = busy;
         for (const [val, label] of [
@@ -1235,7 +1232,6 @@ export function createModelsSettingsController(
         protoSelect.addEventListener("change", () => {
           d.deepseekProtocol = protoSelect.value as ProviderEditorDraft["deepseekProtocol"];
           pathNode.data = d.deepseekProtocol === "responses" ? "/responses" : "/chat/completions";
-          for (const sync of protocolSyncs) sync();
         }, listeners);
         protocolOrPathField = makeField(doc, "rsi-prov-protocol", t("settings.models.protocol"), protoSelect, {
           suffix: pathNode,
@@ -1366,11 +1362,10 @@ export function createModelsSettingsController(
 
       const dragState: { draggedIndex: number | null } = { draggedIndex: null };
       let rowsAbort: AbortController | undefined;
+      lifetime.signal.addEventListener("abort", () => rowsAbort?.abort(), {once:true});
       const renderModelRows = (focusTarget?: { kind: "id" | "toggle"; index: number } | "add") => {
         rowsAbort?.abort();
         rowsAbort = new AbortController();
-        rowAborts.push(rowsAbort);
-        protocolSyncs.length = 0;
         modelListEl.replaceChildren();
         emptyModelsNote.hidden = d.rows.length > 0;
         defaultCb.input.checked = d.setAsDefault;
@@ -1383,8 +1378,7 @@ export function createModelsSettingsController(
             disabled: busy,
             removable,
             signal: rowsAbort!.signal,
-            registerProtocolSync: fn => protocolSyncs.push(fn),
-            onToggle: () => {},
+            protocolSelect: protoSelect,
             onRemove: () => {
               d.rows.splice(idx, 1);
               if (!d.rows.length) d.setAsDefault = false;
@@ -2188,7 +2182,6 @@ export function createModelsSettingsController(
       liveEditor = null;
       liveAddModeSync = null;
       lifetime.abort();
-      for (const ac of rowAborts) ac.abort();
       unsubscribeCards?.();
       for (const row of cards) row.outlet?.dispose();
 

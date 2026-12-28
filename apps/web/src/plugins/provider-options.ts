@@ -865,9 +865,8 @@ export interface ModelRowMountHooks {
   disabled: boolean;
   removable: boolean;
   signal: AbortSignal;
-  registerProtocolSync: (fn: () => void) => void;
+  protocolSelect?: HTMLSelectElement;
   onRemove: () => void;
-  onToggle: (expanded: boolean) => void;
   onReorder?: (fromIndex: number, toIndex: number) => void;
   dragState?: { draggedIndex: number | null };
 }
@@ -884,7 +883,7 @@ export function mountModelRow(
   idx: number,
   hooks: ModelRowMountHooks,
 ): HTMLDivElement {
-  const { disabled, removable, signal, registerProtocolSync, onRemove, onToggle, onReorder, dragState } = hooks;
+  const { disabled, removable, signal, protocolSelect, onRemove, onReorder, dragState } = hooks;
   const position = idx + 1;
   const entry = doc.createElement("div");
   entry.className = "rsi-models-entry";
@@ -1054,7 +1053,6 @@ export function mountModelRow(
       }
       summary.addEventListener("click", () => {
         row.optionsOpen = true;
-        onToggle(true);
         renderEntry();
       }, listeners);
       rowEl.append(summary);
@@ -1070,7 +1068,6 @@ export function mountModelRow(
     toggleBtn.append(icon(doc, expanded ? "chevron-down" : "chevron-right"));
     toggleBtn.addEventListener("click", () => {
       row.optionsOpen = !row.optionsOpen;
-      onToggle(row.optionsOpen);
       renderEntry();
       entry.querySelector<HTMLButtonElement>(`[data-action="toggle-model-row-${idx}"]`)?.focus();
     }, listeners);
@@ -1159,7 +1156,13 @@ export function mountModelRow(
       reasoningGroup.setAttribute("role", "group");
       reasoningGroup.setAttribute("aria-label", `${t("settings.models.reasoning")} ${position}`);
 
-      const renderReasoning = () => {
+      let reasoningAbort: AbortController | undefined;
+      listeners.signal.addEventListener("abort", () => reasoningAbort?.abort(), {once:true});
+      const renderReasoning = (focus?: number | "switch" | "add") => {
+        reasoningAbort?.abort();
+        reasoningAbort = new AbortController();
+        const levelListeners = {signal:reasoningAbort.signal};
+        let target: HTMLElement | undefined;
         reasoningGroup.replaceChildren();
         const head = doc.createElement("div");
         head.className = "rsi-models-reasoning-head";
@@ -1185,7 +1188,8 @@ export function mountModelRow(
             row.imageInput = "inherit";
             row.reasoning = emptyReasoningDraft();
             renderEntry();
-          }, listeners);
+            entry.querySelector<HTMLElement>('[data-model-reasoning-switch]')?.focus();
+          }, levelListeners);
           rightControls.append(resetBtn);
         } else if (d.provider === "deepseek") {
           const disableBtn = doc.createElement("button");
@@ -1196,8 +1200,8 @@ export function mountModelRow(
           disableBtn.disabled = disabled;
           disableBtn.addEventListener("click", () => {
             row.reasoning = { mode: "none", levels: [], defaultLevel: null };
-            renderReasoning();
-          }, listeners);
+            renderReasoning("switch");
+          }, levelListeners);
           rightControls.append(disableBtn);
         }
 
@@ -1223,10 +1227,10 @@ export function mountModelRow(
               row.reasoning.levels = [];
               row.reasoning.defaultLevel = null;
             }
-            renderReasoning();
-            reasoningGroup.querySelector<HTMLElement>(`[data-model-reasoning-switch="${idx}"]`)?.focus();
+            renderReasoning("switch");
           },
-        }, listeners.signal);
+        }, levelListeners.signal);
+        if (focus === "switch") target = sw;
         rightControls.append(sw);
         head.append(labelSpan, rightControls);
         reasoningGroup.append(head);
@@ -1284,8 +1288,9 @@ export function mountModelRow(
                 levelEntry.apiValue = "";
                 levelEntry.useProtocolDisable = false;
               }
-              renderReasoning();
-            }, listeners);
+              renderReasoning(levelIdx);
+            }, levelListeners);
+            if (focus === levelIdx) target = levelSelect;
             line.append(levelSelect);
 
             const wireInput = doc.createElement("input");
@@ -1304,9 +1309,7 @@ export function mountModelRow(
                 wireInput.value = `${deepseekFixedMapping(d.deepseekProtocol, levelEntry.level)} · ${protoName}`;
               };
               refreshMapping();
-              registerProtocolSync(() => {
-                if (wireInput.isConnected) refreshMapping();
-              });
+              protocolSelect?.addEventListener("change", refreshMapping, levelListeners);
               wireInput.setAttribute("aria-label", `${levelEntry.level} ${t("settings.models.reasoningApiValue")}`);
             } else {
               wireInput.disabled = disabled;
@@ -1321,7 +1324,7 @@ export function mountModelRow(
                 if (levelEntry.level === "off") {
                   levelEntry.useProtocolDisable = wireInput.value.trim() === "";
                 }
-              }, listeners);
+              }, levelListeners);
             }
             line.append(wireInput);
 
@@ -1336,8 +1339,9 @@ export function mountModelRow(
             rmLevelBtn.addEventListener("click", () => {
               row.reasoning.levels.splice(levelIdx, 1);
               if (row.reasoning.defaultLevel === levelEntry.level) row.reasoning.defaultLevel = null;
-              renderReasoning();
-            }, listeners);
+              const remaining = row.reasoning.levels.length;
+              renderReasoning(remaining ? Math.min(levelIdx, remaining - 1) : "add");
+            }, levelListeners);
             line.append(rmLevelBtn);
             reasoningGroup.append(line);
           });
@@ -1357,8 +1361,9 @@ export function mountModelRow(
               apiValue: "",
               useProtocolDisable: nextUnused === "off",
             });
-            renderReasoning();
-          }, listeners);
+            renderReasoning(row.reasoning.levels.length - 1);
+          }, levelListeners);
+          if (focus === "add") target = addLevelBtn;
           reasoningGroup.append(addLevelBtn);
 
           const defaultSelect = doc.createElement("select");
@@ -1379,11 +1384,12 @@ export function mountModelRow(
           }
           defaultSelect.addEventListener("change", () => {
             row.reasoning.defaultLevel = defaultSelect.value || null;
-          }, listeners);
+          }, levelListeners);
           reasoningGroup.append(
             makeLabeledField(doc, `rsi-model-reason-def-${idx}`, t("settings.models.reasoningDefault"), defaultSelect),
           );
         }
+        target?.focus();
       };
 
       renderReasoning();

@@ -2636,7 +2636,10 @@ The API value for Off can be customized on routes with configurable wire values.
 A blank Off API value selects the protocol's disable instruction. A literal
 `off` remains a literal value across edits. DeepSeek shows the fixed mapping
 for its selected protocol. A model with no reasoning levels sends no effort.
-Only edited values are written.
+Only edited values are written. After adding, editing or removing a reasoning
+level, focus stays on the affected level or its nearest neighbor. Removing
+the last level focuses Add. Protocol changes update the visible mappings.
+Replaced controls cannot edit the draft.
 
 The optional retry editor inside Advanced settings distinguishes inheritance,
 no automatic retries and a bounded custom policy, placing delay and jitter

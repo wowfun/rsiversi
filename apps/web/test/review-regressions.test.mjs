@@ -338,6 +338,44 @@ test("the first Models editor shares the pending page status read and leaves fai
   assert.equal(signal.aborted,true);
 });
 
+test("Models retires replaced reasoning controls and moves focus with live protocol mappings", () => {
+  setLocale("en");
+  const { doc, root } = createTestDom();
+  const setup = new SetupController({});
+  setup.store.setState(s => ({...s, allowed:true, providersSnapshot:{desired_revision:"1",deployments:[]},
+    credentialByKey:{"deepseek:default":undefined}}));
+  const editor = createModelsSettingsController(doc, {setup}, new SlotRegistry(), {}, {
+    rerender() {}, focusSelectedTab() {}, dialogHost:() => root,
+  });
+  const dispose = editor.render(root);
+  const action = name => root.querySelector(`[data-action="${name}"]`);
+  action("toggle-model-row-0").click();
+  const toggle = () => root.querySelector('[data-model-reasoning-switch="0"]');
+  toggle().click();
+  const levels = () => root.querySelectorAll("[data-reasoning-level-index]");
+  const off = () => root.querySelector('[data-deepseek-fixed-mapping="off"]');
+  const retired = off();
+  assert.equal(retired.value,"none · /responses");
+  const remove = action("remove-reasoning-level-0-1");
+  const before = levels().length;
+  remove.click();
+  remove.click();
+  assert.equal(levels().length,before - 1);
+  assert.equal(doc.activeElement,levels()[1].querySelector("select"));
+  const protocol = root.querySelector("#rsi-prov-protocol");
+  protocol.value = "chat-completions";
+  protocol.dispatchEvent({type:"change"});
+  assert.match(off().value,/chat\/completions$/);
+  assert.equal(retired.value,"none · /responses");
+  action("add-reasoning-level-0").click();
+  assert.equal(doc.activeElement,levels().at(-1).querySelector("select"));
+  for (let i = before; i > 0; i--) action("remove-reasoning-level-0-0").click();
+  assert.equal(doc.activeElement,action("add-reasoning-level-0"));
+  action("reset-model-options-0").click();
+  assert.equal(doc.activeElement,toggle());
+  dispose(true);
+});
+
 test("finding #27: refused provider save re-enables Models editor and resets Applying label", async () => {
   setLocale("en");
   const { doc, root } = createTestDom();
