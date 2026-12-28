@@ -32,7 +32,7 @@ export function attentionDisplay(entry: AttentionEntry) {
   }
   const reminder = (reading.manual || reading.unseen) && state !== "failed" && state !== "unread";
   if (reminder) label += " · " + t("nav.unread");
-  return {state, dot, label, pill, reminder};
+  return {state, dot, label, pill, reminder} as const;
 }
 
 interface Page {

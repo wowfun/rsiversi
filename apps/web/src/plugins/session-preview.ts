@@ -3,6 +3,7 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import { attentionDisplay, type AttentionStore } from "../models/attention-store.ts";
 import type { SessionSummaryItem } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
+import { stateDot } from "../primitives/state-dot.ts";
 import { slotList } from "./slot-list.ts";
 
 const name = "sidebar.session.row.hover";
@@ -170,26 +171,14 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     tip.append(details);
     hadSlotContributions = slots.contributionsFor(name).length > 0;
     const entry = attention?.get(sessionId);
-    if (entry && (!item.archived || entry.status === "running" || entry.status === "waiting")) {
+    const status = entry && (!item.archived || entry.status === "running" || entry.status === "waiting")
+      ? attentionDisplay(entry) : undefined;
+    if (status || (!item.archived && item.lastActivityMs !== undefined && !hadSlotContributions)) {
       const statusRow = doc.createElement("div");
       statusRow.className = "rsi-hover-status";
-      const dot = doc.createElement("span");
-      dot.className = "rsi-state-dot";
-      const display = attentionDisplay(entry);
-      dot.dataset.state = display.dot;
       const label = doc.createElement("span");
-      label.textContent = display.label;
-      statusRow.append(dot, label);
-      tip.append(statusRow);
-    } else if (!item.archived && item.lastActivityMs !== undefined && !hadSlotContributions) {
-      const statusRow = doc.createElement("div");
-      statusRow.className = "rsi-hover-status";
-      const dot = doc.createElement("span");
-      dot.className = "rsi-state-dot";
-      dot.dataset.state = "idle";
-      const label = doc.createElement("span");
-      label.textContent = t("nav.idle");
-      statusRow.append(dot, label);
+      label.textContent = status?.label ?? t("nav.idle");
+      statusRow.append(stateDot(doc, status?.dot ?? "idle"), label);
       tip.append(statusRow);
     }
     if (item.archived) {

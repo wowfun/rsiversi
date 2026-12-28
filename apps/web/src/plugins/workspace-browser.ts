@@ -3,6 +3,7 @@ import {
   createSlotListRenderer, createSlotRefresh, type RegisteredSlotContribution, type SlotName, type SlotRegistry,
 } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
+import { stateDot, setDotState } from "../primitives/state-dot.ts";
 import { sessionMenu, type OpenInCommands } from "./session-menu.ts";
 import { formatCompactRelativeTime, sessionPreview } from "./session-preview.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
@@ -780,19 +781,20 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       syncTail(binding);
       return;
     }
+    const {state, dot, label, pill, reminder} = attentionDisplay(entry);
     if (!binding.badge) {
       const badge = binding.badge = doc.createElement("span");
-      badge.className = "rsi-badge-attention rsi-state-dot";
+      badge.className = "rsi-badge-attention";
       badge.setAttribute("role", "img");
+      badge.append(stateDot(doc, dot));
       row.prepend(badge);
     }
     const {badge} = binding;
-    const {state, dot, label, pill, reminder} = attentionDisplay(entry);
-    if (badge.title !== label || badge.dataset.state !== dot) {
+    if (badge.title !== label || badge.dataset.status !== state) {
+      setDotState(badge.firstElementChild as HTMLElement, dot);
       badge.setAttribute("aria-label", label);
       badge.title = label;
       badge.dataset.status = state;
-      badge.dataset.state = dot;
       badge.classList.toggle("has-reminder", reminder);
     }
     syncTail(binding, pill);

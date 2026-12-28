@@ -1,3 +1,4 @@
+import { setDotState, stateDot } from "../primitives/state-dot.ts";
 import { t } from "../kernel/i18n.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { randomHex, type MuxClient } from "../kernel/mux-client.ts";
@@ -17,9 +18,8 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
   region.dataset.goalBar = "";
   const summary = doc.createElement("div");
   summary.className = "rsi-goal-summary";
-  const stateDot = doc.createElement("span");
-  stateDot.className = "rsi-state-dot";
-  stateDot.setAttribute("aria-hidden","true");
+  const indicator = stateDot(doc, "idle");
+  indicator.setAttribute("aria-hidden","true");
   const phase = doc.createElement("strong");
   const bubble = doc.createElement("div");
   bubble.className = "rsi-goal-command";
@@ -28,7 +28,7 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
   const objective = doc.createElement("span");
   bubble.append(prefix, " ", objective);
   const reason = doc.createElement("small");
-  summary.append(stateDot,phase,bubble,reason);
+  summary.append(indicator,phase,bubble,reason);
   const fields = doc.createElement("div");
   fields.className = "rsi-goal-fields";
   function field(control: HTMLElement) {
@@ -114,8 +114,8 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
     if (goal && !editor) {
       const disarmed = active && live?.available && !live.armed;
       phase.textContent = t(disarmed ? "goal.disarmed" : "goal."+goal.phase);
-      stateDot.dataset.state = goal.phase === "blocked" ? "warning" : active && !disarmed ? "ongoing" : "idle";
-      stateDot.title = phase.textContent;
+      setDotState(indicator, goal.phase === "blocked" ? "warning" : active && !disarmed ? "ongoing" : "idle");
+      indicator.title = phase.textContent;
       objective.textContent = objective.title = goal.objective;
       reason.textContent = reason.title = goal.phase === "blocked" ? goal.reason ?? "" : "";
       reason.hidden = !reason.textContent;

@@ -1,3 +1,4 @@
+import { stateDot } from "../../primitives/state-dot.ts";
 import { icon } from "../../primitives/icon.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { Todo } from "../../models/session-observations.ts";
@@ -39,9 +40,7 @@ export function createTodoDock(doc:Document, focusDraft:() => void) {
     for (const item of current) {
       const row = doc.createElement("li");
       row.dataset.status = item.status;
-      const dot = doc.createElement("span");
-      dot.className = "rsi-state-dot";
-      dot.dataset.state = item.status === "in_progress" ? "ongoing" : item.status === "completed" ? "done" : "idle";
+      const dot = stateDot(doc, item.status === "in_progress" ? "ongoing" : item.status === "completed" ? "done" : "idle");
       dot.setAttribute("role","img");
       dot.setAttribute("aria-label",dot.title = status(item));
       row.append(dot,item.content);

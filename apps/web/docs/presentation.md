@@ -1478,9 +1478,14 @@ on failure, and ignores the Enter key during composition. The dialog explains
 that folder changes take effect for existing conversations at their next Turn.
 
 In either directory grouping the row's leading area shows live work, a
-pending request or uncertain ownership. An unread completion gets a small
-dot and an accessible description, including a failure label when appropriate.
-A manual reminder remains visible even after the focused reader catches up.
+pending request or uncertain ownership. The title stays aligned when the
+16px leading cell switches between blank, contribution and status. Center a
+6px solid dot or a 14px running ring there. Keep the two halves of its arc
+still under reduced motion. An accessible description includes the failure
+label when appropriate. A manual reminder remains distinct from the running
+ring, even after the focused reader catches up. In forced colors, status
+marks use the system foreground and the current row is underlined. Row
+padding must not look like a focus indicator.
 The session menu can copy the ID, fork the last completed turn in its own
 workspace, or open the local folder in a detected app. Archived rows offer
 Unarchive. Archiving shows a floating Undo action. A question shows Answer,

@@ -13904,6 +13904,28 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
     await row.waitFor();
     const title = row.locator(".rsi-session-title");
     const search = page.locator('[data-action="search-history"]');
+    const states = await row.evaluate(row => {
+      const {rows} = window.__E2E__.controller.attention;
+      const previous = rows.getSnapshot();
+      const title = () => row.querySelector('.rsi-session-title').getBoundingClientRect().left;
+      const start = title();
+      const geometry = [];
+      for (const status of ['unread','running','waiting','failed','unknown']) {
+        rows.setState(new Map([['sess_a', {status:status === 'failed' ? 'unread' : status,
+          waiting_kind:status === 'waiting' ? 'question' : undefined,
+          reading:{manual:true, unseen:false, failed:status === 'failed'}}]]));
+        const badge = row.querySelector('.rsi-badge-attention');
+        const glyph = row.querySelector('.rsi-state-dot');
+        geometry.push([badge.dataset.status, glyph.offsetWidth, glyph.offsetHeight,
+          title() - start, Boolean(badge.getAttribute('aria-label'))]);
+      }
+      rows.setState(previous);
+      return geometry;
+    });
+    assert.deepEqual(states, [
+      ['unread',6,6,0,true], ['running',14,14,0,true], ['waiting',6,6,0,true],
+      ['failed',6,6,0,true], ['unknown',8,8,0,true],
+    ]);
     const prior = await title.elementHandle();
     await search.click();
     const writes = await prior.evaluate(label => {
