@@ -231,6 +231,17 @@ export function tokenizeLine(line: string, lang: string, carry: ChunkCarryState,
   }
 }
 
+function scanCarry(text:string, lang:string, carry:ChunkCarryState) {
+  // An unpainted chunk cannot change state without a closing or opening delimiter.
+  if (carry.end ? !text.includes(carry.end) : !/\/\*|<!--|`|'''|"""/.test(text)) return;
+  for (let from = 0; from < text.length;) {
+    const newline = text.indexOf("\n",from);
+    const end = newline < 0 ? text.length : newline + 1;
+    tokenizeLine(text.slice(from,end),lang,carry);
+    from = end;
+  }
+}
+
 export interface HighlightTarget {
   readonly textNode: Text;
   readonly text: string;
@@ -338,6 +349,8 @@ function registerCodeBlock() {
         const end = newline < 0 ? source.length : base + newline;
         if (end - this.line <= maxLineLength) {
           paintLine(this.marks, source, this.grammar, this.line, end, newline < 0 ? {...this.carry} : this.carry);
+        } else if (newline >= 0) {
+          scanCarry(source.substringData(this.line,end - this.line),this.grammar,this.carry);
         }
         if (newline < 0) break;
         from = newline + 1;
@@ -386,7 +399,8 @@ export function createCodeHighlights() {
   const marks: Marks = new Map();
   const enabled = globalThis.CSS?.highlights && typeof Highlight === "function" && typeof StaticRange === "function";
   function paint(source: Text, text: string, offset: number, lang: string, carry: ChunkCarryState) {
-    if (!enabled || text.length > maxLineLength) return;
+    if (!enabled) return;
+    if (text.length > maxLineLength) return scanCarry(text,lang,carry);
     tokenizeLine(text, lang, carry, (kind, from, to) =>
       mark(marks, "rsi-tok-" + kind, tokenRange(source, offset, from, to)));
   }
@@ -395,17 +409,7 @@ export function createCodeHighlights() {
     const range = innerChange(text,other);
     if (range) mark(marks,"rsi-diff-" + side,tokenRange(source,offset,range.start,range.end));
   }
-  function scan(text:string, lang:string, carry:ChunkCarryState) {
-    // A skipped chunk cannot change state without a closing or opening delimiter.
-    if (carry.end ? !text.includes(carry.end) : !/\/\*|<!--|`|'''|"""/.test(text)) return;
-    for (let from = 0; from < text.length;) {
-      const newline = text.indexOf("\n",from);
-      const end = newline < 0 ? text.length : newline + 1;
-      if (end - from <= maxLineLength) tokenizeLine(text.slice(from,end),lang,carry);
-      from = end;
-    }
-  }
-  return {paint, compare, clear: () => releaseMarks(marks), scan};
+  return {paint, compare, clear: () => releaseMarks(marks), scan:scanCarry};
 }
 
 export function applyCssHighlights(targets: readonly HighlightTarget[], lang: string) {

@@ -392,8 +392,10 @@ When a supported code block enters the viewport, it uses the review
 tokenizer and colors without changing its text nodes. While the answer
 streams, only the unfinished line and new lines need highlighting. Unknown
 languages, lines over 1,000 UTF-16 code units and browsers without CSS Custom
-Highlights keep their literal text. Highlight ranges belong to the mounted
-block. Closing a file review or removing another block leaves them intact.
+Highlights keep their literal text. A long line still opens or closes a
+multiline comment or string for following lines. Inspect it once when
+its line break arrives. Highlight ranges belong to the mounted block.
+Closing a file review or removing another block leaves them intact.
 Pipe tables use column headers and delimiter alignment. Rows accept the same
 inline content as paragraphs. Tables with four or more columns scroll horizontally
 inside the message and can be reached by keyboard.

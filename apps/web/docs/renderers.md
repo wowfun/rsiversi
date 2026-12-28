@@ -963,8 +963,11 @@ and enforce the complete client composition contract:
     Reserve an unruled gutter
     wide enough for the last line number before and after expansion, so
     wrapped rows stay anchored as their syntax becomes visible. Direct jumps
-    scan skipped chunks only for multiline delimiter state. Visible code
-    emits ranges directly without building a separate token list. Find
+    scan skipped chunks only for multiline delimiter state. The [long
+    line rule](presentation.md) also applies to visible source, Markdown
+    and review rows. Delimiter state agrees across jumps and ordinary
+    scrolling. Visible code emits ranges directly without building a
+    separate token list. Find
     handles case-sensitive, whole-word and regex options. A Uint32Array holds
     at most 10,001 UTF-16 offset pairs, never more pairs than the file has
     code units. Scan up to that prefix and label larger sets 10,000+.

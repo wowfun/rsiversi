@@ -359,6 +359,16 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       [...CSS.highlights.get("rsi-tok-kw")].some(range=>range.startContainer.parentElement.closest("#source-1")),
     ]),[true,true,true]);
 
+    const longRows = await source.evaluate(() => {
+      const long = "x".repeat(1500);
+      window.showTestDocument(0,"long.ts",["/*",long+" */","const restored = 1;",long+" /*","const hidden = 2;","*/"].join("\n"));
+      const matches = kind => Array.from(CSS.highlights.get("rsi-tok-" + kind) ?? [])
+        .filter(range => range.startContainer.parentElement.closest("#source-0"))
+        .map(range => range.startContainer.parentElement.dataset.line);
+      return [matches("kw"),matches("cmt")];
+    });
+    assert.deepEqual(longRows,[["3"],["1","5","6"]]);
+
     const layout = await page.evaluate(() => {
       const line = "const value = '" + "a".repeat(56) + "';";
       const text = Array.from({length:512}, (_,i) => i === 411 ? "// nearest match" : line).join("\n")+"\n";
@@ -18858,6 +18868,18 @@ async function checkCodeFenceHighlights(page) {
       if (liveRemovals) throw Error("Retiring a pane invalidated the rendered layer once per range");
       other.remove();
       const retained = source(text).length;
+      const long = "x".repeat(1600);
+      const open = '```ts\n/*\n' + long + " *";
+      stream(open);
+      await paint();
+      const complete = open + "/\nconst restored = 1;\n" + long + " /*\nconst hidden = 2;\n*/";
+      stream(complete);
+      await paint();
+      const body = host.querySelector('pre code').firstChild;
+      const keywords = source(body).map(range => range.startOffset);
+      if (keywords.length !== 1 || keywords[0] !== body.data.indexOf("const restored")) {
+        throw Error("Long lines lost multiline comment boundaries in a streaming fence");
+      }
       render('Replaced');
       return { offscreen, growing, stable, counts, retained, split, released:source(text).length === 0 };
     } finally { host.remove(); }

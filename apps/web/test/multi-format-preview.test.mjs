@@ -488,6 +488,8 @@ test("jumping past source chunks preserves the same lexer state as painting each
     ["julia", ["'''doc\n", "ignored\n", "end'''\n"]],
     ["html", ["<a href='<!--'>\n", "<!-- hidden\n", "still hidden\n".repeat(64), "--><p>ok</p>\n"]],
     ["sql", ["select count(*) /* open\n", "close */ -- /* ignored\n"]],
+    ["ts", ["/*\n", "x".repeat(1500) + " */\n", "x".repeat(1500) + " /*\n", "end */\n"]],
+    ["python", ["x".repeat(1100) + ' = """doc\n', "x".repeat(1200) + '"""\n']],
   ]) {
     const skipped = {}, painted = {};
     for (const chunk of chunks) {
