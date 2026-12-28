@@ -11,9 +11,10 @@ is valid). A path, URL, upload receipt, or media type is not part of the referen
 `FileRead` separates streaming integrity verification from local path resolution;
 the latter is a location, not an access grant. `FilePublish` streams verbatim
 file chunks into immutable storage (at most 32 MiB per file and 2 GiB / 4,096
-distinct digests per store) and returns a validated `FileRef`. Publication options
-check the same portable leaf name before accepting the stream. Implementations may share a
-publisher's immutable namespace without copying objects into another store.
+distinct digests per store) and returns a validated `FileRef`. `FilePublishOptions`
+admits the portable leaf name on construction or deserialization. Publishing
+moves that name into the reference without another scan. Implementations may
+share a publisher's immutable namespace without copying objects into another store.
 
 `StoredMedia` intentionally redacts byte contents from Debug output. Backends
 must verify that bytes match the reference identity before returning them.

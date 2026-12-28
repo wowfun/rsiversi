@@ -9,7 +9,9 @@ Import accepts the bounded options-and-source frame defined by the [family contr
 owns raster decoding, canonicalization, digest calculation and publication.
 `media/publish-file/1` accepts a bounded options-and-verbatim-file frame (at most
 32 MiB file bytes plus 1 KiB options) or streams 64 KiB chunks directly through
-`FilePublish`, returning the published `FileRef`.
+`FilePublish`, returning the published `FileRef`. Both framed and streaming
+metadata must produce [validated publication options](../protocol/README.md)
+before the Host hands a payload to a publisher.
 The client reserves the exact frame length on the Data lane before copying the
 source into the outgoing frame. The frame keeps that reservation through dispatch.
 Read accepts an exact canonical `MediaRef` and returns that metadata plus the

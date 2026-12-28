@@ -303,7 +303,7 @@ fn create_staging_file(staging_dir: &native::Directory) -> Result<(PathBuf, File
 
 struct StagingSink {
     upload: Option<Upload>,
-    name: String,
+    options: FilePublishOptions,
     declared_bytes: Option<u64>,
     written: u64,
 }
@@ -392,13 +392,13 @@ impl Upload {
 
     fn publish(
         mut self,
-        name: String,
+        options: FilePublishOptions,
         written: u64,
         mut sync: impl FnMut(&native::Directory) -> std::io::Result<()>,
     ) -> Result<FileRef> {
         let digest = std::mem::take(&mut self.digest).chain_update(&self.buffer);
         let id = MediaId::new(hex::encode(digest.finalize()))?;
-        let file_ref = FileRef::new(id, name, written)?;
+        let file_ref = FileRef::from_upload(id, options, written)?;
         let (directory, shard) = if self.file.is_none()
             && let Some((shard, Some(directory))) = self.store.directories(&file_ref)?
             && self
@@ -428,7 +428,6 @@ impl FilePublish for LocalAttachmentWriter {
         options: FilePublishOptions,
         declared_bytes: Option<u64>,
     ) -> Result<Box<dyn FilePublishSink>> {
-        options.validate()?;
         if let Some(len) = declared_bytes {
             if len > MAXIMUM_FILE_ATTACHMENT_BYTES {
                 return Err(MediaError::InvalidInput(
@@ -443,7 +442,7 @@ impl FilePublish for LocalAttachmentWriter {
         }
         Ok(Box::new(StagingSink {
             upload: Some(Upload::start(&self.store, declared_bytes)?),
-            name: options.name,
+            options,
             declared_bytes,
             written: 0,
         }))
@@ -509,7 +508,7 @@ impl FilePublishSink for StagingSink {
     async fn finish(self: Box<Self>) -> Result<FileRef> {
         let Self {
             upload,
-            name,
+            options,
             declared_bytes,
             written,
         } = *self;
@@ -522,7 +521,7 @@ impl FilePublishSink for StagingSink {
         let permit = upload.io_slot().await;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            upload.publish(name, written, native::Directory::sync_all)
+            upload.publish(options, written, native::Directory::sync_all)
         })
         .await
         .map_err(|_| super::publication_unknown())?
@@ -690,12 +689,7 @@ mod tests {
 
     async fn start(writer: &LocalAttachmentWriter) -> Box<dyn FilePublishSink> {
         writer
-            .begin_publish(
-                FilePublishOptions {
-                    name: "test.bin".into(),
-                },
-                None,
-            )
+            .begin_publish(FilePublishOptions::new("test.bin").unwrap(), None)
             .await
             .unwrap()
     }
@@ -788,12 +782,7 @@ mod tests {
         ] {
             let data = vec![7; len];
             let reference = writer
-                .publish_bytes(
-                    FilePublishOptions {
-                        name: "test.bin".into(),
-                    },
-                    &data,
-                )
+                .publish_bytes(FilePublishOptions::new("test.bin").unwrap(), &data)
                 .await
                 .unwrap();
             assert_eq!(reference.id().as_str(), hex::encode(Sha256::digest(data)));
@@ -853,12 +842,7 @@ mod tests {
         assert!(!orphan.try_exists().unwrap());
         let writer = LocalAttachmentWriter::open(root).await.unwrap();
         let sink = writer
-            .begin_publish(
-                FilePublishOptions {
-                    name: "a.txt".into(),
-                },
-                None,
-            )
+            .begin_publish(FilePublishOptions::new("a.txt").unwrap(), None)
             .await
             .unwrap();
         drop(sink);
@@ -878,7 +862,7 @@ mod tests {
         let reader = LocalAttachmentReader::open(saved).await.unwrap();
         for name in ["a.txt", "b.txt"] {
             let file = writer
-                .publish_bytes(FilePublishOptions { name: name.into() }, b"reopen")
+                .publish_bytes(FilePublishOptions::new(name).unwrap(), b"reopen")
                 .await
                 .unwrap();
             reader.verify(&file).await.unwrap();
@@ -900,12 +884,7 @@ mod tests {
         let writer = LocalAttachmentWriter::open(root).await.unwrap();
         std::fs::hard_link(&other, staging.join(PUBLISH_LOCK_NAME)).unwrap();
         let result = writer
-            .publish_bytes(
-                FilePublishOptions {
-                    name: "a.txt".into(),
-                },
-                b"data",
-            )
+            .publish_bytes(FilePublishOptions::new("a.txt").unwrap(), b"data")
             .await;
         assert!(result.is_err());
         assert_eq!(std::fs::read(other).unwrap(), b"original");
@@ -917,12 +896,7 @@ mod tests {
         let root = temp.path().join("attachments");
         let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
         let mut sink = writer
-            .begin_publish(
-                FilePublishOptions {
-                    name: "kept.txt".into(),
-                },
-                Some(4),
-            )
+            .begin_publish(FilePublishOptions::new("kept.txt").unwrap(), Some(4))
             .await
             .unwrap();
         sink.write_chunk(b"kept").await.unwrap();
@@ -939,7 +913,7 @@ mod tests {
         let root = temp.path().join("attachments");
         let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
         let reader = LocalAttachmentReader::open(root).await.unwrap();
-        let options = |name: &str| FilePublishOptions { name: name.into() };
+        let options = |name: &str| FilePublishOptions::new(name).unwrap();
         let original = writer
             .publish_bytes(options("one.txt"), b"one")
             .await
@@ -972,7 +946,7 @@ mod tests {
         .unwrap();
         let reader = LocalAttachmentReader::open(root.clone()).await.unwrap();
         let data = vec![57; WRITE_COALESCE_BYTES];
-        let options = |name: &str| FilePublishOptions { name: name.into() };
+        let options = |name: &str| FilePublishOptions::new(name).unwrap();
         let file = writer.publish_bytes(options("a"), &data).await.unwrap();
         assert_eq!(writer.store.flush_tasks.swap(0, Ordering::Relaxed), 1);
 
@@ -995,12 +969,7 @@ mod tests {
         let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
         let reader = LocalAttachmentReader::open(root).await.unwrap();
         let original = writer
-            .publish_bytes(
-                FilePublishOptions {
-                    name: "one.txt".into(),
-                },
-                b"one",
-            )
+            .publish_bytes(FilePublishOptions::new("one.txt").unwrap(), b"one")
             .await
             .unwrap();
         let path = reader.local_path(&original).unwrap();
@@ -1008,23 +977,13 @@ mod tests {
             std::fs::hard_link(&path, path.with_file_name(n.to_string())).unwrap();
         }
         let retry = writer
-            .publish_bytes(
-                FilePublishOptions {
-                    name: "one.txt".into(),
-                },
-                b"one",
-            )
+            .publish_bytes(FilePublishOptions::new("one.txt").unwrap(), b"one")
             .await
             .unwrap();
         assert_eq!(retry, original);
         assert!(matches!(
             writer
-                .publish_bytes(
-                    FilePublishOptions {
-                        name: "overflow.txt".into()
-                    },
-                    b"one"
-                )
+                .publish_bytes(FilePublishOptions::new("overflow.txt").unwrap(), b"one")
                 .await,
             Err(MediaError::AdmissionFull(_))
         ));
@@ -1049,7 +1008,7 @@ mod tests {
         let shard = files.join(&id[..2]);
         let digest = shard.join(&id);
         assert!(matches!(
-            upload().publish("proof.txt".into(), 4, |_| {
+            upload().publish(FilePublishOptions::new("proof.txt").unwrap(), 4, |_| {
                 Err(std::io::Error::other("injected directory sync failure"))
             }),
             Err(MediaError::Api(rsi_api_protocol::ApiError::OutcomeUnknown))
@@ -1062,7 +1021,7 @@ mod tests {
             .open_lock_file(Path::new(PUBLISH_LOCK_NAME))
             .unwrap();
         let retried = upload()
-            .publish("proof.txt".into(), 4, |dir| {
+            .publish(FilePublishOptions::new("proof.txt").unwrap(), 4, |dir| {
                 let _quota = writer
                     .store
                     .quota
@@ -1111,9 +1070,7 @@ mod tests {
         );
         let interrupted = std::fs::read(&marker).unwrap();
         assert_eq!(interrupted.len(), 8);
-        let options = FilePublishOptions {
-            name: "b.txt".into(),
-        };
+        let options = FilePublishOptions::new("b.txt").unwrap();
         let bytes = peer.publish_bytes(options.clone(), b"b").await.unwrap();
         let published = std::fs::read(&marker).unwrap();
         assert_ne!(published, interrupted);
@@ -1160,9 +1117,7 @@ mod tests {
         let payload_one = vec![0x5a_u8; 120 * 1024];
         let mut sink = writer_a
             .begin_publish(
-                FilePublishOptions {
-                    name: "alpha.bin".into(),
-                },
+                FilePublishOptions::new("alpha.bin").unwrap(),
                 Some(payload_one.len() as u64),
             )
             .await
@@ -1182,12 +1137,7 @@ mod tests {
 
         // 2. Second alias for the same digest from a SEPARATE writer instance links to the SAME physical inode!
         let ref_beta = writer_b
-            .publish_bytes(
-                FilePublishOptions {
-                    name: "beta.bin".into(),
-                },
-                &payload_one,
-            )
+            .publish_bytes(FilePublishOptions::new("beta.bin").unwrap(), &payload_one)
             .await
             .unwrap();
         assert_eq!(ref_alpha.id(), ref_beta.id());
@@ -1207,18 +1157,14 @@ mod tests {
         let p3 = vec![0x22_u8; 70 * 1024];
         let mut s2 = writer_a
             .begin_publish(
-                FilePublishOptions {
-                    name: "race1.bin".into(),
-                },
+                FilePublishOptions::new("race1.bin").unwrap(),
                 Some(p2.len() as u64),
             )
             .await
             .unwrap();
         let mut s3 = writer_b
             .begin_publish(
-                FilePublishOptions {
-                    name: "race2.bin".into(),
-                },
+                FilePublishOptions::new("race2.bin").unwrap(),
                 Some(p3.len() as u64),
             )
             .await
@@ -1247,12 +1193,7 @@ mod tests {
         .await
         .unwrap();
         let third = reopened
-            .publish_bytes(
-                FilePublishOptions {
-                    name: "tiny.bin".into(),
-                },
-                b"1",
-            )
+            .publish_bytes(FilePublishOptions::new("tiny.bin").unwrap(), b"1")
             .await;
         assert!(matches!(third, Err(MediaError::AdmissionFull(_))));
     }

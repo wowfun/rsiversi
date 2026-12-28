@@ -122,7 +122,6 @@ pub(crate) fn publish_file_frame(
     source: &[u8],
     options: &FilePublishOptions,
 ) -> rsi_media_protocol::Result<RetainedBytes> {
-    options.validate()?;
     let max_file = usize::try_from(MAXIMUM_FILE_ATTACHMENT_BYTES).expect("32 MiB");
     if source.len() > max_file {
         return Err(MediaError::InvalidInput(
@@ -131,7 +130,7 @@ pub(crate) fn publish_file_frame(
     }
     let header = serde_json::to_vec(options)
         .map_err(|_| MediaError::InvalidInput("invalid file publish options".into()))?;
-    if header.is_empty() || header.len() > 1022 {
+    if header.len() > 1022 {
         return Err(MediaError::InvalidInput(
             "file publish options exceed 1 KiB".into(),
         ));
@@ -169,7 +168,6 @@ pub(crate) fn parse_publish_file(
     }
     let options: FilePublishOptions =
         serde_json::from_slice(&frame[2..length + 2]).map_err(|_| invalid())?;
-    options.validate().map_err(|_| invalid())?;
     Ok((payload, options))
 }
 #[derive(Deserialize, Serialize)]

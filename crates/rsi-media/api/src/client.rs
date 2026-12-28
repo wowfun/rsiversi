@@ -121,7 +121,6 @@ impl FilePublish for MediaClient {
         options: FilePublishOptions,
         declared_bytes: Option<u64>,
     ) -> rsi_media_protocol::Result<Box<dyn FilePublishSink>> {
-        options.validate()?;
         if declared_bytes.is_some_and(|d| d > MAXIMUM_FILE_ATTACHMENT_BYTES) {
             return Err(MediaError::InvalidInput(
                 "verbatim file exceeds 32 MiB maximum".into(),
@@ -147,7 +146,7 @@ impl FilePublish for MediaClient {
             Ok(ApiOutput::Reply(message)) if message.binary.is_none() => {
                 let reference: FileRef = serde_json::from_slice(message.json.as_bytes())
                     .map_err(|_| MediaError::Api(ApiError::OutcomeUnknown))?;
-                if reference.bytes() != bytes.len() as u64 || reference.name() != options.name {
+                if reference.bytes() != bytes.len() as u64 || reference.name() != options.name() {
                     return Err(MediaError::Api(ApiError::OutcomeUnknown));
                 }
                 Ok(reference)

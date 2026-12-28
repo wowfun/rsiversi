@@ -169,12 +169,7 @@ async fn file_fixture(fixture: &Fixture) -> (rsi_media_protocol::FileRef, std::p
     let root = fixture.paths.data().join("attachments");
     let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
     let file = writer
-        .publish_bytes(
-            FilePublishOptions {
-                name: "context.txt".into(),
-            },
-            &[],
-        )
+        .publish_bytes(FilePublishOptions::new("context.txt").unwrap(), &[])
         .await
         .unwrap();
     let reader = LocalAttachmentReader::open(root).await.unwrap();

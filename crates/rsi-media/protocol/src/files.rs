@@ -32,14 +32,21 @@ impl<'de> Deserialize<'de> for FileRef {
 impl FileRef {
     /// Checks external metadata without granting access or verifying file bytes.
     pub fn new(id: MediaId, name: impl Into<String>, bytes: u64) -> Result<Self> {
-        let name = name.into();
-        validate_file_name(&name)?;
+        Self::from_upload(id, FilePublishOptions::new(name)?, bytes)
+    }
+
+    /// Completes a publication using its admitted portable leaf name.
+    pub fn from_upload(id: MediaId, options: FilePublishOptions, bytes: u64) -> Result<Self> {
         if bytes > (1_u64 << 53) - 1 {
             return Err(MediaError::InvalidInput(
                 "invalid verbatim file reference".into(),
             ));
         }
-        Ok(Self { id, name, bytes })
+        Ok(Self {
+            id,
+            name: options.name,
+            bytes,
+        })
     }
 
     /// SHA-256 of the exact stored bytes.
@@ -56,20 +63,20 @@ impl FileRef {
     }
 }
 
-fn validate_file_name(name: &str) -> Result<()> {
+fn checked_file_name(name: String) -> Result<String> {
     if name.is_empty()
         || name.len() > 255
         || name.ends_with(['.', ' '])
         || name
             .chars()
             .any(|c| c <= '\u{1f}' || c == '\u{7f}' || "<>:\"/\\|?*".contains(c))
-        || reserved_name(name)
+        || reserved_name(&name)
     {
         return Err(MediaError::InvalidInput(
             "invalid verbatim file reference".into(),
         ));
     }
-    Ok(())
+    Ok(name)
 }
 
 fn reserved_name(name: &str) -> bool {
@@ -101,14 +108,27 @@ pub const MAXIMUM_FILE_ATTACHMENT_OBJECTS: usize = 4_096;
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FilePublishOptions {
-    /// Portable leaf filename for display and storage.
-    pub name: String,
+    #[serde(deserialize_with = "deserialize_file_name")]
+    name: String,
+}
+
+fn deserialize_file_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    checked_file_name(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
 }
 
 impl FilePublishOptions {
-    /// Validates options and ensures `name` satisfies [`FileRef`] portable leaf rules.
-    pub fn validate(&self) -> Result<()> {
-        validate_file_name(&self.name)
+    /// Admits a portable leaf filename for display and storage.
+    pub fn new(name: impl Into<String>) -> Result<Self> {
+        Ok(Self {
+            name: checked_file_name(name.into())?,
+        })
+    }
+
+    /// The admitted leaf name.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 }
 

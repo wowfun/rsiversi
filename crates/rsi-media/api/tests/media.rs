@@ -456,12 +456,7 @@ async fn publish_file_quotas_and_cleanup() {
     // 1. Mid-stream abort/drop leaves zero `.tmp` residue and zero reserved bytes.
     {
         let mut aborted_sink = writer
-            .begin_publish(
-                FilePublishOptions {
-                    name: "partial.bin".into(),
-                },
-                None,
-            )
+            .begin_publish(FilePublishOptions::new("partial.bin").unwrap(), None)
             .await
             .unwrap();
         aborted_sink
@@ -496,9 +491,7 @@ async fn publish_file_quotas_and_cleanup() {
     assert!(matches!(
         writer
             .begin_publish(
-                FilePublishOptions {
-                    name: "too_large.bin".into(),
-                },
+                FilePublishOptions::new("too_large.bin").unwrap(),
                 Some(rsi_media_protocol::MAXIMUM_FILE_ATTACHMENT_BYTES + 1),
             )
             .await,
@@ -508,12 +501,7 @@ async fn publish_file_quotas_and_cleanup() {
     // Publish object #1 (150 KiB across multiple 64 KiB chunks) via MediaClient (`media/publish-file/1`).
     let payload_one = vec![1_u8; 150 * 1024];
     let ref_one = client
-        .publish_bytes(
-            FilePublishOptions {
-                name: "report.pdf".into(),
-            },
-            &payload_one,
-        )
+        .publish_bytes(FilePublishOptions::new("report.pdf").unwrap(), &payload_one)
         .await
         .unwrap();
     assert_eq!(ref_one.bytes(), payload_one.len() as u64);
@@ -525,9 +513,7 @@ async fn publish_file_quotas_and_cleanup() {
     assert!(matches!(
         client
             .publish_bytes(
-                FilePublishOptions {
-                    name: "overflow.bin".into(),
-                },
+                FilePublishOptions::new("overflow.bin").unwrap(),
                 &too_big_for_store,
             )
             .await,
@@ -537,12 +523,7 @@ async fn publish_file_quotas_and_cleanup() {
     // Publish object #2 (50 KiB -> total 200 KiB <= 256 KiB, objects = 2).
     let payload_two = vec![3_u8; 50 * 1024];
     let ref_two = client
-        .publish_bytes(
-            FilePublishOptions {
-                name: "notes.txt".into(),
-            },
-            &payload_two,
-        )
+        .publish_bytes(FilePublishOptions::new("notes.txt").unwrap(), &payload_two)
         .await
         .unwrap();
     reader.verify(&ref_two).await.unwrap();
@@ -550,9 +531,7 @@ async fn publish_file_quotas_and_cleanup() {
     // Re-publishing identical bytes under a new filename alias succeeds idempotently without consuming a 3rd object slot!
     let ref_one_alias = client
         .publish_bytes(
-            FilePublishOptions {
-                name: "report-copy.pdf".into(),
-            },
+            FilePublishOptions::new("report-copy.pdf").unwrap(),
             &payload_one,
         )
         .await
@@ -564,9 +543,7 @@ async fn publish_file_quotas_and_cleanup() {
     assert!(matches!(
         client
             .publish_bytes(
-                FilePublishOptions {
-                    name: "third.txt".into(),
-                },
+                FilePublishOptions::new("third.txt").unwrap(),
                 b"distinct third digest",
             )
             .await,

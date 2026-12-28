@@ -164,9 +164,7 @@ impl StreamingUploadHandler for HttpFileUploadHandler {
         metadata: StreamingUploadMetadata,
         output: FiniteResponseCapacity,
     ) -> rsi_api_protocol::Result<Box<dyn StreamingUploadSink>> {
-        let options = FilePublishOptions {
-            name: metadata.file_name,
-        };
+        let options = FilePublishOptions::new(metadata.file_name).map_err(map_streaming_error)?;
         let sink = self
             .files
             .begin_publish(options, metadata.content_length)
