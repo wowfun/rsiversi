@@ -860,8 +860,7 @@ export function createModelsSettingsController(
       const keyLabelEl = doc.createElement("label");
       keyLabelEl.textContent = t("settings.models.apiKey");
       keyHeading.append(keyLabelEl);
-      const keyHelpText = () => t("settings.models.keyHelp", {slot: d.slot});
-      const keyHelp = appendModelHelp(keyHeading, "rsi-prov-key-help", t("settings.models.authHelp"), keyHelpText());
+      const keyHelp = appendModelHelp(keyHeading, "rsi-prov-key-help", t("settings.models.authHelp"), "");
 
       const keyControlHost = doc.createElement("div");
       const keyHintEl = doc.createElement("p");
@@ -1080,6 +1079,11 @@ export function createModelsSettingsController(
       };
 
       const readKey = () => {
+        if (!slotError.hidden) {
+          if (!isCustomAdd) advFold.setOpen(true);
+          slotInput.focus();
+          return;
+        }
         const key = providerKey(secretInput.value);
         if (key === undefined) {
           d.keyRevealed = false;
@@ -1091,7 +1095,7 @@ export function createModelsSettingsController(
       };
 
       const checkKey = () => {
-        if (coveredByPage() || d.lookup) return;
+        if (!slotError.hidden || coveredByPage() || d.lookup) return;
         const lookup: NonNullable<ProviderEditorDraft["lookup"]> = {controller:new AbortController()};
         d.lookup = lookup;
         void controller.setup.readCredentialStatus(d.provider, d.slot, lookup.controller.signal).then(status => {
@@ -1161,12 +1165,27 @@ export function createModelsSettingsController(
       slotInput.value = d.slot;
       slotInput.placeholder = "default";
       slotInput.disabled = busy;
+      const slotField = makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput);
+      const slotError = doc.createElement("p");
+      slotError.id = "rsi-prov-slot-error";
+      slotError.className = "rsi-models-error";
+      slotError.setAttribute("role", "alert");
+      slotError.textContent = t("settings.models.slotInvalid");
+      slotInput.setAttribute("aria-errormessage", slotError.id);
+      slotField.append(slotError);
+      const syncSlot = () => {
+        slotError.hidden = /^[A-Za-z0-9._-]{1,256}$/.test(d.slot);
+        if (slotError.hidden) slotInput.removeAttribute("aria-invalid");
+        else slotInput.setAttribute("aria-invalid", "true");
+        keyHelp.textContent = slotError.hidden ? t("settings.models.keyHelp", {slot:d.slot}) : slotError.textContent;
+      };
+      syncSlot();
       slotInput.addEventListener("input", () => {
         abortDiscovery();
         const nextSlot = slotInput.value.trim() || "default";
         if (nextSlot !== d.slot) {
           d.slot = nextSlot;
-          keyHelp.textContent = keyHelpText();
+          syncSlot();
           d.pendingKeyRemoval = false;
           if (!secretInput.value) d.keyEditMode = "readOnly";
           forgetKeyLookup(d);
@@ -1230,7 +1249,7 @@ export function createModelsSettingsController(
         pair1.className = "rsi-models-field-pair";
         pair1.append(
           makeField(doc, "rsi-prov-deployment", t("settings.models.customRoute"), depInput),
-          makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput),
+          slotField,
         );
         const pair2 = doc.createElement("div");
         pair2.className = "rsi-models-field-pair";
@@ -1473,7 +1492,7 @@ export function createModelsSettingsController(
           idPair.className = "rsi-models-field-pair";
           idPair.append(
             makeField(doc, "rsi-prov-deployment", t("settings.models.deploymentName"), depInput),
-            makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput),
+            slotField,
           );
           advFold.body.append(idPair);
         } else {
@@ -1483,10 +1502,7 @@ export function createModelsSettingsController(
             makeField(doc, "rsi-prov-family", t("settings.models.family"), makeFamilySelect()),
             makeField(doc, "rsi-prov-deployment", t("settings.models.deploymentName"), depInput),
           );
-          advFold.body.append(
-            idPair,
-            makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput),
-          );
+          advFold.body.append(idPair, slotField);
         }
       }
 

@@ -347,6 +347,14 @@ test("the first Models editor shares the pending page status read and leaves fai
   assert.match(panel.querySelector("#rsi-prov-secret").placeholder,/MY_KEY/);
   assert.ok(!discovery().hidden);
   assert.deepEqual(checks,[address,[{provider:"deepseek",slot:"personal"}]]);
+  for (const name of ["invalid/slot", "密码", "x".repeat(257)]) changeSlot(name);
+  assert.equal(checks.length, 2);
+  const longest = "A_.-" + "x".repeat(252);
+  changeSlot(" " + longest + " ");
+  assert.deepEqual(checks.at(-1), [{provider:"deepseek",slot:longest}]);
+  changeSlot("  ");
+  assert.equal(panel.querySelector("#rsi-prov-slot").value, "default");
+  assert.equal(checks.length, 3);
   changeSlot("other");
   assert.ok(discovery().hidden);
   assert.doesNotMatch(panel.querySelector("#rsi-prov-secret").placeholder,/MY_KEY|HOST_KEY|DEEPSEEK_API_KEY/);

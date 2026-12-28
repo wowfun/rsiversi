@@ -11536,8 +11536,27 @@ async function checkProviderLifetime(context, origin, locale) {
     const slot=page.locator("#rsi-prov-slot");
     const keyHint=page.locator('[data-section="provider-editor"] .rsi-models-field').first().locator("p");
     const checks=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("provider-credentials/status/3")).length);
+    const requests = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(({path}) => /providers\/(discover|replace)|provider-credentials\/(set|unset)/.test(path)).length);
     const before=await checks();
+    const priorRequests = await requests();
+    await page.locator('[data-action="replace-credential"]').click();
+    await secret.fill("fixture-only");
+    for (const [action, invalid] of [["discover-models", "personal key"], ["save-provider", "x".repeat(257)]]) {
+      await slot.fill(invalid);
+      await advBtn.click();
+      await page.locator(`[data-action="${action}"]`).click();
+      assert.equal(await checks(), before);
+      assert.equal(await requests(), priorRequests);
+      assert.equal(await slot.inputValue(), invalid);
+      assert.equal(await secret.inputValue(), "fixture-only");
+      assert(await slot.evaluate(input => input === document.activeElement &&
+        input.getAttribute("aria-invalid") === "true" &&
+        document.getElementById(input.getAttribute("aria-errormessage"))?.checkVisibility()));
+    }
+    await secret.clear();
     await slot.fill("test-env");
+    assert.equal(await slot.getAttribute("aria-invalid"), null);
     const initial=await page.locator("#rsi-settings-panel").evaluateHandle(panel=>Array.from(panel.querySelectorAll("*")));
     await slot.press("Tab");
     await keyHint.filter({hasText:"TEST_KEY_VARIABLE"}).waitFor();
@@ -11568,9 +11587,6 @@ async function checkProviderLifetime(context, origin, locale) {
     const mask = page.locator(".rsi-models-key-display-value");
     const savedMask = await mask.textContent();
     const replace = page.locator('[data-action="replace-credential"]');
-    const requests = () => page.evaluate(() => window.__E2E__.rpcLog
-      .filter(({path}) => /providers\/(discover|replace)|provider-credentials\/(set|unset)/.test(path)).length);
-    const priorRequests = await requests();
     await replace.click();
     for (const [action, paste] of [["discover-models", "API_KEY=fixture"], ["save-provider", '"fixture"']]) {
       await secret.fill(paste);

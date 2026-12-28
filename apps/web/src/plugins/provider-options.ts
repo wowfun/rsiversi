@@ -915,21 +915,18 @@ export function createFoldSection(
   body.hidden = !open;
 
   const setOpen = (next: boolean) => {
-    if (!collapsible) return;
+    if (!collapsible || next === open) return;
     open = next;
     body.hidden = !open;
     toggleBtn?.setAttribute("aria-expanded", String(open));
     if (chevronHost) {
       chevronHost.replaceChildren(icon(doc, open ? "chevron-down" : "chevron-right"));
     }
+    opts.onToggle?.(open);
   };
 
   if (toggleBtn) {
-    toggleBtn.addEventListener("click", () => {
-      const next = !open;
-      setOpen(next);
-      opts.onToggle?.(next);
-    }, signal ? { signal } : undefined);
+    toggleBtn.addEventListener("click", () => setOpen(!open), signal ? { signal } : undefined);
   }
 
   section.append(head, notice, body);

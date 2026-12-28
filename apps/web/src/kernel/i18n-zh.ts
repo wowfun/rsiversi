@@ -1743,6 +1743,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "settings.models.responses": "OpenAI Responses",
     "settings.models.path": "请求路径",
     "settings.models.slot": "密钥名称",
+    "settings.models.slotInvalid": "密钥名称最多 256 个字符，只能使用英文字母、数字、点、下划线或连字符。",
     "settings.models.apiKey": "API 密钥",
     "settings.models.saveKey": "保存密钥",
     "settings.models.clearKey": "清除 API 密钥",

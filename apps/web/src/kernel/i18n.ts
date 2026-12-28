@@ -1748,6 +1748,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "settings.models.responses": "OpenAI Responses",
     "settings.models.path": "Completions path",
     "settings.models.slot": "Key name",
+    "settings.models.slotInvalid": "Use up to 256 ASCII letters, digits, dots, underscores or hyphens.",
     "settings.models.apiKey": "API key",
     "settings.models.saveKey": "Save Key",
     "settings.models.clearKey": "Clear API key",

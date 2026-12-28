@@ -2867,7 +2867,11 @@ Every provider editor names the key slot it will use inside Advanced settings
 (or beside the custom Provider ID). The field trims outer whitespace and an
 empty name selects `default`. Status, key storage, staged key removal, model
 discovery and the saved provider all use that same name. Typing changes the
-displayed status immediately. Leaving the field checks an unknown name once.
+displayed status immediately. Report an invalid [credential slot](../../../crates/rsi-credentials/protocol/README.md)
+at the name field without truncating the draft or requesting its status.
+Discovery and Save return focus to that field, opening Advanced settings
+when necessary, and keep the unsaved key. Leaving the field checks an
+unknown valid name once.
 The API key and reasoning level labels have separate help buttons. Keep
 their 44px touch areas clear of the inputs and switches around them. Hover
 or keyboard focus previews the explanation. Activating the button keeps
