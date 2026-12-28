@@ -389,7 +389,7 @@ async fn index_and_select_observed(
         },
     )
     .unwrap();
-    let batch = owner.batch(&source, 0, stop).await.unwrap();
+    let batch = owner.batch(&source.identity, 0, stop).await.unwrap();
     assert_eq!(
         (batch.through, batch.horizon, batch.has_more),
         (17, 18, true)
@@ -580,7 +580,7 @@ async fn catalog_case(case: CatalogCase) {
                 .coverage(source_key.clone(), source.identity.clone(), stop.clone())
                 .await
                 .unwrap();
-            let batch = owner.batch(&source, 0, &stop).await.unwrap();
+            let batch = owner.batch(&source.identity, 0, &stop).await.unwrap();
             owner
                 .cache
                 .advance(source_key.clone(), previous, batch, stop.clone())
@@ -926,12 +926,9 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     // last match, so revalidate the terminal frame as well.
     for before_count in [false, true] {
         let protection = CancellationToken::new();
-        let publication = crate::stream::Publication::new(vec![source::Source {
-            identity: matches[0].hit.source.clone(),
-            coordinates: coordinates.clone(),
-            through: 1,
-            protection: Some(protection.clone()),
-        }]);
+        let mut publication = crate::stream::Publication::default();
+        publication.admit(0, &coordinates, None);
+        publication.admit(1, &coordinates, Some(protection.clone()));
         let page = Reply::Matches {
             progress: QueryProgress {
                 visible_sources: 1,
@@ -1259,14 +1256,15 @@ async fn assert_partial_metadata_reuse(
     );
     assert_eq!(visible.progress().visible_sources, 1000);
     assert_eq!(visible.progress().pending_sources, 0);
-    for ((_, status), owner) in visible.sources.iter().zip(&visible.owners) {
+    let native = owner.native_meta.lock().unwrap();
+    for (_, status) in &visible.sources {
         let (ConversationIdentity::Native(id), ReferenceSource::Native { binding }) =
-            (&status.scope.conversation, &owner.identity)
+            (&status.scope.conversation, &status.coverage.source)
         else {
             panic!("native fixture");
         };
         assert_eq!(&binding.session_id, id);
-        assert_eq!(status.coverage.source, owner.identity);
+        assert_eq!(binding.header_sha256, native[id].header_sha256);
     }
 }
 

@@ -213,7 +213,13 @@ admission, session protection leases, and live external ACP listings on every re
 Take references to matching metadata in catalog order and release the metadata
 lock before any workspace, source or grant call. Refresh stale or evicted
 entries through the same ordered Store batch used by cold reads.
-Every request rechecks all retained source permissions before publishing its snapshot.
+A visible row owns its validated identity through coverage. Reuse an indexed
+native binding only when both the Session ID and Header fingerprint match.
+The row supplies that same identity to indexing. Publication keeps one
+representative coordinate for each admitted execution location and each
+protected row's revocation token. Every request rechecks these permissions
+before publishing its snapshot, including the terminal count. A reset also
+checks them before deleting derived data.
 The indexing batch skips sources whose refreshed horizon has no pending work.
 It rotates among pending sources and skips failed sources until a fresh pass;
 every request still refreshes horizons and checks current source authority.

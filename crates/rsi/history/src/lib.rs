@@ -223,7 +223,9 @@ impl ProductHistorySearch {
                     .cache
                     .prepare_advance(scope.clone(), source.identity.clone(), stop.clone())
                     .await?;
-                let batch = self.batch(&source, coverage.indexed_through, stop).await?;
+                let batch = self
+                    .batch(&source.identity, coverage.indexed_through, stop)
+                    .await?;
                 self.cache
                     .advance(key, coverage, batch, stop.clone())
                     .await?

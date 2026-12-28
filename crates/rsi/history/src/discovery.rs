@@ -2,9 +2,11 @@ use super::{
     ApiError, CancellationToken, HistoryAuthority, ProductHistorySearch, Reply, Request, Result,
     Scope, cache, check, invalid, source,
 };
-use crate::authority::Principal;
+use crate::{authority::Principal, stream::Publication};
 use rsi_acp_protocol::observation::{ConversationId, MAX_OBSERVATION_HEADS, ObservationHead};
-use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceSource, SessionId};
+use rsi_agent_session_protocol::{
+    MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceBinding, ReferenceSource, SessionId,
+};
 use rsi_agent_store_protocol::{
     MAXIMUM_ACCESS_SESSIONS, MAXIMUM_STORE_WINDOW_FACTS, Result as StoreResult, StoreError,
     StoreHistorySource, StoreHistorySourcePage, StoreHistoryWindow,
@@ -149,7 +151,7 @@ fn selected_native_sources(
 }
 
 struct Visibility {
-    owners: Vec<source::Source>,
+    publication: Publication,
     sources: Vec<(String, SourceCoverage)>,
     metadata_unavailable: bool,
 }
@@ -341,7 +343,7 @@ impl ProductHistorySearch {
             .await?;
         // The catalog already yields key order. Keep owners and coverage in the same pass.
         let unavailable: std::collections::BTreeSet<_> = unavailable.iter().collect();
-        let mut owners = Vec::with_capacity(known.len());
+        let mut publication = Publication::default();
         let mut keyed_coverage = Vec::with_capacity(known.len());
         for (i, (key, scope, cached)) in known.into_iter().enumerate() {
             check(stop)?;
@@ -352,7 +354,7 @@ impl ProductHistorySearch {
             else {
                 continue;
             };
-            let (source, label) = match &scope.conversation {
+            let (mut coverage, through, label, protection) = match &scope.conversation {
                 ConversationIdentity::Native(id) => {
                     let Some(meta) = metadata
                         .warm
@@ -362,12 +364,26 @@ impl ProductHistorySearch {
                     else {
                         continue;
                     };
-                    let Some(source) =
-                        visible_source(self.admit_cached_native_meta(access, workspace, id, meta))?
+                    let Some(protection) =
+                        visible_source(self.admit_cached_native_meta(access, workspace, meta))?
                     else {
                         continue;
                     };
-                    (source, meta.label.clone())
+                    let coverage = cached
+                        .filter(|cov| matches!(&cov.source, ReferenceSource::Native { binding }
+                            if binding.session_id == *id && binding.header_sha256 == meta.header_sha256))
+                        .unwrap_or_else(|| cache::initial(ReferenceSource::Native {
+                            binding: ReferenceBinding {
+                                session_id: id.clone(),
+                                header_sha256: meta.header_sha256.clone(),
+                            },
+                        }));
+                    (
+                        coverage,
+                        meta.durable_fact_seq,
+                        meta.label.clone(),
+                        protection,
+                    )
                 }
                 ConversationIdentity::External(id) => {
                     let Some(head) = metadata.heads.get(id) else {
@@ -382,27 +398,26 @@ impl ProductHistorySearch {
                         continue;
                     }
                     let label = source::format_coordinates_label(&source.coordinates);
-                    (source, label)
+                    let coverage = cached
+                        .filter(|cov| cov.source == source.identity)
+                        .unwrap_or_else(|| cache::initial(source.identity));
+                    (coverage, source.through, label, source.protection)
                 }
             };
-            let mut coverage = match cached {
-                Some(cov) if cov.source == source.identity => cov,
-                _ => cache::initial(source.identity.clone()),
-            };
-            coverage.observed_through = source.through;
-            coverage.has_more = source.through > coverage.indexed_through;
+            coverage.observed_through = through;
+            coverage.has_more = through > coverage.indexed_through;
             let status = SourceCoverage {
                 label,
                 unavailable: unavailable.contains(&key),
                 scope,
                 coverage,
-                reference_allowed: source.protection.is_none(),
+                reference_allowed: protection.is_none(),
             };
-            owners.push(source);
+            publication.admit(keyed_coverage.len(), &workspace.coordinates, protection);
             keyed_coverage.push((key, status));
         }
         Ok(Visibility {
-            owners,
+            publication,
             sources: keyed_coverage,
             metadata_unavailable: metadata.unavailable,
         })
@@ -424,7 +439,7 @@ impl ProductHistorySearch {
         authority: &HistoryAuthority,
         request: Request,
         stop: &CancellationToken,
-    ) -> Result<(Reply, crate::stream::Publication)> {
+    ) -> Result<(Reply, Publication)> {
         let (range, discovery) = match &request {
             Request::Discover { scope, after } => (scope, Some((after, false))),
             Request::DiscoverQuery { scope, after, .. } => (scope, Some((after, true))),
@@ -459,18 +474,16 @@ impl ProductHistorySearch {
             if let Request::Reset { after, .. } = &request {
                 let _writer = self.write_permit()?;
                 let mut keys = Vec::new();
-                for ((key, status), owner) in view
+                for (key, status) in view
                     .sources
                     .iter_mut()
-                    .zip(&view.owners)
-                    .filter(|((key, _), _)| after.as_ref().is_none_or(|a| key > a))
+                    .filter(|(key, _)| after.as_ref().is_none_or(|a| key > a))
                     .take(64)
                 {
-                    source::check_protection(owner.protection.as_ref())?;
-                    authority.recheck(self.resolver.as_ref(), &owner.coordinates)?;
                     keys.push(key.clone());
-                    status.coverage = cache::initial(owner.identity.clone());
+                    status.coverage = cache::initial(status.coverage.source.clone());
                 }
+                view.publication.check(authority, self.resolver.as_ref())?;
                 self.cache.rebuild_sources(keys, stop.clone()).await?;
             }
             let mut progress = view.progress();
@@ -481,7 +494,9 @@ impl ProductHistorySearch {
             (view, progress)
         };
         let Visibility {
-            owners, sources, ..
+            publication,
+            sources,
+            ..
         } = view;
         let reply = match &request {
             Request::Query { query, .. } | Request::DiscoverQuery { query, .. } => {
@@ -507,13 +522,13 @@ impl ProductHistorySearch {
             Request::Discover { .. } => coverage_page(progress, sources, None),
             _ => unreachable!(),
         };
-        Ok((reply, crate::stream::Publication::new(owners)))
+        Ok((reply, publication))
     }
 
     async fn native_index_batch(
         &self,
-        owner: &source::Source,
-        session: &SessionId,
+        (identity, session): (&ReferenceSource, &SessionId),
+        protection: Option<&CancellationToken>,
         mut window: StoreHistoryWindow,
         spare: &mut usize,
         remaining: usize,
@@ -522,7 +537,7 @@ impl ProductHistorySearch {
         let target = window.durable_seq;
         let mut batch = source::Batch::default();
         loop {
-            batch.append_native(&owner.identity, &window)?;
+            batch.append_native(identity, &window)?;
             if batch.through >= target
                 || *spare == 0
                 || batch.retained >= remaining
@@ -531,7 +546,7 @@ impl ProductHistorySearch {
                 return Ok(batch);
             }
             check(stop)?;
-            source::check_protection(owner.protection.as_ref())?;
+            source::check_protection(protection)?;
             *spare -= 1;
             window = self.native_window(session, batch.through).await?;
             check(stop)?;
@@ -705,7 +720,6 @@ impl ProductHistorySearch {
                 stop,
             )
             .await?;
-        let owners = &result.owners;
         let sources = &mut result.sources;
         // Rotate by the previous source key and advance a bounded multi-source batch in one SQLite commit.
         if !sources.is_empty() {
@@ -738,9 +752,8 @@ impl ProductHistorySearch {
                     break;
                 }
                 check(stop)?;
-                let source_owner = &owners[idx];
                 let previous = &sources[idx].1.coverage;
-                let batch = match &source_owner.identity {
+                let batch = match &previous.source {
                     ReferenceSource::Native { binding } => {
                         if windows.len() == 0 {
                             let mut requests = Vec::new();
@@ -748,7 +761,8 @@ impl ProductHistorySearch {
                                 .iter()
                                 .take(MAXIMUM_ACCESS_SESSIONS)
                             {
-                                let ReferenceSource::Native { binding } = &owners[next].identity
+                                let ReferenceSource::Native { binding } =
+                                    &sources[next].1.coverage.source
                                 else {
                                     break;
                                 };
@@ -772,8 +786,8 @@ impl ProductHistorySearch {
                         match windows.next().expect("nonempty history selection") {
                             Ok(window) => {
                                 self.native_index_batch(
-                                    source_owner,
-                                    &binding.session_id,
+                                    (&previous.source, &binding.session_id),
+                                    result.publication.protection(idx),
                                     window,
                                     &mut spare,
                                     MAXIMUM_REFERENCE_SCAN_BYTES - indexed_bytes,
@@ -785,7 +799,7 @@ impl ProductHistorySearch {
                         }
                     }
                     ReferenceSource::Observed { .. } => {
-                        self.batch(source_owner, previous.indexed_through, stop)
+                        self.batch(&previous.source, previous.indexed_through, stop)
                             .await
                     }
                 };

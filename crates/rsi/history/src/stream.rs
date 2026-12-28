@@ -6,34 +6,36 @@ use rsi_api_protocol::{
     ApiContext, ApiHandler, ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream, Result,
     RetainedBytes,
 };
-use rsi_execution::{ExecutionCoordinates, ExecutionResolver};
+use rsi_execution::{ExecutionCoordinates, ExecutionLocation, ExecutionResolver};
 use rsi_history_api::{Match, SEARCH_BATCH, SearchFrame, SearchRequest, SessionLabel};
 use rsi_navigation::NavigationContract;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// A page discloses both matches and aggregate progress. Retain every scoped
 /// protection and one publication check per execution location for that page.
+#[derive(Default)]
 pub(super) struct Publication {
-    coordinates: Vec<ExecutionCoordinates>,
-    protected: Vec<CancellationToken>,
+    locations: BTreeMap<ExecutionLocation, ExecutionCoordinates>,
+    protected: BTreeMap<usize, CancellationToken>,
 }
 impl Publication {
-    pub(super) fn new(owners: Vec<source::Source>) -> Self {
-        let mut locations = BTreeMap::new();
-        let mut protected = Vec::new();
-        for owner in owners {
-            if let Some(token) = owner.protection {
-                protected.push(token);
-            }
-            let location = owner.coordinates.location();
-            if !locations.contains_key(location) {
-                locations.insert(location.clone(), owner.coordinates);
-            }
+    pub(super) fn admit(
+        &mut self,
+        index: usize,
+        coordinates: &ExecutionCoordinates,
+        protection: Option<CancellationToken>,
+    ) {
+        if let Some(token) = protection {
+            self.protected.insert(index, token);
         }
-        Self {
-            coordinates: locations.into_values().collect(),
-            protected,
+        let location = coordinates.location();
+        if !self.locations.contains_key(location) {
+            self.locations.insert(location.clone(), coordinates.clone());
         }
+    }
+
+    pub(super) fn protection(&self, index: usize) -> Option<&CancellationToken> {
+        self.protected.get(&index)
     }
 
     pub(super) fn check(
@@ -42,10 +44,10 @@ impl Publication {
         resolver: &dyn ExecutionResolver,
     ) -> Result<()> {
         authority.check_revocation()?;
-        for coordinates in &self.coordinates {
+        for coordinates in self.locations.values() {
             authority.recheck(resolver, coordinates)?;
         }
-        for token in &self.protected {
+        for token in self.protected.values() {
             source::check_protection(Some(token))?;
         }
         Ok(())
@@ -163,4 +165,28 @@ pub(super) fn frames<T>(
         }
         Some(item)
     })
+}
+
+#[test]
+fn publication_shares_one_location_check_but_keeps_each_protected_row() {
+    let mut visible = Publication::default();
+    let local = |path| ExecutionCoordinates::new(ExecutionLocation::Local, path).unwrap();
+    let remote = ExecutionCoordinates::new(
+        ExecutionLocation::Ssh {
+            target: rsi_execution::ExecutionTargetId::parse("a".repeat(32)).unwrap(),
+        },
+        "/remote",
+    )
+    .unwrap();
+    let revoked = CancellationToken::new();
+    visible.admit(0, &local("/one"), None);
+    visible.admit(1, &local("/two"), Some(revoked.clone()));
+    visible.admit(2, &remote, None);
+    visible.admit(3, &local("/two"), Some(CancellationToken::new()));
+    assert_eq!(visible.locations.len(), 2);
+    assert!(visible.protection(0).is_none());
+    assert!(visible.protection(2).is_none());
+    revoked.cancel();
+    assert!(visible.protection(1).unwrap().is_cancelled());
+    assert!(!visible.protection(3).unwrap().is_cancelled());
 }

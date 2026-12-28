@@ -489,25 +489,14 @@ impl ProductHistorySearch {
         &self,
         access: &mut Admissions<'_>,
         workspace: &rsi_workspace_protocol::WorkspaceRecord,
-        session_id: &rsi_agent_session_protocol::SessionId,
         meta: &CachedNativeMeta,
-    ) -> Result<Source> {
+    ) -> Result<Option<CancellationToken>> {
         if workspace.coordinates != meta.coordinates {
             return Err(invalid("history source is outside the requested workspace"));
         }
         let protection = self.admit_protection(access.authority, meta.protection.as_ref())?;
         self.admit_location(access, &workspace.coordinates)?;
-        Ok(Source {
-            identity: ReferenceSource::Native {
-                binding: ReferenceBinding {
-                    session_id: session_id.clone(),
-                    header_sha256: meta.header_sha256.clone(),
-                },
-            },
-            through: meta.durable_fact_seq,
-            coordinates: meta.coordinates.clone(),
-            protection,
-        })
+        Ok(protection)
     }
 
     pub(super) async fn authorize(
@@ -581,7 +570,7 @@ impl ProductHistorySearch {
 
     pub(super) async fn batch(
         &self,
-        source: &Source,
+        identity: &ReferenceSource,
         after: u64,
         stop: &CancellationToken,
     ) -> Result<Batch> {
@@ -590,15 +579,15 @@ impl ProductHistorySearch {
             horizon: after,
             ..Batch::default()
         };
-        match &source.identity {
+        match identity {
             ReferenceSource::Native { binding } => {
                 check(stop)?;
                 let window = self.native_window(&binding.session_id, after).await?;
                 check(stop)?;
-                batch.append_native(&source.identity, &window)?;
+                batch.append_native(identity, &window)?;
             }
             ReferenceSource::Observed { .. } => {
-                let (id, epoch) = observed(&source.identity)?;
+                let (id, epoch) = observed(identity)?;
                 let (page, inline) = self
                     .external
                     .page(&id, epoch, after)
@@ -644,7 +633,7 @@ impl ProductHistorySearch {
                                         take_text(kind, part)?,
                                     ))
                                 });
-                        if !batch.append_original(&source.identity, fields, encoded)? {
+                        if !batch.append_original(identity, fields, encoded)? {
                             batch.has_more = true;
                             break;
                         }
