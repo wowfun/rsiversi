@@ -390,6 +390,17 @@ impl Owner {
         }
         Ok(live)
     }
+
+    fn active_in(
+        self,
+        fibers: &BTreeMap<FiberId, Arc<Fiber>>,
+    ) -> Result<MutexGuard<'_, FiberData>> {
+        let (_, data) = self.generation_in(fibers)?;
+        if data.state != FiberState::Active {
+            return Err(self.stale());
+        }
+        Ok(data)
+    }
 }
 
 #[derive(Clone, Debug)]

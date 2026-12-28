@@ -21,6 +21,7 @@ impl GenerationBudget {
     }
 
     fn try_reserve(self: &Arc<Self>) -> Option<GenerationReservation> {
+        rsi_counters::observe!(Budgets);
         let mut current = self.current.load(Ordering::Acquire);
         loop {
             let next = current.checked_add(1)?;
@@ -58,6 +59,26 @@ impl Drop for GenerationReservation {
 struct EffectReservation {
     _generation: GenerationReservation,
     _runtime: ResourceReservation,
+}
+
+impl EffectReservation {
+    fn reserve(
+        generation: &Arc<GenerationBudget>,
+        runtime: &Arc<ResourceLedger>,
+        resource: &'static str,
+    ) -> Result<Self> {
+        let generation = generation.try_reserve().ok_or_else(|| {
+            runtime.record_rejection();
+            MetaError::CapacityExhausted { resource }
+        })?;
+        let reservation = runtime
+            .try_reserve(1)
+            .ok_or(MetaError::CapacityExhausted { resource })?;
+        Ok(Self {
+            _generation: generation,
+            _runtime: reservation,
+        })
+    }
 }
 
 struct EffectEntry {
@@ -130,9 +151,11 @@ impl EffectRecord {
     }
 
     pub(super) fn defer(&self, runtime: &Runtime, label: String, cleanup: Cleanup) -> Result<()> {
+        runtime.validate_effect_label(&label)?;
         self.append(runtime, label, cleanup).map(|_| ())
     }
 
+    // Registration and supply owners pass their already bounded cleanup label.
     pub(super) fn defer_owned(
         self: &Arc<Self>,
         runtime: &Runtime,
@@ -147,29 +170,10 @@ impl EffectRecord {
     }
 
     fn append(&self, runtime: &Runtime, label: String, cleanup: Cleanup) -> Result<u64> {
-        runtime.validate_effect_label(&label)?;
-        let generation = self.effect_budget.try_reserve().ok_or_else(|| {
-            runtime.inner.resources.effects.record_rejection();
-            MetaError::CapacityExhausted {
-                resource: "effects",
-            }
-        })?;
-        let runtime_reservation =
-            runtime
-                .inner
-                .resources
-                .effects
-                .try_reserve(1)
-                .ok_or(MetaError::CapacityExhausted {
-                    resource: "effects",
-                })?;
         let effect = EffectEntry {
             label,
             cleanup,
-            _reservation: EffectReservation {
-                _generation: generation,
-                _runtime: runtime_reservation,
-            },
+            _reservation: self.reserve_entry(runtime)?,
         };
         let mut state = self.state.lock().expect("effect record poisoned");
         if !self.is_open() {
@@ -192,12 +196,35 @@ impl EffectRecord {
         self.open.load(Ordering::Acquire)
     }
 
-    fn is_empty(&self) -> bool {
-        self.state
-            .lock()
-            .expect("effect record poisoned")
-            .effects
-            .is_empty()
+    fn reserve_entry(&self, runtime: &Runtime) -> Result<EffectReservation> {
+        EffectReservation::reserve(
+            &self.effect_budget,
+            &runtime.inner.resources.effects,
+            "effects",
+        )
+    }
+
+    // The owner has admitted the entire operation. No other task can see
+    // this record or claim it until insertion into the generation.
+    fn install_single(
+        mut self,
+        active: &mut GenerationData,
+        reservation: EffectReservation,
+        cleanup: Cleanup,
+    ) -> Arc<Self> {
+        let state = self.state.get_mut().expect("new effect record");
+        state.effects.insert(
+            1,
+            EffectEntry {
+                label: self.label.clone(),
+                cleanup,
+                _reservation: reservation,
+            },
+        );
+        self.open = AtomicBool::new(false);
+        let record = Arc::new(self);
+        active.effects.insert(record.id, Arc::clone(&record));
+        record
     }
 
     // Only the unique transaction owner closes the setup window. If cleanup
@@ -453,21 +480,6 @@ impl EffectTxn {
         self.armed = false;
     }
 
-    fn discard_empty_locked(mut self, data: &mut FiberData) {
-        debug_assert!(self.record.is_empty());
-        self.record.close(None);
-        if data.generation == self.record.owner.generation
-            && let Some(active) = data.active.as_mut()
-            && active
-                .effects
-                .get(&self.record.id)
-                .is_some_and(|current| Arc::ptr_eq(current, &self.record))
-        {
-            active.effects.remove(&self.record.id);
-        }
-        self.armed = false;
-    }
-
     pub(super) fn commit_setup(mut self, generation: &mut GenerationData) -> Result<()> {
         self.close_for_commit(Some(generation))
     }
@@ -563,14 +575,8 @@ impl fmt::Debug for EffectHandle {
 impl Runtime {
     pub(super) fn begin_effect(&self, owner: Owner, label: String) -> Result<EffectTxn> {
         let _runtime_admission = self.begin_admission()?;
-        let fiber = self.owner_fiber(owner)?;
-        let mut data = fiber.data.lock().expect("fiber state poisoned");
-        if data.generation != owner.generation || !matches!(data.state, FiberState::Active) {
-            return Err(MetaError::StaleContext {
-                fiber: owner.fiber,
-                generation: owner.generation,
-            });
-        }
+        let state = self.inner.state.lock().expect("runtime state poisoned");
+        let mut data = owner.active_in(&state.fibers)?;
         self.install_effect(
             owner,
             label,
@@ -584,23 +590,27 @@ impl Runtime {
         label: String,
         active: &mut GenerationData,
     ) -> Result<EffectTxn> {
-        let generation = active
-            .effect_transaction_budget
-            .try_reserve()
-            .ok_or_else(|| {
-                self.inner.resources.effect_transactions.record_rejection();
-                MetaError::CapacityExhausted {
-                    resource: "effect transactions",
-                }
-            })?;
-        let runtime = self
-            .inner
-            .resources
-            .effect_transactions
-            .try_reserve(1)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "effect transactions",
-            })?;
+        let record = Arc::new(self.prepare_effect(owner, label, active)?);
+        active.effects.insert(record.id, Arc::clone(&record));
+        Ok(EffectTxn {
+            runtime: self.clone(),
+            record,
+            armed: true,
+            autoabort_on_drop: true,
+        })
+    }
+
+    fn prepare_effect(
+        &self,
+        owner: Owner,
+        label: String,
+        active: &GenerationData,
+    ) -> Result<EffectRecord> {
+        let reservation = EffectReservation::reserve(
+            &active.effect_transaction_budget,
+            &self.inner.resources.effect_transactions,
+            "effect transactions",
+        )?;
         let id = self
             .inner
             .next_effect
@@ -611,26 +621,35 @@ impl Runtime {
                 resource: "effect identities",
             })?
             + 1;
-        let record = Arc::new(EffectRecord::new(
+        Ok(EffectRecord::new(
             id,
             owner,
             label,
             Arc::clone(&active.effect_budget),
-            EffectReservation {
-                _generation: generation,
-                _runtime: runtime,
-            },
-        ));
-        active.effects.insert(id, Arc::clone(&record));
-        Ok(EffectTxn {
+            reservation,
+        ))
+    }
+
+    // The outer operation owns Runtime admission and the bounded label.
+    pub(super) fn defer_active(
+        &self,
+        owner: Owner,
+        label: String,
+        cleanup: Cleanup,
+    ) -> Result<EffectHandle> {
+        let state = self.inner.state.lock().expect("runtime state poisoned");
+        let mut data = owner.active_in(&state.fibers)?;
+        let active = data.active.as_mut().expect("active Fiber has a generation");
+        let record = self.prepare_effect(owner, label, active)?;
+        let entry = record.reserve_entry(self)?;
+        Ok(EffectHandle {
             runtime: self.clone(),
-            record,
-            armed: true,
-            autoabort_on_drop: true,
+            record: record.install_single(active, entry, cleanup),
         })
     }
 
     pub(super) fn validate_effect_label(&self, label: &str) -> Result<()> {
+        rsi_counters::observe!(Budgets);
         if label.len() > self.inner.limits.payloads.maximum_diagnostic_bytes {
             return Err(MetaError::InvalidInput(
                 "effect label exceeds the configured diagnostic byte limit".to_owned(),
@@ -773,23 +792,16 @@ impl Context {
                 if cancellation.is_cancelled() {
                     return Err(stale());
                 }
-                return setup.defer(&self.runtime, label, cleanup);
+                return setup.append(&self.runtime, label, cleanup).map(|_| ());
             }
 
-            let mut transaction = self.runtime.install_effect(
-                owner,
-                label.clone(),
-                data.active.as_mut().expect("active Fiber has a generation"),
-            )?;
+            let active = data.active.as_mut().expect("active Fiber has a generation");
+            let record = self.runtime.prepare_effect(owner, label, active)?;
+            let entry = record.reserve_entry(&self.runtime)?;
             if cancellation.is_cancelled() {
-                transaction.discard_empty_locked(&mut data);
                 return Err(stale());
             }
-            if let Err(error) = transaction.defer(label, cleanup) {
-                transaction.discard_empty_locked(&mut data);
-                return Err(error);
-            }
-            let _effect = transaction.commit()?;
+            record.install_single(active, entry, cleanup);
             Ok(())
         })
     }

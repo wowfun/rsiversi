@@ -209,6 +209,9 @@ listeners outside its polling window remain eligible for a later dispatch.
 A captured but unpolled dispatch skips a once listener disposed or retired
 before polling. Compare with an ordinary listener in the same snapshot.
 Setup registration needs no separate Fiber lookup to obtain an executor.
+For Active owners, a rejected single cleanup leaves its wrapper capacity
+immediately available to the next operation. Observe one label limit and
+one reservation per generation and Runtime for both the wrapper and entry.
 Dropping an explicitly disposed registration does not reacquire its lock.
 Clone counters prove that asynchronous broadcasts and queries do not copy their
 input. Non-Clone inputs and suspended callbacks prove borrowing across `await`,

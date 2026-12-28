@@ -183,7 +183,12 @@ hostile payload cannot skip sibling undos. The activation owner releases an
 empty setup wrapper at commit. A setup Context retains the record directly.
 Its close is published once. Append and close serialize on that record so
 an observed open window cannot authorize a late append. Active effects check
-generation ownership when installing the wrapper. Generation retirement runs
+generation ownership when installing the wrapper. A synchronous single
+cleanup on an Active owner installs a committed record in one operation.
+Failure to reserve either the wrapper or its entry releases both charges
+before returning and leaves no empty transaction for a driver to abort.
+Explicit setup transactions remain open across caller work.
+Generation retirement runs
 claimed effects on its own driver and joins any explicit or abort driver
 already running.
 
@@ -201,8 +206,9 @@ registering cleanup remains responsible for that unowned interval.
 one exact non-root generation. It cannot apply children, resolve dependencies,
 provide services, or impersonate another Context. Local registrars install exact
 undo through this credential before publishing a contribution. Loading joins
-the existing setup transaction; Active uses one dynamic effect. Publication
-validates the current generation and serializes with exact removal. The bounded
+the existing setup transaction. An Active owner installs one committed cleanup.
+One Runtime admission covers the operation. Publication obtains the current
+position, checks generation and shutdown, and serializes with exact removal. The bounded
 publication closure only mutates the owning registrar and never invokes plugin
 callbacks or waits. Business callbacks run after capturing a snapshot and
 releasing all registrar and lifecycle locks.

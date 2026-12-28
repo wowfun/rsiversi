@@ -65,7 +65,7 @@ impl Context {
     }
 
     fn registration_position(&self) -> Result<ChildPosition> {
-        let _admission = self.runtime.begin_admission()?;
+        self.runtime.ensure_admitting()?;
         self.with_live_position(|position| {
             position.ok_or_else(|| {
                 MetaError::InvalidInput("the root context cannot own a registration".into())
@@ -78,7 +78,6 @@ impl Context {
         removal: &Arc<RegistrationRemoval>,
         label: String,
     ) -> Result<RegistrationOwnership> {
-        self.runtime.validate_effect_label(&label)?;
         let owner = self.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot own a registration".into())
         })?;
@@ -89,11 +88,10 @@ impl Context {
                 RegistrationEffect::Setup(effect),
             ))
         } else {
-            let mut transaction = self.runtime.begin_effect(owner, label.clone())?;
-            transaction.defer(label, removal.cleanup())?;
+            let effect = self.runtime.defer_active(owner, label, removal.cleanup())?;
             Ok(RegistrationOwnership::new(
                 removal.clone(),
-                RegistrationEffect::Dynamic(transaction.commit()?),
+                RegistrationEffect::Dynamic(effect),
             ))
         }
     }
@@ -118,9 +116,19 @@ impl RegistrationContext {
         undo: impl FnOnce() -> std::result::Result<(), String> + Send + 'static,
         publish: impl FnOnce(RegistrationPosition) -> Result<T>,
     ) -> Result<(T, RegistrationLease)> {
-        let position = self.context.registration_position()?;
         let runtime = &self.context.runtime;
         let _admission = runtime.begin_admission()?;
+        // Active owners are checked when the cleanup is installed. A setup
+        // transaction may still append undo during retirement, but it cannot
+        // authorize a new registration.
+        if self
+            .context
+            .setup_effect
+            .as_ref()
+            .is_some_and(|setup| setup.is_open())
+        {
+            self.context.registration_position()?;
+        }
         let owner = self
             .context
             .owner
@@ -150,9 +158,8 @@ impl RegistrationContext {
             ownership: ownership.registry_clone(),
         };
         let result = removal.publish(|| {
-            self.context.registration_position()?;
             publish(RegistrationPosition {
-                position,
+                position: self.context.registration_position()?,
                 sequence,
                 removal: removal.clone(),
             })

@@ -87,11 +87,10 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
         )
         .unwrap();
     effect.commit().unwrap();
-    let (position, lease) = context
-        .registration_context()
-        .unwrap()
-        .register("entry", || Ok(()), Ok)
-        .unwrap();
+    let registrar = context.registration_context().unwrap();
+    locks();
+    let (position, lease) = registrar.register("entry", || Ok(()), Ok).unwrap();
+    let registration = rsi_counters::snapshot(true);
     assert!(position.is_admitting());
     assert!(lease.dispose().await.is_clean());
     assert!(!position.is_admitting());
@@ -106,6 +105,16 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
     // Append holds the record. Dynamic begin visits the registry and Fiber.
     assert_eq!((*setup, active), (1, 2));
     assert_eq!(retired, 0, "dropping an already disposed registration");
+    assert_eq!(
+        registration[rsi_counters::Category::Budgets as usize],
+        5,
+        "one label and four reservations"
+    );
+    assert_eq!(
+        registration[rsi_counters::Category::Locking as usize],
+        5,
+        "one registry and owner pair for installation and publication, one removal guard"
+    );
     assert_eq!(runtime.resource_snapshot().listeners.current, 0);
     assert_eq!(
         *listener, 4,

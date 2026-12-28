@@ -524,6 +524,56 @@ async fn a_committed_effect_handle_disposes_once_and_all_callers_join_its_report
 }
 
 #[tokio::test]
+async fn refused_single_cleanup_releases_its_wrapper_before_returning() {
+    let runtime = Runtime::new(RuntimeLimits {
+        topology: TopologyLimits {
+            maximum_effects_per_fiber: 1,
+            maximum_effects: 1,
+            maximum_effect_transactions_per_fiber: 2,
+            maximum_effect_transactions: 2,
+            ..TopologyLimits::default()
+        },
+        ..RuntimeLimits::default()
+    })
+    .unwrap();
+    let (fiber, context) = active_context(&runtime, "single-cleanup").await;
+    let order = Arc::new(Mutex::new(Vec::new()));
+    context
+        .defer("keep", record_cleanup(&order, "keep"))
+        .unwrap();
+    for _ in 0..2 {
+        let refused = context.defer("extra", record_cleanup(&order, "refused"));
+        assert!(matches!(
+            refused,
+            Err(MetaError::CapacityExhausted {
+                resource: "effects"
+            })
+        ));
+        assert_eq!(runtime.resource_snapshot().effect_transactions.current, 1);
+    }
+    let registration = context.registration_context().unwrap();
+    assert!(matches!(
+        registration.register::<()>(
+            "extra",
+            || Ok(()),
+            |_| panic!("published a refused registration")
+        ),
+        Err(MetaError::CapacityExhausted {
+            resource: "effects"
+        })
+    ));
+    let empty = context.begin_effect("reused wrapper").unwrap();
+    assert!(empty.abort().await.is_clean());
+    assert_eq!(runtime.resource_snapshot().effects.rejected, 3);
+    assert_eq!(runtime.resource_snapshot().effect_transactions.rejected, 0);
+    assert!(fiber.dispose().await.is_clean());
+    assert_eq!(*order.lock().unwrap(), ["keep"]);
+    assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(runtime.resource_snapshot().effect_transactions.current, 0);
+    assert_eq!(runtime.resource_snapshot().effects.current, 0);
+}
+
+#[tokio::test]
 async fn transaction_capacity_is_generation_and_runtime_bounded_then_reusable() {
     let runtime = Runtime::new(RuntimeLimits {
         topology: TopologyLimits {
