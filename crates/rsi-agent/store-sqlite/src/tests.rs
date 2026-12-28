@@ -3795,7 +3795,8 @@ async fn queued_proof_reuses_subtree_validation_published_before_lane_admission(
 }
 
 #[cfg(any(unix, windows))]
-async fn write_test_checkpoint(store: &SqliteStore, id: &SessionId, bytes: &[u8]) {
+async fn write_test_checkpoint(store: &SqliteStore, id: &SessionId, bytes: impl Into<Vec<u8>>) {
+    let bytes = bytes.into();
     store
         .write_context_checkpoint(WriteContextCheckpoint {
             session_id: id.clone(),
@@ -3804,7 +3805,11 @@ async fn write_test_checkpoint(store: &SqliteStore, id: &SessionId, bytes: &[u8]
                 header_fingerprint: test_header(id.as_str()).fingerprint().to_owned(),
                 through_seq: 1,
 
-                bytes: rsi_api_protocol::ByteBudget::default().copy(bytes).unwrap(),
+                bytes: rsi_api_protocol::ByteBudget::default()
+                    .reserve(bytes.len())
+                    .unwrap()
+                    .retain_vec(bytes)
+                    .unwrap(),
             },
         })
         .await
@@ -3867,7 +3872,7 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
     let store = SqliteStore::open(root.path()).unwrap();
     let id = seed_session(&store, "checkpoint-read-snapshot").await;
     let original = vec![b'x'; 65_536];
-    write_test_checkpoint(&store, &id, &original).await;
+    write_test_checkpoint(&store, &id, original.as_slice()).await;
     let database = root.path().join("sessions.sqlite3");
     let connection = Connection::open(&database).unwrap();
     let (stored, decoded): (u32, u32) = connection
@@ -3945,6 +3950,26 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
     assert!(
         matches!(store.read_context_checkpoint(&id, refuse).await, Err(StoreError::Corrupt(reason)) if reason.contains("empty"))
     );
+}
+
+#[tokio::test]
+#[cfg(any(unix, windows))]
+async fn compressed_checkpoint_reopens_at_the_context_limit() {
+    let root = private_tempdir();
+    let id = {
+        let store = SqliteStore::open(root.path()).unwrap();
+        let id = seed_session(&store, "checkpoint-maximum").await;
+        write_test_checkpoint(&store, &id, vec![42; MAXIMUM_CONTEXT_CHECKPOINT_BYTES]).await;
+        id
+    };
+    let store = SqliteStore::open(root.path()).unwrap();
+    let saved = store
+        .read_context_checkpoint(&id, rsi_api_protocol::ByteBudget::default().into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.bytes.as_ref().len(), MAXIMUM_CONTEXT_CHECKPOINT_BYTES);
+    assert!(saved.bytes.as_ref().iter().all(|&byte| byte == 42));
 }
 
 #[tokio::test]

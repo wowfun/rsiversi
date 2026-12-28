@@ -892,15 +892,9 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
         let mut purged_fact = tombstone.pf;
         let mut purged_control = tombstone.pc;
         if let Some(ck) = state.meta.ck.take() {
-            let ckpt_bytes = i64::try_from(ck.enc)
-                .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-                .saturating_add(i64::try_from(id_str.len()).unwrap_or(256))
-                .saturating_add(2 * 64);
-            if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&ckpt_bytes) {
-                return Err(StoreError::Corrupt(
-                    "purge checkpoint exceeds stored payload bound".into(),
-                ));
-            }
+            let ckpt_bytes = i64::from(ck.enc)
+                + i64::try_from(id_str.len()).expect("bounded Session ID")
+                + 2 * 64;
             if bytes + ckpt_bytes > MAXIMUM_BATCH_PAYLOAD {
                 break;
             }

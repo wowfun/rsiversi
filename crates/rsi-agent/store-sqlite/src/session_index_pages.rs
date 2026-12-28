@@ -3,9 +3,8 @@
 use super::session_log::{
     ControlEntryMeta, FactEntryMeta, FactPosition, IndexedCommandFact, IndexedDomainRequest,
     IndexedDomainVersion, IndexedTurn, LogSegmentMeta, MAXIMUM_SESSION_INDEX_BLOB_BYTES,
-    MAXIMUM_SESSION_INDEX_RAW_BYTES, SegmentSource, SessionIndex, SettledMessageEntry,
-    append_index_frame, append_log_index, decompress_frame, locate_in_segments_control,
-    locate_in_segments_fact,
+    SegmentSource, SessionIndex, SettledMessageEntry, append_index_frame, append_log_index,
+    decompress_frame, index_frame, locate_in_segments_control, locate_in_segments_fact,
 };
 use super::{
     Connection, Result, SessionId, StoreError, TurnId, decode_u64, params, sql_error, sqlite_u64,
@@ -125,7 +124,7 @@ pub(super) fn encode_index_page(bounds: PageBounds, page: &SessionIndexPage) -> 
 }
 
 pub(super) fn decode_index_page(blob: &[u8]) -> Result<(PageBounds, SessionIndexPage)> {
-    if blob.len() < PAGE_BOUNDS_HEADER_BYTES + 5 || blob.len() > MAXIMUM_INDEX_PAGE_BLOB_BYTES {
+    if blob.len() < PAGE_BOUNDS_HEADER_BYTES || blob.len() > MAXIMUM_INDEX_PAGE_BLOB_BYTES {
         return Err(StoreError::Corrupt(
             "session_index_pages blob size out of bounds".into(),
         ));
@@ -139,13 +138,8 @@ pub(super) fn decode_index_page(blob: &[u8]) -> Result<(PageBounds, SessionIndex
             "session_index_pages header bounds out of order".into(),
         ));
     }
-    let raw_len = u32::from_le_bytes([blob[32], blob[33], blob[34], blob[35]]) as usize;
-    if raw_len == 0 || raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES {
-        return Err(StoreError::Corrupt(
-            "session_index_pages uncompressed length out of bounds".into(),
-        ));
-    }
-    let decoded = decompress_frame(&blob[36..], raw_len)?;
+    let (frame, raw_len) = index_frame(&blob[PAGE_BOUNDS_HEADER_BYTES..])?;
+    let decoded = decompress_frame(frame, raw_len)?;
     rsi_counters::observe!(Serialization);
     let page = serde_json::from_slice(&decoded).map_err(|error| {
         StoreError::Corrupt(format!("invalid session_index_pages JSON: {error}"))

@@ -1267,7 +1267,7 @@ fn validate_canonical_facts(
                 io_error(error)
             }
         })?;
-        if meta.len() != ck.enc {
+        if meta.len() != u64::from(ck.enc) {
             return Err(StoreError::Corrupt(
                 "session checkpoint file length differs from catalog metadata".into(),
             ));

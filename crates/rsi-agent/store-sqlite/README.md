@@ -320,6 +320,13 @@ or seal drops the old buffers. A staged replacement becomes available only
 after SQLite commits. Readers, recovery and offline verification always use
 durable bytes. No cache state is persisted.
 
+Each compressed value enters the decoder with its own admitted raw and
+stored lengths. The index, open tail, sealed segment and Header readers
+bound their own frames. Checkpoint metadata admits up to 64 MiB of
+Context, with a positive stored length smaller than the original for
+compressed data. Reserve the original length before reading the file.
+The decoder verifies the checksum and exact output length for every frame.
+
 Decoding a Session index establishes both contiguous stream ends in one
 walk from the spill offsets through the sealed segments and open tail.
 The open tail's indexed record lengths must fit its declared raw extent.

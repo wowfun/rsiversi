@@ -2945,36 +2945,13 @@ impl SessionStore for SqliteStore {
             }
             let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
             let checkpoint = if let Some(ck) = meta.ck {
-                let encoded_len = u32::try_from(ck.enc).map_err(|_| {
-                    StoreError::Corrupt("checkpoint lengths are outside their durable bounds".into())
-                })?;
-                let uncompressed_len = ck
-                    .raw
-                    .map(|raw| {
-                        u32::try_from(raw).map_err(|_| {
-                            StoreError::Corrupt(
-                                "checkpoint lengths are outside their durable bounds".into(),
-                            )
-                        })
-                    })
-                    .transpose()?;
-                let length = uncompressed_len.unwrap_or(encoded_len) as usize;
-                if uncompressed_len.is_some_and(|raw| raw <= encoded_len)
-                    || length > MAXIMUM_CONTEXT_CHECKPOINT_BYTES
-                {
-                    return Err(StoreError::Corrupt(
-                        "checkpoint lengths are outside their durable bounds".into(),
-                    ));
-                }
                 let reservation = reservation
-                    .reserve(length)
+                    .reserve(ck.content_len())
                     .map_err(StoreError::read_admission)?;
                 let bytes = session_log::read_checkpoint_file(
                     &owner.root,
                     &session_id,
-                    ck.generation,
-                    encoded_len as usize,
-                    uncompressed_len.map(|n| n as usize),
+                    &ck,
                     reservation,
                 )?;
                 Some(decode_context_checkpoint(
@@ -3066,8 +3043,8 @@ impl SessionStore for SqliteStore {
                     generation: next_gen,
                     fp: write.checkpoint.header_fingerprint,
                     seq: write.checkpoint.through_seq,
-                    enc: u64::from(encoded_len),
-                    raw: uncompressed_len.map(u64::from),
+                    enc: encoded_len,
+                    raw: uncompressed_len,
                 });
                 let catalog_update = || -> Result<()> {
                     catalog_records::write_session_meta(

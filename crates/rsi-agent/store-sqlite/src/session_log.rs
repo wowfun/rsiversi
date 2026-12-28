@@ -11,10 +11,9 @@ use super::catalog_records::is_default;
 use super::filesystem;
 use super::session_index_pages::{PageBounds, PagedIndexCache};
 use super::{
-    AgentControlRecord, AgentMessage, Connection, MAXIMUM_CONTEXT_CHECKPOINT_BYTES,
-    MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_CONTROL_PAGE_BYTES, Path, PathBuf, Result,
-    SessionFact, SessionFactBody, SessionId, StepId, StoreError, TurnId, cas, fs, io_error, params,
-    sql_error,
+    AgentControlRecord, AgentMessage, Connection, MAXIMUM_SESSION_FACT_BYTES,
+    MAXIMUM_STORE_CONTROL_PAGE_BYTES, Path, PathBuf, Result, SessionFact, SessionFactBody,
+    SessionId, StepId, StoreError, TurnId, cas, fs, io_error, params, sql_error,
 };
 use records::{FACT_LINE_OVERHEAD, FrameRecord, frame_records};
 pub(super) use records::{RawLogRecord, fact_line};
@@ -515,7 +514,7 @@ pub(super) fn validate_segment_meta(seg: &LogSegmentMeta) -> Result<()> {
         ));
     }
     validate_record_extents(&seg.facts, &seg.controls, raw_len)?;
-    if byte_len > max_zstd_frame_bytes(raw_len) {
+    if rsi_counters::observe!(Budgets, byte_len > max_zstd_frame_bytes(raw_len)) {
         return Err(StoreError::Corrupt(
             "segment compressed byte_len exceeds Zstandard frame bound".into(),
         ));
@@ -759,6 +758,7 @@ fn compress_into(raw: &[u8], sealed: bool, out: &mut Vec<u8>) -> Result<()> {
     )
 }
 
+/// Callers admit raw and compressed lengths for their own record type before allocation.
 pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<u8>> {
     decode_frame(frame, expected_len, 0)
 }
@@ -786,13 +786,6 @@ fn decode_frame_prefix<'a>(
     scan: Option<&mut ScanDecoders>,
     raw: &'a mut Vec<u8>,
 ) -> Result<&'a [u8]> {
-    if rsi_counters::observe!(Budgets, expected_len > MAXIMUM_SEGMENT_RAW_BYTES)
-        || rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(expected_len))
-    {
-        return Err(StoreError::Corrupt(
-            "Zstandard session frame exceeds bounded allocation limit".into(),
-        ));
-    }
     let plain = expected_len < SESSION_LOG_DICT_MIN_RAW_BYTES;
     raw.try_reserve_exact((expected_len + append_len).saturating_sub(raw.len()))
         .map_err(|error| StoreError::Io(format!("allocating session frame: {error}")))?;
@@ -916,16 +909,28 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<Arc<SessionIndex>> {
     Ok(read_session_index(blob, IndexAccess::Read)?.index)
 }
 
+pub(super) fn index_frame(blob: &[u8]) -> Result<(&[u8], usize)> {
+    let (length, frame) = blob
+        .split_first_chunk()
+        .ok_or_else(|| StoreError::Corrupt("session_index lacks its length".into()))?;
+    let raw_len = u32::from_le_bytes(*length) as usize;
+    if frame.is_empty()
+        || raw_len == 0
+        || rsi_counters::observe!(Budgets, raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES)
+        || rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(raw_len))
+    {
+        return Err(StoreError::Corrupt(
+            "session_index frame length out of bounds".into(),
+        ));
+    }
+    Ok((frame, raw_len))
+}
+
 fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedIndex> {
     if blob.is_empty() {
         return Ok(DecodedIndex::default());
     }
     rsi_counters::observe!(Verification);
-    if blob.len() < 5 {
-        return Err(StoreError::Corrupt(
-            "session_index blob size out of bounds".into(),
-        ));
-    }
     let (write, scan) = match access {
         IndexAccess::Read => (false, None),
         IndexAccess::Write => (true, None),
@@ -949,12 +954,7 @@ fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedInd
             return Ok(hit);
         }
     }
-    let raw_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
-    if raw_len == 0 || rsi_counters::observe!(Budgets, raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES) {
-        return Err(StoreError::Corrupt(
-            "session_index uncompressed length out of bounds".into(),
-        ));
-    }
+    let (frame, raw_len) = index_frame(blob)?;
     let mut fresh = Vec::new();
     let (decoders, scratch) = match scan {
         Some(scan) => {
@@ -967,7 +967,7 @@ fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedInd
         }
         None => (None, &mut fresh),
     };
-    let decoded = decode_frame_prefix(&blob[4..], raw_len, 0, decoders, scratch)?;
+    let decoded = decode_frame_prefix(frame, raw_len, 0, decoders, scratch)?;
     rsi_counters::observe!(Serialization);
     rsi_counters::observe!(Verification);
     let index: SessionIndex = serde_json::from_slice(decoded)
@@ -3899,33 +3899,10 @@ pub(super) fn write_checkpoint_file(
 pub(super) fn read_checkpoint_file(
     root: &Path,
     session_id: &SessionId,
-    generation: u64,
-    encoded_len: usize,
-    uncompressed_len: Option<usize>,
+    checkpoint: &super::catalog_records::CatalogCheckpointMeta,
     reservation: rsi_api_protocol::ByteReservation,
 ) -> Result<rsi_api_protocol::RetainedBytes> {
-    if encoded_len == 0 || encoded_len > max_zstd_frame_bytes(MAXIMUM_CONTEXT_CHECKPOINT_BYTES) {
-        return Err(StoreError::Corrupt(
-            "checkpoint encoded_bytes out of bounds".into(),
-        ));
-    }
-    match uncompressed_len {
-        Some(raw_len) => {
-            if raw_len <= encoded_len || raw_len > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
-                return Err(StoreError::Corrupt(
-                    "checkpoint uncompressed_bytes out of bounds".into(),
-                ));
-            }
-        }
-        None => {
-            if encoded_len > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
-                return Err(StoreError::Corrupt(
-                    "uncompressed checkpoint encoded_bytes exceeds bound".into(),
-                ));
-            }
-        }
-    }
-    let path = session_checkpoint_path(root, session_id, generation);
+    let path = session_checkpoint_path(root, session_id, checkpoint.generation);
     let (mut file, metadata) = cas::open_cas_file(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             StoreError::Corrupt("missing session checkpoint file".into())
@@ -3935,15 +3912,15 @@ pub(super) fn read_checkpoint_file(
             io_error(error)
         }
     })?;
-    if metadata.len() != encoded_len as u64 {
+    if metadata.len() != u64::from(checkpoint.enc) {
         return Err(StoreError::Corrupt(
             "checkpoint file size differs from catalog metadata".into(),
         ));
     }
-    let mut bytes = vec![0_u8; encoded_len];
+    let mut bytes = vec![0_u8; checkpoint.enc as usize];
     file.read_exact(&mut bytes).map_err(io_error)?;
-    if let Some(raw_len) = uncompressed_len {
-        let decoded = decompress_frame(&bytes, raw_len)?;
+    if let Some(raw_len) = checkpoint.raw {
+        let decoded = decompress_frame(&bytes, raw_len as usize)?;
         reservation
             .retain_vec(decoded)
             .map_err(StoreError::read_admission)
@@ -4248,6 +4225,20 @@ mod frame_tests {
             ));
         }
         assert_eq!(decode_log_blob(&[]).unwrap(), (None, &[][..]));
+    }
+
+    #[test]
+    fn hot_and_paged_indexes_bound_both_frame_lengths_before_decoding() {
+        for (raw, stored) in [
+            (0, 1),
+            (1, 0),
+            (1, max_zstd_frame_bytes(1) + 1),
+            (MAXIMUM_SESSION_INDEX_RAW_BYTES + 1, 1),
+        ] {
+            let mut frame = u32::try_from(raw).unwrap().to_le_bytes().to_vec();
+            frame.resize(4 + stored, 0);
+            assert!(matches!(index_frame(&frame), Err(StoreError::Corrupt(_))));
+        }
     }
 
     #[test]

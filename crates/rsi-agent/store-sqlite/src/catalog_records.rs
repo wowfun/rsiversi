@@ -73,12 +73,16 @@ pub(super) struct CatalogCheckpointMeta<T = String> {
     pub generation: u64,
     pub fp: T,
     pub seq: u64,
-    pub enc: u64,
+    pub enc: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub raw: Option<u64>,
+    pub raw: Option<u32>,
 }
 
 impl<T: AsRef<str>> CatalogCheckpointMeta<T> {
+    pub(super) fn content_len(&self) -> usize {
+        self.raw.unwrap_or(self.enc) as usize
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         if self.enc == 0 {
             return Err(StoreError::Corrupt("empty context checkpoint".into()));
@@ -93,6 +97,14 @@ impl<T: AsRef<str>> CatalogCheckpointMeta<T> {
         {
             return Err(StoreError::Corrupt(
                 "checkpoint uncompressed bytes must exceed encoded bytes".into(),
+            ));
+        }
+        if rsi_counters::observe!(
+            Budgets,
+            self.content_len() > super::MAXIMUM_CONTEXT_CHECKPOINT_BYTES
+        ) {
+            return Err(StoreError::Corrupt(
+                "checkpoint lengths are outside their durable bounds".into(),
             ));
         }
         Ok(())

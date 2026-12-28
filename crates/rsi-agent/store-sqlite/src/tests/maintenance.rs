@@ -699,6 +699,7 @@ async fn maximum_checkpoint_purges_in_bounded_batches_and_offline_maintenance_re
     }
     let mut receipt = store.begin_purge(request.clone()).await.unwrap().unwrap();
     let mut batches = 0;
+    let mut largest_batch = 0;
     while !receipt.complete {
         let next = store
             .purge_batch(request.operation_id.as_str())
@@ -706,9 +707,8 @@ async fn maximum_checkpoint_purges_in_bounded_batches_and_offline_maintenance_re
             .unwrap();
         assert!(next.deleted_records > receipt.deleted_records);
         assert!(next.deleted_records - receipt.deleted_records <= 512);
-        assert!(
-            next.deleted_payload_bytes - receipt.deleted_payload_bytes <= (64 * 1024 * 1024 + 384)
-        );
+        largest_batch =
+            largest_batch.max(next.deleted_payload_bytes - receipt.deleted_payload_bytes);
         receipt = next;
         batches += 1;
         assert!(batches < 5);
@@ -717,6 +717,7 @@ async fn maximum_checkpoint_purges_in_bounded_batches_and_offline_maintenance_re
         batches >= 2,
         "checkpoint payloads must split across transactions"
     );
+    assert_eq!(largest_batch, 64 * 1024 * 1024 + 384);
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
     SqliteStore::compact(root.path()).unwrap();
