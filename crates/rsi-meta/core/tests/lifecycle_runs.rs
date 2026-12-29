@@ -1,9 +1,8 @@
 use async_trait::async_trait;
 use futures_util::FutureExt as _;
 use rsi_meta::{
-    ActivationPlan, CleanupPhase, CleanupReport, ContractVersion, DeadlineLimits, FactoryIdentity,
-    MetaError, PluginFactory, PreparedActivation, Requirement, Result, Runtime, RuntimeLimits,
-    ShutdownOutcome,
+    ActivationPlan, CleanupPhase, CleanupReport, DeadlineLimits, FactoryIdentity, FiberState,
+    MetaError, PluginFactory, PreparedActivation, Result, Runtime, RuntimeLimits, ShutdownOutcome,
 };
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +14,7 @@ mod resolver;
 mod support;
 use resolver::resolved;
 
-use support::FactorySpec;
+use support::{FactorySpec, PassiveFactory};
 
 #[test]
 fn cleanup_report_wire_rejects_contradictory_failure_metadata() {
@@ -78,33 +77,15 @@ struct FailingActivationWithBlockingCleanup {
     cleanups: Arc<AtomicUsize>,
 }
 
-#[derive(Debug)]
-struct UnexpectedActivation(FactorySpec);
-
-#[async_trait]
-impl PluginFactory for UnexpectedActivation {
-    fn prepare(&self, desired: &Value) -> Result<PreparedActivation> {
-        self.0.prepare(desired)
-    }
-
-    async fn activate(&self, _: ActivationPlan) -> Result<()> {
-        panic!("a missing dependency must keep the test Fiber pending")
-    }
-}
-
 #[tokio::test]
 async fn dropping_inserted_apply_waiter_off_executor_still_disposes_the_fiber() {
     let runtime = Runtime::default();
     let prepared = runtime
         .prepare(
-            crate::resolved(Arc::new(UnexpectedActivation(
-                FactorySpec::new(FactoryIdentity::linked("off-executor-apply-drop", "1"))
-                    .requiring(Requirement::new(
-                        "missing",
-                        "test.missing",
-                        ContractVersion(1),
-                    )),
-            ))),
+            crate::resolved(Arc::new(PassiveFactory::new(FactoryIdentity::linked(
+                "off-executor-apply-drop",
+                "1",
+            )))),
             Value::Null,
         )
         .unwrap();
@@ -115,7 +96,9 @@ async fn dropping_inserted_apply_waiter_off_executor_still_disposes_the_fiber() 
     assert!(futures_util::poll!(&mut application).is_pending());
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if runtime.snapshot().fibers.len() == 1
+            let fibers = runtime.snapshot().fibers;
+            if fibers.len() == 1
+                && fibers[0].state == FiberState::Active
                 && runtime.resource_snapshot().scheduler_workers.current == 0
             {
                 break;
@@ -124,7 +107,7 @@ async fn dropping_inserted_apply_waiter_off_executor_still_disposes_the_fiber() 
         }
     })
     .await
-    .expect("the background scheduler worker did not yield to the nested application");
+    .expect("the admitted Fiber did not activate before its waiter was dropped");
 
     let dropped = std::thread::spawn(move || drop(application)).join();
     assert!(

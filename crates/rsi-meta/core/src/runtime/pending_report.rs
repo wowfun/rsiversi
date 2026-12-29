@@ -1,55 +1,89 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::*;
+use crate::Requirement;
+use crate::plugin::LocalRequirement;
 
 pub(super) struct PendingReportBuilder {
     report: PendingReport,
-    retained_entries: usize,
-    retained_bytes: usize,
     maximum_entries: usize,
-    maximum_bytes: usize,
+    bytes_left: usize,
 }
 
 impl PendingReportBuilder {
     pub(super) fn new(payloads: &PayloadLimits) -> Self {
         Self {
             report: PendingReport::default(),
-            retained_entries: 0,
-            retained_bytes: 0,
             maximum_entries: payloads.maximum_diagnostic_entries,
-            maximum_bytes: payloads.maximum_diagnostic_bytes,
+            bytes_left: payloads.maximum_diagnostic_bytes,
         }
     }
 
-    pub(super) fn push_with(
+    // Registration lends the declaration key. The worker has already built
+    // an owned lookup key, reusable in either its binding or a retained reason.
+    pub(super) fn portable<'a, K: Into<ServiceKey>>(
         &mut self,
-        retained_entries: usize,
-        retained_bytes: usize,
-        reason: impl FnOnce() -> PendingReason,
-    ) {
-        self.report.total_reasons = self.report.total_reasons.saturating_add(1);
-        if self.report.truncated {
-            return;
-        }
-        let Some(next_entries) = self.retained_entries.checked_add(retained_entries) else {
-            self.report.truncated = true;
-            return;
+        requirement: &Requirement,
+        isolation: IsolationId,
+        supply: Option<&'a SupplyEntry>,
+        key: K,
+    ) -> Option<(K, &'a Arc<ProviderBinding>)> {
+        let key_bytes = requirement.key.as_str().len();
+        let Some(entry) = supply.filter(|entry| entry.visibility == SupplyVisibility::Active)
+        else {
+            self.push_with(key_bytes, || PendingReason::MissingService {
+                service: key.into(),
+                isolation,
+            });
+            return None;
         };
-        let Some(next_bytes) = self.retained_bytes.checked_add(retained_bytes) else {
-            self.report.truncated = true;
-            return;
-        };
-        if next_entries > self.maximum_entries || next_bytes > self.maximum_bytes {
-            self.report.truncated = true;
-            return;
+        let binding = &entry.binding;
+        if binding.contract != requirement.contract || binding.version != requirement.version {
+            // The validated payload policy fits two complete attempts plus identity.
+            let bytes =
+                key_bytes + requirement.contract.as_str().len() + binding.contract.as_str().len();
+            self.push_with(bytes, || PendingReason::ContractMismatch {
+                service: key.into(),
+                expected: requirement.contract.clone(),
+                expected_version: requirement.version,
+                actual: binding.contract.clone(),
+                actual_version: binding.version,
+            });
+            return None;
         }
-        self.retained_entries = next_entries;
-        self.retained_bytes = next_bytes;
-        self.report.reasons.push(reason());
+        Some((key, binding))
     }
 
-    pub(super) fn total_reasons(&self) -> usize {
-        self.report.total_reasons
+    pub(super) fn local<'a>(
+        &mut self,
+        requirement: &LocalRequirement,
+        isolation: LocalIsolationId,
+        supply: Option<&'a LocalSupplyEntry>,
+    ) -> Option<&'a Arc<LocalBinding>> {
+        let Some(entry) = supply.filter(|entry| entry.visibility == SupplyVisibility::Active)
+        else {
+            self.push_with(requirement.key.len(), || PendingReason::MissingLocal {
+                contract: requirement.key.into(),
+                isolation,
+            });
+            return None;
+        };
+        Some(&entry.binding)
+    }
+
+    fn push_with(&mut self, bytes: usize, reason: impl FnOnce() -> PendingReason) {
+        let report = &mut self.report;
+        // At most one reason per declared requirement across both lanes.
+        report.total_reasons += 1;
+        if report.truncated
+            || report.reasons.len() == self.maximum_entries
+            || bytes > self.bytes_left
+        {
+            report.truncated = true;
+            return;
+        }
+        self.bytes_left -= bytes;
+        report.reasons.push(reason());
     }
 
     pub(super) fn finish(self) -> PendingReport {

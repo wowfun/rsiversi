@@ -424,6 +424,76 @@ async fn shutdown_withdraws_optional_local_lookup_before_plugin_cleanup() {
 }
 
 #[tokio::test]
+async fn an_initially_missing_local_dependency_joins_the_fifo_when_published() {
+    let mut limits = rsi_meta::RuntimeLimits::default();
+    limits.execution.maximum_concurrent_reconciliations = 1;
+    let runtime = Runtime::new(limits).unwrap();
+    let owner = Arc::new(Mutex::new(None));
+    let provider = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(DynamicOwner {
+                context: owner.clone(),
+            })),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let middle = owner.lock().unwrap().clone().unwrap();
+    let private = || {
+        middle
+            .clone()
+            .isolate_local_fresh::<CounterContract>()
+            .unwrap()
+            .0
+    };
+    let first = private();
+    let last = private();
+    first
+        .provide_local::<CounterContract>(Arc::new(Counter(1)))
+        .unwrap();
+    last.provide_local::<CounterContract>(Arc::new(Counter(3)))
+        .unwrap();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let prepare = || {
+        runtime
+            .prepare(
+                resolved(Arc::new(RecordingConsumer {
+                    observed: observed.clone(),
+                })),
+                Value::Null,
+            )
+            .unwrap()
+    };
+    let waiting = middle.apply_prepared(prepare()).await.unwrap();
+    assert!(matches!(waiting.snapshot().state, FiberState::Pending(_)));
+
+    // Queue both ready neighbors around publication without yielding to the worker.
+    let mut before = std::pin::pin!(first.apply_prepared(prepare()));
+    assert!(futures_util::poll!(&mut before).is_pending());
+    middle
+        .provide_local::<CounterContract>(Arc::new(Counter(2)))
+        .unwrap();
+    let mut after = std::pin::pin!(last.apply_prepared(prepare()));
+    assert!(futures_util::poll!(&mut after).is_pending());
+    assert!(observed.lock().unwrap().is_empty());
+    before.await.unwrap();
+    after.await.unwrap();
+    assert_eq!(waiting.snapshot().state, FiberState::Active);
+    assert_eq!(
+        observed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.0)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert!(provider.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn same_generation_reprovide_has_a_fresh_identity_and_replays_hard_consumers() {
     let runtime = Runtime::default();
     let owner_context = Arc::new(Mutex::new(None));

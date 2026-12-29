@@ -39,10 +39,37 @@ impl PluginFactory for Empty {
     }
 }
 
+async fn observe_missing_requirement() {
+    let runtime = Runtime::default();
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let prepared = runtime
+        .prepare(
+            resolver::resolved(Arc::new(Empty::default())),
+            Value::from("missing"),
+        )
+        .unwrap()
+        .notify_on_change(&notify);
+    rsi_counters::snapshot(true);
+    let waiting = runtime.root().apply_prepared(prepared).await.unwrap();
+    let locks = rsi_counters::snapshot(true)[Category::Locking as usize];
+    assert_eq!(locks, 2, "one registry and one composition order guard");
+    let resources = runtime.resource_snapshot();
+    assert_eq!(resources.scheduler_workers.high_watermark, 0);
+    assert_eq!(resources.reconciliations.high_watermark, 0);
+    assert!(futures_util::poll!(std::pin::pin!(notify.notified())).is_ready());
+    assert!(matches!(
+        &waiting.subscribe().borrow().state,
+        FiberState::Pending(report) if report.total_reasons == 1
+    ));
+    assert!(waiting.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
 #[tokio::test]
 async fn apply_and_replacement_share_admission_guards_and_consume_completed_tickets_without_locking()
  {
     const COUNT: u64 = 16;
+    observe_missing_requirement().await;
     let runtime = Runtime::default();
     let root = runtime.root();
     let locks = observe_first_worker(&runtime).await;
@@ -75,21 +102,6 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         "only a pending activation needs to reacquire its slot"
     );
     assert!(deferred.dispose().await.is_clean());
-    let prepared = runtime
-        .prepare(
-            resolver::resolved(Arc::new(Empty::default())),
-            Value::from("missing"),
-        )
-        .unwrap();
-    rsi_counters::snapshot(true);
-    let waiting = root.apply_prepared(prepared).await.unwrap();
-    let waiting_locks = rsi_counters::snapshot(true)[Category::Locking as usize];
-    assert!(matches!(waiting.snapshot().state, FiberState::Pending(_)));
-    assert!(waiting.dispose().await.is_clean());
-    assert!(
-        waiting_locks <= 5,
-        "pending application took {waiting_locks} locks"
-    );
     let (root_admission, child_admission) = apply_child(&runtime).await;
     let batch = (0..COUNT)
         .map(|_| {

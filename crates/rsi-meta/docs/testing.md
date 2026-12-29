@@ -109,7 +109,11 @@ conformance does not turn host scheduling noise into a correctness failure.
 Every terminal disposal path settles already registered reconciliation tickets,
 including a caught late panic. Exercise the public apply future through a
 completed transition and verify that collecting its acknowledgement needs
-no lock or further snapshot.
+no lock or further snapshot. Check that an initially unresolved child
+publishes its bounded reasons and notifies its composing owner without
+claiming a worker slot. Its first ready transition joins the FIFO when the
+provider publishes. Exercise a registration during provider setup as well
+as one before the provider exists.
 
 ## Effects and Local/Portable supply
 

@@ -74,6 +74,11 @@ their respective declarations. The first invalid declaration in each lane
 determines its diagnostic. Distinct Local types may share a catalog key.
 On initial registration, the Runtime indexes dependents directly
 from those requirements in the same registry revision as the new Fiber.
+If a required supply is missing or incompatible, registration publishes
+the bounded `Pending` report and completes the apply without consuming the
+attempt or claiming a worker. A ready registration joins the scheduler FIFO.
+Appearance and withdrawal at any watched slot schedule fresh resolution.
+
 An unapplied `PreparedPlugin` retains its pessimistic Fiber and attempt
 reservations until consumed or dropped. Shutdown cannot report zero resources
 while that proof is still live. The state has one owner and can be taken successfully at most
@@ -146,11 +151,11 @@ registry. It does not rebuild a second identity map. A failed or cancelled
 activation has consumed its prepared attempt. Any subsequent activation
 requires fresh preparation or a staged replacement.
 
-Apply, supply changes, reconfiguration, disposal, and shutdown converge through
-one Runtime-owned bounded scheduler. A Fiber has at most one active transition
-and one coalesced queued intent. Ready work is disjoint from active work; a new
-request for an active Fiber enters a separate one-entry rerun frontier and is
-promoted to the ready tail only when that exact transition finishes. Ready
+Activation, supply changes, reconfiguration, disposal and shutdown converge
+through one Runtime-owned bounded scheduler. A Fiber has at most one active
+transition and one coalesced queued intent. Ready work is disjoint from active
+work. A request for an active Fiber enters a separate one-entry rerun frontier
+and moves to the ready tail when that exact transition finishes. Ready
 selection is FIFO, so a repeatedly requested Fiber cannot overtake work that
 was already waiting, and takes a ready Fiber directly instead of rescanning
 active IDs. The first request to an idle scheduler claims the FIFO head for the
@@ -164,7 +169,7 @@ when its current transition finishes. A plugin can enqueue a prepared child and
 await it without reentering another activation from its own poll. Dropping
 that waiter leaves the worker's claim intact. Claiming an intent fixes its
 waiters. Callers that arrive later wait for the rerun. Terminal disposal
-resolves both groups. Apply and withdrawal need only a
+resolves both groups. Scheduled apply and withdrawal need only a
 completion signal. Reconfiguration receives the exact snapshot for its run.
 No caller holds a registry lock while waiting or takes one to consume a
 completed ticket. Under one registry guard, the worker settles transitions

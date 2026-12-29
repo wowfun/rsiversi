@@ -162,57 +162,28 @@ impl Runtime {
         let mut bindings = BTreeMap::new();
         for requirement in &attempt.requirements {
             let slot = fiber.base_context.service_slot(&requirement.key);
-            let Some(entry) = state
-                .providers
-                .get(&slot)
-                .filter(|entry| entry.visibility == SupplyVisibility::Active)
-            else {
-                pending.push_with(1, slot.key.as_str().len(), || {
-                    PendingReason::MissingService {
-                        service: slot.key,
-                        isolation: slot.isolation,
-                    }
-                });
-                continue;
-            };
-            let binding = &entry.binding;
-            if binding.contract != requirement.contract || binding.version != requirement.version {
-                let retained_bytes = slot
-                    .key
-                    .as_str()
-                    .len()
-                    .saturating_add(requirement.contract.as_str().len())
-                    .saturating_add(binding.contract.as_str().len());
-                pending.push_with(1, retained_bytes, || PendingReason::ContractMismatch {
-                    service: slot.key,
-                    expected: requirement.contract.clone(),
-                    expected_version: requirement.version,
-                    actual: binding.contract.clone(),
-                    actual_version: binding.version,
-                });
-                continue;
+            let supply = state.providers.get(&slot);
+            if let Some((key, binding)) =
+                pending.portable(requirement, slot.isolation, supply, slot.key)
+            {
+                bindings.insert(key, Arc::clone(binding));
             }
-            bindings.insert(slot.key, Arc::clone(binding));
         }
         let local_bindings = {
             let mut selected = smallvec::SmallVec::<[&Arc<LocalBinding>; 4]>::new();
             for requirement in &attempt.local_requirements {
                 let slot = fiber.base_context.local_slot(requirement.contract);
-                let Some(entry) = state
-                    .local_providers
-                    .get(&slot)
-                    .filter(|entry| entry.visibility == SupplyVisibility::Active)
-                else {
-                    pending.push_with(1, requirement.key.len(), || PendingReason::MissingLocal {
-                        contract: requirement.key.into(),
-                        isolation: slot.isolation,
-                    });
-                    continue;
-                };
-                selected.push(&entry.binding);
+                if let Some(binding) = pending.local(
+                    requirement,
+                    slot.isolation,
+                    state.local_providers.get(&slot),
+                ) {
+                    selected.push(binding);
+                }
             }
-            if pending.total_reasons() != 0 {
-                fiber.set_state_locked(&mut data, FiberState::Pending(pending.finish()));
+            let report = pending.finish();
+            if report.total_reasons != 0 {
+                fiber.set_state_locked(&mut data, FiberState::Pending(report));
                 return Reconcile::Done;
             }
             LocalBindings::selected(&mut selected)

@@ -444,13 +444,11 @@ async fn dormant_supply_cleanup_does_not_retain_the_last_runtime_owner() -> Resu
     Ok(())
 }
 
-#[tokio::test]
-async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_when_active() {
-    let runtime = rsi_meta::Runtime::default();
+async fn apply_waiting_consumer(runtime: &Runtime) -> FiberHandle {
     let consumer = runtime
         .root()
         .apply(
-            crate::resolved(Arc::new(
+            resolved(Arc::new(
                 PassiveFactory::new(FactoryIdentity::linked("dynamic-consumer", "1"))
                     .requiring(Requirement::new("dynamic", "test.dynamic", V1)),
             )),
@@ -458,7 +456,17 @@ async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_whe
         )
         .await
         .unwrap();
-    assert!(matches!(consumer.snapshot().state, FiberState::Pending(_)));
+    assert!(matches!(
+        &consumer.snapshot().state,
+        FiberState::Pending(report) if report.total_reasons == 1
+    ));
+    consumer
+}
+
+#[tokio::test]
+async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_when_active() {
+    let runtime = Runtime::default();
+    let consumer = apply_waiting_consumer(&runtime).await;
 
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -500,6 +508,8 @@ async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_whe
         Some(b"self".as_slice())
     );
 
+    let during_setup = apply_waiting_consumer(&runtime).await;
+
     let contender = runtime
         .root()
         .apply(
@@ -521,6 +531,7 @@ async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_whe
     release.notify_one();
     let provider = provider_apply.await.unwrap().unwrap();
     support::wait_active(&consumer).await;
+    support::wait_active(&during_setup).await;
     let captured_service = self_service
         .lock()
         .expect("service capture poisoned")
@@ -534,6 +545,7 @@ async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_whe
         .expect("provider captured its supply handle");
     assert!(captured_supply.dispose().await.is_clean());
     wait_pending(&consumer).await;
+    wait_pending(&during_setup).await;
     assert!(matches!(provider.snapshot().state, FiberState::Active));
     assert!(captured_service.open().is_err());
     assert_eq!(runtime.resource_snapshot().services.current, 0);
@@ -542,6 +554,7 @@ async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_whe
 
     assert!(contender.dispose().await.is_clean());
     assert!(provider.dispose().await.is_clean());
+    assert!(during_setup.dispose().await.is_clean());
     assert!(consumer.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_complete());
 }

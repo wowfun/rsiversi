@@ -596,37 +596,52 @@ impl Runtime {
         }
         let base_context = parent.scope.clone();
 
-        let (fiber, ticket, action) = {
+        let (fiber, scheduled) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             self.ensure_admitting()?;
             let RuntimeState {
                 fibers,
                 dependents,
+                providers,
                 local_dependents,
+                local_providers,
                 ..
             } = &mut *state;
             let (depth, mut owner) = parent.live_parent(fibers)?;
             let (id, position) = parent.claim_child(depth, owner.as_deref())?;
-            let initial = FiberSnapshot {
-                id,
-                generation: FiberGeneration(0),
-                factory: identity.clone(),
+            let mut pending = PendingReportBuilder::new(&self.inner.limits.payloads);
+            for requirement in &attempt.requirements {
+                let slot = base_context.service_slot(&requirement.key);
+                pending.portable(
+                    requirement,
+                    slot.isolation,
+                    providers.get(&slot),
+                    requirement.key.as_str(),
+                );
+                dependents.entry(slot).or_default().insert(id);
+            }
+            for requirement in &attempt.local_requirements {
+                let slot = base_context.local_slot(requirement.contract);
+                pending.local(requirement, slot.isolation, local_providers.get(&slot));
+                local_dependents.entry(slot).or_default().insert(id);
+            }
+            let report = pending.finish();
+            let ready = report.total_reasons == 0;
+            let data = FiberData {
+                position: Some(position),
+                identity,
                 update_mode,
-                state: FiberState::Pending(PendingReport::default()),
+                factory: Some(factory),
+                desired: Some(desired),
+                attempt: Some(attempt),
+                replacement: None,
+                fiber_reservation: Some(fiber_reservation),
+                target_revision: 1,
+                generation: FiberGeneration(0),
+                state: FiberState::Pending(report),
+                active: None,
             };
-            let (watch, _) = watch::channel(initial);
-            for key in attempt.required_services() {
-                dependents
-                    .entry(base_context.service_slot(key))
-                    .or_default()
-                    .insert(id);
-            }
-            for requirement in attempt.required_local_services() {
-                local_dependents
-                    .entry(base_context.local_slot(requirement.contract))
-                    .or_default()
-                    .insert(id);
-            }
+            let (watch, _) = watch::channel(data.snapshot(id));
             let fiber = Arc::new(Fiber {
                 id,
                 depth: depth + 1,
@@ -635,20 +650,7 @@ impl Runtime {
                 base_context,
                 reconfiguring: AtomicBool::new(false),
                 disposal: SharedRun::default(),
-                data: Mutex::new(FiberData {
-                    position: Some(position),
-                    identity,
-                    update_mode,
-                    factory: Some(factory),
-                    desired: Some(desired),
-                    attempt: Some(attempt),
-                    replacement: None,
-                    fiber_reservation: Some(fiber_reservation),
-                    target_revision: 1,
-                    generation: FiberGeneration(0),
-                    state: FiberState::Pending(PendingReport::default()),
-                    active: None,
-                }),
+                data: Mutex::new(data),
                 watch,
                 notify,
             });
@@ -662,9 +664,10 @@ impl Runtime {
             }
             drop(owner);
             fibers.insert(id, Arc::clone(&fiber));
-            let ticket = state.reconciliations.barrier(id);
+            let scheduled =
+                ready.then(|| (state.reconciliations.barrier(id), state.claim_scheduler()));
             state.advance_revision();
-            (fiber, ticket, state.claim_scheduler())
+            (fiber, scheduled)
         };
         // Registry membership now owns every durable reservation and is part
         // of the shutdown root snapshot; the proof's external admission can
@@ -675,10 +678,14 @@ impl Runtime {
             fiber,
             armed: true,
         };
-        self.start_reconciliation_requests(action);
-        self.yield_reconciliation_slot(ticket)
-            .await
-            .expect("an admitted apply settles before the worker retires");
+        if let Some((ticket, action)) = scheduled {
+            self.start_reconciliation_requests(action);
+            self.yield_reconciliation_slot(ticket)
+                .await
+                .expect("an admitted apply settles before the worker retires");
+        } else if let Some(notify) = &ownership.fiber.notify {
+            notify.notify_one();
+        }
         Ok(ownership)
     }
 
