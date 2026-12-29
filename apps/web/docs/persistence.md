@@ -175,6 +175,12 @@ reading a checkpoint and adapting the layout to the viewport cause no
 writes. Returning to the default removes that Session. Ignore unavailable
 storage and malformed or oversized checkpoints.
 
+When another window changes this key or clears storage, drop the cached
+checkpoints. Keep live panes in place. The next layout edit or Session
+selection reads the current list so an edit in one Session preserves
+other Sessions' saved layouts. Simultaneous writes to this preference
+use the last value stored by the browser.
+
 Replacing one side chat with another in the same position leaves the
 checkpoint unchanged. Skip serialization and discard geometry history
 that could restore the retired chat.

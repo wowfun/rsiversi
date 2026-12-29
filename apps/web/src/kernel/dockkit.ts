@@ -422,7 +422,8 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
   });
 
   function save(s:DockLayoutState) {
-    if (!sessionId || !saved || s.rightAutoOpenedByPlugin) return;
+    if (!sessionId || s.rightAutoOpenedByPlugin) return;
+    saved ??= readLayouts();
     const entry = checkpoint(sessionId,s);
     const data = entry && JSON.stringify(entry);
     if (saved.get(sessionId) === data) return;
@@ -550,6 +551,9 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         openTabs.splice(to,0,...openTabs.splice(from,1));
         return {...s,openTabs};
       },true);
+    },
+    onStorage({key}:StorageEvent) {
+      if (key === CHECKPOINT || key === null) saved = undefined;
     },
     selectSession(next:string|null) {
       if (sessionId === next) return;

@@ -6354,6 +6354,7 @@ export function mountWorkbenchApp(
     window.addEventListener("keydown", onKey, options);
     localizeShortcutButtons();
     shortcuts.connect(listeners.signal);
+    window.addEventListener("storage", dock.onStorage, options);
     window.addEventListener("resize", onResize, options);
     return () => listeners.abort();
   })();

@@ -377,6 +377,37 @@ test("secondary Start preserves the primary view, pinned tab and restored split"
   }
 });
 
+test("a peer layout change invalidates only the saved list until the next edit or selection", t => {
+  const saved = storage(t);
+  const read = t.mock.method(localStorage,"getItem");
+  const first = createDockStore();
+  const second = createDockStore();
+  first.selectSession("first");
+  second.selectSession("second");
+  first.selectRightTab(files);
+  const changed = {key:"rsi.sidebar-right.v1"};
+  const live = second.store.getSnapshot();
+  second.onStorage(changed);
+  second.onStorage(changed);
+  assert.equal(second.store.getSnapshot(),live);
+  assert.equal(read.mock.callCount(),2);
+  assert.equal(saved.writes.length,1);
+  second.selectRightTab(review);
+  assert.deepEqual(saved.read().map(row=>row[0]),["first","second"]);
+  second.onStorage({key:"unrelated"});
+  second.toggleRight();
+  assert.equal(read.mock.callCount(),3);
+
+  first.onStorage(changed);
+  first.selectSession("second");
+  assert.deepEqual(first.store.getSnapshot().rightTab,review);
+  assert.equal(first.store.getSnapshot().rightOpen,false);
+  saved.values.clear();
+  first.onStorage({key:null});
+  first.toggleRight();
+  assert.deepEqual(saved.read().map(row=>row[0]),["second"]);
+});
+
 test("duplicate Session rows cannot select a layout or discard a neighboring Session", t => {
   const saved = storage(t);
   const row = ["root",true,false,["files"],0,-1,0.5,[]];
