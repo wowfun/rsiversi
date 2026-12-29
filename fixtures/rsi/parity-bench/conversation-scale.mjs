@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { loadEarlierTurns, nativeHistory, referenceHistory, verifyFoldTurns } from './conversation-open.mjs';
+import { loadEarlierTurns, nativeHistory, referenceHistory, verifyFoldTurns, verifyStreamWarmup } from './conversation-open.mjs';
 import { startService } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import {
@@ -34,6 +34,7 @@ const collector = ceremonyOnly ? await startCollector(product) : null;
 const captureScreenshots = process.argv.includes('--screenshots');
 
 const FOLD_TURNS = 200;
+const foldSessionId = 'conv-fold-200';
 const WARMUP = 1;
 const SAMPLES = 5;
 const ROUNDS = WARMUP + SAMPLES;
@@ -456,14 +457,22 @@ async function measureStreaming(page, payloads, folding, verified, corpusChars, 
   const answer = native ? '.rsi-entry-assistant .rsi-entry-body' : '[data-chat-flow-kind="assistant-step"]:not([hidden])';
   const reply = page.locator(answer).last();
 
+  const warmup = 'STREAM_ATTACH_WARMUP';
   if (native) {
-    await editor.fill('STREAM_ATTACH_WARMUP');
+    await editor.fill(warmup);
     await send.click();
   } else {
-    await sendReferenceSeed(editor, send, 'STREAM_ATTACH_WARMUP');
+    await sendReferenceSeed(editor, send, warmup);
   }
   await reply.filter({ hasText: 'Ack:' }).waitFor();
   await page.locator(stop).waitFor({ state: 'hidden' });
+
+  const selected = native
+    ? await page.locator('[data-session-id][aria-current="page"]').getAttribute('data-session-id')
+    : (await page.locator('[data-row-key^="session:"][aria-selected="true"]').getAttribute('data-row-key')).slice('session:'.length);
+  assert(selected && selected !== foldSessionId, 'streaming warmup landed in the folding session');
+  await verifyStreamWarmup(warmup, (before, cursor) => native
+    ? nativeHistory(page, selected, before) : referenceHistory(page, selected, before, cursor));
 
   let lifecycle3;
   for (const [round, payload] of payloads.entries()) {
@@ -564,7 +573,6 @@ default = "low"
     }
 
     // Seed deterministic 200-turn (>= 500k) session via Native session API.
-    const foldSessionId = 'conv-fold-200';
     const created = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation', {
       workspace_id: workspace.id,
       fresh: foldSessionId,
@@ -644,7 +652,7 @@ async function runReference(corpus, streamPayloads) {
     cwd: workspace,
     sessions: [
       {
-        id: 'conv-fold-200',
+        id: foldSessionId,
         title: 'Fold Corpus 200 Turns',
         createdAt: baseTs,
         updatedAt: baseTs + FOLD_TURNS * 1000,
@@ -690,19 +698,20 @@ async function runReference(corpus, streamPayloads) {
     await dismissReferenceIntro(page);
 
     // Open the 200-turn seeded session.
-    const row = page.locator('[data-row-key="session:conv-fold-200"]');
+    const row = page.locator(`[data-row-key="session:${foldSessionId}"]`);
     await row.waitFor({ state: 'visible' });
     await row.click();
     await page.locator('[data-conversation-scroll] [data-chat-flow] [data-chat-flow-kind="assistant-step"]:not([hidden])').first().waitFor({ state: 'visible' });
 
     await loadEarlierTurns(page, product);
     const verified = await verifyFoldTurns(corpus.turns,
-      (before, cursor) => referenceHistory(page, 'conv-fold-200', before, cursor));
+      (before, cursor) => referenceHistory(page, foldSessionId, before, cursor));
     await checkFoldBoundaries(page, corpus.turns);
     const folding = await measureFolding(page);
 
     // Workload B: fresh session for 100k live streaming Delta.
-    await page.getByRole('button', { name: /^New (session|chat)\b/i }).first().click();
+    await page.getByRole('button', { name: /^New Session$/i }).filter({ hasText: /new session/i }).click();
+    await page.locator('[data-row-key^="session:"][aria-selected="true"]').getByText('New Session', { exact: true }).waitFor();
     return await measureStreaming(page, streamPayloads, folding, verified, corpus.totalChars);
   } catch (err) {
     failure = err;

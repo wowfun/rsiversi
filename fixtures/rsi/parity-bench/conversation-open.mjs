@@ -80,6 +80,13 @@ export async function verifyStoredTurns(prompts, readPage) {
   return { verified_turns: prompts.length, durable_seq: cursor };
 }
 
+export async function verifyStreamWarmup(prompt, readPage) {
+  await verifyEntries(2, readPage, (index, { role, text }) => {
+    if (index === 0) assert(role === 'user' && text === prompt, 'wrong streaming warmup');
+    else assert(role === 'assistant' && text.trimEnd() === 'Ack:', 'wrong warmup acknowledgement');
+  });
+}
+
 export async function verifyFoldTurns(turns, readPage) {
   // Results precede calls when walking backwards, including across page breaks.
   let callId;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixtureReply } from '../web-product/service.mjs';
-import { verifyFoldTurns, verifyStoredTurns } from './conversation-open.mjs';
+import { verifyFoldTurns, verifyStoredTurns, verifyStreamWarmup } from './conversation-open.mjs';
 
 const prompts = ['first', 'last'];
 const [first, reply, last, answer] = prompts.flatMap(text => [
@@ -85,4 +85,14 @@ test('folding needs every committed step on both products, including split pages
     reference.with(6, {...reference[6],callId:'unrelated'}),
     reference.with(6, {...reference[6],tool_result:{...reference[6].tool_result,is_error:true}}),
   ]) await assert.rejects(check(changed));
+});
+
+test('stream timing requires exactly one committed warmup in a clean session', async () => {
+  const prompt = 'STREAM_ATTACH_WARMUP';
+  const warmup = [{ role: 'user', text: prompt }, { role: 'assistant', text: 'Ack: ' }];
+  const verify = entries => verifyStreamWarmup(prompt, async () => ({ cursor: 20, entries }));
+  await verify(warmup);
+  for (const entries of [[], [first, reply, ...warmup], [first, warmup[1]], [warmup[0], reply]]) {
+    await assert.rejects(verify(entries));
+  }
 });

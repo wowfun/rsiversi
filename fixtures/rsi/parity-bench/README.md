@@ -715,9 +715,12 @@ the new mode in the viewport. The reference modal covers the transcript, so
 check transcript actions with the controls closed, outside timing. Check all
 mounted process rows separately from timing. Verbose shows the process
 steps and leaves individual reasoning disclosures under user control. Close
-the controls before switching to the clean streaming session. The streaming
-workload streams deterministic `100,000`-character structured Markdown replies
-over loopback HTTP SSE (`TCP_NODELAY`). Both timers sample at animation frames.
+the controls before opening a clean streaming session with New Session.
+Wait for the blank view before sending the warmup. Before timing or sampling
+counters, verify the selected session differs from the folding session and
+its committed conversation contains only the warmup and acknowledgement.
+Each streamed reply contains `100,000` characters of deterministic structured
+Markdown delivered over loopback HTTP SSE (`TCP_NODELAY`). Both timers sample at animation frames.
 Streaming ends when the final marker is laid out, the stop control is gone
 and the response has left its streaming state. Check the current reply after
 timing and after each instrumented run. All visible Markdown text must
