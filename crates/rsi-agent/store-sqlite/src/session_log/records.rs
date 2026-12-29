@@ -1,50 +1,65 @@
-use super::{ChunkEntry, ControlEntryMeta, FactEntryMeta, ReferencedFact};
+use super::{ControlEntryMeta, FactEntryMeta, ReferencedFact, TailMeta};
 use crate::{AgentControlRecord, Result, SessionFact, SessionFactBody, StoreError};
 use std::io::Write as _;
 
-pub(crate) struct RawLogRecord {
-    pub(super) entry: ChunkEntry,
-    pub(super) line: Vec<u8>,
+pub(crate) enum LogRecord<'a> {
+    Fact(&'a SessionFact, FactEntryMeta),
+    Control(&'a AgentControlRecord, u64),
+    // A compact reference outlives its materialized mailbox message.
+    Claim(FactEntryMeta, Vec<u8>),
 }
 
-impl RawLogRecord {
-    pub(crate) fn fact(seq: u64, meta: FactEntryMeta, line: Vec<u8>) -> Self {
-        Self {
-            entry: ChunkEntry::Fact(seq, meta),
-            line,
+impl<'a> LogRecord<'a> {
+    pub(crate) fn fact(fact: &'a SessionFact, meta: FactEntryMeta) -> Result<Self> {
+        Ok(match meta.acceptance_control_seq() {
+            Some(acceptance) => Self::Claim(meta, claim_line(fact, acceptance)?),
+            None => Self::Fact(fact, meta),
+        })
+    }
+
+    pub(super) fn line_len(&self) -> usize {
+        match self {
+            Self::Fact(fact, _) => fact.encoded_len() + FACT_LINE_OVERHEAD,
+            Self::Control(record, watermark) => {
+                record.encoded_len() + super::control_line_overhead(*watermark)
+            }
+            Self::Claim(_, line) => line.len(),
         }
     }
 
-    pub(crate) fn control(record: &AgentControlRecord, fact_seq: u64) -> Result<Self> {
-        let seq = record.seq();
-        let mut line = start_line(
-            seq,
-            Some(fact_seq),
-            record.timestamp_ms(),
-            record.encoded_len(),
-        );
-        append_body(&mut line, record.encoded_body(), record.body())?;
-        let meta = ControlEntryMeta(
-            fact_seq,
-            u32::try_from(record.encoded_len()).expect("bounded control"),
-        );
-        Ok(Self {
-            entry: ChunkEntry::Control(seq, meta),
-            line,
-        })
+    pub(super) fn append_to(self, raw: &mut Vec<u8>, tail: &mut TailMeta) -> Result<()> {
+        match self {
+            Self::Fact(fact, meta) => {
+                start_line(raw, fact.seq(), None, fact.timestamp_ms());
+                append_body(raw, fact.encoded_body(), fact.body())?;
+                tail.facts.push(meta);
+            }
+            Self::Control(record, watermark) => {
+                start_line(raw, record.seq(), Some(watermark), record.timestamp_ms());
+                append_body(raw, record.encoded_body(), record.body())?;
+                let meta = ControlEntryMeta(
+                    watermark,
+                    u32::try_from(record.encoded_len()).expect("bounded control"),
+                );
+                tail.controls.push(meta);
+            }
+            Self::Claim(meta, line) => {
+                raw.extend_from_slice(&line);
+                tail.facts.push(meta);
+            }
+        }
+        Ok(())
     }
 }
 
-fn start_line(seq: u64, fact_seq: Option<u64>, ms: u64, reserve: usize) -> Vec<u8> {
+fn start_line(line: &mut Vec<u8>, seq: u64, fact_seq: Option<u64>, ms: u64) {
     rsi_counters::observe!(Serialization);
-    let mut line = Vec::with_capacity(reserve + 32);
     if let Some(fs) = fact_seq {
         write!(line, r#"{{"k":"c","s":{seq},"fs":{fs},"ms":{ms},"d":"#)
     } else {
         write!(line, r#"{{"k":"f","s":{seq},"ms":{ms},"d":"#)
     }
     .expect("writing into a Vec");
-    line
 }
 
 fn append_body(
@@ -69,36 +84,26 @@ fn write_body(line: &mut Vec<u8>, body: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn fact_line(fact: &SessionFact, acceptance: Option<u64>) -> Result<Vec<u8>> {
-    if let Some(accepted_control_seq) = acceptance {
-        let SessionFactBody::InputMessageClaimed {
-            turn_id, step_id, ..
-        } = fact.body()
-        else {
-            return Err(StoreError::Invalid(
-                "only mailbox claims can reference acceptance".into(),
-            ));
-        };
-        let mut line = start_line(
-            fact.seq(),
-            None,
-            fact.timestamp_ms(),
-            turn_id.as_str().len() + step_id.as_str().len() + 96,
-        );
-        write_body(
-            &mut line,
-            &ReferencedFact::InputMessageClaimed {
-                turn_id,
-                step_id,
-                accepted_control_seq,
-            },
-        )?;
-        Ok(line)
-    } else {
-        let mut line = start_line(fact.seq(), None, fact.timestamp_ms(), fact.encoded_len());
-        append_body(&mut line, fact.encoded_body(), fact.body())?;
-        Ok(line)
-    }
+pub(crate) fn claim_line(fact: &SessionFact, accepted_control_seq: u64) -> Result<Vec<u8>> {
+    let SessionFactBody::InputMessageClaimed {
+        turn_id, step_id, ..
+    } = fact.body()
+    else {
+        return Err(StoreError::Invalid(
+            "only mailbox claims can reference acceptance".into(),
+        ));
+    };
+    let mut line = Vec::with_capacity(turn_id.as_str().len() + step_id.as_str().len() + 128);
+    start_line(&mut line, fact.seq(), None, fact.timestamp_ms());
+    write_body(
+        &mut line,
+        &ReferencedFact::InputMessageClaimed {
+            turn_id,
+            step_id,
+            accepted_control_seq,
+        },
+    )?;
+    Ok(line)
 }
 
 const CONTROL_PREFIX: &[u8] = br#"{"k":"c","s":"#;
@@ -243,14 +248,25 @@ pub(super) fn frame_records_after(
 mod tests {
     use super::*;
 
+    fn encoded(record: LogRecord<'_>) -> Vec<u8> {
+        let len = record.line_len();
+        let mut out = Vec::new();
+        record
+            .append_to(&mut out, &mut TailMeta::default())
+            .unwrap();
+        assert_eq!(out.len(), len);
+        out
+    }
+
     #[test]
     fn log_envelopes_reuse_the_compact_body_and_preserve_every_byte() {
         use rsi_agent_session_protocol::{AgentControlRecordBody, TurnId};
         let control =
             AgentControlRecord::new(u64::MAX, 11, AgentControlRecordBody::InboxPaused).unwrap();
-        let mut expected = start_line(u64::MAX, Some(7), 11, 0);
+        let mut expected = Vec::new();
+        start_line(&mut expected, u64::MAX, Some(7), 11);
         write_body(&mut expected, control.body()).unwrap();
-        assert_eq!(RawLogRecord::control(&control, 7).unwrap().line, expected);
+        assert_eq!(encoded(LogRecord::Control(&control, 7)), expected);
         let replay = AgentControlRecord::from_durable_parts(
             control.seq(),
             control.timestamp_ms(),
@@ -260,7 +276,7 @@ mod tests {
         .unwrap();
         assert!(replay.encoded_body().is_none());
         assert_eq!(control, replay);
-        assert_eq!(RawLogRecord::control(&replay, 7).unwrap().line, expected);
+        assert_eq!(encoded(LogRecord::Control(&replay, 7)), expected);
 
         let fact = SessionFact::new(
             9,
@@ -271,9 +287,11 @@ mod tests {
             },
         )
         .unwrap();
-        let mut expected = start_line(9, None, u64::MAX, 0);
+        let mut expected = Vec::new();
+        start_line(&mut expected, 9, None, u64::MAX);
+        let meta = FactEntryMeta(fact.indexed_length(), 0, 0);
         write_body(&mut expected, fact.body()).unwrap();
-        assert_eq!(fact_line(&fact, None).unwrap(), expected);
+        assert_eq!(encoded(LogRecord::Fact(&fact, meta)), expected);
         let length = fact.encoded_len();
         let record = FrameRecord::parse(expected.strip_suffix(b"\n").unwrap()).unwrap();
         record.check_direct_length(length).unwrap();
@@ -284,7 +302,7 @@ mod tests {
         assert!(record.expected_claim_bytes(1).is_err());
         let size = fact.indexed_length();
         let replay = SessionFact::from_durable_parts(9, u64::MAX, fact.into_body(), size).unwrap();
-        assert_eq!(fact_line(&replay, None).unwrap(), expected);
+        assert_eq!(encoded(LogRecord::Fact(&replay, meta)), expected);
     }
 
     #[test]
@@ -302,7 +320,8 @@ mod tests {
         let reply = Reply {
             text: "line\n界".into(),
         };
-        let mut line = start_line(7, None, 123, 32);
+        let mut line = Vec::new();
+        start_line(&mut line, 7, None, 123);
         write_body(&mut line, &reply).unwrap();
         let home = tempfile::tempdir().unwrap();
         let digest = session_digest_hex(&SessionId::new("example").unwrap());
@@ -378,7 +397,8 @@ mod tests {
 
     #[test]
     fn frame_coordinates_are_decimal_and_bodies_are_borrowed_verbatim() {
-        let mut raw = start_line(u64::MAX, Some(0), u64::MAX, 0);
+        let mut raw = Vec::new();
+        start_line(&mut raw, u64::MAX, Some(0), u64::MAX);
         write_body(&mut raw, &serde_json::json!({"text": "上一行\n下一行"})).unwrap();
         let line = std::str::from_utf8(&raw).unwrap();
         assert_eq!(

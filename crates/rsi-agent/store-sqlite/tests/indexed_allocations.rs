@@ -149,6 +149,7 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     );
     excessive_ready_rows_do_not_grow_aggregate_peak().await;
     atomic_append_borrows_the_callers_prompt().await;
+    isolated_facts_share_one_compressed_write().await;
     warm_index_reads_and_appends_avoid_cloning_unrelated_turns().await;
     index_reads_borrow_the_compressed_tail().await;
     projected_keys_reuse_the_admitted_header().await;
@@ -429,6 +430,46 @@ async fn index_reads_borrow_the_compressed_tail() {
     let copies = TAIL_ALLOCATIONS.load(Ordering::Relaxed);
     println!("indexed_reads reads=80 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
     assert_eq!(copies, 0, "index reads copied the compressed tail");
+}
+
+async fn isolated_facts_share_one_compressed_write() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("isolated-batch");
+    let id = header.session_id().clone();
+    let batch = AppendBatch {
+        session_id: id.clone(),
+        expected_seq: 0,
+        header: Some(header),
+        facts: (1..=16)
+            .map(|seq| {
+                let fact = text_fact(&format!("t-{seq}"), "x".repeat(PROMPT_BYTES));
+                SessionFact::new(seq, seq, fact.into_body()).unwrap().into()
+            })
+            .collect(),
+    };
+    let raw: usize = batch.facts.iter().map(|fact| fact.encoded_len()).sum();
+    let expected = batch.facts.clone();
+    let before = begin_peak();
+    store.append(batch).await.unwrap();
+    let (peak, allocated) = end_peak(before);
+    println!("isolated_append raw={raw} peak={peak} allocated={allocated}");
+    assert!(
+        peak < raw,
+        "retained an entire uncompressed batch during sealing"
+    );
+
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+    let reopened = SqliteStore::open(root.path()).unwrap();
+    let page = reopened
+        .read_facts(&id, 0, expected.len(), MAXIMUM_STORE_FACT_PAGE_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(page.facts.len(), expected.len());
+    for (fact, original) in page.facts.iter().zip(expected) {
+        assert_eq!(fact, original.as_ref());
+    }
 }
 
 async fn atomic_append_borrows_the_callers_prompt() {

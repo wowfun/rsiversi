@@ -377,7 +377,13 @@ and the incoming batch. The decoded length must match the index before
 appending. Sealing checks record framing, Fact and control coordinates
 and counts against the index. It coalesces the decoded records into a
 single `.log.zst` frame of about 512 KiB. Records of 36 KiB or more own
-dedicated sealed frames.
+dedicated sealed frames. The writer borrows admitted records and assembles
+one raw frame at a time. The Store admits contiguous suffixes against the
+committed watermarks. The writer derives later frame starts from their
+predecessors’ record counts. It appends each independent compressed frame to
+one buffer per Session, recording the offsets and lengths in the index.
+After index admission, the journal covers the entire contiguous write and
+its sync.
 
 All frames use Zstandard with a checksum. Frames below 4 KiB raw use
 level 1. Larger frames use the static `session_log_dict.txt` dictionary

@@ -4,8 +4,8 @@ use super::catalog_records::{
     read_active_activation, session_prefix_bounds,
 };
 use super::session_log::{
-    self, FactEntryMeta, IndexedCommandFact, IndexedTurn, RawLogRecord, SessionIndex,
-    SessionLogState, SettledMessageEntry,
+    self, FactEntryMeta, IndexedCommandFact, IndexedTurn, LogRecord, SessionIndex, SessionLogState,
+    SettledMessageEntry,
 };
 use super::{
     AgentControlRecord, AgentControlRecordBody, AgentMessage, AppendBatch, AtomicAgentCommit,
@@ -335,7 +335,7 @@ pub(super) fn apply_atomic_sqlite_append(
                 materialized = claim.materialize(entry.message)?;
                 let body = StagedFactBody::Reference(claims.len());
                 claims.push(StagedClaim {
-                    line: session_log::fact_line(&materialized, Some(acceptance))?,
+                    line: session_log::claim_line(&materialized, acceptance)?,
                     slot: (entry.queue_slot.control_seq != acceptance).then_some(entry.queue_slot),
                     target,
                 });
@@ -448,19 +448,17 @@ pub(super) fn apply_atomic_sqlite_append(
         active.flush(transaction, &append.session_id)?;
     }
     let mut all_records = Vec::with_capacity(pending_facts.len() + append.controls.len());
-    for (index, PendingFact { meta, body }) in pending_facts.into_iter().enumerate() {
-        let seq = minimum_claimed_fact_seq + u64::try_from(index).expect("bounded Fact suffix");
-        let line = match body {
-            StagedFactBody::Inline(fact) => {
-                session_log::fact_line(fact, meta.acceptance_control_seq())?
+    for PendingFact { meta, body } in pending_facts {
+        all_records.push(match body {
+            StagedFactBody::Inline(fact) => LogRecord::fact(fact, meta)?,
+            StagedFactBody::Reference(at) => {
+                LogRecord::Claim(meta, std::mem::take(&mut claims[at].line))
             }
-            StagedFactBody::Reference(at) => std::mem::take(&mut claims[at].line),
-        };
-        all_records.push(RawLogRecord::fact(seq, meta, line));
+        });
     }
     for record in &append.controls {
         activity.observe_control(record);
-        all_records.push(RawLogRecord::control(record, durable_fact_seq)?);
+        all_records.push(LogRecord::Control(record, durable_fact_seq));
     }
 
     let durable_control_seq = append
@@ -1441,8 +1439,7 @@ pub(super) fn append_facts(
             state.meta.t = rsi_agent_store_protocol::prompt_title(fact.body());
         }
         references.fact(fact)?;
-        let json = session_log::fact_line(fact, None)?;
-        records.push(RawLogRecord::fact(fact.seq(), meta, json));
+        records.push(LogRecord::Fact(fact, meta));
     }
 
     state.meta.fs = durable_seq;

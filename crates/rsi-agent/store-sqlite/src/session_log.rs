@@ -16,7 +16,7 @@ use super::{
     SessionId, StepId, StoreError, TurnId, cas, fs, io_error, params, sql_error,
 };
 use records::{FACT_LINE_OVERHEAD, FrameRecord, frame_records};
-pub(super) use records::{RawLogRecord, fact_line};
+pub(super) use records::{LogRecord, claim_line};
 use rsi_agent_session_protocol::{
     AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
     json_escaped_str_len,
@@ -343,6 +343,12 @@ pub(super) fn locate_in_segments_control(
     seg.controls.get(offset).copied().map(|meta| (meta, idx))
 }
 
+fn next_sequence(first: u64, count: usize) -> Result<u64> {
+    first
+        .checked_add(count as u64)
+        .ok_or_else(|| StoreError::Corrupt("session log sequence overflow".into()))
+}
+
 impl SessionIndex {
     /// In the merged index only exchanges can precede both execution and standalone commands.
     pub(super) fn imported_prefix(&self, durable_seq: u64) -> u64 {
@@ -393,20 +399,16 @@ impl SessionIndex {
     }
 
     pub(super) fn stream_ends(&self) -> Result<(u64, u64)> {
-        let advance = |seq: u64, count: usize| {
-            seq.checked_add(count as u64)
-                .ok_or_else(|| StoreError::Corrupt("session log sequence overflow".into()))
-        };
-        let mut fact = advance(self.base_fact_seq, 1)?;
-        let mut control = advance(self.base_control_seq, 1)?;
+        let mut fact = next_sequence(self.base_fact_seq, 1)?;
+        let mut control = next_sequence(self.base_control_seq, 1)?;
         let mut include = |first_fact, facts, first_control, controls| {
             if first_fact != fact || first_control != control {
                 return Err(StoreError::Corrupt(
                     "noncontiguous session log boundary".into(),
                 ));
             }
-            fact = advance(fact, facts)?;
-            control = advance(control, controls)?;
+            fact = next_sequence(fact, facts)?;
+            control = next_sequence(control, controls)?;
             Ok(())
         };
         if !self.segments.is_empty() {
@@ -707,10 +709,6 @@ fn run_codec<T>(
 
 pub(super) fn compress_frame(raw: &[u8]) -> Result<Vec<u8>> {
     compress(raw, false)
-}
-
-fn compress_sealed_frame(raw: &[u8]) -> Result<Vec<u8>> {
-    compress(raw, true)
 }
 
 fn compress(raw: &[u8], sealed: bool) -> Result<Vec<u8>> {
@@ -2000,17 +1998,6 @@ pub(super) fn read_header_json(connection: &Connection, session_id: &SessionId) 
         .ok_or_else(|| StoreError::Corrupt("session header exceeds byte bound".into()))
 }
 
-#[derive(Clone, Copy)]
-enum ChunkEntry {
-    Fact(u64, FactEntryMeta),
-    Control(u64, ControlEntryMeta),
-}
-
-struct BuiltChunk {
-    raw: Vec<u8>,
-    meta: TailMeta,
-}
-
 fn check_tail_records(raw: &[u8], meta: &TailMeta) -> Result<()> {
     let mut facts = 0;
     let mut controls = 0;
@@ -2052,7 +2039,7 @@ pub(super) fn read_header_frame(
 pub(super) struct PendingLogWrite {
     session_id: SessionId,
     prev_log_bytes: u64,
-    frames: Vec<Vec<u8>>,
+    frames: Vec<u8>,
 }
 
 fn preflight_log(shard_dir: &Directory, log_name: &str, committed: u64) -> Result<()> {
@@ -2116,16 +2103,14 @@ fn write_log_frames_unsynced(
     shard_path: &Path,
     log_name: &str,
     prev_log_bytes: u64,
-    frames: &[Vec<u8>],
+    frames: &[u8],
 ) -> Result<File> {
     let mut file =
         open_writable_private_file(shard_dir, shard_path, log_name, prev_log_bytes == 0)?;
     trim_log(&file, prev_log_bytes)?;
     file.seek(SeekFrom::Start(prev_log_bytes))
         .map_err(io_error)?;
-    for frame in frames {
-        file.write_all(frame).map_err(io_error)?;
-    }
+    file.write_all(frames).map_err(io_error)?;
     Ok(file)
 }
 
@@ -2134,13 +2119,6 @@ fn flush_pending_writes_batched(
     root: &Path,
     journal: &mut LogRollbackJournal<'_>,
 ) -> Result<()> {
-    let writes: Vec<PendingLogWrite> = writes
-        .into_iter()
-        .filter(|w| !w.frames.is_empty())
-        .collect();
-    if writes.is_empty() {
-        return Ok(());
-    }
     if writes.len() == 1 {
         return writes
             .into_iter()
@@ -2211,9 +2189,6 @@ impl PendingLogWrite {
         root: &Path,
         journal: &mut LogRollbackJournal<'_>,
     ) -> Result<()> {
-        if self.frames.is_empty() {
-            return Ok(());
-        }
         let sessions_dir = ensure_sessions_directory(root)?;
         let (shard_dir, shard_path, digest) =
             ensure_shard_directory(root, &sessions_dir, &self.session_id)?;
@@ -2247,62 +2222,31 @@ impl PendingLogWrite {
     }
 }
 
-fn prepare_sealed_chunks_in_memory(
-    connection: &Connection,
-    session_id: &SessionId,
-    log_bytes: &mut u64,
-    segments: &mut Vec<LogSegmentMeta>,
-    chunks: Vec<BuiltChunk>,
-) -> Result<Option<PendingLogWrite>> {
-    if chunks.is_empty() {
-        return Ok(None);
-    }
-    let prev_log_bytes = *log_bytes;
-    let mut frames = Vec::with_capacity(chunks.len() + usize::from(prev_log_bytes == 0));
-    if *log_bytes == 0 {
-        let header = compress_sealed_frame(&read_header_frame(connection, session_id)?)?;
-        *log_bytes = header.len() as u64;
-        frames.push(header);
-    }
-    for chunk in chunks {
-        let compressed = compress_sealed_frame(&chunk.raw)?;
-        let byte_len = u32::try_from(compressed.len())
-            .map_err(|_| StoreError::Invalid("compressed segment exceeds u32".into()))?;
-        let byte_offset = *log_bytes;
-        *log_bytes = log_bytes
-            .checked_add(u64::from(byte_len))
-            .ok_or_else(|| StoreError::Invalid("session log size overflow".into()))?;
-        segments.push(LogSegmentMeta {
-            byte_offset,
-            byte_len,
-            raw_len: chunk.meta.raw_len,
-            first_fact_seq: chunk.meta.first_fact_seq,
-            facts: chunk.meta.facts,
-            first_control_seq: chunk.meta.first_control_seq,
-            controls: chunk.meta.controls,
-        });
-        frames.push(compressed);
-    }
-    Ok(Some(PendingLogWrite {
-        session_id: session_id.clone(),
-        prev_log_bytes,
-        frames,
-    }))
+fn append_sealed_frame(frames: &mut Vec<u8>, raw: &[u8]) -> Result<u32> {
+    let start = frames.len();
+    frames.reserve(zstd::compress_bound(raw.len()));
+    compress_into(raw, true, frames)?;
+    Ok(u32::try_from(frames.len() - start).expect("bounded session frame"))
 }
 
-/// Number of small records and bytes that fit before the next frame boundary.
-fn tail_prefix(existing: usize, records: &[RawLogRecord]) -> (usize, usize) {
+/// Record count, appended bytes and whether the current frame must seal.
+fn frame_prefix(existing: usize, records: &[LogRecord<'_>]) -> (usize, usize, bool) {
     let mut added = 0;
     for (i, record) in records.iter().enumerate() {
-        let len = record.line.len();
+        let len = record.line_len();
         if len >= SESSION_LOG_ISOLATE_RECORD_BYTES
             || existing + added + len >= SESSION_LOG_SEAL_BYTES
         {
-            return (i, added);
+            // Seal a preceding prefix first. Otherwise isolate this record.
+            return if existing == 0 && i == 0 {
+                (1, len, true)
+            } else {
+                (i, added, true)
+            };
         }
         added += len;
     }
-    (records.len(), added)
+    (records.len(), added, false)
 }
 
 /// Appends new canonical Fact/control records to a session's staged tail and prepares any sealed
@@ -2311,7 +2255,7 @@ fn append_records_to_state(
     connection: &Connection,
     session_id: &SessionId,
     state: &mut SessionLogState,
-    records: Vec<RawLogRecord>,
+    records: Vec<LogRecord<'_>>,
     force_seal: bool,
 ) -> Result<(Option<PendingLogWrite>, TailBuffers)> {
     let index = Arc::make_mut(&mut state.index);
@@ -2319,15 +2263,14 @@ fn append_records_to_state(
     let mut next_fact = state.durable_seq + 1;
     let mut next_control = state.control_seq + 1;
     let mut records = records.into_iter();
-    let mut sealed = Vec::new();
+    let prev_log_bytes = state.meta.lb;
+    let mut frames = Vec::new();
+    let mut scratch = Vec::new();
     while state.tail_frame.is_some() || records.len() != 0 {
         let mut meta = std::mem::take(&mut index.tail);
         let existing = meta.raw_len as usize;
-        let (count, added) = tail_prefix(existing, records.as_slice());
-        // A large first record owns its frame. An existing prefix seals before it.
-        let isolated = existing == 0 && count == 0;
-        let count = if isolated { 1 } else { count };
-        let seal = force_seal || isolated || count < records.len();
+        let (count, added, full) = frame_prefix(existing, records.as_slice());
+        let seal = force_seal || full;
         let mut tail = if let Some(frame) = state.tail_frame.take() {
             let buffers = match frame {
                 TailFrame::Stored(bytes) => TailBuffers {
@@ -2346,38 +2289,24 @@ fn append_records_to_state(
         } else {
             meta.first_fact_seq = next_fact;
             meta.first_control_seq = next_control;
+            // Reuse raw storage only between seals. A large frame must not
+            // displace the next small open tail from the active writer.
+            let mut raw = if seal {
+                std::mem::take(&mut scratch)
+            } else {
+                Vec::new()
+            };
+            raw.reserve(added);
             TailBuffers {
-                raw: Vec::with_capacity(if count > 1 { added } else { 0 }),
+                raw,
                 ..TailBuffers::default()
             }
         };
         for record in records.by_ref().take(count) {
-            if existing == 0 && count == 1 {
-                tail.raw = record.line;
-            } else {
-                tail.raw.extend_from_slice(&record.line);
-            }
-            match record.entry {
-                ChunkEntry::Fact(seq, entry) => {
-                    if seq != next_fact {
-                        return Err(StoreError::Corrupt(
-                            "noncontiguous Fact sequence in session log".into(),
-                        ));
-                    }
-                    meta.facts.push(entry);
-                    next_fact += 1;
-                }
-                ChunkEntry::Control(seq, entry) => {
-                    if seq != next_control {
-                        return Err(StoreError::Corrupt(
-                            "noncontiguous control sequence in session log".into(),
-                        ));
-                    }
-                    meta.controls.push(entry);
-                    next_control += 1;
-                }
-            }
+            record.append_to(&mut tail.raw, &mut meta)?;
         }
+        next_fact = next_sequence(meta.first_fact_seq, meta.facts.len())?;
+        next_control = next_sequence(meta.first_control_seq, meta.controls.len())?;
         meta.raw_len = u32::try_from(tail.raw.len()).expect("bounded session frame");
         if !seal {
             index.tail = meta;
@@ -2385,18 +2314,32 @@ fn append_records_to_state(
             open = tail;
             break;
         }
-        sealed.push(BuiltChunk {
-            raw: tail.raw,
-            meta,
+        if state.meta.lb == 0 {
+            let header = read_header_frame(connection, session_id)?;
+            state.meta.lb = u64::from(append_sealed_frame(&mut frames, &header)?);
+        }
+        let byte_offset = state.meta.lb;
+        let byte_len = append_sealed_frame(&mut frames, &tail.raw)?;
+        state.meta.lb = byte_offset
+            .checked_add(u64::from(byte_len))
+            .ok_or_else(|| StoreError::Invalid("session log size overflow".into()))?;
+        index.segments.push(LogSegmentMeta {
+            byte_offset,
+            byte_len,
+            raw_len: meta.raw_len,
+            first_fact_seq: meta.first_fact_seq,
+            facts: meta.facts,
+            first_control_seq: meta.first_control_seq,
+            controls: meta.controls,
         });
+        scratch = tail.raw;
+        scratch.clear();
     }
-    let pending = prepare_sealed_chunks_in_memory(
-        connection,
-        session_id,
-        &mut state.meta.lb,
-        &mut index.segments,
-        sealed,
-    )?;
+    let pending = (!frames.is_empty()).then(|| PendingLogWrite {
+        session_id: session_id.clone(),
+        prev_log_bytes,
+        frames,
+    });
     Ok((pending, open))
 }
 
@@ -2404,7 +2347,7 @@ pub(super) fn stage_session_log(
     tx: &Connection,
     session_id: &SessionId,
     mut state: SessionLogState,
-    records: Vec<RawLogRecord>,
+    records: Vec<LogRecord<'_>>,
     journal: Option<&mut LogRollbackJournal<'_>>,
     activity: u64,
 ) -> Result<Option<PendingLogWrite>> {
@@ -2521,13 +2464,14 @@ pub(super) fn seal_all_open_tails_with_limit(
         let mut journal = LogRollbackJournal::default();
         let tx = crate::begin_write(connection)?;
         let mut pending_writes = Vec::with_capacity(batch_ids.len());
-        let mut batch_sealed = 0_usize;
         for session_id in &batch_ids {
-            if let Some(write) = prepare_seal_one_session_in_tx(&tx, session_id)? {
-                batch_sealed += 1;
+            if let Some(mut write) = prepare_seal_one_session_in_tx(&tx, session_id)? {
+                // Only the compressed bytes need to survive across the batch.
+                write.frames.shrink_to_fit();
                 pending_writes.push(write);
             }
         }
+        let batch_sealed = pending_writes.len();
         if batch_sealed > 0 {
             flush_pending_writes_batched(pending_writes, root, &mut journal)?;
             journal.commit(|| tx.commit())?;
@@ -4303,19 +4247,22 @@ mod frame_tests {
 
     #[test]
     fn a_batch_seals_at_the_tail_limit_or_the_first_isolated_record() {
-        let row = |len| {
-            RawLogRecord::fact(
-                1,
-                FactEntryMeta(1_u32.try_into().unwrap(), 0, 0),
-                vec![0; len],
-            )
-        };
+        let row =
+            |len| LogRecord::Claim(FactEntryMeta(1_u32.try_into().unwrap(), 0, 0), vec![0; len]);
         let rows = [row(3), row(5)];
-        assert_eq!(tail_prefix(SESSION_LOG_SEAL_BYTES - 9, &rows), (2, 8));
-        assert_eq!(tail_prefix(SESSION_LOG_SEAL_BYTES - 8, &rows), (1, 3));
+        assert_eq!(
+            frame_prefix(SESSION_LOG_SEAL_BYTES - 9, &rows),
+            (2, 8, false)
+        );
+        assert_eq!(
+            frame_prefix(SESSION_LOG_SEAL_BYTES - 8, &rows),
+            (1, 3, true)
+        );
         let large = SESSION_LOG_ISOLATE_RECORD_BYTES;
-        assert_eq!(tail_prefix(0, &[row(large - 1)]), (1, large - 1));
-        assert_eq!(tail_prefix(0, &[row(1), row(large), row(2)]), (1, 1));
+        assert_eq!(frame_prefix(0, &[row(large - 1)]), (1, large - 1, false));
+        assert_eq!(frame_prefix(0, &[row(1), row(large), row(2)]), (1, 1, true));
+        assert_eq!(frame_prefix(0, &[row(large)]), (1, large, true));
+        assert_eq!(frame_prefix(1, &[row(large)]), (0, 0, true));
     }
 
     #[test]
@@ -4343,10 +4290,7 @@ mod frame_tests {
             let expected = if full == 0 {
                 0
             } else {
-                4 + full
-                    * compress_sealed_frame(&tail.raw[..TAIL_BLOCK])
-                        .unwrap()
-                        .len()
+                4 + full * compress(&tail.raw[..TAIL_BLOCK], true).unwrap().len()
             };
             assert_eq!(tail.prefix_end, expected);
             append_log_index(&mut tail.log, b"{}").unwrap();
@@ -4426,7 +4370,7 @@ mod frame_tests {
             let start = decoded.as_ptr();
             decoded.extend_from_slice(&[b'y'; 512]);
             assert_eq!(decoded.as_ptr(), start);
-            let sealed = compress_sealed_frame(&decoded).unwrap();
+            let sealed = compress(&decoded, true).unwrap();
             assert_eq!(decompress_frame(&sealed, decoded.len()).unwrap(), decoded);
             assert!(matches!(
                 decode_frame(&frame, size - 1, 512),
