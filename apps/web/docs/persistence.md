@@ -101,8 +101,10 @@ draft ownership, even if a previous message used the same bytes.
 A late receipt cannot retain or revoke another upload generation's URL.
 Removing a discarded occurrence makes no draft change.
 The composer, submitted message, claimed input and conversation page each supply
-the ordered file references. Every occurrence uses its own filename. No URL
-enters the submission, persistent Session facts or browser storage. Losing the
+the ordered file references. Pending and accepted messages display one
+filename label per occurrence in content order, including in Side Chat.
+Prompt recall uses the original text without those labels. No URL enters
+the submission, persistent Session facts or browser storage. Losing the
 local preview leaves the attachment label visible without a download.
 Disconnect and disposal release local URLs. Switching workspaces releases
 URLs outside the selected draft. An upload finishing later still belongs to

@@ -828,6 +828,10 @@ function contextSource(input: Exclude<Claim,{type:"human"}>):ContextSource {
 
 type ChatFact = {kind:"fact"; fact:Record<string,unknown>} | {kind:"model_settled"; request:ModelRequest};
 
+function appendFileLabel(text: string | undefined, file: PublishedFileRef) {
+  return (text === undefined ? "" : text + "\n") + "[" + file.name + "]";
+}
+
 interface ConversationUpdate {
   kind: string;
   turnId?: string;
@@ -931,7 +935,7 @@ function projectConversationFact(
           const file = block.file as PublishedFileRef;
           (files ??= []).push(file);
           promptText ??= joined ?? "";
-          joined = (joined === undefined ? "" : joined + "\n") + "[" + file.name + "]";
+          joined = appendFileLabel(joined, file);
         }
       }
       if (joined) {
@@ -3716,15 +3720,16 @@ export class WorkbenchController {
     const messageId = input.message_id;
     const optimisticId = `optimistic-${messageId}`;
     if (selected()) {
-      const label = hasText ? text : attachments.length
-        ? attachments.map(a => `[${a.name}]`).join(" ")
-        : references.map(r => `@${r.label}`).join(" ");
+      const prompt = hasText ? text : attachments.length ? "" : references.map(r => `@${r.label}`).join(" ");
       store.setState(s => {
         if (s.activeSessionRunning || s.queue.items.length) {
-          return {...s, queue:submitting(s.queue, messageId, label)};
+          const preview = prompt || attachments.map(file => `[${file.name}]`).join(" ");
+          return {...s, queue:submitting(s.queue, messageId, preview)};
         }
+        let label = prompt;
+        for (const file of attachments) label = appendFileLabel(label || undefined, file);
         return {...s, entries:appendEntry(s.entries, {
-          id:optimisticId, role:"user", text:label, ...(attachments.length && {files:attachments}),
+          id:optimisticId, role:"user", text:label, ...(attachments.length && {files:attachments,promptText:prompt}),
         })};
       });
     }

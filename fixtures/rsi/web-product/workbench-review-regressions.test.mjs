@@ -18669,7 +18669,9 @@ async function checkDraftPreviews(context, origin) {
       mux.call = async (path,req,signal) => {
         const response = await call(path,req,signal);
         if (req.target === "usage-fixture" && path.endsWith("/session/conversation-history/15/read")) {
-          response.body.entries[0].files = [{...copy,name:"earlier.svg"}];
+          const entry = response.body.entries[0];
+          entry.text += "\n[earlier.svg]\n[notes.txt]";
+          entry.files = [{...copy,name:"earlier.svg"},{id:"b".repeat(64),name:"notes.txt",bytes:3}];
         }
         return response;
       };
@@ -18680,6 +18682,7 @@ async function checkDraftPreviews(context, origin) {
     const previous = page.locator('[data-sidebar-chat="usage-fixture"] img[alt="earlier.svg"]');
     await previous.waitFor();
     const readable = await previous.evaluate(async (image,svg) => {
+      const row = image.closest("li");
       const url = image.src;
       const readable = async () => {
         try { return await (await fetch(url)).text() === svg; }
@@ -18690,9 +18693,9 @@ async function checkDraftPreviews(context, origin) {
       remove();
       const one = await readable();
       remove();
-      return [both,one,await readable()];
+      return [both,one,await readable(),row.textContent.split("notes.txt").length - 1];
     },svg);
-    assert.deepEqual(readable,[true,true,false],"Side Chat history never claims a draft preview");
+    assert.deepEqual(readable,[true,true,false,1],"Side Chat keeps one label and never claims a draft preview");
     const side = page.locator('[data-sidebar-chat="usage-fixture"] .rsi-child-composer');
     await page.evaluate(() => {
       const send = XMLHttpRequest.prototype.send;

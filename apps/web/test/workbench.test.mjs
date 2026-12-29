@@ -213,7 +213,11 @@ test("sending during an upload retains the draft and publishes the completed fil
   const file = {id:"a".repeat(64),name:"notes.txt",bytes:3};
   response.resolve(Response.json(file));
   assert.deepEqual(await upload, file);
-  await controller.submitPrompt(draft.text);
+  const sending = controller.submitPrompt(draft.text);
+  const [preview] = controller.store.getSnapshot().entries;
+  assert.equal(preview.text,"Read this\n[notes.txt]");
+  assert.equal(preview.promptText,"Read this");
+  await sending;
   assert.deepEqual(sent.map(item => item.content), [[{kind:"text",text:"Read this"},{kind:"file",file}]]);
   controller.dispose();
 });

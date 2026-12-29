@@ -376,7 +376,7 @@ function mountHistory(
       row.append(content);
       for (const file of entry.files ?? []) {
         const url = controller.getAttachmentPreviewUrl(file.id);
-        row.append(url ? attachmentThumbnail(doc, url, file.name) : file.name);
+        if (url) row.append(attachmentThumbnail(doc, url, file.name));
       }
       if (!entry.text) return row;
       const actions = doc.createElement("div");
