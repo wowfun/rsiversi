@@ -894,6 +894,79 @@ fn max_tokens_is_terminal_and_removed_budget_records_are_rejected() {
 }
 
 #[test]
+fn shared_root_inputs_admit_each_identity_and_time_exactly() {
+    let local = SessionHeader::new_local(
+        SessionId::new("source").unwrap(),
+        1,
+        "/workspace/路径\"",
+        AgentPresetId::new("code-agent").unwrap(),
+        settings(),
+    )
+    .unwrap();
+    let mut wire = serde_json::to_value(&local).unwrap();
+    wire["coordinates"]["location"] = json!({"kind":"ssh","target":"a".repeat(32)});
+    let remote = serde_json::from_value::<SessionHeader>(wire).unwrap();
+    let longest = "a".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES);
+    for source in [local, remote] {
+        let mut template = RootSessionTemplate::new(
+            source.coordinates().clone(),
+            source.agent_preset_id().clone(),
+            source.settings().clone(),
+        );
+        for (id, time) in [
+            ("invalid", 0),
+            ("s", 9),
+            ("id:0._-", 10),
+            ("invalid-again", 0),
+            (longest.as_str(), u64::MAX),
+            ("last", 1),
+        ] {
+            let id = SessionId::new(id).unwrap();
+            let restored = template.header(id.clone(), time);
+            if time == 0 {
+                assert!(matches!(restored, Err(SessionError::Invalid(_))));
+                continue;
+            }
+            let expected = SessionHeader::new(
+                id,
+                time,
+                source.coordinates().clone(),
+                source.agent_preset_id().clone(),
+                source.settings().clone(),
+            )
+            .unwrap();
+            let restored = restored.unwrap();
+            assert_eq!(restored, expected);
+            assert_eq!(
+                restored.encoded_len(),
+                serde_json::to_vec(&expected).unwrap().len()
+            );
+            assert_eq!(restored.fingerprint(), expected.fingerprint());
+            assert_ne!(restored.fingerprint(), source.fingerprint());
+        }
+        let id = SessionId::new("restored").unwrap();
+        let original = template.header(id.clone(), 100).unwrap();
+        let other = template
+            .header(SessionId::new("other").unwrap(), 101)
+            .unwrap();
+        let prior = original.fingerprint().to_owned();
+        assert!(std::ptr::eq(original.settings(), other.settings()));
+        let changed = original
+            .with_execution_policy(
+                SandboxMode::WorkspaceWrite,
+                !source.settings().require_approval(),
+            )
+            .unwrap();
+        assert_ne!(changed.settings(), other.settings());
+        assert_ne!(changed.fingerprint(), prior);
+        assert_eq!(other.settings(), source.settings());
+        let restored = template.header(id, 100).unwrap();
+        assert_eq!(restored.settings(), source.settings());
+        assert_eq!(restored.fingerprint(), prior);
+    }
+}
+
+#[test]
 fn escaped_header_respects_its_framing_bound_after_preset_changes() {
     let settings = FrozenAgentSettings::new(
         "p".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES),
@@ -907,6 +980,8 @@ fn escaped_header_respects_its_framing_bound_after_preset_changes() {
         false,
     )
     .unwrap();
+    let cloned = settings.clone();
+    assert!(std::ptr::eq(settings.settings_id(), cloned.settings_id()));
     let header = SessionHeader::new_local(
         SessionId::new("s".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap(),
         1,
@@ -921,6 +996,17 @@ fn escaped_header_respects_its_framing_bound_after_preset_changes() {
         serde_json::to_vec(&header).unwrap().len()
     );
     assert!(header.encoded_len() <= MAXIMUM_SESSION_HEADER_BYTES);
+    let mut template = RootSessionTemplate::new(
+        header.coordinates().clone(),
+        header.agent_preset_id().clone(),
+        header.settings().clone(),
+    );
+    let first = template.header(SessionId::new("a").unwrap(), 1).unwrap();
+    let largest = template
+        .header(header.session_id().clone(), u64::MAX)
+        .unwrap();
+    assert_eq!(first.encoded_len(), compact_json_len(&first).unwrap());
+    assert_eq!(largest.encoded_len(), compact_json_len(&largest).unwrap());
 
     let header = header
         .with_agent_preset_id(AgentPresetId::new("a").unwrap())

@@ -251,7 +251,7 @@ impl UnitSnapshot {
     /// borrowed in place. Each input address appears once in table and key order.
     pub fn take_or_borrow_records(
         &mut self,
-    ) -> impl Iterator<Item = (Cow<'_, Address>, Cow<'_, EncodedValue>)> {
+    ) -> impl DoubleEndedIterator<Item = (Cow<'_, Address>, Cow<'_, EncodedValue>)> {
         let private = Arc::get_mut(&mut self.records)
             .map(std::mem::take)
             .unwrap_or_default();

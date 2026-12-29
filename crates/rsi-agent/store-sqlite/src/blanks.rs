@@ -3,7 +3,9 @@
 use super::{
     Connection, Result, SessionHeader, SessionId, StoreError, StoreRecentSession, sql_error,
 };
-use rsi_agent_session_protocol::{AgentPresetId, ExecutionCoordinates, FrozenAgentSettings};
+use rsi_agent_session_protocol::{
+    AgentPresetId, ExecutionCoordinates, FrozenAgentSettings, RootSessionTemplate,
+};
 use rsi_agent_store_protocol::{
     ExecutionLocations, MAXIMUM_ORDER_MEMBERS, StoreActivityCursor, StoreActivityRow,
     StoreOrderSeed, StoreRecentSessionCursor,
@@ -28,7 +30,7 @@ const TABLE_BLANKS: &str = "b";
 pub(super) const IN_CATALOG: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)
     OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)";
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlankTemplate {
     c: ExecutionCoordinates,
@@ -39,9 +41,9 @@ struct BlankTemplate {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct BlankStub<K = String>(u64, K);
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct TemplateEntry {
-    template: BlankTemplate,
+    template: RootSessionTemplate,
     refcount: usize,
 }
 
@@ -117,10 +119,8 @@ fn template_hash_hex(encoded: &[u8]) -> String {
 }
 
 impl BlankTemplate {
-    fn matches(&self, header: &SessionHeader) -> bool {
-        self.c == *header.coordinates()
-            && self.p == *header.agent_preset_id()
-            && self.s == *header.settings()
+    fn into_template(self) -> RootSessionTemplate {
+        RootSessionTemplate::new(self.c, self.p, self.s)
     }
 }
 
@@ -166,11 +166,11 @@ impl BlankState {
         let hash = template_hash_hex(encoded.as_bytes());
         let short = &hash[..8];
         let occupied = self.templates.get(short);
-        if occupied.is_some_and(|entry| entry.template == template) {
+        if occupied.is_some_and(|entry| entry.template.matches(header)) {
             return Ok((short.to_owned(), None));
         }
         if let Some(entry) = self.templates.get(&hash) {
-            if entry.template == template {
+            if entry.template.matches(header) {
                 return Ok((hash, None));
             }
             if occupied.is_some() {
@@ -307,47 +307,41 @@ impl BlankStore {
 
     pub(super) fn from_opened(mut opened: OpenedUnit) -> Result<Self> {
         let mut state = BlankState::default();
-        let mut raw_stubs: Vec<(String, BlankStub)> = Vec::new();
-        for (address, value) in opened.snapshot.take_or_borrow_records() {
-            match address.table() {
+        // Descending table order puts templates ("s") before their stubs ("b").
+        for (address, value) in opened.snapshot.take_or_borrow_records().rev() {
+            let BlankStub(created_at_ms, template_key): BlankStub = match address.table() {
                 TABLE_TEMPLATES => {
                     state.templates.insert(
                         Address::take_key(address),
                         TemplateEntry {
-                            template: value.decode().map_err(storage_error)?,
+                            template: value
+                                .decode::<BlankTemplate>()
+                                .map_err(storage_error)?
+                                .into_template(),
                             refcount: 0,
                         },
                     );
+                    continue;
                 }
-                TABLE_BLANKS => {
-                    let stub: BlankStub = value.decode().map_err(storage_error)?;
-                    raw_stubs.push((Address::take_key(address), stub));
-                }
+                TABLE_BLANKS => value.decode().map_err(storage_error)?,
                 _ => {
                     return Err(StoreError::Corrupt(
                         "unexpected table in blank-session storage unit".into(),
                     ));
                 }
-            }
-        }
-
-        for (id_str, BlankStub(created_at_ms, template_key)) in raw_stubs {
-            let session_id = SessionId::new(id_str).map_err(|error| {
+            };
+            let session_id = SessionId::new(address.key()).map_err(|error| {
                 StoreError::Corrupt(format!("invalid blank session id: {error}"))
             })?;
             let template_entry = state.templates.get_mut(&template_key).ok_or_else(|| {
                 StoreError::Corrupt("blank stub references a missing template".into())
             })?;
-            let header = SessionHeader::new(
-                session_id.clone(),
-                created_at_ms,
-                template_entry.template.c.clone(),
-                template_entry.template.p.clone(),
-                template_entry.template.s.clone(),
-            )
-            .map_err(|error| {
-                StoreError::Corrupt(format!("invalid blank session header: {error}"))
-            })?;
+            let header = template_entry
+                .template
+                .header(session_id.clone(), created_at_ms)
+                .map_err(|error| {
+                    StoreError::Corrupt(format!("invalid blank session header: {error}"))
+                })?;
             template_entry.refcount += 1;
             state.sessions.insert(
                 session_id,
@@ -510,7 +504,7 @@ impl BlankStore {
             state.templates.insert(
                 template_key.clone(),
                 TemplateEntry {
-                    template,
+                    template: template.into_template(),
                     refcount: 1,
                 },
             );
@@ -916,6 +910,71 @@ mod tests {
                 .as_str(),
             "existing"
         );
+    }
+
+    #[test]
+    fn interleaved_blanks_reuse_only_their_own_template_and_reject_invalid_rows() {
+        let (_, records) = MemoryBlankUnit::new();
+        let source = test_header("example");
+        let open = || BlankStore::from_opened(MemoryBlankUnit::open_from(records.clone()));
+        let seed = |table, key, value| {
+            records
+                .lock()
+                .unwrap()
+                .insert(Address::record(table, key).unwrap(), value);
+        };
+        for key in ["one", "two"] {
+            let template = BlankTemplate {
+                c: source.coordinates().clone(),
+                p: AgentPresetId::new(key).unwrap(),
+                s: source.settings().clone(),
+            };
+            seed(
+                TABLE_TEMPLATES,
+                key,
+                EncodedValue::encode(&template).unwrap(),
+            );
+        }
+        let stubs = [
+            ("a", 1, "one"),
+            ("b", 10, "two"),
+            ("c", 100, "one"),
+            ("d", 1000, "two"),
+        ];
+        for (id, time, key) in stubs {
+            seed(
+                TABLE_BLANKS,
+                id,
+                EncodedValue::encode(&BlankStub(time, key)).unwrap(),
+            );
+        }
+        let store = open().unwrap();
+        for (id, time, key) in stubs {
+            let header = store.get(&SessionId::new(id).unwrap()).unwrap();
+            assert_eq!(header.agent_preset_id().as_str(), key);
+            assert_eq!(header.created_at_ms(), time);
+            assert_eq!(
+                header.encoded_len(),
+                serde_json::to_vec(&header).unwrap().len()
+            );
+        }
+        // The lowest key is read after both templates have admitted valid Sessions.
+        let malformed = EncodedValue::encode(&false).unwrap();
+        for value in [
+            EncodedValue::encode(&BlankStub(0, "one")).unwrap(),
+            EncodedValue::encode(&BlankStub(1, "missing")).unwrap(),
+            malformed.clone(),
+        ] {
+            seed(TABLE_BLANKS, "a", value);
+            assert!(matches!(open(), Err(StoreError::Corrupt(_))));
+        }
+        seed(
+            TABLE_BLANKS,
+            "a",
+            EncodedValue::encode(&BlankStub(1, "one")).unwrap(),
+        );
+        seed(TABLE_TEMPLATES, "one", malformed);
+        assert!(matches!(open(), Err(StoreError::Corrupt(_))));
     }
 
     #[test]

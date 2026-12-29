@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smol_str::SmolStr;
 use std::fmt;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use thiserror::Error;
 
 /// Computes a process-local comparison digest without encoding the value.
@@ -1497,7 +1497,8 @@ impl FrozenFilePolicy {
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FrozenAgentSettings {
-    settings_id: String,
+    #[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))]
+    settings_id: SmolStr,
     system_prompt: std::sync::Arc<str>,
     default_model: ModelRef,
     default_reasoning_effort: Option<rsi_ai_protocol::ReasoningEffortId>,
@@ -1516,7 +1517,7 @@ impl<'de> Deserialize<'de> for FrozenAgentSettings {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct WireSettings {
-            settings_id: String,
+            settings_id: SmolStr,
             system_prompt: std::sync::Arc<str>,
             default_model: ModelRef,
             default_reasoning_effort: Option<rsi_ai_protocol::ReasoningEffortId>,
@@ -1559,7 +1560,7 @@ impl FrozenAgentSettings {
         require_approval: bool,
     ) -> Result<Self> {
         let settings = Self {
-            settings_id: settings_id.into(),
+            settings_id: SmolStr::from(settings_id.into()),
             system_prompt: system_prompt.into(),
             default_model,
             default_reasoning_effort: None,
@@ -1734,6 +1735,62 @@ impl PartialEq for CachedFingerprint {
 
 impl Eq for CachedFingerprint {}
 
+/// Immutable creation inputs shared by ordinary root Sessions.
+#[derive(Debug)]
+pub struct RootSessionTemplate {
+    coordinates: ExecutionCoordinates,
+    agent_preset_id: AgentPresetId,
+    settings: std::sync::Arc<FrozenAgentSettings>,
+    fixed_bytes: Option<NonZeroUsize>,
+}
+
+impl RootSessionTemplate {
+    /// Groups the fields that are identical in every root from this template.
+    pub fn new(
+        coordinates: ExecutionCoordinates,
+        agent_preset_id: AgentPresetId,
+        settings: FrozenAgentSettings,
+    ) -> Self {
+        Self {
+            coordinates,
+            agent_preset_id,
+            settings: settings.into(),
+            fixed_bytes: None,
+        }
+    }
+
+    /// Compares the frozen inputs, independent of the Session ID and time.
+    pub fn matches(&self, header: &SessionHeader) -> bool {
+        self.coordinates == *header.coordinates()
+            && self.agent_preset_id == *header.agent_preset_id()
+            && self.settings == header.data.settings
+    }
+
+    /// Admits a new root without re-encoding the same creation inputs.
+    pub fn header(&mut self, id: SessionId, created_at_ms: u64) -> Result<SessionHeader> {
+        let mut data = HeaderData::root(
+            id,
+            created_at_ms,
+            self.coordinates.clone(),
+            self.agent_preset_id.clone(),
+            self.settings.clone(),
+        );
+        // Only the unescaped ASCII ID and positive decimal timestamp can change.
+        let variable_bytes =
+            |d: &HeaderData| d.session_id.as_str().len() + d.created_at_ms.ilog10() as usize + 1;
+        if let Some(fixed) = self.fixed_bytes {
+            data.validate_creation_time()?;
+            data.set_encoded_len(fixed.get() + variable_bytes(&data))?;
+        } else {
+            data.validate()?;
+            self.fixed_bytes = NonZeroUsize::new(data.encoded_len - variable_bytes(&data));
+        }
+        Ok(SessionHeader {
+            data: std::sync::Arc::new(data),
+        })
+    }
+}
+
 /// Immutable durable session header written with the first durable admission.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
@@ -1762,7 +1819,8 @@ struct HeaderData {
     #[cfg_attr(any(test, feature = "schema"), schemars(with = "Option<String>"))]
     creation_cwd: Option<ExecutionCoordinates>,
     agent_preset_id: AgentPresetId,
-    settings: FrozenAgentSettings,
+    #[serde(deserialize_with = "deserialize_header_settings")]
+    settings: std::sync::Arc<FrozenAgentSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     protection: Option<SessionProtectionScope>,
     fork_origin: Option<SessionOrigin>,
@@ -1777,6 +1835,13 @@ struct HeaderData {
     cached_fingerprint: CachedFingerprint,
     #[serde(skip)]
     encoded_len: usize,
+}
+
+// Serde's generic Arc decoder also allocates a temporary Box for this sized value.
+fn deserialize_header_settings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<std::sync::Arc<FrozenAgentSettings>, D::Error> {
+    FrozenAgentSettings::deserialize(deserializer).map(std::sync::Arc::new)
 }
 
 fn deserialize_creation_cwd<'de, D: serde::Deserializer<'de>>(
@@ -1864,7 +1929,7 @@ impl HeaderData {
         created_at_ms: u64,
         coordinates: ExecutionCoordinates,
         agent_preset_id: AgentPresetId,
-        settings: FrozenAgentSettings,
+        settings: std::sync::Arc<FrozenAgentSettings>,
     ) -> Self {
         Self {
             format_version: SESSION_FORMAT_VERSION,
@@ -1885,12 +1950,17 @@ impl HeaderData {
         }
     }
 
-    fn validate(&mut self) -> Result<()> {
+    fn validate_creation_time(&self) -> Result<()> {
         if self.created_at_ms == 0 {
             return Err(SessionError::Invalid(
                 "session creation timestamp must be nonzero".into(),
             ));
         }
+        Ok(())
+    }
+
+    fn validate(&mut self) -> Result<()> {
+        self.validate_creation_time()?;
         validate_canonical_path(self.coordinates.path())?;
         let agent_child = matches!(self.fork_origin, Some(SessionOrigin::Agent { .. }));
         if let Some(origin) = &self.creation_cwd {
@@ -2059,7 +2129,7 @@ impl SessionHeader {
             created_at_ms,
             coordinates,
             agent_preset_id,
-            settings,
+            settings.into(),
         ))
     }
 
@@ -2161,8 +2231,9 @@ impl SessionHeader {
         require_approval: bool,
     ) -> Result<Self> {
         let data = self.edit();
-        data.settings.sandbox = FrozenFilePolicy::Sandbox(sandbox);
-        data.settings.require_approval = require_approval;
+        let settings = std::sync::Arc::make_mut(&mut data.settings);
+        settings.sandbox = FrozenFilePolicy::Sandbox(sandbox);
+        settings.require_approval = require_approval;
         data.validate()?;
         Ok(self)
     }
@@ -2204,7 +2275,7 @@ impl SessionHeader {
             created_at_ms,
             coordinates.clone(),
             self.data.agent_preset_id.clone(),
-            self.data.settings.with_model_selection(selection),
+            self.data.settings.with_model_selection(selection).into(),
         );
         child.bind_turn(origin)?;
         child
@@ -2244,7 +2315,10 @@ impl SessionHeader {
             target
                 .preset
                 .unwrap_or_else(|| self.data.agent_preset_id.clone()),
-            self.data.settings.with_model_selection(target.selection),
+            self.data
+                .settings
+                .with_model_selection(target.selection)
+                .into(),
         );
         child.fork_origin = Some(SessionOrigin::Agent {
             origin: ForkOrigin {

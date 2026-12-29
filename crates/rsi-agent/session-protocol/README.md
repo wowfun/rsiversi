@@ -537,6 +537,14 @@ deserialization enforce the Header's field relationships and encoded size limit.
 Consumers of a typed Header check its relationship to their own request, pin or
 cursor without re-encoding it to measure its size again.
 
+A `RootSessionTemplate` groups immutable coordinates, preset and frozen
+settings for ordinary roots. Its first Header goes through full admission.
+Later Headers from that template check the same byte bound using the fixed
+part of that encoding plus the validated ASCII Session ID and positive
+decimal creation timestamp. Headers share the immutable frozen settings.
+Editing a policy leaves every other Header and its fingerprint unchanged.
+Decoded settings IDs use the same inline or shared storage as Session IDs.
+
 For a registered Session, the `WorkspaceEnvironmentChanged` initial generation at control sequence 1
 binds the immutable opaque registration identity at creation. Unregistered
 Sessions omit this control. Neither a directory list nor live access is

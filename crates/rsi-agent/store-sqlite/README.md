@@ -227,7 +227,12 @@ eligible 0-fact ordinary root blank Sessions as compact `< 110 B` stubs in the
 `Layout::Single` unit `"rsi.agent.blanks"` on that `StorageHubContract` backend,
 deduplicating immutable `{c, p, s}` (coordinates, preset, `FrozenAgentSettings`)
 templates by content fingerprint in table `"s"` and storing compact
-`[created_at_ms, template_key]` stubs in table `"b"`. A template key locates
+`[created_at_ms, template_key]` stubs in table `"b"`. The initial read traverses
+the unit in descending table and key order. It admits templates before
+constructing a Session from each stub. A missing template or an invalid
+record rejects the unit. Each stored template supplies one independent
+[root Header template](../session-protocol/README.md), including when
+stubs from several templates are interleaved. A template key locates
 a candidate. Both the short and full key require an exact match of coordinates,
 preset and frozen settings before reuse. Two conflicting occupied keys fail
 the write as corrupt without changing existing identities. Eligibility reads
