@@ -142,6 +142,11 @@ export function createHistorySearch(
   scope.value = archivedFilter;
   const scroll = doc.createElement("div");
   scroll.className = "rsi-history-results";
+  scroll.addEventListener("focusin", event => {
+    const target = event.target as HTMLElement;
+    // Reveal through both scrollers, without moving a pressed control out from under the pointer.
+    if (!target.matches(":active")) target.scrollIntoView({block:"nearest"});
+  });
   const recent = doc.createElement("div");
   recent.dataset.history = "recent";
   const titleSkeleton = doc.createElement("div");

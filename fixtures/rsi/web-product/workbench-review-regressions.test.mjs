@@ -3579,7 +3579,9 @@ Object.assign(window.__E2E__, {
       }), 'The title must fit beside its disclosure without sharing the touch target');
       for (const height of [370, 300]) {
         await touchPage.setViewportSize({width:320, height});
-        for (const item of [history.locator('footer button'), history.locator('summary')]) {
+        await historyQuery.focus();
+        const disclosure = history.locator('summary');
+        for (const item of [disclosure, history.locator('footer button'), disclosure]) {
           await item.focus();
           await touchTargets(item, 1);
           await checkSearchControls(history);

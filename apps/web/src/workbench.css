@@ -10661,6 +10661,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-history-results [data-history="messages"] > div:hover { background-color: var(--rsi-hover-bg); }
 }
 .rsi-history-results [data-history="messages"] > div:focus-within { background-color: var(--rsi-hover-bg); }
+/* The archive selector sticks to the outer scroller while shortcuts are visible. */
+.rsi-sidebar-scroll[data-search] { scroll-padding-block-end: 44px; }
 .rsi-sidebar-scroll[data-search] > .rsi-sidebar-directory {
   flex: none;
   height: 100cqh;
@@ -10727,8 +10729,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   flex: 1;
   min-width: 0;
 }
-/* Keep the first result and the archive selector in reach on short screens. */
-.rsi-history-search .rsi-search-field { scroll-margin-block: 6px 100px; }
+/* Leave room for the first result above the archive selector. */
+.rsi-history-search .rsi-search-field { scroll-margin-block: 6px 56px; }
 .rsi-history-search .rsi-search-field input { padding: 0 2px 2px; }
 .rsi-search-field input:focus { outline: none; }
 @media (pointer: coarse) {
@@ -10823,8 +10825,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   min-height: 0;
   overflow-wrap: anywhere;
   padding: 2px 0;
-  /* Keep a 44 px target between the focus insets on short screens. */
-  scroll-padding-block: min(44px, 50% - 22px);
 }
 .rsi-history-results p[role="status"] { margin: 6px 8px; color: var(--rsi-text-muted); font-size: 13px; }
 .rsi-history-results p[role="status"]:empty { margin: 0; }

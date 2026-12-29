@@ -1865,8 +1865,9 @@ the current query and the directory when reopened.
 When a message matches a visible title, show the excerpt in the same row.
 Give the title the full row width until a disclosure is present. Leave
 space for it once, keeping the title and disclosure targets separate.
-Moving focus between a result, its disclosure and the continuation
-action keeps the full target visible between the field and archive filter.
+Moving focus from the field or between a result, its disclosure and the
+continuation action keeps the full target visible above the archive filter,
+including when the viewport shortens with the shortcuts still visible.
 The Session button keeps a pointer press and keyboard focus even when
 the displayed title changes during a search.
 Other message results follow the title page. Changing the title page keeps
