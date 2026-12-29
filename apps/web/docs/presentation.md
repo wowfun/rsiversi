@@ -2633,9 +2633,11 @@ weekly editor and list summaries share seven localized names in Monday-first
 order. Use the current language's list punctuation. A task update needs
 no date formatting to select these names. Only choosing an existing
 conversation needs the list of available conversations.
-Rules and Records share a
-selection. Each selected task keeps its unsaved title, instruction,
-destination and timing while switching rows. Save and Discard stay disabled
+Rules and Records share a selection. Switching rows preserves each task's
+unsaved changes, pending save and failure message. If another view edits
+the title or instructions of a task with no local changes, update the text
+in place. Preserve the other field's focus and selection, timing controls
+and unchanged row text. Save and Discard stay disabled
 when the title differs only by surrounding whitespace or a daily rule is
 restated as all seven days of the week. Discard restores the last observed rule.
 Choose an existing conversation, Create and reuse, or Create
@@ -2679,8 +2681,7 @@ Picker dialogs have the trigger's accessible name. Schedule menus, pickers
 and retention help follow their trigger where CSS anchor positioning is
 available. If neither side fits or anchors are unavailable, center them
 in the remaining viewport. Keep them reachable after a resize.
-A text-only edit preserves the existing schedule. A task keeps its
-unsaved changes, pending save and failure message when switching rows.
+A text-only edit preserves the existing schedule.
 Keep the Rules actions outside the scrolling fields so keyboard focus
 cannot fall under them. The save button submits the selected form.
 Hide the actions while Records is open.

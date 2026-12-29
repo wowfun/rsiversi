@@ -163,14 +163,18 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
     control.textContent=label;
     return control;
   }
+  const edited={...initial};
   const title=field("input","title","title",fields);
-  title.required=!entry || !!entry.rule.title;
-  title.value=initial.title;
-  if (!title.required) title.placeholder=initial.task.split("\n",1)[0] ?? "";
   const prompt=field("textarea","task","task",fields);
   prompt.rows=5;
   prompt.className="rsi-rule-instruction";
-  prompt.value=initial.task;
+  function fillText(values:Fields,previous?:Fields) {
+    if (previous?.title!==values.title) title.value=edited.title=values.title;
+    if (previous?.task!==values.task) prompt.value=edited.task=values.task;
+    title.required=!entry || !!entry.rule.title;
+    title.placeholder=title.required ? "" : values.task.split("\n",1)[0] ?? "";
+  }
+  fillText(initial);
   fields.append(rows);
 
   const delivery=field("select","delivery");
@@ -265,7 +269,6 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   const frequency=field("select","frequency");
   const frequencyRow=frequency.parentElement!;
   for (const kind of ["once","interval","daily","weekly","weekdays","monthly","cron","rrule"]) option(frequency,kind,t("schedule."+kind));
-  const edited={...initial};
   frequency.value=edited.frequency==="weekly" && edited.mask===31 ? "weekdays" : edited.frequency;
   function weekdays() {
     const week=doc.createElement("div");
@@ -496,10 +499,12 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   };
   function adopt(next:EditorSource,current:TaskEntry,base:Fields) {
     // Only the selected task or its just-confirmed creation reaches this path.
-    // Reuse the controls only when the published fields match, including hidden choices.
+    // Submitted drafts must match in full. A clean form can follow remote text edits in place.
     const before=draft ? edited : original;
     let key:keyof Fields;
-    for (key in base) if (before[key]!==base[key]) return false;
+    for (key in base) {
+      if (before[key]!==base[key] && (draft || key!=="title" && key!=="task")) return false;
+    }
     if (destination) {
       destination.parentElement!.remove();
       destination=undefined;
@@ -509,6 +514,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
     source=next;
     entry=current;
     workspace=current.workspace;
+    if (original.title!==base.title || original.task!==base.task) fillText(base,before);
     original=base;
     if (draft) {
       draft=undefined;

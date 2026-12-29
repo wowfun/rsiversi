@@ -614,13 +614,17 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         view = makeRow(key, entry);
         rows.set(key, view);
       }
-      if (changed) view.label.textContent = rule.title || rule.prompt;
+      if (changed) {
+        const label = rule.title || rule.prompt;
+        if (view.label.textContent !== label) view.label.textContent = label;
+      }
       if (changed || relabel || previous.executing !== executing || previous.archived !== entry.archived ||
           previous.group?.exhausted !== group?.exhausted) {
-        view.metadata.textContent = summary(entry);
+        const text = summary(entry);
+        if (view.metadata.textContent !== text) view.metadata.textContent = text;
         if (view === selected) {
           if (changed || relabel) showText(view);
-          else info.textContent = view.metadata.textContent;
+          else if (info.textContent !== text) info.textContent = text;
           if (changed) {
             if (drafts.has(key)) editor?.observe(entry);
             else mountEditor(true);

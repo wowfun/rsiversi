@@ -26686,8 +26686,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         task={...task,revision:task.revision+1,pending:true,suspended:"delivery_failed"};
         source.handlers.onItem([task]);
       };
-      window.setTaskActive=active=>{
-        task={...task,revision:task.revision+1,reminder:{...task.reminder,active}};
+      window.updateTaskRule=patch=>{
+        task={...task,revision:task.revision+1,reminder:{...task.reminder,...patch}};
         source.handlers.onItem([task]);
       };
       const due_ms=Date.parse("2030-06-18T10:00:00Z");
@@ -27136,8 +27136,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await field("task").evaluate(input=>{
       input.focus();
       input.setSelectionRange(2,10);
-      window.setTaskActive(false);
-      window.setTaskActive(true);
+      window.updateTaskRule({active:false});
+      window.updateTaskRule({active:true});
       return input===document.activeElement && input.selectionStart===2 && input.selectionEnd===10;
     }),"another user's pause and resume preserve the reader's selection");
     const revisions=await page.evaluate(()=>window.workspaceChanges.length);
@@ -27205,7 +27205,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("task").fill("Report missing checks");
     const submitted=await field("task").elementHandle();
     await action("save-reminder").click();
-    await page.locator('[data-task-id="task-4"] button[aria-current=true]').waitFor();
+    const savedRow=page.locator('[data-task-id="task-4"] button[aria-current=true]');
+    await savedRow.waitFor();
     assert(await submitted.evaluate(input=>input.isConnected && !input.matches(":disabled")));
     assert.equal(await field("destination").count(),0);
     assert.equal(await field("delivery").locator('option[value="linked"]').count(),0);
@@ -27214,6 +27215,23 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("save-reminder").click();
     const savedEdit=await page.evaluate(()=>window.workspaceChanges.at(-1));
     assert.deepEqual([savedEdit.action,savedEdit.id,savedEdit.revision],["edit","task-4",1]);
+    for (const [keep,change,patch] of [
+      ["task","title",{title:"Coverage notes"}],
+      ["title","task",{prompt:"Review the report"}],
+    ]) {
+      await field(keep).focus();
+      await field(keep).evaluate(input=>input.setSelectionRange(2,6));
+      assert(await savedRow.evaluate((row,patch)=>{
+        const input=document.activeElement;
+        const label=row.querySelector("strong").firstChild;
+        const summary=row.querySelector("small").firstChild;
+        window.updateTaskRule(patch);
+        return input===document.activeElement && input.selectionStart===2 && input.selectionEnd===6 &&
+          summary.isConnected && (patch.title!==undefined || label.isConnected);
+      },patch),"a remote text edit preserves the other field's selection and unchanged row text");
+      assert.equal(await field(change).inputValue(),patch.title??patch.prompt);
+      assert(await action("save-reminder").isDisabled());
+    }
     const prior=await page.evaluate(async()=>{
       const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
       window.lostCreation=new MuxCallError("outcome_unknown","Create acknowledgement missing");
