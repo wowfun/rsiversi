@@ -454,6 +454,16 @@ test("subagent settings saves default_model and allowed_models and resets them c
   assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, false);
   assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, false);
 
+  const current = allowed();
+  const limit = host.find(el => el.name === "max_live");
+  limit.value = "2";
+  limit.dispatchEvent({type:"input"});
+  form.dispatchEvent({type:"submit"});
+  await flush();
+  assert.deepEqual(calls.at(-1)[1].fields, {max_live:2});
+  assert.ok(allowed() === current, "saving limits must preserve the loaded model choices");
+  assert.equal(saveBtn.disabled,true);
+
   // A saved list survives a local policy switch until the new setting is saved.
   policySelect.value = "disallow";
   policySelect.dispatchEvent({ type: "change" });
@@ -462,6 +472,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
   policySelect.dispatchEvent({ type: "change" });
   assert.doesNotMatch(help.textContent,/saving clears/i);
   assert.equal(allowed().checked,true);
+  assert.equal(saveBtn.disabled,true);
 
   // Returning both to Inherit should publish only one revision.
   defaultSelect.value = "";

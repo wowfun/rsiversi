@@ -3659,8 +3659,10 @@ saved list would be cleared on Save, explain that consequence beside the
 selector before saving. Selected reveals an allowlist of exact deployment/model
 routes grouped by deployment, keeping unavailable saved routes visible so they
 can be removed. A spaced slash separates the deployment and model in every
-choice, including unavailable routes. Changing the policy or saving keeps the
-loaded default model options in place. Retired checkboxes cannot change the
+choice, including unavailable routes. Editing a numeric limit leaves the
+model list alone. Saving the limits or default model keeps the existing
+checkboxes when the Host returns the same choices. Changing the policy or saving
+keeps the loaded default model options in place. Retired checkboxes cannot change the
 current selection. Retrying a failed catalog read returns focus to the default
 model selector and keeps unsaved choices. Selected requires a nonempty list.
 If the Host declares

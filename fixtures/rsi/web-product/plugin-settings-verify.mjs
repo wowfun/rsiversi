@@ -338,6 +338,7 @@ async function exercise(locale) {
   await open('subagent');
   await allow.waitFor();
   assert(await allow.isChecked());
+  const retainedChoice = await allow.elementHandle();
   assert.equal(await input('default_model').inputValue(),childRoute);
   await input('default_model').selectOption('');
   await input('max_depth').fill('1');
@@ -348,6 +349,9 @@ async function exercise(locale) {
   await input('default_model').selectOption(childRoute);
   await input('max_depth').fill(String(child.value.max_depth));
   await save();
+  assert(await retainedChoice.evaluate(box => box.isConnected && box.checked),
+    'limit and default edits must keep unaffected model choices');
+  await retainedChoice.dispose();
   const clearsList = zh ? /保存.*清空.*列表/ : /saving clears.*list/i;
   await input('allowed_models_mode').selectOption('disallow');
   assert.match(await fieldHint('allowed_models_mode'),clearsList);
