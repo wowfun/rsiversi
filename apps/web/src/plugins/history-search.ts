@@ -198,7 +198,8 @@ export function createHistorySearch(
   let stopStream: (() => void) | undefined;
   let trigger: (() => void) | undefined;
   // The stream labels each Session once. Remember excluded groups across later frames.
-  const rows = new Map<string, HTMLElement | null>();
+  type Group = { row: HTMLElement; append?: (match: Match) => void };
+  const rows = new Map<string, Group | null>();
   let canRestore = false;
   const recentRows = new Map<string, HTMLButtonElement>();
   let currentQuery = "";
@@ -278,6 +279,52 @@ export function createHistorySearch(
     card.append(restore);
   }
 
+  function renderExcerpt(text: string, highlights: Highlight[], title?: string) {
+    const excerpt = doc.createElement("p");
+    mask(excerpt, text, undefined, (host, kind, part, offset, source) => {
+      if (kind !== "text") return;
+      // Keep the complete masked preview whenever the scanner found a credential.
+      const whole = part.length === source.length;
+      const skip = whole ? excerptOffset(part, highlights) : 0;
+      if (whole && !skip && part === title) excerpt.hidden = true;
+      if (skip) host.append("…");
+      mark(host, part.slice(skip), highlights, offset + skip);
+      return undefined;
+    });
+    return excerpt;
+  }
+
+  function additionalMatches(row: HTMLElement) {
+    const first = row.querySelector("p")!;
+    const details = doc.createElement("details");
+    const summary = doc.createElement("summary");
+    summary.title = t("history.excerpts");
+    details.append(summary);
+    row.append(details);
+    let pending: [string, Highlight[]][] | undefined;
+    details.addEventListener("toggle", () => {
+      if (!details.open || !pending) return;
+      for (const [text, spans] of pending) details.append(renderExcerpt(text, spans));
+      pending = undefined;
+    });
+    return ({hit, highlights}: Match) => {
+      if (first.hidden && first.textContent !== hit.preview) {
+        // Keep the original hit first when a later page supplies distinct context.
+        first.hidden = false;
+        row.insertBefore(renderExcerpt(hit.preview, highlights), first);
+        details.insertBefore(first, details.children[1] ?? null);
+      } else if (details.open && !pending) {
+        details.append(renderExcerpt(hit.preview, highlights));
+      } else {
+        // Opening queues a toggle event. Preserve arrival order until it runs.
+        (pending ??= []).push([hit.preview, highlights]);
+      }
+      const count = details.childElementCount - 1 + (pending?.length ?? 0);
+      summary.textContent = "+" + count;
+      summary.setAttribute("aria-label", summary.title + " · " + count);
+    };
+  }
+
   function filterRecent(mode: "typing" | "composing" | "submit" = "typing") {
     scroll.scrollTop = 0;
     cancel();
@@ -339,7 +386,7 @@ export function createHistorySearch(
         const message = rows.get(id);
         if (message === null) continue;
         if (message) {
-          if (message.parentElement !== results) position++;
+          if (message.row.parentElement !== results) position++;
           continue;
         }
         const title = conversationTitle(item.title, item.draftKind);
@@ -521,90 +568,62 @@ export function createHistorySearch(
       const {id, kind} = match.scope.conversation;
       const existing = kind === "native" ? rows.get(id) : undefined;
       if (existing === null) return;
-      let row = existing;
+      if (existing) {
+        existing.append ??= additionalMatches(existing.row);
+        existing.append(match);
+        return;
+      }
+      let row: HTMLElement;
       let title: string | undefined;
-      if (!row) {
-        let label: ConversationLabel | undefined;
-        if (kind === "native") {
-          const current = Object.hasOwn(labels, id) ? labels[id] : undefined;
-          label = current ? {sessionId:id, title:current.title, archived:current.archived}
-            : sessions.find(item => item.sessionId === id);
-        }
-        const candidate = kind === "native" ? recentRows.get(id) : undefined;
-        if (archivedFilter !== "show" && Boolean(label?.archived) !== (archivedFilter === "only")) {
-          if (kind === "native") rows.set(id, null);
-          if (candidate) {
-            const focused = doc.activeElement === candidate;
-            candidate.parentElement!.parentElement!.remove();
-            recentRows.delete(id);
-            refreshTitles();
-            if (focused) input.focus();
-          }
-          return;
-        }
-        const activate = kind === "native" ? () => select(label ?? id) : () => void readOriginal(match);
-        const open = candidate ?? button(id, activate);
+      let label: ConversationLabel | undefined;
+      if (kind === "native") {
+        const current = Object.hasOwn(labels, id) ? labels[id] : undefined;
+        label = current ? {sessionId:id, title:current.title, archived:current.archived}
+          : sessions.find(item => item.sessionId === id);
+      }
+      const candidate = kind === "native" ? recentRows.get(id) : undefined;
+      if (archivedFilter !== "show" && Boolean(label?.archived) !== (archivedFilter === "only")) {
+        if (kind === "native") rows.set(id, null);
         if (candidate) {
+          const focused = doc.activeElement === candidate;
+          candidate.parentElement!.parentElement!.remove();
           recentRows.delete(id);
-          row = open.parentElement!;
-          row.parentElement!.dataset.history = "messages";
-          open.className = "rsi-btn";
-          open.onclick = activate;
-          delete open.dataset.workspaceHint;
-        } else {
-          row = doc.createElement("div");
-          row.append(open);
-          results.append(row);
+          refreshTitles();
+          if (focused) input.focus();
         }
-        open.title = match.label;
-        // Identify the control before a credential toggle replaces its own icon.
-        row.addEventListener("click", event => {
-          if ((event.target as Element).closest("button, summary") || doc.getSelection()?.isCollapsed === false) return;
-          activate();
-        }, true);
-        if (kind === "native") {
-          open.dataset.sessionId = id;
-          rows.set(id, row);
-          if (id === controller.store.getSnapshot().activeSessionId) row.className = "is-active";
-          if (label) {
-            title = conversationTitle(label.title, label.draftKind);
-            if (!candidate || open.textContent !== title) markTitle(open, title, terms);
-            if (label.archived) markArchived(row, id, title);
-          }
-        }
+        return;
       }
-      const excerpt = doc.createElement("p");
-      mask(excerpt, match.hit.preview, undefined, (host, kind, part, offset, source) => {
-        if (kind !== "text") return;
-        // Keep the complete masked preview whenever the scanner found a credential.
-        const whole = part.length === source.length;
-        const skip = whole ? excerptOffset(part, match.highlights) : 0;
-        if (whole && !skip && part === title) excerpt.hidden = true;
-        if (skip) host.append("…");
-        mark(host, part.slice(skip), match.highlights, offset + skip);
-        return undefined;
-      });
-      if (!existing) {
-        row.append(excerpt);
+      const activate = kind === "native" ? () => select(label ?? id) : () => void readOriginal(match);
+      const open = candidate ?? button(id, activate);
+      if (candidate) {
+        recentRows.delete(id);
+        row = open.parentElement!;
+        row.parentElement!.dataset.history = "messages";
+        open.className = "rsi-btn";
+        open.onclick = activate;
+        delete open.dataset.workspaceHint;
       } else {
-        const first = row.querySelector("p")!;
-        let more = first.nextElementSibling;
-        if (!more) {
-          more = doc.createElement("details");
-          const summary = doc.createElement("summary");
-          summary.title = t("history.excerpts");
-          summary.setAttribute("aria-label", summary.title);
-          more.append(summary);
-          row.append(more);
-        }
-        if (first.hidden && first.textContent !== match.hit.preview) {
-          // Keep the original hit in order when a later page supplies distinct context.
-          first.hidden = false;
-          row.insertBefore(excerpt, first);
-          more.insertBefore(first, more.children[1] ?? null);
-        } else more.append(excerpt);
-        more.children[0]!.textContent = "+" + (more.children.length - 1);
+        row = doc.createElement("div");
+        row.append(open);
+        results.append(row);
       }
+      open.title = match.label;
+      // Identify the control before a credential toggle replaces its own icon.
+      row.addEventListener("click", event => {
+        if ((event.target as Element).closest("button, summary") || doc.getSelection()?.isCollapsed === false) return;
+        activate();
+      }, true);
+      if (kind === "native") {
+        open.dataset.sessionId = id;
+        rows.set(id, {row});
+        if (id === controller.store.getSnapshot().activeSessionId) row.className = "is-active";
+        if (label) {
+          title = conversationTitle(label.title, label.draftKind);
+          if (!candidate || open.textContent !== title) markTitle(open, title, terms);
+          if (label.archived) markArchived(row, id, title);
+        }
+      }
+      row.append(renderExcerpt(match.hit.preview, match.highlights, title));
     }
     try {
       stopStream = controller.mux.subscribe<SearchFrame>(api + "search-stream/2/stream", {scope: range, query, after, continuation}, {

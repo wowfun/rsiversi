@@ -1887,8 +1887,11 @@ Native hits share one conversation button across pages. Show the first matching
 excerpt under its title. If the complete, unmasked excerpt repeats the displayed
 title exactly, let the title stand for that hit and show the first different
 excerpt instead. Keep all other hits in one disclosure in result order,
-including the repeated hit when a different one takes its place. This keeps
-the match count intact across streamed pages. External hits open different original
+including the repeated hit when a different one takes its place. Label
+the disclosure with the number of additional hits across pages. Render
+unseen matches when the disclosure opens, retaining the full preview
+for credential masking. Later hits join the list in order while it is open.
+External hits open different original
 records and keep separate buttons. The first match includes its current native label from
 Navigation when available. Use that label while rendering the first excerpt
 without a follow-up request. Fall back to a loaded label or the authorized

@@ -375,7 +375,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "history.close": "Close search",
     "history.none": "No matching messages",
     "history.more": "More results",
-    "history.excerpts": "Show additional matches in this session",
+    "history.excerpts": "Additional matches in this session",
     "history.moreTitles": "More conversations",
     "history.latest": "Jump to latest",
     "history.earlier": "Load earlier messages",

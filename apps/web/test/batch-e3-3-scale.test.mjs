@@ -1402,6 +1402,10 @@ test("history renders the current native label with its first excerpt without an
     assert.deepEqual(Array.from(rows, row => row.children[0].textContent),
       ["Fresh title", "Saved title", "remote", "missing", "remote"]);
     assert.equal(rows[1].querySelector("summary").textContent, "+1");
+    const extra = rows[1].querySelector("details");
+    assert.ok(!extra.querySelector("p"));
+    extra.open = true;
+    extra.dispatchEvent({type:"toggle"});
     assert.deepEqual(Array.from(rows[1].querySelectorAll("p"), child => child.textContent),
       ["match 1", "match 4"]);
     rows[1].dispatchEvent({type:"click",target:rows[1].querySelector("summary")});
@@ -1514,9 +1518,28 @@ test("history uses the first distinct excerpt and keeps title repeats in the mat
     assert.ok(doc.activeElement === button);
     assert.deepEqual(visible(), ["Find this in the answer"]);
     assert.equal(row.querySelector("summary").textContent, "+3");
-    assert.deepEqual([...row.querySelector("details").querySelectorAll("p")].map(el => el.textContent),
-      [title,title,"Find the next one"]);
-    assert.equal(row.querySelector("details").querySelector("p").hidden, false);
+    const extra = row.querySelector("details");
+    const summary = extra.querySelector("summary");
+    const remaining = () => [...extra.querySelectorAll("p")].map(el => el.textContent);
+    assert.match(summary.getAttribute("aria-label"), /3/);
+    assert.deepEqual(remaining(), [title], "only the original hit has already been rendered");
+    extra.open = true;
+    body.onItem({type:"matches", labels:{}, matches:[hit("Find after opening")]});
+    extra.dispatchEvent({type:"toggle"});
+    assert.deepEqual(remaining(), [title,title,"Find the next one","Find after opening"]);
+    assert.equal(extra.querySelector("p").hidden, false);
+    body.onItem({type:"matches", labels:{}, matches:[hit("Find while open")]});
+    assert.equal(remaining().at(-1), "Find while open");
+    extra.open = false;
+    extra.dispatchEvent({type:"toggle"});
+    body.onItem({type:"matches", labels:{}, matches:[hit(secret)]});
+    assert.equal(summary.textContent, "+6");
+    assert.equal(remaining().length, 5);
+    extra.open = true;
+    extra.dispatchEvent({type:"toggle"});
+    assert.equal(remaining().length, 6);
+    assert.ok(extra.querySelector(".rsi-mask-toggle"));
+    assert.ok(!extra.textContent.includes("q".repeat(9)));
   } finally {
     search.dispose();
     globalThis.window = previous;

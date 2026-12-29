@@ -6829,14 +6829,22 @@ Object.assign(window.__E2E__, {
     await query.fill('paged query');
     await query.press('Enter');
     await search.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();
-    assert.equal(await search.locator('[data-history="messages"] mark').textContent(), 'page');
     const grouped = search.locator('[data-history="messages"] > div');
     assert.equal(await grouped.count(), 1);
     assert.equal(await grouped.locator('button[data-session-id="sess_b"]').count(), 1);
     assert.equal(await grouped.locator('button[data-session-id="sess_b"]').textContent(), 'Indexed session for review');
+    assert.deepEqual(await grouped.locator('p').allTextContents(), ['indexed excerpt']);
+    const additional = grouped.locator('summary');
+    assert.equal(await additional.textContent(), '+1');
+    assert.match(await additional.getAttribute('aria-label'), /1/);
+    await additional.click();
+    await grouped.locator('details p').waitFor();
     assert.deepEqual(await grouped.locator('p').allTextContents(), ['indexed excerpt','second page']);
+    assert.equal(await grouped.locator('mark').textContent(), 'page');
+    assert(await grouped.locator('p').last().isVisible());
+    await additional.click();
     assert(await grouped.locator('p').last().isHidden());
-    await grouped.locator('summary').click();
+    await additional.press('Enter');
     assert(await grouped.locator('p').last().isVisible());
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'history-group-'+locale+'.png')});
     await search.locator('[data-action="index-history"]').click();
@@ -9199,7 +9207,7 @@ async function checkMaskedSessionTitle(context, origin, locale) {
           return marks.length === 2 && marks.every(mark =>
             mark.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1);
         }));
-        assert.equal(await search.locator('[data-history=messages] details .rsi-mask-toggle').count(), 1);
+        assert.equal(await search.locator('[data-history=messages] details p').count(), 0);
         assert.deepEqual(await exposed(), []);
         if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"masked-search-"+locale+".png")});
       }
@@ -9215,6 +9223,9 @@ async function checkMaskedSessionTitle(context, origin, locale) {
     });
     const other = search.locator('[data-history=messages] details');
     await other.locator("summary").click();
+    await other.locator(".rsi-mask-toggle").waitFor();
+    assert.equal(await other.locator(".rsi-mask-toggle").count(), 1);
+    assert.deepEqual(await exposed(), []);
     assert.ok(await other.locator("p").last().evaluate(el => {
       const word = new Range();
       word.setStart(el.lastChild, 1);
