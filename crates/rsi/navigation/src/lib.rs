@@ -54,7 +54,7 @@ struct Document {
     #[cfg_attr(test, serde(skip))]
     counts: Counts,
     #[cfg_attr(test, serde(skip))]
-    members: std::sync::OnceLock<std::collections::HashMap<SessionId, (Arc<WorkspaceId>, usize)>>,
+    members: std::sync::OnceLock<std::collections::HashMap<SessionId, (WorkspaceId, usize)>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

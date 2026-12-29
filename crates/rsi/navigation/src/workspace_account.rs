@@ -44,7 +44,7 @@ pub enum WorkspaceMoveOutcome {
 }
 
 impl Document {
-    pub(super) fn account_member(&self, session: &SessionId) -> Option<&(Arc<WorkspaceId>, usize)> {
+    pub(super) fn account_member(&self, session: &SessionId) -> Option<&(WorkspaceId, usize)> {
         if self.counts.order_members == 0 {
             return None;
         }
@@ -52,7 +52,6 @@ impl Document {
             .get_or_init(|| {
                 let mut members = HashMap::with_capacity(self.counts.order_members);
                 for (workspace, account) in &self.workspace_orders {
-                    let workspace = Arc::new(workspace.clone());
                     for (rank, id) in account.members.iter().enumerate() {
                         members.insert(id.clone(), (workspace.clone(), rank));
                     }
@@ -63,8 +62,7 @@ impl Document {
     }
 
     pub(super) fn membership(&self, session: &SessionId) -> Option<&WorkspaceId> {
-        self.account_member(session)
-            .map(|(workspace, _)| workspace.as_ref())
+        self.account_member(session).map(|(workspace, _)| workspace)
     }
 
     pub(super) fn validate_orders(&self) -> Result<usize> {

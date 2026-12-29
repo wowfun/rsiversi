@@ -17,7 +17,7 @@ rsi-workspace-protocol = { path = "../protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-storage = { path = "../../rsi-storage/core" }
 rsi-storage-domain = { path = "../../rsi-storage/domain" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 

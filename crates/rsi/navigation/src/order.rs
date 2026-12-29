@@ -130,7 +130,7 @@ impl Navigation {
                 let account = document.account_member(&member.session);
                 (
                     (index, member, account.map(|(_, rank)| *rank)),
-                    account.map(|(id, _)| id.as_ref()),
+                    account.map(|(id, _)| id),
                 )
             }),
         );

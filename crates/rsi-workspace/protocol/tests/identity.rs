@@ -63,6 +63,7 @@ fn deserialization_rejects_noncanonical_workspace_identities() {
     let value = "0123456789abcdef".repeat(4);
     let identity: WorkspaceId = serde_json::from_value(serde_json::json!(value)).unwrap();
     assert_eq!(identity.as_str(), value);
+    assert!(std::ptr::eq(identity.as_str(), identity.clone().as_str()));
     assert_eq!(
         serde_json::to_value(identity).unwrap(),
         serde_json::json!(value)

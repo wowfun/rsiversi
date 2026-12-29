@@ -27,6 +27,8 @@ Sidebar pages, pins, complete manual order and exact summaries admit selected
 identities in bounded Store batches. Each batch observes protection and first-Turn
 state together. The reader holds all granted protection leases through publication.
 The complete order seed supplies the caller-visible position in each account.
+The membership index shares each registration's immutable Workspace ID
+with the account and stores each Session's rank within that account.
 Exact summaries carry the same current registration in requested order. Both
 join by registration identity, execution location and explicit membership. With no enrolled Session
 in the metadata revision, pages, pins, seeds and summaries skip the registration

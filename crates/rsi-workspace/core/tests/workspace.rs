@@ -168,8 +168,9 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
     );
     assert!(!changes.has_changed().unwrap());
     let old_key = rsi_workspace_protocol::WorkspaceKey::from_coordinates(&rows[0].coordinates);
-    assert!(registry.find(&old_key).await.unwrap().is_none());
-    assert_eq!(registry.get_or_create(&main).await.unwrap(), updated);
+    assert_eq!(a.display_title(), "Shared");
+    assert_eq!(a.coordinates.path(), previous);
+    assert_moved(registry.as_ref(), &old_key, &updated, &main).await;
     drop(ingress);
     drop(registry);
     assert!(runtime.shutdown().await.is_clean());
@@ -178,10 +179,22 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
         .root()
         .lookup_local::<WorkspaceRegistryContract>()
         .unwrap();
-    assert_eq!(reopened.get(first).await.unwrap(), updated);
-    assert_eq!(reopened.get_or_create(&main).await.unwrap(), updated);
-    assert!(reopened.find(&old_key).await.unwrap().is_none());
+    assert_moved(reopened.as_ref(), &old_key, &updated, &main).await;
     assert!(runtime.shutdown().await.is_clean());
+}
+
+async fn assert_moved(
+    registry: &dyn rsi_workspace_protocol::WorkspaceRegistry,
+    old_key: &rsi_workspace_protocol::WorkspaceKey,
+    updated: &rsi_workspace_protocol::WorkspaceRecord,
+    main: &std::path::Path,
+) {
+    let key = rsi_workspace_protocol::WorkspaceKey::from_coordinates(&updated.coordinates);
+    assert!(registry.find(old_key).await.unwrap().is_none());
+    assert_eq!(registry.find(&key).await.unwrap().as_ref(), Some(updated));
+    assert_eq!(registry.get(&updated.id).await.unwrap(), *updated);
+    assert_eq!(registry.list(None, 1).await.unwrap().records[0], *updated);
+    assert_eq!(registry.get_or_create(main).await.unwrap(), *updated);
 }
 
 #[tokio::test]
@@ -469,7 +482,11 @@ async fn display_order_survives_restart_without_changing_creation_cursors() {
         assert_eq!(registry.insert_before(id, before).await.unwrap().ids, ids);
     }
     let missing = rsi_workspace_protocol::WorkspaceId::parse("0".repeat(64)).unwrap();
-    for (id, before) in [(&missing, None), (first, Some(&missing))] {
+    for (id, before) in [
+        (&missing, None),
+        (&missing, Some(&missing)),
+        (first, Some(&missing)),
+    ] {
         assert_eq!(
             registry.insert_before(id, before).await,
             Err(rsi_workspace_protocol::WorkspaceError::Unknown(
@@ -1458,7 +1475,12 @@ async fn cold_registry_preserves_distinct_machines_without_local_remote_probes()
     let opened = backend.open(descriptor).await.unwrap();
     let mut changes = vec![rsi_storage::Mutation {
         address: rsi_storage::Address::global(),
-        value: Some(rsi_storage::EncodedValue::encode(&json!({"high_water":3})).unwrap()),
+        value: Some(
+            rsi_storage::EncodedValue::encode(&json!({
+                "high_water":4, "display_order":[1,4,2]
+            }))
+            .unwrap(),
+        ),
     }];
     for (index, record) in records.iter().enumerate() {
         changes.push(rsi_storage::Mutation {
@@ -1484,6 +1506,11 @@ async fn cold_registry_preserves_distinct_machines_without_local_remote_probes()
         .lookup_local::<WorkspaceRegistryContract>()
         .unwrap();
     assert_eq!(registry.list(None, 64).await.unwrap().records, records);
+    // The retired fourth position cannot hide the unlisted third, even at equal lengths.
+    assert_eq!(
+        registry.display_order().await.unwrap().ids,
+        [2, 0, 1].map(|i| records[i].id.clone())
+    );
     let WorkspaceOrderSeed::Available { records: seed } = registry.order_seed().await.unwrap()
     else {
         panic!("three fit")
@@ -1588,6 +1615,10 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
     for result in [
         ingress.admit_use(&device, &remote.id).await.map(drop),
         scoped.get(&remote.id).await.map(|_| ()),
+        scoped
+            .insert_before(&remote.id, Some(&remote.id))
+            .await
+            .map(drop),
         scoped
             .find(&rsi_workspace_protocol::WorkspaceKey::from_coordinates(
                 &remote.coordinates,

@@ -283,6 +283,13 @@ async fn navigation_reopens_full_membership_within_the_domain_byte_limit() {
             assert_eq!(reopened.records.len(), 8192);
             assert_eq!(reopened.workspace_orders.len(), 64);
             assert_eq!(reopened.counts.order_members, 8192);
+            for (workspace, account) in &reopened.workspace_orders {
+                for (rank, session) in account.members.iter().enumerate() {
+                    let (identity, position) = reopened.account_member(session).unwrap();
+                    assert!(std::ptr::eq(identity.as_str(), workspace.as_str()));
+                    assert_eq!(*position, rank);
+                }
+            }
             assert!(
                 reopened
                     .project_metadata(&SessionId::new("extra").unwrap(), &metadata)

@@ -11,6 +11,10 @@ durable registration publication. Readers keep
 observing the previous committed snapshot while durable I/O is in flight. Once
 a mutation acquires the commit slot, a service-owned task completes durability
 and live publication even if the requesting future is dropped.
+The identity and insertion-order indexes share each immutable record
+with its Domain. The coordinate index points to the insertion position.
+A folder or name edit replaces both views together. Previously returned
+values keep their original contents.
 Retirement fences new access and drains the commit slot before withdrawing either
 registry registration. Accepted commits run on the owning Execution runtime. Losing the task result
 leaves the commit outcome unknown for native and remote callers alike.
@@ -26,11 +30,14 @@ the registry lock before I/O. Local metadata work retains that admission
 through completion even if the waiter leaves. Remote status uses the
 caller-bound lease and the provider's independent operation admission.
 
-The allocation record also retains the Host display order as creation positions,
-not copied Workspace records. On opening, the registry drops positions whose
-registration was deleted and prepends newer registrations. Every registration or
+The allocation record also retains the Host display order as creation positions.
+The live registry shares that order with its Domain. On opening, the registry
+rebuilds it only when membership differs, dropping positions whose registration
+was deleted and prepending unlisted registrations newest first. Every registration or
 deletion commits the resulting display order. This list stays within the registration bound
 and cannot resurrect a deleted position when its path is registered again.
+Moving a registration before itself checks its visibility and returns
+the visible order without rebuilding the stored positions.
 One allocation-record commit publishes a changed order. A failed commit keeps the
 previous live order; unknown outcomes use the Storage generation's existing fence.
 Insertion-order pages and their durable cursors remain independent of this order.

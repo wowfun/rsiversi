@@ -11,6 +11,7 @@ use rsi_meta::LocalContract;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 use thiserror::Error;
 
 mod order;
@@ -35,17 +36,17 @@ fn parse_identity(value: String) -> Result<String> {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
-pub struct WorkspaceId(String);
+pub struct WorkspaceId(Arc<String>);
 
 impl WorkspaceId {
     /// Validates the opaque lowercase hexadecimal identity at an external boundary.
     pub fn parse(value: impl Into<String>) -> Result<Self> {
-        parse_identity(value.into()).map(Self)
+        parse_identity(value.into()).map(|id| Self(Arc::new(id)))
     }
 
     /// Constructs an identity from its allocated bytes without text validation.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(hex::encode(bytes))
+        Self(Arc::new(hex::encode(bytes)))
     }
 
     /// Borrows the exact identity.

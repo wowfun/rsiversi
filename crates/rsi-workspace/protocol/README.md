@@ -24,7 +24,9 @@ An unavailable execution provider remains an error. Folder checks create
 no subscriptions or durable state.
 
 Registrations carry mandatory validated execution coordinates. `WorkspaceId`
-identifies one registration lifetime; it is opaque and independent of the path.
+identifies one registration lifetime. It is opaque and independent of the
+path. Local clones share the validated text, including in order and page
+results. Its wire representation is a lowercase hexadecimal string.
 Deleting and re-registering the same directory creates a new identity, so an old
 identity cannot address the replacement. Exact `get` reads by registration ID;
 `find` reads by `WorkspaceKey` and returns an optional current registration.
