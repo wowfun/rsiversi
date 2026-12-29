@@ -7,6 +7,7 @@ export const TURN_RAIL_PITCH_PX = 10;
 export const TURN_RAIL_MIN_WIDTH_PX = 900;
 export const TURN_RAIL_MAX_HEIGHT_PX = 420;
 export const TURN_RAIL_OVERSCAN = 4;
+const TURN_RAIL_FIRST_WINDOW = TURN_RAIL_MAX_HEIGHT_PX / TURN_RAIL_PITCH_PX + TURN_RAIL_OVERSCAN;
 
 export interface TurnOutlineController {
   readonly nav: HTMLElement;
@@ -201,9 +202,9 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
 
   function renderWindow(): void {
     if (!visible) return;
-    const start = Math.floor((viewport.scrollTop || 0) / TURN_RAIL_PITCH_PX);
+    const start = count <= TURN_RAIL_FIRST_WINDOW ? 0 : Math.floor((viewport.scrollTop || 0) / TURN_RAIL_PITCH_PX);
     const first = Math.max(0, start - TURN_RAIL_OVERSCAN);
-    const end = Math.min(count, start + TURN_RAIL_MAX_HEIGHT_PX / TURN_RAIL_PITCH_PX + TURN_RAIL_OVERSCAN);
+    const end = Math.min(count, start + TURN_RAIL_FIRST_WINDOW);
 
     for (const [idx, btn] of mountedMarks) {
       if (idx < count && (idx === focusedIndex || (idx >= first && idx < end))) continue;
@@ -277,6 +278,7 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   });
 
   viewport.addEventListener("scroll", () => {
+    if (count <= TURN_RAIL_FIRST_WINDOW) return;
     if (typeof requestAnimationFrame !== "function") {
       renderWindow();
       return;
@@ -338,10 +340,11 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     setActiveTurn(localTurn) {
       const turnNumber = Math.max(1,(turns[localTurn-1]?.ordinal ?? localTurn) + offset);
       if (activeTurn === turnNumber && mountedMarks.has(turnNumber - 1)) return;
-      mountedMarks.get(activeTurn - 1)?.removeAttribute("aria-current");
+      const previous = mountedMarks.get(activeTurn - 1);
       activeTurn = turnNumber;
+      if (visible && focusedIndex < 0 && previewIndex < 0) reveal(activeTurn - 1);
+      previous?.removeAttribute("aria-current");
       if (!visible) return;
-      if (focusedIndex < 0 && previewIndex < 0) reveal(activeTurn - 1);
       const current = mountedMarks.get(activeTurn - 1);
       current?.setAttribute("aria-current", "true");
       if (current && focusedIndex < 0) setTabStop(current);

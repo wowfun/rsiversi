@@ -4599,7 +4599,10 @@ messages supply their own previews. Responses appear only after settlement.
 Selecting an earlier turn pages backward to its exact starting Fact and
 anchors the transcript there. Session changes retire outstanding requests.
 The outline keeps a virtualized 10px pitch and tracks the active turn with
-`aria-current`. While following the end, the latest loaded turn stays active.
+`aria-current`. When all marks fit in one render window, updating the marks
+needs no scroll measurement. Read the viewport before changing the active
+mark's style. Keyboard navigation still reveals the active mark in a short
+viewport. While following the end, the latest loaded turn stays active.
 Appending to that reply needs no new outline measurement. While the reader
 scrolls through earlier content, the outline checks which turn sits 24px
 below the top of the transcript at most once per frame. On first display

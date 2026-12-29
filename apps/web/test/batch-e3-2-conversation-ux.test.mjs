@@ -1761,7 +1761,12 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   });
   const viewport = rail.nav.querySelector(".rsi-turn-rail-viewport");
   let measurements = 0;
-  Object.defineProperty(viewport, "clientHeight", {get() { measurements++; return 420; }});
+  let activeBeforeMeasurement;
+  Object.defineProperty(viewport, "clientHeight", {get() {
+    measurements++;
+    activeBeforeMeasurement = rail.nav.querySelector('[aria-current="true"]')?.dataset.turnNumber;
+    return 420;
+  }});
   rail.update(turns1, 0, true);
   assert.equal(rail.nav.hidden, true);
   assert.equal(rail.getVisibleMarkCount(), 0);
@@ -1771,6 +1776,24 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   assert.equal(measurements, measured);
   assert.equal(rail.nav.hidden, false);
   assert.ok(rail.getVisibleMarkCount() <= 60, `expected virtualized turn marks <= 60, got ${rail.getVisibleMarkCount()}`);
+  rail.setActiveTurn(3);
+  let top = 0;
+  let offsetReads = 0;
+  Object.defineProperty(viewport, "scrollTop", {
+    get() { offsetReads++; return top; },
+    set(value) { top = value; },
+  });
+  rail.update(turns1.slice(0, 45), 1180, true);
+  rail.update(turns1.slice(0, 46), 1180, true);
+  assert.equal(offsetReads, 0, "all marks fit one window regardless of rail scroll");
+  assert.equal(rail.getVisibleMarkCount(), 46);
+  rail.setActiveTurn(46);
+  assert.equal(activeBeforeMeasurement, "3", "read the viewport before changing the active mark's style");
+  assert.ok(top > 0, "the last mark must still scroll into a shorter viewport");
+  top = 40;
+  rail.update(turns1.slice(0, 47), 1180, true);
+  assert.ok(rail.nav.querySelector('[data-turn-number="47"]'));
+  rail.update(turns1, 1180, true);
   rail.setActiveTurn(3);
   const mark3 = rail.nav.querySelector('[data-turn-number="3"]');
   assert.ok(mark3);
