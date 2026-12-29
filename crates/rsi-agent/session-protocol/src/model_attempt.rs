@@ -145,7 +145,7 @@ fn event_record_json_len(t: u64, event: &LanguageEvent) -> Result<usize> {
 }
 
 /// One packed UTF-8 JSON record inside a version-2 durable or prefix model stream.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "k", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelStreamRecord {
@@ -195,6 +195,80 @@ pub enum ModelStreamRecord {
         /// Normalized non-delta language event.
         e: LanguageEvent,
     },
+}
+
+// Serde's internally tagged enum decoder would buffer both arrays as
+// generic values. With arbitrary-precision JSON that allocates per gap.
+impl<'de> Deserialize<'de> for ModelStreamRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        d.deserialize_map(StreamRecordVisitor)
+    }
+}
+
+struct StreamRecordVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StreamRecordVisitor {
+    type Value = ModelStreamRecord;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a packed model stream record")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        use serde::de::Error;
+
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "lowercase")]
+        enum Field {
+            K,
+            I,
+            T0,
+            Dt,
+            S,
+            T,
+            E,
+        }
+
+        let mut kind = None;
+        let (mut index, mut first, mut gaps, mut parts) = (None, None, None, None);
+        let (mut elapsed, mut event) = (None, None);
+        while let Some(key) = map.next_key()? {
+            match key {
+                Field::K if kind.is_none() => kind = Some(map.next_value::<SmolStr>()?),
+                Field::I if index.is_none() => index = Some(map.next_value()?),
+                Field::T0 if first.is_none() => first = Some(map.next_value()?),
+                Field::Dt if gaps.is_none() => gaps = Some(map.next_value()?),
+                Field::S if parts.is_none() => parts = Some(map.next_value()?),
+                Field::T if elapsed.is_none() => elapsed = Some(map.next_value()?),
+                Field::E if event.is_none() => event = Some(map.next_value()?),
+                _ => return Err(A::Error::custom("duplicate model stream field")),
+            }
+        }
+        match (kind.as_deref(), index, first, gaps, parts, elapsed, event) {
+            (Some("event"), None, None, None, None, Some(t), Some(e)) => {
+                Ok(ModelStreamRecord::Event { t, e })
+            }
+            (Some(kind), Some(i), Some(t0), dt, Some(s), None, None) => {
+                let kind = match kind {
+                    "text" => DeltaKind::Text,
+                    "reasoning" => DeltaKind::Reasoning,
+                    "tool_args" => DeltaKind::ToolArguments,
+                    _ => return Err(A::Error::custom("unknown model delta kind")),
+                };
+                Ok(ModelStreamRecord::run(
+                    kind,
+                    i,
+                    t0,
+                    dt.unwrap_or_default(),
+                    s,
+                ))
+            }
+            _ => Err(A::Error::custom("invalid model stream fields")),
+        }
+    }
 }
 
 type DeltaRun<'a> = (DeltaKind, u32, u64, &'a [u64], &'a [SmolStr]);
@@ -1511,6 +1585,42 @@ mod tests {
     use rsi_ai_protocol::{
         AiError, ContentDelta, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
     };
+
+    #[test]
+    fn packed_records_accept_reordered_fields_and_only_complete_variant_shapes() {
+        for json in [
+            r#"{"s":["a","界"],"dt":[18446744073709551615],"i":0,"t0":0,"k":"te\u0078t"}"#,
+            r#"{"i":1,"s":["\n"],"k":"reasoning","t0":2}"#,
+            r#"{"k":"tool_args","dt":[],"s":["{}"],"t0":7,"i":3}"#,
+            r#"{"e":{"type":"content_finished","index":0},"t":1,"k":"event"}"#,
+        ] {
+            let record: ModelStreamRecord = serde_json::from_str(json).unwrap();
+            let live: ModelLiveRecord = serde_json::from_str(json).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&record).unwrap(),
+                serde_json::to_vec(&live).unwrap()
+            );
+        }
+        for invalid in [
+            r#"["text",0,0,[],["a"]]"#,
+            r#"{"i":0,"t0":0,"s":["a"]}"#,
+            r#"{"k":"text","t0":0,"s":["a"]}"#,
+            r#"{"k":"text","i":0,"t0":0,"s":["a"],"t":0}"#,
+            r#"{"k":"text","i":0,"t0":0,"s":["a"],"x":null}"#,
+            r#"{"k":"text","i":0,"t0":0,"s":["a"],"dt":null}"#,
+            r#"{"k":"text","i":0,"t0":0,"s":["a"],"dt":[],"dt":[]}"#,
+            r#"{"k":"text","i":0,"t0":0,"s":["a"],"k":"text"}"#,
+            r#"{"k":"text","i":0,"t0":0,"s":["a","b"],"dt":[-1]}"#,
+            r#"{"k":"tool_args_part","i":0,"t0":0,"s":["a"]}"#,
+            r#"{"k":"event","i":0,"t0":0,"s":["a"]}"#,
+            r#"{"e":{"type":"content_finished","index":0},"t":1,"k":"event","dt":[]}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ModelStreamRecord>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn json_escaped_str_len_and_record_len_match_serde_json_exactly() {

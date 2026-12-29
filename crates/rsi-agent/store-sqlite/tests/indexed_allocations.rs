@@ -23,6 +23,7 @@ static LARGE: AtomicUsize = AtomicUsize::new(0);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 const OVERSIZED: usize = 4 * 1024 * 1024;
 const PROMPT_BYTES: usize = 262_147;
 const LONG_ID_BYTES: usize = 239;
@@ -45,6 +46,7 @@ fn observe(size: usize) {
     if size == TITLE_BYTES {
         TITLE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
+    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     ALLOCATED.fetch_add(size, Ordering::Relaxed);
     let live = LIVE.fetch_add(size, Ordering::Relaxed) + size;
     PEAK.fetch_max(live, Ordering::Relaxed);
@@ -150,6 +152,7 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     excessive_ready_rows_do_not_grow_aggregate_peak().await;
     atomic_append_borrows_the_callers_prompt().await;
     isolated_facts_share_one_compressed_write().await;
+    reading_settled_text_does_not_allocate_per_timing_gap().await;
     warm_index_reads_and_appends_avoid_cloning_unrelated_turns().await;
     index_reads_borrow_the_compressed_tail().await;
     projected_keys_reuse_the_admitted_header().await;
@@ -448,6 +451,90 @@ async fn index_reads_borrow_the_compressed_tail() {
     let copies = TAIL_ALLOCATIONS.load(Ordering::Relaxed);
     println!("indexed_reads reads=80 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
     assert_eq!(copies, 0, "index reads copied the compressed tail");
+}
+
+async fn reading_settled_text_does_not_allocate_per_timing_gap() {
+    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
+
+    const FRAGMENTS: usize = 65_536;
+    let mut stream = ModelAttemptBuilder::new();
+    stream
+        .push(
+            0,
+            LanguageEvent::ContentStarted {
+                index: 0,
+                content: ContentStart::Text,
+            },
+        )
+        .unwrap();
+    for t in 1..=FRAGMENTS {
+        stream
+            .push(
+                t as u64,
+                LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Text("xy".into()),
+                },
+            )
+            .unwrap();
+    }
+    stream
+        .push(
+            FRAGMENTS as u64,
+            LanguageEvent::ContentFinished { index: 0 },
+        )
+        .unwrap();
+    stream
+        .push(
+            FRAGMENTS as u64,
+            LanguageEvent::Finished {
+                reason: FinishReason::Stop,
+                replay: None,
+            },
+        )
+        .unwrap();
+    let fact = SessionFact::new(
+        2,
+        2,
+        SessionFactBody::ModelAttemptSettled {
+            turn_id: TurnId::new("turn").unwrap(),
+            effect_id: EffectId::new("model").unwrap(),
+            purpose: ModelEventPurpose::Conversation,
+            attempt: stream.finish(true).unwrap(),
+        },
+    )
+    .unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("packed");
+    let id = header.session_id().clone();
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![test_fact("turn").into(), fact.clone().into()],
+        })
+        .await
+        .unwrap();
+
+    let before = begin_peak();
+    let calls = ALLOCATIONS.load(Ordering::Relaxed);
+    let page = store
+        .read_facts(&id, 1, 1, MAXIMUM_STORE_FACT_PAGE_BYTES)
+        .await
+        .unwrap();
+    let calls = ALLOCATIONS.load(Ordering::Relaxed) - calls;
+    let (peak, allocated) = end_peak(before);
+    println!(
+        "packed_read fragments={FRAGMENTS} allocations={calls} peak={peak} allocated={allocated}"
+    );
+    assert!(
+        page.facts[0] == fact,
+        "settled attempt changed during replay"
+    );
+    assert!(calls < FRAGMENTS - 1, "one allocation per timing gap");
 }
 
 async fn isolated_facts_share_one_compressed_write() {

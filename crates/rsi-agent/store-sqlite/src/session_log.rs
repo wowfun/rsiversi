@@ -18,7 +18,8 @@ use super::{
 use records::{FACT_LINE_OVERHEAD, FrameRecord, Selection, frame_records, frame_records_after};
 pub(super) use records::{LogRecord, claim_line};
 use rsi_agent_session_protocol::{
-    AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
+    AgentMessageContent, EffectId, InputMessageSource, MessageDiscardReason, MessageTarget,
+    ModelAttemptLog, ModelEventPurpose, QueueSlot,
 };
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind, FileStamp, file_stamp};
 use serde::{Deserialize, Serialize};
@@ -2921,6 +2922,33 @@ fn parse_fast_referenced_claim(body: &[u8]) -> Option<(TurnId, StepId, u64)> {
     Some((turn_id, step_id, seq))
 }
 
+fn decode_direct_fact(body: &[u8]) -> Result<SessionFactBody> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Settlement {
+        #[serde(rename = "type")]
+        _tag: serde::de::IgnoredAny,
+        turn_id: TurnId,
+        effect_id: EffectId,
+        attempt: ModelAttemptLog,
+        purpose: ModelEventPurpose,
+    }
+
+    // Dispatch the writer's leading tag before Serde can buffer every model
+    // fragment and timing gap in the internally tagged Fact enum.
+    if !body.starts_with(br#"{"type":"model_attempt_settled""#) {
+        return decode_body(body);
+    }
+
+    let body: Settlement = decode_body(body)?;
+    Ok(SessionFactBody::ModelAttemptSettled {
+        turn_id: body.turn_id,
+        effect_id: body.effect_id,
+        attempt: body.attempt,
+        purpose: body.purpose,
+    })
+}
+
 fn decode_logical_fact(
     connection: &Connection,
     session_id: &SessionId,
@@ -2975,7 +3003,7 @@ fn decode_logical_fact(
         body
     } else {
         record.check_direct_length(length)?;
-        rsi_agent_session_protocol::with_trusted_durable_digest(|| decode_body(record.body))?
+        rsi_agent_session_protocol::with_trusted_durable_digest(|| decode_direct_fact(record.body))?
     };
     if !cache.fact_turn_matches(
         connection,
@@ -3977,6 +4005,50 @@ pub(super) fn drain_null_operation_reclamations(
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn selected_settlements_preserve_fact_and_attempt_admission() {
+        let json = concat!(
+            r#"{"type":"model_attempt_settled","turn_id":"turn","effect_id":"effect","#,
+            r#""attempt":{"v":2,"retain_context":true,"records":["#,
+            r#"{"k":"event","t":1,"e":{"type":"content_started","index":0,"content":{"type":"text"}}},"#,
+            r#"{"i":0,"t0":2,"dt":[1],"s":["α","β"],"k":"text"},"#,
+            r#"{"k":"event","t":3,"e":{"type":"content_finished","index":0}},"#,
+            r#"{"k":"event","t":4,"e":{"type":"finished","reason":"stop","replay":null}}]},"#,
+            r#""purpose":"conversation"}"#
+        );
+        let expected: SessionFactBody = serde_json::from_str(json).unwrap();
+        let writer = serde_json::to_vec(&expected).unwrap();
+        assert_eq!(decode_direct_fact(&writer).unwrap(), expected);
+        assert_eq!(decode_direct_fact(json.as_bytes()).unwrap(), expected);
+        let reordered = json.replace(
+            r#""type":"model_attempt_settled","turn_id":"turn""#,
+            r#""turn_id":"turn","type":"model_attempt_settled""#,
+        );
+        assert_eq!(decode_direct_fact(reordered.as_bytes()).unwrap(), expected);
+        for invalid in [
+            json.replace(r#""turn_id""#, r#""other""#),
+            json.replace(
+                r#""turn_id""#,
+                r#""type":"model_attempt_settled","turn_id""#,
+            ),
+            json.replace(r#""effect_id""#, r#""extra":null,"effect_id""#),
+            json.replace("conversation", "unknown"),
+            json.replace("[1]", "[]"),
+            json.replace("[1]", "[4]"),
+            json.replace("content_finished", "unknown"),
+            format!("{json}[]"),
+        ] {
+            assert!(serde_json::from_str::<SessionFactBody>(&invalid).is_err());
+            assert!(
+                matches!(
+                    decode_direct_fact(invalid.as_bytes()),
+                    Err(StoreError::Corrupt(_))
+                ),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn claim_projection_requires_an_acceptance_object_and_checks_skipped_json() {

@@ -322,8 +322,11 @@ The payload decoder runs separately for selected bodies. Copying already
 encoded payload bytes into an envelope requires no second payload encoding.
 Each applied SQL byte bound and each separate frame or page limit is
 counted at the owner. Durable and wire reads share the same
-[attempt decoder](../session-protocol/README.md). A frame
-checksum cannot establish model stream grammar. A direct Fact line is three
+[attempt decoder](../session-protocol/README.md). For the writer's leading
+`model_attempt_settled` tag, the payload decoder reads the settlement fields
+directly so the packed arrays enter the attempt decoder once. Other field
+orders retain ordinary tagged Fact decoding. Both paths check the complete
+body and stream grammar independently of the frame checksum. A direct Fact line is three
 bytes longer than its flattened protocol value, including the final LF.
 The reader compares those lengths without encoding the Fact again.
 A referenced claim stores its acceptance sequence in place of the original

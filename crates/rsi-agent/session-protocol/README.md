@@ -424,6 +424,9 @@ UTF-8 prefix, even when a later block received fragments first. Answer-only
 reads skip reasoning entirely. The reader
 borrows runs in their recorded order where possible and reorders references
 only for interleaved output. Tool arguments remain outside both fields.
+Packed records accept any field order. Each kind admits its own exact fields
+once, with an optional `dt` array only for delta runs. Readers can decode
+gaps and text directly into the run vectors without a generic JSON tree.
 Cross-language consumers decode the typed JSON records directly.
 
 The attempt builder takes ownership of each normalized event and checks stream
