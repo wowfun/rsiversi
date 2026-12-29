@@ -1191,9 +1191,12 @@ Pointer hover stays distinct from the option selected by the keyboard.
 When the two groups
 would overlap, the trailing controls wrap together and remain aligned to
 the end of the composer. Its compact icon buttons
-have localized accessible names. Send becomes available when the draft has
-text or an attached file and all its uploads have finished. A pending upload
-keeps the draft editable and explains the wait beside the attachment controls. Once
+have localized accessible names. An ordinary draft needs nonblank text or
+attached content before Send becomes available. Replacing text with whitespace,
+including a committed composition, updates Send and the alternate delivery
+action even when the draft length stays the same. A pending upload
+keeps the draft editable, disables sending and explains the wait beside
+the attachment controls. Once
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
 A named streaming Tool starts as a preparation row. Only a recorded Tool

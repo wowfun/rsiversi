@@ -18547,6 +18547,10 @@ async function checkComposerSubmission(context, origin, locale) {
     await input.dispatchEvent('keydown', {key:'Enter', isComposing:true});
     await input.dispatchEvent('keydown', {key:'Enter', keyCode:229});
     assert.deepEqual(await submissions(), []);
+    await input.fill('word');
+    await input.press('ControlOrMeta+A');
+    await page.keyboard.insertText('    ');
+    assert(await primary.isDisabled(), "an equal-length whitespace replacement disables Send");
     await input.fill('idle');
     await input.press('Enter');
     assert.deepEqual(await submissions(), [['idle','next_turn']]);
@@ -18558,6 +18562,15 @@ async function checkComposerSubmission(context, origin, locale) {
     });
     await input.fill('busy');
     assert(await alternate.isVisible());
+    await input.evaluate(el => {
+      const data = "\u3000".repeat(5);
+      el.dispatchEvent(new CompositionEvent("compositionstart", {bubbles:true}));
+      el.value = data;
+      el.dispatchEvent(new InputEvent("input", {bubbles:true, isComposing:true, data}));
+      el.dispatchEvent(new CompositionEvent("compositionend", {bubbles:true, data}));
+    });
+    assert(await primary.isDisabled() && await alternate.isHidden(), "a blank composition disables both delivery actions");
+    await input.fill('busy');
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, {recursive:true});
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'busy-composer-' + locale + '.png')});

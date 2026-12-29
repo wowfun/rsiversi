@@ -884,29 +884,12 @@ export function mountWorkbenchApp(
       }
     });
   }
-  let lastNonBlankDraft = false;
-  let lastDraftLen = 0;
   function edited() {
     recalledSeq = undefined;
     const state = controller.store.getSnapshot();
     const text = promptInput.value;
     state.draft.text = text;
-    const prevLen = lastDraftLen;
-    lastDraftLen = text.length;
-    if (
-      lastNonBlankDraft && !state.activeSummary?.archived &&
-      text.length >= prevLen &&
-      text.length > 0 &&
-      !sendBtn.disabled &&
-      attachmentsReady &&
-      !state.draft.selectingPermission &&
-      submittingCommand === undefined &&
-      !suggestions.getCommandClaim()
-    ) {
-      return text;
-    }
     updateComposer(state);
-    lastNonBlankDraft = !sendBtn.disabled && text.length > 0 && /\S/.test(text);
     return text;
   }
   function attachFiles(files: Iterable<File>) {
@@ -1018,7 +1001,6 @@ export function mountWorkbenchApp(
       || !referencesReady(refs)
       || (!files.length && !refs.length && !hasQuotes && !claim && !/\S/.test(state.draft.text));
     if (sendBtn.disabled !== disabled) sendBtn.disabled = disabled;
-    if (disabled || !state.draft.text) lastNonBlankDraft = false;
     const hidden = !state.activeSessionRunning || disabled;
     if (alternateSend.hidden !== hidden) alternateSend.hidden = hidden;
   }
