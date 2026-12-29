@@ -301,9 +301,10 @@ pane).
 
 When an HTML document has linked source files, put the Source file
 picker next to the mode and Find controls. Wrap it with them in narrow
-panes. Offer the document and one choice per loaded file. Use the same
-distinguishing filenames as Review and keep the full link spelling in
-the selected value and tooltip.
+panes. Offer the document and one choice per loaded file. Apply Review's
+distinguishing filename rule to the decoded file path. Keep the full
+original link, including query and fragment, in the selected value and
+tooltip.
 
 Code and diff use nine syntax categories with GitHub light and dark
 palettes. Find offers case, whole-word and regular-expression matches and

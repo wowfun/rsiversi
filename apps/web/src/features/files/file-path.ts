@@ -1,3 +1,5 @@
+import { linkedAssetPath } from "./html-link.ts";
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -56,9 +58,8 @@ export function workspaceRelative(path:string, root?:string) {
 
 /** Decode a document-relative link once, allowing parents only within the workspace. */
 export function relativeAsset(documentPath:string, reference:string):string | undefined {
-  const end = reference.search(/[?#]/);
   let path:string;
-  try { path = decodeURIComponent(end < 0 ? reference : reference.slice(0,end)); }
+  try { path = linkedAssetPath(reference); }
   catch { return; }
   if (!path || path.startsWith("/") || /[\\:\0\r\n]/.test(path)) return;
   const parts = documentPath.split("/");

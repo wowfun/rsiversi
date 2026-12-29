@@ -22,14 +22,13 @@ export function distinctPathStart(path: string, peer: string, filename: number) 
 }
 
 /** Keep just enough parent directories to tell file options apart. */
-export function fileOptionStart(path: string, options: Iterable<string | {path:string}>) {
+export function fileOptionStart(path: string, options: Iterable<{path:string}>) {
   const filename = path.lastIndexOf("/") + 1;
   if (!filename) return 0;
   const leaf = path.slice(filename);
   const suffix = "/" + leaf;
   let start = filename;
-  for (const option of options) {
-    const peer = typeof option === "string" ? option : option.path;
+  for (const {path:peer} of options) {
     if (peer === path || (peer !== leaf && !peer.endsWith(suffix))) continue;
     start = Math.min(start, distinctPathStart(path, peer, filename));
     if (!start) break;

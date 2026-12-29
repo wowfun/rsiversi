@@ -1,3 +1,9 @@
+/** Decode the path only. A query or fragment can contain its own slashes. */
+export function linkedAssetPath(reference: string): string {
+  const end = reference.search(/[?#]/);
+  return decodeURIComponent(end < 0 ? reference : reference.slice(0,end));
+}
+
 /** The owner and the opaque HTML renderer admit the same linked elements. */
 export function linkedHtmlReference(el: Element): string | null {
   if (el.localName === "script") {

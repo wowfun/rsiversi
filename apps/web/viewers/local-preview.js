@@ -1,6 +1,7 @@
 import {fitWidthZoom,orientedSize,paintPage,quarterTurn} from "./pdf-raster.js";
 import {MAX_SHEET_CELLS} from "./workbook-layout.js";
 import {mountSource} from "./source-view.js";
+import {linkedAssetPath} from "../src/features/files/html-link.ts";
 import {fileOptionStart} from "../src/primitives/path-label.ts";
 import {createCodeHighlights, languageFromPath as langFromName} from "../src/primitives/syntax-highlight.ts";
 
@@ -183,13 +184,15 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
         if (!assets?.size) return;
         if (!file) {
           // Multiple references to a single file share the same transferred asset.
-          const paths = new Map();
-          for (const [path,asset] of assets) if (!paths.has(asset)) paths.set(asset,path);
+          const files = new Map();
+          for (const [reference,asset] of assets) {
+            if (!files.has(asset)) files.set(asset,{path:linkedAssetPath(reference),reference});
+          }
           file = node("select","linked-source");
           file.setAttribute("aria-label",strings.sourceFile);
           file.add(new Option(name,""));
-          for (const path of paths.values()) {
-            file.add(new Option(path.slice(fileOptionStart(path,paths.values())),path));
+          for (const {path,reference} of files.values()) {
+            file.add(new Option(path.slice(fileOptionStart(path,files.values())),reference));
           }
           file.addEventListener("change",() => render());
           bar.querySelector('[aria-pressed="true"]').after(file);

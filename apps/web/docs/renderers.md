@@ -1066,8 +1066,8 @@ and enforce the complete client composition contract:
     relation without regard to case. Only classic script elements can
     consume a linked script, even when a module names the same path.
     Build the file picker only on demand in Source. Links to one
-    resolved file share the same transferred asset. Show its first
-    reference in the picker and keep every alias for Preview.
+    resolved file share the same transferred asset. Use its first
+    reference as the picker value and keep every alias for Preview.
     Neither child receives native bindings, network, form, worker, popup
     or navigation permissions.
     Changing mode discards the previous child. Source shows the original text

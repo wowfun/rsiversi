@@ -922,9 +922,11 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await page.setContent('<iframe sandbox="allow-scripts" src="/preview-local.html"></iframe>');
     await page.evaluate(locale => {
       window.__TAURI_INTERNALS__ = {invoke(){ throw Error("Native IPC must be inaccessible"); }};
+      const daylight = "assets/%6cight/theme.css?sheet=/cache/base#record";
+      const night = "assets/dark/theme.css#sheet/current";
       const html = '<h1>Quarterly</h1><link rel="STYLESHEET" href="local.css"><script src="local.js"></script>' +
-        '<link rel="stylesheet" href="assets/light/theme.css"><link rel="stylesheet" href="assets/light/theme.css?v=2">' +
-        '<link rel="stylesheet" href="assets/dark/theme.css">' +
+        '<link rel="stylesheet" href="'+daylight+'"><link rel="stylesheet" href="assets/light/theme.css?v=2">' +
+        '<link rel="stylesheet" href="'+night+'">' +
         '<script type="module" src="local.js"></script>' +
         '<script>document.querySelector("h1").textContent = window.local; ' +
         'fetch("/blocked-by-preview").catch(()=>document.body.dataset.blocked="true");</script>' +
@@ -939,8 +941,8 @@ async function checkLocalFrameIsolation(context, origin, locale) {
         window.reply = () => port1.postMessage(new Map([
           ["local.js",{kind:"script",data:'window.local="Executed";'}],
           ["local.css",{kind:"stylesheet",data:"h1{color:rgb(11,93,83)}"}],
-          ["assets/light/theme.css",light],["assets/light/theme.css?v=2",light],
-          ["assets/dark/theme.css",{kind:"stylesheet",data:"p{color:white}"}],
+          [daylight,light],["assets/light/theme.css?v=2",light],
+          [night,{kind:"stylesheet",data:"p{color:white}"}],
         ]));
       };
       document.querySelector("iframe").contentWindow.postMessage({
@@ -1001,8 +1003,8 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     assert.equal(await linked.getAttribute("aria-label"),locale === "en" ? "Source file" : "源码文件");
     assert.deepEqual(await linked.locator("option").allTextContents(),
       ["report.html","local.js","local.css","light/theme.css","dark/theme.css"]);
-    await linked.selectOption("assets/dark/theme.css");
-    assert.equal(await linked.getAttribute("title"),"assets/dark/theme.css");
+    await linked.selectOption("assets/dark/theme.css#sheet/current");
+    assert.equal(await linked.getAttribute("title"),"assets/dark/theme.css#sheet/current");
     assert.equal(await outer.locator("pre").textContent(),"p{color:white}");
     const colored = kind => outer.locator("pre").evaluate((pre,kind) =>
       Array.from(CSS.highlights.get("rsi-tok-" + kind) ?? []).some(range => pre.contains(range.startContainer)), kind);
