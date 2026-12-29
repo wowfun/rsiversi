@@ -3938,7 +3938,12 @@ The session breakdown omits an unused cache-write bucket. Individual turns
 retain all explicitly reported counts, including zero.
 Compact mode keeps the speed and cache rate when available. The same gauge
 and token icons identify these static readings. They have no button styling
-or focus stop. Updating other metrics retains the icons and unchanged text.
+or focus stop. Use tok/s for output speed in both locales, consistent with
+the tok total. Let compact readings wrap between words instead of cutting
+off the unit or percentage on narrow screens. Updating other metrics
+retains the icons and unchanged text. Use the hint color for resting
+readings with at least 4.5 to 1 contrast. A long replacement for Activity
+must still leave room for Usage and Context.
 Each detailed control has a full accessible label. On narrow layouts the activity
 button prioritizes turns and speed, keeping the model attempt count in
 the breakdown. On phones with visible usage controls, keep the text editor,

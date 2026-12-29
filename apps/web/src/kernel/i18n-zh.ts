@@ -2051,7 +2051,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "stats.cacheWrite": "缓存写入",
     "stats.cacheRatio": "缓存命中率",
     "stats.hit": "缓存命中 {percent}%",
-    "stats.rate": "{rate} Token/秒",
+    "stats.rate": "{rate} tok/s",
     "stats.turnCount": "轮次",
     "stats.turn": "{n} 轮",
     "stats.turns": "{n} 轮",

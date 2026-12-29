@@ -5491,7 +5491,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   min-height: 24px;
   line-height: 20px;
   margin-block-end: max(4px, env(safe-area-inset-bottom));
-  color: var(--rsi-text-muted);
+  color: var(--rsi-text-hint);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -5513,7 +5513,13 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   line-height: inherit;
   max-height: 1lh;
 }
-.rsi-stat > span > :is(small, span) { flex: none; white-space: pre; font: inherit; }
+.rsi-stat > span > :is(small, span) { flex: none; white-space: pre-wrap; font: inherit; }
+.rsi-stat-dock > [data-composer-stat]:has(> .rsi-stat) { min-width: min-content; }
+span.rsi-stat > span {
+  display: block;
+  white-space: normal;
+  max-height: 2lh;
+}
 @container statistics (width < 450px) {
   .rsi-stat > span > small:not(:last-child) { display: none; }
 }
@@ -5529,14 +5535,14 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   border: 0;
   border-radius: 9px;
   background: transparent;
-  color: var(--rsi-text-muted);
+  color: inherit;
   font: inherit;
   font-size: 12px;
 }
 button.rsi-stat { cursor: pointer; }
 @media (width < 420px) {
   .rsi-stat-dock { gap: 2px; }
-  .rsi-stat-dock .rsi-stat { padding-inline: 5px; }
+  .rsi-stat-dock .rsi-stat { padding-inline: 3px; }
 }
 button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--rsi-hover-bg); color: var(--rsi-text); }
 .rsi-stat:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }

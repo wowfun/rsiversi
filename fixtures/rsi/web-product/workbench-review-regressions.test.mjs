@@ -19546,6 +19546,12 @@ async function checkUsageControls(context, origin, locale) {
       c.path.includes('/session/metrics/') || c.path.includes('/conversation-history/')).length);
     await activity.getByRole('button').waitFor();
     await turn.waitFor();
+    for (const scheme of ['dark', 'light']) {
+      await emulateTheme(page, scheme);
+      const colors = await usage.getByRole("button").evaluate(el =>
+        [getComputedStyle(el).color, getComputedStyle(document.body).backgroundColor]);
+      assert(colorContrast(...colors) >= 4.5, colors.join(' on '));
+    }
     const touch = await page.evaluate(() => matchMedia("(pointer:coarse)").matches);
     for (const width of [320,390]) {
       await page.setViewportSize({width,height:844});
@@ -19606,8 +19612,8 @@ async function checkUsageControls(context, origin, locale) {
     assert.deepEqual(await activityReads(), [true, false], 'reopening reads the current roster');
     await page.setViewportSize({width:390, height:844});
     await turn.locator('span').waitFor({state:'hidden'});
-    assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
-    assert.equal(await activity.textContent(), locale === "en" ? "2 turns 2 attempts · 40 tok/s" : "2 轮 2 次调用 · 40 Token/秒");
+    assert.match(await activity.innerText(), /40 tok\/s/);
+    assert.equal(await activity.textContent(), locale === "en" ? "2 turns 2 attempts · 40 tok/s" : "2 轮 2 次调用 · 40 tok/s");
     assert.equal(await usage.textContent(), locale === "en" ? "240 tok · Cache hit 80%" : "240 tok · 缓存命中 80%");
     await page.setViewportSize({width:320,height:260});
     const cardClose = page.locator('.rsi-surface-strip').getByRole('button',{name:/Workspace A Card$/});
@@ -19675,7 +19681,7 @@ async function checkUsageControls(context, origin, locale) {
     await bounds();
     assert.deepEqual(await popup.locator('dd').allTextContents(),locale === "en"
       ? ["2","2","40 tok/s","1400 ms","200 ms"]
-      : ["2","2","40 Token/秒","1400 毫秒","200 毫秒"]);
+      : ["2","2","40 tok/s","1400 毫秒","200 毫秒"]);
     await usage.getByRole("button").click();
     assert.equal(await activity.getByRole("button").getAttribute("aria-expanded"), "false");
     assert(await popup.locator("button").evaluate(el => el === document.activeElement));
@@ -19727,7 +19733,7 @@ async function checkUsageControls(context, origin, locale) {
     }
     assert.doesNotMatch(await usage.innerText(),/240/);
     assert.match(await usage.innerText(), /80%/);
-    assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
+    assert.match(await activity.innerText(), /40 tok\/s/);
     assert.equal(await reads(), initial);
     assert.deepEqual(await page.evaluate(() => {
       const last = window.__E2E__.rpcLog.findLast(c => c.req?.namespace === "rsi.client" && c.req.parent === "display");
@@ -19742,17 +19748,21 @@ async function checkUsageControls(context, origin, locale) {
       const details = document.querySelector(".rsi-stat-popup");
       const slots = window.__E2E__.slots.forGeneration("extended", "extended");
       const replace = (id, order) => slots.register({
-        slot:"conversation.composer.dock", id, order, render(host) { host.textContent = "Workspace " + id; },
+        slot:"conversation.composer.dock", id, order, render(host) {
+          host.textContent = id === "activity" ? "Long activity label ".repeat(4) : "Workspace " + id;
+        },
       });
       const removePeer = replace("activity", 0);
       const peer = details.matches(":popover-open");
+      const meter = old.closest(".rsi-stat-dock").querySelector("[data-context-meter]");
+      const fits = old.clientWidth >= 44 && meter.getBoundingClientRect().right <= innerWidth;
       removePeer();
       window.__E2E__.removeStat = replace("usage", 1);
       const dismissed = !details.matches(":popover-open") && !details.hasChildNodes();
       old.click();
-      return {peer, dismissed, reopened:details.matches(":popover-open"), expanded:old.ariaExpanded};
+      return {peer, fits, dismissed, reopened:details.matches(":popover-open"), expanded:old.ariaExpanded};
     });
-    assert.deepEqual(lifecycle, {peer:true, dismissed:true, reopened:false, expanded:"false"});
+    assert.deepEqual(lifecycle, {peer:true, fits:true, dismissed:true, reopened:false, expanded:"false"});
     assert.equal(await usage.count(), 1);
     assert.equal(await usage.textContent(), "Workspace usage");
     assert.equal(await activity.getByRole('button').count(),1);
@@ -19933,6 +19943,21 @@ async function checkUsageControls(context, origin, locale) {
     await page.evaluate(() => { window.__E2E__.usageComposition = {system:24,tools:8,messages:48}; });
     await nextTurn(5);
     assert.equal(await messages.textContent(), "≈60", "a new mix updates the estimate even at the same total");
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({width:320,height:760});
+    await page.evaluate(() => {
+      const sample = window.__E2E__;
+      const input = Number.MAX_SAFE_INTEGER - 40;
+      sample.usageSample = {input_tokens:input, output_tokens:40, cache_read_tokens:input-1};
+      sample.controller.store.setState(s => ({...s, lastTerminalTurn:"6"}));
+    });
+    await usage.getByRole("button").filter({hasText:"99.99999999999999%"}).waitFor();
+    await mode("compact");
+    for (const reading of [activity, usage]) {
+      assert(await reading.locator(".rsi-stat > span").evaluate(label =>
+        label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight),
+        "compact readings preserve the complete number and its unit");
+    }
   } finally { await page.close(); }
 }
 
