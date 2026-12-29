@@ -248,6 +248,14 @@ fn assert_preparation_allocations(state: &mut ModelContextState) {
     let prepared_bytes = ALLOCATED.load(Ordering::Relaxed) - start;
     assert_eq!(prepared, separate);
     assert!(
+        prepared
+            .messages()
+            .iter()
+            .zip(separate.messages())
+            .all(|(a, b)| std::ptr::eq(a.content(), b.content())),
+        "requests must share unchanged message blocks"
+    );
+    assert!(
         prepared_bytes < separate_bytes,
         "preparation must avoid the second projection"
     );

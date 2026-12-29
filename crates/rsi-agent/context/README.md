@@ -126,11 +126,12 @@ Input pressure reserves the greater of the declared default output reserve and
 the explicit request cap. Full replay and checkpoints preserve the same safe
 interrupted-output projection.
 
-Target-specific Tool image fallback consumes the assembled messages before request
-construction, moving unaffected messages and request options without cloning. Only Tool results containing
-images are rebuilt; complete-request validation still bounds the projection.
-The allocation test checks the v7 envelope, restored projection and peak bytes
-while checkpointing a 24-turn history.
+Each request shares unchanged [message blocks](../../rsi-ai/protocol/README.md)
+with the fold. Target-specific Tool image fallback rebuilds only affected Tool
+results. Complete-request validation still bounds the projection. Checkpoint
+decoding validates each message before the fold checks Turn relationships and
+retained bytes. The allocation test covers request preparation, the checkpoint
+envelope, restored projection and peak bytes for a 24-turn history.
 
 The single deep module for prompt projection, incremental model context, and
 deterministic compaction. It consumes validated session Facts and emits bounded
@@ -514,9 +515,10 @@ state, immutable headers, pending model bindings, schemas and request options
 use canonical encoded weight. Each cursor takes the exact Header length
 from the validated Session value. Fact workspace admission covers temporary
 model assembly during settlement. Buffer credit follows retained allocation capacity through clone, slice,
-prepared-call and Store worker ownership. `ModelContext` exposes its messages by
-immutable borrow: projected storage cannot be moved out separately from its
-credit. A caller making an explicit deep copy admits that copy independently.
+prepared-call and Store worker ownership. `LanguageRequest` exposes its messages by
+immutable borrow. Each independent projection retains its full credit even
+when it shares unchanged message blocks. Callers retaining a separate copy
+admit that copy independently.
 This accounts defined resources rather than RSS or allocator overhead; provider
 private media/wire allocations and SQLite pages have their own limits.
 

@@ -727,9 +727,6 @@ impl ContextFold {
             outcomes::validate(&turn.batches, &turn.messages)?;
             let mut message_bytes = 0_usize;
             for message in &turn.messages {
-                message
-                    .validate()
-                    .map_err(|error| ContextError::Invalid(error.to_string()))?;
                 message_bytes = message_bytes
                     .checked_add(encoded_message_bytes(message)?)
                     .ok_or_else(|| {

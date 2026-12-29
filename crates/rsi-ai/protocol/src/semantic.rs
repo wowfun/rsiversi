@@ -597,7 +597,7 @@ pub enum MessageContent {
 #[serde(deny_unknown_fields)]
 pub struct Message {
     role: MessageRole,
-    content: Vec<MessageContent>,
+    content: std::sync::Arc<[MessageContent]>,
 }
 
 impl<'de> Deserialize<'de> for Message {
@@ -651,7 +651,7 @@ impl Message {
     ) -> Result<Self, SemanticError> {
         Self::new(
             MessageRole::Tool,
-            vec![MessageContent::ToolResult {
+            [MessageContent::ToolResult {
                 call_id: call_id.into(),
                 content,
                 is_error,
@@ -670,33 +670,45 @@ impl Message {
     }
 
     fn new_text(role: MessageRole, text: impl Into<String>) -> Result<Self, SemanticError> {
-        Self::new(role, vec![MessageContent::Text { text: text.into() }])
+        Self::new(role, [MessageContent::Text { text: text.into() }])
     }
 
-    fn new(role: MessageRole, content: Vec<MessageContent>) -> Result<Self, SemanticError> {
-        let message = Self { role, content };
-        message.validate()?;
-        Ok(message)
+    fn new(
+        role: MessageRole,
+        content: impl AsRef<[MessageContent]> + Into<std::sync::Arc<[MessageContent]>>,
+    ) -> Result<Self, SemanticError> {
+        Self::validate_content(role, content.as_ref())?;
+        Ok(Self {
+            role,
+            content: content.into(),
+        })
     }
 
     /// Revalidates message bounds and role-to-content relationships.
     pub fn validate(&self) -> Result<(), SemanticError> {
-        if self.content.is_empty() || self.content.len() > MAX_BLOCKS_PER_MESSAGE {
+        Self::validate_content(self.role, &self.content)
+    }
+
+    fn validate_content(
+        role: MessageRole,
+        content: &[MessageContent],
+    ) -> Result<(), SemanticError> {
+        if content.is_empty() || content.len() > MAX_BLOCKS_PER_MESSAGE {
             return Err(SemanticError::new(
                 "message.invalid_content",
                 "message.content",
                 format!("must contain 1..={MAX_BLOCKS_PER_MESSAGE} blocks"),
             ));
         }
-        if self.role == MessageRole::Tool && self.content.len() != 1 {
+        if role == MessageRole::Tool && content.len() != 1 {
             return Err(SemanticError::new(
                 "message.invalid_content",
                 "message.content",
                 "a tool message must contain exactly one tool result",
             ));
         }
-        for (index, block) in self.content.iter().enumerate() {
-            validate_message_content(self.role, block, &format!("message.content[{index}]"))?;
+        for (index, block) in content.iter().enumerate() {
+            validate_message_content(role, block, &format!("message.content[{index}]"))?;
         }
         Ok(())
     }

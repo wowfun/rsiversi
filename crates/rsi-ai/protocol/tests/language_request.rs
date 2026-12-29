@@ -1015,6 +1015,11 @@ fn measured_messages_bind_their_weight_to_the_consumed_view() {
     let request = view
         .into_request(rsi_ai_protocol::LanguageRequestOptions::default())
         .unwrap();
+    assert!(std::ptr::eq(
+        request.messages()[0].content(),
+        text.content()
+    ));
+    drop(text);
     assert_eq!(serde_json::to_vec(request.messages()).unwrap(), expected);
     assert_eq!(
         request.encoded_weight(),

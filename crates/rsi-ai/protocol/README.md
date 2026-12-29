@@ -239,6 +239,10 @@ and does not encode the controls again. `LanguageRequest::new_with_options` chec
 message structure, cross-message relationships and encoded message bytes against
 that allowance without revalidating the frozen controls.
 
+Each `Message` shares its immutable content blocks across projections and
+requests. Construction and deserialization enforce the same role and content
+bounds. Each occurrence still counts toward its request's byte and media limits.
+
 A caller that must inspect the size of a projected message list before emission
 can use `MeasuredMessages`. It owns the ordered list of borrowed and owned
 messages and its exact JSON array length. Admission consumes that list, checks

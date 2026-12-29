@@ -1467,6 +1467,17 @@ fn default_payload_rejects_active_assemblers_corruption_and_obsolete_formats() {
         .is_err()
     );
 
+    let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    invalid["turns"][0]["messages"][0]["content"] = json!([]);
+    let error = ContextFold::from_checkpoint(
+        header("system"),
+        limits,
+        &serde_json::to_vec(&invalid).unwrap(),
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("message.content"), "{error}");
+
     let mut stale: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     for turn in stale["turns"].as_array_mut().unwrap() {
         turn.as_object_mut()

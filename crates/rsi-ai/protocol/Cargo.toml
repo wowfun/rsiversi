@@ -23,7 +23,7 @@ rsi-media-protocol = { path = "../../rsi-media/protocol" }
 rsi-meta-contract = { path = "../../rsi-meta/contract" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
