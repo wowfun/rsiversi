@@ -107,6 +107,10 @@ Splitting ownership of an existing reservation claims no new capacity.
 Rebinding an existing position reserves no additional capacity. Applying a
 child checks depth. Claiming a reserved position attempts a single-occupant
 admission and counts as a concurrency budget, including a refused claim.
+For a pending Fiber, the entry and byte ceilings jointly admit one
+diagnostic reason. Count one budget per attempted admission, including
+the first refusal. After truncation, reasons contribute only to the
+total and incur no further admission.
 For Settings count each registry and document mutex acquisition, write
 admission lock and attempted file lock. The registered identity, revision,
 provider CAS and resolved schema have separate admission points. A local

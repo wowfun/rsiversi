@@ -18,16 +18,17 @@ struct Empty(OnceLock<Context>);
 #[async_trait]
 impl PluginFactory for Empty {
     fn prepare(&self, config: &Value) -> Result<PreparedActivation> {
-        let prepared = PreparedActivation::unchanged();
-        Ok(if let Some(key) = config.as_str() {
-            prepared.requiring(rsi_meta::Requirement::new(
-                key,
-                "contract",
-                rsi_meta::ContractVersion(1),
-            ))
-        } else {
-            prepared
-        })
+        let mut prepared = PreparedActivation::unchanged();
+        if let Some(keys) = config.as_array() {
+            for key in keys {
+                prepared = prepared.requiring(rsi_meta::Requirement::new(
+                    key.as_str().unwrap(),
+                    "contract",
+                    rsi_meta::ContractVersion(1),
+                ));
+            }
+        }
+        Ok(prepared)
     }
 
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
@@ -39,27 +40,47 @@ impl PluginFactory for Empty {
     }
 }
 
-async fn observe_missing_requirement() {
-    let runtime = Runtime::default();
+async fn observe_missing_requirements(
+    entries: usize,
+    bytes: usize,
+    retained: usize,
+    attempts: u64,
+) {
+    let mut limits = rsi_meta::RuntimeLimits::default();
+    limits.payloads.maximum_diagnostic_entries = entries;
+    limits.payloads.maximum_diagnostic_bytes = bytes;
+    let runtime = Runtime::new(limits).unwrap();
     let notify = Arc::new(tokio::sync::Notify::new());
     let prepared = runtime
         .prepare(
             resolver::resolved(Arc::new(Empty::default())),
-            Value::from("missing"),
+            serde_json::json!(["one", "two", "x"]),
         )
         .unwrap()
         .notify_on_change(&notify);
     rsi_counters::snapshot(true);
     let waiting = runtime.root().apply_prepared(prepared).await.unwrap();
-    let locks = rsi_counters::snapshot(true)[Category::Locking as usize];
-    assert_eq!(locks, 2, "one registry and one composition order guard");
+    let counts = rsi_counters::snapshot(true);
+    assert_eq!(
+        counts[Category::Locking as usize],
+        2,
+        "one registry and one composition order guard"
+    );
+    assert_eq!(
+        counts[Category::Budgets as usize],
+        2 + attempts,
+        "depth, position and each attempted diagnostic admission"
+    );
     let resources = runtime.resource_snapshot();
     assert_eq!(resources.scheduler_workers.high_watermark, 0);
     assert_eq!(resources.reconciliations.high_watermark, 0);
     assert!(futures_util::poll!(std::pin::pin!(notify.notified())).is_ready());
     assert!(matches!(
         &waiting.subscribe().borrow().state,
-        FiberState::Pending(report) if report.total_reasons == 1
+        FiberState::Pending(report)
+            if report.total_reasons == 3
+                && report.reasons.len() == retained
+                && report.truncated == (retained < 3)
     ));
     assert!(waiting.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
@@ -69,7 +90,9 @@ async fn observe_missing_requirement() {
 async fn apply_and_replacement_share_admission_guards_and_consume_completed_tickets_without_locking()
  {
     const COUNT: u64 = 16;
-    observe_missing_requirement().await;
+    observe_missing_requirements(1, 7, 1, 2).await;
+    observe_missing_requirements(3, 3, 1, 2).await;
+    observe_missing_requirements(3, 7, 3, 3).await;
     let runtime = Runtime::default();
     let root = runtime.root();
     let locks = observe_first_worker(&runtime).await;

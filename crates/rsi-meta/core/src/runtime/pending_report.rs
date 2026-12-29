@@ -75,10 +75,11 @@ impl PendingReportBuilder {
         let report = &mut self.report;
         // At most one reason per declared requirement across both lanes.
         report.total_reasons += 1;
-        if report.truncated
-            || report.reasons.len() == self.maximum_entries
-            || bytes > self.bytes_left
-        {
+        if report.truncated {
+            return;
+        }
+        rsi_counters::observe!(Budgets);
+        if report.reasons.len() == self.maximum_entries || bytes > self.bytes_left {
             report.truncated = true;
             return;
         }
