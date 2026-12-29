@@ -165,13 +165,37 @@ test("independent side views keep both cursors, live replies, approvals and uplo
   assert.equal(listeners.size,0);
 });
 
+test("reattaching a child resolves its access and switcher from one parent read", async t => {
+  let allowed = true;
+  const {controller,requests} = setup((op, req) => {
+    if (op === "agent-subtree") return {target:req.target,body:{session:{},descendants:[
+      {parent_session_id:"parent",task_name:"Plan",status:{session_id:"childA"}},
+      {parent_session_id:"childA",task_name:"Check",status:{session_id:"childB"},
+        execution_owner:allowed ? {kind:"turn_activation"} : undefined},
+    ]}};
+  });
+  t.after(() => controller.dispose());
+  const child = controller.openSessionView("parent","childB");
+  await flush();
+  const {lineage} = child.store.getSnapshot();
+  assert.equal(lineage.root,"parent");
+  assert.equal(lineage.tree.get("parent")[0].taskName,"Plan");
+  assert.ok(lineage.agent === lineage.tree.get("childA")[0]);
+  assert.equal(child.writable,true);
+  allowed = false;
+  await child.refresh();
+  assert.equal(child.store.getSnapshot().lineage.agent.continuable,false);
+  assert.equal(child.writable,false);
+  assert.deepEqual(requests.map(r => r.op),["agent-subtree","conversation-history","agent-subtree","conversation-history"]);
+});
+
 test("overlapping refresh cancels stale history, revoked descendants cannot submit, and disposal releases reads", async () => {
   const first = Promise.withResolvers();
   const latest = Promise.withResolvers();
   let reads = 0;
   const {controller,listeners,signals} = setup((op,req) => {
     if (op === "conversation-history" && req.target === "side") return ++reads === 1 ? first.promise : latest.promise;
-    if (op === "agent-subtree") return {target:req.target,body:{descendants:[]}};
+    if (op === "agent-subtree") return {target:req.target,body:{session:{},descendants:[]}};
   });
   const a = controller.openSessionView(undefined,"side");
   const oldSignal = a.signal;

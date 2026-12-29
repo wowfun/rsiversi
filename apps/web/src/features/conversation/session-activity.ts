@@ -3,7 +3,7 @@ import { icon } from "../../primitives/icon.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
 import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, panelHeading } from "./panel-activity.ts";
 
-import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
+import type { AgentLocation, Subagent, SubagentCatalog } from "../../models/session-observations.ts";
 
 type ActivitySlot = `conversation.session.panel.activity.item.${"status" | "actions" | "details" | "content"}`;
 export type ActivitySlots = Readonly<Partial<Record<ActivitySlot, SlotAuthorityHandle>>>;
@@ -281,12 +281,6 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
       root.update();
     },
   };
-}
-
-export interface AgentLocation {
-  agent: Subagent;
-  root: string;
-  tree: SubagentCatalog["byParent"];
 }
 
 export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: () => void,

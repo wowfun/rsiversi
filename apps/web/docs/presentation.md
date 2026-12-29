@@ -2765,8 +2765,10 @@ keys open or close a branch without switching conversations. Up, Down, Home and
 End move among visible rows. Keep the choices within the window and restore
 focus to the switcher on Escape. When every direct child already has
 a tab, the tabs serve as the switcher. Closing a tab makes the tree
-available again. A deeper hierarchy always retains the tree. Closing a
-single child tab returns to the parent.
+available again. A deeper hierarchy always retains the tree. Reopening the
+inspector or refreshing a child restores the switcher from the current
+parent lookup that determines follow-up access. Closing a single child
+tab returns to the parent.
 Following an ordinary delegated Agent
 from the activity list also exposes the sibling switcher in its main header.
 A side answer offers Quote in main chat in its action bar. This appends a

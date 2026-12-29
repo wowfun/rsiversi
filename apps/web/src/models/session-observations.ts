@@ -18,6 +18,12 @@ export interface SubagentCatalog {
   activeCount: number;
 }
 
+export interface AgentLocation {
+  agent: Subagent;
+  root: string;
+  tree: SubagentCatalog["byParent"];
+}
+
 export interface SessionPanelDetails {
   runningTurns?: number;
   subagents?: SubagentCatalog;

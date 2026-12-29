@@ -65,7 +65,7 @@ import {
   type PermissionMode,
 } from "./setup-store.ts";
 import type { Vt100Screen, TerminalAppearance } from "../features/terminal/vt100.ts";
-import type { McpSummary, Subagent, SubagentCatalog, SessionPanelDetails, TeamTask } from "./session-observations.ts";
+import type { AgentLocation, McpSummary, Subagent, SubagentCatalog, SessionPanelDetails, TeamTask } from "./session-observations.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
 type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
@@ -1328,6 +1328,7 @@ type SessionViewState = Pick<WorkbenchModelState,
   "activeSessionRunning" | "completedThrough" | "earlierHistoryBefore" | "inheritedEntries" |
   "loadingEarlierHistory" | "approvals" | "questions" | "lastError"> & {
     archivedBy?: ConversationLabel;
+    lineage?: AgentLocation;
   };
 
 interface SessionViewStore extends ReadableStore<SessionViewState> {
@@ -1472,14 +1473,14 @@ export class SessionViewController {
     this.#attaching = true;
     const {signal, targetSessionId:id, parentSessionId:parent} = this;
     try {
-      const continuable = parent ? inspected?.continuable ?? await this.#owner.descendantCanContinue(parent,id,signal) : false;
+      const lineage = parent && !inspected ? await this.#owner.readAgentLocation(parent,id,signal) : this.store.getSnapshot().lineage;
       if (signal.aborted) return;
       const page = await readHistoryPage(this.mux,id,null,false,signal,{limit:32,includeInherited:!parent});
       if (signal.aborted) return;
       if (page.isRoot !== !parent) throw Error(t("childChat.outsideTree"));
-      this.#writable = page.isRoot || continuable;
+      this.#writable = page.isRoot || !!(inspected ?? lineage?.agent)?.continuable;
       const liveEntries = this.acceptPage(page);
-      this.store.setState(s => ({...s, liveEntries, historyLoaded:true, entries:transcript(page.entries.map(historyEntry)),modelRequests:page.modelRequests,
+      this.store.setState(s => ({...s, lineage, liveEntries, historyLoaded:true, entries:transcript(page.entries.map(historyEntry)),modelRequests:page.modelRequests,
         queue:page.queue, activeSessionRunning:page.running, lastTerminalTurn:page.lastTerminalTurn,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0,before:null} : null),
         lastError:s.draft.error}));
@@ -1906,7 +1907,7 @@ export class SessionViewController {
     this.factSeq = 0;
     this.commandRevision = null;
     this.runningTurn = undefined;
-    if (this.onDispose && !this.#disposed) this.store.setState(s => ({...s,historyLoaded:false,entries:[],modelRequests:[],
+    if (this.onDispose && !this.#disposed) this.store.setState(s => ({...s,lineage:undefined,historyLoaded:false,entries:[],modelRequests:[],
       inheritedEntries:[],liveEntries:[],approvals:[],questions:[],activeSessionRunning:false,queue:emptyQueue,
       earlierHistoryBefore:null,loadingEarlierHistory:false,lastError:null}));
   }
@@ -3741,12 +3742,14 @@ export class WorkbenchController {
     return false;
   }
 
-  openSessionView(parentSessionId: string | undefined, target: string | Subagent, onUnavailable?: (id:string) => void) {
+  openSessionView(parentSessionId: string | undefined, target: string | Subagent, onUnavailable?: (id:string) => void,
+    tree?: SubagentCatalog["byParent"]) {
     const id = typeof target === "string" ? target : target.sessionId;
     const draft = this.#inactiveSideDrafts.get(id) ?? new ComposerDraft();
     this.#inactiveSideDrafts.delete(id);
     const store = createStore<SessionViewState>({
       activeSessionId:id, draft, queue:emptyQueue, historyLoaded:false,
+      lineage:parentSessionId && tree && typeof target !== "string" ? {root:parentSessionId,agent:target,tree} : undefined,
       entries:[], modelRequests:[], inheritedEntries:[], earlierHistoryBefore:null, loadingEarlierHistory:false,
       liveEntries:[], approvals:[], questions:[], activeSessionRunning:false, lastError:null,
     });
@@ -3761,13 +3764,6 @@ export class WorkbenchController {
     };
     void view.refresh(typeof target === "string" ? undefined : target);
     return view;
-  }
-
-  async descendantCanContinue(parent:string, target:string, signal:AbortSignal) {
-    const {body} = await this.#readAgentSubtree(parent, signal);
-    const row = body.descendants.find(item => item.status.session_id === target);
-    if (!row) throw new Error(t("childChat.outsideTree"));
-    return row.execution_owner?.kind === "turn_activation";
   }
 
   async cancelActiveTurn(): Promise<void> {
@@ -3976,7 +3972,7 @@ export class WorkbenchController {
     return summarizeMetrics(sessionId,metrics);
   }
 
-  async #readAgentSubtree(sessionId: string, signal?: AbortSignal) {
+  async #readAgentSubtree(sessionId: string, signal?: AbortSignal, target?:string) {
     const reply = await this.mux.call<{
       target:string;
       body: {
@@ -3989,15 +3985,9 @@ export class WorkbenchController {
       };
     }>(`/api/v2/${SESSION_API}/session/agent-subtree/1/read`, {target: sessionId, input: null}, signal);
     if (reply.target !== sessionId) throw Error(t("childChat.outsideTree"));
-    return reply;
-  }
-
-  async readSessionPanelDetails(sessionId: string, signal?: AbortSignal): Promise<SessionPanelDetails> {
-    const result = await this.#readAgentSubtree(sessionId, signal).catch(() => null);
-    if (!result) return {};
-    const {session, descendants} = result.body;
-    const runningTurns = session.has_open_turn ? 1 : 0;
-    if (descendants.length === 0) return {runningTurns};
+    const {session, descendants} = reply.body;
+    const details:SessionPanelDetails & {lineage?:AgentLocation} = {runningTurns:session.has_open_turn ? 1 : 0};
+    if (descendants.length === 0) return details;
     const catalog: SubagentCatalog = {byParent: new Map(), activeCount: 0};
     for (const {status, parent_session_id, task_name, execution_owner} of descendants) {
       const running = status.has_open_turn || status.has_active_activation;
@@ -4008,10 +3998,23 @@ export class WorkbenchController {
         siblings = [];
         catalog.byParent.set(parent_session_id, siblings);
       }
-      siblings.push({sessionId: status.session_id, taskName: task_name, status: activity,
-        parentId:parent_session_id, continuable:execution_owner?.kind === "turn_activation"});
+      const agent:Subagent = {sessionId:status.session_id, taskName:task_name, status:activity,
+        parentId:parent_session_id, continuable:execution_owner?.kind === "turn_activation"};
+      siblings.push(agent);
+      if (agent.sessionId === target) details.lineage = {root:sessionId,agent,tree:catalog.byParent};
     }
-    return {runningTurns, subagents: catalog};
+    details.subagents = catalog;
+    return details;
+  }
+
+  async readAgentLocation(root:string, target:string, signal:AbortSignal):Promise<AgentLocation> {
+    const {lineage} = await this.#readAgentSubtree(root,signal,target);
+    if (!lineage) throw new Error(t("childChat.outsideTree"));
+    return lineage;
+  }
+
+  readSessionPanelDetails(sessionId: string, signal?: AbortSignal): Promise<SessionPanelDetails> {
+    return this.#readAgentSubtree(sessionId, signal).catch(() => ({}));
   }
 
   async readTeamTasks(target: string, tasks: readonly TeamTask[], signal: AbortSignal) {

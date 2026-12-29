@@ -1,7 +1,7 @@
 import type { ChatDockTab, createDockStore } from "../../kernel/dockkit.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
-import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
+import type { AgentLocation, Subagent, SubagentCatalog } from "../../models/session-observations.ts";
 import { isPublished, type ConversationEntry, type SessionViewController, type WorkbenchController } from "../../models/session-store.ts";
 import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../../models/setup-store.ts";
 import { createSearchableModelPicker } from "../composer/model-selection.ts";
@@ -257,10 +257,17 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   }};
 }
 
+function openChatIds(tabs:readonly ChatDockTab[]) {
+  const ids = new Set<string>();
+  for (const tab of tabs) ids.add(tab.id);
+  return ids;
+}
+
 function mountHistory(
   host: HTMLElement, controller: WorkbenchController, view: SessionViewController, slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
-  dock: ReturnType<typeof createDockStore>, bindArchive: ArchiveComposer, appendClock: AppendClock, trail?: HTMLElement,
+  dock: ReturnType<typeof createDockStore>, bindArchive: ArchiveComposer, appendClock: AppendClock,
+  close: () => void, switchTo: (location:AgentLocation, next:Subagent) => void,
 ) {
   const doc = host.ownerDocument;
   const copy = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
@@ -276,7 +283,8 @@ function mountHistory(
   refresh.onclick = () => void view.refresh();
   const header = doc.createElement("div");
   header.className = "rsi-child-history-actions";
-  if (trail) header.append(trail);
+  let trail: HTMLElement | undefined;
+  let siblings: Subagent[] | undefined;
   header.append(earlier, refresh);
   const body = doc.createElement("div");
   body.className = "rsi-child-history";
@@ -472,6 +480,29 @@ function mountHistory(
     header.hidden = hide;
     if (restore) body.focus({preventScroll:true});
   }
+  function syncTabs(ids:ReadonlySet<string>) {
+    if (!trail || !siblings) return;
+    const covered = siblings.length <= ids.size && siblings.every(sibling => ids.has(sibling.sessionId));
+    if (covered !== trail.hidden) {
+      trail.hidden = covered;
+      updateHeader();
+    }
+  }
+  function updateLineage(location:AgentLocation | undefined) {
+    trail?.remove();
+    trail = undefined;
+    siblings = undefined;
+    if (!location) return;
+    const {tree,root} = location;
+    if (tree.size === 1) {
+      siblings = tree.get(root);
+      if (!siblings?.[1]) return;
+    }
+    trail = agentBreadcrumb(doc, location, close, next => switchTo(location,next));
+    header.prepend(trail);
+    const tabs = dock.store.getSnapshot().chatTabs;
+    if (siblings && siblings.length <= tabs.length) syncTabs(openChatIds(tabs));
+  }
   function render(revealing = false) {
     // An eager tab still prepares its first history page.
     if (!visible && previous?.historyLoaded) return;
@@ -491,7 +522,10 @@ function mountHistory(
     const questionsChanged = snap.questions !== previous?.questions;
     const answering = questionsChanged && composer?.form.hidden && interactions.contains(doc.activeElement);
     if (snap.approvals !== previous?.approvals || questionsChanged) cards.render();
-    if (historyLoaded !== previous?.historyLoaded || snap.earlierHistoryBefore !== previous?.earlierHistoryBefore ||
+    const lineageChanged = snap.lineage !== previous?.lineage;
+    if (lineageChanged) updateLineage(snap.lineage);
+    if (lineageChanged || historyLoaded !== previous?.historyLoaded ||
+        snap.earlierHistoryBefore !== previous?.earlierHistoryBefore ||
         lastError !== previous?.lastError || loadingEarlierHistory !== previous?.loadingEarlierHistory) {
       earlier.hidden = snap.earlierHistoryBefore === null;
       earlier.disabled = loadingEarlierHistory;
@@ -553,7 +587,7 @@ function mountHistory(
       composer?.pause();
     }
   }
-  return {updateHeader, setVisible, focus() {
+  return {syncTabs, setVisible, focus() {
     const switcher = trail && !trail.hidden && trail.querySelector<HTMLButtonElement>(".rsi-agent-switcher");
     (switcher || body).focus({preventScroll:true});
   }, dispose() {
@@ -580,8 +614,6 @@ export function createSideChat(
 ) {
   const records = new Map<string, {
     view: SessionViewController;
-    agent?: Subagent;
-    tree?: SubagentCatalog["byParent"];
     focus?: () => void;
     syncTabs?: (ids: ReadonlySet<string>) => void;
   }>();
@@ -593,7 +625,7 @@ export function createSideChat(
     if (parent && controller.store.getSnapshot().activeSessionId !== parent) return;
     const agent = typeof target === "string" ? undefined : target;
     const id = typeof target === "string" ? target : target.sessionId;
-    if (!records.has(id)) records.set(id, {view:controller.openSessionView(parent,target,close), agent, tree});
+    if (!records.has(id)) records.set(id, {view:controller.openSessionView(parent,target,close,tree)});
     const tab = {id, parentId:parent, title:label, readOnly:agent && !agent.continuable};
     if (options?.replace) {
       dock.switchChatTab(options.replace,tab);
@@ -628,24 +660,12 @@ export function createSideChat(
       records.set(id, {view: controller.openSessionView(tab.parentId, id, close)});
     }
     const record = records.get(id)!;
-    const {view,agent,tree} = record;
-    const root = view.parentSessionId;
-    const trail = agent && tree && root && (tree.size > 1 || tree.get(root)?.[1])
-      ? agentBreadcrumb(host.ownerDocument, {agent,tree,root}, () => close(id), sibling =>
-        open(root, sibling, sibling.taskName || sibling.sessionId, tree, {replace:id})) : undefined;
-    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, bindArchive, appendClock, trail);
+    const {view} = record;
+    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, bindArchive, appendClock,
+      () => close(id), ({root,tree}, sibling) =>
+        open(root, sibling, sibling.taskName || sibling.sessionId, tree, {replace:id}));
     record.focus = history.focus;
-    const siblings = root && tree?.size === 1 ? tree.get(root) : undefined;
-    if (trail && siblings) {
-      record.syncTabs = ids => {
-        const covered = siblings.length <= ids.size && siblings.every(sibling => ids.has(sibling.sessionId));
-        if (covered !== trail.hidden) {
-          trail.hidden = covered;
-          history.updateHeader();
-        }
-      };
-      record.syncTabs(openChatIds());
-    }
+    record.syncTabs = history.syncTabs;
     return {setVisible: history.setVisible, dispose() {
       delete record.focus;
       delete record.syncTabs;
@@ -658,14 +678,9 @@ export function createSideChat(
       }
     }};
   }
-  function openChatIds() {
-    const ids = new Set<string>();
-    for (const tab of dock.store.getSnapshot().chatTabs) ids.add(tab.id);
-    return ids;
-  }
   function syncTabs(previous: readonly ChatDockTab[]) {
     if (!records.size) return;
-    const ids = openChatIds();
+    const ids = openChatIds(dock.store.getSnapshot().chatTabs);
     for (const tab of previous) if (!ids.has(tab.id)) release(tab.id);
     for (const record of records.values()) record.syncTabs?.(ids);
   }
