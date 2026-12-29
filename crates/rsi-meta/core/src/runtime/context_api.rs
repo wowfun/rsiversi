@@ -146,18 +146,28 @@ impl Context {
         events: &BTreeMap<&str, TypeId>,
     ) -> Result<Self> {
         let admission = self.runtime.begin_admission()?;
+        let mut previous = self
+            .runtime
+            .reserve_local_isolations(contracts.len() + events.len())?;
         for (lane, catalog) in [
             (&mut self.scope.local_isolation, contracts),
             (&mut self.scope.event_isolation, events),
         ] {
-            for (&key, marker) in catalog {
-                self.scope.retained.select(
-                    lane,
-                    marker,
-                    self.runtime.next_local_isolation_id()?,
-                    key.len(),
-                    &self.runtime.inner.limits,
-                )?;
+            if catalog.is_empty() {
+                continue;
+            }
+            let lane = Arc::make_mut(lane.get_or_insert_with(Arc::default));
+            let limits = &self.runtime.inner.limits;
+            for (&key, &marker) in catalog {
+                limits.payloads.check_identifier("isolation", key.len())?;
+                let entry = lane.entry(marker);
+                if matches!(entry, std::collections::btree_map::Entry::Vacant(_)) {
+                    self.scope
+                        .retained
+                        .charge::<LocalIsolationId>(key.len(), limits)?;
+                }
+                previous += 1;
+                entry.insert_entry(LocalIsolationId(previous));
             }
         }
         drop(admission);

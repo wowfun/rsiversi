@@ -1,13 +1,28 @@
 use super::*;
 
 impl Runtime {
-    fn next_identity(counter: &AtomicU64, resource: &'static str) -> Result<u64> {
+    // Returns the predecessor of the first reserved identity.
+    fn reserve_identities(counter: &AtomicU64, count: u64, resource: &'static str) -> Result<u64> {
         counter
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
-                previous.checked_add(1)
+                previous.checked_add(count)
             })
-            .map(|previous| previous + 1)
             .map_err(|_| MetaError::CapacityExhausted { resource })
+    }
+
+    fn next_identity(counter: &AtomicU64, resource: &'static str) -> Result<u64> {
+        Self::reserve_identities(counter, 1, resource).map(|previous| previous + 1)
+    }
+
+    pub(super) fn reserve_local_isolations(&self, count: usize) -> Result<u64> {
+        if count == 0 {
+            return Ok(0);
+        }
+        Self::reserve_identities(
+            &self.inner.next_isolation,
+            count as u64,
+            "isolation identities",
+        )
     }
 
     pub(super) fn next_call_id(&self) -> Result<CallId> {
@@ -74,6 +89,34 @@ mod tests {
         assert_eq!(runtime.next_call_id(), exhausted);
         assert_eq!(runtime.next_call_id(), exhausted);
         assert_eq!(runtime.inner.next_call.load(Ordering::Acquire), u64::MAX);
+    }
+
+    #[tokio::test]
+    async fn a_catalog_gets_the_whole_range_or_leaves_the_last_identity_available() {
+        let runtime = Runtime::default();
+        runtime
+            .inner
+            .next_isolation
+            .store(u64::MAX - 1, Ordering::Release);
+        let root = runtime.root();
+        let names = BTreeMap::from([("one", TypeId::of::<()>())]);
+        assert!(matches!(
+            root.clone().isolate_local_catalog(&names, &names),
+            Err(MetaError::CapacityExhausted {
+                resource: "isolation identities"
+            })
+        ));
+        let (_, last) = root.clone().isolate_fresh("last").unwrap();
+        assert_eq!(last, IsolationId(u64::MAX));
+        let empty = BTreeMap::new();
+        root.clone().isolate_local_catalog(&empty, &empty).unwrap();
+        assert!(matches!(
+            root.isolate_local_catalog(&names, &empty),
+            Err(MetaError::CapacityExhausted {
+                resource: "isolation identities"
+            })
+        ));
+        assert!(runtime.shutdown().await.is_clean());
     }
 
     #[test]

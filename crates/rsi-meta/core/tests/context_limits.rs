@@ -198,3 +198,27 @@ async fn replacing_a_selection_does_not_charge_the_context_again() {
     assert_eq!(runtime.resource_snapshot(), baseline);
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[tokio::test]
+async fn catalog_contracts_and_events_reuse_only_their_own_lanes_capacity() {
+    use std::collections::BTreeMap;
+    let mut limits = RuntimeLimits::default();
+    limits.payloads.maximum_context_bytes = 2 * (1 + size_of::<LocalIsolationId>());
+    let runtime = Runtime::new(limits).unwrap();
+    let one = BTreeMap::from([("a", TypeId::of::<()>())]);
+    let two = BTreeMap::from([("a", TypeId::of::<()>()), ("b", TypeId::of::<u8>())]);
+    let parent = runtime
+        .root()
+        .isolate_local_catalog(&one, &BTreeMap::new())
+        .unwrap();
+    assert!(matches!(
+        parent.clone().isolate_local_catalog(&two, &one),
+        Err(MetaError::PayloadTooLarge { .. })
+    ));
+    let child = parent.clone().isolate_local_catalog(&one, &one).unwrap();
+    child.isolate_local_catalog(&one, &one).unwrap();
+    parent
+        .isolate_local_catalog(&two, &BTreeMap::new())
+        .unwrap();
+    assert!(runtime.shutdown().await.is_clean());
+}

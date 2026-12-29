@@ -34,6 +34,12 @@ impl IsolationUsage {
             }
             return Ok(());
         }
+        self.charge::<I>(key_bytes, limits)?;
+        Arc::make_mut(lane.get_or_insert_with(Arc::default)).insert(key.to_owned(), isolation);
+        Ok(())
+    }
+
+    pub(super) fn charge<I>(&mut self, key_bytes: usize, limits: &RuntimeLimits) -> Result<()> {
         rsi_counters::observe!(Budgets);
         if self.entries >= limits.topology.maximum_context_entries {
             return Err(MetaError::CapacityExhausted {
@@ -48,7 +54,6 @@ impl IsolationUsage {
         }
         self.entries += 1;
         self.bytes += added;
-        Arc::make_mut(lane.get_or_insert_with(Arc::default)).insert(key.to_owned(), isolation);
         Ok(())
     }
 }

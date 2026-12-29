@@ -21,6 +21,12 @@ Lane-specific isolation and Portable call trace derive child contexts without
 changing their parent. Product scope is carried by an explicit wrapper above
 core; Context has no generic extension store or configuration intercept map.
 
+A frozen Local catalog receives one contiguous range of fresh isolation
+identities. Contracts come first, then events, in key order within each
+lane. If the range would overflow, no identity is issued. An empty catalog
+needs none. A failed selection never changes the parent or recycles an
+issued identity. Only new markers use additional Context capacity.
+
 Every structural mutation validates the Context's Runtime, Fiber, and
 generation at its linearization point. A stale Context can be inspected but
 cannot publish, open a call, register an effect, or create a child. Root
