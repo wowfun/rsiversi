@@ -406,6 +406,12 @@ navigation history and always retains its isolation. Go and Enter submit
 the same address. Compact panes hide the unavailable Back and Forward pair
 until navigation creates history. When these actions or the changed-address
 warning would crowd the field, the address and Go share their own row.
+An address edit uses the full field and regular text color. If a page
+has navigated on its own, the inline badge returns on blur. Keep Reload
+guidance visible and linked to the address field for assistive technology
+until the address is known again. External opening stays disabled during
+that time. Rejected local addresses explain the restriction without
+assuming the user entered the app’s own address.
 Touch controls in the browser toolbar and tab strip have a 44 px target.
 On touch devices the address uses 16 px type while editing and returns
 to its compact display on blur. After successful submission it yields focus to

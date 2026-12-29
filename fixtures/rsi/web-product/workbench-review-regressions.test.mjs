@@ -2056,11 +2056,22 @@ async function checkSidebarBrowser(browser, origin, locale) {
     assert(await page.locator("#rsi-inspector-content .rsi-browser-changed").isHidden());
     assert(await action("external").isEnabled());
     await page.locator("#rsi-inspector-content .rsi-browser-frame").dispatchEvent("load");
-    await page.locator("#rsi-inspector-content .rsi-browser-changed").waitFor();
+    const changed = page.locator("#rsi-inspector-content .rsi-browser-changed");
+    await changed.waitFor();
+    const guidance = page.locator("#rsi-inspector-content .rsi-browser-guidance");
+    assert(await guidance.isVisible() && await guidance.getAttribute("id"));
+    assert.equal(await address.getAttribute("aria-describedby"), await guidance.getAttribute("id"));
     assert(await action("external").isDisabled());
     for (const width of [420, 320]) {
       await page.setViewportSize({width, height:640});
-      assert((await address.boundingBox()).width >= 128);
+      const resting = await address.boundingBox();
+      assert(resting.width >= 128);
+      await address.focus();
+      assert(await changed.isHidden() && (await address.boundingBox()).width > resting.width);
+      assert(await address.evaluate(el => getComputedStyle(el).color === getComputedStyle(document.body).color));
+      assert(await action("external").isDisabled() && await guidance.isVisible());
+      await address.blur();
+      assert(await changed.isVisible());
     }
     assert.deepEqual(await writes(),[]);
     await page.evaluate(() => {

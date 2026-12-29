@@ -153,6 +153,7 @@ export function mountSidebarBrowserPane(
     addressInput.after(changedBadge);
 
     const guidanceBar = doc.createElement("div");
+    guidanceBar.id = "rsi-browser-guidance-" + tabId;
     guidanceBar.className = "rsi-browser-guidance";
     guidanceBar.hidden = true;
     root.append(guidanceBar);
@@ -264,7 +265,8 @@ export function mountSidebarBrowserPane(
     const {changedBadge, guidanceBar} = iframeUi;
     if (changedBadge.hidden === unknown) {
       changedBadge.hidden = !unknown;
-      addressInput.classList.toggle("is-unknown", unknown);
+      if (unknown) addressInput.setAttribute("aria-describedby", guidanceBar.id);
+      else addressInput.removeAttribute("aria-describedby");
     }
     const showGuidance = !!target && (unknown || loadFailed || !isLoopbackUrl(target.url));
     if (guidanceBar.hidden !== !showGuidance) guidanceBar.hidden = !showGuidance;
