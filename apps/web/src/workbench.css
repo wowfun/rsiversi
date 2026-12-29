@@ -4797,6 +4797,9 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   margin-top: auto;
   padding: 0;
 }
+.rsi-new-conversation .rsi-transcript > [data-slot="conversation.chat.commandview"] {
+  padding: 0 var(--rsi-chat-end) 16px var(--rsi-chat-start);
+}
 .rsi-new-conversation .rsi-empty-state {
   --rsi-workspace-gap: 8px;
   width: var(--rsi-column-width);
@@ -4894,8 +4897,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 .rsi-new-conversation .rsi-composer-input { min-height: max(52px, 2lh + 4px); }
 @media (max-height: 450px) {
-  .rsi-new-conversation .rsi-scroll-body { padding-block-end: max(16px, env(safe-area-inset-bottom)); }
-  .rsi-new-conversation .rsi-composer-seat {
+  .rsi-new-conversation .rsi-scroll-body { padding-block-end: 0; }
+  .rsi-new-conversation .rsi-mode-receipt button:focus-visible { outline-offset: -2px; }
+  .rsi-new-conversation .rsi-composer-seat { padding-block-end: max(16px, env(safe-area-inset-bottom)); }
+  .rsi-new-conversation .rsi-composer-seat:not(.is-inline) {
     position: sticky;
     bottom: 0;
   }

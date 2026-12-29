@@ -900,8 +900,10 @@ export function mountWorkbenchApp(
         }),
         onSelection(layer) { if (!layer && !mode && commandView === pending) clearCommandView(); },
       });
-      if (commandView === pending) commandView.outlet = outlet;
-      else {
+      if (commandView === pending) {
+        commandView.outlet = outlet;
+        if (!displayedChat && !composerSeat.classList.contains("is-inline")) host.scrollIntoView({block:"nearest"});
+      } else {
         outlet.dispose();
         host.remove();
       }
@@ -1068,6 +1070,13 @@ export function mountWorkbenchApp(
   const composerSeat = doc.createElement("div");
   composerSeat.className = "rsi-composer-seat";
   scrollBody.append(sharedReading, sessionReading, transcript, composerSeat);
+  scrollBody.addEventListener("focusin", event => {
+    const target = event.target as Element;
+    const inline = composerSeat.classList.contains("is-inline") && composerSeat.contains(target);
+    if ((inline || commandView?.outlet?.element.contains(target)) && !target.matches(":active")) {
+      target.scrollIntoView({block:target === promptInput ? "start" : "nearest"});
+    }
+  });
   transcriptArea.append(sessionPanel.panel, toBottom);
   conversationBody.append(scrollBody, transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle);
   let composerHeight = 0, viewportHeight = 0;
@@ -1089,8 +1098,7 @@ export function mountWorkbenchApp(
       : liveDetailEnd >= 0 && !transcript.hidden);
     liveDetailEnd = -1;
     const pinned = viewportHeight - composerHeight >= 44;
-    const unpinning = seatChanged && !pinned && !composerSeat.classList.contains("is-inline");
-    const focused = unpinning || (following && composerHeight > viewportHeight) ? doc.activeElement : null;
+    const focused = (seatChanged && !pinned) || (following && composerHeight > viewportHeight) ? doc.activeElement : null;
     const reveal = focused && composerSeat.contains(focused) ? focused : null;
     if (following && !reveal && (previousEnd < 0 || followedListEnd(scrollBody, previousEnd) >= 0)) followLatest();
     if (seatChanged) {
@@ -1100,7 +1108,10 @@ export function mountWorkbenchApp(
       scrollBody.style.scrollPaddingBottom = inset;
     }
     // Only the new inline layout gives the focused control its actual scroll offset.
-    reveal?.scrollIntoView({block:"start", inline:"nearest"});
+    if (reveal) reveal.scrollIntoView({block:"start", inline:"nearest"});
+    else if (seatChanged && commandView?.outlet?.element.contains(doc.activeElement)) {
+      doc.activeElement?.scrollIntoView({block:"nearest"});
+    }
   });
   seatSize.observe(transcript, {box:"border-box"});
   seatSize.observe(scrollBody);

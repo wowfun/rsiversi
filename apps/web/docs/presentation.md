@@ -2987,11 +2987,15 @@ The command result identifies the completed action. The controls show the
 current saved mode, which can change again from another tab. Changing the
 language updates the native result and Dismiss label in place. Replacing a
 focused result returns focus to the composer. A removed action cannot
-dismiss a replacement. The result stays outside the sticky composer,
-survives no reload and clears on dismissal, another command, a prompt, or a
-change of view or Session. Rejected requests show their error alone.
-Settings owns the default for new sessions. While a disable confirmation is
-pending, the composer blocks competing changes.
+dismiss a replacement. In a new conversation, keep the same reading
+column and clearance above the composer as in a published Session. Keep
+the new result clear of the pinned composer and the focused action visible
+after a resize. Dismissing it returns focus to the visible prompt. The
+result stays outside the sticky composer, survives no reload and clears on
+dismissal, another command, a prompt, or a change of view or Session.
+Rejected requests show their error alone. Settings owns the default for new
+sessions. While a disable confirmation is pending, the composer blocks
+competing changes.
 Only the owner can change it. A disable action after a model request explains
 the change to available tools and the potential cache cost before confirming.
 The model menu closes before the confirmation opens with Cancel focused.
@@ -3420,8 +3424,12 @@ below their buttons, 4 px from the trigger when the card fits, including
 after a short window
 returns to full height. At 384 px high or less all four pickers use the
 window directly. In a short blank conversation keep the whole composer
-seat in view so every picker anchors to its actual button. Each menu keeps a 12 CSS pixel inset from the window
-edges and Desktop menu bar, scrolling internally when space is tight.
+seat and its bottom inset in view so every picker anchors to its actual
+button. Include that inset when [deciding whether the seat can stay
+pinned](runtime.md#shared-reading-positions). In the inline layout, bring
+the focused composer control fully into view. Each menu keeps a 12 CSS
+pixel inset from the window edges and Desktop menu bar, scrolling
+internally when space is tight.
 Broken presets keep their diagnostics visible in a disabled row.
 Resizing leaves the current picker open and Escape returns focus to its
 trigger, including from model search. Closing a picker after focus has

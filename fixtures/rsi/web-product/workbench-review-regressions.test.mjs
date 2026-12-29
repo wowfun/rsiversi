@@ -14798,6 +14798,27 @@ async function checkCommandResult(context, origin, locale) {
       ? "Entered plan mode. Use /plan off to leave." : "已开启计划模式。输入 /plan off 退出。");
     assert.equal(await status.locator("button").count(),1);
     assert(await status.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    const composer=page.locator('.rsi-composer');
+    const inputBox=await composer.boundingBox();
+    const receipt=await status.boundingBox();
+    assert(receipt.x > inputBox.x && receipt.x + receipt.width < inputBox.x + inputBox.width,
+      "a draft command result uses the reading column");
+    const resizeWithFocus=async(width,height)=>{
+      await page.setViewportSize({width,height});
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    };
+    const dismissResult=status.getByRole("button");
+    await dismissResult.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await resizeWithFocus(568,320);
+    assert(await dismissResult.evaluate(button=>{
+      const box=button.getBoundingClientRect();
+      const style=getComputedStyle(button);
+      const edge=box.bottom+parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset);
+      return button.matches(":focus-visible") && edge<=document.querySelector(".rsi-composer").getBoundingClientRect().top
+        && button.contains(document.elementFromPoint(box.x+box.width/2,box.bottom-2));
+    }), "keep the command and its focus ring above the editor in landscape");
+    await page.setViewportSize({width:320,height:844});
     await selectPlan();
     await prompt.fill("off");
     await submit.click();
@@ -14829,9 +14850,23 @@ async function checkCommandResult(context, origin, locale) {
     assert(await page.getByText("Plugin result",{exact:true}).isVisible());
     await page.evaluate(() => window.__E2E__.slots.discardGeneration("result@2"));
     assert.equal(await status.textContent(), exitReceipt(locale));
+    await close.focus();
+    await resizeWithFocus(320,260);
     await close.press("Enter");
-    assert(await prompt.evaluate(el=>document.activeElement===el));
+    assert(await prompt.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      return document.activeElement===el && box.bottom<=innerHeight
+        && el.contains(document.elementFromPoint(box.x+box.width/2,box.bottom-2));
+    }), "a short inline composer returns to view on Dismiss");
     assert.equal(await status.count(),0);
+    await prompt.fill("Draft line\n".repeat(30));
+    await prompt.press("End");
+    await resizeWithFocus(390,224);
+    await submit.focus();
+    assert(await submit.evaluate(button=>{
+      const box=button.getBoundingClientRect();
+      return document.activeElement===button && button.contains(document.elementFromPoint(box.x+box.width/2,box.bottom-2));
+    }), "the keyboard can reach all of Send from a tall draft");
   } finally { await page.close(); }
 }
 
