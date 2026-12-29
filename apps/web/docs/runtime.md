@@ -717,8 +717,14 @@ closing the editor or answering a question in its place cannot redirect
 the result. An upload already in progress finishes against its original draft.
 
 The composer's session-scoped Plan outlet shows the active Session's projected
-mode. The Host owner can leave Plan mode at the displayed revision. Drafts
-observe projections alone; observed projection cursors and accepted command
+mode. The Host owner can leave Plan mode at the displayed revision. Disable
+repeat exits for that projection until refusal or replacement. A new active
+revision makes the action available even when the stream coalesced the
+intervening inactive state. A revision change alone keeps the control and
+its labels in place. When the focused action disappears, return focus to the
+composer.
+
+Drafts observe projections alone. Observed projection cursors and accepted command
 receipts advance the active Session's command revision alongside durable control
 sequences so subsequent commands (such as model or preset selection) use the
 current predecessor. The first durable Fact, from a history read or

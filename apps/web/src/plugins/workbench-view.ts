@@ -2411,37 +2411,44 @@ export function mountWorkbenchApp(
     sessionPanel.setTeam(observations?.target, board);
   }
   let unsubscribeObservations: (() => void) | undefined;
-  let leaving: SessionObservations | undefined;
-  function updatePlanMode() {
-    const active = Boolean(observations?.plan.getSnapshot());
-    refreshHint();
-    if (!active && planOutlet.contains(doc.activeElement)) promptInput.focus();
-    if (active === planOutlet.hidden) {
+  let leaving: CommandClaim["revision"] = null;
+  function updatePlanMode(localize = false) {
+    const revision = observations?.plan.getSnapshot();
+    const active = !!revision;
+    if (leaving && leaving !== revision) leaving = null;
+    const changed = active === planOutlet.hidden;
+    if (changed) {
+      refreshHint();
+      if (!active && planOutlet.contains(doc.activeElement)) promptInput.focus();
       if (planSlot) planSlot.show(active);
       else planOutlet.hidden = !active;
     }
-    if (!active) {
-      leaving = undefined;
-      return;
+    if (!active) return;
+    if (changed || localize) {
+      planLabel.textContent = t("composer.planActive");
+      planButtonLabel.data = t("composer.planChip");
+      leavePlan.ariaLabel = t("composer.leavePlan");
+      leavePlan.title = `${leavePlan.ariaLabel} (/plan off)`;
     }
-    planLabel.textContent = t("composer.planActive");
-    planButtonLabel.data = t("composer.planChip");
-    leavePlan.setAttribute("aria-label", t("composer.leavePlan"));
-    leavePlan.title = `${t("composer.leavePlan")} (/plan off)`;
-    leavePlan.hidden = observations?.owner.getSnapshot() !== true;
-    planLabel.hidden = !leavePlan.hidden;
-    leavePlan.setAttribute("aria-disabled", String(leaving === observations));
-    observations?.requestOwner();
+    const owner = observations?.owner.getSnapshot();
+    const readOnly = owner !== true;
+    if (changed || readOnly !== leavePlan.hidden) {
+      if (readOnly && doc.activeElement === leavePlan) promptInput.focus();
+      leavePlan.hidden = readOnly;
+      planLabel.hidden = !readOnly;
+    }
+    const disabled = String(!!leaving);
+    if (leavePlan.ariaDisabled !== disabled) leavePlan.ariaDisabled = disabled;
+    if (owner === null) observations?.requestOwner();
   }
   leavePlan.onclick = async () => {
-    const current = observations;
-    const revision = current?.plan.getSnapshot();
-    if (!current || !revision || leaving === current) return;
-    leaving = current;
+    const revision = observations?.plan.getSnapshot();
+    if (!revision || leaving === revision) return;
+    leaving = revision;
     updatePlanMode();
     const accepted = await executeSlash({id:"rsi.plan-policy.command", name:"plan"}, revision, "off");
-    if (!accepted && leaving === current) {
-      leaving = undefined;
+    if (!accepted && leaving === revision) {
+      leaving = null;
       updatePlanMode();
     }
   };
@@ -5942,7 +5949,7 @@ export function mountWorkbenchApp(
       views.refresh();
     } else syncDocumentTitle();
     renderComposerLabels();
-    updatePlanMode();
+    updatePlanMode(true);
     goalBar.localize();
     updateTodos();
     inputQueue.render(observedModel);

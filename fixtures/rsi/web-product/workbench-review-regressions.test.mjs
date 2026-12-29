@@ -5443,7 +5443,26 @@ Object.assign(window.__E2E__, {
     assert.equal(invocation.target, 'sess_a');
     assert.deepEqual(invocation.input, {command:'rsi.plan-policy.command', request_id:invocation.input.request_id,
       expected_revision:{kind:'durable',control_seq:12},arguments:'off'});
-    await sendPlan(false);
+    await sendPlan(true, {kind:'durable',control_seq:12,fact_seq:100});
+    await page.keyboard.press('Enter');
+    const lastLeave = () => page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input);
+    assert.equal((await lastLeave()).request_id, invocation.input.request_id);
+    // The Host can coalesce the accepted exit and a later re-entry.
+    await sendPlan(true, {kind:'durable',control_seq:44,fact_seq:100});
+    assert.equal(await leavePlan.getAttribute('aria-disabled'), 'false');
+    assert(await leavePlan.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(false));
+    assert(await prompt.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => {
+      window.__E2E__.controller.hostOwner.setState(true);
+      window.__E2E__.rejectCommand = true;
+    });
+    await leavePlan.press('Enter');
+    await page.getByText('The command revision changed', {exact:true}).waitFor();
+    assert.deepEqual((await lastLeave()).expected_revision, {kind:'durable',control_seq:44});
+    assert.equal(await leavePlan.getAttribute('aria-disabled'), 'false');
+    await page.evaluate(() => { window.__E2E__.rejectCommand = false; window.__E2E__.controller.clearError(); });
+    await sendPlan(false, {kind:'durable',control_seq:45,fact_seq:100});
     assert(await planOutlet.isHidden());
     assert(await prompt.evaluate(el => el === document.activeElement));
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith('/session/is-host-owner/1/read')).length), 0);
