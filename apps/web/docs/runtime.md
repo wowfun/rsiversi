@@ -144,7 +144,10 @@ stylesheet or script load offers the same Reload action. Login and ticket
 recovery do not request either asset.
 The launcher passes the pending socket directly to the document's mux.
 Only a connecting or open socket requested for the admitted device and Host
-epoch can be adopted. A failed preload closes the socket. Reconnects open
+epoch can be adopted. An already open connection starts workspace, session and
+model reads alongside mounting. A pending handshake does not delay mounting.
+Disposal before the handshake settles cancels startup without starting fallback
+reads. A failed preload closes the socket. Reconnects open
 their own socket. After mounting, the document releases the launch form,
 its handlers and bootstrap data.
 

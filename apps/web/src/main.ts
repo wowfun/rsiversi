@@ -38,13 +38,13 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
       deviceId: bootstrap.device_id,
       hostEpoch: bootstrap.host_epoch,
     });
-    void mux.connect(launcher?.preconnected).catch(() => {});
   }
   const controller = new WorkbenchController(mux, bootPreferences);
 
   const root = document.getElementById("root") ?? document.body;
   let mounted: ReturnType<typeof mountWorkbenchApp> | undefined;
   try {
+    const catalogs = controller.initialize(launcher?.preconnected);
     const app = mountWorkbenchApp(root, {controller, desktopHello:launcher?.desktopHello});
     mounted = app;
     launcher?.mounted();
@@ -84,7 +84,7 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     });
     const notifyRelease = hostReleasePrompt(root.ownerDocument, () => controller.hasUnsentDrafts());
     await Promise.all([
-      controller.initialize(),
+      catalogs,
       bootManifest
         ? loader.applyBootManifest(bootManifest, notifyRelease, launcher?.activating)
         : Promise.resolve(),

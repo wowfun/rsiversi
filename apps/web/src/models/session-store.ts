@@ -21,6 +21,7 @@ import {
 import {
   MuxCallError,
   MuxClient,
+  type MuxPreconnection,
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
@@ -2034,6 +2035,7 @@ export class WorkbenchController {
   #unsubBridgeClose: (() => void) | null = null;
   #activeDesktopExportToken: string | null = null;
   #wasDisconnected = false;
+  #disposed = false;
   readonly #clientMessageTag = randomHex(8);
   #nextMessageSeq = 0;
   #attachmentPreviews?: Map<string, AttachmentPreview>;
@@ -2346,14 +2348,14 @@ export class WorkbenchController {
     }
   }
 
-  async initialize(): Promise<void> {
-    try {
-      await this.mux.connect();
-      if (this.mux.connected && !this.store.getSnapshot().connected) this.#connectionChanged(true);
-    } catch {
+  async initialize(preconnected?: MuxPreconnection): Promise<void> {
+    const opening = this.mux.connect(preconnected).catch(() => {
       // HTTP fallback remains operational while WebSocket reconnects.
       this.#wasDisconnected = true;
-    }
+    });
+    if (!this.mux.connected) await opening;
+    if (this.#disposed) return;
+    if (this.mux.connected && !this.store.getSnapshot().connected) this.#connectionChanged(true);
     this.#firstWorkspaceSelection = this.#selectionSeq;
     await this.#loadCatalogs();
   }
@@ -5383,6 +5385,7 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    this.#disposed = true;
     this.onTurnFailure = undefined;
     ++this.#selectionSeq;
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.#leaveDocument);

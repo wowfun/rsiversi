@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {getEventListeners} from "node:events";
+import { WorkbenchController } from "../src/models/session-store.ts";
 import { MuxClient } from "../src/kernel/mux-client.ts";
 import { observeSession } from "../src/models/session-observations.ts";
 
@@ -18,7 +19,9 @@ function sockets(t, accept = () => true) {
       super();
       this.protocols = protocols;
       opened.push(this);
-      queueMicrotask(() => this.dispatchEvent(new Event(accept() ? "open" : "error")));
+      queueMicrotask(() => {
+        if (this.readyState === 1) this.dispatchEvent(new Event(accept() ? "open" : "error"));
+      });
     }
     send(frame) { this.sent.push(frame); }
     receive(data) { this.dispatchEvent(new MessageEvent("message", {data})); }
@@ -43,6 +46,57 @@ async function seeded(t) {
   return {mux, opened, network};
 }
 
+test("an open launcher socket sends workspace and model reads before mounting", async t => {
+  const {mux, opened} = sockets(t);
+  const controller = new WorkbenchController(mux);
+  const deviceId = "1".repeat(32), hostEpoch = "a".repeat(32);
+  mux.seedIdentity({deviceId, hostEpoch});
+  const subprotocol = `rsi-mux-v2.${deviceId}.${hostEpoch}`;
+  const socket = new WebSocket("ws://localhost/api/v2/mux", [subprotocol]);
+  const ready = controller.initialize({socket, subprotocol});
+  try {
+    assert.equal(opened.length, 1);
+    for (const route of ["/workspace/observe/", "/models/list/"]) {
+      assert.equal(socket.sent.filter(frame => frame.includes(route)).length, 1, route);
+    }
+  } finally {
+    controller.dispose();
+  }
+  await ready;
+});
+
+test("without WebSocket the workbench can still read the catalog over HTTP", async t => {
+  const {mux} = sockets(t);
+  globalThis.WebSocket = undefined;
+  mux.seedIdentity({deviceId:"1".repeat(32),hostEpoch:"a".repeat(32)});
+  const controller = new WorkbenchController(mux);
+  t.after(() => controller.dispose());
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    paths.push(path);
+    if (path.includes("/workspace/list/")) return Response.json({records:[], next:null});
+    if (path.includes("/navigation/query/")) return Response.json({entries:[], next:null});
+    if (path.includes("/models/list/")) return Response.json({models:[], has_more:false});
+    return Response.json(null);
+  });
+  await controller.initialize();
+  assert.equal(mux.connected, false);
+  assert.ok(paths.some(path => path.includes("/workspace/list/")));
+  assert.equal(controller.setup.store.getSnapshot().catalogLoaded, true);
+});
+
+test("closing during connection setup does not start fallback catalog reads", async t => {
+  const {mux} = sockets(t);
+  const controller = new WorkbenchController(mux);
+  const reads = [];
+  mux.connect = async () => { throw Error("socket unavailable"); };
+  mux.call = async path => { reads.push(path); throw Error(path); };
+  const ready = controller.initialize();
+  controller.dispose();
+  await ready;
+  assert.deepEqual(reads, []);
+});
+
 for (const state of [0, 1]) {
   test(`the workbench adopts the ${state ? "open" : "opening"} launch socket once`, async t => {
     const {mux, opened} = sockets(t);
@@ -54,6 +108,7 @@ for (const state of [0, 1]) {
     const ready = mux.connect({subprotocol, socket});
     if (!state) {
       await new Promise(setImmediate);
+      assert.equal(mux.connected, false);
       socket.readyState = 1;
       socket.dispatchEvent(new Event("open"));
     }

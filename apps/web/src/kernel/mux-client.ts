@@ -223,7 +223,7 @@ export class MuxClient {
   readonly #statusListeners = new Set<StatusListener>();
 
   get connected(): boolean {
-    return this.#ws?.readyState === WebSocket.OPEN;
+    return this.#ws !== null && this.#ws.readyState === WebSocket.OPEN;
   }
 
   get connectedSince(): number | undefined {
@@ -300,7 +300,7 @@ export class MuxClient {
     if (this.#connecting) return this.#connecting;
     this.#cancelRetry();
     const attempt = (async () => {
-      const { deviceId, hostEpoch } = await this.bootstrapIdentity();
+      const { deviceId, hostEpoch } = this.peekBootstrapIdentity() ?? await this.bootstrapIdentity();
       if (typeof WebSocket === "undefined" || typeof location === "undefined") return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const subprotocol = `rsi-mux-v2.${deviceId}.${hostEpoch}`;
@@ -630,9 +630,7 @@ export class MuxClient {
   }
 
   #sendText(text: string): void {
-    if (this.#ws?.readyState === WebSocket.OPEN) {
-      this.#ws.send(text);
-    }
+    if (this.connected) this.#ws!.send(text);
   }
 
   #open(path: string, payload: unknown, op: Operation): number {
