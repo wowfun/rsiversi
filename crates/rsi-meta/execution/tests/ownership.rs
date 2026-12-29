@@ -179,3 +179,16 @@ async fn finished_waiter_is_released_before_result_publication() {
     });
     assert!(deadline.timeout(waiter).await.is_err());
 }
+
+#[tokio::test(start_paused = true)]
+async fn owned_timer_starts_now_and_sleep_starts_on_first_poll() {
+    let execution = Execution::native(tokio::runtime::Handle::current());
+    let interval = Duration::from_secs(30);
+    let mut timer = execution.timer_after(interval);
+    let mut sleep = std::pin::pin!(execution.sleep(interval));
+    tokio::time::advance(interval).await;
+    assert!(futures_util::poll!(&mut timer).is_ready());
+    assert!(futures_util::poll!(&mut sleep).is_pending());
+    tokio::time::advance(interval).await;
+    assert!(futures_util::poll!(&mut sleep).is_ready());
+}

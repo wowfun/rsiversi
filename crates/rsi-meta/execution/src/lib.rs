@@ -95,17 +95,28 @@ impl Execution {
     pub fn deadline_after(&self, duration: Duration) -> Deadline {
         Deadline {
             execution: self.clone(),
-            at: self
-                .0
-                .now()
-                .checked_add(duration)
-                .expect("deadline overflow"),
+            at: self.instant_after(duration),
         }
     }
 
-    /// Waits for a duration using this execution dependency.
+    fn instant_after(&self, duration: Duration) -> Duration {
+        self.0
+            .now()
+            .checked_add(duration)
+            .expect("deadline overflow")
+    }
+
+    /// Arms an owned timer immediately for callers that store it across polls.
+    ///
+    /// # Panics
+    /// Panics if the trusted duration overflows the backend's elapsed clock.
+    pub fn timer_after(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        self.0.sleep_until(self.instant_after(duration))
+    }
+
+    /// Waits for a duration starting at the first poll.
     pub async fn sleep(&self, duration: Duration) {
-        self.deadline_after(duration).wait().await;
+        self.timer_after(duration).await;
     }
 }
 

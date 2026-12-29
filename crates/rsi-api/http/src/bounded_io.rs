@@ -25,11 +25,7 @@ impl<T> WriteBound<T> {
     }
     fn check(&mut self, context: &mut Context<'_>, writing: bool) -> io::Result<()> {
         if writing && self.deadline.is_none() {
-            self.deadline = Some(
-                self.execution
-                    .deadline_after(Duration::from_secs(30))
-                    .wait(),
-            );
+            self.deadline = Some(self.execution.timer_after(Duration::from_secs(30)));
         }
         if self
             .deadline
