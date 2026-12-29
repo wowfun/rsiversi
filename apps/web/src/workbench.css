@@ -4952,10 +4952,21 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-entry-body { font-size: var(--rsi-font-size); }
 .rsi-entry-assistant .rsi-entry-body {
   line-height: calc(1em + 10px);
-}
-.rsi-entry-assistant .rsi-entry-body > p { margin: 0; }
-.rsi-entry-assistant .rsi-entry-body > p:not(:first-child, .rsi-md-literal) {
-  margin-block-start: 16px;
+  /* The conversation title owns h1. Replies start at h2. */
+  & > :is(h2, h3, h4, h5, h6) {
+    margin: 32px 0 16px;
+    line-height: calc(1em + 9px);
+    &:is(h5, h6) { font: inherit; font-weight: 600; margin-block-start: 16px; }
+    &:first-child { margin-block-start: 0; }
+    &:last-child { margin-block-end: 0; }
+  }
+  & > h2 { font-size: calc(1em + 7px); }
+  & > h3 { font-size: calc(1em + 5px); }
+  & > h4 { font-size: calc(1em + 4px); line-height: calc(1em + 8px); }
+  & > :is(p, ul, ol) {
+    margin: 0;
+    &:not(:first-child, .rsi-md-literal) { margin-block-start: 16px; }
+  }
 }
 .rsi-md-literal, .rsi-entry-body p { white-space: pre-wrap; }
 .rsi-entry-body blockquote, .rsi-plan-body blockquote {

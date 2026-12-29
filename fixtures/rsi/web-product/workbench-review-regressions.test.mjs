@@ -21732,6 +21732,11 @@ async function checkStreamingMarkdown(page) {
         !separator.previousElementSibling.querySelector('[data-entry-id="parent"]')) {
       throw Error("Inherited entries must precede their labelled separator");
     }
+    const sections = show("# Intro\n## Topic\n### Results\n#### Detail\n##### Note\n###### Source");
+    const base = parseFloat(getComputedStyle(sections).fontSize);
+    const headings = [...sections.children].map(el => [el.tagName, parseFloat(getComputedStyle(el).fontSize) - base]);
+    const mixed = show("Intro\n\n- First\n\nNext\n\n1. Last");
+    const topMargins = [...mixed.children].map(el => parseFloat(getComputedStyle(el).marginTop));
     const selection = window.getSelection();
     for (const lead of ["", "### ", "- ", "See [docs](https://example.invalid/) "]) {
       const source = lead + "Select this";
@@ -21928,9 +21933,13 @@ async function checkStreamingMarkdown(page) {
     }
     store.setState(state => ({...state, entries, liveEntries:[], inheritedEntries:[]}));
     if (divider() || document.querySelector('[data-entry-id="parent"]')) throw Error("Inherited rows outlived their session");
-    return {replaced, focused, copied, sameAfterReasoning, mismatch, reset, fenceStable, tableResult, ended, invalid, endsAtQuote, controlMutations};
+    return {headings, topMargins, replaced, focused, copied, sameAfterReasoning, mismatch, reset,
+      fenceStable, tableResult, ended, invalid, endsAtQuote, controlMutations};
   });
-  assert.deepEqual(observed,{replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true,
+  assert.deepEqual(observed,{
+    headings:[['H2',7],['H3',5],['H4',4],['H5',0],['H6',0],['H6',0]],
+    topMargins:[0,16,16,16],
+    replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true,
     fenceStable:{fenceReplacements:0,copies:Array(7).fill(true)}, tableResult:{
       heads:[['col','left'],['col','center'],['col','start'],['col','right']],
       rows:[['One','ready','a|b','12'],['Two','|','',''],['Three','done','A','B']],
