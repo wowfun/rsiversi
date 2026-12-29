@@ -174,7 +174,11 @@ when the other pane switches tabs. The host reports visibility on mount
 and when it changes. Notify a retained pane before hiding its contents and
 after revealing them, so it can use the visible layout on both transitions.
 Reopening a visible side chat from the Session panel keeps both panes and
-their drafts in place.
+their drafts in place. Choosing a new agent in a side chat replaces that
+tab in one step, in the same strip position and split pane or floating
+rectangle. If the destination already has a tab, reveal it without closing
+either chat. Focus follows the destination to its agent switcher or, when
+the switcher is hidden, its history.
 Explicit placement still moves a tab.
 An eager side conversation prepares its initial history even in the
 background. A retained hidden conversation keeps its Session observation

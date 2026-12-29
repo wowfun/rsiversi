@@ -150,6 +150,64 @@ test("revealing either visible chat preserves its split and skips redundant upda
   assert.equal(state().secondaryTab,null);
 });
 
+test("a new sibling takes the same split or floating slot without checkpointing",t => {
+  const saved = storage(t);
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  dock.selectSession("root");
+  dock.selectRightTab(files);
+  dock.openChatTab({id:"a",title:"Review"},{split:true});
+  dock.selectRightTab(review,{mode:"background-lazy"});
+  dock.setSplitRatio(0.35);
+  const before = state();
+  const writes = saved.writes.length;
+  const encode = t.mock.method(JSON,"stringify");
+  const changes = [];
+  dock.store.subscribe(() => changes.push(state()));
+  const second = {id:"b",title:"Check",parentId:"root",readOnly:true};
+  dock.switchChatTab("a",second);
+  assert.equal(changes.length,1);
+  assert.deepEqual(state().openTabs,[files,{kind:"chat",id:"b"},review]);
+  assert.deepEqual(state().chatTabs,[second]);
+  assert.equal(state().rightTab,before.rightTab);
+  assert.equal(state().secondaryTab,state().openTabs[1]);
+  assert.equal(state().splitRatio,0.35);
+  dock.switchChatTab("a",{id:"late",title:"Retired pane"});
+  assert.equal(changes.length,1);
+  assert.equal(dock.undo(),false);
+  assert.equal(encode.mock.callCount(),0);
+  assert.equal(saved.writes.length,writes);
+
+  dock.floatTab(state().secondaryTab);
+  const rect = state().floating[0].rect;
+  dock.toggleRight();
+  encode.mock.resetCalls();
+  dock.switchChatTab("b",{id:"c",title:"Build"});
+  assert.equal(state().rightOpen,false);
+  assert.equal(state().floating[0].rect,rect);
+  assert.equal(state().floating[0].tab,state().openTabs[1]);
+  assert.equal(state().floating[0].tab.id,"c");
+  assert.equal(encode.mock.callCount(),0);
+  assert.equal(dock.undo(),false);
+});
+
+test("a sibling already in the dock keeps both chats open", () => {
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  const first = {id:"a",title:"Review"};
+  const second = {id:"b",title:"Check"};
+  dock.openChatTab(first);
+  dock.openChatTab(second,{split:true});
+  const split = state();
+  dock.switchChatTab("b",first);
+  assert.equal(state(),split);
+  dock.toggleSplit();
+  dock.switchChatTab("a",second);
+  assert.equal(state().rightTab,split.secondaryTab);
+  assert.equal(state().chatTabs,split.chatTabs);
+  assert.equal(state().openTabs,split.openTabs);
+});
+
 test("line jumps and chat labels keep geometry undo without serializing a layout",t => {
   storage(t);
   const dock = createDockStore();

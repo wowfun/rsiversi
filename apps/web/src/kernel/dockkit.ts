@@ -438,6 +438,11 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
   const past:Geometry[] = [];
   const future:Geometry[] = [];
   let drag:DockLayoutState | undefined;
+  function resetHistory() {
+    past.length = future.length = 0;
+    drag = undefined;
+  }
+
   function record(state:DockLayoutState, next:DockLayoutState) {
     if (state === next) return;
     future.length = 0;
@@ -455,10 +460,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     } else {
       const tabsChanged = state.openTabs !== next.openTabs;
       if (tabsChanged && (drag || past.length || future.length) &&
-          state.openTabs.some(tab => !next.openTabs.includes(tab))) {
-        past.length = future.length = 0;
-        drag = undefined;
-      }
+          state.openTabs.some(tab => !next.openTabs.includes(tab))) resetHistory();
       if (tabsChanged || state.rightOpen !== next.rightOpen ||
           state.rightTab !== next.rightTab || state.secondaryTab !== next.secondaryTab) save(next);
     }
@@ -540,8 +542,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     selectSession(next:string|null) {
       if (sessionId === next) return;
       const s = store.getSnapshot();
-      past.length = future.length = 0;
-      drag = undefined;
+      resetHistory();
       if (sessionId) {
         const current = removeTabs(s,tab => tab.kind === "plugin" || tab.kind === "browser");
         sessions.set(sessionId,{...geometry(current),chatTabs:current.chatTabs,documents:current.documents,
@@ -616,6 +617,31 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         if (prior && prior.title === chat.title && prior.parentId === chat.parentId && prior.readOnly === chat.readOnly) return next;
         return {...next,chatTabs:prior ? s.chatTabs.with(idx,chat) : [...s.chatTabs,chat]};
       });
+    },
+    switchChatTab(id:string, chat:ChatDockTab) {
+      const s = store.getSnapshot();
+      const index = s.openTabs.findIndex(tab => tab.kind === "chat" && tab.id === id);
+      const source = s.openTabs[index];
+      if (!source) return;
+      const existing = s.openTabs.find(tab => tab.kind === "chat" && tab.id === chat.id);
+      if (existing) {
+        const selected = existing === s.rightTab || existing === s.secondaryTab;
+        if ((selected && s.rightOpen) || s.floating.some(item => item.tab === existing)) return;
+        if (source === s.rightTab) store.setState({...s,rightTab:existing});
+        else if (source === s.secondaryTab) store.setState({...s,secondaryTab:existing});
+        else change(s => ({...s,rightOpen:true,rightTab:selected ? s.rightTab : existing}));
+        return;
+      }
+
+      // A chat has no durable key. Its replacement changes no checkpoint positions.
+      const tab = {kind:"chat" as const,id:chat.id};
+      const slot = s.chatTabs.findIndex(item => item.id === id);
+      const float = s.floating.findIndex(item => item.tab === source);
+      resetHistory();
+      store.setState({...s,openTabs:s.openTabs.with(index,tab),chatTabs:s.chatTabs.with(slot,chat),
+        rightTab:s.rightTab === source ? tab : s.rightTab, secondaryTab:s.secondaryTab === source ? tab : s.secondaryTab,
+        floating:float < 0 ? s.floating : s.floating.with(float,{tab,rect:s.floating[float]!.rect}),
+        eagerTab:undefined});
     },
     closeChatTabs:(id?:string) => change(s => removeTabs(s,tab =>
       tab.kind === "chat" && (id === undefined || tab.id === id))),

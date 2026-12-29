@@ -538,7 +538,10 @@ function mountHistory(
       composer?.pause();
     }
   }
-  return {updateHeader, setVisible, dispose() {
+  return {updateHeader, setVisible, focus() {
+    const switcher = trail && !trail.hidden && trail.querySelector<HTMLButtonElement>(".rsi-agent-switcher");
+    (switcher || body).focus({preventScroll:true});
+  }, dispose() {
     unsubscribe();
     unsubscribeDisplay();
     unsubscribeOwner();
@@ -563,18 +566,23 @@ export function createSideChat(
     view: SessionViewController;
     agent?: Subagent;
     tree?: SubagentCatalog["byParent"];
+    focus?: () => void;
     syncTabs?: (ids: ReadonlySet<string>) => void;
   }>();
   const retained = new Set<string>();
   function open(
     parent: string | undefined, target: string | Subagent, label: string, tree?: SubagentCatalog["byParent"],
-    options?: { split?: boolean },
+    options?: { split?: boolean; replace?: string },
   ) {
     if (parent && controller.store.getSnapshot().activeSessionId !== parent) return;
     const agent = typeof target === "string" ? undefined : target;
     const id = typeof target === "string" ? target : target.sessionId;
     if (!records.has(id)) records.set(id, {view:controller.openSessionView(parent,target,close), agent, tree});
-    dock.openChatTab({id, parentId:parent, title:label, readOnly:agent && !agent.continuable}, options);
+    const tab = {id, parentId:parent, title:label, readOnly:agent && !agent.continuable};
+    if (options?.replace) {
+      dock.switchChatTab(options.replace,tab);
+      records.get(id)?.focus?.();
+    } else dock.openChatTab(tab, options);
   }
   function openSession(id:string, label:string, options?:{split?:boolean}) {
     open(undefined, id, label, undefined, options);
@@ -607,12 +615,10 @@ export function createSideChat(
     const {view,agent,tree} = record;
     const root = view.parentSessionId;
     const trail = agent && tree && root && (tree.size > 1 || tree.get(root)?.[1])
-      ? agentBreadcrumb(host.ownerDocument, {agent,tree,root}, () => close(id), sibling => {
-        if (sibling.sessionId === id) return;
-        close(id);
-        open(root, sibling, sibling.taskName || sibling.sessionId, tree);
-      }) : undefined;
+      ? agentBreadcrumb(host.ownerDocument, {agent,tree,root}, () => close(id), sibling =>
+        open(root, sibling, sibling.taskName || sibling.sessionId, tree, {replace:id})) : undefined;
     const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, bindArchive, appendClock, trail);
+    record.focus = history.focus;
     const siblings = root && tree?.size === 1 ? tree.get(root) : undefined;
     if (trail && siblings) {
       record.syncTabs = ids => {
@@ -625,6 +631,7 @@ export function createSideChat(
       record.syncTabs(openChatIds());
     }
     return {setVisible: history.setVisible, dispose() {
+      delete record.focus;
       delete record.syncTabs;
       history.dispose();
       if (records.get(id)?.view !== view) return;

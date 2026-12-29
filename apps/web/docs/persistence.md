@@ -169,6 +169,10 @@ reading a checkpoint and adapting the layout to the viewport cause no
 writes. Returning to the default removes that Session. Ignore unavailable
 storage and malformed or oversized checkpoints.
 
+Replacing one side chat with another in the same position leaves the
+checkpoint unchanged. Skip serialization and discard geometry history
+that could restore the retired chat.
+
 If more than one saved layout claims the same Session, ignore those
 entries. A saved tab has one identity and at most one placement as a
 selected or floating pane. If only the secondary selection survives, restore it in

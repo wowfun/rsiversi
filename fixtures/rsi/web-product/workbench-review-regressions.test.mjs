@@ -24955,11 +24955,16 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       assert(Math.abs(clock.y + clock.height/2 - tokens.y - tokens.height/2) <= 1,JSON.stringify({clock,tokens}));
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
         `child-actions-${locale}-split.png`)});
-      await split.click();
     }
+    const guide = !compact && await page.locator("#rsi-inspector-secondary.rsi-inspector-start").elementHandle();
     assert(await pane.locator(".rsi-agent-switcher").isVisible());
     await switchTo(pane,'second');
     await input.waitFor();
+    assert(await pane.locator(".rsi-agent-switcher").evaluate(el => el === document.activeElement));
+    if (guide) {
+      assert(await guide.evaluate(el => el.isConnected && el.checkVisibility()));
+      await page.evaluate(() => window.__E2E__.app.dock.closeTab({kind:"builtin",tab:"guide"}));
+    }
     assert.equal(await input.inputValue(), "");
     assert.deepEqual(await streamTargets(), ["second","sess_a"]);
     await switchTo(pane,'sess_child_1');
