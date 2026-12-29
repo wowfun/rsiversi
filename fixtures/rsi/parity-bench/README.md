@@ -715,7 +715,9 @@ the new mode in the viewport. The reference modal covers the transcript, so
 check transcript actions with the controls closed, outside timing. Check all
 mounted process rows separately from timing. Verbose shows the process
 steps and leaves individual reasoning disclosures under user control. Close
-the controls before opening a clean streaming session with New Session.
+the fold chooser before opening a clean streaming session with New Session.
+Leave the session panel docked on both sides. Verify its Environment section
+is visible after the warmup and after the last measured reply.
 Wait for the blank view before sending the warmup. Before timing or sampling
 counters, verify the selected session differs from the folding session and
 its committed conversation contains only the warmup and acknowledgement.

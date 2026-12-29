@@ -400,12 +400,9 @@ async function verifyMode(page, mode) {
 
 async function measureFolding(page, service) {
   const native = product === 'native';
-  const panel = page.locator('[data-action="toggle-session-panel"]');
+  const details = page.locator('[data-action="session-details"]');
   const settings = page.getByRole('dialog', { name: /^Settings$/ });
-  if (native) {
-    if (await panel.getAttribute('aria-expanded') !== 'true') await panel.click();
-    await page.locator('[data-action="session-details"]').click();
-  }
+  if (native) await details.click();
   const samples = { fold_compact: [], fold_standard: [], fold_verbose: [], stream_100k: [] };
   async function select(mode, sample = false) {
     const label = mode[0].toUpperCase() + mode.slice(1);
@@ -437,8 +434,8 @@ async function measureFolding(page, service) {
   }
 
   if (native) {
-    await panel.click();
-    assert.equal(await panel.getAttribute('aria-expanded'), 'false');
+    await details.click();
+    assert.equal(await details.getAttribute('aria-expanded'), 'false');
   } else {
     await settings.getByRole('button', { name: 'Close', exact: true }).click();
     await settings.waitFor({ state: 'hidden' });
@@ -474,6 +471,8 @@ async function measureStreaming(page, payloads, folding, verified, corpusChars, 
   await verifyStreamWarmup(warmup, (before, cursor) => native
     ? nativeHistory(page, selected, before) : referenceHistory(page, selected, before, cursor));
 
+  const environment = page.locator('[data-session-panel]').getByText('Environment', { exact: true });
+  await environment.waitFor();
   let lifecycle3;
   for (const [round, payload] of payloads.entries()) {
     await editor.fill(`STREAM_100K_ROUND_${round}`);
@@ -506,6 +505,7 @@ async function measureStreaming(page, payloads, folding, verified, corpusChars, 
     assert(await matchesStreamContent(reply, payload.fullText), 'incomplete stream at round ' + round);
     if (round >= WARMUP) folding.samples.stream_100k.push(elapsed);
   }
+  assert(await environment.isVisible(), 'streaming hid the session panel');
   if (!ceremonyOnly && captureScreenshots) await page.screenshot({ path: join(report, 'stream-100k.png') });
   await page.close();
   const evidence = { product, ...verified, turns: FOLD_TURNS, corpus_chars: corpusChars, stream_chars: 100_000 };
