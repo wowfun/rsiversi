@@ -79,16 +79,16 @@ impl ScheduleService {
         origin: &CallOrigin,
         session: Option<&SessionId>,
     ) -> ApiResult<Ceiling> {
-        let settings = self
+        let (sandbox, approval) = self
             .inner
             .context
             .lookup_local::<AgentSettingsContract>()
             .ok_or(ApiError::Unavailable)?
-            .current()
+            .current_policy()
             .map_err(|error| ApiError::Backend(display(error)))?;
         let mut ceiling = Ceiling {
-            sandbox: settings.sandbox(),
-            approval: settings.approval_prompt_policy(),
+            sandbox,
+            approval,
             preset: None,
         };
         if let Some(session) = session {

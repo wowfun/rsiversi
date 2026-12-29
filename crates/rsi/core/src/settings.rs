@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{
-    FrozenAgentSettings, MAXIMUM_AGENT_TREE_DEPTH as DEPTH,
+    ApprovalPromptPolicy, FrozenAgentSettings, MAXIMUM_AGENT_TREE_DEPTH as DEPTH,
     MAXIMUM_DURABLE_AGENT_TREE_NODES as NODES,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, PluginFactory, PreparedActivation};
+use rsi_sandbox::SandboxMode;
 use rsi_settings_protocol::{SettingsContract, SettingsError, SettingsSpec, ValidateWith};
 use rsi_shell_native::{
     DEFAULT_SHELL_TIMEOUT_MS, MAXIMUM_SHELL_STREAM_BYTES, MAXIMUM_SHELL_TIMEOUT_MS,
@@ -23,6 +24,24 @@ struct Service {
     team: Arc<dyn rsi_settings_protocol::SettingsScope>,
 }
 
+impl Service {
+    fn read_defaults<T>(
+        &self,
+        read: impl FnOnce(&serde_json::Map<String, Value>) -> serde_json::Result<T>,
+    ) -> rsi_session_protocol::Result<T> {
+        let snapshot = self
+            .scope
+            .get()
+            .map_err(|error| SessionError::Backend(error.to_string()))?;
+        let fields = snapshot
+            .value
+            .as_object()
+            .filter(|fields| fields.contains_key("default_model"))
+            .ok_or(SessionError::SetupRequired)?;
+        read(fields).map_err(|error| SessionError::Backend(error.to_string()))
+    }
+}
+
 impl AgentSettingsSource for Service {
     fn team_default_enabled(&self) -> rsi_session_protocol::Result<bool> {
         let settings = self
@@ -33,25 +52,34 @@ impl AgentSettingsSource for Service {
     }
 
     fn current(&self) -> rsi_session_protocol::Result<FrozenAgentSettings> {
-        let snapshot = self
-            .scope
-            .get()
-            .map_err(|error| SessionError::Backend(error.to_string()))?;
-        let fields = snapshot
-            .value
-            .as_object()
-            .filter(|fields| fields.contains_key("default_model"))
-            .ok_or(SessionError::SetupRequired)?;
-        // A selected permission replaces the sandbox field in a frozen session.
-        let settings = fields.iter().filter_map(|(key, value)| match key.as_str() {
-            "permission_default" => None,
-            "sandbox" => Some(("sandbox", fields.get("permission_default").unwrap_or(value))),
-            key => Some((key, value)),
-        });
-        serde::Deserialize::deserialize(
-            serde::de::value::MapDeserializer::<_, serde_json::Error>::new(settings),
-        )
-        .map_err(|error| SessionError::Backend(error.to_string()))
+        self.read_defaults(|fields| {
+            // A selected permission replaces the sandbox field in a frozen session.
+            let settings = fields.iter().filter_map(|(key, value)| match key.as_str() {
+                "permission_default" => None,
+                "sandbox" => Some(("sandbox", fields.get("permission_default").unwrap_or(value))),
+                key => Some((key, value)),
+            });
+            serde::Deserialize::deserialize(serde::de::value::MapDeserializer::new(settings))
+        })
+    }
+
+    fn current_policy(&self) -> rsi_session_protocol::Result<(SandboxMode, ApprovalPromptPolicy)> {
+        self.read_defaults(|fields| {
+            #[derive(serde::Deserialize)]
+            struct Limits {
+                sandbox: SandboxMode,
+                approval: ApprovalPromptPolicy,
+            }
+            if let Some(preset) = fields.get("permission_default") {
+                let limits: Limits = serde::Deserialize::deserialize(preset)?;
+                Ok((limits.sandbox, limits.approval))
+            } else {
+                Ok((
+                    serde::Deserialize::deserialize(&fields["sandbox"])?,
+                    ApprovalPromptPolicy::default(),
+                ))
+            }
+        })
     }
 }
 
@@ -569,6 +597,7 @@ mod tests {
         assert_eq!(defaults.current().unwrap().default_model().model(), "new");
         assert!(defaults_fiber.dispose().await.is_clean());
         assert!(defaults.current().is_err());
+        assert!(defaults.current_policy().is_err());
         assert!(settings_fiber.dispose().await.is_clean());
         assert!(provider.dispose().await.is_clean());
         assert!(runtime.shutdown().await.is_clean());
@@ -583,6 +612,10 @@ mod tests {
         let defaults = root.lookup_local::<AgentSettingsContract>().unwrap();
         let error = defaults.current().unwrap_err().to_string();
         assert!(error.contains("rsi.agent.default_model"));
+        assert!(matches!(
+            defaults.current_policy(),
+            Err(rsi_session_protocol::SessionError::SetupRequired)
+        ));
         let settings = root.lookup_local::<SettingsContract>().unwrap();
         let scope = settings.scope("rsi.agent").unwrap();
         let unconfigured = scope.get().unwrap().value;
@@ -605,10 +638,19 @@ mod tests {
             defaults.current().unwrap().default_model().model(),
             "selected"
         );
+        let assert_policy = || {
+            let draft = defaults.current().unwrap();
+            assert_eq!(
+                defaults.current_policy().unwrap(),
+                (draft.sandbox(), draft.approval_prompt_policy())
+            );
+        };
+        assert_policy();
         let configured = scope.replace(1, json!({
             "default_model":{"deployment":"fixture","model":"selected"},
-            "permission_default":{"preset":"read-only","sandbox":"read-only","approval":"ask"}
+            "permission_default":{"preset":"read-only","sandbox":"read-only","approval":"never"}
         })).await.unwrap();
+        assert_policy();
         assert_eq!(
             defaults.current().unwrap().permission().unwrap().preset,
             "read-only"

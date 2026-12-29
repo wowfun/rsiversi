@@ -822,7 +822,8 @@ impl SessionService for LocalSessionService {
         if self.projection_stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
-        let (_, choices) = terminal::catalog_shells(location, self.settings.current()?.sandbox())?;
+        let (sandbox, _) = self.settings.current_policy()?;
+        let (_, choices) = terminal::catalog_shells(location, sandbox)?;
         Ok(choices)
     }
 
@@ -1148,8 +1149,8 @@ impl rsi_session_protocol::SessionTurnIngress for LocalSessionService {
         let handle = match scoped.attach_local(&submission.session_id).await {
             Ok(handle) => handle,
             Err(SessionError::NotFound(_)) => {
-                let current_settings = self.settings.current()?;
-                if !ingress_sandbox_permitted(current_settings.sandbox(), policy.max_sandbox) {
+                let (sandbox, _) = self.settings.current_policy()?;
+                if !ingress_sandbox_permitted(sandbox, policy.max_sandbox) {
                     return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
                 }
                 scoped

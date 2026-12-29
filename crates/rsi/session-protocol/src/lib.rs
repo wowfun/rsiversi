@@ -8,7 +8,7 @@ use async_trait::async_trait;
 pub use rsi_agent_schedule::ScheduleMark;
 pub use rsi_agent_session_protocol::SessionId;
 use rsi_agent_session_protocol::{
-    AgentMessage, AgentPresetId, CancelReason, FrozenAgentSettings,
+    AgentMessage, AgentPresetId, ApprovalPromptPolicy, CancelReason, FrozenAgentSettings,
     MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS, MessageId, SessionHeader, TurnId,
 };
 use rsi_agent_turn_protocol::{
@@ -105,6 +105,12 @@ pub const MAXIMUM_SESSION_INPUT_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 pub trait AgentSettingsSource: fmt::Debug + Send + Sync + 'static {
     /// Reads one current snapshot; stale or unavailable registration is an error.
     fn current(&self) -> Result<FrozenAgentSettings>;
+
+    /// Returns the same sandbox and approval policy as one current defaults snapshot.
+    fn current_policy(&self) -> Result<(SandboxMode, ApprovalPromptPolicy)> {
+        let settings = self.current()?;
+        Ok((settings.sandbox(), settings.approval_prompt_policy()))
+    }
 
     /// Samples the initial mode only for a new root with Team mounted.
     fn team_default_enabled(&self) -> Result<bool> {

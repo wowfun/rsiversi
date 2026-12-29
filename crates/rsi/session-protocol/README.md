@@ -498,10 +498,18 @@ a Workspace or requires the default Language route. Clients register or select a
 Workspace through its independent capability before creating a Session.
 
 `AgentSettingsSource` reads a fallible current Settings snapshot for each new
-draft. The returned Header freezes that value; later Settings changes affect
-only new drafts. A stale or unavailable Settings registration fails creation
-instead of silently reusing an old template. Attached Headers never read current
-defaults. The caller allocates the Session identity before creation and retains
+draft. The returned Header freezes that value. Later Settings changes affect
+only new drafts. A stale or unavailable Settings registration fails creation.
+Attached Headers never read current defaults.
+
+Before a draft is needed, `current_policy` returns the sandbox and approval
+policy of that same Settings snapshot. It has the same setup and registration
+requirements as `current`. This lets a Workspace schedule freeze its ceiling,
+the terminal picker list shells and ingress check its limit without preparing
+prompt or model data. Creation still reads the complete current defaults and
+ingress checks the resulting Header before submission.
+
+The caller allocates the Session identity before creation and retains
 the complete request for retries. During one live draft lease, identical
 input shares one creation and composition pin; changing that input
 for the same identity returns `DraftConflict`. Published identities still
