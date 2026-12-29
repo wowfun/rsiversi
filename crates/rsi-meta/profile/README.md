@@ -28,7 +28,9 @@ one immutable target including its occupied positions. A component's
 settlement is read from its subscribed lifecycle before insertion. The ordered tree, enabled leaves,
 resolved targets and active leaves share immutable entries. A replacement changes
 only the compiled copy of that entry and leaves the frozen source intact.
-Compilation checks literal configuration before encoding it for source identity.
+For an in-memory or linked list of entries, compilation checks each literal
+configuration's depth, then uses one bounded encoding for both its byte
+charge and source identity. Fixed encodings require no serialization.
 Enabled siblings share their ordered ancestor IDs and declarations. Resolution
 checks a group's nominal isolation keys on first entering its enabled subtree.
 The binding pass selects existing sibling positions and reserves any new
@@ -183,7 +185,8 @@ configurations, including disabled leaves. A single expression result may be mat
 by the per-value and Rhai limits. The compiler admits a value against the
 smaller of its own limit and the remaining working allowance. It uses the
 [common compact JSON bytes](../contract/README.md) for fixed encodings,
-including an empty defines map. Other values stream into a bounded counter.
+including an empty defines map. When only the length is needed, other
+values stream into a bounded counter.
 Patches may shrink an intermediate tree above the final budget within this working
 allowance. Programs exceeding that allowance reject before later patches, even if
 those patches would eventually shrink the tree. This bounds retained expansion

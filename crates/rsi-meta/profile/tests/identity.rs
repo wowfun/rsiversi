@@ -11,6 +11,37 @@ fn compiler(value: u64, limits: ProfileLimits) -> ProfileCompiler {
 }
 
 #[test]
+fn entry_lists_and_equivalent_steps_preserve_the_same_ordered_source() {
+    let compiler = compiler(1, ProfileLimits::default());
+    let entries = [
+        ProfileEntry::new("large", "test", json!({"path": "子".repeat(512)})),
+        ProfileEntry::new("fixed", "test", Value::Null),
+        ProfileEntry::new("small", "test", json!("\"\\\n界")),
+    ];
+    let step = |entry| ProfileStep::Node(ProfileNode::Plugin(entry));
+    for linked in [false, true] {
+        let steps = entries.clone().map(step);
+        let (flat, ordered) = if linked {
+            let root = ProfileProgram::from_profile(Profile::default());
+            (
+                root.clone()
+                    .with_linked_fragments([ProfileFragment::new("part", entries.clone())]),
+                root.with_linked_fragments([ProfileFragment::program("part", steps)]),
+            )
+        } else {
+            (
+                ProfileProgram::from_profile(Profile::new(entries.clone())),
+                ProfileProgram::from_profile(Profile::program(steps)),
+            )
+        };
+        assert_eq!(
+            compiler.compile(&flat).unwrap(),
+            compiler.compile(&ordered).unwrap()
+        );
+    }
+}
+
+#[test]
 fn appended_groups_obey_absolute_depth_before_hashing() {
     let compiler = compiler(0, ProfileLimits::default());
     let steps = (1..=128)

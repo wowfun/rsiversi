@@ -47,22 +47,38 @@ async fn host_and_profile_work_reaches_the_application_counters() {
     let composition = rsi_counters::snapshot(true);
     assert_eq!(identity, host.composition_digest().unwrap());
 
-    let input = host
-        .profile_input(ProfileProgram::from_profile(Profile::new([
-            ProfileEntry::new("null", "probe", ConfigValue::Null),
-            ProfileEntry::new("yes", "probe", true.into()),
-            ProfileEntry::new("no", "probe", false.into()),
-            ProfileEntry::new("text", "probe", "".into()),
-            ProfileEntry::new("list", "probe", serde_json::json!([])),
-            ProfileEntry::new("object", "probe", serde_json::json!({})),
-        ])))
-        .unwrap();
+    let preflight = |profile| {
+        let input = host
+            .profile_input(ProfileProgram::from_profile(profile))
+            .unwrap();
+        rsi_counters::snapshot(true);
+        input
+            .preflight_linked(&BTreeSet::new(), |_, _| true)
+            .unwrap();
+        let [_, ids, hashes, serialized, _, _, counted, _] = rsi_counters::snapshot(true);
+        (ids, hashes, serialized, counted)
+    };
+    let fixed = Profile::new([
+        ProfileEntry::new("null", "probe", ConfigValue::Null),
+        ProfileEntry::new("yes", "probe", true.into()),
+        ProfileEntry::new("no", "probe", false.into()),
+        ProfileEntry::new("text", "probe", "".into()),
+        ProfileEntry::new("list", "probe", serde_json::json!([])),
+        ProfileEntry::new("object", "probe", serde_json::json!({})),
+    ]);
+    assert_eq!(preflight(fixed), (0, 0, 0, 0));
+
+    let profile = Profile::new([
+        ProfileEntry::new("nested", "probe", serde_json::json!({"one":[1, null]})),
+        ProfileEntry::new("fixed", "probe", ConfigValue::Null),
+        ProfileEntry::new("escaped", "probe", "界\n\"".into()),
+    ]);
+    assert_eq!(preflight(profile.clone()), (0, 0, 2, 2));
+
     rsi_counters::snapshot(true);
-    input
-        .preflight_linked(&BTreeSet::new(), |_, _| true)
-        .unwrap();
-    let [_, ids, hashes, serialized, _, _, counted, _] = rsi_counters::snapshot(true);
-    assert_eq!((ids, hashes, serialized, counted), (0, 0, 0, 0));
+    assert_eq!(host.preview(profile).unwrap().leaves.len(), 3);
+    let [_, _, _, serialized, _, _, counted, _] = rsi_counters::snapshot(true);
+    assert_eq!((serialized, counted), (2, 0));
 
     let program = ProfileProgram::from_bundle(
         ProfileBundle::new(

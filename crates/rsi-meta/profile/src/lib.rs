@@ -1157,37 +1157,38 @@ fn hash_marker(digest: &mut Sha256, marker: &[u8]) {
     digest_component(digest, b"marker", marker);
 }
 
-fn hash_fragment(digest: &mut Sha256, fragment: &ProfileFragment) {
+fn hash_fragment_start(digest: &mut Sha256, fragment: &ProfileFragment) {
     hash_marker(digest, b"linked-fragment");
     digest_component(digest, b"fragment-id", fragment.id().as_bytes());
-    hash_document(digest, &fragment.0.document);
-    hash_marker(digest, b"linked-fragment-end");
 }
 
-fn hash_document(digest: &mut Sha256, document: &Profile) {
+fn hash_fragment(digest: &mut Sha256, fragment: &ProfileFragment) {
+    hash_fragment_start(digest, fragment);
+    let document = &fragment.0.document;
     for entry in &document.entries {
-        hash_entry(digest, entry);
+        hash_entry(digest, entry, &source_config(entry.config()));
     }
     for step in &document.steps {
         hash_step(digest, step);
     }
+    hash_marker(digest, b"linked-fragment-end");
 }
 
-fn hash_entry(digest: &mut Sha256, entry: &ProfileEntry) {
+fn hash_entry(digest: &mut Sha256, entry: &ProfileEntry, config: &[u8]) {
     hash_marker(digest, b"plugin");
     digest_component(digest, b"instance-id", entry.id().as_str().as_bytes());
     digest_component(digest, b"plugin-id", entry.plugin().as_str().as_bytes());
-    hash_config(digest, b"plugin-config", entry.config());
+    digest_component(digest, b"plugin-config", config);
 }
 
-fn hash_config(digest: &mut Sha256, tag: &[u8], value: &Value) {
+fn source_config(value: &Value) -> Cow<'static, [u8]> {
     if let Some(bytes) = fixed_json_encoding(value) {
-        digest_component(digest, tag, bytes);
+        Cow::Borrowed(bytes)
     } else {
         rsi_counters::observe!(Serialization);
-        let bytes =
-            serde_json::to_vec(value).expect("JSON-compatible Profile configs always serialize");
-        digest_component(digest, tag, &bytes);
+        Cow::Owned(
+            serde_json::to_vec(value).expect("JSON-compatible Profile configs always serialize"),
+        )
     }
 }
 
@@ -1207,7 +1208,9 @@ fn hash_node(digest: &mut Sha256, root: &ProfileNode) {
     let mut frames = vec![Frame::Node(root)];
     while let Some(frame) = frames.pop() {
         match frame {
-            Frame::Node(ProfileNode::Plugin(entry)) => hash_entry(digest, entry),
+            Frame::Node(ProfileNode::Plugin(entry)) => {
+                hash_entry(digest, entry, &source_config(entry.config()));
+            }
             Frame::Node(ProfileNode::Group(group)) => {
                 hash_marker(digest, b"group");
                 digest_component(digest, b"group-id", group.id.as_bytes());
@@ -1235,7 +1238,7 @@ fn hash_patch(digest: &mut Sha256, patch: &ProfilePatch) {
         ProfilePatch::ReplaceConfig { target, config } => {
             digest_component(digest, b"patch-kind", b"replace-config");
             digest_component(digest, b"patch-target", target.as_bytes());
-            hash_config(digest, b"patch-config", config);
+            digest_component(digest, b"patch-config", &source_config(config));
         }
         ProfilePatch::SetEnabled { target, enabled } => {
             digest_component(digest, b"patch-kind", b"set-enabled");
@@ -1510,12 +1513,22 @@ impl<'a> CompileState<'a> {
         }
     }
 
-    fn execute_document(&mut self, document: &'a Profile) -> Result<()> {
+    fn execute_document(
+        &mut self,
+        document: &'a Profile,
+        mut digest: Option<&mut Sha256>,
+    ) -> Result<()> {
         self.admit_steps(document.entries.len() + document.steps.len())?;
         self.admit_nodes(document.entries.len())?;
         self.tree.reserve(document.entries.len());
+        let mut encoded = Vec::new();
         for entry in &document.entries {
-            let node = self.compile_public_entry(entry)?;
+            let node =
+                self.compile_public_entry(entry, digest.is_some().then_some(&mut encoded))?;
+            if let Some(digest) = digest.as_deref_mut() {
+                let bytes = fixed_json_encoding(entry.config()).unwrap_or(&encoded);
+                hash_entry(digest, entry, bytes);
+            }
             self.tree.push(node);
         }
         for step in &document.steps {
@@ -1527,11 +1540,18 @@ impl<'a> CompileState<'a> {
                 }
                 ProfileStep::Patch(patch) => self.execute_public_patch(patch)?,
             }
+            if let Some(digest) = digest.as_deref_mut() {
+                hash_step(digest, step);
+            }
         }
         Ok(())
     }
 
-    fn compile_public_entry(&mut self, entry: &'a ProfileEntry) -> Result<TreeNode> {
+    fn compile_public_entry(
+        &mut self,
+        entry: &'a ProfileEntry,
+        encoded: Option<&mut Vec<u8>>,
+    ) -> Result<TreeNode> {
         self.register(
             Cow::Borrowed(entry.id().as_str()),
             Some(entry.plugin().as_str()),
@@ -1539,13 +1559,13 @@ impl<'a> CompileState<'a> {
         Ok(TreeNode::Plugin(PluginNode {
             entry: entry.clone(),
             enabled: true,
-            config_bytes: self.retain_config(entry.config())?,
+            config_bytes: self.retain_config(entry.config(), encoded)?,
         }))
     }
 
     fn compile_public_node(&mut self, node: &'a ProfileNode, depth: usize) -> Result<TreeNode> {
         match node {
-            ProfileNode::Plugin(entry) => self.compile_public_entry(entry),
+            ProfileNode::Plugin(entry) => self.compile_public_entry(entry, None),
             ProfileNode::Group(group) => {
                 self.register_group(Cow::Borrowed(&group.id), depth)?;
                 validate_isolation(&group.isolation, self)?;
@@ -1582,7 +1602,7 @@ impl<'a> CompileState<'a> {
             ProfilePatch::ReplaceConfig { target, config } => (
                 target.as_str(),
                 CompiledPatch::Config {
-                    bytes: self.retain_config(config)?,
+                    bytes: self.retain_config(config, None)?,
                     value: config.clone(),
                 },
             ),
@@ -1633,7 +1653,7 @@ impl<'a> CompileState<'a> {
             raw.config_json.as_deref(),
         )?;
         Ok(PluginNode {
-            config_bytes: self.retain_config(&config)?,
+            config_bytes: self.retain_config(&config, None)?,
             entry: ProfileEntry::new(raw.id, raw.plugin, config),
             enabled,
         })
@@ -1662,7 +1682,7 @@ impl<'a> CompileState<'a> {
                     config_json.as_deref(),
                 )?;
                 CompiledPatch::Config {
-                    bytes: self.retain_config(&value)?,
+                    bytes: self.retain_config(&value, None)?,
                     value,
                 }
             }
@@ -1782,7 +1802,7 @@ impl<'a> CompileState<'a> {
         }
     }
 
-    fn retain_config(&mut self, value: &Value) -> Result<usize> {
+    fn retain_config(&mut self, value: &Value, encoded: Option<&mut Vec<u8>>) -> Result<usize> {
         let maximum = self.compiler.limits.maximum_config_bytes;
         let live = self.live_config_bytes;
         rsi_counters::observe!(Budgets);
@@ -1792,7 +1812,14 @@ impl<'a> CompileState<'a> {
         } else {
             rsi_counters::observe!(Verification);
             validate_json(value, 1, false)?;
-            encoded_size(value, limit)
+            if let Some(encoded) = encoded {
+                encoded.clear();
+                encoded.reserve(limit.min(128));
+                rsi_counters::observe!(Serialization);
+                write_bounded_compact_json(encoded, value, limit).ok()
+            } else {
+                encoded_size(value, limit)
+            }
         }
         .ok_or_else(|| {
             if limit < maximum {
@@ -1947,9 +1974,12 @@ impl<'a> CompileState<'a> {
         for fragment in program.linked.iter() {
             self.enter_layer(|| ProfileLayer::Fragment(fragment.id().to_owned()));
             self.validate_identifier("fragment", fragment.id())?;
-            self.execute_document(&fragment.0.document)?;
             if let Some(digest) = digest.as_deref_mut() {
-                hash_fragment(digest, fragment);
+                hash_fragment_start(digest, fragment);
+            }
+            self.execute_document(&fragment.0.document, digest.as_deref_mut())?;
+            if let Some(digest) = digest.as_deref_mut() {
+                hash_marker(digest, b"linked-fragment-end");
             }
         }
         match &program.root {
@@ -1968,11 +1998,10 @@ impl<'a> CompileState<'a> {
             }
             ProgramRoot::Memory(profile) => {
                 self.enter_layer(|| ProfileLayer::Memory);
-                self.execute_document(profile)?;
                 if let Some(digest) = digest.as_deref_mut() {
                     hash_marker(digest, b"root-memory");
-                    hash_document(digest, profile);
                 }
+                self.execute_document(profile, digest.as_deref_mut())?;
             }
         }
         self.admit_steps(program.launch_patches.len())?;
