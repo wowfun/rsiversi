@@ -852,17 +852,43 @@ const ICONS = {
   },
 } satisfies Record<string, IconDef>;
 
-const iconTemplates = new WeakMap<Document, Map<string, SVGSVGElement>>();
+const iconTemplates = new WeakMap<Document, Map<string, SVGSVGElement | null>>();
 
 export function icon(doc: Document, glyph: WorkbenchIcon | Illustration, weight: IconWeight = "regular"): SVGSVGElement {
-  const name = typeof glyph === "string" ? glyph : glyph.name;
-  const def: IconDef = typeof glyph === "string" ? ICONS[glyph] : glyph;
-  const cacheKey = typeof glyph !== "string" ? undefined : weight === "regular" ? name : `${name}:${weight}`;
-  if (cacheKey !== undefined) {
-    const byDoc = iconTemplates.get(doc);
-    const cached = byDoc?.get(cacheKey);
-    if (cached) return cached.cloneNode(true) as SVGSVGElement;
+  if (typeof glyph !== "string") return draw(doc, glyph.name, glyph, weight);
+
+  let templates = iconTemplates.get(doc);
+  if (!templates) {
+    templates = new Map();
+    iconTemplates.set(doc, templates);
   }
+  const key = weight === "regular" ? glyph : `${glyph}:${weight}`;
+  const template = templates.get(key);
+  if (template) return template.cloneNode(true) as SVGSVGElement;
+  const svg = draw(doc, glyph, ICONS[glyph], weight);
+  if (template === undefined) {
+    templates.set(key, null);
+  } else if (typeof svg.cloneNode === "function") {
+    templates.set(key, svg);
+    return svg.cloneNode(true) as SVGSVGElement;
+  }
+  return svg;
+}
+
+function strokePath(spec: SvgNodeSpec) {
+  if (spec[0] === "path") return spec[2] ? null : spec[1];
+  if (spec[0] === "circle" && !spec[4]) {
+    const [, x, y, r] = spec;
+    return `M${x - r} ${y}a${r} ${r} 0 1 0 ${r * 2} 0a${r} ${r} 0 1 0 ${-r * 2} 0Z`;
+  }
+  if (spec[0] !== "rect" || spec[6]) return null;
+  const [, x, y, w, h, rx] = spec;
+  if (!rx) return `M${x} ${y}h${w}v${h}h${-w}Z`;
+  const r = Math.min(rx, w / 2, h / 2);
+  return `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(w - 2 * r)}a${r} ${r} 0 0 1 ${-r} ${-r}v${-(h - 2 * r)}a${r} ${r} 0 0 1 ${r} ${-r}Z`;
+}
+
+function draw(doc: Document, name: string, def: IconDef, weight: IconWeight) {
   const svg = doc.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", def.viewBox);
   svg.setAttribute("class", "rsi-icon");
@@ -890,38 +916,23 @@ export function icon(doc: Document, glyph: WorkbenchIcon | Illustration, weight:
       el.setAttribute(k, uid ? v.replace("{{uid}}", uid) : v);
     }
   };
-  let mergedPath: SVGElement | null = null;
-  let mergedD = "";
+  let path = "";
+  function flushPath() {
+    if (!path) return;
+    const el = doc.createElementNS(NS, "path");
+    el.setAttribute("d", path);
+    if (def.nonScaling) el.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.append(el);
+    path = "";
+  }
   for (const spec of def.nodes) {
-    const strokeSubpath = !def.fillOnly
-      ? spec[0] === "path" && !spec[2]
-        ? spec[1]
-        : spec[0] === "circle" && !spec[4]
-          ? `M${spec[1] - spec[3]} ${spec[2]}a${spec[3]} ${spec[3]} 0 1 0 ${spec[3] * 2} 0a${spec[3]} ${spec[3]} 0 1 0 ${-spec[3] * 2} 0Z`
-        : spec[0] === "rect" && !spec[6]
-          ? (() => {
-              const [, x, y, w, h, rx] = spec;
-              if (!rx) return `M${x} ${y}h${w}v${h}h${-w}Z`;
-              const r = Math.min(rx, w / 2, h / 2);
-              return `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(w - 2 * r)}a${r} ${r} 0 0 1 ${-r} ${-r}v${-(h - 2 * r)}a${r} ${r} 0 0 1 ${r} ${-r}Z`;
-            })()
-          : null
-      : null;
+    const strokeSubpath = def.fillOnly ? null : strokePath(spec);
     if (strokeSubpath !== null) {
-      if (mergedPath && strokeSubpath.startsWith("M")) {
-        mergedD += " " + strokeSubpath;
-        mergedPath.setAttribute("d", mergedD);
-        continue;
-      }
-      const el = doc.createElementNS(NS, "path");
-      mergedD = strokeSubpath;
-      el.setAttribute("d", mergedD);
-      if (def.nonScaling) el.setAttribute("vector-effect", "non-scaling-stroke");
-      svg.append(el);
-      mergedPath = el;
+      if (path && !strokeSubpath.startsWith("M")) flushPath();
+      path = path ? path + " " + strokeSubpath : strokeSubpath;
       continue;
     }
-    mergedPath = null;
+    flushPath();
     let el: SVGElement;
     if (spec[0] === "path") {
       el = doc.createElementNS(NS, "path");
@@ -951,6 +962,7 @@ export function icon(doc: Document, glyph: WorkbenchIcon | Illustration, weight:
     if (def.nonScaling) el.setAttribute("vector-effect", "non-scaling-stroke");
     svg.append(el);
   }
+  flushPath();
   if (def.gradients) {
     const defs = doc.createElementNS(NS, "defs");
     for (const g of def.gradients) {
@@ -970,14 +982,6 @@ export function icon(doc: Document, glyph: WorkbenchIcon | Illustration, weight:
       defs.append(lg);
     }
     svg.append(defs);
-  } else if (cacheKey !== undefined && typeof svg.cloneNode === "function") {
-    let byDoc = iconTemplates.get(doc);
-    if (!byDoc) {
-      byDoc = new Map();
-      iconTemplates.set(doc, byDoc);
-    }
-    byDoc.set(cacheKey, svg);
-    return svg.cloneNode(true) as SVGSVGElement;
   }
   return svg;
 }

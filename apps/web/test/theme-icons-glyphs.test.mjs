@@ -31,6 +31,12 @@ class MiniSvgElement {
   setAttribute(k, v) { this.attrs.set(k, String(v)); }
   getAttribute(k) { return this.attrs.get(k) ?? null; }
   append(...nodes) { this.children.push(...nodes); }
+  cloneNode(deep) {
+    const copy = new MiniSvgElement(this.tagName);
+    copy.attrs = new Map(this.attrs);
+    if (deep) copy.children = this.children.map(child => child.cloneNode(true));
+    return copy;
+  }
 }
 
 function makeMiniDoc() {
@@ -143,6 +149,28 @@ test("SiteGlyph covers 34 external marks with longest-suffix matching and protoc
   assert.equal(glyph.getAttribute("aria-hidden"), "true");
   assert.equal(glyph.children.length, 1);
   assert.equal(createSiteGlyph(doc, { href: "https://unknown.example" }), undefined);
+});
+
+test("only repeated glyphs keep a template and each rendering is independent", () => {
+  const doc = makeMiniDoc();
+  const create = doc.createElementNS;
+  const roots = [];
+  doc.createElementNS = (ns, tag) => {
+    const node = create(ns, tag);
+    if (tag === "svg") roots.push(node);
+    return node;
+  };
+  const first = icon(doc, "folder");
+  assert.equal(first, roots[0]);
+  first.children[0].setAttribute("fill", "red");
+  const second = icon(doc, "folder");
+  second.setAttribute("class", "changed");
+  const third = icon(doc, "folder");
+  assert.equal(roots.length, 2);
+  assert.equal(third.getAttribute("class"), "rsi-icon");
+  assert.notEqual(third.children[0].getAttribute("fill"), "red");
+  assert.notEqual(third.children[0], second.children[0]);
+  assert.equal(icon(doc, "folder", "medium"), roots[2]);
 });
 
 test("Inline dual-weight icons render without external sprite fetches", () => {

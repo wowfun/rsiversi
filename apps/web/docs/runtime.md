@@ -61,7 +61,9 @@ The shell contains its static dependencies. Lazy modules import any shared
 bindings from that same shell and keep their own on-demand dependencies.
 Plugin illustrations and the empty schedule illustration ship with their
 respective views. The terminal artwork shared with the sidebar stays in the
-shell. Each inline gradient uses an ID unique to its rendering.
+shell. Each inline gradient uses an ID unique to its rendering. Render a
+glyph directly on first use. Only recurring glyphs of the same weight share
+a template in the document. Each caller receives an independent SVG.
 The bundler resolves those bindings before emitting source maps so that
 generated line and column positions refer to the shipped JavaScript.
 Every bundled shell, stylesheet, worker and lazy chunk links its Source Map v3
