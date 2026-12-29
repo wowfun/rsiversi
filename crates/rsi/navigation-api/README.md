@@ -58,8 +58,10 @@ The response is `applied` or `conflict`.
 The pin operation takes only the Session and the desired pin
 state. It preserves the stored title and account order. Repeating an applied
 pin preserves its rank and revision. An archived Session cannot be pinned.
-Search accepts up to 500 UTF-16 code units
-without control characters. A query scans at most
+Search accepts up to 500 UTF-16 code units without control characters.
+Match the lowercased query within the lowercased Session ID, visible title
+or path. Only ASCII fields can be ruled out by their original byte length
+alone because Unicode lowercasing can expand a field. A query scans at most
 256 indexed activity rows and returns at most 64 matches by default, or up to
 an explicit optional `limit` (`1..=256`) within that same 256-row scan (wire v21). Its continuation carries an opaque process-local scan token, the exact query,
 archive/workspace filter, Host generation and metadata revision. The owner keeps

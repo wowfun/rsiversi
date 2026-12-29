@@ -669,10 +669,13 @@ impl NavigationClient {
 }
 /// Shared title/path/identity search semantics at both sides of the wire.
 pub fn matches_query(query: &str, id: &SessionId, title: Option<&str>, path: Option<&str>) -> bool {
+    let contains = |field: &str| {
+        (field.len() >= query.len() || !field.is_ascii()) && field.to_lowercase().contains(query)
+    };
     query.is_empty()
-        || id.as_str().to_lowercase().contains(query)
-        || title.is_some_and(|title| title.to_lowercase().contains(query))
-        || path.is_some_and(|path| path.to_lowercase().contains(query))
+        || contains(id.as_str())
+        || title.is_some_and(contains)
+        || path.is_some_and(contains)
 }
 
 #[cfg(test)]

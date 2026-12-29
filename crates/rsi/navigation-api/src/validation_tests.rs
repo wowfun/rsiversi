@@ -1,4 +1,16 @@
 use super::*;
+
+#[test]
+fn directory_matches_unicode_expansions_and_preserves_contextual_case() {
+    let id = SessionId::new("X").unwrap();
+    assert!(matches_query("x", &id, None, None));
+    assert!(!matches_query("xy", &id, Some("x"), Some("/")));
+    assert!(matches_query("i\u{307}", &id, Some("İ"), None));
+    assert!(matches_query("/i\u{307}", &id, None, Some("/İ")));
+    assert!(matches_query("ος", &id, Some("ΟΣ"), None));
+    assert!(!matches_query("οσ", &id, Some("ΟΣ"), None));
+}
+
 #[test]
 fn operation_envelopes_admit_maximal_identifiers_and_escaped_small_requests() {
     use serde_json::json;
