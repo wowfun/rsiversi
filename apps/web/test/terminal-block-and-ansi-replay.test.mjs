@@ -370,6 +370,8 @@ test("coordinator details load source on demand and discard it when closed", asy
   }});
   row.setMounted(true);
   assert.equal(row.element.textContent,"Source and result");
+  assert.equal(row.element.childNodes.length,1,"a closed Tool only needs its summary");
+  const summary = row.element.childNodes[0];
   assert.equal(reads,0);
   row.element.open = true;
   row.element.ontoggle();
@@ -379,6 +381,8 @@ test("coordinator details load source on demand and discard it when closed", asy
   row.element.open = false;
   row.element.ontoggle();
   assert.equal(row.element.textContent,"Source and result");
+  assert.equal(row.element.childNodes.length,1);
+  assert.equal(row.element.childNodes[0],summary);
 });
 
 test("a nested program reports its failure on the group while a standalone row owns its label", () => {

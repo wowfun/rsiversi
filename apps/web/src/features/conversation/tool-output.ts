@@ -663,8 +663,8 @@ export function createToolDisclosure(
   }
   const inspect = onInspect && !phase && !sourceTitle ? inspectButton(doc,onInspect) : undefined;
   if (inspect) summary.append(inspect);
-  const output = doc.createElement("div");
-  element.append(summary, output);
+  element.append(summary);
+  let body: HTMLDivElement | undefined;
   let outlet: SlotOutletController | undefined;
   let terminalHandle: TerminalBlockHandle | undefined;
   let stopOutput:(()=>void) | undefined;
@@ -694,7 +694,9 @@ export function createToolDisclosure(
       if (inspect.parentNode !== parent) parent.append(inspect);
     }
     if (element.open && mounted && phase !== "preparing") {
-      if (outlet || output.childNodes.length) return;
+      if (body) return;
+      const output = body = doc.createElement("div");
+      element.insertBefore(output, inspect ?? null);
       const cwd = getCwd?.();
       const answerText = activity === "question" && !phase ? createUserText() : undefined;
       const presentation = {
@@ -782,7 +784,7 @@ export function createToolDisclosure(
           output.append(notice);
         });
       }
-    } else {
+    } else if (body) {
       stopOutput?.();
       stopOutput = undefined;
       intentFetch?.abort();
@@ -793,7 +795,8 @@ export function createToolDisclosure(
       terminalHandle = undefined;
       outlet?.dispose();
       outlet = undefined;
-      if (output.childNodes.length) output.replaceChildren();
+      body.remove();
+      body = undefined;
     }
   }
   element.ontoggle = sync;

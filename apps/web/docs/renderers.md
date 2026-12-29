@@ -501,9 +501,11 @@ and enforce the complete client composition contract:
   dimensions, MIME type and byte count remain visible with any gallery.
   Nested calls use the same keyed outlet. The running disclosure and its
   live command preview are native. Only a result can mount a result outlet.
-  Tool disclosure summaries have a minimum 44 px touch target in both
-  transcript views. Replacing the Tool view, closing the result or hiding the native
-  transcript releases its children and returns to the default on removal.
+  Tool summaries mount synchronously with their rows in Chat and Trajectory
+  and have a minimum 44 px touch target. Opening a mounted row adds its output
+  container. Closing the result or hiding the native transcript releases the
+  output and its children. Replacing a Tool view releases its children.
+  Removing the override restores the default.
 - For a successfully loaded, standalone Markdown image in an assistant
   reply, `conversation.chat.message.images` receives one inline group
   at its source position with `align: "start"`, `images` and a scoped

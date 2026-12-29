@@ -140,6 +140,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.ok(files.get(models).includes("provider-credentials/"), "Provider key changes load with Models");
   assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines|directory-browser)\.ts$/.test(path)));
   assert.ok(shell.sources.some(path => path.endsWith("/standard-view.ts")));
+  assert.ok(shell.sources.some(path => path.endsWith("/tool-output.ts")), "Tool summaries render with their rows");
   assert.ok(!shell.sources.some(path => /\/(?:session-surfaces-view|plugin-sandbox-host)\.ts$/.test(path)),
     "standard views leave live plugin execution unloaded");
   const inlinePreview = chunkAssets.find(path => path.startsWith("assets/chunks/local-preview-"));

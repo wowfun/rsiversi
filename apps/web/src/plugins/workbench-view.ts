@@ -30,7 +30,7 @@ import { runningStatus, syncStopPermission } from "../features/conversation/runn
 import { renderNotice } from "../features/conversation/recorded-notice.ts";
 import { agentBreadcrumb } from "../features/conversation/session-activity.ts";
 import type { createSideChat } from "../features/conversation/side-chat.ts";
-import type { createToolDisclosure } from "../features/conversation/tool-output.ts";
+import { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import type { SessionMetrics } from "../models/usage.ts";
 import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
@@ -125,19 +125,6 @@ import { openRenameSession } from "./rename-session.ts";
 import { openServiceExtensions } from "./service-extensions.ts";
 
 let filesModule: typeof import("./workspace-files.ts") | undefined;
-
-let toolOutputModCache: typeof import("../features/conversation/tool-output.ts") | undefined;
-let toolOutputModPromise: Promise<typeof import("../features/conversation/tool-output.ts")> | undefined;
-function loadToolOutputModule() {
-  return (toolOutputModPromise ??= import("../features/conversation/tool-output.ts").then(mod => {
-    toolOutputModCache = mod;
-    return mod;
-  }));
-}
-
-if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/workbench-view.js")) {
-  void loadToolOutputModule();
-}
 
 function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
   return slots.forGeneration("rsi.plugins", "rsi.plugins").register({
@@ -3261,7 +3248,7 @@ export function mountWorkbenchApp(
           }
         : undefined;
       const liveTarget = entry.toolPhase === "running" && !row.inherited && controller.store.getSnapshot().activeSessionId;
-      const toolArgs = [doc, entry, {
+      row.tool = createToolDisclosure(doc, entry, {
         owner: composition.handles["tool.call.toolview"],
         copy: copyText,
         files: row.inherited || !codingTools ? undefined : markdownFiles,
@@ -3272,36 +3259,7 @@ export function mountWorkbenchApp(
         getCwd: () => sessionCwd(controller.store.getSnapshot()),
         readIntent, onInspect: inspectTool, sourceTitle:displayText,
         live: liveTarget ? {mux:controller.mux, target:liveTarget} : undefined,
-      }] as const;
-      if (toolOutputModCache) {
-        row.tool = toolOutputModCache.createToolDisclosure(...toolArgs);
-      } else {
-        const placeholder = doc.createElement("details");
-        placeholder.className = "rsi-tool-result";
-        const placeholderSummary = doc.createElement("summary");
-        placeholderSummary.textContent = entry.toolName ?? t("tool.result");
-        placeholder.append(placeholderSummary);
-        let pendingMounted = false;
-        let resolvedTool: ReturnType<typeof createToolDisclosure> | undefined;
-        const proxy: ReturnType<typeof createToolDisclosure> = {
-          get element() { return resolvedTool ? resolvedTool.element : placeholder; },
-          setMounted(value: boolean) {
-            pendingMounted = value;
-            resolvedTool?.setMounted(value);
-          },
-        };
-        row.tool = proxy;
-        void loadToolOutputModule().then(mod => {
-          if (workbenchDisposed || row.tool !== proxy) return;
-          const hadFocus = placeholderSummary === doc.activeElement;
-          resolvedTool = mod.createToolDisclosure(...toolArgs);
-          resolvedTool.element.open = placeholder.open;
-          placeholder.replaceWith(resolvedTool.element);
-          row.tool = resolvedTool;
-          resolvedTool.setMounted(pendingMounted);
-          if (hadFocus) resolvedTool.element.querySelector("summary")?.focus({ preventScroll: true });
-        });
-      }
+      });
       row.tool.element.open = toolWasOpen || (viewMode === "chat" && expandedOnEviction.delete(entry));
       const task = !row.inherited && entry.toolName==="schedule_create" && createdTask(entry);
       if (task) {
