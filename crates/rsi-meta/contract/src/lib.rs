@@ -4,7 +4,10 @@
 #![warn(missing_docs)]
 
 mod json;
-pub use json::{decode_unique_json, fixed_json_encoding, write_bounded_compact_json};
+pub use json::{
+    JsonValueError, decode_unique_json, fixed_json_encoding, inspect_json, json_escaped_char_len,
+    json_escaped_str_len, write_bounded_compact_json,
+};
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};

@@ -21,6 +21,13 @@ For null, booleans, the empty string, the empty array and the empty object,
 node with no descendants. Config admission and identity construction share
 that encoding.
 
+For an already parsed value, `inspect_json` checks the same depth and
+node conventions. The caller supplies the number policy and may ask for
+the compact UTF-8 length in the same walk. A raw string that cannot fit
+needs no escape scan. Even then the walker checks the rest of the structure
+and numbers before reporting the byte decision. The string length helpers
+count quotes around a string and escapes within it.
+
 The compact JSON writer measures or forwards serialized UTF-8, including
 escapes, without a document buffer. The importing protocol owns structural
 limits and supplies the byte limit. The writer stops before sending a chunk

@@ -299,8 +299,7 @@ impl FreeformToolDefinition {
             MAXIMUM_FREEFORM_GRAMMAR_BYTES,
             false,
         )?;
-        let grammar_bytes =
-            output::bounded_json_len(&grammar, MAXIMUM_TOOL_JSON_BYTES, "tool freeform grammar")?;
+        let grammar_bytes = observe!(Counting, rsi_meta_contract::json_escaped_str_len(&grammar));
         Ok(Self {
             format,
             grammar,
@@ -1237,7 +1236,13 @@ pub struct ToolInvocation {
 impl ToolInvocation {
     /// Admits an owned call and freezes its canonical request digest.
     pub fn new(invocation_id: &str, call: ToolCall) -> Result<Self> {
-        validate_json_structure("tool arguments", &call.arguments)?;
+        inspect_json(
+            "tool arguments",
+            &call.arguments,
+            MAXIMUM_TOOL_JSON_DEPTH,
+            MAXIMUM_TOOL_JSON_NODES,
+            None,
+        )?;
         Self::admit(invocation_id, call)
     }
 
@@ -1780,55 +1785,58 @@ fn validate_safe_text(
 
 /// Validates one bounded JSON value.
 pub fn validate_json(kind: &str, value: &Value) -> Result<()> {
+    if let Value::String(text) = value
+        && observe!(Budgets, text.len() <= (MAXIMUM_TOOL_JSON_BYTES - 2) / 6)
+    {
+        observe!(Verification);
+        return Ok(());
+    }
     checked_json_size(kind, value).map(drop)
 }
 
 fn checked_json_size(kind: &str, value: &Value) -> Result<(usize, usize)> {
-    let nodes = validate_json_structure(kind, value)?;
-    let bytes = output::bounded_json_len(value, MAXIMUM_TOOL_JSON_BYTES, kind)?;
-    Ok((nodes, bytes))
+    if let Some(encoded) = rsi_meta_contract::fixed_json_encoding(value) {
+        observe!(Verification);
+        return Ok((1, encoded.len()));
+    }
+    observe!(Counting);
+    let size = inspect_json(
+        kind,
+        value,
+        MAXIMUM_TOOL_JSON_DEPTH,
+        MAXIMUM_TOOL_JSON_NODES,
+        Some(MAXIMUM_TOOL_JSON_BYTES),
+    )?;
+    if observe!(Budgets, size.1 > MAXIMUM_TOOL_JSON_BYTES) {
+        return Err(ToolError::InvalidInput(format!(
+            "{kind} exceeds its byte bound"
+        )));
+    }
+    Ok(size)
 }
 
-fn validate_json_structure(kind: &str, value: &Value) -> Result<usize> {
-    observe!(Verification);
-    observe!(Budgets);
-    let mut remaining = MAXIMUM_TOOL_JSON_NODES;
-    validate_json_node(kind, value, MAXIMUM_TOOL_JSON_DEPTH + 1, &mut remaining)?;
-    Ok(MAXIMUM_TOOL_JSON_NODES - remaining)
-}
-
-fn validate_json_node(
+fn inspect_json(
     kind: &str,
     value: &Value,
-    levels: usize,
-    remaining: &mut usize,
-) -> Result<()> {
-    if levels == 0 {
-        return Err(ToolError::InvalidInput(format!(
-            "{kind} exceeds the JSON depth bound"
-        )));
-    }
-    if *remaining == 0 {
-        return Err(ToolError::InvalidInput(format!(
-            "{kind} exceeds the JSON node bound"
-        )));
-    }
-    *remaining -= 1;
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                validate_json_node(kind, item, levels - 1, remaining)?;
-            }
+    depth: usize,
+    nodes: usize,
+    bytes: Option<usize>,
+) -> Result<(usize, usize)> {
+    use rsi_meta_contract::JsonValueError;
+    observe!(Verification);
+    observe!(Budgets);
+    rsi_meta_contract::inspect_json(value, depth, nodes, bytes, |number| {
+        validate_json_number(kind, number)
+    })
+    .map_err(|error| match error {
+        JsonValueError::TooDeep => {
+            ToolError::InvalidInput(format!("{kind} exceeds the JSON depth bound"))
         }
-        Value::Object(map) => {
-            for item in map.values() {
-                validate_json_node(kind, item, levels - 1, remaining)?;
-            }
+        JsonValueError::TooManyNodes => {
+            ToolError::InvalidInput(format!("{kind} exceeds the JSON node bound"))
         }
-        Value::Number(number) => validate_json_number(kind, number)?,
-        Value::Null | Value::Bool(_) | Value::String(_) => {}
-    }
-    Ok(())
+        JsonValueError::Number(error) => error,
+    })
 }
 
 /// Parses one exact JSON value while preserving duplicate-key evidence.

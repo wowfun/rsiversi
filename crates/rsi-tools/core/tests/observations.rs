@@ -13,6 +13,14 @@ use std::sync::Arc;
 async fn refused_admissions_do_not_start_hashes_or_bypass_catalog_limits() {
     let admit = |text| ToolInvocation::from_json("invoke", "call".into(), "echo".into(), text);
     snapshot(true);
+    let parsed = |value| rsi_tools_protocol::validate_json("parsed", &value).unwrap();
+    parsed(serde_json::json!({"name":"echo","args":[true, 1.5]}));
+    assert_eq!(snapshot(true), [0, 0, 0, 0, 0, 1, 1, 2]);
+    parsed(serde_json::json!("line\n"));
+    assert_eq!(snapshot(true), [0, 0, 0, 0, 0, 1, 0, 1]);
+    parsed(serde_json::json!({}));
+    assert_eq!(snapshot(true), [0, 0, 0, 0, 0, 1, 0, 0]);
+
     assert!(admit("").is_err());
     assert_eq!(snapshot(true), [0, 0, 0, 0, 0, 0, 0, 1]);
     assert!(admit(r#"{"a":1,"a":2}"#).is_err());

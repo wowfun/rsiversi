@@ -50,8 +50,7 @@ impl ToolOutputDeclaration {
         if version == 0 {
             return Err(invalid("tool output contract version must be positive"));
         }
-        observe!(Budgets);
-        crate::validate_json_node("tool output schema", &schema, 32 + 1, &mut 1024)?;
+        crate::inspect_json("tool output schema", &schema, 32, 1024, None)?;
         let mut wire = WireDeclaration {
             contract_id,
             version,

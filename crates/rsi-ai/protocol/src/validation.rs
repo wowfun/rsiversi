@@ -1,3 +1,4 @@
+pub use rsi_meta_contract::{json_escaped_char_len, json_escaped_str_len};
 use serde_json::Value;
 use std::fmt;
 
@@ -45,25 +46,8 @@ pub(crate) fn tool_name(field: &str, value: &str) -> Result<(), String> {
 }
 
 pub(crate) fn encoded_len(value: &(impl serde::Serialize + ?Sized)) -> Result<usize, String> {
-    struct Counter(usize);
-
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_add(bytes.len())
-                .ok_or_else(|| std::io::Error::other("encoded JSON length overflowed"))?;
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, value).map_err(|error| error.to_string())?;
-    Ok(counter.0)
+    rsi_meta_contract::write_bounded_compact_json(std::io::sink(), value, usize::MAX)
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn safe_text(
@@ -106,40 +90,7 @@ impl std::error::Error for JsonStructureError {}
 
 /// Enforces the shared nesting-depth and node-count limits on arbitrary JSON.
 pub fn validate_json_structure(value: &Value) -> Result<(), JsonStructureError> {
-    validate_json_at::<false>(value, 0, &mut 0, &mut 0, |_, _| 0)
-}
-
-// A non-ASCII UTF-8 byte passes through unchanged. Only ASCII can expand.
-const JSON_WIDTHS: [u8; 256] = {
-    let mut widths = [1; 256];
-    let mut byte = 0u8;
-    while byte < 128 {
-        widths[byte as usize] = match byte {
-            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
-            0..=0x1f => 6,
-            _ => 1,
-        };
-        byte += 1;
-    }
-    widths
-};
-
-/// UTF-8 bytes of one character inside a compact JSON string.
-#[must_use]
-pub const fn json_escaped_char_len(ch: char) -> usize {
-    if ch.is_ascii() {
-        JSON_WIDTHS[ch as usize] as usize
-    } else {
-        ch.len_utf8()
-    }
-}
-
-/// Compact JSON bytes including both quotes, saturating on overflow.
-#[must_use]
-pub fn json_escaped_str_len(text: &str) -> usize {
-    text.bytes().fold(2, |len, byte| {
-        len.saturating_add(usize::from(JSON_WIDTHS[usize::from(byte)]))
-    })
+    inspect(value, None).map(drop)
 }
 
 /// Validates the parsed JSON and measures its compact encoding, saturating on overflow.
@@ -147,11 +98,7 @@ pub fn json_escaped_str_len(text: &str) -> usize {
 /// # Errors
 /// Returns the same depth or node-count error as [`validate_json_structure`].
 pub fn validated_compact_json_len(value: &Value) -> Result<usize, JsonStructureError> {
-    let mut bytes = 0;
-    validate_json_at::<true>(value, 0, &mut 0, &mut bytes, |_, text| {
-        json_escaped_str_len(text)
-    })?;
-    Ok(bytes)
+    inspect(value, Some(usize::MAX))
 }
 
 /// Checks whether compact JSON fits while validating nesting and node count.
@@ -163,59 +110,17 @@ pub fn validated_compact_json_fits(
     value: &Value,
     maximum: usize,
 ) -> Result<bool, JsonStructureError> {
-    let mut bytes = 0;
-    validate_json_at::<true>(value, 0, &mut 0, &mut bytes, |used, text| {
-        if text.len() > maximum.saturating_sub(used) {
-            usize::MAX
-        } else {
-            json_escaped_str_len(text)
-        }
-    })?;
-    Ok(bytes <= maximum)
+    Ok(inspect(value, Some(maximum))? <= maximum)
 }
 
-fn validate_json_at<const MEASURE: bool>(
-    value: &Value,
-    depth: usize,
-    nodes: &mut usize,
-    bytes: &mut usize,
-    string_len: impl Fn(usize, &str) -> usize + Copy,
-) -> Result<(), JsonStructureError> {
-    if depth > MAX_JSON_DEPTH {
-        return Err(JsonStructureError::TooDeep);
-    }
-    *nodes += 1;
-    if *nodes > MAX_JSON_NODES {
-        return Err(JsonStructureError::TooManyNodes);
-    }
-    // Containers contribute both delimiters and one comma between adjacent entries.
-    if MEASURE {
-        *bytes = bytes.saturating_add(match value {
-            Value::Null | Value::Bool(true) => 4,
-            Value::Bool(false) => 5,
-            Value::Number(n) => n.as_str().len(),
-            Value::String(text) => string_len(*bytes, text),
-            Value::Array(items) => 2 + items.len().saturating_sub(1),
-            Value::Object(items) => 2 + items.len().saturating_sub(1),
-        });
-    }
-    match value {
-        Value::Array(values) => {
-            for value in values {
-                validate_json_at::<MEASURE>(value, depth + 1, nodes, bytes, string_len)?;
-            }
-        }
-        Value::Object(values) => {
-            for (key, value) in values {
-                if MEASURE {
-                    *bytes = bytes
-                        .saturating_add(string_len(*bytes, key))
-                        .saturating_add(1);
-                }
-                validate_json_at::<MEASURE>(value, depth + 1, nodes, bytes, string_len)?;
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::String(_) | Value::Number(_) => {}
-    }
-    Ok(())
+fn inspect(value: &Value, maximum: Option<usize>) -> Result<usize, JsonStructureError> {
+    use rsi_meta_contract::JsonValueError;
+    rsi_meta_contract::inspect_json(value, MAX_JSON_DEPTH, MAX_JSON_NODES, maximum, |_| {
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .map(|(_, bytes)| bytes)
+    .map_err(|error| match error {
+        JsonValueError::TooDeep => JsonStructureError::TooDeep,
+        JsonValueError::TooManyNodes => JsonStructureError::TooManyNodes,
+    })
 }

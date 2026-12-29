@@ -399,6 +399,29 @@ fn declaration_clones_share_payloads_and_keep_local_flags_independent() {
 }
 
 #[test]
+fn parsed_values_enforce_compact_limits_and_report_inexact_numbers_first() {
+    use rsi_tools_protocol::validate_json;
+    use serde_json::Value;
+    let max_escaped = (MAXIMUM_TOOL_JSON_BYTES - 2) / 6;
+    let check = |text| validate_json("value", &Value::String(text));
+    check("\u{1f}".repeat(max_escaped)).unwrap();
+    assert!(check("\u{1f}".repeat(max_escaped + 1)).is_err());
+    check("x".repeat(max_escaped + 1)).unwrap();
+
+    let inexact = serde_json::from_str("1.0000000000000001").unwrap();
+    let invalid = Value::Array(vec![
+        Value::String("x".repeat(MAXIMUM_TOOL_JSON_BYTES)),
+        inexact,
+    ]);
+    assert!(
+        validate_json("value", &invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("round-trip exactly")
+    );
+}
+
+#[test]
 fn admitted_sizes_follow_schema_values_and_the_current_quoted_grammar() {
     let schema = json!({"items": [true, null, {"description":"汉字\t\n\""}]});
     let bytes = serde_json::to_vec(&schema).unwrap().len();

@@ -52,8 +52,12 @@ The same package bounds the compact JSON bytes sent to Tool counters and
 digests. An encoding failure publishes neither an identity nor a length.
 The byte limit applies both to the
 input and to its compact encoding, which can grow during exponent normalization.
-Checking an existing JSON value borrows its tree. Traversal space depends on
-the bounded nesting depth, independently of the number of siblings.
+Checking an existing JSON value borrows its tree. The shared walk checks
+Tool decimal rules and structure while measuring the compact bytes needed
+for admission. A standalone string fits immediately when even a sixfold
+expansion plus both quotes fits. A call streaming its arguments into a digest only needs the
+structural and numeric checks first. Traversal space depends on the bounded
+nesting depth, independently of the number of siblings.
 
 `ToolDefinition` and `FreeformToolDefinition` establish their bounds during
 construction and deserialization. Their fields are immutable outside this

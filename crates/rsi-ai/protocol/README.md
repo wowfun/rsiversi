@@ -122,8 +122,9 @@ byte count. `LanguageAssembler` uses it to reserve space once for the run
 before appending fragments directly to the destination block. Its serialized
 state is diagnostic.
 
-For parsed JSON, `validate_json_structure` enforces depth and node
-limits. `validated_compact_json_len` also measures the compact encoding
+For parsed JSON, `validate_json_structure` applies the AI protocol's depth
+and node limits in the [shared walk](../../rsi-meta/contract/README.md).
+`validated_compact_json_len` also measures the compact encoding
 during that traversal, using each parsed number's spelling and the
 UTF-8 widths of escaped keys and values. `json_escaped_str_len` includes
 the two string delimiters. `json_escaped_char_len` measures a character

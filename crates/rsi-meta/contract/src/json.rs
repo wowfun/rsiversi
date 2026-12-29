@@ -15,6 +15,159 @@ pub fn fixed_json_encoding(value: &Value) -> Option<&'static [u8]> {
     }
 }
 
+// A non-ASCII UTF-8 byte passes through unchanged. Only ASCII can expand.
+const JSON_WIDTHS: [u8; 256] = {
+    let mut widths = [1; 256];
+    let mut byte = 0u8;
+    while byte < 128 {
+        widths[byte as usize] = match byte {
+            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        };
+        byte += 1;
+    }
+    widths
+};
+
+/// UTF-8 bytes of one character inside a compact JSON string.
+#[must_use]
+pub const fn json_escaped_char_len(ch: char) -> usize {
+    if ch.is_ascii() {
+        JSON_WIDTHS[ch as usize] as usize
+    } else {
+        ch.len_utf8()
+    }
+}
+
+/// Compact JSON bytes including both quotes, saturating on overflow.
+#[must_use]
+pub fn json_escaped_str_len(text: &str) -> usize {
+    // Four independent lookups keep the size-optimized build from
+    // serializing every byte behind an overflow check.
+    fn width(byte: u8) -> usize {
+        usize::from(JSON_WIDTHS[usize::from(byte)])
+    }
+    // Each byte contributes at most six, so these partial sums fit.
+    text.as_bytes()
+        .chunks(usize::MAX / 6)
+        .fold(2, |len, bytes| {
+            let (groups, tail) = bytes.as_chunks::<4>();
+            let total: usize = groups
+                .iter()
+                .map(|&[a, b, c, d]| width(a) + width(b) + width(c) + width(d))
+                .sum();
+            len.saturating_add(total + tail.iter().copied().map(width).sum::<usize>())
+        })
+}
+
+/// Rejection while inspecting an already parsed JSON tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonValueError<E> {
+    /// A child would exceed the maximum nesting depth.
+    TooDeep,
+    /// The root and its descendants exceed the node limit.
+    TooManyNodes,
+    /// The owning protocol rejected a number.
+    Number(E),
+}
+
+/// Checks a borrowed tree and returns the node count and compact byte count.
+/// The root has depth zero. Keys count toward bytes only. With no byte limit,
+/// skips measurement and returns zero bytes. Above a supplied limit, the byte
+/// count only indicates overflow. Use `Some(usize::MAX)` for a saturating length.
+///
+/// # Errors
+/// Returns the first structure or number error in document order.
+pub fn inspect_json<E>(
+    value: &Value,
+    max_depth: usize,
+    max_nodes: usize,
+    max_bytes: Option<usize>,
+    check_number: impl Fn(&Number) -> Result<(), E>,
+) -> Result<(usize, usize), JsonValueError<E>> {
+    let mut walk = JsonWalk {
+        max_depth,
+        max_nodes,
+        nodes: 0,
+        max_bytes: max_bytes.unwrap_or_default(),
+        bytes: 0,
+        check_number,
+    };
+    if max_bytes.is_some() {
+        walk.visit::<true>(value, 0)?;
+    } else {
+        walk.visit::<false>(value, 0)?;
+    }
+    Ok((walk.nodes, walk.bytes))
+}
+
+struct JsonWalk<F> {
+    max_depth: usize,
+    max_nodes: usize,
+    nodes: usize,
+    max_bytes: usize,
+    bytes: usize,
+    check_number: F,
+}
+
+impl<E, F: Fn(&Number) -> Result<(), E>> JsonWalk<F> {
+    fn quoted(&self, text: &str) -> usize {
+        if text.len() > self.max_bytes.saturating_sub(self.bytes) {
+            usize::MAX
+        } else {
+            json_escaped_str_len(text)
+        }
+    }
+
+    fn visit<const MEASURE: bool>(
+        &mut self,
+        value: &Value,
+        depth: usize,
+    ) -> Result<(), JsonValueError<E>> {
+        if depth > self.max_depth {
+            return Err(JsonValueError::TooDeep);
+        }
+        if self.nodes == self.max_nodes {
+            return Err(JsonValueError::TooManyNodes);
+        }
+        self.nodes += 1;
+        if let Value::Number(number) = value {
+            (self.check_number)(number).map_err(JsonValueError::Number)?;
+        }
+        if MEASURE {
+            self.bytes = self.bytes.saturating_add(match value {
+                Value::Null | Value::Bool(true) => 4,
+                Value::Bool(false) => 5,
+                Value::Number(number) => number.as_str().len(),
+                Value::String(text) => self.quoted(text),
+                Value::Array(items) => 2 + items.len().saturating_sub(1),
+                Value::Object(items) => 2 + items.len().saturating_sub(1),
+            });
+        }
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    self.visit::<MEASURE>(item, depth + 1)?;
+                }
+            }
+            Value::Object(items) => {
+                for (key, item) in items {
+                    if MEASURE {
+                        self.bytes = self
+                            .bytes
+                            .saturating_add(self.quoted(key))
+                            .saturating_add(1);
+                    }
+                    self.visit::<MEASURE>(item, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 /// Writes compact JSON and returns its encoded length.
 ///
 /// # Errors
@@ -178,6 +331,39 @@ impl<'de> Visitor<'de> for StrictValueSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_values_match_wire_bytes_and_keep_structure_error_order() {
+        for len in 0..=9 {
+            let text = format!("汉{}🙂", "\u{1f}\n\"\\".repeat(len));
+            for end in text.char_indices().map(|(index, _)| index) {
+                let prefix = &text[..end];
+                assert_eq!(
+                    json_escaped_str_len(prefix),
+                    serde_json::to_vec(prefix).unwrap().len()
+                );
+            }
+        }
+        let key: String = (0..=127).map(char::from).collect();
+        let mut value = serde_json::json!([null, false, true, [], {}, "汉\n🙂\\\""]);
+        value
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::from_str("-1.2500e12").unwrap());
+        let tree = Value::Object([(key, value)].into_iter().collect());
+        let bytes = serde_json::to_vec(&tree).unwrap().len();
+        let inspect =
+            |depth, nodes, maximum| inspect_json(&tree, depth, nodes, maximum, |_| Ok::<_, ()>(()));
+        assert_eq!(inspect(2, 9, Some(bytes)), Ok((9, bytes)));
+        assert_eq!(inspect(2, 9, None), Ok((9, 0)));
+        assert!(inspect(2, 9, Some(bytes - 1)).unwrap().1 >= bytes);
+        assert_eq!(inspect(1, 2, Some(0)), Err(JsonValueError::TooDeep));
+        assert_eq!(inspect(2, 8, Some(0)), Err(JsonValueError::TooManyNodes));
+        assert_eq!(
+            inspect_json(&tree, 2, 9, Some(1), |_| Err("decimal")),
+            Err(JsonValueError::Number("decimal"))
+        );
+    }
 
     #[test]
     fn fixed_encodings_match_the_compact_writer() {
