@@ -434,9 +434,9 @@ function content(
   else if (children) while (children.length > index) parent.lastChild!.remove();
 }
 
-function parse(source: string, streaming: boolean): Token[] {
+function parse(source: string, streaming: boolean, plain = isPlainSingleLineProse(source)): Token[] {
   // A single prose line is by far the most common message.
-  if (isPlainSingleLineProse(source) || !grammarModCache) {
+  if (plain || !grammarModCache) {
     return [{type:"paragraph", raw:source, text:source, tokens:[textToken(source)]}];
   }
   try {
@@ -524,6 +524,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
   let prior: AppendCursor | undefined;
   let wasRunning = true;
   let fallback: HTMLElement | undefined;
+  let prose: Text | undefined;
   const stream: MarkdownStream = (markdown, cursor, running = true) => {
     const same = markdown === previous;
     const settle = !running && (wasRunning || !same) && needsSettledMarkdown(markdown);
@@ -533,6 +534,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       return;
     }
     if (settle) {
+      prose = undefined;
       fallback = undefined;
       previous = markdown;
       prior = undefined;
@@ -543,6 +545,11 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
     const from = previous.length;
     prior = cursor;
     previous = markdown;
+    if (append && prose && isPlainSingleLineProse(markdown, from)) {
+      prose.appendData(markdown.slice(from));
+      return;
+    }
+    prose = undefined;
     if (!grammarModCache && ((append && fallback) || !isPlainSingleLineProse(markdown))) {
       if (!fallback) {
         // Without the grammar, even a previously rendered answer is a single paragraph.
@@ -584,8 +591,15 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
 
   function renderTail() {
     const source = previous.slice(offset);
-    const tokens = parse(source, true);
+    const plain = isPlainSingleLineProse(source);
+    const tokens = parse(source, true, plain);
     content(container, tokens, {stream, copy, files}, before, false, container.childNodes.length - retained);
+    if (plain && !offset) {
+      prose = container.firstChild!.firstChild as Text;
+      retained = 1;
+      before = undefined;
+      return;
+    }
     // A bare # can become a heading or continue the preceding table or list.
     let end = tokens.length;
     retained = 0;

@@ -3455,6 +3455,29 @@ test("GFM nested structure, CJK punctuation, escapes and literal HTML stay safe"
   assert.deepEqual(host.querySelectorAll("a").map(a => a.href), ["https://example.org", "https://example.com/docs"]);
 });
 
+test("plain prose appends only the suffix until a split marker needs the grammar", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = appendStream(host);
+  update("Find");
+  const text = host.firstChild.firstChild;
+  const appended = [];
+  text.appendData = delta => appended.push(delta);
+  Object.defineProperty(text, "data", {get:() => assert.fail("reread the displayed prefix")});
+  update("Find 中文");
+  update("Find 中文 www");
+  assert.deepEqual(appended, [" 中文", " www"]);
+  update("See www");
+  update("See www.example.com");
+  assert.equal(host.querySelector("a").href, "http://www.example.com");
+  update("https:/");
+  update("https://example.com");
+  assert.equal(host.querySelector("a").href, "https://example.com");
+  update("12345");
+  update("12345. A list");
+  assert.equal(host.querySelector("ol").getAttribute("start"), "12345");
+});
+
 test("unchanged streaming prose needs no new nodes when reasoning settles", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");
