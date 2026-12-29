@@ -2796,9 +2796,9 @@ mod tests {
         let environment = &coding.execution_programs[selector].environment;
         assert_eq!(environment.as_slice(), coding.shell_tool.environment());
         let copy = coding.clone();
-        assert!(std::ptr::eq(
-            environment,
-            &copy.execution_programs[selector].environment
+        assert!(std::sync::Arc::ptr_eq(
+            &coding.execution_programs,
+            &copy.execution_programs
         ));
         assert!(
             !environment
