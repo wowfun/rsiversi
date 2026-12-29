@@ -512,7 +512,9 @@ Think label, a 2px dot separator and the single-line preview. Replace the glyph
 with a down chevron on hover while collapsed and an up chevron when expanded,
 without a native marker.
 While the reply streams, its preview advances to a new paragraph only
-when the first line ends. A settled preview uses the first nonempty line,
+when the first line ends. For a contiguous append without a newline, leave
+a closed reasoning header untouched. A correction or a new source
+recomputes the preview. A settled preview uses the first nonempty line,
 except in Compact. Opening the disclosure renders the full reasoning as
 Markdown indented beneath the title without a left border bar. Closing it releases the rendered body. Reasoning updates with
 the same reply text leave the message body untouched. The disclosure

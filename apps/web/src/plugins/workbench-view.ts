@@ -3127,7 +3127,14 @@ export function mountWorkbenchApp(
           nextText.length > previousText.length && nextText.startsWith(previousText);
         row.stream?.(nextText, entry.textCursor ?? (continuous ? previous.textCursor : undefined));
         if (streaming) {
-          if (previous.reasoning !== entry.reasoning) syncReasoning(row, showReasoning);
+          if (previous.reasoning !== entry.reasoning) {
+            // A closed streaming preview advances only on a complete line.
+            const extending = showReasoning && row.reasoning && !row.reasoning.details.open &&
+              entry.reasoningCursor && entry.reasoningCursor === previous.reasoningCursor;
+            if (!extending || entry.reasoning!.includes("\n", previous.reasoning!.length)) {
+              syncReasoning(row, showReasoning);
+            }
+          }
           return;
         }
       }

@@ -97,13 +97,14 @@ export function reasoningBlock(
   function update() {
     const {reasoning, streaming} = row.entry;
     if (details.open) {
-      sep.hidden = true;
       (body ??= expand()).update();
     } else {
       release();
       const line = reasoningPreview(reasoning!, streaming);
-      if (line !== preview.textContent) preview.textContent = line;
-      sep.hidden = !line;
+      if (line !== preview.textContent) {
+        preview.textContent = line;
+        sep.hidden = !line;
+      }
     }
     details.classList.toggle("is-streaming", Boolean(streaming));
   }

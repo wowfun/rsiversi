@@ -3479,7 +3479,7 @@ await controller.selectSession("sess_a");
 
 const {ModelLiveDecoder} = await import('/document/assets/models/model-live.js');
 Object.assign(window.__E2E__, {
-  textStream() {
+  textStream(kind = "text") {
     const decoder = new ModelLiveDecoder();
     let source = "", events = 0, cursor;
     return text => {
@@ -3491,12 +3491,13 @@ Object.assign(window.__E2E__, {
         cursor = undefined;
       }
       if (!text) return;
-      cursor = decoder.push({
+      const snapshot = decoder.push({
         session_id:"sess_a",turn_id:"turn",effect_id:"reply",purpose:"conversation",
         revision:events+1,after_seq:events ? undefined : 0,offset:events,count:1,index:0,
         events:events+1,encoded_bytes:128+text.length*4,status:{state:"streaming"},
-        records:[{k:"text",i:0,t0:events,s:[text.slice(source.length)]}],
-      }).textCursor;
+        records:[{k:kind,i:0,t0:events,s:[text.slice(source.length)]}],
+      });
+      cursor = kind === "text" ? snapshot.textCursor : snapshot.reasoningCursor;
       events++;
       source = text;
       return cursor;
@@ -21636,7 +21637,7 @@ async function checkTrajectoryWindow(page) {
   assert(await records.count() < 100);
   const previews = await page.evaluate(() => {
     const {controller, textStream} = window.__E2E__;
-    const reply = textStream(), thinking = textStream();
+    const reply = textStream(), thinking = textStream("reasoning");
     controller.store.setState(s => ({...s,entries:[]}));
     const preview = (text, reasoning) => {
       controller.store.setState(s => ({...s, liveEntries:[{
@@ -21687,7 +21688,28 @@ async function checkLiveReasoning(page, locale, touch) {
   try {
     await update(" \n");
     assert.equal(await details.count(),0);
-    await update("**Checking notes**");
+    const samples = await page.evaluate(() => {
+      const {controller,textStream} = window.__E2E__;
+      const cursor = textStream("reasoning");
+      function append(reasoning) {
+        controller.store.setState(s => ({...s,liveEntries:[{
+          ...s.liveEntries[0], reasoning, reasoningCursor:cursor(reasoning),
+        }]}));
+      }
+      append("**Checking");
+      const header = document.querySelector('[data-entry-id=draft] .rsi-reasoning summary');
+      const observer = new MutationObserver(() => {});
+      observer.observe(header,{subtree:true,attributes:true,characterData:true,childList:true});
+      append("**Checking notes**");
+      const pending = observer.takeRecords().length;
+      observer.disconnect();
+      append("**Checking notes**\nMore");
+      const line = header.innerText;
+      append("Correction");
+      return {pending,line};
+    });
+    assert.equal(samples.pending,0,"a partial line must leave the closed reasoning header alone");
+    assert.match(samples.line,/Checking notes/);
     assert.equal(await details.count(),1,"streaming reasoning must be available");
     assert.equal(await summary.innerText(),locale === "en" ? "Think" : "思考");
     assert.equal(await body.count(),0);
