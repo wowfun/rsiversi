@@ -2431,8 +2431,9 @@ frequency, date/clock controls, interval stepper, time zone), delivery history
 records, and a sticky `Discard`/`Cancel` + `Save` footer. On compact screens
 the 48px navigation strip keeps the drawer toggle and Back to conversation
 above the scrolling catalog and any adjacent detail. Both controls stay reachable as filters and
-recommendations scroll. Closing the drawer restores its toggle and keeps
-the current filter and search. On coarse pointers, the header controls,
+recommendations scroll. Keep the detail bar's keyboard focus ring inside
+its controls at the top edge. Closing the drawer restores its toggle and
+keeps the current filter and search. On coarse pointers, the header controls,
 filters, search, clear, detail close, actions menus and editor picker buttons
 each have at least 44 CSS pixels of touch area in both dimensions. The
 new-task button and its options own adjacent targets. Rule labels wrap
@@ -2519,7 +2520,8 @@ The visible pane shows connection status and Retry, including on narrow
 screens. A retry dismisses any pending delete confirmation. Only current
 catalogs enable mutations or checking the outcome of a lost creation
 receipt. Reconnection never replays a mutation. While a request is pending,
-only that reminder's mutations are disabled. Task edits and execution
+only that reminder's mutations are disabled. Pause and Resume stay focusable
+during their own request and ignore repeated activation. Task edits and execution
 updates leave unrelated list controls and the catalog's loading state
 untouched. Leaving the workspace retires its controls.
 New opens the workspace’s blank conversation and appends an editable
@@ -2593,7 +2595,9 @@ available, unless the user moved focus. That action clears the query,
 selects All and focuses Search. Reopening manual setup restores the
 draft until the operator saves or cancels it.
 Confirming deletion sends the request before returning focus from the
-prompt to the actions button. The task remains visible until
+prompt to the actions button. Keep the task's fields disabled until the
+request fails or the task disappears, including after switching rows.
+The task remains visible until
 the Host confirms its removal through the change receipt or the catalog.
 Either result retires the deleted task immediately. Search receives focus
 when the deleted detail held it. A pending or failed request cannot close

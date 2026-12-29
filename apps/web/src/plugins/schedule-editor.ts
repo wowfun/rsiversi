@@ -332,7 +332,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   actions.append(discard,save);
   form.append(fields,notice,actions);
   let draft=source.draft;
-  let available=true;
+  let availability:"ready"|"blocked"|"deleting"="ready";
   let check:HTMLButtonElement|undefined;
   if (draft?.failure?.checkTasks) {
     notice.tabIndex=-1;
@@ -376,6 +376,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     refresh();
   }
   function refresh(current=edited) {
+    const available=availability==="ready";
     const busy=!!draft?.saving;
     const retry=draft?.retry;
     const unavailable=current.target!=="linked" && workspaceField?.folder.selectedOptions[0]?.disabled;
@@ -396,7 +397,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     }
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
       (current.target==="linked" ? !current.session : !linked && !current.workspace || !!needsDestination);
-    fields.toggleAttribute("disabled",busy || !!retry);
+    fields.toggleAttribute("disabled",busy || !!retry || availability==="deleting");
     const label=t(newer?"schedule.reviewChanges":retry?"tasks.retry":entry?"schedule.saveChanges":"schedule.save");
     if (save.textContent!==label) save.textContent=label;
     const locked=busy || !!entry && !draft;
@@ -466,6 +467,6 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       target.focus();
     },
     refreshWorkspaces(){if (workspaceField) {workspaceField.refresh();refresh();}},
-    setAvailable(allowed:boolean){if (allowed!==available) {available=allowed;refresh();}},
+    setAvailability(next:typeof availability){if (next!==availability) {availability=next;refresh();}},
     dispose(){workspaceField?.dispose();form.remove();}};
 }

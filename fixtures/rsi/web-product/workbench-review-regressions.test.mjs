@@ -26371,6 +26371,19 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await deletedTask.isVisible(),"a pending deletion must retain the last confirmed view");
     assert(await action("reminder-actions").evaluate(button=>button===document.activeElement),
       "a pending deletion returns focus to the actions button");
+    await page.locator("#rsi-task-rules-tab").click();
+    assert(await field("title").isDisabled(),"a pending deletion cannot accept edits it would discard");
+    await other.click();
+    assert(await field("task").isEditable());
+    await row.click();
+    assert(await field("task").isDisabled());
+    await page.evaluate(()=>window.releaseWorkspaceSave("Delete failed"));
+    await page.getByText("Delete failed",{exact:true}).waitFor();
+    assert(await field("task").isEditable());
+    await action("reminder-actions").click();
+    await action("delete-reminder").click();
+    await page.evaluate(()=>{window.holdWorkspaceSave=true;});
+    await action("confirm-delete-reminder").click();
     await page.evaluate(()=>window.releaseWorkspaceSave());
     assert.equal(await deletedTask.count(),0,"a durable Workspace delete must retire the row before the catalog catches up");
     assert.equal(await page.evaluate(()=>window.replayWorkspaceCatalog()),0,"the deletion echo must not rewrite the panel");
@@ -26380,7 +26393,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_a").schedule?.id),
       "linked-live","workspace activity cannot clear a newer reminder on another Session");
     const changes=await page.evaluate(()=>window.workspaceChanges);
-    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",3],["delete",4]]);
+    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",3],["delete",4],["delete",4]]);
     assert.deepEqual(changes[2],changes[3]);
     assert.equal(changes[1].patch.rule.day,27);
     assert.equal(changes[2].patch.rule.kind,"rrule");
@@ -26409,6 +26422,20 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await moved.click();
     await query.fill("");
     const revisions=await page.evaluate(()=>window.workspaceChanges.length);
+    const toggle=action("toggle-reminder");
+    await page.evaluate(()=>{window.holdWorkspaceSave=true;});
+    await page.locator("#rsi-task-rules-tab").focus();
+    await page.keyboard.press("Tab");
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+    await page.keyboard.press("Enter");
+    assert(await toggle.isDisabled());
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(()=>window.workspaceChanges.length),revisions+1);
+    await page.evaluate(()=>window.releaseWorkspaceSave("Pause failed"));
+    await page.getByText("Pause failed",{exact:true}).waitFor();
+    assert(await toggle.isEnabled());
+    assert(await toggle.evaluate(el=>el===document.activeElement));
     await field("title").fill("Review locally");
     await page.evaluate(()=>window.retargetWorkspaceTask("new_once"));
     const review=action("review-reminder-changes");
@@ -26424,7 +26451,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await field("delivery").inputValue(),"new","undoing the last edit restores the latest revision");
     assert(await field("title").evaluate(el=>el===document.activeElement));
     assert(await action("save-reminder").isDisabled());
-    assert.equal(await page.evaluate(()=>window.workspaceChanges.length),revisions,"review and undo are local");
+    assert.equal(await page.evaluate(()=>window.workspaceChanges.length),revisions+1,"review and undo are local");
     await field("frequency").selectOption("weekly");
     for (const day of await editor.locator(".rsi-rule-week button").all()) {
       if (await day.getAttribute("aria-pressed")==="false") await day.click();

@@ -11886,6 +11886,7 @@ button.rsi-history-notice { cursor: pointer; }
   padding: 0 16px;
   border-bottom: 0.5px solid var(--rsi-border-l2);
 }
+.rsi-schedule-detail-bar button:focus-visible { outline-offset: -3px; }
 .rsi-schedule-detail-tabs {
   display: inline-flex;
   align-items: stretch;
@@ -11938,6 +11939,9 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-schedule-detail-actions button:hover {
   background: var(--rsi-hover-bg);
   color: var(--rsi-text);
+}
+.rsi-schedule-detail-actions [aria-disabled="true"] {
+  cursor: progress;
 }
 .rsi-schedule-detail-body {
   flex: 1 1 auto;

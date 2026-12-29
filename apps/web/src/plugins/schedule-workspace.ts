@@ -299,7 +299,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   let failure = "";
   type Row = ReturnType<typeof makeRow>;
   let selected: Row | null = null;
-  const pending = new Set<string>();
+  type TaskAction = "delete" | "run" | "toggle";
+  const pending = new Map<string, TaskAction>();
   let clearing = false;
   let canClear = false;
   let clearDialog: HTMLDialogElement | undefined;
@@ -492,18 +493,23 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     actionsMenu.trigger.toggleAttribute("hidden",!selected || !confirming.hidden);
     if(!selected) {
       toggle.toggleAttribute("hidden",true);
-      editor?.setAvailable(canArchive && ready);
+      editor?.setAvailability(canArchive && ready ? "ready" : "blocked");
       return;
     }
     const {group, executing, rule, archived, workspace} = selected.entry;
     const unavailable=workspace && !workspaces.some(item=>item.id===workspace.workspace_id);
-    const busy = !ready || pending.has(selected.key) || (clearing && rule.consumed) ||
+    const action = pending.get(selected.key);
+    const busy = !ready || !!action || (clearing && rule.consumed) ||
       (executing && !!rule.new_session_interval_secs);
     session.toggleAttribute("disabled",archived);
-    editor?.setAvailable(canArchive && !busy && !workspace?.pending);
+    editor?.setAvailability(action==="delete" ? "deleting" : canArchive && !busy && !workspace?.pending ? "ready" : "blocked");
     const held=busy || drafts.has(selected.key);
     toggle.toggleAttribute("hidden",!canArchive || rule.consumed);
-    toggle.toggleAttribute("disabled",held || !!workspace?.pending || !rule.active && (!!group?.exhausted || !!unavailable));
+    // Native disabling would drop focus on the button that started this request.
+    const toggling=action==="toggle";
+    const heldToggle=toggling ? "true" : null;
+    if (toggle.ariaDisabled!==heldToggle) toggle.ariaDisabled=heldToggle;
+    toggle.toggleAttribute("disabled",!toggling && (held || !!workspace?.pending || !rule.active && (!!group?.exhausted || !!unavailable)));
     const label = t(rule.active ? "schedule.pause" : "schedule.resume");
     if (toggle.textContent !== label) toggle.textContent = label;
     let runDisabled=held || executing || !!unavailable || archivedTarget(selected.entry);
@@ -809,10 +815,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       });
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  async function mutate(action: "delete" | "run" | "toggle") {
+  async function mutate(action: TaskAction) {
     if (!selected || !ready || pending.has(selected.key)) return;
     const {key, entry} = selected;
-    pending.add(key);
+    pending.set(key,action);
     syncActions();
     try {
       if(entry.workspace) {
