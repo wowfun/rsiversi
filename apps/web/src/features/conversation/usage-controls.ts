@@ -116,7 +116,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
   let opener: HTMLButtonElement | undefined;
   popup.addEventListener("beforetoggle", event => {
     if ((event as ToggleEvent).newState === "closed") {
-      opener?.parentElement?.removeAttribute("data-usage-active");
+      opener?.closest(".rsi-entry-actions")?.removeAttribute("data-usage-active");
       opener?.setAttribute("aria-expanded", "false");
       opener = undefined;
       popup.replaceChildren();
@@ -239,7 +239,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
       popup.replaceChildren(heading, close, details);
       popup.setAttribute("aria-label", title);
       opener = button;
-      button.parentElement?.setAttribute("data-usage-active", "");
+      button.closest(".rsi-entry-actions")?.setAttribute("data-usage-active", "");
       button.setAttribute("aria-expanded", "true");
     };
     return button;
@@ -341,14 +341,24 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
 
   return {
     dock, popup, release,
-    turnButton(tokens: TokenCounts, turnNumber: number) {
-      const source = {turnNumber, tokens};
+    appendTurnControls(actions: Element, turn: {sessionNumber:number; tokens?:TokenCounts}, comparison?: HTMLButtonElement) {
+      if (!turn.tokens && !comparison) return;
+      const end = actions.querySelector(":scope > time, :scope > .rsi-entry-readings");
+      if (comparison) actions.insertBefore(comparison, end);
+      if (!turn.tokens) return;
+      const source = {turnNumber:turn.sessionNumber, tokens:turn.tokens};
       const button = readingButton(source);
       button.className = "rsi-message-action";
       button.dataset.action = "turn-usage";
       button.dataset.messageAction = "tokens";
-      updateReading(button, source, tokenLabel(tokens));
-      return button;
+      updateReading(button, source, tokenLabel(turn.tokens));
+      if (!end) actions.append(button);
+      else if (end.tagName === "TIME") {
+        const pair = doc.createElement("span");
+        pair.className = "rsi-entry-readings";
+        end.replaceWith(pair);
+        pair.append(button, end);
+      } else end.prepend(button);
     },
     update(id: string | null, data: SessionMetrics | null, nextMode: PerformanceUsageMode) {
       const next = data?.sessionId === id ? data : null;

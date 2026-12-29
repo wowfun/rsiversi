@@ -5117,7 +5117,7 @@ rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md
   }
 }
 @media (pointer: coarse) {
-  .rsi-entry-assistant > .rsi-entry-actions { margin-inline: -10px 0; }
+  .rsi-entry-assistant > .rsi-entry-actions { margin-inline: -10px -16px; }
   .rsi-entry-actions { row-gap: 16px; }
   .rsi-message-action {
     box-sizing: border-box;

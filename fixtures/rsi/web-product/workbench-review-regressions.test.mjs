@@ -20976,6 +20976,39 @@ async function checkUsageControls(context, origin, locale) {
     await nextTurn(5);
     assert.equal(await popup.locator("dd").first().textContent(), "120", "a completed Turn keeps its exact total");
     await page.keyboard.press("Escape");
+    const reply = page.locator('[data-entry-id="assistant-two/a"]');
+    await page.evaluate(() => window.__E2E__.controller.store.setState(state => {
+      const entries = [...state.entries];
+      const last = entries.pop();
+      entries.push({id:"work",role:"tool",turnId:"two",factSeq:14,toolName:"bash",text:""},
+        {...last, timestampMs:new Date().setHours(10,20,0,0)});
+      return {...state,entries};
+    }));
+    const stamp = reply.locator('.rsi-entry-actions time');
+    await reply.locator('.rsi-turn-changes').waitFor();
+    for (const width of [360,390]) {
+      await page.setViewportSize({width,height:844});
+      await turn.scrollIntoViewIfNeeded();
+      if (touch) await checkMessageTargets(reply);
+      const clock = await stamp.boundingBox();
+      const button = await turn.boundingBox();
+      assert(Math.abs(clock.y + clock.height / 2 - button.y - button.height / 2) <= 1,
+        "the clock wraps with the token count");
+    }
+    await page.evaluate(() => {
+      const slots = window.__E2E__.slots.forGeneration("timestamp@1", "timestamp");
+      slots.register({slot:"conversation.chat.turnTail",id:"clock",order:0,render(host) {
+        const time = document.createElement("time");
+        time.textContent = "UTC 08:00";
+        host.append(time);
+      }});
+    });
+    await mode("compact");
+    await mode("detailed");
+    assert.deepEqual(await stamp.allTextContents(),["UTC 08:00","10:20"]);
+    assert.equal(await reply.locator(".rsi-turn-changes").count(),1);
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration("timestamp@1"));
+
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
       ...s, entries: [
         ...Array.from({length:150}, (_,i) => [

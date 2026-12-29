@@ -446,7 +446,9 @@ trailing edge. The optional Trajectory shortcut precedes them. It follows
 the row's visibility on both user and assistant messages.
 The first reply action glyph lines up with the response text in both
 main and side conversations. Settled replies show their time after the
-message actions. Messages without a source time omit the clock.
+message actions. Keep the Turn usage control with the clock when they
+fit together on a line. A time displayed by an extension stays with its
+action. Messages without a source time omit the clock.
 In the device's time zone, today's messages
 show hours and minutes, older dates include the month and day, and dates from
 another year include the year. A single local midnight refresh updates
@@ -3074,8 +3076,7 @@ or pane retires. Opening a local process step exposes its context and system
 prompt controls. Only opening a control reads that record from the side
 Session. Inherited rows never read from the side Session. The breakdown stays focusable when the side pane fills the
 window. Keep the token count visible in the shorter side action row.
-Wrap the count and timestamp together when they fit on a line. Touch targets
-on task notifications include the card's border.
+Touch targets on task notifications include the card's border.
 Loading older history can complete an earlier partial Turn.
 A side conversation opens at the latest message, including when its
 history loaded in a background tab. While reading at the end, changes

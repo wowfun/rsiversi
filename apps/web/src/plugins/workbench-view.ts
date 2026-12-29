@@ -3440,16 +3440,16 @@ export function mountWorkbenchApp(
         tails.delete(actions);
         return;
       }
-      const clock = actions.querySelector("time");
-      if (tail.tokens) actions.insertBefore(statistics.turnButton(tail.tokens, tail.sessionNumber), clock);
-      if (tail.compare) {
-        const button = messageAction("file-diff", t("review.turnFiles", {turn:tail.sessionNumber}), () => openComparison(tail.turnId));
-        button.classList.add("rsi-turn-changes");
-        button.dataset.turnId = tail.turnId;
-        button.append(doc.createElement("span"));
-        actions.insertBefore(button, clock);
-        updateTurnComparison(button, state);
+      const comparison = tail.compare
+        ? messageAction("file-diff", t("review.turnFiles", {turn:tail.sessionNumber}), () => openComparison(tail.turnId))
+        : undefined;
+      if (comparison) {
+        comparison.classList.add("rsi-turn-changes");
+        comparison.dataset.turnId = tail.turnId;
+        comparison.append(doc.createElement("span"));
       }
+      statistics.appendTurnControls(actions, tail, comparison);
+      if (comparison) updateTurnComparison(comparison, state);
       tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan, edits,schedules});
       return deliveries;
     }
