@@ -332,8 +332,12 @@ publishes loaded history only after the reply. Browsing the directory,
 moving focus or cancelling a pointer gesture starts no history request.
 Changing the selection aborts the read and discards late replies.
 Display converts each row directly to an entry, using the human message ID only
-to reconcile the corresponding optimistic send. A fork lookup that needs
-only the terminal Turn and pagination cursor creates no display entries.
+to reconcile the corresponding optimistic send. Unmounting that local echo
+releases its article. An abandoned live reply also leaves the Chat row
+cache, including when the reader has switched to Trajectory. A live reply
+and its matching settlement still share one article and disclosure state.
+A fork lookup that needs only the terminal Turn and pagination cursor
+creates no display entries.
 The local transcript publishes immutable snapshots. Beyond 128 rows, appends
 reuse completed pages and replace only the tail. Loading older history and
 editing a rating or optimistic row preserve unaffected pages. Chat can skip an

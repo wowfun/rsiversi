@@ -21778,6 +21778,30 @@ async function checkLiveReasoning(page, locale, touch) {
   const preview = summary.locator('.rsi-reasoning-preview');
   const body = details.locator('.rsi-reasoning-body');
   try {
+    const retired = await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      const prompt = {id:"optimistic-submit",role:"user",text:"Review the result"};
+      const reply = {id:"draft",turnId:"test-reasoning",role:"assistant",streaming:true,
+        text:"In progress",reasoning:"First attempt"};
+      const publish = (entries,liveEntries) => store.setState(s => ({
+        ...s,viewMode:"chat",entries,liveEntries,activeSessionRunning:liveEntries.length > 0,
+      }));
+      const find = entry => document.querySelector('[data-entry-id="'+entry.id+'"]');
+      publish([prompt],[]);
+      const pending = find(prompt);
+      publish([],[]);
+      publish([prompt],[]);
+      const retried = find(prompt);
+      publish([],[reply]);
+      const draft = find(reply);
+      draft.querySelector(".rsi-reasoning").open = true;
+      publish([],[]);
+      publish([],[{...reply,reasoning:"New attempt"}]);
+      const next = find(reply);
+      return {echo:!!pending && !!retried && pending !== retried,reply:draft !== next,
+        expanded:next.querySelector(".rsi-reasoning").open};
+    });
+    assert.deepEqual(retired,{echo:true,reply:true,expanded:false},"withdrawn rows cannot reopen on a retry");
     await update(" \n");
     assert.equal(await details.count(),0);
     const samples = await page.evaluate(() => {
@@ -21835,6 +21859,16 @@ async function checkLiveReasoning(page, locale, touch) {
     const group = page.locator('#rsi-conversation-transcript [data-action="toggle-step-fold"]');
     assert.equal(await group.innerText(),locale === "en" ? "Analysis" : "分析过程");
     assert.equal(await summary.innerText(),locale === "en" ? "Think" : "思考");
+    await update("**Verifying**\nWaiting for the reply.");
+    await page.locator("#rsi-tab-trajectory").click();
+    await summary.waitFor({state:"detached"});
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s, activeSessionRunning:false, liveEntries:[],
+      entries:[{...s.liveEntries[0],streaming:false,factSeq:1}],
+    })));
+    await page.locator("#rsi-tab-chat").click();
+    assert(await control.evaluate(el => el.isConnected && el.parentElement.open),
+      "settlement while reading Trajectory must preserve the open reasoning disclosure");
     const annotated = "**Settled**\nA finding[^1].\n\n[^1]: [Source][ref]\n\n[ref]: https://example.invalid/evidence";
     await update(annotated);
     await update(annotated,true);

@@ -3610,6 +3610,9 @@ export function mountWorkbenchApp(
               if (controller.store.getSnapshot().viewMode === "chat") userTextRenderer.forget(row.entry);
             }
             releaseMessage(row);
+            if (ownHistory && row.entry.role === "user" && row.entry.factSeq === undefined) {
+              reconciledEntries.delete(row.entry.id);
+            }
           }
         }
         if (reconciledEntries.size <= MAX_RETAINED_ROWS) return;
@@ -3765,8 +3768,11 @@ export function mountWorkbenchApp(
             root.removeAttribute("aria-label");
           }
         }
+        const priorLive = liveSource;
+        const retained = !historyChanged && priorLive === live
+          && (mode === "chat" || modelRequests === state.modelRequests);
+        liveSource = live;
         if (mode === "trajectory") {
-          const retained = !historyChanged && modelRequests === state.modelRequests && liveSource === live;
           if (!retained) {
             previousFoldRev = foldRevision;
             activeQuery = query;
@@ -3774,27 +3780,23 @@ export function mountWorkbenchApp(
             previous = entries;
             root.classList.remove("rsi-compact-work");
             historyItems = trajectory!.project(flatEntries(entries),!ownHistory,running,query,live);
+            if (replies.length) replies = [];
           }
-          liveSource = live;
           if (ownHistory) trajectory!.sync(!!inheritedHistory);
-          if (!retained) virtualList.update(historyItems,mode,layoutOpts);
-          else if (layoutOpts?.anchor) virtualList.restoreMountedAnchor(layoutOpts.anchor);
-          return historyItems.length;
-        }
-        if (historyChanged) {
+        } else if (historyChanged) {
           previousFoldRev = foldRevision;
           activeQuery = query;
           let projected = entries;
           if (pending) for (const entry of live!) if (entry.intentSeq !== undefined) projected = appendEntry(projected, entry);
           historyItems = projectItems(projected);
           previous = entries;
-        } else if (live === liveSource) {
+        }
+        if (retained) {
           // Loading inherited history can move the unchanged local rows.
           if (layoutOpts?.anchor) virtualList.restoreMountedAnchor(layoutOpts.anchor);
           return historyItems.length + replies.length;
         }
-        if (live && (live !== liveSource || modeChanged)) {
-          liveSource = live;
+        if (mode === "chat" && live && (live !== priorLive || modeChanged)) {
           const shown = pending ? live.filter(entry => entry.intentSeq === undefined) : live;
           replies = shown.map(entry => ({
             kind:"entry", key:entry.id, entry, turnNumber:0, showReasoning:true,
@@ -3802,6 +3804,22 @@ export function mountWorkbenchApp(
         }
         const items = replies.length ? historyItems.concat(replies) : historyItems;
         virtualList.update(items, mode, layoutOpts);
+        // A settlement appends the same ID, even when Chat is off screen.
+        if (live && priorLive?.length && priorLive !== live) {
+          const last = entries.at(-1)?.id;
+          let remaining: Set<string> | undefined;
+          for (let i = 0; i < priorLive.length; i++) {
+            const {id} = priorLive[i]!;
+            if (id === last || id === live[i]?.id) continue;
+            const row = reconciledEntries.get(id);
+            if (!row?.entry.streaming || row.el.parentNode) continue;
+            if (live.length && !remaining) {
+              remaining = new Set();
+              for (const entry of live) remaining.add(entry.id);
+            }
+            if (!remaining?.has(id)) reconciledEntries.delete(id);
+          }
+        }
         return items.length;
       },
       releaseSession() {
