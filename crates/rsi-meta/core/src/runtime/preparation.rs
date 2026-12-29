@@ -416,16 +416,26 @@ fn validate_requirements(
         retained_bytes += key.len() + contract.len() + size_of::<ContractVersion>();
     }
     let mut contracts = BTreeSet::new();
-    for requirement in local {
+    for (index, requirement) in local.iter().enumerate() {
         let key = requirement.key;
         if rsi_counters::observe!(Budgets, key.len() > maximum) {
             return Err(MetaError::InvalidInput(
                 "prepared Local contract identifier exceeds the configured byte limit".to_owned(),
             ));
         }
-        if local.len() > 1
-            && rsi_counters::observe!(Verification, !contracts.insert(requirement.contract))
-        {
+        // Short declarations need at most 28 marker comparisons and no scratch tree.
+        let duplicate = if local.len() <= 8 {
+            index != 0
+                && rsi_counters::observe!(
+                    Verification,
+                    local[..index]
+                        .iter()
+                        .any(|prior| prior.contract == requirement.contract),
+                )
+        } else {
+            rsi_counters::observe!(Verification, !contracts.insert(requirement.contract))
+        };
+        if duplicate {
             return Err(MetaError::InvalidInput(format!(
                 "prepared activation requires Local contract {key} more than once",
             )));

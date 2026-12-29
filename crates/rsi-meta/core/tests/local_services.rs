@@ -78,6 +78,54 @@ async fn local_and_portable_requirements_share_one_capacity_limit() {
 }
 
 #[tokio::test]
+async fn duplicate_local_marker_precedes_a_later_oversized_key() {
+    struct Oversized;
+    impl LocalContract for Oversized {
+        const KEY: &'static str = "test.oversized";
+        type Service = ();
+    }
+
+    #[derive(Debug)]
+    struct Repeated(usize);
+    #[async_trait]
+    impl PluginFactory for Repeated {
+        fn prepare(&self, _: &Value) -> Result<PreparedActivation> {
+            let mut prepared = PreparedActivation::unchanged()
+                .requiring_local::<CounterContract>()
+                .requiring_local::<CounterContract>();
+            for _ in 0..self.0 {
+                prepared = prepared.requiring_local::<Oversized>();
+            }
+            Ok(prepared)
+        }
+
+        async fn activate(&self, _: ActivationPlan) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    let mut limits = rsi_meta::RuntimeLimits::default();
+    limits.payloads.maximum_identifier_bytes = CounterContract::KEY.len();
+    let runtime = Runtime::new(limits).unwrap();
+    for tail in [1, 6, 7, 32] {
+        let error = runtime
+            .prepare(resolved(Arc::new(Repeated(tail))), Value::Null)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            rsi_meta::MetaError::InvalidInput(
+                "prepared activation requires Local contract test.counter more than once".into()
+            )
+        );
+        let usage = runtime.resource_snapshot();
+        assert_eq!(usage.fibers.current, 0);
+        assert_eq!(usage.dependency_edges.current, 0);
+        assert_eq!(usage.retained_plugin_bytes.current, 0);
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn pending_attempt_tracks_both_requirement_kinds_until_disposal() {
     use rsi_meta::PendingReason::{MissingLocal, MissingService};
 

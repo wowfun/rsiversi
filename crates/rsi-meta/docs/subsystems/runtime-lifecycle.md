@@ -69,7 +69,10 @@ when it compares equal to the input. Preparation has no generation Context and
 cannot read the services whose requirements it is deciding. It selects exact
 requirements and at most one opaque `Send + 'static` state value. Configuration
 and requirements are immutable after preparation. Each attempt owns its
-requirements. On initial registration, the Runtime indexes dependents directly
+requirements. Portable keys and Local marker types must be unique within
+their respective declarations. The first invalid declaration in each lane
+determines its diagnostic. Distinct Local types may share a catalog key.
+On initial registration, the Runtime indexes dependents directly
 from those requirements in the same registry revision as the new Fiber.
 An unapplied `PreparedPlugin` retains its pessimistic Fiber and attempt
 reservations until consumed or dropped. Shutdown cannot report zero resources
