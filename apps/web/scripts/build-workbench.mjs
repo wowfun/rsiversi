@@ -168,6 +168,75 @@ function collectOutputs(files, outputs) {
   }
 }
 
+// Static dependencies ship in the shell. A lazy module links to their exports
+// through a build-time re-export, so esbuild also maps the final import columns.
+async function linkShell(build, files, outputs, entry) {
+  const shell = new Set([entry]);
+  for (const path of shell) {
+    for (const dependency of outputs[path].imports) {
+      if (dependency.kind === "import-statement" && dependency.path.startsWith("assets/chunks/")) {
+        shell.add(dependency.path);
+      }
+    }
+  }
+  if (shell.size === 1) return;
+
+  const entryLines = [`export * from "./${entry}";`];
+  const bindings = new Map();
+  for (const path of shell) {
+    if (path === entry) continue;
+    const exports = outputs[path].exports;
+    const prefix = `_${bindings.size}_`;
+    const expose = exports.map(name => `${name} as ${prefix}${name}`);
+    const consume = exports.map(name => `export {${prefix}${name} as ${name}} from "../workbench.js";`);
+    entryLines.push(`export {${expose.join(",")}} from "./${path}";`);
+    bindings.set(path, consume.join("\n"));
+  }
+
+  const lazy = Object.keys(outputs).filter(path =>
+    path.endsWith(".js") && !shell.has(path) &&
+    outputs[path].imports.some(dependency => bindings.has(dependency.path)));
+  const linked = await build({
+    absWorkingDir: webDir, outdir: "assets",
+    entryPoints: [
+      { in: "shell-entry.js", out: "workbench" },
+      ...lazy.map(path => ({ in: path, out: path.slice("assets/".length, -3) })),
+    ],
+    format: "esm", bundle: true, minify: true, charset: "utf8", sourcemap: "external", write: false,
+    plugins: [{
+      name: "link-workbench",
+      setup(plugin) {
+        plugin.onResolve({filter: /.*/}, ({kind, path, importer, namespace}) => {
+          if (kind === "entry-point") {
+            const name = posix.normalize(path);
+            return {path: name, namespace: name === "shell-entry.js" ? "shell" : "lazy"};
+          }
+          // A lazy view is loaded by the already running shell. Unused bindings have no effect.
+          if (namespace === "bindings") return {path, external: true, sideEffects: false};
+          const target = posix.join(posix.dirname(importer), path);
+          if (namespace === "lazy" && bindings.has(target)) return {path: target, namespace: "bindings"};
+          if (namespace === "shell") {
+            if (shell.has(target)) return {path: target, namespace};
+            if (target.startsWith("assets/chunks/")) path = "./" + posix.relative("assets", target);
+          }
+          return {path, external: true};
+        });
+        plugin.onLoad({filter: /.*/}, ({path, namespace}) => {
+          if (namespace === "bindings") return {contents: bindings.get(path)};
+          if (path === "shell-entry.js") return {contents: entryLines.join("\n")};
+          const map = files.get(path + ".map").toString("base64");
+          return {contents: files.get(path) + "//# sourceMappingURL=data:application/json;base64," + map};
+        });
+      },
+    }],
+  });
+  for (const path of bindings.keys()) {
+    files.delete(path);
+    files.delete(path + ".map");
+  }
+  collectOutputs(files, linked.outputFiles);
+}
+
 function linkSourceMaps(files) {
   for (const [path, bytes] of files) {
     if (!path.endsWith(".js.map") && !path.endsWith(".css.map")) continue;
@@ -202,7 +271,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   const workers = await build({
     absWorkingDir: webDir, entryPoints: ["viewers/preview-xls.js", "viewers/preview-layout.js", "workers/chat-import.js"],
     entryNames: "[name]", outdir: "assets",
-    bundle: true, minify: true, sourcemap: "external", format: "iife", write: false,
+    bundle: true, minify: true, charset: "utf8", sourcemap: "external", format: "iife", write: false,
   });
   collectOutputs(files, workers.outputFiles);
   files.set("assets/chat-import-LICENSE.txt", await readFile(join(webDir, "node_modules/unzipit/LICENSE.md")));
@@ -227,6 +296,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       chunkNames: "chunks/[name]-[hash]",
       bundle: true,
       minify: true,
+      charset: "utf8",
       metafile: true,
       define: { "__RSI_RELEASE_BUNDLE__": "true", "__RSI_PREVIEW_FRAME__": "false" },
       sourcemap: "external",
@@ -235,144 +305,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
     });
     entryRelPath = "assets/workbench.js";
     collectOutputs(files, output.outputFiles);
-    const outputs = output.metafile?.outputs ?? {};
-    const shellChunks = [];
-    const shellSet = new Set();
-    const collectStaticShell = relPath => {
-      const meta = outputs[relPath];
-      if (!meta) return;
-      for (const imp of meta.imports) {
-        if (
-          imp.kind === "import-statement" &&
-          imp.path.startsWith("assets/chunks/") &&
-          !shellSet.has(imp.path)
-        ) {
-          shellSet.add(imp.path);
-          collectStaticShell(imp.path);
-          shellChunks.push(imp.path);
-        }
-      }
-    };
-    collectStaticShell("assets/workbench.js");
-
-    if (shellChunks.length > 0) {
-      const aliasByChunk = new Map();
-      const entryLines = ['export * from "./assets/workbench.js";'];
-      shellChunks.forEach((chunkPath, idx) => {
-        const base = chunkPath.slice("assets/chunks/".length);
-        const exportsList = outputs[chunkPath]?.exports ?? [];
-        const map = new Map();
-        const specs = [];
-        for (const exp of exportsList) {
-          const alias = `_s${idx}_${exp}`;
-          map.set(exp, alias);
-          specs.push(`${exp} as ${alias}`);
-        }
-        aliasByChunk.set(base, map);
-        if (specs.length > 0) {
-          entryLines.push(`export { ${specs.join(", ")} } from "./${chunkPath}";`);
-        } else {
-          entryLines.push(`import "./${chunkPath}";`);
-        }
-      });
-
-      const merged = await build({
-        absWorkingDir: webDir,
-        stdin: {
-          contents: entryLines.join("\n"),
-          resolveDir: webDir,
-          sourcefile: "__workbench_shell_entry__.js",
-          loader: "js",
-        },
-        outfile: "assets/workbench.js",
-        format: "esm",
-        bundle: true,
-        minify: true,
-        sourcemap: "external",
-        write: false,
-        plugins: [
-          {
-            name: "absorb-shell-chunks",
-            setup(pb) {
-              pb.onResolve({ filter: /.*/ }, args => {
-                if (args.kind === "entry-point") return null;
-                if (args.path.endsWith(".woff2")) return { path: args.path, external: true };
-                const importerDir =
-                  args.namespace === "shell-mem" ? posix.dirname(args.importer) : ".";
-                const rel = posix.normalize(posix.join(importerDir, args.path));
-                if (rel === "assets/workbench.js" || shellSet.has(rel)) {
-                  return { path: rel, namespace: "shell-mem" };
-                }
-                if (rel.startsWith("assets/chunks/")) {
-                  return {
-                    path: "./chunks/" + rel.slice("assets/chunks/".length),
-                    external: true,
-                  };
-                }
-                return { path: args.path, external: true };
-              });
-              pb.onLoad({ filter: /.*/, namespace: "shell-mem" }, args => {
-                let code = files.get(args.path).toString("utf8");
-                const mapBytes = files.get(`${args.path}.map`);
-                if (mapBytes) {
-                  code += `//# sourceMappingURL=data:application/json;base64,${mapBytes.toString("base64")}\n`;
-                }
-                return { contents: code, loader: "js" };
-              });
-            },
-          },
-        ],
-      });
-
-      for (const chunkPath of shellSet) {
-        files.delete(chunkPath);
-        files.delete(`${chunkPath}.map`);
-      }
-      collectOutputs(files, merged.outputFiles);
-
-      for (const [relPath, buf] of files) {
-        if (!relPath.startsWith("assets/chunks/") || !relPath.endsWith(".js")) continue;
-        let code = buf.toString("utf8");
-        let touched = false;
-        const importedSpecs = [];
-        code = code.replace(
-          /(import|export)\s*\{([^}]*)\}\s*from\s*"\.\/(chunk-[^"]+\.js)"\s*;?/g,
-          (full, kw, specBlock, chunkBase) => {
-            const map = aliasByChunk.get(chunkBase);
-            if (!map) return full;
-            touched = true;
-            const mapped = specBlock
-              .split(",")
-              .map(s => s.trim())
-              .filter(Boolean)
-              .map(part => {
-                const asMatch = /^(\S+)\s+as\s+(\S+)$/.exec(part);
-                const orig = asMatch ? asMatch[1] : part;
-                const local = asMatch ? asMatch[2] : part;
-                const alias = map.get(orig) ?? orig;
-                return `${alias} as ${local}`;
-              });
-            if (kw === "import") {
-              importedSpecs.push(...mapped);
-              return "";
-            }
-            return `export{${mapped.join(",")}}from"../workbench.js";`;
-          },
-        );
-        code = code.replace(/import\s*"\.\/(chunk-[^"]+\.js)"\s*;?/g, (full, chunkBase) => {
-          if (!aliasByChunk.has(chunkBase)) return full;
-          touched = true;
-          return "";
-        });
-        if (touched) {
-          const prefix =
-            importedSpecs.length > 0
-              ? `import{${importedSpecs.join(",")}}from"../workbench.js";`
-              : "";
-          files.set(relPath, Buffer.from(prefix + code, "utf8"));
-        }
-      }
-    }
+    await linkShell(build, files, output.metafile.outputs, entryRelPath);
   } else {
     const modules = await buildWithNativeStrip(srcRoot);
     entryRelPath = modules.entryPath;

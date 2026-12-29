@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { SourceMap } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -133,6 +134,18 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   }
   assert.ok(!shell.sources.some(path => path.includes("models-settings.ts") || path.includes("local-preview.js")));
   const models = chunkAssets.find(path => path.startsWith("assets/chunks/models-settings-"));
+  // The generated position must include any imports that the linker emits.
+  const operation = "providers/replace/1/mutation";
+  const emitted = files.get(models).toString();
+  const index = emitted.indexOf(operation);
+  assert.ok(index >= 0);
+  const lines = emitted.slice(0, index).split("\n");
+  const payload = maps.get(models);
+  const origin = new SourceMap(payload).findEntry(lines.length - 1, lines.at(-1).length);
+  assert.ok(origin.originalSource.endsWith("models/provider-actions.ts"));
+  const source = payload.sourcesContent[payload.sources.indexOf(origin.originalSource)];
+  assert.ok(source.split("\n")[origin.originalLine].includes(operation),
+    `provider replacement points at the wrong TypeScript line ${origin.originalLine + 1}`);
   for (const marker of ["deepseek-v4-pro", "providers/quota/", "providers/discover/", "providers/replace/", "providers/remove/"]) {
     assert.ok(!files.get("assets/workbench.js").includes(marker), `${marker} must stay out of startup`);
     assert.ok(files.get(models).includes(marker), `${marker} loads with Models`);

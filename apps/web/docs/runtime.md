@@ -13,7 +13,7 @@ reconciles against the Host's actual revision and retries once. The [permission 
 is the source of saved rules and the automatic review switch.
 
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
-The release document loads one minified JavaScript shell (`assets/workbench.js`),
+The UTF-8 release document loads one minified JavaScript shell (`assets/workbench.js`),
 lazy ESM route/viewer chunks (`assets/chunks/*`), and one stylesheet (`assets/workbench.css`).
 The Models editor loads provider defaults, catalog names, capacity helpers,
 discovery, quota and provider or key changes in its existing module on first
@@ -57,6 +57,10 @@ needs no additional style request. Its existing theme message carries
 the resolved color scheme and, for HTML Source, just the code font
 and size overrides. A preference edit updates mounted readers without
 another file read or document handoff.
+The shell contains its static dependencies. Lazy modules import any shared
+bindings from that same shell and keep their own on-demand dependencies.
+The bundler resolves those bindings before emitting source maps so that
+generated line and column positions refer to the shipped JavaScript.
 Every bundled shell, stylesheet, worker and lazy chunk links its Source Map v3
 by relative basename `sha256-<64 lowercase hex digits>.map` in the same
 directory. The name commits to the final, unmodified map bytes, including
