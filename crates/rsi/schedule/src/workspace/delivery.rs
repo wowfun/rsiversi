@@ -10,8 +10,8 @@ use rsi_agent_session_protocol::{
 };
 use rsi_api_protocol::{ApiError, CallOrigin, Result as ApiResult};
 use rsi_session_protocol::{
-    AgentSettingsContract, CreateSession, SessionContract, SessionError, SessionInput,
-    SessionReadContract, SubmissionOrigin, SubmitInput,
+    AgentSettingsContract, CreateSession, SessionContract, SessionDraftControlContract,
+    SessionError, SessionInput, SessionReadContract, SubmissionOrigin, SubmitInput,
 };
 use rsi_workspace_protocol::{
     WorkspaceError, WorkspaceId, WorkspaceRecord, WorkspaceRegistryContract,
@@ -127,9 +127,9 @@ impl ScheduleService {
             .follow_up
             .as_ref()
             .unwrap_or(&task.first_delivery_message_id);
-        let text = rsi_agent_schedule::manual_input(&task.reminder, pending.occurrence_ms);
+        let input = || rsi_agent_schedule::manual_input(&task.reminder, pending.occurrence_ms);
         let create = match self.inner.store.read_agent_message(id, message_id).await {
-            Ok(Some(message)) if matches_delivery(&message, id, &text) => return Ok(()),
+            Ok(Some(message)) if matches_delivery(&message, id, &input()) => return Ok(()),
             Ok(None) if pending.follow_up.is_some() => false,
             Err(StoreError::NotFound(_)) if pending.follow_up.is_none() => true,
             Ok(_) | Err(StoreError::NotFound(_)) => return Err(TargetConflict),
@@ -171,6 +171,15 @@ impl ScheduleService {
         if task.ceiling.approval == ApprovalPromptPolicy::Never
             && approval != ApprovalPromptPolicy::Never
         {
+            // An identical create would reuse the rejected draft's frozen approval on retry.
+            if create
+                && let Some(drafts) = self
+                    .inner
+                    .context
+                    .lookup_local::<SessionDraftControlContract>()
+            {
+                drafts.release_draft(id);
+            }
             return Err(PermissionChanged);
         }
         #[cfg(feature = "test-support")]
@@ -183,7 +192,7 @@ impl ScheduleService {
                 attribution: Some(schedule_attribution(message_id)),
                 message_id: message_id.clone(),
                 delivery: MessageDelivery::NextTurn,
-                content: vec![SessionInput::Text { text }]
+                content: vec![SessionInput::Text { text: input() }]
                     .try_into()
                     .map_err(|_| DeliveryFailed)?,
                 sandbox: Some(SessionPermission::narrower_sandbox(

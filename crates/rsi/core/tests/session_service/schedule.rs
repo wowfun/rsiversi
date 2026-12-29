@@ -2068,6 +2068,59 @@ async fn workspace_schedule_bulk_delete_publishes_once_and_observes_the_next_cre
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_retry_after_approval_refusal_resolves_restored_defaults() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: Bytes| async { response(None) }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock).await;
+    let settings = running.settings_access().unwrap();
+    let set_approval = async |approval: &str| {
+        let before = settings.read("rsi.agent").await.unwrap();
+        let permission = json!({"preset":"restricted","sandbox":"read-only","approval":approval});
+        settings
+            .set_fields(
+                "rsi.agent",
+                &before.version(),
+                None,
+                [("permission_default".into(), permission)]
+                    .into_iter()
+                    .collect(),
+            )
+            .await
+            .unwrap();
+    };
+    set_approval("never").await;
+    let (_, id) = create_workspace_task(&running, &fixture, "new_once").await;
+    let mut stream = workspace_stream(&running).await;
+    let run = async |revision: &Value| {
+        workspace_change(
+            &running,
+            json!({"action":"run","id":id,"revision":revision}),
+        )
+        .await;
+    };
+    set_approval("ask").await;
+    run(&json!(1)).await;
+    let rows = workspace_update(&mut stream, |rows| !rows[0]["suspended"].is_null()).await;
+    assert_eq!(rows[0]["suspended"], "permission_changed");
+    assert_eq!(rows[0]["pending"], false);
+    assert!(rows[0]["last_delivery"].is_null());
+    set_approval("never").await;
+    run(&rows[0]["revision"]).await;
+    let rows = workspace_update(&mut stream, |rows| {
+        workspace_idle(rows) || !rows[0]["suspended"].is_null()
+    })
+    .await;
+    assert!(rows[0]["suspended"].is_null());
+    assert!(rows[0]["reused_session_id"].is_string());
+    drop((stream, settings));
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_delivery_reconciles_the_accepted_message_after_process_exit() {
     delivery_child().await;
     let app = Router::new().route(

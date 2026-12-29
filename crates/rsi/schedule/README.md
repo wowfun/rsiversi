@@ -93,7 +93,10 @@ supplies its selection even before the first Turn. A missing creator
 rejects the request. Unavailable policy data prevents creation.
 A protected or delegated creator cannot create an unprotected
 destination. Delivery intersects the frozen sandbox with current
-destination permission and refuses a weaker approval policy.
+destination permission and refuses a weaker approval policy. On that
+refusal before first submission the Host releases the unpublished
+destination draft. Retrying resolves new defaults under the original
+ceiling at the same reserved IDs. A linked Session keeps its own policy.
 
 Creating, retargeting, running, resuming or changing future instructions or
 timing also requires the caller's current Use grant for the destination.
