@@ -2763,7 +2763,8 @@ from primary navigation can open its conversation beside the parent as an
 independent side-chat tab, including two side-chat tabs split side by side. The
 right pane shows the child's own recorded messages—waking non-human turn
 triggers (`[data-turn-trigger]`), turn-process summaries, masked user text,
-disclosed tool results, and assistant replies with message actions. Model input
+disclosed tool results, and assistant replies with message actions. Preserve
+a selection in a streaming reply while the same text block grows. Model input
 sources such as system prompts stay in the full conversation's work details
 and Trajectory. The side pane offers earlier messages and an explicit refresh
 when paginated, after an error or when using the lineage tree. If refresh

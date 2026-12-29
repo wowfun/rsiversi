@@ -27,6 +27,12 @@ type ArchiveComposer = ReturnType<typeof createArchiveAction>["bindArchiveCompos
 type Readings = ReturnType<typeof createUsageControls>;
 type Thumbnail = Parameters<typeof createAttachmentRow>[3];
 
+function liveCursor(entries?: readonly ConversationEntry[]) {
+  if (entries?.length !== 1) return;
+  const entry = entries[0]!;
+  return entry.text ? entry.textCursor : entry.reasoningCursor;
+}
+
 function action(doc: Document, label: string, glyph?: Parameters<typeof icon>[1]) {
   const button = doc.createElement("button");
   button.type = "button";
@@ -516,8 +522,14 @@ function mountHistory(
     if (changed || displayChanged) renderHistory();
     if (displayChanged) composer?.showReadings();
     if (liveEntries !== previous?.liveEntries) {
-      live.textContent = liveEntries.length > 1 ? liveEntries.map(entry => entry.text || entry.reasoning).join("\n")
+      const text = liveEntries.length > 1 ? liveEntries.map(entry => entry.text || entry.reasoning).join("\n")
         : liveEntries[0]?.text || liveEntries[0]?.reasoning || "";
+      const cursor = liveCursor(liveEntries);
+      if (cursor && cursor === liveCursor(previous?.liveEntries)) {
+        const node = live.firstChild as Text;
+        const suffix = text.slice(node.length);
+        if (suffix) node.appendData(suffix);
+      } else live.textContent = text;
     }
     const questionsChanged = snap.questions !== previous?.questions;
     const answering = questionsChanged && composer?.form.hidden && interactions.contains(doc.activeElement);

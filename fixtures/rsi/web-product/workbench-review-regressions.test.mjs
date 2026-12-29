@@ -24874,19 +24874,28 @@ async function checkPausedSideChat(context, origin) {
       send("history",{kind:"fact",fact:{seq:17,body:{type:"message_turn_accepted",turn_id}}});
       send("history",{kind:"fact",fact:{seq:18,body:{type:"input_message_claimed",turn_id,
         source:{type:"human",message_id:"message3"},content:[{type:"text",text:"Date of release?"}]}}});
+      const append = (index,text) => send("model",{session_id:target,turn_id,effect_id:"reply",purpose:"conversation",
+        revision:index+1,after_seq:index ? undefined : 18,offset:index,count:1,index:0,
+        events:index+1,encoded_bytes:512+index*128,status:{state:"streaming"},
+        records:[{k:"text",i:0,t0:index,s:[text]}]});
       for (const [index,text] of ["Release"," on"," Friday"].entries()) {
-        send("model",{session_id:target,turn_id,effect_id:"reply",purpose:"conversation",
-          revision:index+1,after_seq:index ? undefined : 18,offset:index,count:1,index:0,
-          events:index+1,encoded_bytes:512+index*128,status:{state:"streaming"},
-          records:[{k:"text",i:0,t0:index,s:[text]}]});
+        append(index,text);
         await nextFrame();
       }
       await nextFrame();
       observer.disconnect();
       show();
-      const result = {mutations,pickerClosed,latest:history.querySelector(".rsi-child-live").textContent,
+      const live = history.querySelector(".rsi-child-live");
+      const result = {mutations,pickerClosed,latest:live.textContent,
         message:history.textContent.includes("Date of release?"),same:region.querySelector("textarea")===input,
         draft:input.value};
+      const selection = getSelection();
+      selection.setBaseAndExtent(live.firstChild,11,live.firstChild,17);
+      append(3," after sign-off.");
+      await nextFrame();
+      result.selected = selection.toString();
+      result.continued = live.textContent;
+      selection.removeAllRanges();
 
       const request = {id:"hidden-question",session_id:target,turn_id,questions:[
         {id:"scope",prompt:"Include release notes?",multi_select:false,options:["Yes","No"]},
@@ -24898,6 +24907,7 @@ async function checkPausedSideChat(context, origin) {
       return result;
     },target);
     assert.deepEqual(paint,{mutations:0,pickerClosed:true,latest:"Release on Friday",message:true,
+      selected:"Friday",continued:"Release on Friday after sign-off.",
       same:true,draft:"Keep this draft",sameStream:true});
     assert(await pane.locator(".rsi-child-model-trigger").evaluate(button => button.hidden));
 
