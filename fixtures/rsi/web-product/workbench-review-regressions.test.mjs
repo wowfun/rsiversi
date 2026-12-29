@@ -1757,8 +1757,9 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
     const route = await blocked.promise;
     assert.equal(await reads(), 1);
     if (useFrame) assert(await page.locator(".rsi-file-viewer iframe").evaluate(frame =>
-      frame.hidden && frame.offsetWidth > 0 && getComputedStyle(frame).visibility === "hidden"),
-      "an unready renderer receives layout without becoming visible");
+      frame.hidden && frame.offsetWidth > 0 && frame.offsetHeight === frame.parentElement.clientHeight &&
+        getComputedStyle(frame).visibility === "hidden"),
+      "an unready renderer gets the viewer's full height without becoming visible");
     if (stall === 'renderer') {
       await route.fulfill({status:503,contentType:"text/html",body:"<p>Renderer offline</p>"});
       const frame = page.frameLocator('.rsi-file-preview iframe');

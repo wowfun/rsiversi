@@ -2283,6 +2283,7 @@ button.rsi-float-title {
   visibility: hidden;
   position: absolute;
   inset: 0;
+  height: 100%;
   overflow: hidden;
   pointer-events: none;
 }

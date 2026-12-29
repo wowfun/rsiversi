@@ -906,9 +906,9 @@ and enforce the complete client composition contract:
     starts a fresh read and waits for the new frame's readiness notice.
     Unwatched results cannot satisfy a later open.
     Each open has one 15 s deadline for the watch, file read and
-    initial viewer load together. Pending HTML and XLS frames receive
-    layout while hidden outside the normal flow so their renderer can
-    start before reveal. A reset inline reader has no layout box.
+    initial viewer load together. Pending HTML and XLS frames start
+    at the viewer's full height while hidden outside the normal flow.
+    A reset inline reader has no layout box.
     The deadline and owner cancellation apply even if a viewer import
     cannot itself be interrupted. Mount the
     inline renderer only after both its module and the file arrive for
