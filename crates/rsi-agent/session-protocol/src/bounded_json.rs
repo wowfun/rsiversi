@@ -90,13 +90,23 @@ fn claim_body_len(body: &SessionFactBody, maximum: usize) -> Result<usize> {
         return bounded_compact_json_len(body, maximum);
     };
     rsi_counters::observe!(Counting);
-    let mut fixed =
-        BASE + turn_id.as_str().len() + step_id.as_str().len() + content.len().saturating_sub(1);
-    for item in content {
-        let AgentMessageContent::Text { text } = item else {
-            return bounded_compact_json_len(body, maximum);
-        };
-        fixed += TEXT + json_escaped_str_len(text);
+    let mut fixed = BASE + turn_id.as_str().len() + step_id.as_str().len();
+    let mut middle = content.as_slice();
+    while let [AgentMessageContent::Text { text }, rest @ ..] = middle {
+        fixed += TEXT + json_escaped_str_len(text) + usize::from(!rest.is_empty());
+        middle = rest;
+    }
+    if !middle.is_empty() {
+        while let [rest @ .., AgentMessageContent::Text { text }] = middle {
+            fixed += TEXT + json_escaped_str_len(text) + 1;
+            middle = rest;
+        }
+        // Measuring [source,[...]] supplies the array brackets in BASE
+        // and three extra bytes for the outer tuple.
+        fixed -= b"[]".len() + b"[,]".len();
+        return Ok(
+            fixed + bounded_compact_json_len(&(source, middle), maximum.saturating_sub(fixed))?
+        );
     }
     let source_bytes = match source {
         InputMessageSource::Human {
@@ -239,6 +249,41 @@ mod tests {
             } else {
                 assert!(!body.matches_claim_body_len(expected - 1).unwrap());
             }
+        }
+    }
+
+    #[test]
+    fn mixed_claim_lengths_match_serde_for_every_file_position() {
+        use crate::{MessageId, StepId, TurnId};
+        use rsi_media_protocol::{FileRef, MediaId};
+        let file = AgentMessageContent::File {
+            file: FileRef::new(MediaId::of_bytes(b"x"), "明細.txt", 1).unwrap(),
+        };
+        // Each set bit replaces a text block with a file.
+        for files in 1..16 {
+            let body = SessionFactBody::InputMessageClaimed {
+                turn_id: TurnId::new("turn").unwrap(),
+                step_id: StepId::new("step").unwrap(),
+                source: InputMessageSource::Application {
+                    message_id: MessageId::new("application").unwrap(),
+                    attribution: None,
+                },
+                content: (0..4)
+                    .map(|i| {
+                        if files & (1 << i) == 0 {
+                            AgentMessageContent::Text {
+                                text: "界\n\u{7}\\\"".into(),
+                            }
+                        } else {
+                            file.clone()
+                        }
+                    })
+                    .collect(),
+            };
+            let expected = serde_json::to_vec(&body).unwrap().len();
+            assert!(body.matches_claim_body_len(expected).unwrap());
+            assert!(!body.matches_claim_body_len(expected + 1).unwrap());
+            assert!(body.matches_claim_body_len(expected - 1).is_err());
         }
     }
 

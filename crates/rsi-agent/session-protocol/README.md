@@ -171,8 +171,10 @@ For an input claim backed by a mailbox acceptance, admission and indexed
 replay share the same compact body measurement. Text claims count escaped
 UTF-8, delimiters and unescaped ASCII identifiers directly. Unattributed
 human input needs only the message identifier for its source. Other sources
-use a compact writer limited to the remaining space. Mixed content uses
-the bounded writer for the body. Admission still checks the claim's fields,
+use a compact writer limited to the remaining space. Mixed claims
+measure text at both ends directly. A bounded writer measures the
+source and the slice from the first through the last non-text block.
+Admission still checks the claim's fields,
 coordinates and full flattened Fact limit. It retains only the measured
 length alongside the typed Fact.
 
