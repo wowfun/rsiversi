@@ -474,7 +474,7 @@ fn borrowed_factory_identities_follow_the_registration_policy() {
     let plugin = limits.validate_factory_identity(&valid).unwrap();
     assert_eq!(plugin.as_str(), "test.noop");
     let long = "x".repeat(limits.maximum_identifier_bytes + 1);
-    let revision = FactoryIdentity::linked("test.noop", &long);
+    let revision = FactoryIdentity::linked("test.noop", long.as_str());
     assert!(matches!(
         limits.validate_factory_identity(&revision),
         Err(HostError::InvalidIdentifier {
@@ -665,7 +665,7 @@ fn edit_preview_resolves_the_frozen_catalog_and_can_repair_invalid_source_withou
     assert_eq!(preview.changes.as_ref().unwrap()[0].id, "leaf");
     assert_eq!(preview.leaves[0].plugin_id, "test.preview");
     assert!(
-        matches!(&preview.leaves[0].identity,rsi_meta::FactoryIdentity::Linked { revision, .. } if revision == "exact-revision")
+        matches!(&preview.leaves[0].identity,rsi_meta::FactoryIdentity::Linked { revision, .. } if revision.as_ref() == "exact-revision")
     );
     assert_eq!(preview.sources.len(), 1);
     assert_eq!(preview.sources[0].path, path.canonicalize().unwrap());

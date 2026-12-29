@@ -7,7 +7,7 @@ mod json;
 pub use json::{decode_unique_json, fixed_json_encoding, write_bounded_compact_json};
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 /// Nominal marker for one process-local safe-Rust service contract.
 ///
@@ -30,11 +30,11 @@ macro_rules! string_id {
         #[doc = $doc]
         #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
         #[serde(transparent)]
-        pub struct $name(String);
+        pub struct $name(Arc<str>);
 
         impl $name {
             /// Creates an identity from its exact string representation.
-            pub fn new(value: impl Into<String>) -> Self {
+            pub fn new(value: impl Into<Arc<str>>) -> Self {
                 Self(value.into())
             }
 
@@ -96,20 +96,20 @@ pub enum FactoryIdentity {
         /// Stable catalog key.
         plugin: PluginId,
         /// Caller-defined build or implementation revision.
-        revision: String,
+        revision: Arc<str>,
     },
     /// Explicit trusted native artifact selected and hashed by the Host.
     Native {
         /// Stable identity reported by validated ABI discovery.
         plugin: PluginId,
         /// Lowercase SHA-256 of the exact staged top-level artifact bytes.
-        sha256: String,
+        sha256: Arc<str>,
     },
 }
 
 impl FactoryIdentity {
     /// Creates provenance for process-linked code.
-    pub fn linked(plugin: impl Into<PluginId>, revision: impl Into<String>) -> Self {
+    pub fn linked(plugin: impl Into<PluginId>, revision: impl Into<Arc<str>>) -> Self {
         Self::Linked {
             plugin: plugin.into(),
             revision: revision.into(),
@@ -117,7 +117,7 @@ impl FactoryIdentity {
     }
 
     /// Creates provenance for an explicitly resolved native artifact.
-    pub fn native(plugin: impl Into<PluginId>, sha256: impl Into<String>) -> Self {
+    pub fn native(plugin: impl Into<PluginId>, sha256: impl Into<Arc<str>>) -> Self {
         Self::Native {
             plugin: plugin.into(),
             sha256: sha256.into(),
@@ -142,4 +142,45 @@ pub enum UpdateMode {
     Replayable,
     /// A changed configuration is valid only after process restart.
     RestartRequired,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FactoryIdentity, InstanceId, PluginId};
+
+    #[test]
+    fn factory_copies_keep_the_selected_revision_and_digest() {
+        for identity in [
+            FactoryIdentity::linked("service", "build-123"),
+            FactoryIdentity::native("service", "a".repeat(64)),
+        ] {
+            let copy = identity.clone();
+            let text = |id: &FactoryIdentity| match id {
+                FactoryIdentity::Linked { revision, .. } => revision.as_ptr(),
+                FactoryIdentity::Native { sha256, .. } => sha256.as_ptr(),
+            };
+            assert_eq!(text(&identity), text(&copy));
+            let json = serde_json::to_string(&copy).unwrap();
+            assert_eq!(
+                serde_json::from_str::<FactoryIdentity>(&json).unwrap(),
+                identity
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_and_profile_identities_share_text_across_clones_and_stay_strings_on_the_wire() {
+        let plugin = PluginId::from("service/测试");
+        let instance = InstanceId::from(String::from("leaf-42"));
+        let pair = (plugin, instance);
+        let copy = pair.clone();
+        assert!(std::ptr::eq(pair.0.as_str(), copy.0.as_str()));
+        assert!(std::ptr::eq(pair.1.as_str(), copy.1.as_str()));
+        let json = serde_json::to_string(&copy).unwrap();
+        assert_eq!(json, r#"["service/测试","leaf-42"]"#);
+        assert_eq!(
+            serde_json::from_str::<(PluginId, InstanceId)>(&json).unwrap(),
+            pair
+        );
+    }
 }

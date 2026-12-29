@@ -218,8 +218,8 @@ impl StandardAddonBuilder {
     /// Declares a linked Service factory without enabling it.
     pub fn register_linked(
         &mut self,
-        plugin: impl Into<String>,
-        revision: impl Into<String>,
+        plugin: impl Into<rsi_meta::PluginId>,
+        revision: impl Into<Arc<str>>,
         mode: UpdateMode,
         implementation: Arc<dyn PluginFactory>,
     ) -> rsi_host::Result<&mut Self> {
@@ -230,14 +230,14 @@ impl StandardAddonBuilder {
     pub fn register_factory(
         &mut self,
         scope: AddonScope,
-        plugin: impl Into<String>,
-        revision: impl Into<String>,
+        plugin: impl Into<rsi_meta::PluginId>,
+        revision: impl Into<Arc<str>>,
         mode: UpdateMode,
         implementation: Arc<dyn PluginFactory>,
     ) -> rsi_host::Result<&mut Self> {
         self.register_resolved(
             scope,
-            ResolvedFactory::linked(plugin.into(), revision, mode, implementation),
+            ResolvedFactory::linked(plugin, revision, mode, implementation),
         )
     }
 
@@ -985,7 +985,7 @@ mod tests {
                 .to_owned()
         };
         let revision = "c".repeat(64);
-        let linked = || FactoryIdentity::linked("plugin", &revision);
+        let linked = || FactoryIdentity::linked("plugin", revision.as_str());
         let scope = AddonScope::Service;
         let mode = UpdateMode::Replayable;
         let base = digest(scope, linked(), mode, "", None);
@@ -994,7 +994,7 @@ mod tests {
             base,
             digest(
                 scope,
-                FactoryIdentity::native("plugin", &revision),
+                FactoryIdentity::native("plugin", revision.as_str()),
                 mode,
                 "",
                 None
@@ -1090,8 +1090,8 @@ mod tests {
         builder
             .register_factory(
                 AddonScope::Application,
-                &id,
-                &id,
+                id.as_str(),
+                id.as_str(),
                 UpdateMode::RestartRequired,
                 Arc::new(rsi_tools::PortableToolsFactory),
             )

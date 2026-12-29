@@ -4,6 +4,11 @@ This package owns runtime-independent identities and value contracts shared by
 Meta core, Profile, Host, and product protocol packages. It contains no Runtime,
 Context, Fiber, executor, loader, or product implementation.
 
+Cloning a plugin or instance ID, a Local registration key or factory
+provenance shares its immutable text. Equality, ordering, hashing and the JSON string representation use
+the exact text. Runtime and Profile owners still apply their own input
+limits.
+
 The [JSON value decoder](src/json.rs) builds one ordered value while
 rejecting duplicate decoded keys, excess nesting, excess values and trailing
 input. The root is at depth zero. Object keys do not consume a value.

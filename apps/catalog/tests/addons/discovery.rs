@@ -9,7 +9,7 @@ fn discovery_pages_are_bounded_complete_and_bound_to_one_capture() {
         builder
             .register_factory(
                 AddonScope::Service,
-                &name,
+                name.as_str(),
                 "1",
                 UpdateMode::Replayable,
                 factory.clone(),
@@ -62,7 +62,7 @@ fn discovery_byte_limit_shortens_pages_without_skipping_large_descriptions() {
         builder
             .register_factory(
                 AddonScope::Application,
-                &name,
+                name.as_str(),
                 "1",
                 UpdateMode::Replayable,
                 factory.clone(),

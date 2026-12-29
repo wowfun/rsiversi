@@ -228,7 +228,7 @@ impl HostBuilder {
     pub fn register_linked(
         &mut self,
         plugin: impl Into<PluginId>,
-        revision: impl Into<String>,
+        revision: impl Into<Arc<str>>,
         update_mode: UpdateMode,
         implementation: Arc<dyn PluginFactory>,
     ) -> Result<&mut Self> {

@@ -320,13 +320,13 @@ async fn changed_source_behind_a_waiter(exact: bool) {
             panic!("native factory retained a non-native identity: {identity}")
         }
     };
-    assert_eq!(digest(&first), first_digest);
+    assert_eq!(digest(&first).as_ref(), first_digest);
     if exact {
         assert!(matches!(second, Err(LoaderError::ArtifactDigestMismatch)));
         assert_eq!(catalog.snapshot().cache_artifacts, 1);
     } else {
         let second = second.unwrap();
-        assert_eq!(digest(&second), second_digest);
+        assert_eq!(digest(&second).as_ref(), second_digest);
         drop(second);
     }
     drop(first);

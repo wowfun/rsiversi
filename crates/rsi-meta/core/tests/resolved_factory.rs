@@ -46,7 +46,7 @@ async fn caller_resolves_immutable_factory_identity_before_plugin_execution() {
         fiber.snapshot().factory,
         FactoryIdentity::Linked {
             plugin: PluginId::new("test.resolved-factory"),
-            revision: "revision-7".to_owned(),
+            revision: "revision-7".into(),
         }
     );
     assert!(activated.load(Ordering::Acquire));

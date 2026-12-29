@@ -64,7 +64,7 @@ impl ResolvedFactory {
     /// Resolves one process-linked factory before plugin code executes.
     pub fn linked(
         plugin: impl Into<PluginId>,
-        revision: impl Into<String>,
+        revision: impl Into<Arc<str>>,
         update_mode: UpdateMode,
         implementation: Arc<dyn PluginFactory>,
     ) -> Self {
@@ -78,7 +78,7 @@ impl ResolvedFactory {
     /// Resolves one explicitly loaded native factory before plugin code executes.
     pub fn native(
         plugin: impl Into<PluginId>,
-        sha256: impl Into<String>,
+        sha256: impl Into<Arc<str>>,
         update_mode: UpdateMode,
         implementation: Arc<dyn PluginFactory>,
     ) -> Self {
