@@ -1549,6 +1549,10 @@ async function checkPreviewRace(browser, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"split-narrow-"+locale+".png")});
     await touchTargets(splitStrip.locator('[aria-selected="true"] .rsi-dock-tab-close'),1);
     await touchTargets(page.locator('[data-dock-action="split"][aria-pressed="true"]'),1);
+    const fills = await page.locator('#rsi-inspector-selected, [data-dock-action="split"][aria-pressed="true"]')
+      .evaluateAll(controls => controls.map(el =>
+        getComputedStyle(el).backgroundClip === "padding-box" ? el.clientHeight : el.offsetHeight));
+    assert.deepEqual(fills, [28,28], "selected tabs and pressed tools keep their visual height inside touch targets");
     for (let step=0;step<6;step++) await splitHandle.press("ArrowRight");
     assert.deepEqual(await tabs(),[true,true],"the two titles fit after restoring the split width");
     await secondary.locator("pre").press("Control+f");

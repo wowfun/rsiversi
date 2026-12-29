@@ -113,7 +113,8 @@ selected, falling back to Start if none remains. If that plugin opened the
 panel automatically, its removal closes the panel. The right dock has one 38-pixel borderless tab strip
 header (10 pixels of top inset over a 28-pixel row of `R8` tab chips and 28-pixel
 icon controls). Coarse pointers use a 44-pixel strip with non-overlapping
-44-pixel targets. Keep touch close controls visible, leaving the centre of
+44-pixel targets. The tab and tool fills stay 28 pixels tall on selection,
+hover and press. Keep touch close controls visible, leaving the centre of
 each tab available for selection. Give text-only titles a six-pixel
 leading inset so the keyboard focus ring clears the first letter.
 Two tabs fit side by side on phones from

@@ -1472,7 +1472,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
 }
 .rsi-dock-tab:hover,
 .rsi-dock-tab[aria-selected="true"]:has(> .rsi-dock-tab-close) {
-  background: light-dark(#f1f3f5, #2c2c2e);
+  background-color: light-dark(#f1f3f5, #2c2c2e);
   color: var(--rsi-text);
 }
 .rsi-dock-tab-icon {
@@ -1526,7 +1526,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   }
 }
 .rsi-dock-tab-close:hover {
-  background: var(--rsi-hover-bg);
+  background-color: var(--rsi-hover-bg);
   color: var(--rsi-text);
 }
 .rsi-dock-tab-close .rsi-icon { width: 12px; height: 12px; }
@@ -1562,7 +1562,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
 .rsi-dock-header .rsi-dock-icon-btn:is(:hover, [aria-pressed="true"]),
 .rsi-dock-header .rsi-dock-add:hover,
 button.rsi-float-title:hover {
-  background: var(--rsi-hover-bg);
+  background-color: var(--rsi-hover-bg);
   color: var(--rsi-text);
 }
 .rsi-dock-header [data-action="close-inspector"] .rsi-icon { transform: scaleX(-1); }
