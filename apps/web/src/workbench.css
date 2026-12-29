@@ -6690,7 +6690,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   background: var(--rsi-surface);
   box-shadow: var(--rsi-elevation-prominent);
 }
-.rsi-terminal-pane:has(.rsi-terminal-search) > .rsi-terminal-hand-back { display: none; }
+.rsi-terminal-pane:has(.rsi-terminal-search) > .rsi-terminal-hand-back,
+.rsi-terminal-view:has(+ .rsi-terminal-search) { display: none; }
 @media (pointer: coarse), (max-width: 767px) {
   .rsi-terminal-pane :is(input, button) {
     min-width: 44px;

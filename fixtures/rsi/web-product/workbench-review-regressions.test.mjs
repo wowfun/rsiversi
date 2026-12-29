@@ -729,6 +729,10 @@ async function checkTerminalKeyboard(context, origin) {
     await page.keyboard.press("Control+f");
     const find = page.locator(".rsi-terminal-search input");
     await find.waitFor();
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await active(), "before-screen", "Find must keep focus out of the covered shell");
+    await page.keyboard.press("Tab");
+    assert(await find.evaluate(field => field === document.activeElement));
     assert(await find.evaluate(field => ["Enter","Escape"].every(key =>
       field.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,cancelable:true,isComposing:true,key})))));
     await page.keyboard.press("Escape");

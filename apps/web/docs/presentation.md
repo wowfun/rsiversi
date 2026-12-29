@@ -2470,7 +2470,9 @@ Combining marks follow their base cell during screen edits, scrolling and
 resize. Replacing or clipping either half of a wide character removes its
 whole glyph. Find, copy and the viewport use the same resulting text.
 Drag to select text, copy with the system shortcut, follow HTTP(S) links or
-use Find (primary modifier + F) to search the screen and retained scrollback.
+use Find (primary modifier + F) to search a snapshot of the screen and
+retained scrollback. Keep receiving output while Find covers the shell.
+The covered viewport skips paint and keyboard traversal until Find closes.
 While composing text, the input method owns the keys, including Find and
 scrollback shortcuts. Printable Ctrl+Alt combinations remain available to
 international keyboard layouts. Escape closes Find and returns focus to
