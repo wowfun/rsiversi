@@ -1,7 +1,7 @@
 use super::ownership::{RegistrationEffect, RegistrationRemoval, RemovalAction};
 use super::{
-    ChildPosition, CleanupReport, Context, EffectRecord, Fiber, FiberState, MetaError, Owner,
-    RegistrationOwnership, Result, Runtime, RuntimeIdentity,
+    ChildPosition, CleanupReport, Context, EffectRecord, FiberState, GenerationEffects, MetaError,
+    Owner, RegistrationOwnership, Result, Runtime, RuntimeIdentity,
 };
 use std::borrow::Cow;
 use std::fmt;
@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 pub struct RegistrationContext {
     identity: RuntimeIdentity,
     owner: Owner,
-    fiber: Weak<Fiber>,
+    generation: Weak<GenerationEffects>,
     setup: Weak<EffectRecord>,
 }
 
@@ -68,17 +68,24 @@ impl Context {
         let owner = self.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot own a registration".into())
         })?;
-        let fiber = self.runtime.owner_fiber(owner)?;
-        drop(owner.live_on(&fiber)?);
+        let (generation, setup) = if let Some(setup) = &self.setup_effect {
+            rsi_counters::observe!(Verification);
+            let generation = setup.generation.upgrade().ok_or_else(|| owner.stale())?;
+            if generation.retiring.load(Ordering::Acquire) {
+                return Err(owner.stale());
+            }
+            (setup.generation.clone(), Arc::downgrade(setup))
+        } else {
+            let fiber = self.runtime.owner_fiber(owner)?;
+            let data = owner.live_on(&fiber)?;
+            let active = data.active.as_ref().expect("live Fiber has a generation");
+            (Arc::downgrade(&active.effect_owner), Weak::new())
+        };
         Ok(RegistrationContext {
             identity: self.runtime_identity(),
             owner,
-            fiber: Arc::downgrade(&fiber),
-            setup: self
-                .setup_effect
-                .as_ref()
-                .map(Arc::downgrade)
-                .unwrap_or_default(),
+            generation,
+            setup,
         })
     }
 }
@@ -104,7 +111,8 @@ impl RegistrationContext {
     ) -> Result<(T, RegistrationLease)> {
         let owner = self.owner;
         rsi_counters::observe!(Verification);
-        let fiber = self.fiber.upgrade().ok_or_else(|| owner.stale())?;
+        let generation = self.generation.upgrade().ok_or_else(|| owner.stale())?;
+        let fiber = generation.fiber.upgrade().ok_or_else(|| owner.stale())?;
         let runtime = Runtime {
             inner: fiber.runtime.upgrade().ok_or_else(|| owner.stale())?,
         };
@@ -128,7 +136,7 @@ impl RegistrationContext {
             label,
         );
         let cleanup = super::effects::EffectCleanup::Registration(Arc::clone(&removal));
-        let (position, closed, effect) = {
+        let (position, effect) = {
             let mut data = owner.live_on(&fiber)?;
             let position = data
                 .position
@@ -150,8 +158,7 @@ impl RegistrationContext {
             } else {
                 return Err(owner.stale());
             };
-            let closed = active.registration_closed.get_or_insert_default();
-            (position, Arc::clone(closed), effect)
+            (position, effect)
         };
         let lease = RegistrationLease {
             ownership: RegistrationOwnership::new(Arc::clone(&removal), effect),
@@ -160,7 +167,7 @@ impl RegistrationContext {
             runtime.ensure_admitting()?;
             // The exact generation claims cleanup under the Fiber lock before Unloading.
             rsi_counters::observe!(Verification);
-            if closed.load(Ordering::Acquire) {
+            if generation.retiring.load(Ordering::Acquire) {
                 return Err(owner.stale());
             }
             publish(RegistrationPosition {

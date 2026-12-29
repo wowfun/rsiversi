@@ -129,8 +129,8 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
             disposed[rsi_counters::Category::Locking as usize],
             disposed[rsi_counters::Category::Verification as usize],
         ),
-        (4, 1),
-        "one owner lookup, two generation guards and one record drain"
+        (3, 1),
+        "the effect identifies its owner directly, leaving two generation guards and one record drain"
     );
     assert!(handle.dispose().await.is_clean());
     assert_eq!(locks(), 0, "a completed handle only joins its result");

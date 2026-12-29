@@ -31,14 +31,16 @@ no claim state. Claiming, dropping a registration lease or rolling back
 a failed publication starts cleanup directly. The effect owner drives
 that cleanup even when no caller waits for its report. For a listener the
 registry guard serializes publication and removal. For other Local
-registrations the publication guard owns the exact undo. Publications share
-one generation fence from the first registration. It closes under the owner
-guard when retirement starts. The winner closes
-admission and releases the guard before destroying handlers or running user
-code. A once claim succeeds only if it withdrew the listener. This includes
-the interval between generation withdrawal and its later effect cleanup.
-All disposers share the result. A failed setup undo belongs to its exact
-generation even when explicit disposal happens during that interval.
+registrations the publication guard owns the exact undo. Activation Contexts
+issue narrow registration credentials through their generation's effect
+owner. That same owner closes registration under the Fiber guard at
+retirement. Installation still checks the live generation under that guard.
+The winner closes admission and releases the guard before destroying
+handlers or running user code. A once claim succeeds only if it withdrew
+the listener. This includes the interval between generation withdrawal and
+its later effect cleanup. All disposers share the result. A failed setup
+undo belongs to its exact generation even when explicit disposal happens
+during that interval.
 
 The registry orders listeners by their owning composition position, then by
 registration order within that exact position. The prepend lane precedes append

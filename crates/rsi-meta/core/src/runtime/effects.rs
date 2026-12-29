@@ -4,14 +4,18 @@ use super::*;
 
 #[derive(Debug)]
 pub(super) struct GenerationEffects {
+    pub(super) fiber: Weak<Fiber>,
+    pub(super) retiring: AtomicBool,
     pub(super) entries: AtomicUsize,
     pub(super) transactions: AtomicUsize,
     runtime: Arc<limits::EffectLedgers>,
 }
 
 impl GenerationEffects {
-    pub(super) fn new(runtime: &Runtime) -> Self {
+    pub(super) fn new(runtime: &Runtime, fiber: &Arc<Fiber>) -> Self {
         Self {
+            fiber: Arc::downgrade(fiber),
+            retiring: AtomicBool::new(false),
             entries: AtomicUsize::new(0),
             transactions: AtomicUsize::new(0),
             runtime: Arc::clone(&runtime.inner.resources.effects),
@@ -143,6 +147,7 @@ impl EffectRecordState {
 }
 
 pub(super) struct EffectRecord {
+    pub(super) generation: Weak<GenerationEffects>,
     id: u64,
     owner: Owner,
     label: Cow<'static, str>,
@@ -181,6 +186,7 @@ impl EffectRecord {
         activation: bool,
     ) -> Self {
         Self {
+            generation: Arc::downgrade(&transaction_reservation.generation),
             id,
             owner,
             label,
@@ -690,7 +696,7 @@ impl Runtime {
         active: &GenerationData,
     ) -> Result<EffectRecord> {
         let activation = !active.published;
-        let reservation = TransactionReservation::reserve(&active.effect_budget, self, activation)?;
+        let reservation = TransactionReservation::reserve(&active.effect_owner, self, activation)?;
         let id = self
             .inner
             .next_effect
@@ -725,7 +731,7 @@ impl Runtime {
         cleanup: EffectCleanup,
     ) -> Result<EffectHandle> {
         let record = self.prepare_effect(owner, label, active)?;
-        let entry = EntryReservation::reserve(&active.effect_budget, self, false)?;
+        let entry = EntryReservation::reserve(&active.effect_owner, self, false)?;
         Ok(EffectHandle {
             runtime: self.clone(),
             record: record.install_single(active, entry, cleanup),
@@ -747,7 +753,12 @@ impl Runtime {
             return false;
         }
         let owner = record.owner;
-        let Ok(fiber) = self.owner_fiber(owner) else {
+        rsi_counters::observe!(Verification);
+        let Some(fiber) = record
+            .generation
+            .upgrade()
+            .and_then(|generation| generation.fiber.upgrade())
+        else {
             return false;
         };
         let Ok(data) = owner.generation_on(&fiber) else {
@@ -874,7 +885,7 @@ impl Context {
 
             let active = data.active.as_mut().expect("active Fiber has a generation");
             let record = self.runtime.prepare_effect(owner, label, active)?;
-            let entry = EntryReservation::reserve(&active.effect_budget, &self.runtime, false)?;
+            let entry = EntryReservation::reserve(&active.effect_owner, &self.runtime, false)?;
             if cancellation.is_cancelled() {
                 return Err(stale());
             }

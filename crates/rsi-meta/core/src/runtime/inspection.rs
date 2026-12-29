@@ -360,10 +360,10 @@ fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> Inspe
             items: Vec::new(),
         },
         retained_effect_entries: active.map_or(0, |active| {
-            active.effect_budget.entries.load(Ordering::Acquire)
+            active.effect_owner.entries.load(Ordering::Acquire)
         }),
         retained_effect_transactions: active.map_or(0, |active| {
-            active.effect_budget.transactions.load(Ordering::Acquire)
+            active.effect_owner.transactions.load(Ordering::Acquire)
         }),
         cleanup_phase: active.and_then(|generation| generation.cleanup_phase),
         listeners: active.map_or(0, |active| active.local_listeners.len()),

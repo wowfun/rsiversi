@@ -186,6 +186,12 @@ async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
         .unwrap();
     let publishing = snapshot(true)[Locking as usize];
     let (supply, context) = provider.capture.get().unwrap();
+    let credential = context.registration_context().unwrap();
+    assert_eq!(
+        snapshot(true)[Locking as usize],
+        0,
+        "an activation Context already belongs to its generation"
+    );
     assert!(runtime.root().lookup_local::<Provider>().is_some());
     assert!(supply.dispose().await.is_clean());
     snapshot(true);
@@ -213,6 +219,8 @@ async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
     let effect_locks = snapshot(true)[Locking as usize];
     assert!(fiber.dispose().await.is_clean());
     let fiber_locks = snapshot(true)[Locking as usize];
+    assert!(context.registration_context().is_err());
+    assert!(credential.register("stale", || Ok(()), |_| Ok(())).is_err());
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(runtime.resource_snapshot().services.current, 0);
     assert_eq!((supply_locks, effect_locks, fiber_locks), (0, 0, 0));

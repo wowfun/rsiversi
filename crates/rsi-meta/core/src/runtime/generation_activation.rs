@@ -19,7 +19,7 @@ impl Runtime {
     // Reconciliation still holds both guards from resolving the attempt.
     pub(super) fn install_loading(
         &self,
-        fiber: &Fiber,
+        fiber: &Arc<Fiber>,
         state: MutexGuard<'_, RuntimeState>,
         mut data: MutexGuard<'_, FiberData>,
         bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
@@ -45,13 +45,12 @@ impl Runtime {
             activation_cancellation: activation_cancellation.clone(),
             retirement: None,
             effects: BTreeMap::new(),
-            effect_budget: Arc::new(GenerationEffects::new(self)),
+            effect_owner: Arc::new(GenerationEffects::new(self, fiber)),
             services: BTreeMap::new(),
             local_services: BTreeMap::new(),
             local_listeners: BTreeMap::new(),
             children: Vec::new(),
             retired_owned_report: CleanupReport::default(),
-            registration_closed: None,
             cleanup_phase: None,
             lease: Arc::new(AdmissionLease::default()),
             published: false,

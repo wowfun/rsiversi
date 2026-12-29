@@ -127,7 +127,7 @@ impl Runtime {
         }
     }
 
-    fn next_reconciliation(&self, fiber: &Fiber) -> Reconcile {
+    fn next_reconciliation(&self, fiber: &Arc<Fiber>) -> Reconcile {
         let state = self.inner.state.lock().expect("runtime state poisoned");
         let mut data = fiber.data.lock().expect("fiber state poisoned");
         if fiber.disposal_started() {

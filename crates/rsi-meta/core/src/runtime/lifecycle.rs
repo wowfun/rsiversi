@@ -47,9 +47,7 @@ impl Runtime {
             let Some(active) = data.active.as_mut() else {
                 return CleanupReport::default();
             };
-            if let Some(closed) = active.registration_closed.take() {
-                closed.store(true, Ordering::Release);
-            }
+            active.effect_owner.retiring.store(true, Ordering::Release);
             let claimed = ClaimedCleanup {
                 retirement: active.retirement.take(),
                 services: std::mem::take(&mut active.services),
