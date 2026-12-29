@@ -12225,7 +12225,7 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-schedule-editor .rsi-rule-row > .rsi-schedule-picker:has(> input:not([name="zone"])) { flex-basis: 172px; }
 .rsi-schedule-editor .rsi-rule-row > select { flex: 1 1 content; }
 .rsi-schedule-editor .rsi-rule-row :is(input,select,textarea) { background-color: transparent; }
-.rsi-schedule-editor .rsi-rule-row input[type="number"] { width: 8em; }
+.rsi-schedule-editor .rsi-rule-row :is([name="day"], [name="gap"]) { width: 8em; }
 .rsi-schedule-destination, .rsi-schedule-picker { display: flex; align-items: center; justify-content: end; gap: 6px; }
 .rsi-schedule-destination select:empty { display: none; }
 .rsi-schedule-destination button, .rsi-schedule-picker > button { display: grid; place-items: center; min-width: 32px; height: 32px; padding: 0 6px; }

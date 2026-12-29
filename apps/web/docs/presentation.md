@@ -2757,6 +2757,9 @@ Switching either keeps the draft's other timing choices, without
 submitting inactive values.
 Delivery and repeat selectors reserve room for their localized options,
 wrapping below the field label when the two cannot fit side by side.
+Give fractional-minute intervals the same room so the entire value
+remains visible, including on a 320 px phone. Day and delivery gap
+fields stay compact.
 The time-zone picker reserves more room than the compact date and
 clock fields. It wraps below its label on narrow screens so the
 region and city stay legible together. Search matches the IANA identifier

@@ -27898,6 +27898,11 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("day").fill("19");
     await field("frequency").selectOption("interval");
     assert.equal(await editor.locator('[name=day],.rsi-schedule-picker').count(),0);
+    await field("minutes").fill(String(61/60));
+    await page.setViewportSize({width:320,height:560});
+    assert(await field("minutes").evaluate(input=>input.scrollWidth<=input.clientWidth),
+      "the full value for a 61-second interval fits on a phone");
+    await page.setViewportSize({width:1280,height:900});
     await field("minutes").fill("90");
     await field("frequency").selectOption("monthly");
     assert.equal(await field("day").inputValue(),"19");
