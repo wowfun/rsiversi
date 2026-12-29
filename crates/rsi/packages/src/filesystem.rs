@@ -97,21 +97,13 @@ impl Dir {
     }
     /// Opens an existing relative child directory strictly for read-only observation.
     pub fn child_readonly(&self, relative: &Path) -> Result<Option<Self>> {
-        let mut directory =
-            rsi_files_native_fs::open_relative_directory_no_follow(&self.directory, Path::new(""))?;
-        for component in relative.components() {
-            let std::path::Component::Normal(name) = component else {
-                return Err(invalid("invalid child directory"));
-            };
-            directory = match rsi_files_native_fs::open_relative_directory_no_follow(
-                &directory,
-                Path::new(name),
-            ) {
-                Ok(child) => child,
+        let directory =
+            match rsi_files_native_fs::open_relative_directory_no_follow(&self.directory, relative)
+            {
+                Ok(directory) => directory,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => return Err(error.into()),
             };
-        }
         Self::admit(&self.path.join(relative), directory, false).map(Some)
     }
     fn admit(path: &Path, directory: Directory, pin_namespace: bool) -> Result<Self> {
@@ -140,25 +132,38 @@ impl Dir {
         })
     }
     pub fn child(&self, relative: &Path, create: bool) -> Result<Self> {
-        let mut directory =
-            rsi_files_native_fs::open_relative_directory_no_follow(&self.directory, Path::new(""))?;
+        let directory =
+            match rsi_files_native_fs::open_relative_directory_no_follow(&self.directory, relative)
+            {
+                Ok(directory) => directory,
+                Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
+                    self.create_path(relative)?
+                }
+                Err(error) => return Err(error.into()),
+            };
+        Self::admit(&self.path.join(relative), directory, true)
+    }
+    fn create_path(&self, relative: &Path) -> Result<Directory> {
+        use rsi_files_native_fs::{
+            DirectoryCreationError, create_directory_no_follow, open_relative_directory_no_follow,
+        };
+        let mut current = None;
         for component in relative.components() {
             let std::path::Component::Normal(name) = component else {
                 return Err(invalid("invalid child directory"));
             };
-            directory = match rsi_files_native_fs::open_relative_directory_no_follow(
-                &directory,
-                Path::new(name),
-            ) {
-                Ok(child) => child,
-                Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
-                    rsi_files_native_fs::create_directory_no_follow(&directory, name)
-                        .map_err(|e| invalid(e.to_string()))?
+            let parent = current.as_ref().unwrap_or(&self.directory);
+            current = Some(match create_directory_no_follow(parent, name) {
+                Ok(directory) => directory,
+                Err(DirectoryCreationError::NotCreated(error))
+                    if error.kind() == std::io::ErrorKind::AlreadyExists =>
+                {
+                    open_relative_directory_no_follow(parent, Path::new(name))?
                 }
-                Err(error) => return Err(error.into()),
-            };
+                Err(error) => return Err(invalid(error.to_string())),
+            });
         }
-        Self::admit(&self.path.join(relative), directory, true)
+        current.ok_or_else(|| invalid("missing child directory"))
     }
     pub fn read(&self, name: &str, maximum: usize) -> Result<Vec<u8>> {
         let file =

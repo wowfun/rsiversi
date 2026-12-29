@@ -5,6 +5,34 @@ use std::collections::BTreeMap;
 mod support;
 use support::temporary_root;
 
+#[test]
+fn concurrent_first_open_admits_every_source_builder() {
+    let root = temporary_root();
+    let path = root.path().join("packages");
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                start.wait();
+                PackageStore::open(&path).unwrap();
+            });
+        }
+    });
+    assert!(path.join("objects").is_dir());
+    assert!(path.join("leases").is_dir());
+    assert!(!path.join("resolution.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn first_open_never_follows_a_link_to_an_existing_private_directory() {
+    let root = temporary_root();
+    let target = temporary_root();
+    std::os::unix::fs::symlink(target.path(), root.path().join("objects")).unwrap();
+    assert!(PackageStore::open(root.path()).is_err());
+    assert!(target.path().read_dir().unwrap().next().is_none());
+}
+
 fn mark_resolution(path: &std::path::Path) -> std::time::SystemTime {
     let checkpoint = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     std::fs::File::options()

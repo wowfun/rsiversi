@@ -170,7 +170,10 @@ abandoned staging objects, and uses bounded no-follow directory-handle removal.
 Trust high-water receipts survive uninstall and GC. Unknown objects are retained
 and reported with their name; move them outside `objects/` before retrying GC.
 The collector never deletes an unrecognized operator-owned directory.
-Read-only resolution and acquisition share the coordinator; mutation and GC
+First use may race to create the shared private package directories. Each
+opener retains and checks its own directory handles even when another opener
+created the entries. Read-only observation never creates a missing entry.
+Read-only resolution and acquisition share the coordinator. Mutation and GC
 require exclusive ownership. Each coordinator or generation lease explicitly
 unlocks when its owning guard ends, before closing the descriptor. A concurrent
 fork retaining that descriptor cannot extend the completed owner's lock.
