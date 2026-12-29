@@ -23,13 +23,13 @@ impl PluginFactory for ServiceFactory {
     }
     #[allow(clippy::too_many_lines)] // Keep capability publication and ordered owner teardown together.
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let (profile, composition) = self.0.compose(&mut plan).await?;
-        if self.1 && composition.host_launcher.is_some() {
-            return crate::local_acp::attach(plan, &composition)
-                .await
-                .map_err(|error| self.0.diagnosed(error));
-        }
+        let composition = &self.0.composition;
         if let Some(launcher) = &composition.host_launcher {
+            if self.1 {
+                return crate::local_acp::attach(plan, composition)
+                    .await
+                    .map_err(|error| self.0.diagnosed(error));
+            }
             let owner = launcher
                 .ensure_started(composition.paths())
                 .await
@@ -50,9 +50,8 @@ impl PluginFactory for ServiceFactory {
                 }),
             );
         }
-        let profile =
-            profile.ok_or_else(|| self.0.diagnosed("embedded service needs a Profile"))?;
-        let paths = rsi_service_host::ServiceHostPaths::from_host_paths(self.0.composition.paths())
+        let (profile, composition) = self.0.embedded_service(&mut plan).await?;
+        let paths = rsi_service_host::ServiceHostPaths::from_host_paths(composition.paths())
             .map_err(|error| self.0.diagnosed(error))?;
         let lease = rsi_service_host::HostOwnerLease::try_acquire(paths)
             .map_err(|error| self.0.diagnosed(error))?;

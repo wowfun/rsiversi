@@ -220,8 +220,8 @@ pub async fn connect_or_embed_service_host(
     host_profile: &HostProfileDocument,
 ) -> crate::Result<ServiceHostConnection> {
     #[cfg(any(target_os = "linux", windows))]
-    if composition.host_launcher.is_some() {
-        return connect_resident_service_host(parent, composition).await;
+    if let Some(launcher) = &composition.host_launcher {
+        return connect_resident_service_host(parent, &composition, launcher.as_ref()).await;
     }
     let launch_key = composition
         .host_launch_key(host_profile)?
@@ -234,20 +234,17 @@ pub async fn connect_or_embed_service_host(
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(clippy::unused_async))] // Unsupported platforms preserve the asynchronous connection interface.
 pub(crate) async fn connect_resident_service_host(
     parent: &rsi_meta::Context,
-    composition: StandardComposition,
+    composition: &StandardComposition,
+    launcher: &dyn LocalHostLauncher,
 ) -> crate::Result<ServiceHostConnection> {
     #[cfg(any(target_os = "linux", windows))]
     {
-        let launcher = composition
-            .host_launcher
-            .as_ref()
-            .ok_or_else(|| RsiError::Boot("resident connection needs a launcher".into()))?;
         let ready = launcher.ensure_started(composition.paths()).await?;
-        ServiceHostConnection::from_remote(ready.attach(parent, &composition).await?).await
+        ServiceHostConnection::from_remote(ready.attach(parent, composition).await?).await
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        let _ = (parent, composition);
+        let _ = (parent, composition, launcher);
         Err(RsiError::Boot(
             "resident Host transport is unavailable on this platform".into(),
         ))

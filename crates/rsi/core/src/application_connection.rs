@@ -29,25 +29,22 @@ struct ConnectionFactory {
     diagnostic: Mutex<Option<RsiError>>,
 }
 impl ConnectionFactory {
-    async fn compose(
+    async fn embedded_service(
         &self,
         plan: &mut ActivationPlan,
-    ) -> rsi_meta::Result<(Option<HostProfileDocument>, StandardComposition)> {
-        let host = plan.take_state::<Option<HostProfileDocument>>()?;
-        if self.composition.host_launcher.is_some() {
-            return Ok((host, self.composition.clone()));
-        }
-        let host =
-            host.ok_or_else(|| self.diagnosed("embedded composition needs a Service Profile"))?;
-        self.composition
+    ) -> rsi_meta::Result<(HostProfileDocument, StandardComposition)> {
+        let mut composition = self.composition.clone();
+        let host = match composition.launch_service.take() {
+            Some(selected) => selected,
+            None => plan.take_state::<HostProfileDocument>()?,
+        };
+        composition
             .preflight_service(crate::service_program(&host), None)
             .map_err(|error| self.diagnosed(error))?;
-        let presets = AgentPresetManager::open_standard_in(plan.context(), &self.composition)
+        let presets = AgentPresetManager::open_standard_in(plan.context(), &composition)
             .await
             .map_err(|error| self.diagnosed(error))?;
-        let composition = self
-            .composition
-            .clone()
+        let composition = composition
             .with_agent_presets(&presets)
             .map_err(|error| self.diagnosed(error))?;
         plan.defer(
@@ -62,7 +59,7 @@ impl ConnectionFactory {
                 })
             }),
         )?;
-        Ok((Some(host), composition))
+        Ok((host, composition))
     }
 
     fn diagnosed(&self, error: impl std::fmt::Display) -> MetaError {
@@ -83,36 +80,32 @@ impl ConnectionFactory {
 impl PluginFactory for ConnectionFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         rsi_counters::observe!(Serialization);
-        let config: Configuration =
-            serde_json::from_value(config.clone()).map_err(|error| self.diagnosed(error))?;
-        if self.composition.host_launcher.is_some() {
-            return Ok(PreparedActivation::with_state(
-                ConfigValue::Null,
-                None::<HostProfileDocument>,
-                4096,
-            ));
+        let config = Configuration::deserialize(config).map_err(|error| self.diagnosed(error))?;
+        if self.composition.host_launcher.is_some() || self.composition.launch_service.is_some() {
+            return Ok(PreparedActivation::unchanged());
         }
-        let host = match &self.composition.launch_service {
-            Some(host) => host.clone(),
-            None => ProfileCatalog::new(
-                self.composition.paths().clone(),
-                self.composition.application_metadata().clone(),
-            )
-            .host(&config.host_profile)
-            .map_err(|error| self.diagnosed(error))?,
-        };
-        Ok(PreparedActivation::with_state(
-            ConfigValue::Null,
-            Some(host),
-            4096,
-        ))
+        let host = ProfileCatalog::new(
+            self.composition.paths().clone(),
+            self.composition.application_metadata().clone(),
+        )
+        .host(&config.host_profile)
+        .map_err(|error| self.diagnosed(error))?;
+        let bytes = std::mem::size_of_val(&host)
+            + host.id.as_str().len()
+            + host.path.as_ref().map_or(0, std::path::PathBuf::capacity);
+        Ok(PreparedActivation::unchanged_with_state(host, bytes))
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let (host, composition) = self.compose(&mut plan).await?;
-        let connection = if let Some(host) = host {
-            crate::connect_or_embed_service_host(plan.context(), composition, &host).await
+        let connection = if let Some(launcher) = &self.composition.host_launcher {
+            crate::local_host::connect_resident_service_host(
+                plan.context(),
+                &self.composition,
+                launcher.as_ref(),
+            )
+            .await
         } else {
-            crate::local_host::connect_resident_service_host(plan.context(), composition).await
+            let (host, composition) = self.embedded_service(&mut plan).await?;
+            crate::connect_or_embed_service_host(plan.context(), composition, &host).await
         }
         .map_err(|error| self.diagnosed(error))?;
         let exports = self
@@ -404,4 +397,72 @@ fn register_contracts(builder: &mut crate::StandardAddonBuilder) -> crate::Resul
         .register_local_contract_at::<crate::application_services::ServingServiceContract>(scope)
         .map_err(boot)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_meta::{PayloadLimits, ResolvedFactory, Runtime, RuntimeLimits};
+
+    #[derive(Debug)]
+    struct Resident;
+
+    #[async_trait]
+    impl crate::LocalHostLauncher for Resident {
+        async fn ensure_started(
+            &self,
+            _: &rsi_host::HostPaths,
+        ) -> crate::Result<crate::ReadyServiceHost> {
+            panic!("preparation must not start a Host");
+        }
+    }
+
+    #[tokio::test]
+    async fn resident_and_frozen_selections_need_no_opaque_activation_state() {
+        let temporary = tempfile::tempdir().unwrap();
+        let [config, data, state, cache, tmp] =
+            ["config", "data", "state", "cache", "tmp"].map(|key| temporary.path().join(key));
+        let paths = rsi_host::HostPaths::new(config, data, state, cache, tmp).unwrap();
+        let composition = StandardComposition::new(
+            paths.clone(),
+            std::collections::BTreeMap::new(),
+            None,
+            crate::ApplicationCatalogMetadata::default(),
+        );
+        let selected = ProfileCatalog::new(paths, crate::ApplicationCatalogMetadata::default())
+            .host(&HostProfileId::new("standard").unwrap())
+            .unwrap();
+        let runtime = Runtime::new(RuntimeLimits {
+            payloads: PayloadLimits {
+                maximum_prepared_state_bytes: 1,
+                ..PayloadLimits::default()
+            },
+            ..RuntimeLimits::default()
+        })
+        .unwrap();
+        for input in [
+            composition.clone().with_host_launcher(Arc::new(Resident)),
+            composition.with_launch_service(selected),
+        ] {
+            let factory = Arc::new(ConnectionFactory {
+                composition: input,
+                diagnostic: Mutex::new(None),
+            });
+            assert!(
+                factory
+                    .prepare(&serde_json::json!({"host_profile":"../escape"}))
+                    .is_err()
+            );
+            let connection =
+                ResolvedFactory::linked(CONNECTION, "1", UpdateMode::RestartRequired, factory);
+            let prepared = runtime
+                .prepare(
+                    connection,
+                    serde_json::json!({"host_profile":"not-installed"}),
+                )
+                .unwrap();
+            drop(prepared);
+        }
+        assert!(runtime.shutdown().await.is_complete());
+    }
 }

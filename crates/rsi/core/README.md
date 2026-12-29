@@ -110,8 +110,12 @@ Directory Picker keeps its SSH settlement requirement, and Native Addons keeps
 its self-refresh settlement; these adapters remain RestartRequired.
 
 Product service applications receive an active `RemoteServiceContract` after
-Host startup and native identity validation. They own their transport attachment,
-not a second service generation. The Host supplies local browser authorization
+Host startup and native identity validation. The connection factory validates
+the application’s Service Profile selection even when a resident launcher or
+an explicit SDK selection owns it. A resident attachment borrows the launch
+inputs. Embedded activation consumes a frozen selection or the profile location
+resolved during preparation. Only that new location needs attempt-local
+storage. The Host supplies local browser authorization
 once per generation through an ordinary plugin; additional launch tickets do not
 rotate the managed credential.
 
