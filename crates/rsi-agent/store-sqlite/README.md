@@ -321,9 +321,13 @@ checksum cannot establish model stream grammar. A direct Fact line is three
 bytes longer than its flattened protocol value, including the final LF.
 The reader compares those lengths without encoding the Fact again.
 A referenced claim stores its acceptance sequence in place of the original
-message. The compact form has two bounded identifiers and a single
-unsigned sequence. Noncanonical forms must pass the Fact byte limit before
-the full decoder runs. The index counts reconstructed protocol bytes.
+message. To restore the message, the reader requires a `message_accepted`
+control object. It decodes the typed message directly. The other control
+fields still pass JSON syntax, encoding and depth checks. Complete replay
+checks their control semantics. The compact form has two bounded
+identifiers and a single unsigned sequence. Noncanonical forms must pass
+the Fact byte limit before the full decoder runs. The index counts
+reconstructed protocol bytes.
 The reader subtracts the actual envelope width from the bounded index
 length, then requires the reconstructed body to fit that exact remainder.
 Both append and replay use the

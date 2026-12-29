@@ -487,9 +487,14 @@ enum ReferencedFact<T = TurnId, S = StepId> {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ClaimAcceptance {
-    MessageAccepted { message: AgentMessage },
+struct ClaimAcceptance<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
+    message: AgentMessage,
+    // Flatten only the routing fields to retain JSON depth and UTF-8 checks
+    // without buffering the message through the tagged enum decoder.
+    #[serde(flatten)]
+    _routing: serde::de::IgnoredAny,
 }
 
 /// Conservative upper bound on a valid single-frame checksummed Zstandard payload for `raw_len`.
@@ -2820,7 +2825,7 @@ impl Drop for AdmittedControlObserver {
     }
 }
 
-fn decode_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
+fn decode_body<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T> {
     rsi_counters::observe!(Verification);
     rsi_counters::observe!(Serialization);
     serde_json::from_slice(body)
@@ -2847,8 +2852,11 @@ fn decode_control(record: FrameRecord<'_>, meta: ControlEntryMeta) -> Result<Age
 type Claim = (InputMessageSource, Vec<AgentMessageContent>);
 
 fn decode_claim(body: &[u8]) -> Result<Claim> {
-    let ClaimAcceptance::MessageAccepted { message } = decode_body(body)?;
-    Ok(message.into_claimed_parts())
+    let acceptance: ClaimAcceptance<'_> = decode_body(body)?;
+    if acceptance.kind != "message_accepted" {
+        return Err(StoreError::Corrupt("expected message acceptance".into()));
+    }
+    Ok(acceptance.message.into_claimed_parts())
 }
 
 struct ClaimPrefix<'a> {
@@ -3969,6 +3977,45 @@ pub(super) fn drain_null_operation_reclamations(
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn claim_projection_requires_an_acceptance_object_and_checks_skipped_json() {
+        use rsi_agent_session_protocol::{
+            AgentControlRecordBody, AgentMessageSource, MessageDelivery, MessageId, MessageOptions,
+        };
+        let message = AgentMessage {
+            message_id: MessageId::new("msg").unwrap(),
+            source: AgentMessageSource::Human { attribution: None },
+            content: vec![AgentMessageContent::Text {
+                text: "hello".into(),
+            }],
+            options: MessageOptions::default(),
+        };
+        let body = AgentControlRecordBody::MessageAccepted {
+            message: message.clone(),
+            delivery: MessageDelivery::NextTurn,
+            bound_turn_id: None,
+            root_session_id: SessionId::new("root-id").unwrap(),
+            target: MessageTarget::NextTurn,
+            wake_required: true,
+        };
+        let mut canonical = serde_json::to_vec(&body).unwrap();
+        assert_eq!(
+            decode_claim(&canonical).unwrap(),
+            message.clone().into_claimed_parts()
+        );
+
+        let start = memchr::memmem::find(&canonical, b"root-id").unwrap();
+        canonical[start] = 0xff;
+        assert!(decode_claim(&canonical).is_err());
+        let mut wrong = serde_json::to_value(body).unwrap();
+        wrong["type"] = "message_discarded".into();
+        assert!(decode_claim(&serde_json::to_vec(&wrong).unwrap()).is_err());
+
+        let positional = serde_json::to_vec(&("message_accepted", message)).unwrap();
+        assert!(serde_json::from_slice::<AgentControlRecordBody>(&positional).is_err());
+        assert!(decode_claim(&positional).is_err());
+    }
 
     #[test]
     fn conversation_keeps_authored_step_inputs_and_token_limits() {
