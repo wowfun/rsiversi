@@ -353,16 +353,34 @@ pub struct ScheduledModelRetry {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[cfg_attr(any(test, feature = "schema"), schemars(with = "StreamData"))]
-pub struct ModelAttemptLog(Arc<IndexedStream>);
+pub struct ModelAttemptLog(Arc<SettledStream>);
 
 #[derive(Debug)]
-struct IndexedStream {
+struct SettledStream {
     data: StreamData,
-    starts: Vec<u64>,
+    events: u64,
     live_prefix_bytes: usize,
 }
 
-impl PartialEq for IndexedStream {
+impl SettledStream {
+    fn position(&self, count: u64) -> (usize, usize) {
+        // Only a partially delivered live prefix needs translating to the
+        // coalesced records. The usual handoff is near the terminal event.
+        if count == 0 {
+            return (0, 0);
+        }
+        let mut index = self.data.records.len();
+        let mut start = self.events;
+        while start > count {
+            index -= 1;
+            start -= self.data.records[index].event_count() as u64;
+        }
+        let offset = usize::try_from(count - start).expect("offset within a settled record");
+        (index, offset)
+    }
+}
+
+impl PartialEq for SettledStream {
     fn eq(&self, other: &Self) -> bool {
         self.data == other.data
     }
@@ -389,14 +407,12 @@ impl ModelAttemptLog {
         if data.v != 2 {
             return Err(invalid("unsupported version"));
         }
-        let mut starts = Vec::with_capacity(data.records.len());
         let mut validator = LanguageStreamValidator::new();
         let mut elapsed = 0_u64;
         let mut event_total = 0_u64;
         let mut previous_delta = None;
 
         for record in &data.records {
-            starts.push(event_total);
             if let ModelStreamRecord::Event { t, e } = record {
                 if matches!(e, LanguageEvent::ContentDelta { .. }) {
                     return Err(invalid("content delta must use a packed delta run"));
@@ -431,7 +447,7 @@ impl ModelAttemptLog {
             event_total += record.event_count() as u64;
         }
         Self::check_encoded_size(&data, event_total, validator.assembled_bytes())?;
-        Self::from_validated_stream(data, starts, 0)
+        Self::from_validated_stream(data, event_total, 0)
     }
 
     pub(super) fn body_budget(&self) -> BodyBudget {
@@ -632,7 +648,7 @@ impl ModelAttemptLog {
 
     fn from_validated_stream(
         data: StreamData,
-        starts: Vec<u64>,
+        events: u64,
         live_prefix_bytes: usize,
     ) -> Result<Self> {
         let Some(ModelStreamRecord::Event {
@@ -650,9 +666,9 @@ impl ModelAttemptLog {
         {
             return Err(invalid("invalid scheduled retry for this settlement"));
         }
-        Ok(Self(Arc::new(IndexedStream {
+        Ok(Self(Arc::new(SettledStream {
             data,
-            starts,
+            events,
             live_prefix_bytes,
         })))
     }
@@ -677,10 +693,9 @@ impl ModelAttemptLog {
         (*t, e)
     }
 
-    /// Original event count, including the single terminal event at the last record offset.
-    #[allow(clippy::missing_panics_doc)] // Every admitted log ends with one indexed terminal.
+    /// Original event count, including the terminal event.
     pub fn event_count(&self) -> u64 {
-        self.0.starts.last().expect("validated terminal record") + 1
+        self.0.events
     }
 
     /// The exact final event of the accepted attempt.
@@ -747,6 +762,7 @@ impl ModelAttemptLog {
 pub struct ModelEventCursor {
     elapsed: u64,
     count: u64,
+    settled: Option<(usize, usize)>,
 }
 
 impl ModelEventCursor {
@@ -758,43 +774,15 @@ impl ModelEventCursor {
 
 #[derive(Clone, Copy)]
 enum RecordSlice<'a> {
-    Direct(&'a IndexedStream),
-    Shared(&'a [Arc<PrefixRecord>]),
+    Direct(&'a SettledStream),
+    Shared(&'a ModelAttemptPrefix),
 }
 
 impl<'a> RecordSlice<'a> {
     fn get(self, index: usize) -> Option<&'a ModelStreamRecord> {
         match self {
             Self::Direct(stream) => stream.data.records.get(index),
-            Self::Shared(slice) => slice.get(index).map(|sealed| &sealed.record),
-        }
-    }
-
-    fn locate(self, count: u64) -> (usize, usize) {
-        let (index, start) = match self {
-            Self::Direct(stream) => {
-                let pos = stream.starts.partition_point(|&start| start <= count);
-                if pos == 0 {
-                    return (0, 0);
-                }
-                (pos - 1, stream.starts[pos - 1])
-            }
-            Self::Shared(records) => {
-                let pos = records.partition_point(|record| record.start_event <= count);
-                if pos == 0 {
-                    return (0, 0);
-                }
-                (pos - 1, records[pos - 1].start_event)
-            }
-        };
-        let offset = usize::try_from(count - start).unwrap_or(usize::MAX);
-        if self
-            .get(index)
-            .is_some_and(|record| offset < record.event_count())
-        {
-            (index, offset)
-        } else {
-            (index + 1, 0)
+            Self::Shared(prefix) => prefix.records.get(index).map(|sealed| &sealed.record),
         }
     }
 }
@@ -819,7 +807,12 @@ impl<'a> RecordEvents<'a> {
     }
 
     fn at(records: RecordSlice<'a>, cursor: &ModelEventCursor) -> Self {
-        let (record_idx, frag_idx) = records.locate(cursor.count);
+        let (record_idx, frag_idx) = match records {
+            RecordSlice::Direct(stream) => cursor
+                .settled
+                .unwrap_or_else(|| stream.position(cursor.count)),
+            RecordSlice::Shared(prefix) => prefix.position(cursor.count),
+        };
         Self {
             records,
             record_idx,
@@ -876,6 +869,8 @@ fn events_after<'a>(
         if let Ok((elapsed, _)) = &next {
             cursor.elapsed = *elapsed;
             cursor.count += 1;
+            cursor.settled = matches!(records, RecordSlice::Direct(_))
+                .then_some((iter.record_idx, iter.frag_idx));
         }
         Some(next)
     })
@@ -1060,6 +1055,16 @@ pub struct ModelAttemptPrefix {
 }
 
 impl ModelAttemptPrefix {
+    fn position(&self, count: u64) -> (usize, usize) {
+        if count >= self.events {
+            return (self.records.len(), 0);
+        }
+        let index = self.records.partition_point(|r| r.start_event <= count) - 1;
+        let offset = usize::try_from(count - self.records[index].start_event)
+            .expect("offset within a sealed record");
+        (index, offset)
+    }
+
     /// Packs every event at or after `event_offset` into bounded `<= 192 KiB` JSON pages.
     ///
     /// # Panics
@@ -1069,7 +1074,7 @@ impl ModelAttemptPrefix {
             event_offset <= self.events,
             "live suffix event offset exceeds prefix"
         );
-        let (first, offset) = RecordSlice::Shared(&self.records).locate(event_offset);
+        let (first, offset) = self.position(event_offset);
         let mut pages = LivePages::default();
         for (i, record) in self.records[first..].iter().enumerate() {
             pages.append(record, if i == 0 { offset } else { 0 });
@@ -1089,7 +1094,7 @@ impl ModelAttemptPrefix {
 
     /// Lossless normalized events in their original order.
     pub fn events(&self) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + '_ {
-        RecordEvents::new(RecordSlice::Shared(&self.records))
+        RecordEvents::new(RecordSlice::Shared(self))
     }
 
     /// Resumes at a previously delivered event boundary in this same attempt.
@@ -1097,7 +1102,7 @@ impl ModelAttemptPrefix {
         &'a self,
         cursor: &'a mut ModelEventCursor,
     ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
-        events_after(RecordSlice::Shared(&self.records), cursor)
+        events_after(RecordSlice::Shared(self), cursor)
     }
 }
 
@@ -1476,10 +1481,8 @@ impl ModelAttemptBuilder {
         self.seal_open();
         let live_prefix_bytes = self.encoded_len();
         let mut coalesced = Vec::new();
-        let mut starts = Vec::new();
         let mut sealed = self.sealed.into_iter();
         while let Some(first) = sealed.next() {
-            starts.push(first.start_event);
             coalesced.push(first.into_durable(&mut sealed));
         }
         ModelAttemptLog::from_validated_stream(
@@ -1489,7 +1492,7 @@ impl ModelAttemptBuilder {
                 scheduled_retry,
                 records: coalesced,
             },
-            starts,
+            self.events,
             live_prefix_bytes,
         )
     }
@@ -2077,7 +2080,29 @@ mod tests {
 
         let log = builder.finish(false).unwrap();
         assert_eq!(log.event_count(), 9);
-        assert_eq!(log.0.starts, [0, 1, 2, 6, 7, 8]);
+        let expected: Vec<_> = log.events().map(Result::unwrap).collect();
+        for delivered in 0..=usize::try_from(live.event_count()).unwrap() {
+            let mut cursor = ModelEventCursor::default();
+            let seen = live
+                .events_after(&mut cursor)
+                .take(delivered)
+                .map(Result::unwrap)
+                .collect::<Vec<_>>();
+            assert_eq!(seen, expected[..delivered]);
+            for event in &expected[delivered..] {
+                let mut fork = cursor.clone();
+                let count = cursor.event_count();
+                assert_eq!(
+                    &log.events_after(&mut cursor).next().unwrap().unwrap(),
+                    event
+                );
+                assert_eq!(cursor.event_count(), count + 1);
+                assert_eq!(fork.event_count(), count);
+                assert_eq!(&log.events_after(&mut fork).next().unwrap().unwrap(), event);
+            }
+            assert!(log.events_after(&mut cursor).next().is_none());
+            assert_eq!(cursor.event_count(), log.event_count());
+        }
         let (_, index, t0, gaps, parts) = log.0.data.records[2].delta_parts().unwrap();
         assert_eq!((index, t0, gaps), (0, 3, [4, 4, 0].as_slice()));
         assert_eq!(parts, [wide.as_str(), wide.as_str(), "界", "🙂"]);

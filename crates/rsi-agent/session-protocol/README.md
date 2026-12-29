@@ -410,9 +410,12 @@ Sealing a durable attempt coalesces adjacent same-`(kind, index)` runs
 directly into a single packed record per group. Fragments held by readers
 stay valid across settlement. Unshared fragments move into the durable record.
 The settlement Fact preserves each event's original index and elapsed time.
-The terminal record's index gives the complete event count in constant time.
-The attempt owns one immutable stream and its event index. Its final
-structural record owns the terminal event and elapsed time.
+The attempt retains the admitted event count, so readers can obtain it
+in constant time. Replay position belongs to the consumer. Live prefix
+pages can seek by their sealed record offsets. At settlement an active
+consumer maps its delivered count to the coalesced runs using only packed
+record lengths, then resumes by record and fragment. The final structural
+record owns the terminal event and elapsed time.
 Usage and the first nonempty output offset are available directly from packed
 records without replaying individual deltas. Text, reasoning and tool arguments
 all count as output. Visible answer and reasoning text are infallible projections
