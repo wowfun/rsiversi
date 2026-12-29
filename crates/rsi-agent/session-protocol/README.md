@@ -166,6 +166,15 @@ the writer or durable index reader. The Store verifies the length against
 the frame or expanded claim before reconstruction. Rebuilding a typed Fact
 reuses the admitted length.
 
+For an input claim backed by a mailbox acceptance, admission and indexed
+replay share the same compact body measurement. Text claims count escaped
+UTF-8, delimiters and unescaped ASCII identifiers directly. Unattributed
+human input needs only the message identifier for its source. Other sources
+use a compact writer limited to the remaining space. Mixed content uses
+the bounded writer for the body. Admission still checks the claim's fields,
+coordinates and full flattened Fact limit. It retains only the measured
+length alongside the typed Fact.
+
 Domain control records have a 2 MiB complete encoded bound, including command
 inputs, invocation arguments, removals and the control envelope. SQLite Domain
 reads use that same protocol bound. A Domain commit admits at most 1,024 distinct
@@ -817,7 +826,7 @@ and deserialization.
 Custom deserialization revalidates nested protocol values, exact format,
 identifiers, paths, diagnostics, Fact size, and sequence rules. Older formats
 are rejected; this pre-release contract has no migration or compatibility
-reader. Newly admitted Facts and Agent control records encode their body
+reader. Inline Facts and new Agent control records encode their body
 once into bounded compact JSON. Retaining the body transfers the encoder’s
 buffer, releasing spare capacity before sharing the immutable bytes across
 clones. Field order and bytes match Serde. The exact flattened

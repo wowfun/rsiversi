@@ -3446,13 +3446,18 @@ impl<'de> Deserialize<'de> for SessionFact {
 }
 
 impl SessionFact {
-    /// Creates and validates one exact sequenced Fact.
-    pub fn new(seq: u64, timestamp_ms: u64, body: SessionFactBody) -> Result<Self> {
+    fn check_coordinates(seq: u64, timestamp_ms: u64) -> Result<()> {
         if seq == 0 || timestamp_ms == 0 {
             return Err(SessionError::Invalid(
                 "Fact sequence and timestamp must be nonzero".into(),
             ));
         }
+        Ok(())
+    }
+
+    /// Creates and validates one exact sequenced Fact.
+    pub fn new(seq: u64, timestamp_ms: u64, body: SessionFactBody) -> Result<Self> {
+        Self::check_coordinates(seq, timestamp_ms)?;
         let body_limit = body.validate_at(Some((seq, timestamp_ms)))?;
         let encoded = Encoded::new(
             &body,
@@ -3470,8 +3475,35 @@ impl SessionFact {
         })
     }
 
-    /// Compact body bytes for a newly admitted Fact. A verified indexed read
-    /// retains only the length and can serialize the typed body when needed.
+    /// Moves a mailbox acceptance into a validated claim whose durable
+    /// representation references the original message.
+    pub fn from_accepted_message(
+        seq: u64,
+        timestamp_ms: u64,
+        turn_id: TurnId,
+        step_id: StepId,
+        message: AgentMessage,
+    ) -> Result<Self> {
+        Self::check_coordinates(seq, timestamp_ms)?;
+        let (source, content) = message.into_claimed_parts();
+        validate_claimed_message(&source, &content)?;
+        let body = SessionFactBody::InputMessageClaimed {
+            turn_id,
+            step_id,
+            source,
+            content,
+        };
+        let encoded = Encoded::claim(&body, seq, timestamp_ms)?;
+        Ok(Self {
+            seq,
+            timestamp_ms,
+            body,
+            encoded,
+        })
+    }
+
+    /// Compact bytes of an inline Fact. Referenced inputs and indexed
+    /// reads retain only the length and can serialize the typed body.
     pub fn encoded_body(&self) -> Option<&[u8]> {
         self.encoded.body.as_deref()
     }
@@ -3479,7 +3511,7 @@ impl SessionFact {
     /// Returns the admitted length for the durable index.
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "both constructors bound the encoded length"
+        reason = "all constructors bound the encoded length"
     )]
     pub const fn indexed_length(&self) -> SessionFactLength {
         const { assert!(MAXIMUM_SESSION_FACT_BYTES <= u32::MAX as usize) };
@@ -3495,11 +3527,7 @@ impl SessionFact {
         body: SessionFactBody,
         encoded_len: SessionFactLength,
     ) -> Result<Self> {
-        if seq == 0 || timestamp_ms == 0 {
-            return Err(SessionError::Invalid(
-                "Fact sequence and timestamp must be nonzero".into(),
-            ));
-        }
+        Self::check_coordinates(seq, timestamp_ms)?;
         Ok(Self {
             seq,
             timestamp_ms,

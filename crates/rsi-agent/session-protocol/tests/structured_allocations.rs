@@ -5,8 +5,9 @@
 )]
 use rsi_agent_session_protocol::{
     ActivationId, ActivationOutcome, AgentMessage, AgentMessageContent, AgentMessageSource,
-    MAXIMUM_TURN_TEXT_BYTES, MessageId, MessageOptions, OutputContract, PriceQuote, PriceTable,
-    SessionFact, SessionFactBody, SessionId, TurnId,
+    MAXIMUM_AGENT_IDENTIFIER_BYTES, MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS, MAXIMUM_TURN_TEXT_BYTES,
+    MessageId, MessageOptions, OutputContract, PriceQuote, PriceTable, SessionFact,
+    SessionFactBody, SessionId, StepId, TurnId,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -66,6 +67,31 @@ fn bounded_validation_and_summaries_avoid_full_encoded_copies() {
     assert_eq!(
         record.encoded_body().unwrap(),
         serde_json::to_vec(record.body()).unwrap()
+    );
+
+    let accepted = AgentMessage {
+        message_id: MessageId::new("m".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap(),
+        source: AgentMessageSource::Human { attribution: None },
+        content: vec![
+            AgentMessageContent::Text {
+                text: "\u{7}"
+                    .repeat(MAXIMUM_TURN_TEXT_BYTES / MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS),
+            };
+            MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS
+        ],
+        options: MessageOptions::default(),
+    };
+    let turn = TurnId::new("t".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap();
+    let step = StepId::new("s".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap();
+    ENABLED.store(true, Ordering::Relaxed);
+    let claim =
+        SessionFact::from_accepted_message(u64::MAX, u64::MAX, turn, step, accepted).unwrap();
+    ENABLED.store(false, Ordering::Relaxed);
+    assert_eq!(LARGE.swap(0, Ordering::Relaxed), 0);
+    assert!(claim.encoded_body().is_none());
+    assert_eq!(
+        claim.encoded_len(),
+        serde_json::to_vec(&claim).unwrap().len()
     );
 
     let message = AgentMessage {

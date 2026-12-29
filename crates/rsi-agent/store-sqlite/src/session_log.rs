@@ -19,7 +19,6 @@ use records::{FACT_LINE_OVERHEAD, FrameRecord, Selection, frame_records, frame_r
 pub(super) use records::{LogRecord, claim_line};
 use rsi_agent_session_protocol::{
     AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
-    json_escaped_str_len,
 };
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind, FileStamp, file_stamp};
 use serde::{Deserialize, Serialize};
@@ -2914,53 +2913,6 @@ fn parse_fast_referenced_claim(body: &[u8]) -> Option<(TurnId, StepId, u64)> {
     Some((turn_id, step_id, seq))
 }
 
-fn text_claim_layout(body: &SessionFactBody) -> Option<(usize, &InputMessageSource)> {
-    const BASE: usize =
-        br#"{"type":"input_message_claimed","turn_id":"","step_id":"","source":,"content":[]}"#
-            .len();
-    let SessionFactBody::InputMessageClaimed {
-        turn_id,
-        step_id,
-        source,
-        content,
-    } = body
-    else {
-        return None;
-    };
-    rsi_counters::observe!(Counting);
-    let mut items_len = content.len().saturating_sub(1);
-    for item in content {
-        let AgentMessageContent::Text { text } = item else {
-            return None;
-        };
-        items_len += br#"{"type":"text","text":}"#.len() + json_escaped_str_len(text);
-    }
-    // Turn, Step and Message identifiers contain only unescaped ASCII.
-    Some((
-        BASE + turn_id.as_str().len() + step_id.as_str().len() + items_len,
-        source,
-    ))
-}
-
-fn projected_fact_bytes(
-    body: &SessionFactBody,
-    maximum: usize,
-) -> rsi_agent_session_protocol::Result<usize> {
-    use rsi_agent_session_protocol::bounded_compact_json_len;
-    const HUMAN: usize = br#"{"type":"human","message_id":""}"#.len();
-    let Some((fixed, source)) = text_claim_layout(body) else {
-        return bounded_compact_json_len(body, maximum);
-    };
-    let source_bytes = match source {
-        InputMessageSource::Human {
-            message_id,
-            attribution: None,
-        } => HUMAN + message_id.as_str().len(),
-        _ => bounded_compact_json_len(source, maximum.saturating_sub(fixed))?,
-    };
-    Ok(fixed + source_bytes)
-}
-
 fn decode_logical_fact(
     connection: &Connection,
     session_id: &SessionId,
@@ -3004,9 +2956,10 @@ fn decode_logical_fact(
             content,
         };
         let expected = record.expected_claim_bytes(length)?;
-        let actual = projected_fact_bytes(&body, expected)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        if actual != expected {
+        if !body
+            .matches_claim_body_len(expected)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?
+        {
             return Err(StoreError::Corrupt(
                 "indexed Fact differs from its stored projection".into(),
             ));
@@ -4558,46 +4511,6 @@ mod frame_tests {
         for length in [0, MAXIMUM_SESSION_FACT_BYTES + 1] {
             let raw = format!("[{length},3,17]");
             assert!(serde_json::from_str::<FactEntryMeta>(&raw).is_err());
-        }
-    }
-
-    #[test]
-    fn arithmetic_claimed_body_json_len_matches_serde_json() {
-        use rsi_agent_session_protocol::{
-            AgentMessageContent, InputMessageSource, MessageAttribution, MessageId, StepId, TurnId,
-        };
-        for attribution in [
-            None,
-            Some(MessageAttribution {
-                id: "source-ownership".into(),
-                source: serde_json::json!({"kind":"plugin:test","nested":["保留",true]}),
-            }),
-        ] {
-            let attributed = attribution.is_some();
-            let body = SessionFactBody::InputMessageClaimed {
-                turn_id: TurnId::new("turn_01:xy-3.a").unwrap(),
-                step_id: StepId::new(
-                    "s".repeat(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES),
-                )
-                .unwrap(),
-                source: InputMessageSource::Human {
-                    message_id: MessageId::new("msg_01").unwrap(),
-                    attribution,
-                },
-                content: vec![
-                    AgentMessageContent::Text {
-                        text: "Hello \"world\"\nline 2\t界\u{0007}".into(),
-                    },
-                    AgentMessageContent::Text {
-                        text: "second segment".into(),
-                    },
-                ],
-            };
-            let expected = serde_json::to_string(&body).unwrap().len();
-            assert_eq!(projected_fact_bytes(&body, expected).unwrap(), expected);
-            if attributed {
-                assert!(projected_fact_bytes(&body, expected - 1).is_err());
-            }
         }
     }
 

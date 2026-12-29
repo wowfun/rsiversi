@@ -318,11 +318,8 @@ unsigned sequence. Noncanonical forms must pass the Fact byte limit before
 the full decoder runs. The index counts reconstructed protocol bytes.
 The reader subtracts the actual envelope width from the bounded index
 length, then requires the reconstructed body to fit that exact remainder.
-For text claims, the
-reader measures escaped UTF-8 and literal ASCII identifiers directly. It
-writes source metadata through a compact writer limited to the remaining
-space, except for unattributed human input whose source contains only a
-message identifier. Claims with media use the bounded whole-body writer.
+Both append and replay use the
+[Session protocol's claim measurement](../session-protocol/README.md).
 The control index counts stored bytes
 excluding compact envelope overhead, including any JSON body whitespace used
 by the reader's page and replay limits.

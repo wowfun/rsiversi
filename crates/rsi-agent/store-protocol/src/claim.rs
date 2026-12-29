@@ -202,16 +202,12 @@ impl StoreInputClaim<'_> {
                 "claim selected a different accepted message".into(),
             ));
         }
-        let (source, content) = message.into_claimed_parts();
-        SessionFact::new(
+        SessionFact::from_accepted_message(
             self.seq,
             self.timestamp_ms,
-            SessionFactBody::InputMessageClaimed {
-                turn_id: self.turn_id.clone(),
-                step_id: self.step_id.clone(),
-                source,
-                content,
-            },
+            self.turn_id.clone(),
+            self.step_id.clone(),
+            message,
         )
         .map_err(|error| StoreError::Invalid(error.to_string()))
     }
@@ -373,6 +369,48 @@ mod tests {
     }
 
     #[test]
+    fn reconstructed_claim_checks_identity_before_coordinates_and_content() {
+        let mut claim = StoreInputClaim {
+            message_id: &MessageId::new("expected").unwrap(),
+            turn_id: &TurnId::new("turn").unwrap(),
+            step_id: &StepId::new("step").unwrap(),
+            seq: 0,
+            timestamp_ms: 1,
+            promoted: false,
+        };
+        let mut message = AgentMessage {
+            message_id: MessageId::new("different").unwrap(),
+            source: AgentMessageSource::Human { attribution: None },
+            content: Vec::new(),
+            options: MessageOptions::default(),
+        };
+        assert!(matches!(
+            claim.materialize(message.clone()),
+            Err(StoreError::Corrupt(_))
+        ));
+        message.message_id = claim.message_id.clone();
+        for (seq, timestamp_ms) in [(0, 1), (1, 0), (1, 1)] {
+            claim.seq = seq;
+            claim.timestamp_ms = timestamp_ms;
+            let error = SessionFact::new(
+                seq,
+                timestamp_ms,
+                SessionFactBody::InputMessageClaimed {
+                    turn_id: claim.turn_id.clone(),
+                    step_id: claim.step_id.clone(),
+                    source: message.claimed_source(),
+                    content: Vec::new(),
+                },
+            )
+            .unwrap_err();
+            assert!(matches!(
+                claim.materialize(message.clone()),
+                Err(StoreError::Invalid(reason)) if reason == error.to_string()
+            ));
+        }
+    }
+
+    #[test]
     fn referenced_claims_bind_the_complete_domain_fact_span() {
         let message = AgentMessage {
             message_id: MessageId::new("message").unwrap(),
@@ -410,6 +448,10 @@ mod tests {
         };
         let original = message.content.as_ptr();
         let fact = reference.materialize(message).unwrap();
+        let wire = serde_json::to_vec(&fact).unwrap();
+        assert_eq!(fact.encoded_len(), wire.len());
+        assert_eq!(fact, serde_json::from_slice::<SessionFact>(&wire).unwrap());
+        assert!(fact.encoded_body().is_none());
         assert!(
             matches!(fact.body(), SessionFactBody::InputMessageClaimed { content, .. } if content.as_ptr() == original)
         );

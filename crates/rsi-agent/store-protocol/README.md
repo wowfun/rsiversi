@@ -481,10 +481,12 @@ A bound steering message can be claimed by another Turn only after it has
 been promoted. Promotion earlier in the same append counts for both
 supplied and referenced inputs. The Store checks eligibility when the
 promotion is applied. A later promotion cannot authorize an earlier claim.
-The batch byte budget counts supplied payloads and references,
-not already-durable bodies. SQLite resolves and hashes one accepted body at a
-time inside the same transaction; it never collects the expanded claim batch.
-Logical Fact readers retain their existing byte bounds and representation.
+The batch byte budget counts supplied payloads and references. SQLite resolves
+one accepted body at a time inside the same transaction. The
+[Session protocol](../session-protocol/README.md) moves that message into a
+validated logical Fact with its exact byte length. Turn-origin domain receipts
+include the expanded Fact in their span. Logical Fact readers retain their
+existing byte bounds and representation.
 
 `read_mailbox_selection` captures the Fact/control tails, pause flag and at most
 one requested message body in one snapshot. Exact status reads select only that
