@@ -3688,6 +3688,7 @@ small.rsi-turn-trigger-head { cursor: default; }
 .rsi-pane-left .rsi-panel-choices button,
 .rsi-panel-choices button {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   padding: 6px 8px;
   gap: 6px;
@@ -3699,9 +3700,10 @@ small.rsi-turn-trigger-head { cursor: default; }
   font: inherit;
   line-height: 20px;
   text-align: start;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
-.rsi-panel-choices .rsi-panel-label { white-space: normal; overflow-wrap: anywhere; }
+.rsi-panel-choices .rsi-panel-label { white-space: normal; }
 .rsi-panel-choices button:focus-visible:not(.rsi-panel-row > button) {
   background-color: var(--rsi-hover-bg);
 }
@@ -3733,15 +3735,14 @@ small.rsi-turn-trigger-head { cursor: default; }
 }
 @supports not (position-area: bottom) {
   .rsi-panel-choices:not([hidden]) {
-    --menu-top: min(calc(var(--panel-top) + 4px), max(0px, 100dvh - 10rem));
+    --menu-top: clamp(12px, calc(var(--panel-top) + 4px), 100dvh - 10rem);
     inset: var(--menu-top) auto auto max(12px, var(--panel-left));
     max-height: calc(100dvh - var(--menu-top) - 12px);
   }
 }
+@position-try --panel-window { top: 12px; }
 @supports (position-area: bottom) {
   .rsi-panel-choices:not([hidden]) {
-    position: fixed;
-    position-area: none;
     inset: auto;
     position-anchor: --sidebar-panels;
     top: max(12px, calc(anchor(bottom) + 4px));
@@ -3751,8 +3752,7 @@ small.rsi-turn-trigger-head { cursor: default; }
     max-height: calc(100dvh - 24px);
     align-self: start;
     justify-self: start;
-    position-try-fallbacks: flip-block;
-    margin: 0;
+    position-try-fallbacks: flip-block, --panel-window;
   }
   .rsi-topbar .rsi-inspector-choices:popover-open {
     inset: auto;

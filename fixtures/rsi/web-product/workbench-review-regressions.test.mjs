@@ -8329,7 +8329,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
           for (let i = 0; i < 24; ++i) {
             const action = document.createElement('button');
             action.setAttribute('role', 'menuitem');
-            action.textContent = 'Plugin action ' + i;
+            action.textContent = i === 12 ? 'PluginAction'.repeat(8) : 'Plugin action ' + i;
             if (i === 1) action.style.display = 'none';
             if (i === 2) action.inert = true;
             host.append(action);
@@ -8359,6 +8359,13 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     });
     assert(await focused(togglePin), 'unrelated panel registrations leave the live menu and focus intact');
     await page.setViewportSize({width:390, height:430});
+    assert(await menu.getByRole('menuitem', {name:'PluginAction'.repeat(8)}).evaluate(button =>
+      button.scrollWidth <= button.clientWidth && button.scrollHeight <= button.clientHeight),
+    'a long contributed name wraps without clipping or overlapping another action');
+    assert(await menu.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.top >= 12 && box.bottom <= innerHeight - 12;
+    }), 'a tall menu keeps its viewport margins after resize');
     await page.keyboard.press('Home');
     await page.keyboard.press('End');
     assert(await togglePin.evaluate(button => {

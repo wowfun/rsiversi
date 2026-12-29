@@ -690,8 +690,9 @@ The launcher stays highlighted while the menu
 is open, including when focus or the pointer moves into the menu. Its panel
 grid and plus glyph distinguishes it from the conversation actions menu.
 The More popup opens 4 pixels from its button and uses 288 pixels of width
-where the viewport allows. When contributed actions exceed the available height,
-the menu scrolls within the viewport, including after a resize. A non-focusable
+where the viewport allows. If it cannot fit above or below, keep a 12px
+viewport margin and scroll vertically, including after a resize. Wrap long
+launcher and contributed action names inside their rows. A non-focusable
 separator divides hidden launchers from plugin actions visually and in the
 accessibility tree. It remains visible at 1× and disappears when no launcher
 is hidden. The plugin creation command uses the plugin manager's compact
@@ -706,7 +707,7 @@ in More. The pin appears on row hover or keyboard focus, taking the place
 of a trailing mark. A pointer opening More does not leave the first pin
 visible after moving away. Keep the pin and mark separately visible on
 touch layouts. Use the primary label color when hovering or focusing a
-pin. Current launchers stay highlighted. Long names wrap in More.
+pin. Current launchers stay highlighted.
 A pin in More has its own 34px square target. Touch rows, pin and unpin offer at least
 44 CSS pixels in each dimension. Neither action overlaps the
 launcher beside it or the rows above and below.
