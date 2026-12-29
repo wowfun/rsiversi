@@ -21,7 +21,7 @@ mod support;
 use support::Backend;
 
 struct Fixture {
-    _runtime: Runtime,
+    runtime: Runtime,
     hub: FiberHandle,
     domains: FiberHandle,
     lease: BackendLease,
@@ -71,7 +71,7 @@ impl Fixture {
             .lookup_local::<DomainFacilityContract>()
             .unwrap();
         Self {
-            _runtime: runtime,
+            runtime,
             hub,
             domains,
             lease,
@@ -196,6 +196,8 @@ async fn failed_backend_write_never_changes_published_snapshot() {
         Err(StorageError::InvalidInput(_))
     ));
     assert_eq!(fixture.backend.values("domain").len(), 1);
+    table.put("two", json!({"value":2})).await.unwrap();
+    assert_eq!(events.try_recv().unwrap().revision, before.revision() + 1);
     fixture.close().await;
 }
 
@@ -697,6 +699,20 @@ async fn unknown_outcome_fences_other_domains_on_the_same_backend_generation() {
     let mut other = spec();
     other.id = "other".into();
     let second = fixture.facility.open(other, schema()).await.unwrap();
+    let (_, mut first_events) = first.snapshot_and_subscribe().unwrap();
+    let (_, mut second_events) = second.snapshot_and_subscribe().unwrap();
+    let independent = fixture
+        .runtime
+        .root()
+        .lookup_local::<StorageHubContract>()
+        .unwrap()
+        .register("healthy", Arc::new(Backend::default()))
+        .unwrap();
+    let mut healthy = spec();
+    healthy.id = "unrelated".into();
+    healthy.backend = "healthy".into();
+    let third = fixture.facility.open(healthy, schema()).await.unwrap();
+    let (_, mut third_events) = third.snapshot_and_subscribe().unwrap();
     fixture
         .backend
         .state
@@ -714,6 +730,17 @@ async fn unknown_outcome_fences_other_domains_on_the_same_backend_generation() {
         second.snapshot(),
         Err(StorageError::RecoveryRequired)
     ));
+    for events in [&mut first_events, &mut second_events] {
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Closed)));
+    }
+    third
+        .table::<Value>("rows")
+        .unwrap()
+        .put("one", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(third_events.try_recv().unwrap().revision, 1);
+    drop(independent);
     fixture.close().await;
 }
 

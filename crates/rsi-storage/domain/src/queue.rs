@@ -103,6 +103,36 @@ impl Authority {
         self.ensure_available()?;
         Ok(state.snapshot.clone())
     }
+    fn fence(self: &Arc<Self>) {
+        self.recovery_required.store(true, Ordering::Release);
+        let backend = &self.loaded().backend;
+        let owners: Vec<_> = if let Some(registry) = self.registry.upgrade()
+            && backend.ensure_available().is_err()
+        {
+            // Drop the registry lock before any Authority can release its name.
+            registry
+                .domains
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .filter_map(Weak::upgrade)
+                .collect()
+        } else {
+            vec![Arc::clone(self)]
+        };
+        for owner in owners {
+            if let Some(loaded) = owner.loaded.get()
+                && Arc::ptr_eq(&loaded.backend, backend)
+            {
+                let _events = loaded
+                    .published
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .events
+                    .take();
+            }
+        }
+    }
     pub(crate) fn ensure_writable(&self) -> Result<()> {
         self.ensure_available()?;
         if self.loaded().admission.is_closed() {
@@ -326,7 +356,7 @@ async fn run(mut receiver: mpsc::UnboundedReceiver<Job>, mut lifetime: WorkerLif
         } = job;
         let result = commit(&owner, operation).await;
         if result.as_ref().is_err_and(StorageError::requires_recovery) {
-            owner.recovery_required.store(true, Ordering::Release);
+            owner.fence();
         }
         let _ = answer.send(result);
         drop(admission);

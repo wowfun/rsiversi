@@ -75,7 +75,12 @@ in commit order. Snapshot-and-subscribe is atomic. Lagging receivers must
 resnapshot and subscribe again; old events must not be replayed onto the new
 snapshot. A typed table can also take this atomic snapshot and subscribe
 to the same Domain events. Its view includes only the selected table.
-Missing-key deletes emit no event.
+Missing-key deletes emit no event. Known pre-commit failures leave the
+stream open for the next successful commit. When a Domain mutation
+fences a backend generation, the facility closes change streams for
+all loaded Domains using that generation. It announces no revision for
+the uncertain write. A closed stream invalidates the consumer's cached
+view. Recovery requires a new authoritative snapshot.
 
 The [family contract](../README.md) defines layout, compatibility and disposable
 record recovery. Compatible versions default to none. Reads do not restamp;
