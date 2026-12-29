@@ -86,8 +86,11 @@ Turns across its lifetime, including deleted reminders. Prompt text is limited
 to 2 KiB UTF-8. `after`, `at` and `at_local` create one-shot reminders.
 `at_local` uses `date` YYYY-MM-DD, `time` HH:MM and the explicit IANA
 `time_zone`. It rejects a missing local minute and resolves a fold to its
-earlier instant. `every` requires at
-least one minute and keeps its original UTC anchor. A `cron` rule takes a numeric
+earlier instant. Every deadline must fit the same Jiff timestamp range as
+a calendar occurrence, including on reload. `every` requires at least one
+minute. Its first deadline is one interval after creation or a cadence
+change and remains the UTC anchor. An accepted occurrence ends the rule
+when no later deadline fits the calendar. A `cron` rule takes a numeric
 five-field `expression` (minute, hour, day of month, month, day of week) and an
 IANA `time_zone` (`UTC` or an Area/Location name). The expression is bounded
 to 512 UTF-8 bytes and the zone to 255. Fields accept lists, inclusive ranges, wildcards and steps on

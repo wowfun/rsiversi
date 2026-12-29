@@ -69,6 +69,10 @@ pub enum ScheduleRule {
     RRule(Box<crate::RRule>),
 }
 
+fn valid_deadline(ms: u64) -> bool {
+    ms <= jiff::Timestamp::MAX.as_millisecond().cast_unsigned()
+}
+
 impl ScheduleRule {
     /// Resolve a new calendar entry at the owner's clock.
     ///
@@ -84,15 +88,18 @@ impl ScheduleRule {
         current: Option<&Reminder>,
     ) -> Result<(u64, Recurrence), String> {
         let recurrence = match self {
-            Self::After { delay_ms } if delay_ms > 0 => {
-                return Ok((
-                    now_ms
-                        .checked_add(delay_ms)
-                        .ok_or("Schedule time overflow")?,
-                    Recurrence::Once,
-                ));
+            Self::After { delay_ms } => {
+                let at_ms = now_ms
+                    .checked_add(delay_ms)
+                    .ok_or("Schedule time overflow")?;
+                return Self::At { at_ms }.resolve(now_ms);
             }
-            Self::At { at_ms } if at_ms > now_ms => return Ok((at_ms, Recurrence::Once)),
+            Self::At { at_ms } => {
+                if at_ms <= now_ms || !valid_deadline(at_ms) {
+                    return Err("Choose a future time within the supported calendar".into());
+                }
+                return Ok((at_ms, Recurrence::Once));
+            }
             Self::AtLocal {
                 date,
                 time,
@@ -135,12 +142,7 @@ impl ScheduleRule {
             },
             Self::Cron(cron) => Recurrence::Cron(cron),
             Self::RRule(rule) => Recurrence::RRule(rule),
-            _ => {
-                return Err(
-                    "Use a future instant, positive delay or interval of at least one minute"
-                        .into(),
-                );
-            }
+            Self::Every { .. } => return Err("Use an interval of at least one minute".into()),
         };
         // A finite calendar can have a committed catch-up but no later occurrence.
         if let Some(existing) = current
@@ -150,7 +152,7 @@ impl ScheduleRule {
         }
         let due = recurrence
             .next(now_ms, now_ms)?
-            .ok_or("Schedule has no future occurrence")?;
+            .ok_or("Schedule has no future occurrence in the supported calendar")?;
         Ok((due, recurrence))
     }
 }
@@ -229,11 +231,13 @@ impl Recurrence {
         let now_ms = now_ms.max(occurrence_ms);
         Ok(match self {
             Self::Once => None,
-            Self::Every { interval_ms } => Some(
-                self.latest_due(occurrence_ms, now_ms)?
+            Self::Every { interval_ms } => {
+                let next = self
+                    .latest_due(occurrence_ms, now_ms)?
                     .checked_add(*interval_ms)
-                    .ok_or("Schedule time overflow")?,
-            ),
+                    .ok_or("Schedule time overflow")?;
+                valid_deadline(next).then_some(next)
+            }
             Self::Cron(cron) => cron.calendar.next_after(now_ms),
             Self::RRule(rule) => rule.next_after(now_ms),
             Self::Weekly { .. } | Self::Monthly { .. } => self.wall_clock()?.next_after(now_ms),
@@ -510,6 +514,13 @@ pub fn validate_reminders<'a>(
             reminder.recurrence.wall_clock()?;
         }
         validate_interval(reminder.new_session_interval_secs)?;
+        if !valid_deadline(reminder.due_ms) {
+            return Err(format!(
+                "Schedule reminder {} exceeds the supported calendar. Restore a deadline at or before {}.",
+                reminder.id,
+                jiff::Timestamp::MAX
+            ));
+        }
         let id = Some(&reminder.id);
         if ids[..index].contains(&id)
             || reminder.anchor_ms == 0
@@ -518,13 +529,10 @@ pub fn validate_reminders<'a>(
                 Recurrence::Once => reminder.due_ms != reminder.anchor_ms,
                 Recurrence::Every { interval_ms } => {
                     *interval_ms < MIN_INTERVAL_MS
+                        || *interval_ms > reminder.anchor_ms
                         || !(reminder.due_ms - reminder.anchor_ms).is_multiple_of(*interval_ms)
-                        || reminder.consumed
                 }
-                _ => i64::try_from(reminder.due_ms)
-                    .ok()
-                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                    .is_none(),
+                _ => false,
             }
             || (reminder.consumed && reminder.active)
             || reminder

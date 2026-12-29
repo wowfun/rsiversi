@@ -421,14 +421,54 @@ fn bounds_and_overflow_preserve_the_original_candidate() {
             ScheduleRule::Every {
                 interval_ms: 300_000,
             },
-            u64::MAX - 300_001,
+            1000,
             None,
         )
         .unwrap();
     let before = state.clone();
     assert!(state.reserve(u64::MAX).is_err());
     assert_eq!(state, before);
+    state.reminders[0].anchor_ms = 1;
+    state.reminders[0].due_ms = 1;
+    assert!(state.validate().is_err());
 }
+
+#[test]
+fn fixed_deadlines_share_the_calendar_limit() {
+    let last = jiff::Timestamp::MAX.as_millisecond().cast_unsigned();
+    let now = last - 60_000;
+    for rule in [
+        ScheduleRule::At { at_ms: last + 1 },
+        ScheduleRule::After { delay_ms: 60_001 },
+        ScheduleRule::Every {
+            interval_ms: 60_001,
+        },
+    ] {
+        assert!(rule.resolve(now).is_err());
+    }
+    for rule in [
+        ScheduleRule::At { at_ms: last },
+        ScheduleRule::After { delay_ms: 60_000 },
+        ScheduleRule::Every {
+            interval_ms: 60_000,
+        },
+    ] {
+        let mut state = ScheduleState::default();
+        state
+            .create(id("last"), None, "Check".into(), rule, now, None)
+            .unwrap();
+        assert_eq!(state.reminders[0].due_ms, last);
+        state.reserve(last).unwrap();
+        assert!(state.reminders[0].consumed);
+        assert!(!state.reminders[0].active);
+        state.validate().unwrap();
+        state.reminders[0].anchor_ms = last + 1;
+        state.reminders[0].due_ms = last + 1;
+        let diagnostic = state.validate().unwrap_err();
+        assert!(diagnostic.contains("last") && diagnostic.contains("calendar"));
+    }
+}
+
 #[test]
 fn reservation_retains_one_bounded_prompt_after_reminder_deletion() {
     let mut state = ScheduleState::default();
