@@ -506,10 +506,11 @@ a plain-text prefix that remains in the same paragraph when formatting
 appears. Finishing a reply or replacing it during that load takes precedence
 over an earlier streaming update.
 Chat and Trajectory offer a separate disclosure for nonblank reasoning
-provided with a message. It starts closed in every Work details mode and uses
-a compact 24px header with a leading think glyph (swapping to a down chevron on
-hover while collapsed and an up chevron when expanded, without a native marker),
-the localized Think label, a 2px dot separator, and the single-line preview.
+provided with a message. It starts closed in every Work details mode. Its
+compact header (24 px with a fine pointer) shows a think glyph, the localized
+Think label, a 2px dot separator and the single-line preview. Replace the glyph
+with a down chevron on hover while collapsed and an up chevron when expanded,
+without a native marker.
 While the reply streams, its preview advances to a new paragraph only
 when the first line ends. A settled preview uses the first nonempty line,
 except in Compact. Opening the disclosure renders the full reasoning as
@@ -517,10 +518,11 @@ Markdown indented beneath the title without a left border bar. Closing it releas
 the same reply text leave the message body untouched. The disclosure
 retains keyboard focus through updates and settlement. Automatic folding
 keeps the enclosing Turn and step open when either would hide that focus.
-Context injection and system prompt rows start as compact 24px disclosures
+Context injection and system prompt rows start as compact disclosures
 with leading icons (`Context injection · <localized source>` and `System prompt`, without
-trailing angle brackets or button hover frames). Opening a disclosure reads
-only its recorded input, prompt or compaction summary. Closing it releases the
+trailing angle brackets or button hover frames). Move the source below
+the title when the two cannot fit side by side. Opening a disclosure
+reads only its recorded input, prompt or compaction summary. Closing it releases the
 body. Waking deliveries use the recorded source family, child outcome and
 available timestamp. Messages from agents can include updates as well as
 assignments. Their label identifies the sender’s role. The visible trigger stays outside the work count. A
@@ -1273,7 +1275,10 @@ Keep the ordinary glyph through all phases. A usable path opens its file
 independently of the disclosure. A hovered or focused local row offers
 Inspect to reveal the original call in Trajectory. With the row open,
 keep that action visible after the output. The same controls work for
-nested calls. Step groups lead with a disclosure chevron. A group
+nested calls. On touch screens reserve an independent 44 px target for each
+group, reasoning, context, system and tool disclosure and its Inspect action.
+Keep these targets clear of adjacent rows and message actions.
+Step groups lead with a disclosure chevron. A group
 containing context and one kind of tool names the tool activity.
 Chat groups Program subcalls beneath their coordinator in admission
 order. The header shows the common activity or Tool call for mixed actions,
@@ -1390,8 +1395,8 @@ settlements to a single operation.
 Search includes the loaded records in collapsed Turns. Controls can fold
 Turns, tool results and subcalls and wrap long JSON strings. A row disclosure
 reveals the full message and its actions. Tool rows open their existing result
-disclosure as compact 24px rows with a leading tool glyph (swapping to a down
-chevron on hover while collapsed and an up chevron when expanded, without a
+disclosure as compact rows (24 px with a fine pointer) with a leading tool
+glyph (swapping to a down chevron on hover while collapsed and an up chevron when expanded, without a
 native marker or left border bar). Structured data expands one branch at a time,
 in pages. Never stringify a record just to show its collapsed preview. Inspecting
 the arguments of a local program reads the original intent on demand. For
@@ -1407,9 +1412,11 @@ the current Session. Expanded tool results use recorded output. Shell results
 render a rounded terminal card (`[data-terminal]`) with a run-state dot, working
 directory prompt label and authored command lines (`[data-terminal-banner]`), a
 sticky Copy action with a 44 pixel touch target and scrollable ANSI-replayed output
-(`[data-terminal-output]`) or a localized no-output placeholder. Prefer the
-authored description in its row. Show a compact error dot and the recorded
-code, signal or explicit missing exit code once on a failed foreground
+(`[data-terminal-output]`) or a localized no-output placeholder. Wrap both
+the directory name and command inside the space beside Copy. Keep every
+authored line readable even when the directory alone is wider than the
+card. Prefer the authored description in its row. Show a compact error dot
+and the recorded code, signal or explicit missing exit code once on a failed foreground
 command's disclosure row. Its terminal banner retains the run-state dot.
 Promoted, spilled and background receipts without a foreground outcome
 stay statusless. The open running command previews its current output.

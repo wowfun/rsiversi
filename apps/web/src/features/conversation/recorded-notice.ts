@@ -164,8 +164,8 @@ export function renderNotice(container:HTMLElement, entry:ConversationEntry, vie
     sep.setAttribute("aria-hidden","true");
     const source = doc.createElement("span");
     source.className = "rsi-process-source";
-    source.textContent = noticeLabel(entry);
-    node.append(sep,source);
+    source.append(sep,noticeLabel(entry));
+    title.append(source);
   }
   container.append(node);
 }

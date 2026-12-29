@@ -4096,7 +4096,7 @@ Object.assign(window.__E2E__, {
       assert(await touchPage.locator('.rsi-schedule-list-pane').evaluate(pane => pane.scrollTop > 0));
       await touchTargets(schedules.locator('[data-slot="shell.leading"] button, [data-action=close-schedules]'), 2);
       await schedules.locator('[data-action=close-schedules]').tap();
-      await checkTouchTrajectory(touch, serverOrigin, locale);
+      await checkTouchTranscript(touch, serverOrigin, locale);
       await checkDraftLabels(touchPage, locale);
       await checkLiveReasoning(touchPage, locale, true);
       await checkCompactGoal(touchPage, locale);
@@ -25465,7 +25465,7 @@ async function checkTrajectoryRequests(context, origin, locale) {
   } finally { await page.close(); }
 }
 
-async function checkTouchTrajectory(context, origin, locale) {
+async function checkTouchTranscript(context, origin, locale) {
   const page = await context.newPage();
   try {
     await openWorkbench(page, origin);
@@ -25523,6 +25523,47 @@ async function checkTouchTrajectory(context, origin, locale) {
       await search.fill('');
       await preview.waitFor();
     }
+    await page.setViewportSize({width:320,height:844});
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s, viewMode:"chat", activeSummary:{...s.activeSummary,cwd:"/work/"+"project-".repeat(12)}, entries:[
+        {id:"user",role:"user",turnId:"chat",factSeq:1,text:"Run a check"},
+        {id:"context",role:"system",turnId:"chat",factSeq:2,text:"",notice:{kind:"context",source:"runtime_context"}},
+        {id:"system",role:"system",turnId:"chat",factSeq:3,text:"",notice:{kind:"system_prompt"}},
+        {id:"bash",role:"tool",turnId:"chat",factSeq:4,text:"",toolName:"bash",toolMeta:{command:"printf check\n  pwd"},
+          toolResult:{value:{exit_code:0,stdout:{text:"check/work"},stderr:{text:""}}}},
+        {id:"reply",role:"assistant",turnId:"chat",factSeq:5,text:"Complete."},
+      ],
+    })));
+    await touchTargets(page.locator('[data-entry-id=user] [data-message-action=copy]'), 1);
+    await revealStep(page);
+    const notices = page.locator('button.rsi-history-notice');
+    const call = page.locator('[data-entry-id=bash] .rsi-tool-result');
+    await call.waitFor();
+    await touchTargets(notices, 2);
+    assert(await notices.first().locator('.rsi-process-source').evaluate(el => el.scrollWidth <= el.clientWidth),
+      "the localized source stays readable");
+    await touchTargets(page.locator('[data-action=toggle-step-fold]'), 1);
+    const box = await notices.first().boundingBox();
+    await page.touchscreen.tap(box.x+8, box.y+box.height-2);
+    assert.equal(await notices.first().getAttribute('aria-expanded'), 'true');
+    assert.equal(await notices.last().getAttribute('aria-expanded'), 'false');
+    await notices.first().tap();
+    const summary = call.locator('summary');
+    await touchTargets(summary, 1);
+    await touchTargets(summary.locator('.rsi-tool-inspect'), 1);
+    await summary.tap();
+    const banner = call.locator('[data-terminal-banner]');
+    await banner.waitFor();
+    assert.equal(await banner.locator('[data-terminal-prompt]').first().textContent(), "project-".repeat(12));
+    assert.deepEqual(await banner.locator('code').allTextContents(), ["printf check","  pwd"]);
+    assert(await banner.evaluate(el => el.scrollWidth === el.clientWidth),
+      "a long directory must leave room for the command and Copy");
+    await touchTargets(banner.locator('.rsi-terminal-copy'), 1);
+    await touchTargets(call.locator(':scope > .rsi-tool-inspect'), 1);
+    await page.evaluate(() => window.__E2E__.controller.preferences.save('appearance','content_font_size',22));
+    assert(await notices.first().locator('.rsi-process-source').evaluate(el =>
+      el.clientHeight <= 2 * parseFloat(getComputedStyle(el).lineHeight)),
+      "a large font must leave room for whole words in the source label");
   } finally { await page.close(); }
 }
 
