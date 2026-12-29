@@ -1779,6 +1779,10 @@ The live `navigation/observe/2`
 page updates the sidebar across windows and devices. A shared blank appears
 after its first Turn even when automatic titles are off. A recycled row's labels,
 attention badge, selection and actions follow the displayed conversation.
+A directory refresh releases the previous list and any unused controls for
+its rows. Switching groupings can reuse flat controls for the same list.
+Closing the directory releases both views' rows while preserving the
+group expansion, paging and scroll position for reopening.
 A pending pin change belongs to the row's original Session. Up and Down
 step between flat titles without opening a conversation. On fine pointers
 unpinned row actions appear on hover or keyboard focus. Touch users always

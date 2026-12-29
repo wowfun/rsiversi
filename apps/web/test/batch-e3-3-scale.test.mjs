@@ -832,6 +832,47 @@ test("a grouped refresh drops removed rows without losing the paging action or a
   browser.dispose();
 });
 
+test("a closed directory releases its rows and restores the open page from the latest list", () => {
+  const {doc} = createFakeEnv();
+  const sessions = Array.from({length:12}, (_, i) => ({
+    sessionId:String(i), title:"Session " + i, workspaceId:"one", cwd:"/one", pinned:false,
+  }));
+  const store = createStore({
+    sessions, activeWorkspaceId:"one", activeSessionId:null, canArchive:true,
+    workspaces:[{id:"one", name:"one", path:"/one", location:{kind:"local"}}],
+  });
+  const controller = {store, attention:new AttentionStore(), hasRetainedWorkspaceDraft:() => false};
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
+  doc.body.append(browser.root);
+  const rows = () => browser.root.querySelectorAll(".rsi-session-item");
+  browser.render();
+  browser.root.querySelector('[data-action="more-in-workspace"]').click();
+  assert.equal(rows().length, 10);
+  browser.hide();
+  assert.equal(rows().length, 0);
+  store.setState(s => ({...s, sessions:sessions.slice(1), canArchive:false}));
+  browser.render();
+  assert.equal(rows().length, 10);
+  assert.equal(rows()[0].dataset.sessionId, "1");
+  assert.equal(browser.root.querySelector('[data-action="archive-session"]'), null);
+
+  for (const groupBy of ["workspace", "flat"]) {
+    browser.setViewOptions({groupBy:"flat"});
+    const previous = new Set(rows());
+    browser.setViewOptions({groupBy});
+    store.setState(s => ({...s, sessions:[], activeSessionId:null}));
+    browser.render();
+    assert.equal(rows().length, 0);
+    store.setState(s => ({...s, sessions, activeSessionId:"1"}));
+    browser.render();
+    browser.setViewOptions({groupBy:"flat"});
+    assert.equal(rows().length, sessions.length);
+    assert.ok([...rows()].every(row => !previous.has(row)), "retired rows cannot survive an empty publication");
+    assert.equal(browser.root.querySelector('[data-session-id="1"]').getAttribute("aria-selected"), "true");
+  }
+  browser.dispose();
+});
+
 test("flat paging waits for a page update when another read owns the directory", async () => {
   const calls = [];
   const { browser, store } = flatDirectory(async (direction, state) => {

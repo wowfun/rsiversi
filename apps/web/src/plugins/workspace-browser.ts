@@ -110,8 +110,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (!orderPage) return;
     orderPage.read?.abort();
     orderPage = undefined;
-    cachedFlatOrder = undefined;
-    cachedFlatSorted = undefined;
   }
 
   async function loadOrder() {
@@ -203,31 +201,29 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return combined;
   }
 
-  let cachedFlatRows: readonly SessionSummaryItem[] | undefined;
-  let cachedFlatActive: string | null = null;
-  let cachedFlatFilter: WorkspaceArchivedFilter | undefined;
-  let cachedFlatOrder: WorkspaceSessionOrder | undefined;
-  let cachedFlatSorted: readonly SessionSummaryItem[] | undefined;
+  let flatView: {
+    source: readonly SessionSummaryItem[];
+    active: string | null;
+    filter: WorkspaceArchivedFilter;
+    order?: WorkspaceSessionOrder;
+    sorted: readonly SessionSummaryItem[];
+  } | undefined;
 
   function sortFlatForView(rows: readonly SessionSummaryItem[], activeSessionId: string | null, order?: WorkspaceSessionOrder): readonly SessionSummaryItem[] {
-    if (
-      cachedFlatSorted &&
-      cachedFlatRows === rows &&
-      cachedFlatActive === activeSessionId &&
-      cachedFlatFilter === viewOptions.archivedFilter &&
-      cachedFlatOrder === order
-    ) {
-      return cachedFlatSorted;
+    const filter = viewOptions.archivedFilter;
+    if (flatView?.source === rows && flatView.active === activeSessionId &&
+        flatView.filter === filter && flatView.order === order) {
+      return flatView.sorted;
     }
     let result: readonly SessionSummaryItem[];
-    if (viewOptions.archivedFilter === "default" && !order) {
+    if (filter === "default" && !order) {
       const base = sortSessionsForFlatList(rows, activeSessionId);
-      result = Object.isFrozen(base) ? base : Object.freeze(base.slice());
+      result = Object.freeze(base === rows && !Object.isFrozen(rows) ? rows.slice() : base);
     } else {
       const visible = (item: SessionSummaryItem) => {
         if (item.draftKind && item.sessionId !== activeSessionId) return false;
-        if (viewOptions.archivedFilter === "default") return !item.archived;
-        if (viewOptions.archivedFilter === "only") return Boolean(item.archived);
+        if (filter === "default") return !item.archived;
+        if (filter === "only") return Boolean(item.archived);
         return true;
       };
       const filtered = rows.filter(visible);
@@ -239,12 +235,12 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (order) orderFlatWorkspaceSessions(filtered, order);
       result = Object.freeze(filtered);
     }
-    cachedFlatRows = rows;
-    cachedFlatActive = activeSessionId;
-    cachedFlatFilter = viewOptions.archivedFilter;
-    cachedFlatOrder = order;
-    cachedFlatSorted = result;
+    flatView = {source:rows, active:activeSessionId, filter, order, sorted:result};
     return result;
+  }
+
+  function revealFlatPage(session = flatView?.sorted[0]?.sessionId) {
+    return session ? flatVirtual?.scrollToKey(session)?.querySelector<HTMLElement>(".rsi-session-item") : undefined;
   }
 
   function labels(workspaces: WorkspaceItem[]) {
@@ -447,16 +443,19 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       extensions.clear();
       for (const row of root.querySelectorAll(".rsi-session-item")) releaseRow(row.parentElement!);
     }
-    for (const pooled of flatRowPool) releaseRow(pooled);
-    flatRowPool.length = 0;
+    releaseFlatPool();
   }
 
   function hide() {
     suspend();
     if (flatVirtual) {
       anchor = root.scrollTop ? flatVirtual.captureAnchor() : null;
-      clearFlatVirtual(true);
+      clearFlatVirtual();
+      releaseFlatPool();
     }
+    flatView = undefined;
+    clearSections();
+    root.replaceChildren();
     revealPage = undefined;
   }
 
@@ -498,23 +497,18 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     sections.clear();
   }
 
-  function clearFlatVirtual(dropPool = false): void {
-    if (!flatVirtual) {
-      if (dropPool) {
-        for (const pooled of flatRowPool) releaseRow(pooled);
-        flatRowPool.length = 0;
-      }
-      return;
-    }
+  function releaseFlatPool() {
+    for (const pooled of flatRowPool) releaseRow(pooled);
+    flatRowPool.length = 0;
+  }
+
+  function clearFlatVirtual() {
+    if (!flatVirtual) return;
     coarsePointer?.removeEventListener("change", render);
     flatVirtual.dispose();
     flatContainer?.remove();
     flatVirtual = null;
     flatContainer = null;
-    if (dropPool) {
-      for (const pooled of flatRowPool) releaseRow(pooled);
-      flatRowPool.length = 0;
-    }
   }
 
   function fillFlatList(): void {
@@ -859,19 +853,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     cachedActionsSuffix = splitAt >= 0 ? tpl.slice(splitAt + 1) : "";
   }
 
-  let cachedStoreSnap: ReturnType<WorkbenchController["store"]["getSnapshot"]> | undefined;
-  let cachedActiveSessionId: string | null = null;
-  let cachedCanArchive = false;
-
   function renderSessionRow(item: SessionSummaryItem, reused?: HTMLElement) {
     const loc = localeStore.getSnapshot();
     if (loc !== cachedRowLocale) updateCachedRowLabels(loc);
-    const snap = controller.store.getSnapshot();
-    if (snap !== cachedStoreSnap) {
-      cachedStoreSnap = snap;
-      cachedActiveSessionId = snap.activeSessionId;
-      cachedCanArchive = Boolean(snap.canArchive);
-    }
+    const {activeSessionId, canArchive} = controller.store.getSnapshot();
     const flat = viewOptions.groupBy === "flat";
     const wrapper = reused ?? doc.createElement(flat ? "div" : "li");
     const binding = reused ? rowBindings.get(reused)! : createSessionRow(wrapper, item);
@@ -911,7 +896,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (item.title === null) row.setAttribute("aria-description", item.sessionId);
       else if (previous?.title === null) row.removeAttribute("aria-description");
     }
-    const active = item.sessionId === cachedActiveSessionId;
+    const active = item.sessionId === activeSessionId;
     if (flat && (!reused || active !== binding.active)) row.setAttribute("aria-selected", String(active));
     if (active) markCurrent(row);
     else if (binding.active) {
@@ -949,7 +934,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     syncStatus(binding);
 
     const showPin = item.pinned !== undefined && !item.archived && !item.draftKind;
-    const showArchive = cachedCanArchive && !item.draftKind;
+    const showArchive = canArchive && !item.draftKind;
     if (menu.active && (renamed || previous.archived !== item.archived || previous.workspaceId !== item.workspaceId || previous.draftKind !== item.draftKind || previous.pinned !== item.pinned
         || !!binding.pin !== showPin || !!binding.archive !== showArchive)) menu.retire(row);
     // Let an outstanding change finish on its original button, even when the row is reused.
@@ -1036,7 +1021,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function sessionMoves(item: SessionSummaryItem): ContextCommand[] {
     if (!movable(item)) return [];
-    const rows = viewOptions.groupBy === "flat" ? cachedFlatSorted : sections.get(item.workspaceId!)?.rows;
+    const rows = viewOptions.groupBy === "flat" ? flatView?.sorted : sections.get(item.workspaceId!)?.rows;
     const index = rows?.findIndex(row => row.sessionId === item.sessionId) ?? -1;
     if (!rows || index < 0) return [];
     const commands: ContextCommand[] = [];
@@ -1521,6 +1506,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           draftKind: activeSummary?.draftKind,
         }, ...sessions];
       }
+      const replaced = flatView?.source !== rows;
       const sorted = sortFlatForView(rows, activeSessionId, order);
       lastSelected = activeSessionId;
       if (!flatContainer || !flatVirtual || !flatContainer.isConnected) {
@@ -1548,11 +1534,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         });
       }
       flatVirtual.update(sorted, "flat", anchor ? {anchor} : undefined);
+      if (replaced) releaseFlatPool();
       anchor = null;
-      revealPage = session => {
-        const id = session ?? sorted[0]?.sessionId;
-        return id ? flatVirtual?.scrollToKey(id)?.querySelector<HTMLElement>(".rsi-session-item") : undefined;
-      };
+      revealPage = revealFlatPage;
       renderPaging(sorted.length, recentNext, recentError);
       // A store update can render synchronously before the current directory read releases its slot.
       if (recentNext && !recentError && archivedFilter !== "only") queueMicrotask(fillFlatList);
@@ -1560,6 +1544,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
 
     clearFlatVirtual();
+    if (flatView && (flatView.source !== sessions || flatView.order !== order || flatView.filter !== archivedFilter)) {
+      flatView = undefined;
+      releaseFlatPool();
+    }
     const groups = new Map<string, Group>();
     const byId = new Map(workspaces.map(ws => [ws.id, ws]));
     for (const [id, workspace] of labels(workspaces)) {
@@ -1718,7 +1706,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       clearArchives();
       hide();
       wsContextMenu?.dispose();
-      clearSections();
     },
   };
 }
