@@ -23474,6 +23474,9 @@ async function checkInputActivity(context, origin, locale) {
   try {
     await page.setViewportSize({width:320,height:640});
     await openWorkbench(page, origin);
+    await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
+    const meter = page.locator('.rsi-stat-dock [data-context-meter]');
+    await meter.waitFor();
     const prompt = page.locator('[data-composer-input]');
     await prompt.fill('Draft');
     await page.evaluate(() => {
@@ -23521,6 +23524,7 @@ async function checkInputActivity(context, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'input-compact-'+locale+'.png')});
     await mic.click();
     assert(await model.isHidden() && await launcher.isHidden());
+    assert(await meter.isHidden(), 'the expanded activity hides the context meter');
     assert(await prompt.isEditable());
     await prompt.press("End");
     await page.keyboard.type(" more");
@@ -23529,6 +23533,14 @@ async function checkInputActivity(context, origin, locale) {
     await collapse.focus();
     await page.keyboard.press("Space");
     assert(await model.isVisible() && await launcher.isVisible());
+    await meter.click();
+    const popup = page.locator('.rsi-stat-popup:popover-open');
+    await popup.waitFor();
+    await page.evaluate(() => window.__E2E__.actions.at(-1).props.onActiveChange(true));
+    assert(await popup.isHidden() && await meter.isHidden());
+    assert(await prompt.evaluate(el => document.activeElement === el));
+    await page.evaluate(() => window.__E2E__.actions.at(-1).props.onActiveChange(false));
+    assert(await meter.isVisible());
     await launcher.click();
     await page.locator('.rsi-autocomplete').waitFor();
     await page.evaluate(() => window.__E2E__.actions.at(-1).props.onActiveChange(true));
@@ -23553,7 +23565,7 @@ async function checkInputActivity(context, origin, locale) {
       env.actions.at(-1).props.onActiveChange(true);
     });
     assert(await mic.isHidden() && await launcher.isVisible());
-    await page.evaluate(async () => { await window.__E2E__.controller.selectSession('sess_a'); });
+    await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
     await mic.click();
     await page.evaluate(() => {
       const env = window.__E2E__;

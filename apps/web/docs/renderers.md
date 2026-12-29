@@ -374,11 +374,12 @@ and enforce the complete client composition contract:
 - `conversation.input.activity` places a compact Session control after
   the model picker. Call `onActiveChange(true)` to use the available
   toolbar width and `onActiveChange(false)` to collapse. Provide an
-  accessible way to collapse the control. Expansion closes the launcher
-  and picker menus and hides the two groups of tools and the context
-  meter. It preserves the editor, draft, Send and Stop. A change of
-  Session, connection state (`locked`) or winning control retires its
-  callbacks and resets the width.
+  accessible way to collapse the control. Expansion closes the launcher,
+  picker menus and any open breakdown from the composer readings. It
+  hides both groups of tools and the context meter. If the breakdown held
+  focus, return focus to the editor. The draft, Send and Stop remain
+  available. A change of Session, connection state (`locked`) or winning
+  control retires its callbacks and resets the width.
 - `conversation.input.model` and `conversation.input.permission` replace
   the corresponding Session picker. Both receive `locked` while the Host
   is disconnected. A missing model leaves the model selector available.

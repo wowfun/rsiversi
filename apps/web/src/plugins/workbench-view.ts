@@ -5363,8 +5363,10 @@ export function mountWorkbenchApp(
       leftComposerActions.contains(doc.activeElement) || statistics.dock.contains(doc.activeElement));
     // Focus or popover callbacks can synchronously unload the active control.
     leftComposerActions.hidden = standardActions.hidden = active;
+    statistics.dock.classList.toggle("is-activity-expanded", active);
     if (!active) return;
     closeComposerMenus();
+    statistics.release(statistics.dock, promptInput);
     if (restore) promptInput.focus();
   }
   const activity = composition.handles["conversation.input.activity"]?.mountOutlet(activityHost, {

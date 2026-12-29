@@ -5613,6 +5613,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
 .rsi-stat-dock > [data-composer-stat]:has(> .rsi-stat) { flex-basis: min-content; }
 .rsi-stat-dock > [data-composer-stat="activity"]:has(> button.rsi-stat) { flex-grow: 2; }
 .rsi-stat-dock > [data-composer-stat="context"] { flex: none; }
+.rsi-stat-dock.is-activity-expanded > [data-composer-stat="context"] { display: none; }
 .rsi-stat-dock > [data-composer-stat],
 .rsi-stat > span {
   min-width: 0;
@@ -5798,9 +5799,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 .rsi-composer-standard:not([hidden]), .rsi-composer-picker:not([hidden]) { display: contents; }
 .rsi-composer-standard[hidden] + .rsi-contributed-controls { flex: 1; }
-.rsi-composer:has(> .rsi-composer-standard[hidden]) + .rsi-stat-dock > [data-composer-stat="context"] {
-  display: none;
-}
 .rsi-composer-picker > div:not([popover]) { min-width: 0; overflow-x: auto; }
 .rsi-composer-bar > .rsi-composer-group:last-child > button {
   margin-inline-start: 6px;
