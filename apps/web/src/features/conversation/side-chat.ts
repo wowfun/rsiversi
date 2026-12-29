@@ -622,6 +622,7 @@ function mountHistory(
   });
   function setVisible(shown: boolean) {
     if (visible === shown) return;
+    view.setLiveVisible(shown);
     visible = shown;
     if (!previous || shown) render(shown);
     cards.setVisible(shown);
@@ -719,6 +720,7 @@ export function createSideChat(
       if (records.get(id)?.view !== view) return;
       if (primary === controller.store.getSnapshot().activeSessionId) release(id);
       else {
+        view.setLiveVisible(false);
         retained.add(id);
         if (retained.size > 6) release(retained.values().next().value!);
       }

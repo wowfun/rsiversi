@@ -545,6 +545,9 @@ blocks. Cursors never cross the wire.
 The first observation establishes a running reply immediately. The first
 visible text or reasoning, new tool rows and removals are immediate too.
 Publish subsequent cumulative text at most once per animation frame.
+While a side pane is hidden, keep decoding but defer further growth of
+an existing reply. Cancel any queued paint and publish the latest content
+on reveal before rendering. New rows, removals and settlement stay immediate.
 An isolated update leaves no empty frame scheduled. Timing, usage and
 argument fragments that do not change the visible content advance only
 the decoder. A Turn terminal or stream error cannot lose a complete

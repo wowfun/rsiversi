@@ -146,6 +146,60 @@ test("the main and side composers share upload slots without redirecting waiting
   assert.equal(requests.length,3);
 });
 
+test("hidden replies defer only content, including a queued paint, until reveal or settlement", async t => {
+  const {controller,stream} = setup();
+  const target = "childA";
+  const side = controller.openSessionView("parent",child(target));
+  await flush();
+  const observe = stream(target,"surface-observe").onItem;
+  const original = globalThis.window;
+  let frames = 0;
+  globalThis.window = Object.assign(new EventTarget(), {
+    requestAnimationFrame() { return frames++; },
+    cancelAnimationFrame() { frames--; },
+  });
+  t.after(() => {
+    controller.dispose();
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  const append = n => observe({source:"model",target,body:{
+    session_id:target,turn_id:"t",effect_id:"e",purpose:"conversation",revision:n,index:0,
+    count:1,offset:n-1,events:n,encoded_bytes:4200+100*n,status:{state:"streaming"},after_seq:n===1?1:undefined,
+    records:[{k:"text",i:0,t0:n,s:[String(n)]}],
+  }},new Uint8Array());
+  const state = side.store.getSnapshot;
+  side.setLiveVisible(false);
+  append(1);
+  assert(state().activeSessionRunning);
+  side.setLiveVisible(true);
+  append(2);
+  assert.equal(frames,1);
+  side.setLiveVisible(false);
+  assert.equal(frames,0);
+  assert.equal(state().liveEntries[0].text,"1");
+  assert(state().activeSessionRunning);
+  const hidden = state();
+  append(3);
+  assert.equal(frames,0);
+  assert.equal(state(),hidden);
+  side.setLiveVisible(true);
+  assert.equal(state().liveEntries[0].text,"123");
+  side.setLiveVisible(false);
+  append(4);
+  observe({source:"history",target,body:{kind:"fact",fact:{seq:2,type:"turn_terminal",turn_id:"t"}}});
+  const settled = state();
+  assert.equal(settled.liveEntries[0].text,"1234");
+  side.setLiveVisible(true);
+  assert.equal(state(),settled);
+  side.setLiveVisible(false);
+  append(5);
+  side.disconnect();
+  side.setLiveVisible(true);
+  assert.deepEqual(state().liveEntries,[]);
+  assert(!state().activeSessionRunning);
+});
+
 test("independent side views keep both cursors, live replies, approvals and uploads across main selection", async t => {
   const response = Promise.withResolvers();
   const decision = Promise.withResolvers();

@@ -26193,12 +26193,11 @@ async function checkPausedSideChat(context, origin) {
         revision:index+1,after_seq:index ? undefined : 18,offset:index,count:1,index:0,
         events:index+1,encoded_bytes:512+index*128,status:{state:"streaming"},
         records:[{k:"text",i:0,t0:index,s:[text]}]});
-      for (const [index,text] of ["Release"," on"," Friday"].entries()) {
-        append(index,text);
-        await nextFrame();
-      }
+      append(0,"Release");
+      append(1," on");
       await nextFrame();
       observer.disconnect();
+      append(2," Friday");
       show();
       const live = history.querySelector(".rsi-child-live");
       const result = {mutations,pickerClosed,latest:live.textContent,

@@ -1367,6 +1367,8 @@ export class SessionViewController {
   #historyStopped = false;
   #stopObservation?: () => void;
   #liveFrame?: number;
+  #liveVisible = true;
+  #pendingLive?: () => void;
   #durableTurnRunning = false;
   #interactionRead = 0;
   #disposed = false;
@@ -1526,6 +1528,7 @@ export class SessionViewController {
     const flushLiveEntries = () => {
       if (signal.aborted) return;
       this.#liveFrame = undefined;
+      this.#pendingLive = undefined;
       const liveEntries = this.#withPending(reconciler.visibleLiveMessages());
       this.store.setState(s => ({
         ...s, liveEntries,
@@ -1572,8 +1575,9 @@ export class SessionViewController {
             if (change === "row" || typeof window === "undefined") {
               this.#cancelLiveFrame();
               flushLiveEntries();
-            } else {
-              this.#liveFrame ??= window.requestAnimationFrame(flushLiveEntries);
+            } else if (!this.#pendingLive) {
+              this.#pendingLive = flushLiveEntries;
+              if (this.#liveVisible) this.#liveFrame = window.requestAnimationFrame(flushLiveEntries);
             }
             return;
           }
@@ -1914,7 +1918,15 @@ export class SessionViewController {
     });
   }
 
-  #cancelLiveFrame(): void {
+  setLiveVisible(visible: boolean) {
+    if (visible === this.#liveVisible) return;
+    this.#liveVisible = visible;
+    if (visible) this.#pendingLive?.();
+    else this.#cancelLiveFrame(true);
+  }
+
+  #cancelLiveFrame(keepContent = false): void {
+    if (!keepContent) this.#pendingLive = undefined;
     if (this.#liveFrame === undefined) return;
     window.cancelAnimationFrame(this.#liveFrame);
     this.#liveFrame = undefined;
