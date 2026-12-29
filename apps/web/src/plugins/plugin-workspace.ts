@@ -13,6 +13,7 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { slotList } from "./slot-list.ts";
+import { pluginArtwork } from "./plugin-artwork.ts";
 import { icon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { HOST_PLUGIN_PAGE_SIZE, readHostPlugins, type HostPluginPage } from "../models/plugin-catalog.ts";
@@ -723,7 +724,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     const focusedSwitch = doc.activeElement?.getAttribute("role") === "switch";
     customList.replaceChildren();
     for (const server of servers) {
-      const {row, button:btn} = addEntry(customList, icon(doc, "plugin-artwork-default"), server.id);
+      const {row, button:btn} = addEntry(customList, icon(doc, pluginArtwork.default), server.id);
       row.dataset.server = server.id;
       btn.dataset.auxRow = server.id;
       const sw = element("button", "", "rsi-settings-switch");
@@ -862,7 +863,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   const showItems = slotList<true>(contributed, slots, "plugins.item", (item, host) => {
     const itemTitle = item.title || item.id;
-    const {button:row} = addEntry(host, icon(doc, "plugin-artwork-default"), itemTitle);
+    const {button:row} = addEntry(host, icon(doc, pluginArtwork.default), itemTitle);
     row.setAttribute("aria-label", itemTitle);
     row.dataset.pluginSection = item.pluginId;
     row.dataset.pluginEntry = item.id;

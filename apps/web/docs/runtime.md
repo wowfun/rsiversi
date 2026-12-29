@@ -59,6 +59,9 @@ and size overrides. A preference edit updates mounted readers without
 another file read or document handoff.
 The shell contains its static dependencies. Lazy modules import any shared
 bindings from that same shell and keep their own on-demand dependencies.
+Plugin illustrations and the empty schedule illustration ship with their
+respective views. The terminal artwork shared with the sidebar stays in the
+shell. Each inline gradient uses an ID unique to its rendering.
 The bundler resolves those bindings before emitting source maps so that
 generated line and column positions refer to the shipped JavaScript.
 Every bundled shell, stylesheet, worker and lazy chunk links its Source Map v3

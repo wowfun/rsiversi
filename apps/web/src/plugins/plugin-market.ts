@@ -6,6 +6,7 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { marketCall, type Selection, type SelectionAction, type Installation, type Review, type Package,
   type Source, type Listing, type Operation } from "../models/package-market.ts";
+import { pluginArtwork } from "./plugin-artwork.ts";
 import { icon } from "../primitives/icon.ts";
 
 export function mountPackageMarket(
@@ -38,7 +39,7 @@ export function mountPackageMarket(
   const intro = element("div", "", "rsi-discover-empty");
   intro.hidden = true;
   const introIconWrap = element("span", "", "rsi-discover-empty-icon");
-  introIconWrap.append(icon(doc, "plugin-artwork-default"));
+  introIconWrap.append(icon(doc, pluginArtwork.default));
   const introTitle = element("h2");
   const introText = element("p", "", "rsi-muted-note");
   const introAddLabel = element("span");

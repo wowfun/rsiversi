@@ -133,6 +133,11 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.ok(!shell.sources.some(path => /(?:unzipit|katex|dompurify|fflate|saxes)\//.test(path)));
   assert.ok(!shell.sources.some(path => /plugins\/(?:plugin-market|plugin-detail|plugin-configuration)\.ts$/.test(path)), "package management loads with Plugins");
   const plugins = chunkAssets.find(path => path.startsWith("assets/chunks/plugin-workspace-"));
+  const schedules = chunkAssets.find(path => path.startsWith("assets/chunks/schedule-workspace-"));
+  for (const [chunk, artwork] of [[plugins, "plugin-artwork-subagent"], [schedules, "reminders-empty"]]) {
+    assert.ok(!files.get("assets/workbench.js").includes(artwork), `${artwork} stays out of startup`);
+    assert.ok(files.get(chunk).includes(artwork), `${artwork} loads with its view`);
+  }
   for (const operation of ["configuration/plugins/", "profile-leaves/", "enhancements/catalog/"]) {
     assert.ok(!files.get("assets/workbench.js").includes(operation), `${operation} must stay out of startup`);
     assert.ok(files.get(plugins).includes(operation), `${operation} loads with Plugins`);

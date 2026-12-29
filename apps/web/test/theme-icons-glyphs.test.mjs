@@ -17,6 +17,7 @@ import {
   resolveSiteGlyphKey,
   resolveSiteGlyphPath,
 } from "../src/primitives/site-glyph.ts";
+import { pluginArtwork } from "../src/plugins/plugin-artwork.ts";
 import { icon } from "../src/primitives/icon.ts";
 import { bindInputModality } from "../src/primitives/input-modality.ts";
 
@@ -166,18 +167,17 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
   for (const name of [
     "chevron-down", "chevron-right", "trash", "drag-dots", "edit-outline", "plus-sm",
     "new-chat", "triangle-right", "folder", "guide-terminal", "guide-files",
-    "guide-browser", "guide-more", "plugin-artwork-subagent", "plugin-artwork-search",
-    "plugin-artwork-loop", "plugin-artwork-terminal", "plugin-artwork-default",
+    "guide-browser", "guide-more", ...Object.values(pluginArtwork),
   ]) {
     const svg = icon(doc, name);
-    assert.equal(svg.getAttribute("data-icon"), name);
+    assert.equal(svg.getAttribute("data-icon"), typeof name === "string" ? name : name.name);
     assert.ok(svg.children.length > 0, `icon ${name} must render inline artwork`);
     assert.equal(svg.children.some(c => c.tagName === "use"), false);
   }
 
   // Per-render gradient ID substitution keeps two copies of a gradient artwork unique.
-  const firstArt = icon(doc, "plugin-artwork-subagent");
-  const secondArt = icon(doc, "plugin-artwork-subagent");
+  const firstArt = icon(doc, pluginArtwork.subagent);
+  const secondArt = icon(doc, pluginArtwork.subagent);
   const collectIds = node => [
     ...(node.getAttribute?.("id") ? [node.getAttribute("id")] : []),
     ...node.children.flatMap(collectIds),

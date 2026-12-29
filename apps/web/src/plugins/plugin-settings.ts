@@ -6,8 +6,9 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
 import { changeSettings, isModelRef, modelRouteKey, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
+import { pluginArtwork } from "./plugin-artwork.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
-import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
+import { icon, type Illustration, type WorkbenchIcon } from "../primitives/icon.ts";
 import {
   credentialEditor,
   describeSettings,
@@ -26,17 +27,17 @@ const settings = {
 
 export type PluginPage = keyof typeof settings | TaskPage | "mcp" | "diagnostics";
 
-export const pageArtwork: Record<PluginPage, WorkbenchIcon> = {
-  subagent: "plugin-artwork-subagent",
-  search: "plugin-artwork-search",
-  loop: "plugin-artwork-loop",
-  shell: "plugin-artwork-terminal",
-  titles: "plugin-artwork-default",
+export const pageArtwork: Record<PluginPage, WorkbenchIcon | Illustration> = {
+  subagent: pluginArtwork.subagent,
+  search: pluginArtwork.search,
+  loop: pluginArtwork.loop,
+  shell: pluginArtwork.terminal,
+  titles: pluginArtwork.default,
   "auto-review": "shield",
   timeline: "activity",
   translation: "globe",
-  mcp: "plugin-artwork-default",
-  diagnostics: "plugin-artwork-default",
+  mcp: pluginArtwork.default,
+  diagnostics: pluginArtwork.default,
 };
 
 export function mountPluginSettings(
