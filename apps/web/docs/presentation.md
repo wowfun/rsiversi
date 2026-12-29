@@ -4643,9 +4643,14 @@ The composer includes a compact two-level **`ModelSelection`** menu inside
 `25%–400%` zoom controls) wired to composer image thumbnails, sent message
 images, and standalone Markdown images. Sent image thumbnails follow [attached
 files](persistence.md) in order, even when two names match or the same bytes
-appear twice. Text alone never opens a local preview. Message thumbnails
-wrap on a separate row. Each thumbnail has at least a 44 by 44 pixel target,
-including tiny images. Long filenames in the composer use an ellipsis.
+appear twice. When a local preview expires, retain the filename and remove
+its Open action from Chat, Trajectory and Side Chat. Other images remain
+available in their original order. When the focused gallery is removed,
+move focus to Copy message. Text alone never opens a local preview.
+In both chats, message thumbnails wrap in a separate row above the
+bubble with a gap between controls. Each thumbnail has at least a 44 by
+44 pixel target, including tiny images. Long filenames in the composer
+use an ellipsis.
 
 At 100% the lightbox fits the image between its controls and caption.
 The toolbar stays in place across zoom steps. Zoom keeps the center or

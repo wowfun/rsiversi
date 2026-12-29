@@ -527,7 +527,9 @@ and enforce the complete client composition contract:
   and passes the same presentation props. Publication IDs without a local preview remain
   text. The gallery is independent of text presentation and does not read
   files or publish bytes. Collapse, unmount, replacement or a Session
-  change releases the current renderer and revokes its action.
+  change releases the current renderer and revokes its action. Losing a
+  [local preview](persistence.md) releases its gallery. Any remaining
+  images get a new renderer and action with their updated indices.
 - Native Chat appends `conversation.chat.user-actions` and
   `conversation.chat.assistant-actions` to the respective action rows,
   alongside copy. Their `messageId` is the stable entry ID in the current

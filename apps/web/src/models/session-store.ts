@@ -2061,6 +2061,8 @@ export class WorkbenchController {
   #activeUploads = 0;
   #waitingUploads?: Map<DraftUpload, (admitted:boolean) => void>;
   #attachmentPreviews?: Map<string | DraftUpload, AttachmentPreview>;
+  #previewReaders?: Set<(expired: ReadonlySet<string>) => void>;
+  #expiredPreviews?: Set<string>;
   #draftImages?: WeakMap<DraftFile, Blob>;
 
   constructor(mux: MuxClient = new MuxClient(), bootPreferences?: ClientPreferenceSnapshot) {
@@ -3935,8 +3937,7 @@ export class WorkbenchController {
     this.#draftImages?.delete(file);
     const preview = this.#attachmentPreviews?.get(file.id);
     if (preview?.drafts?.delete(file) && !preview.drafts.size) {
-      this.#attachmentPreviews!.delete(file.id);
-      URL.revokeObjectURL(preview.url);
+      this.#dropAttachmentPreview(file.id, preview);
     }
     media.setState({...state,files:state.files.toSpliced(index, 1)});
   }
@@ -3960,6 +3961,28 @@ export class WorkbenchController {
     return this.#attachmentPreviews?.get(fileId)?.url ?? null;
   }
 
+  onAttachmentPreviewRelease(refresh: (expired: ReadonlySet<string>) => void) {
+    const readers = this.#previewReaders ??= new Set();
+    readers.add(refresh);
+    return () => readers.delete(refresh);
+  }
+
+  #dropAttachmentPreview(key: string | DraftUpload, preview: AttachmentPreview) {
+    this.#attachmentPreviews!.delete(key);
+    URL.revokeObjectURL(preview.url);
+    const readers = this.#previewReaders;
+    if (typeof key !== "string" || !readers?.size) return;
+    // A disconnect or one scroll can retire many images from the same gallery.
+    if (!this.#expiredPreviews) {
+      const expired = this.#expiredPreviews = new Set<string>();
+      queueMicrotask(() => {
+        this.#expiredPreviews = undefined;
+        for (const refresh of readers) refresh(expired);
+      });
+    }
+    this.#expiredPreviews.add(preview.url);
+  }
+
   /** null for no local image, undefined for a thumbnail waiting for visibility. */
   draftImageUrl(file: DraftFile, mode: PreviewMode = "visible"): string | null | undefined {
     const published = isPublished(file);
@@ -3976,8 +3999,7 @@ export class WorkbenchController {
     if (previews.size >= 64) {
       if (mode === "if-room") return undefined;
       const [id, oldest] = previews.entries().next().value!;
-      previews.delete(id);
-      URL.revokeObjectURL(oldest.url);
+      this.#dropAttachmentPreview(id, oldest);
     }
     const url = URL.createObjectURL(source);
     previews.set(key, {url, drafts:published ? new Set([file]) : undefined});
@@ -3991,8 +4013,7 @@ export class WorkbenchController {
     const files = keep?.media.getSnapshot().files;
     for (const [id, preview] of previews) {
       if (files?.some(file => (isPublished(file) ? file.id : file) === id)) continue;
-      previews.delete(id);
-      URL.revokeObjectURL(preview.url);
+      this.#dropAttachmentPreview(id, preview);
     }
     if (!previews.size) this.#attachmentPreviews = undefined;
   }

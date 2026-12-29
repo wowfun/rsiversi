@@ -351,6 +351,21 @@ function mountHistory(
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
   type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail; outcome?:HTMLElement};
   let rows = new Map<string, ChatRow>();
+  let stopImages: (() => void) | undefined;
+
+  function releaseImages(expired: ReadonlySet<string>) {
+    for (const image of scroll.querySelectorAll<HTMLImageElement>(".rsi-attachment-thumb img")) {
+      if (!expired.has(image.src)) continue;
+      const thumb = image.parentElement!;
+      const gallery = thumb.parentElement!;
+      if (thumb === doc.activeElement) {
+        const copy = gallery.parentElement!.querySelector<HTMLButtonElement>(".rsi-copy-message");
+        (copy ?? body).focus({preventScroll:true});
+      }
+      thumb.remove();
+      if (!gallery.childElementCount) gallery.remove();
+    }
+  }
 
   function rowFor(entry: ConversationEntry, reasoning: boolean, inherited: boolean) {
     const row = doc.createElement("li");
@@ -373,11 +388,19 @@ function mountHistory(
       content.className = "rsi-entry-body";
       if (entry.role === "user") renderUser(content, entry.text);
       else renderSafeMarkdown(content, entry.text);
-      row.append(content);
+      let gallery: HTMLElement | undefined;
       for (const file of entry.files ?? []) {
         const url = controller.getAttachmentPreviewUrl(file.id);
-        if (url) row.append(attachmentThumbnail(doc, url, file.name));
+        if (!url) continue;
+        if (!gallery) {
+          stopImages ??= controller.onAttachmentPreviewRelease(releaseImages);
+          gallery = doc.createElement("div");
+          gallery.className = "rsi-message-images";
+          row.append(gallery);
+        }
+        gallery.append(attachmentThumbnail(doc, url, file.name));
       }
+      row.append(content);
       if (!entry.text) return row;
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
@@ -608,6 +631,7 @@ function mountHistory(
     unsubscribeDisplay();
     unsubscribeSetup();
     unsubscribeOwner();
+    stopImages?.();
     size.disconnect();
     composer?.dispose();
     composer = undefined;

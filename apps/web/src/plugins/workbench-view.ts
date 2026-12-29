@@ -3459,12 +3459,24 @@ export function mountWorkbenchApp(
             if (image && valid()) showImage(image.src, image.name);
           },
         });
-        row.gallery = owner.mountOutlet(gallery, {
+        const outlet = owner.mountOutlet(gallery, {
           props,
           mountFallback:host => slots.mountFactory("conversation.images.content", host, props,
             {focusOnRemoval:() => focusCopy(row)}),
           onSelection:(_, focused) => { if (focused) focusCopy(row); },
         });
+        const stop = controller.onAttachmentPreviewRelease(expired => {
+          if (!images.some(image => expired.has(image.src))) return;
+          const focused = gallery.contains(doc.activeElement);
+          releaseGallery(row);
+          durableRows.messages?.updateImages(row);
+          if (focused) focusCopy(row);
+        });
+        row.gallery = () => {
+          stop();
+          outlet.dispose();
+          gallery.remove();
+        };
       },
       finalReply(entry, turnNumber) {
         const turn = lastTurns[turnNumber - 1]!;

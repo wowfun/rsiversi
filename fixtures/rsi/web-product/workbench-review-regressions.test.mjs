@@ -18667,6 +18667,10 @@ async function checkDraftPreviews(context, origin) {
         thumb.parentElement.querySelector(".rsi-chip-remove").getAttribute("aria-label").includes("one_.svg");
       const copy = await upload("copy.svg");
       const shared = local === document.querySelectorAll(".rsi-attachment-thumb img")[1].src;
+      controller.store.setState(s => ({...s,entries:[{
+        id:"reused",role:"user",turnId:"first",factSeq:1,text:"Earlier upload\n[previous.svg]",
+        files:[{...copy,name:"previous.svg"}],
+      }]}));
       const {mux} = controller;
       const call = mux.call.bind(mux);
       mux.call = async (path,req,signal) => {
@@ -18684,6 +18688,9 @@ async function checkDraftPreviews(context, origin) {
     assert.deepEqual(states,{visible:true,retained:true,shared:true});
     const previous = page.locator('[data-sidebar-chat="usage-fixture"] img[alt="earlier.svg"]');
     await previous.waitFor();
+    const gallery = page.locator('[data-entry-id="reused"] .rsi-message-images');
+    await gallery.locator('img[alt="previous.svg"]').waitFor();
+    await gallery.locator("button").focus();
     const readable = await previous.evaluate(async (image,svg) => {
       const row = image.closest("li");
       const url = image.src;
@@ -18699,6 +18706,10 @@ async function checkDraftPreviews(context, origin) {
       return [both,one,await readable(),row.textContent.split("notes.txt").length - 1];
     },svg);
     assert.deepEqual(readable,[true,true,false,1],"Side Chat keeps one label and never claims a draft preview");
+    assert.equal(await previous.count(),0,"Side Chat drops the released action");
+    assert(await page.locator('[data-sidebar-chat="usage-fixture"] .rsi-child-history').evaluate(el => el.textContent.includes("earlier.svg")));
+    assert.equal(await gallery.count(),0,"the main gallery drops the released action");
+    assert(await page.locator('[data-entry-id="reused"] .rsi-copy-message').evaluate(el => document.activeElement === el));
     const side = page.locator('[data-sidebar-chat="usage-fixture"] .rsi-child-composer');
     await page.evaluate(() => {
       const send = XMLHttpRequest.prototype.send;

@@ -95,7 +95,9 @@ from the local file. Sending a message or command prepares any remaining
 image previews that fit for display in the conversation.
 Before submission, removing the last draft occurrence releases its URL.
 Drafts sharing the same content share the preview. A successful message or
-command transfers it to the document cache until eviction or teardown.
+command transfers it to the document cache. Reopening the Session in the
+same document can reuse the preview until eviction or teardown. A fresh
+document gets the durable file reference without a preview URL.
 Rendering history in either chat reads an existing preview without claiming
 draft ownership, even if a previous message used the same bytes.
 A late receipt cannot retain or revoke another upload generation's URL.

@@ -88,6 +88,8 @@ test("visible image uploads hand off their preview or release it on cancellation
     return {upload,pending};
   }
   const first = pick(receipt.name, "blob:local/1");
+  const expired = [];
+  controller.onAttachmentPreviewRelease(urls => expired.push(...urls));
   assert.equal(controller.getAttachmentPreviewUrl(receipt.id),null);
   const published = await first.upload;
   assert.equal(controller.draftImageUrl(published),"blob:local/1");
@@ -104,6 +106,10 @@ test("visible image uploads hand off their preview or release it on cancellation
   assert.equal(await failed.upload,null);
   assert.equal(controller.draftImageUrl(failed.pending),null);
   assert.deepEqual(revoked,["blob:local/2","blob:local/3","blob:local/4"]);
+  assert.deepEqual(expired,[],"temporary previews have no history readers");
+  controller.removePendingAttachment(duplicate);
+  await Promise.resolve();
+  assert.deepEqual(expired,["blob:local/1"],"history loses the shared preview only after the last owner");
   controller.dispose();
 });
 

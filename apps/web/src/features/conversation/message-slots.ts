@@ -28,7 +28,7 @@ export interface MessageRow {
   actions?: HTMLElement;
   bodyEl?: HTMLElement;
   renderedMode?: "chat" | "trajectory";
-  gallery?: SlotOutletController;
+  gallery?: () => void;
   inlineImages?: ReturnType<typeof mountInlineImages>;
   userContent?: "native" | (() => void);
   restoreMasks?: () => void;
@@ -59,11 +59,10 @@ export function releaseUser(row: MessageRow) {
 }
 
 export function releaseGallery(row: MessageRow) {
-  const mounted = row.gallery;
-  if (!mounted) return;
+  const release = row.gallery;
+  if (!release) return;
   row.gallery = undefined;
-  mounted.dispose();
-  mounted.element.remove();
+  release();
 }
 
 function releaseFences(row: MessageRow) {
