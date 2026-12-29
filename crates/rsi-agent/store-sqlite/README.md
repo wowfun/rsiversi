@@ -135,6 +135,12 @@ one index scan. When several location indexes contribute, merge only
 Session IDs and creation times before reading the selected Headers.
 Activity and manual-order reads scoped to an exact workspace use its
 coordinates directly after SQLite matches the indexed key.
+Unscoped Activity pages and exact summaries can reuse the preceding
+row's typed coordinates when the bounded text matches the canonical
+location and unescaped path byte for byte. Different keys and escaped
+paths go through the full coordinate decoder. Reuse ends at the page
+or batch boundary. An exact summary takes its requested Session ID
+after comparing the bounded SQLite text directly with that ID's bytes.
 Recent-session and activity pages capture the compact blank view at
 the first SQLite step. They merge both sources by timestamp and Session
 ID before decoding catalog Headers or metadata. A damaged Header or title

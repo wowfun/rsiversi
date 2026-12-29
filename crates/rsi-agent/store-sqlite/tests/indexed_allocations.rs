@@ -154,12 +154,15 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     index_reads_borrow_the_compressed_tail().await;
     projected_keys_reuse_the_admitted_header().await;
     #[cfg(feature = "parity-counters")]
-    history_page_locks_are_independent_of_its_row_count().await;
+    history_locks_and_summary_key_decodes_are_independent_of_row_count().await;
 }
 
 #[cfg(feature = "parity-counters")]
-async fn history_page_locks_are_independent_of_its_row_count() {
-    use rsi_counters::{Category::Locking, snapshot};
+async fn history_locks_and_summary_key_decodes_are_independent_of_row_count() {
+    use rsi_counters::{
+        Category::{Encoding, Locking},
+        snapshot,
+    };
 
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
@@ -181,9 +184,23 @@ async fn history_page_locks_are_independent_of_its_row_count() {
     }
 
     let mut locks = Vec::new();
+    let mut decodes = Vec::new();
     for rows in [2, 32] {
         let selection = requests[..rows].to_vec();
-        let ids = selection.iter().map(|(id, _)| id.clone()).collect();
+        let ids = selection
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        snapshot(true);
+        let summaries = store.session_activity_summaries(&ids).await.unwrap();
+        decodes.push(snapshot(true)[Encoding as usize]);
+        assert!(
+            summaries
+                .iter()
+                .flatten()
+                .map(|row| &row.session_id)
+                .eq(&ids)
+        );
         snapshot(true);
         let sources = store.list_history_sources(None, rows).await.unwrap();
         let discovery = snapshot(true)[Locking as usize];
@@ -206,6 +223,7 @@ async fn history_page_locks_are_independent_of_its_row_count() {
     }
     eprintln!("history locks (discovery, visibility, windows) at 2 and 32 rows = {locks:?}");
     assert_eq!(locks[0], locks[1]);
+    assert_eq!(decodes[0], decodes[1], "same workspace summary key decodes");
 }
 
 async fn projected_keys_reuse_the_admitted_header() {

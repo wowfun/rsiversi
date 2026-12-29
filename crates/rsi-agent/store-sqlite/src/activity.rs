@@ -1,12 +1,14 @@
 use super::blanks::BlankStore;
 use super::catalog_records::{ActivityMeta, MAXIMUM_SESSION_META_BYTES};
 use super::session_store::session_id_from_row;
-use super::text::{borrowed_text, optional_borrowed_bytes};
+use super::text::{borrowed_bytes, decoded_text, optional_borrowed_bytes};
 use super::{
     Connection, Result, SessionId, SqliteStore, StoreError, decode_json, decode_u64, encode_json,
     sql_error, sqlite_u64,
 };
-use rsi_agent_session_protocol::{ExecutionCoordinates, ExecutionLocation, ExecutionTargetId};
+use rsi_agent_session_protocol::{
+    ExecutionCoordinates, ExecutionLocation, ExecutionTargetId, MAXIMUM_AGENT_IDENTIFIER_BYTES,
+};
 use rsi_agent_store_protocol::{
     ActivityScope, ExecutionLocations, MAXIMUM_ACTIVITY_SELECTION, MAXIMUM_ORDER_MEMBERS,
     StoreActivityCursor, StoreActivityCut, StoreActivityPage, StoreActivityRow, StoreOrderSeed,
@@ -80,28 +82,33 @@ pub(super) fn coordinates_key(coordinates: &ExecutionCoordinates) -> Result<Stri
     )
 }
 
-// The index uses the canonical JSON text for equality. A reordered or
-// whitespace-padded object would be missing from coordinate-filtered reads.
-pub(super) fn coordinates_match(expected: &ExecutionCoordinates, raw: &[u8]) -> Result<bool> {
-    let value = match expected.location() {
+fn indexed_path<'a>(location: &ExecutionLocation, raw: &'a [u8]) -> Option<&'a [u8]> {
+    let value = match location {
         ExecutionLocation::Local => raw.strip_prefix(br#"{"l":"L","p":""#),
         ExecutionLocation::Ssh { target } => raw
             .strip_prefix(br#"{"l":"S:"#)
             .and_then(|key| key.strip_prefix(target.as_str().as_bytes()))
             .and_then(|key| key.strip_prefix(br#"","p":""#)),
     };
-    let Some(path) = value.and_then(|key| key.strip_suffix(br#""}"#)) else {
+    value?.strip_suffix(br#""}"#)
+}
+
+fn unescaped(path: &[u8]) -> bool {
+    path.iter().all(|&b| b != b'\\' && b != b'"' && b >= 0x20)
+}
+
+// The index uses the canonical JSON text for equality. A reordered or
+// whitespace-padded object would be missing from coordinate-filtered reads.
+pub(super) fn coordinates_match(expected: &ExecutionCoordinates, raw: &[u8]) -> Result<bool> {
+    let Some(path) = indexed_path(expected.location(), raw) else {
         return Ok(false);
     };
     let expected = expected.path();
-    if expected
-        .bytes()
-        .any(|b| b == b'\\' || b == b'"' || b < 0x20)
-    {
-        let quoted = encode_json("coordinate path", &expected)?;
-        return Ok(&quoted.as_bytes()[1..quoted.len() - 1] == path);
+    if unescaped(expected.as_bytes()) {
+        return Ok(path == expected.as_bytes());
     }
-    Ok(path == expected.as_bytes())
+    let quoted = encode_json("coordinate path", &expected)?;
+    Ok(&quoted.as_bytes()[1..quoted.len() - 1] == path)
 }
 
 fn decode_coordinates_key(raw: &str) -> Result<ExecutionCoordinates> {
@@ -209,23 +216,28 @@ impl SqliteStore {
                 .map_err(sql_error)?;
             let blanks = owner.blanks.view();
             let mut result = Vec::with_capacity(sessions.len());
-            for session in &sessions {
+            for session in sessions {
                 let raw = rows
                     .next()
                     .map_err(sql_error)?
                     .ok_or_else(|| StoreError::Corrupt("missing activity summary slot".into()))?;
-                if matches!(
-                    raw.get_ref(0).map_err(sql_error)?,
-                    rusqlite::types::ValueRef::Null
-                ) {
-                    result.push(blanks.get(session).map(super::blanks::blank_activity_row));
+                let Some(key) = optional_borrowed_bytes(raw, 0, MAXIMUM_AGENT_IDENTIFIER_BYTES)
+                    .map_err(sql_error)?
+                else {
+                    result.push(blanks.get(&session).map(super::blanks::blank_activity_row));
                     continue;
+                };
+                if rsi_counters::observe!(Verification, key != session.as_str().as_bytes()) {
+                    return Err(StoreError::Corrupt(
+                        "activity summary identity differs".into(),
+                    ));
                 }
-                let row = activity_row(raw, activity_cursor(raw, 3)?, None)?;
-                if row.session_id != *session
-                    || row.created_at_ms == 0
-                    || row.last_activity_ms < row.created_at_ms
-                {
+                let cursor = StoreActivityCursor {
+                    session_id: session,
+                    last_activity_ms: activity_timestamp(raw, 3)?,
+                };
+                let row = activity_row(raw, cursor, None, result.last().and_then(Option::as_ref))?;
+                if row.created_at_ms == 0 || row.last_activity_ms < row.created_at_ms {
                     return Err(StoreError::Corrupt("invalid activity summary".into()));
                 }
                 result.push(Some(row));
@@ -302,7 +314,7 @@ impl SqliteStore {
             while let Some(row) = rows.next().map_err(sql_error)? {
                 members.push((
                     session_id_from_row(row)?,
-                    row_coordinates(row, coordinates.as_ref())?,
+                    row_coordinates(row, coordinates.as_ref(), None)?,
                     decode_u64("member creation", row.get(2).map_err(sql_error)?)?,
                     decode_u64("member activity", row.get(3).map_err(sql_error)?)?,
                 ));
@@ -382,7 +394,7 @@ fn read_page(
                 break 'catalog;
             }
         }
-        sessions.push(activity_row(row, cursor, coordinates)?);
+        sessions.push(activity_row(row, cursor, coordinates, sessions.last())?);
         current = rows.next().map_err(sql_error)?;
     }
     sessions.extend(compact.by_ref().take(limit - sessions.len()));
@@ -403,30 +415,46 @@ fn read_page(
 fn activity_cursor(row: &rusqlite::Row<'_>, timestamp: usize) -> Result<StoreActivityCursor> {
     Ok(StoreActivityCursor {
         session_id: session_id_from_row(row)?,
-        last_activity_ms: decode_u64(
-            "indexed activity timestamp",
-            row.get(timestamp).map_err(sql_error)?,
-        )?,
+        last_activity_ms: activity_timestamp(row, timestamp)?,
     })
+}
+
+fn activity_timestamp(row: &rusqlite::Row<'_>, column: usize) -> Result<u64> {
+    decode_u64(
+        "indexed activity timestamp",
+        row.get(column).map_err(sql_error)?,
+    )
 }
 
 fn row_coordinates<'a>(
     row: &rusqlite::Row<'_>,
     coordinates: Option<&'a ExecutionCoordinates>,
+    previous: Option<&'a ExecutionCoordinates>,
 ) -> Result<Cow<'a, ExecutionCoordinates>> {
-    match coordinates {
-        Some(exact) => Ok(Cow::Borrowed(exact)),
-        None => decode_coordinates_key(borrowed_text(row, 1, 128 * 1024).map_err(sql_error)?)
-            .map(Cow::Owned),
+    if let Some(exact) = coordinates {
+        return Ok(Cow::Borrowed(exact));
     }
+    let raw = borrowed_bytes(row, 1, 128 * 1024).map_err(sql_error)?;
+    if let Some(prior) = previous
+        && rsi_counters::observe!(
+            Verification,
+            indexed_path(prior.location(), raw)
+                .is_some_and(|path| path == prior.path().as_bytes() && unescaped(path))
+        )
+    {
+        return Ok(Cow::Borrowed(prior));
+    }
+    decode_coordinates_key(decoded_text(1, raw).map_err(sql_error)?).map(Cow::Owned)
 }
 
 fn activity_row(
     row: &rusqlite::Row<'_>,
     cursor: StoreActivityCursor,
     coordinates: Option<&ExecutionCoordinates>,
+    previous: Option<&StoreActivityRow>,
 ) -> Result<StoreActivityRow> {
-    let coordinates = row_coordinates(row, coordinates)?.into_owned();
+    let coordinates =
+        row_coordinates(row, coordinates, previous.map(|item| &item.coordinates))?.into_owned();
     let meta = ActivityMeta::decode_bytes(
         optional_borrowed_bytes(row, 4, MAXIMUM_SESSION_META_BYTES).map_err(sql_error)?,
     )?;
@@ -684,6 +712,31 @@ mod tests {
     }
 
     #[test]
+    fn repeated_coordinates_require_a_complete_unescaped_key() {
+        let db = Connection::open_in_memory().unwrap();
+        let mut query = db.prepare("SELECT NULL, ?1").unwrap();
+        let ssh = ExecutionLocation::Ssh {
+            target: ExecutionTargetId::parse("a".repeat(32)).unwrap(),
+        };
+        for location in [ExecutionLocation::Local, ssh] {
+            let prior = ExecutionCoordinates::new(location.clone(), "/文档").unwrap();
+            let key = coordinates_key(&prior).unwrap();
+            for raw in [&key, &format!(" {key}"), &key.replace("文档", "other")] {
+                let mut rows = query.query([raw]).unwrap();
+                let row = rows.next().unwrap().unwrap();
+                let result = row_coordinates(row, None, Some(&prior)).unwrap();
+                assert_eq!(matches!(result, Cow::Borrowed(_)), raw == &key);
+                assert_eq!(*result, decode_coordinates_key(raw).unwrap());
+            }
+            let quoted = ExecutionCoordinates::new(location, "/a\"b").unwrap();
+            let malformed = key.replace("文档", "a\"b");
+            let mut rows = query.query([malformed]).unwrap();
+            let row = rows.next().unwrap().unwrap();
+            assert!(row_coordinates(row, None, Some(&quoted)).is_err());
+        }
+    }
+
+    #[test]
     fn activity_directory_uses_the_same_control_cut_as_the_original_workspace() {
         let connection = Connection::open_in_memory().unwrap();
         let mut statement = connection
@@ -701,7 +754,7 @@ mod tests {
             let encoded = meta.encode().unwrap();
             let mut rows = statement.query([encoded]).unwrap();
             let row = rows.next().unwrap().unwrap();
-            activity_row(row, activity_cursor(row, 3)?, None)
+            activity_row(row, activity_cursor(row, 3)?, None, None)
         };
         let row = read(3, Some("/moved/文档")).unwrap();
         assert_eq!(row.coordinates.path(), "/original");
