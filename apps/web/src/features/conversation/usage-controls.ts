@@ -6,7 +6,6 @@ import { slotList } from "../../plugins/slot-list.ts";
 import { icon } from "../../primitives/icon.ts";
 import { contextReading, formatGroupedCount, formatTokenCount } from "./usage-labels.ts";
 
-type Reading = [string, number | string | null | undefined];
 type Stat = "activity" | "usage" | "context";
 type Source = Stat | {turnNumber: number; tokens: TokenCounts};
 
@@ -37,37 +36,6 @@ function sameContext(a: SessionMetrics["context"], b: SessionMetrics["context"])
     a?.composition?.system === b?.composition?.system &&
     a?.composition?.tools === b?.composition?.tools &&
     a?.composition?.messages === b?.composition?.messages;
-}
-
-function tokenRows(tokens: TokenCounts, scope: "turn" | "session"): Reading[] {
-  const hit = cacheHitPercent(tokens, scope === "turn" ? 1 : 0);
-  const writes = tokens.cache_write_tokens;
-  return [
-    [t("stats.total"), tokens.input_tokens + tokens.output_tokens],
-    [t("sessionPanel.tokensInput"), tokens.input_tokens],
-    [t("stats.cacheRead"), tokens.cache_read_tokens],
-    [t("stats.cacheWrite"), scope === "turn" ? writes : writes || undefined],
-    [t("sessionPanel.tokensOutput"), tokens.output_tokens],
-    [t("sessionPanel.tokensReasoning"), tokens.reasoning_tokens],
-    [t("stats.cacheRatio"), hit === undefined ? "" : `${hit}%`],
-  ];
-}
-
-function activityRows(snapshot: SessionMetrics): Reading[] {
-  const {timing, attempts, failedAttempts} = snapshot;
-  const rows: Reading[] = [
-    [t("stats.turnCount"), timing?.turns],
-    [t("stats.attempts"), attempts],
-    [t("stats.failed"), failedAttempts || undefined],
-    [t("stats.speed"), speedText(snapshot)],
-  ];
-  if (timing && timing.timed_attempts > 0 && isCount(timing.model_ms)) {
-    rows.push([t("stats.modelTime"), t("stats.ms", {n:timing.model_ms})]);
-  }
-  if (timing && timing.first_token_attempts > 0 && isCount(timing.first_token_ms)) {
-    rows.push([t("stats.firstToken"), t("stats.ms", {n:Math.round(timing.first_token_ms / timing.first_token_attempts)})]);
-  }
-  return rows;
 }
 
 function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
@@ -144,21 +112,58 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
   };
 
   function renderReadings(details: HTMLElement, source: Source) {
-    details.replaceChildren();
     if (source === "context") return renderContext(details, snapshot!.context!);
-    const rows = source === "activity" ? activityRows(snapshot!) :
-      source === "usage" ? tokenRows(snapshot!.tokens!, "session") : tokenRows(source.tokens, "turn");
-    for (const [key, value] of rows) {
-      if (typeof value === "number" ? !isCount(value) : !value) continue;
-      const term = doc.createElement("dt");
-      term.textContent = key;
-      const count = doc.createElement("dd");
-      count.textContent = typeof value === "number" ? formatGroupedCount(value) : String(value);
-      details.append(term, count);
+
+    // Rows always arrive in display order, including absent readings.
+    let next = details.firstElementChild;
+    function row(label: string, value?: number | string | null) {
+      const text = typeof value === "number" ? formatGroupedCount(value) : value;
+      if (next?.textContent === label) {
+        const term = next;
+        const count = term.nextElementSibling!;
+        next = count.nextElementSibling;
+        if (!text) {
+          term.remove();
+          count.remove();
+        } else if (count.textContent !== text) count.textContent = text;
+      } else if (text) {
+        const term = doc.createElement("dt");
+        term.textContent = label;
+        const count = doc.createElement("dd");
+        count.textContent = text;
+        details.insertBefore(term, next);
+        details.insertBefore(count, next);
+      }
     }
+
+    if (source === "activity") {
+      const {timing, attempts, failedAttempts} = snapshot!;
+      row(t("stats.turnCount"), isCount(timing?.turns) ? timing.turns : undefined);
+      row(t("stats.attempts"), attempts);
+      row(t("stats.failed"), failedAttempts || undefined);
+      row(t("stats.speed"), speedText(snapshot!));
+      row(t("stats.modelTime"), timing && timing.timed_attempts > 0 && isCount(timing.model_ms)
+        ? t("stats.ms", {n:timing.model_ms}) : undefined);
+      row(t("stats.firstToken"), timing && timing.first_token_attempts > 0 && isCount(timing.first_token_ms)
+        ? t("stats.ms", {n:Math.round(timing.first_token_ms / timing.first_token_attempts)}) : undefined);
+      return;
+    }
+
+    const session = source === "usage";
+    const tokens = session ? snapshot!.tokens! : source.tokens;
+    const hit = cacheHitPercent(tokens, session ? 0 : 1);
+    const writes = tokens.cache_write_tokens;
+    row(t("stats.total"), tokens.input_tokens + tokens.output_tokens);
+    row(t("sessionPanel.tokensInput"), tokens.input_tokens);
+    row(t("stats.cacheRead"), tokens.cache_read_tokens);
+    row(t("stats.cacheWrite"), session && !writes ? undefined : writes);
+    row(t("sessionPanel.tokensOutput"), tokens.output_tokens);
+    row(t("sessionPanel.tokensReasoning"), tokens.reasoning_tokens);
+    row(t("stats.cacheRatio"), hit === undefined ? undefined : `${hit}%`);
   }
 
   function renderContext(details: HTMLElement, context: NonNullable<SessionMetrics["context"]>) {
+    details.replaceChildren();
     const {percent, counts, label} = contextReading(context);
     const total = doc.createElement("dt");
     total.textContent = t("sessionPanel.contextAria", {percent:label});

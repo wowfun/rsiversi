@@ -3248,9 +3248,9 @@ const mockMux = {
       }
       const turns = window.__E2E__.completedTurns ?? 2;
       return {target:req.target,body:{current_model, complete:true, summary:{
-        attempts:turns, reported_attempts:turns, failed_attempts:0,
+        attempts:turns, reported_attempts:turns, failed_attempts:turns >= 3 ? 1 : 0,
         timing:{turns, timed_attempts:turns, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
-        tokens:window.__E2E__.usageSample ?? {input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, reasoning_tokens:4*turns},
+        tokens:window.__E2E__.usageSample ?? {input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, cache_write_tokens:turns === 3 ? 3 : undefined, reasoning_tokens:4*turns},
         last_context:{input_tokens:100, composition:window.__E2E__.usageComposition ?? {system:24,tools:16,messages:40}, description:{profile:{context_window_tokens:8192}}},
       }}};
     }
@@ -21174,6 +21174,8 @@ async function checkUsageControls(context, origin, locale) {
     const closeButton = await popup.getByRole("button").elementHandle();
     const activation = await activeButton.evaluateHandle(button => button.onclick);
     const symbol = await activeButton.evaluateHandle(button => button.querySelector("svg"));
+    const speed = popup.locator("dd").filter({hasText:"40 tok/s"});
+    await speed.evaluate(node => getSelection().selectAllChildren(node));
     await nextTurn(3);
     assert.ok(await activeButton.evaluate((node, previous) => node.onclick === previous, activation),
       "a new reading rebound a mounted button");
@@ -21181,16 +21183,22 @@ async function checkUsageControls(context, origin, locale) {
       "the mounted gauge must survive new readings");
     assert.equal(await popup.count(), 1, "receiving a new Session reading must not dismiss the open breakdown");
     assert.equal(await closeButton.evaluate(node => node === document.activeElement), true);
-    assert.equal(await popup.locator("dd").first().textContent(), "3");
+    assert.deepEqual((await popup.locator("dd").allTextContents()).slice(0,4), ["3","3","1","40 tok/s"]);
+    assert.equal(await page.evaluate(() => getSelection().toString()), "40 tok/s",
+      "receiving a new reading must preserve selection in unchanged values");
+    await page.evaluate(() => getSelection().removeAllRanges());
     await page.keyboard.press("Escape");
     assert.equal(await activeButton.evaluate(node => node === document.activeElement), true);
     assert.equal((await activityReads()).length, inspections + 1, "a later turn refreshes the visible activity");
     assert.equal(await reads(), initial + 1, "a later turn also refreshes the meter");
     await usage.getByRole("button").press("Enter");
-    assert.equal(await popup.locator("dd").first().textContent(), "360");
+    assert.deepEqual(await popup.locator("dd").allTextContents(), ["360","300","240","3","60","12","80%"]);
     await page.setViewportSize({width:390, height:844});
+    await popup.locator("dd").last().evaluate(node => getSelection().selectAllChildren(node));
     await nextTurn(4);
-    assert.equal(await popup.locator("dd").first().textContent(), "480");
+    assert.deepEqual(await popup.locator("dd").allTextContents(), ["480","400","320","80","16","80%"]);
+    assert.equal(await page.evaluate(() => getSelection().toString()), "80%");
+    await page.evaluate(() => getSelection().removeAllRanges());
     assert.equal(await reads(), initial + 2, "refreshing an open breakdown reuses the Session metrics");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'updated-usage-'+locale+'.png')});
     await page.keyboard.press("Escape");

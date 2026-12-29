@@ -90,6 +90,8 @@ itself negotiates the service connection.
   dock control must leave the breakdown open. Replacing its opener must
   dismiss it and make the old control inert. Let the Session panel close and
   dock again before measuring the reads caused by the next completed turn.
+  Select a value in a Session breakdown and verify that a new Turn can
+  change other readings without disturbing the selection.
   Check the first and last values are visible on opening, before resizing
   the window or scrolling the breakdown. Scroll far enough to unmount an
   open Turn reading. Its breakdown must close and clear without bringing the row back into view. Focus moves from the

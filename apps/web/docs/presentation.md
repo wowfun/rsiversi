@@ -4407,7 +4407,8 @@ clear the readings and remove the active state from the action row. If focus was
 transcript without changing the scroll position.
 In short windows only the readings scroll, keeping Close reachable.
 An arriving Turn updates the Session readings and any open Session breakdown
-in place. A token-only update leaves the context breakdown intact.
+in place. Keep text selected in unchanged readings, even when an optional
+reading appears or goes away. A token-only update leaves the context breakdown intact.
 A change to its composition updates the estimates even when the total
 is unchanged. The focused control stays mounted. An open completed Turn keeps
 its own values. Escape returns focus to the opener. Leaving Chat, switching
