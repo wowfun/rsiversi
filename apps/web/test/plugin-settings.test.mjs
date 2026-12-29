@@ -595,8 +595,10 @@ test("Subagent keeps saved routes reversible while a missing catalog is retried"
   const retry = host.find(el => el.dataset.action === "retry-subagent-models");
   retry.focus();
   retry.click();
-  await flush();
   assert(doc.activeElement === select);
+  otherRoute().focus();
+  await flush();
+  assert(doc.activeElement === otherRoute());
   retry.click();
   assert.equal(reads,2);
   assert.equal(select.selectedOptions.length,1);

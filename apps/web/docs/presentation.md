@@ -3862,8 +3862,10 @@ checkboxes when the Host returns the same choices. Changing the policy or saving
 keeps the loaded default model options in place. Retired checkboxes cannot change the
 current selection. While discovery is pending or failed, identify saved
 routes without declaring them unavailable. Only a successful catalog can
-establish that a route is missing. Retrying discovery returns focus to the
-default model selector and keeps unsaved choices. Until Save, the user can
+establish that a route is missing. When the catalog arrives, keep keyboard
+focus on the same route if the user is editing the saved choices.
+Retrying discovery returns focus to the default model selector and keeps
+unsaved choices. Until Save, the user can
 reselect a saved default or unchecked route even after a retry or switching
 away from Selected and back. Selected requires a nonempty list.
 If the Host declares

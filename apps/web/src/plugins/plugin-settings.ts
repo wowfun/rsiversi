@@ -466,6 +466,9 @@ function options(
     if (policyHint.textContent !== message) policyHint.textContent = message;
     allowlistBox.hidden = !showList;
     if (showList) {
+      const focused = allowlistBox.contains(doc.activeElement)
+        ? (doc.activeElement as HTMLElement).dataset.subagentModel : undefined;
+      let restore: HTMLInputElement | undefined;
       allowlistBox.replaceChildren(element("legend", t("pluginSettings.subagent.allowedModels")));
       const unlisted = Array.isArray(saved)
         ? saved.filter((route): route is ModelRefWire => isModelRef(route) && !catalog?.keys.has(modelRouteKey(route)))
@@ -486,6 +489,7 @@ function options(
             cb.route = route;
             cb.dataset.subagentModel = key;
             cb.checked = draftAllowedSet.has(key);
+            if (key === focused) restore = cb;
             lbl.append(cb, element("span", key));
             if (isUnavailable) {
               lbl.append(element("span", t("pluginSettings.unavailableBadge"), "rsi-pill"));
@@ -496,6 +500,7 @@ function options(
         };
         for (const [deployment, routes] of catalog?.groups ?? []) addGroup(deployment, routes, false);
         if (unlisted.length > 0) addGroup(t("pluginSettings.subagent.savedGroup"), unlisted, !!catalog);
+        restore?.focus();
       }
     } else {
       allowlistBox.replaceChildren();
