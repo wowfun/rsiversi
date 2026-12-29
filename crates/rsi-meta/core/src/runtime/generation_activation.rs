@@ -160,15 +160,15 @@ impl Runtime {
                     .inner
                     .execution
                     .deadline_after(self.inner.limits.deadlines.transition);
-                self.yield_reconciliation_slot(
+                self.yield_reconciliation_slot(std::pin::pin!(
                     activation_driver::ActivationDriver {
                         factory: &factory,
                         plan,
                         generation_cancellation: &activation_cancellation,
                         deadline,
                     }
-                    .run(),
-                )
+                    .run()
+                ))
                 .await
             }
             Err(error) => {

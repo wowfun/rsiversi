@@ -144,7 +144,9 @@ impl Runtime {
             fiber.set_cleanup_phase(CleanupPhase::WaitingForDependents);
             self.join_reconciliation_requests(reconciliation).await;
         }
-        self.yield_reconciliation_slot(async {
+        // Keep the cleanup future in this frame. Passing it by value would
+        // reserve it twice in every transition, even on first activation.
+        self.yield_reconciliation_slot(std::pin::pin!(async {
             if !children.is_empty() {
                 fiber.set_cleanup_phase(CleanupPhase::DisposingChildren);
                 for child in children.into_iter().rev() {
@@ -171,7 +173,7 @@ impl Runtime {
             if lease.close() {
                 lease.wait_drained().await;
             }
-        })
+        }))
         .await;
         report
     }

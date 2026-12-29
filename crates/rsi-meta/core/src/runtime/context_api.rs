@@ -386,11 +386,11 @@ impl Context {
                     })
             });
             let prepared = deadline
-                .timeout(preparation)
+                .timeout(std::pin::pin!(preparation))
                 .await
                 .map_err(|_| MetaError::Timeout("plugin transition"))??;
             deadline
-                .timeout(self.runtime.apply_prepared(self, prepared))
+                .timeout(std::pin::pin!(self.runtime.apply_prepared(self, prepared)))
                 .await
                 .map_err(|_| MetaError::Timeout("plugin transition"))?
                 .map(|ownership| ownership.acknowledge(self.runtime.clone()))
@@ -409,7 +409,7 @@ impl Context {
             .execution
             .deadline_after(self.runtime.inner.limits.deadlines.transition);
         deadline
-            .timeout(self.runtime.apply_prepared(self, prepared))
+            .timeout(std::pin::pin!(self.runtime.apply_prepared(self, prepared)))
             .await
             .map_err(|_| MetaError::Timeout("plugin transition"))?
             .map(|ownership| ownership.acknowledge(self.runtime.clone()))
