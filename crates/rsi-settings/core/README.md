@@ -49,8 +49,12 @@ raw document is the sole retained raw-section authority and is updated with the
 same commit. CAS captures it after checking registration identity; later registration cannot
 reload stale activation-time state. Dropping a registration lease makes all
 escaped scopes stale and defers namespace handoff until any in-flight commit
-has converged. A publication guard fences uncertain state on provider panic or
-task cancellation while releasing in-flight ownership.
+has converged. One guard owns the registration and write permit. A successful
+publication updates the raw section, snapshot and revision and releases the
+registration in one registry critical section. Cancellation before the provider
+starts releases the registration without marking recovery. A provider panic or
+task cancellation during publication fences the namespace for reconciliation
+before the next write can enter.
 Final namespace destruction runs outside the registry lock, both on immediate
 withdrawal and after a retained commit converges. Validators may own dependent leases.
 Meta withdrawal removes service discovery and does not revoke an escaped typed

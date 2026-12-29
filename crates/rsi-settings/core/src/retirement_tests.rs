@@ -97,23 +97,20 @@ fn validator_destruction_can_withdraw_a_child_after_immediate_or_deferred_retire
         let child = service.register(spec("child", None)).unwrap();
         let parent = service.register(spec("parent", Some(child.lease))).unwrap();
         if retained_commit {
-            service
-                .state
-                .inner
-                .lock()
-                .unwrap()
-                .namespaces
-                .get_mut("parent")
-                .unwrap()
-                .writing = true;
-        }
-        drop(parent.lease);
-        if retained_commit {
-            assert!(service.state.inner.lock().unwrap().namespaces["parent"].retiring);
-            drop(InFlightCommit {
-                state: service.state.clone(),
-                namespace: "parent".into(),
+            // Stop the executor with an admitted write queued but never polled.
+            let executor = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            executor.block_on(async {
+                let mut write = parent.scope.replace(0, serde_json::json!({"queued":true}));
+                assert!(futures_util::poll!(&mut write).is_pending());
+                drop(parent.lease);
+                assert!(service.state.lock().namespaces["parent"].retiring);
             });
+            drop(executor);
+            assert!(service.state.lock().pending.is_empty());
+        } else {
+            drop(parent.lease);
         }
         assert!(unlocked.load(Ordering::SeqCst));
         assert!(service.state.inner.lock().unwrap().namespaces.is_empty());

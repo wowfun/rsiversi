@@ -457,16 +457,18 @@ async fn cancelling_a_caller_after_durable_commit_cannot_split_live_and_raw_stat
     assert!(provider.dispose().await.is_clean());
 }
 
-#[tokio::test]
-async fn a_commit_during_retirement_updates_the_next_registrations_cas_source() {
+async fn pausing_runtime(read_only: bool) -> (Runtime, Arc<PausingProvider>) {
     let runtime = Runtime::default();
-    let pausing = Arc::new(PausingProvider::default());
+    let provider = Arc::new(PausingProvider {
+        read_only,
+        ..Default::default()
+    });
     runtime
         .root()
         .apply(
             linked(
                 "provider",
-                Arc::new(PausingProviderFactory(pausing.clone())),
+                Arc::new(PausingProviderFactory(provider.clone())),
             ),
             Value::Null,
         )
@@ -477,6 +479,48 @@ async fn a_commit_during_retirement_updates_the_next_registrations_cas_source() 
         .apply(linked("settings", Arc::new(SettingsFactory)), Value::Null)
         .await
         .unwrap();
+    (runtime, provider)
+}
+
+#[test]
+fn executor_shutdown_after_provider_commit_requires_reconciliation() {
+    let executor = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    };
+    let owner = executor();
+    let (runtime, provider) = owner.block_on(pausing_runtime(false));
+    let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
+    let registration = settings.register(spec()).unwrap();
+    // End only the executor that owns the in-flight write, while the provider awaits release.
+    executor().block_on(async {
+        let mut write = registration.scope.replace(0, json!({"model":"committed"}));
+        assert!(futures_util::poll!(&mut write).is_pending());
+        provider.committed.notified().await;
+    });
+    assert!(matches!(
+        registration.scope.get(),
+        Err(SettingsError::RecoveryRequired(_))
+    ));
+    let access = runtime
+        .root()
+        .lookup_local::<rsi_settings_protocol::SettingsAccessContract>()
+        .unwrap();
+    owner.block_on(async {
+        let recovered = access.read("agent").await.unwrap();
+        assert_eq!(recovered.revision, 1);
+        assert_eq!(recovered.value["model"], "committed");
+        assert_eq!(registration.scope.get().unwrap(), recovered);
+        drop(registration);
+        assert!(runtime.shutdown().await.is_clean());
+    });
+}
+
+#[tokio::test]
+async fn a_commit_during_retirement_updates_the_next_registrations_cas_source() {
+    let (runtime, pausing) = pausing_runtime(false).await;
     let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
     let registration = settings.register(spec()).unwrap();
     let scope = registration.scope.clone();
@@ -743,27 +787,7 @@ async fn discovery_is_bounded_to_active_names_and_registration_metadata() {
 #[tokio::test]
 async fn descriptions_report_read_only_and_hide_retiring_registrations() {
     for read_only in [true, false] {
-        let runtime = Runtime::default();
-        let provider = Arc::new(PausingProvider {
-            read_only,
-            ..Default::default()
-        });
-        runtime
-            .root()
-            .apply(
-                linked(
-                    "provider",
-                    Arc::new(PausingProviderFactory(provider.clone())),
-                ),
-                Value::Null,
-            )
-            .await
-            .unwrap();
-        runtime
-            .root()
-            .apply(linked("settings", Arc::new(SettingsFactory)), Value::Null)
-            .await
-            .unwrap();
+        let (runtime, provider) = pausing_runtime(read_only).await;
         let registry = runtime.root().lookup_local::<SettingsContract>().unwrap();
         let access = runtime
             .root()
