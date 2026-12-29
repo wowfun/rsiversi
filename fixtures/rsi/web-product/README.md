@@ -220,7 +220,9 @@ itself negotiates the service connection.
   Exercise each full-height credential disclosure and keyboard access.
   A connector status for another server or credential must offer only a
   retry. A retry reads the original target without initiating authorization.
-  Check Shell artwork at both list and
+  Check the accessible Shell wait label and hint in both languages. The
+  default wait must explain when a command continues in the background
+  and when it stops inside `run_code`. Check Shell artwork at both list and
   detail size, that the credential hit area leaves the search
   explanation readable, and that Back is visible and clear of the detail
   header at tablet width. Disabling search retains the saved key.

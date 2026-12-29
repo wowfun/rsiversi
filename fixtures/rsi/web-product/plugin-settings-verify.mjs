@@ -297,7 +297,10 @@ async function exercise(locale) {
   const fieldHint = name => input(name).evaluate(el =>
     document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
   assert.match(await fieldHint('output_bytes'), zh ? /末尾.*完整输出.*可能.*文件/ : /most recent bytes.*full output may.*file/i);
-  assert.match(await fieldHint('timeout_ms'), zh ? /直接命令.*后台.*程序.*终止/ : /direct commands.*background.*program.*stop/i);
+  assert.match(await fieldHint('timeout_ms'), zh ? /超时后.*直接执行的命令.*后台.*run_code.*命令.*停止/ :
+    /direct commands.*background.*in run_code stop/i);
+  assert.match(await input('timeout_ms').evaluate(el => el.labels[0].textContent),
+    zh ? /默认前台等待时间（毫秒）/ : /Default foreground wait \(ms\)/);
   await input('timeout_ms').fill('4111');
   await detail.locator('[data-action=discard-plugin-settings]').click();
   assert.equal(await input('timeout_ms').inputValue(),String(shell.value.timeout_ms));

@@ -4014,8 +4014,9 @@ a reset, and to Reload after a conflict. Reload returns focus to the first
 editable field. A pending action cannot take focus from a new destination.
 Leaving the plugin retires pending edits and their UI callbacks.
 Shell controls describe the [foreground wait and retained output](../../../crates/rsi-shell/native/README.md).
-The wait hint distinguishes a direct command continuing in the background
-from a program subcall ending at the deadline.
+Label the wait as a default. Its hint explains that when the wait expires,
+a direct command from the model continues in the background and a command
+inside `run_code` stops.
 The output limit hint distinguishes the end of each stream returned in the
 result from the full output that may be saved to a file.
 Numeric hints and disclosures are associated with their inputs.
