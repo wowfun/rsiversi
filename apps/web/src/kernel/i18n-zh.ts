@@ -1481,7 +1481,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.dateOnly": "日期",
     "schedule.week": "星期",
     "schedule.scheduleError": "请检查重复规则和发送目标。",
-    "schedule.loading": "正在加载任务…",
+    "schedule.awaitingCatalog": "任务已保存，正在更新列表…",
     "schedule.task": "希望助手做什么？",
     "schedule.destination": "关联对话",
     "schedule.delivery": "每次运行时发送到",

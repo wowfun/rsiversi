@@ -96,8 +96,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   clearQuery.hidden = true;
   function filterRows(status?: Filter) {
     if (status === filter) return;
-    if (!clearStatus.hidden) clearStatus.hidden = true;
     if (creating || reveal) select(null);
+    else clearStatus.toggleAttribute("hidden",true);
     if (status) {
       filter = status;
       renderList();
@@ -378,7 +378,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           const view=id ? rows.get(rowKey(id)) : undefined;
           if(id && !view) {
             name.textContent=draft.values.title || draft.values.task;
-            feedback.textContent=t("schedule.loading");
+            info.hidden=false;
+            info.textContent=t("schedule.awaitingCatalog");
           } else select(view ?? null);
           showTasks(id?"all":"active");
           if(restoreFocus) (selected||creating?name:search).focus();
@@ -398,7 +399,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
   }
   function showTasks(target: Filter) {
-    if (filter === target && !search.value) return;
+    if (filter === target && !search.value) return placeFeedback();
     filter = target;
     search.value = "";
     renderList();
@@ -457,6 +458,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     return parts.join(" · ");
   }
   function select(view: Row | null) {
+    clearStatus.toggleAttribute("hidden",true);
     if (!updateDetail(view)) return;
     placeFeedback();
     syncActions();
@@ -513,6 +515,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
   }
   function placeFeedback() {
+    catalogStatus.toggleAttribute("hidden",!notice.textContent || catalog==="ready" && creating && !!reveal);
     const before = !emptyBox.hidden ? setup : !detail.hidden && catalog !== "ready" ? feedback : list;
     if (catalogStatus.parentNode !== before.parentNode) before.before(catalogStatus);
   }
@@ -673,10 +676,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       : catalog === "failed" ? t("schedule.loadFailed")
       : list.childElementCount ? "" : catalog === "loading" ? t("files.loading")
       : needle ? t("composer.noMatches") : t("schedule.empty." + filter);
-    if (notice.textContent !== message) {
-      notice.textContent = message;
-      catalogStatus.hidden = !message;
-    }
+    if (notice.textContent !== message) notice.textContent = message;
     const offerPresets = catalog === "ready" && !needle && !list.childElementCount && (filter === "active" || filter === "all");
     if (emptyBox.hidden === offerPresets) emptyBox.hidden = !offerPresets;
     placeFeedback();
@@ -959,7 +959,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const stopLocale = localeStore.subscribe(() => {
     localize();
     if (creating) {
-      if (reveal) feedback.textContent=t("schedule.loading");
+      if (reveal) info.textContent=t("schedule.awaitingCatalog");
       else name.textContent=t("schedule.new");
     }
     if (editor) rebuildEditor();

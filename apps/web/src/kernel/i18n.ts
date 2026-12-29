@@ -1486,7 +1486,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.dateOnly": "Date",
     "schedule.week": "Days",
     "schedule.scheduleError": "Check the recurrence and destination.",
-    "schedule.loading": "Loading tasks…",
+    "schedule.awaitingCatalog": "Task saved. Updating the list…",
     "schedule.task": "What should the assistant do?",
     "schedule.destination": "Linked conversation",
     "schedule.delivery": "Where should each run appear?",

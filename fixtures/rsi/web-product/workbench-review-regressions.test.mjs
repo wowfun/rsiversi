@@ -3844,6 +3844,16 @@ Object.assign(window.__E2E__, {
       await clearQuery.tap();
       assert.equal(await scheduleQuery.inputValue(), '');
       assert(await scheduleQuery.evaluate(el => el === document.activeElement));
+      await touchPage.setViewportSize({width:320,height:844});
+      await schedules.locator('[data-action=select-reminder]').first().tap();
+      const taskBar=touchPage.locator('.rsi-schedule-detail-bar');
+      await touchTargets(taskBar.locator('button:visible'),5);
+      assert(await taskBar.evaluate(el=>{
+        const tabs=el.querySelector('[role=tablist]').getBoundingClientRect();
+        return el.querySelector('[data-action=close-reminder]').getBoundingClientRect().top===tabs.top;
+      }), 'task actions stay beside the tabs at 320px');
+      await taskBar.locator('[data-action=close-reminder]').tap();
+      await touchPage.setViewportSize({width:390,height:844});
       const menuBox = await options.boundingBox();
       await touchPage.touchscreen.tap(menuBox.x + 2, menuBox.y + menuBox.height / 2);
       const manual = schedules.locator('[data-action=manual-reminder]');
@@ -27636,8 +27646,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
           assert.equal(await field("task").inputValue(),"Review the release");
           assert(await field("title").isDisabled(),"a saved task stays locked while its Workspace catalog catches up");
           assert(await action("save-reminder").isDisabled());
-          const loading=code==="en"?"Loading tasks…":"正在加载任务…";
-          assert(await page.locator("#rsi-reminder-detail").getByText(loading,{exact:true}).isVisible());
+          const saved=code==="en"?"Task saved. Updating the list…":"任务已保存，正在更新列表…";
+          const status=page.locator("#rsi-selected-reminder + [role=status]");
+          assert(await status.isVisible());
+          assert.equal(await status.innerText(),saved);
         });
       } else await other.click();
       const heading=await page.locator("#rsi-selected-reminder").evaluateHandle(el=>el.firstChild);
@@ -27907,10 +27919,14 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.evaluate(()=>{
       window.lostCreation=undefined;
       window.deferWorkspaceCatalog=true;
+      const {streams}=window.__E2E__;
+      [...streams.values()].find(s=>s.path.endsWith("/scheduled-tasks-observe/6/stream"))
+        .handlers.onItem({kind:"complete",pages:0});
     });
     await field("title").fill("Removed before refresh");
     await action("save-reminder").click();
     assert(await field("title").isDisabled());
+    assert(await page.locator("#rsi-schedule-status").isHidden(),"a confirmed save cannot announce an empty catalog");
     await page.evaluate(()=>{
       const {streams}=window.__E2E__;
       [...streams.values()].find(s=>s.path.endsWith("/schedule/observe/2/stream")).handlers.onEnd();
@@ -27919,9 +27935,12 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await editor.isHidden(),"a fresh catalog can confirm another view deleted the saved task");
     assert(await query.evaluate(el=>el===document.activeElement));
     const gone=locale==="en"?"This task no longer exists.":"此任务已不存在。";
-    assert(await page.locator(".rsi-schedules").getByText(gone,{exact:true}).isVisible());
+    const removal=page.locator(".rsi-schedules").getByText(gone,{exact:true});
+    assert(await removal.isVisible());
+    await page.setViewportSize({width:1280,height:900});
     await action("reminder-options").click();
     await action("manual-reminder").click();
+    assert(await removal.isHidden(),"the removal notice cannot label the next task");
     assert.equal(await field("title").inputValue(),"");
     assert.equal(await page.evaluate(()=>window.workspaceChanges.length),dispatched+1);
     await field("title").fill("Private draft");

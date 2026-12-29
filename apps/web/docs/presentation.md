@@ -2563,7 +2563,9 @@ its controls at the top edge. Closing the drawer restores its toggle and
 keeps the current filter and search. On coarse pointers, the header controls,
 filters, search, clear, detail close, actions menus and editor picker buttons
 each have at least 44 CSS pixels of touch area in both dimensions. The
-new-task button and its options own adjacent targets. Rule labels wrap
+detail bar uses the same narrow gutters as the fields so its actions and
+tabs fit on one line at 320px. Allow wrapping when they need more space.
+The new-task button and its options own adjacent targets. Rule labels wrap
 above their controls on narrow screens to keep destination and repeat
 choices readable.
 The workspace selector follows the open client's authorized directory.
@@ -2747,12 +2749,14 @@ edit receipt arrives before its catalog update, keep those values in
 view and the task's mutations disabled until the catalog replaces the
 edited revision. The result belongs to that task and cannot replace a
 different draft. A manual Workspace creation can finish before its catalog update.
-Clear the search, switch to All and keep the submitted values locked
-and the waiting message localized until the saved task appears, even
+Clear the search, switch to All and keep the submitted values locked.
+Confirm the save in the task status below its name, without announcing
+an empty list. Keep that message localized until the saved task appears, even
 when it has already run. Switching tasks, filtering or closing the
 detail cancels automatic selection. If a complete catalog requested
 after confirmation omits the task, close the detail, report its removal
-and return focus to Search if it was in the detail.
+and return focus to Search if it was in the detail. Opening another task
+or starting a draft dismisses the previous list notice.
 The saved heading receives focus if the user is still in the editor.
 Finishing the save leaves focus on Search if the user has moved there.
 Updates to the linked Session catalog cannot dismiss a saved Workspace task.
