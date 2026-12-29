@@ -108,8 +108,10 @@ show the completed reply, permission mode, usage and context meter before
 capture or before opening another surface in that conversation. Restoring
 the text alone can leave the composer in its loading layout.
 Panel captures require the environment section. Terminal captures require
-the same live shell output and prompt on both sides. On Windows, wait for the
-shell prompt before sending the command. Set a temporary prompt and clear
+the same live shell output and prompt on both sides. Wait for the first
+visible shell output on POSIX or the prompt on Windows before sending
+the command. A mounted grid can still be waiting for its PTY attachment.
+Set a temporary prompt and clear
 the screen in the shell before printing the marker. Verify the two
 visible lines so a local username, machine or workspace path in a startup
 banner cannot enter a capture. Keep the entire terminal in the pixel comparison.

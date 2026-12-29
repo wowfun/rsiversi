@@ -187,7 +187,7 @@ async function showFile(page, native) {
 
 async function openTerminal(page, native) {
   const selector = native ? '.rsi-terminal-view .rsi-term-row' : '[data-sidebar-terminal] .xterm-rows > div';
-  const ready = () => page.locator(selector).filter({hasText:/>\s*$/}).last().waitFor();
+  const ready = process.platform === 'win32' ? />\s*$/ : /\S/;
   const command = process.platform !== 'win32' ? "PS1='> '; printf '\\033[2J\\033[HWORKBENCH_READY\\n'"
     : native ? "function prompt { '> ' }; Clear-Host; echo WORKBENCH_READY"
     : 'prompt $G$S&cls&echo WORKBENCH_READY';
@@ -198,7 +198,7 @@ async function openTerminal(page, native) {
     await page.locator('[data-sidebar-right-guide-entry="terminal"] button').first().click();
     await page.locator('[data-sidebar-terminal] .xterm-rows').waitFor();
   }
-  if (process.platform === 'win32') await ready();
+  await page.locator(selector).filter({hasText:ready}).first().waitFor();
   const editor = page.locator(native ? '.rsi-terminal-view' : '[data-sidebar-terminal] textarea').first();
   await editor.focus();
   await editor.pressSequentially(command);
