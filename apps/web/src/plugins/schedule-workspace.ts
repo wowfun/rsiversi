@@ -313,8 +313,9 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const units = new Map<string, Intl.NumberFormat>();
 
   const drafts=new Map<string,Draft>();
-  function catalogStillAtBase(draft:Draft) {
-    const base=draft.entry?.workspace;
+  function waitingForCatalog(draft:Draft) {
+    if (!draft.entry) return creating && !!reveal;
+    const base=draft.entry.workspace;
     return base && workspaceTasks.some(task=>task.reminder.id===base.reminder.id && task.revision===base.revision);
   }
   function rowKey(id:string,session="") {return session+"\0"+id;}
@@ -366,7 +367,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         if(disposed || drafts.get(key)!==draft || removed && selected?.key===key) return;
         const saved=draft.failure===undefined;
         if(saved) {
-          if(catalogStillAtBase(draft)) draft.saving="catalog";
+          if(creating && key==="new" && id) reveal={id};
+          if(waitingForCatalog(draft)) draft.saving="catalog";
           else drafts.delete(key);
         }
         if(key!==(creating?"new":selected?.key)) return;
@@ -374,7 +376,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         const restoreFocus=doc.activeElement===doc.body || editor?.contains(doc.activeElement);
         if(creating && saved) {
           const view=id ? rows.get(rowKey(id)) : undefined;
-          if(id) reveal={id};
           if(id && !view) {
             name.textContent=draft.values.title || draft.values.task;
             feedback.textContent=t("schedule.loading");
@@ -462,6 +463,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   }
   function updateDetail(view: Row | null) {
     const created=creating && !!reveal && view?.entry.workspace?.reminder.id===reveal.id;
+    if (creating && reveal) drafts.delete("new");
     reveal=undefined;
     if (view === selected && !creating) return false;
     if (removed && selected) {
@@ -808,6 +810,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function observe() {
     if (!mux.connected) return interrupted("offline");
     stopCatalog();
+    // A subscription that predates a save can still publish older snapshots.
+    const requested=reveal;
     let catalogReady=false;
     let workspaceReady=!canArchive;
     catalog = "loading";
@@ -815,16 +819,18 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     function received(previousWorkspace?:WorkspaceTask[]) {
       if (!catalogReady || !workspaceReady) return;
       if (catalog !== "ready" || previousWorkspace) for (const [key,draft] of drafts) {
-        if (draft.saving==="catalog" && !catalogStillAtBase(draft)) drafts.delete(key);
+        if (draft.saving==="catalog" && !waitingForCatalog(draft)) drafts.delete(key);
       }
       catalog = "ready";
       entries = orderedTasks(pages, workspaceTasks);
       reflectCatalog(controller, entries, previousWorkspace);
       renderList();
-      if (reveal && !creating) {
-        reveal=undefined;
+      if (reveal && reveal===requested) {
+        const hadFocus=detail.contains(doc.activeElement);
+        select(null);
         clearStatus.textContent=t("schedule.gone");
         clearStatus.hidden=false;
+        if (hadFocus) search.focus();
       }
     }
     const changes = new Map<number, ScheduleGroup[]>();
@@ -952,7 +958,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   title.focus();
   const stopLocale = localeStore.subscribe(() => {
     localize();
-    if (creating && !reveal) name.textContent=t("schedule.new");
+    if (creating) {
+      if (reveal) feedback.textContent=t("schedule.loading");
+      else name.textContent=t("schedule.new");
+    }
     if (editor) rebuildEditor();
     resetHistory();
     renderList(true);

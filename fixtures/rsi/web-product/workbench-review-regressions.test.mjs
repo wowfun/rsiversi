@@ -27603,7 +27603,14 @@ async function checkWorkspaceSchedule(context, origin, locale) {
           const stream=[...window.__E2E__.streams.values()].find(s=>s.path.endsWith("/scheduled-tasks-observe/6/stream"));
           stream.handlers.onItem({kind:"complete",pages:1});
         });
-        assert(await field("title").isDisabled(),"a saved task stays visible while its Workspace catalog catches up");
+        await inBothLanguages(async code=>{
+          assert.equal(await field("title").inputValue(),id);
+          assert.equal(await field("task").inputValue(),"Review the release");
+          assert(await field("title").isDisabled(),"a saved task stays locked while its Workspace catalog catches up");
+          assert(await action("save-reminder").isDisabled());
+          const loading=code==="en"?"Loading tasks…":"正在加载任务…";
+          assert(await page.locator("#rsi-reminder-detail").getByText(loading,{exact:true}).isVisible());
+        });
       } else await other.click();
       const heading=await page.locator("#rsi-selected-reminder").evaluateHandle(el=>el.firstChild);
       await page.evaluate(ended=>window.refreshWorkspaceTask(false,ended),id==="task-2");
@@ -27869,6 +27876,27 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("manual-reminder").click();
     assert.equal(await field("title").inputValue(),"During reconnect");
     assert.equal(await page.evaluate(()=>window.workspaceChanges.length),dispatched);
+    await page.evaluate(()=>{
+      window.lostCreation=undefined;
+      window.deferWorkspaceCatalog=true;
+    });
+    await field("title").fill("Removed before refresh");
+    await action("save-reminder").click();
+    assert(await field("title").isDisabled());
+    await page.evaluate(()=>{
+      const {streams}=window.__E2E__;
+      [...streams.values()].find(s=>s.path.endsWith("/schedule/observe/2/stream")).handlers.onEnd();
+    });
+    await retry.click();
+    assert(await editor.isHidden(),"a fresh catalog can confirm another view deleted the saved task");
+    assert(await query.evaluate(el=>el===document.activeElement));
+    const gone=locale==="en"?"This task no longer exists.":"此任务已不存在。";
+    assert(await page.locator(".rsi-schedules").getByText(gone,{exact:true}).isVisible());
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    assert.equal(await field("title").inputValue(),"");
+    assert.equal(await page.evaluate(()=>window.workspaceChanges.length),dispatched+1);
+    await field("title").fill("Private draft");
     await page.evaluate(()=>{
       const {mux}=window.__E2E__.controller;
       mux.connected=false;

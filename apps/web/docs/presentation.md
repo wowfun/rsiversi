@@ -2747,9 +2747,12 @@ edit receipt arrives before its catalog update, keep those values in
 view and the task's mutations disabled until the catalog replaces the
 edited revision. The result belongs to that task and cannot replace a
 different draft. A manual Workspace creation can finish before its catalog update.
-Clear the search, switch to All and keep the submitted detail in view
-until the saved task appears, even when it has already run. Switching
-tasks, filtering or closing the detail cancels automatic selection.
+Clear the search, switch to All and keep the submitted values locked
+and the waiting message localized until the saved task appears, even
+when it has already run. Switching tasks, filtering or closing the
+detail cancels automatic selection. If a complete catalog requested
+after confirmation omits the task, close the detail, report its removal
+and return focus to Search if it was in the detail.
 The saved heading receives focus if the user is still in the editor.
 Finishing the save leaves focus on Search if the user has moved there.
 Updates to the linked Session catalog cannot dismiss a saved Workspace task.
