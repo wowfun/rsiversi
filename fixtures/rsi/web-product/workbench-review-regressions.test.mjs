@@ -18728,6 +18728,14 @@ async function checkDraftPreviews(context, origin) {
     await firstRemove.press("Enter");
     assert(await firstRemove.evaluate(el => el === document.activeElement) && await reachable(firstRemove),
       "removing a file keeps the next Remove visible and focused");
+    for (const [key,index] of [["Tab",1],["Shift+Tab",0]]) {
+      await page.keyboard.press(key);
+      assert(await attachment.nth(index).evaluate(card => {
+        const row = card.parentElement.getBoundingClientRect();
+        const file = card.getBoundingClientRect();
+        return card.contains(document.activeElement) && file.left >= row.left - 1 && file.right <= row.right + 1;
+      }),key + " keeps the filename and its focused action in view together");
+    }
     await page.setViewportSize({width:1440,height:900});
     await page.evaluate(() => {
       const {controller} = window.__E2E__;

@@ -20,6 +20,10 @@ function panAttachments(this: HTMLElement, event: WheelEvent) {
   if (this.scrollLeft !== previous) event.preventDefault();
 }
 
+function revealFileCard(control: Element) {
+  control.closest(".rsi-file-card")?.scrollIntoView({block:"nearest",inline:"nearest"});
+}
+
 export function createAttachmentRow(controller: WorkbenchController | SessionViewController, promptInput: HTMLElement,
     owner?: SlotAuthorityHandle) {
   const doc = promptInput.ownerDocument;
@@ -29,6 +33,10 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
   const strip = doc.createElement("div");
   strip.className = "rsi-attachments";
   strip.addEventListener("wheel", panAttachments, {passive:false});
+  strip.addEventListener("focusin", event => {
+    const control = event.target as Element;
+    if (control.matches(":focus-visible")) revealFileCard(control);
+  });
   const status = doc.createElement("small");
   status.className = "rsi-upload-status";
   status.setAttribute("role", "status");
@@ -120,7 +128,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
   function keepPosition(active: Element | null, end: boolean, fallback?: HTMLButtonElement | null) {
     if (fallback) fallback.focus();
     else if (end) strip.scrollLeft = strip.scrollWidth;
-    else if (active && strip.contains(active)) active.scrollIntoView({block:"nearest",inline:"nearest"});
+    else if (active && strip.contains(active)) revealFileCard(active);
   }
 
   strip.addEventListener("error", event => {
