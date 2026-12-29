@@ -14186,7 +14186,7 @@ async function checkInspectorPeers(context, origin, locale) {
 async function checkCommandResult(context, origin, locale) {
   const page=await context.newPage();
   try {
-    await page.setViewportSize({width:320,height:844});
+    await page.setViewportSize({width:1440,height:720});
     await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
@@ -14215,7 +14215,18 @@ async function checkCommandResult(context, origin, locale) {
     const label=locale==="en"?"Enter or leave plan mode":"进入或退出计划模式";
     await page.getByRole("button",{name:locale==="en"?"Add files or run commands":"添加文件或调用指令"}).click();
     await page.getByRole("option",{name:label+" /plan",exact:true}).waitFor();
+    const panel=page.locator('[data-session-panel][data-mode="docked"]');
+    await panel.waitFor();
+    const menu=page.locator(".rsi-autocomplete");
+    const box=await menu.boundingBox();
+    assert(box.x + box.width <= (await panel.boundingBox()).x);
+    assert(Math.abs(box.x - (await page.locator(".rsi-empty-state").boundingBox()).x) <= 1);
+    assert(await menu.getByRole("option").first().evaluate(btn=>{
+      const r=btn.getBoundingClientRect();
+      return btn.contains(document.elementFromPoint(r.right - 12, r.top + r.height / 2));
+    }), "the Session panel must not cover the file action");
     await prompt.press("Escape");
+    await page.setViewportSize({width:320,height:844});
     await prompt.fill("/file");
     const file=page.getByRole("option",{name:/^\/file\b/});
     await file.waitFor();

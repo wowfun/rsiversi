@@ -72,7 +72,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   let endInsetPx = 0;
   let columnWidth = stage.clientWidth;
   let viewportWidth = columnWidth;
-  let resolvedWidth = resolveReadingWidth(columnWidth, savedPreference);
+  let resolvedWidth = resolveReadingWidth(columnWidth, null);
   let rafId: number | null = null;
 
   interface DragState {
@@ -109,7 +109,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   }
   refreshLabels();
 
-  function applyWidthToDom(widthPx: number): void {
+  function applyWidthToDom(widthPx = resolveReadingWidth(columnWidth, active ? drag?.width ?? savedPreference : null)): void {
     widthApplied = true;
     resolvedWidth = widthPx;
     const maxWidth = computeMaxReadingWidth(columnWidth);
@@ -175,7 +175,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
       commitPreference(advance(current));
     } else {
       // Zero storage writes on click-without-movement, Escape cancel, or pointercancel.
-      applyWidthToDom(resolveReadingWidth(columnWidth, savedPreference));
+      applyWidthToDom();
     }
   }
 
@@ -272,7 +272,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   const onStorage = (storageEvent: StorageEvent) => {
     if (storageEvent.key !== READING_WIDTH_STORAGE_KEY) return;
     savedPreference = parseStoredReadingWidth(storageEvent.newValue);
-    if (!drag) applyWidthToDom(resolveReadingWidth(columnWidth, savedPreference));
+    if (active && !drag) applyWidthToDom();
   };
   win.addEventListener("storage", onStorage);
 
@@ -286,7 +286,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
       }
       columnWidth = width;
       viewportWidth = available;
-      applyWidthToDom(resolveReadingWidth(width, drag?.width ?? savedPreference));
+      applyWidthToDom();
     },
     getColumnWidth: () => columnWidth,
     getSavedPreference: () => savedPreference,
@@ -297,9 +297,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
       leftHandle.hidden = !active;
       rightHandle.hidden = !active;
       if (!active && drag) return finishDrag(false);
-      if (!widthApplied || savedPreference !== null || drag !== null) {
-        applyWidthToDom(resolveReadingWidth(columnWidth, savedPreference));
-      }
+      if (!widthApplied || savedPreference !== null) applyWidthToDom();
     },
     setEndInset(insetPx: number) {
       if (endInsetPx === insetPx) return;

@@ -830,7 +830,9 @@ editor spans the card to its leading edge and insets text by 14px.
 The initial editor keeps room for two lines on desktop. An active conversation
 can use a shorter composer until the input grows.
 The blank workspace picker and composer paint together in the scroll area.
-Its menus remain visible beyond that edge.
+In an empty Session the heading, choices and composer share the same
+column and leave room for the docked Session panel. The panel must
+leave every Add and completion option visible and clickable.
 Devices with configuration access can choose an Agent preset beside the
 workspace picker. Opening the preset picker reads the current Host catalog.
 Each available description appears below its preset name and is available
@@ -4106,6 +4108,9 @@ Imported messages identify their source. A missing answer leaves the question
 alone. The reader explains an omitted reply without offering rating or
 execution controls. Archive text cannot supply an action card.
 
+Only a populated Chat uses the saved reading width. The Session panel
+uses the width currently displayed when deciding whether to dock.
+A preference change in another tab takes effect when Chat is active.
 Active Chat conversations mount dual-side reading-width drag handles
 (`[data-action="resize-reading-width"]`, `data-side="left" | "right"`) inside
 the conversation stage margins (`CONTENT_MIN = 640`, `CONTENT_EDGE_BUDGET = 176`,

@@ -768,7 +768,10 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
   assert.equal(computeMaxReadingWidth(800), resolveReadingWidth(800, null));
 
   stage.clientWidth = 1400;
-  const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
+  const widths = [];
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage,
+    onWidthChange: (available, reading) => widths.push([available, reading]),
+  });
   // Inactive (blank Hero / Trajectory): handles hidden & no inline override
   assert.equal(rw.leftHandle.hidden, true);
   assert.equal(rw.rightHandle.hidden, true);
@@ -778,6 +781,17 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
   rw.setActive(true);
   assert.equal(rw.leftHandle.hidden, false);
   assert.equal(stage.style.getPropertyValue("--rsi-user-width"), "1020px");
+
+  rw.setActive(false);
+  assert.equal(stage.style.getPropertyValue("--rsi-user-width"), "");
+  assert.deepEqual(widths.at(-1), [1400, 880]);
+  rw.resize(1040, 1033);
+  doc.defaultView.dispatchEvent({type:"storage", key:READING_WIDTH_STORAGE_KEY, newValue:"640"});
+  assert.deepEqual(widths, [[1400,1020], [1400,880], [1033,680]]);
+  rw.setActive(true);
+  assert.deepEqual(widths.at(-1), [1033,640]);
+  assert.equal(stage.style.getPropertyValue("--rsi-user-width"), "640px");
+  assert.equal(storage.writes.length, 0);
 
   // Regular vertical wheel scrolls transcript
   const normalWheel = rw.rightHandle.dispatchEvent({ type: "wheel", deltaY: 120, deltaMode: 0, ctrlKey: false });
