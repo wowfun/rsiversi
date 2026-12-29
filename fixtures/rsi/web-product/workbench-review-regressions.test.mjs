@@ -13798,6 +13798,7 @@ async function checkInspectorBodies(context, origin, locale) {
     console.info("covered reads",JSON.stringify({covered,restored,retired:retired.length,height,shortcut}));
 
     await page.setViewportSize({width:1440,height:900});
+    await page.waitForFunction(()=>!window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     await page.evaluate(()=>{
       const env=window.__E2E__, {dock}=env.app;
       env.slots.discardGeneration("custom-files@1");
