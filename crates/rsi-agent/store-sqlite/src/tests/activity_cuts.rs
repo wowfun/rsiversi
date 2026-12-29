@@ -300,8 +300,16 @@ async fn history_and_recent_bind_catalog_keys_to_the_immutable_header() {
         &good
     );
     assert_eq!(page.last_scanned.as_ref(), Some(&good));
+    let recent = store
+        .list_recent_sessions(&locations, None, 1, None)
+        .await
+        .unwrap();
+    assert!(recent.has_more);
+    assert_eq!(recent.sessions[0].header.session_id(), &good);
     assert!(matches!(
-        store.list_recent_sessions(&locations, None, 2, None).await,
+        store
+            .list_recent_sessions(&locations, Some(&recent.sessions[0].cursor()), 1, None)
+            .await,
         Err(StoreError::Corrupt(_))
     ));
 

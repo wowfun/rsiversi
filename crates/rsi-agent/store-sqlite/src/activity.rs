@@ -455,7 +455,22 @@ pub(super) enum Ordering<'a> {
     Created { edited_domain: Option<&'a str> },
 }
 
-const MEMBER_COLUMNS: &str = "SELECT session_id, coordinates_key, created_at_ms, last_activity_ms";
+static RECENT_COLUMNS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT session_id, {}",
+        crate::validation::header_projection()
+    )
+});
+
+// Keep the same column positions when WHERE has already matched the workspace key.
+fn member_columns(scoped: bool) -> &'static str {
+    if scoped {
+        "SELECT session_id, NULL, created_at_ms, last_activity_ms"
+    } else {
+        "SELECT session_id, coordinates_key, created_at_ms, last_activity_ms"
+    }
+}
+
 const LIVE_SESSIONS: &str = " FROM sessions WHERE NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || sessions.session_id)";
 // Equivalent to `SessionHeader::is_delegated_subagent()`: only delegated subagents persist an `an:` record.
 const NON_SUBAGENT_SESSIONS: &str =
@@ -467,7 +482,8 @@ fn membership_query(
     workspace: Option<&ExecutionCoordinates>,
     limit: usize,
 ) -> Result<(String, Vec<rusqlite::types::Value>)> {
-    let mut sql = format!("{MEMBER_COLUMNS}{LIVE_SESSIONS}{NON_SUBAGENT_SESSIONS}");
+    let columns = member_columns(workspace.is_some());
+    let mut sql = format!("{columns}{LIVE_SESSIONS}{NON_SUBAGENT_SESSIONS}");
     let mut parameters = Vec::new();
     if let Some(exact) = workspace {
         if locations.contains(exact.location()) {
@@ -509,12 +525,15 @@ pub(super) fn ordered_query(
     let limit = i64::try_from(limit).map_err(|_| StoreError::Invalid("page limit".into()))?;
     let mut parameters = Vec::with_capacity(4);
     parameters.push(limit.into());
+    let merge = workspace.is_none() && locations.selected().is_some_and(|set| set.len() > 1);
     let mut query = match ordering {
         Ordering::Activity { .. } => format!(
-            "{MEMBER_COLUMNS}, CASE WHEN octet_length(meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN meta_json END"
+            "{}, CASE WHEN octet_length(meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN meta_json END",
+            member_columns(workspace.is_some())
         ),
         Ordering::ActivityHead { .. } => String::from("SELECT session_id, last_activity_ms"),
-        Ordering::Created { .. } => String::from(MEMBER_COLUMNS),
+        Ordering::Created { .. } if merge => String::from("SELECT session_id, created_at_ms"),
+        Ordering::Created { .. } => RECENT_COLUMNS.clone(),
     };
     query.push_str(LIVE_SESSIONS);
     if let Ordering::Activity { without_facts } | Ordering::ActivityHead { without_facts } =
@@ -553,7 +572,7 @@ pub(super) fn ordered_query(
         }
     } else if let Some(selected) = locations.selected() {
         const FILTER: &str = " AND json_extract(coordinates_key,'$.l') = ";
-        if selected.len() > 1 {
+        if merge {
             let tail = format!(" ORDER BY {order} LIMIT ?1");
             let mut sql = String::with_capacity(
                 (query.len() + FILTER.len() + tail.len() + " UNION ALL SELECT * FROM (?000)".len())
@@ -574,6 +593,12 @@ pub(super) fn ordered_query(
                 .unwrap();
             }
             sql.push_str(&tail);
+            if matches!(ordering, Ordering::Created { .. }) {
+                sql = format!(
+                    "{} FROM sessions WHERE session_id IN (SELECT session_id FROM ({sql})) ORDER BY {order}",
+                    *RECENT_COLUMNS
+                );
+            }
             return Ok((sql, parameters));
         }
         if let Some(location) = selected.first() {
@@ -873,6 +898,62 @@ mod tests {
     }
 
     #[test]
+    fn scoped_rows_omit_the_matched_key_and_single_index_recent_pages_avoid_a_sort() {
+        let db = activity_catalog();
+        let at = ExecutionCoordinates::new(ExecutionLocation::Local, "/work").unwrap();
+        let key = coordinates_key(&at).unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES('a',?1,7,7,'{}','{}',X'')",
+            [&key],
+        )
+        .unwrap();
+        let all = ExecutionLocations::all();
+        for (sql, parameters) in [
+            membership_query(&all, Some(&at), 1).unwrap(),
+            ordered_query(
+                &all,
+                Some((&at, &key)),
+                Ordering::Activity {
+                    without_facts: false,
+                },
+                None,
+                1,
+            )
+            .unwrap(),
+        ] {
+            let projected = db
+                .query_row(&sql, rusqlite::params_from_iter(parameters), |row| {
+                    row.get::<_, Option<String>>(1)
+                })
+                .unwrap();
+            assert!(projected.is_none(), "exact workspace key projected again");
+        }
+        for scope in [
+            all,
+            ExecutionLocations::only([ExecutionLocation::Local].into()).unwrap(),
+        ] {
+            let (sql, parameters) = ordered_query(
+                &scope,
+                None,
+                Ordering::Created {
+                    edited_domain: None,
+                },
+                None,
+                1,
+            )
+            .unwrap();
+            let mut statement = db.prepare(&sql).unwrap();
+            statement
+                .query_row(rusqlite::params_from_iter(parameters), |row| {
+                    crate::validation::read_header_projection(row, 1)?;
+                    row.get::<_, String>(0)
+                })
+                .unwrap();
+            assert_eq!(statement.get_status(rusqlite::StatementStatus::Sort), 0);
+        }
+    }
+
+    #[test]
     fn maximum_location_union_preserves_all_rows_across_continuation_pages() {
         let connection = activity_catalog();
         let mut locations = std::collections::BTreeSet::from([
@@ -897,7 +978,7 @@ mod tests {
                     params![
                         format!("session-{index:03}"),
                         key,
-                        i64::try_from(index).unwrap() + 1
+                        i64::try_from(index / 3).unwrap() + 1
                     ],
                 )
                 .unwrap();
@@ -926,7 +1007,10 @@ mod tests {
                     .prepare(&sql)
                     .unwrap()
                     .query_map(rusqlite::params_from_iter(parameters), |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(2)?))
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>("created_at_ms")?,
+                        ))
                     })
                     .unwrap()
                     .collect::<std::result::Result<Vec<_>, _>>()

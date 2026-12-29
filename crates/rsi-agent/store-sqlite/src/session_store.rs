@@ -2265,10 +2265,6 @@ impl SessionStore for SqliteStore {
                     .map(|cursor| (cursor.created_at_ms, &cursor.session_id)),
                 limit + 1,
             )?;
-            let sql = format!(
-                "SELECT session_id, {} FROM sessions WHERE session_id IN (SELECT session_id FROM ({sql})) ORDER BY created_at_ms DESC, session_id DESC",
-                crate::validation::header_projection()
-            );
             let mut sessions = Vec::with_capacity(limit);
             let mut sql_has_more = false;
             {
@@ -2280,7 +2276,9 @@ impl SessionStore for SqliteStore {
                 let view = edited_domain.is_none().then(|| owner.blanks.view());
                 let mut row = rows.next().map_err(sql_error)?;
                 let blanks = view
-                    .map(|view| view.matching_recent_sessions(&locations, after.as_ref(), limit + 1))
+                    .map(|view| {
+                        view.matching_recent_sessions(&locations, after.as_ref(), limit + 1)
+                    })
                     .unwrap_or_default();
                 while let Some(current) = row {
                     if sessions.len() == limit {
@@ -2307,7 +2305,7 @@ impl SessionStore for SqliteStore {
             }
             let has_more = sql_has_more || sessions.len() > limit;
             sessions.truncate(limit);
-            Ok(StoreRecentSessionPage {sessions,has_more})
+            Ok(StoreRecentSessionPage { sessions, has_more })
         })
         .await
     }

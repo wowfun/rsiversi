@@ -130,6 +130,11 @@ with the admitted Header ID and canonical execution coordinates. An exact
 match establishes their syntax and encoding. History must independently
 admit a Session key before returning a row error under it or advancing the
 cursor past that row.
+Recent pages read the bounded Header projection in creation order from
+one index scan. When several location indexes contribute, merge only
+Session IDs and creation times before reading the selected Headers.
+Activity and manual-order reads scoped to an exact workspace use its
+coordinates directly after SQLite matches the indexed key.
 Recent-session and activity pages capture the compact blank view at
 the first SQLite step. Activity continuation keeps its head row open
 until the page query starts in that snapshot. An empty head rules out
