@@ -2980,11 +2980,41 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
     modelMenuCtrl.open();
     team.element.click();
     assert.equal(menu.dataset.pane, "detail");
-    assert.ok(menu.querySelector('[data-action="toggle-agent-team"]'));
+    const teamSwitch = menu.querySelector('[data-action="toggle-agent-team"]');
+    assert.ok(teamSwitch);
+    const teamLabel = team.element.firstChild.firstChild;
+    const mode = teamObs.team.getSnapshot().value;
+    const latest = {kind:"draft", revision:1};
+    teamObs.team.setState({value:mode, revision:latest});
+    team.bind(teamObs);
+    assert(team.element.firstChild.firstChild === teamLabel, "command revisions do not rewrite the Team label");
+    teamSwitch.onchange();
+    assert.deepEqual(teamSave, [{enabled:true, revision:latest}]);
+    assert(teamSwitch.disabled);
+    teamObs.team.setState({value:mode, revision:{kind:"draft", revision:2}});
+    team.bind(teamObs);
+    assert(!teamSwitch.disabled, "a new projection releases the pending switch");
+    teamObs.owner.setState(false);
+    team.bind(teamObs);
+    assert(teamSwitch.disabled);
+    teamObs.owner.setState(true);
+    team.bind(teamObs);
+    assert(!teamSwitch.disabled);
     menu.dispatchEvent({ type: "keydown", key: "Escape" });
     assert.equal(menu.dataset.pane, "root");
     assert.equal(doc.activeElement, team.element);
 
+    teamObs.team.setState({value:{...mode, enabled:true}, revision:{kind:"draft", revision:3}});
+    team.bind(teamObs);
+    assert.equal(trigger.getAttribute("aria-description"), "Agent teamwork");
+    try {
+      await setLocale("zh-CN");
+      team.render();
+      assert.equal(trigger.getAttribute("aria-description"), "智能体协作");
+      assert.equal(team.element.firstChild.textContent, "智能体协作");
+    } finally {
+      setLocale("en");
+    }
     team.dispose();
     modelMenuCtrl.dispose();
     composerPicker.dispose();

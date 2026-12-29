@@ -57,49 +57,53 @@ export function createTeamMode(
   });
 
   let session: SessionObservations | undefined;
-  let saving: ProjectedTeam | undefined;
+  let pending: ProjectedTeam | undefined;
   let dialog: HTMLDialogElement | undefined;
 
-  function render() {
+  function sync(refreshLabels = false) {
     const team = session?.team.getSnapshot();
+    const hidden = !team;
     const enabled = team?.value.enabled === true;
-    outlet?.show(enabled);
-    badge.textContent = enabled ? t("team.badge") : "";
-    selector.classList.toggle("is-team-mode", enabled);
-    if (enabled) selector.setAttribute("aria-describedby", "rsi-team-summary");
-    else selector.removeAttribute("aria-describedby");
-    cell.hidden = !team;
-    if (!team) {
-      dialog?.close();
-      return;
+    if (refreshLabels || cell.hidden !== hidden || toggle.checked !== enabled) {
+      if (hidden && (pane.isConnected || doc.activeElement === cell)) menu.hidePopover();
+      cell.hidden = hidden;
+      toggle.checked = enabled;
+      outlet?.show(enabled);
+      badge.textContent = enabled ? t("team.badge") : "";
+      selector.classList.toggle("is-team-mode", enabled);
+      if (enabled) selector.setAttribute("aria-description", t("team.label"));
+      else selector.removeAttribute("aria-description");
+      if (team) {
+        name.textContent = t("team.label");
+        label.textContent = t("team.enable");
+        state.textContent = t(enabled ? "team.on" : "team.off");
+      }
     }
+    if (!team) return;
     const owner = session?.owner.getSnapshot();
-    name.id = "rsi-team-summary";
-    name.textContent = t("team.label");
-    label.textContent = t("team.enable");
-    state.textContent = t(team.value.enabled ? "team.on" : "team.off");
-    note.textContent = t(owner === false ? "team.readonly" : "team.explanation");
-    toggle.checked = team.value.enabled;
-    toggle.disabled = owner !== true || !!saving || !!dialog;
+    const hint = t(owner === false ? "team.readonly" : "team.explanation");
+    if (note.textContent !== hint) note.textContent = hint;
+    const disabled = owner !== true || !!pending;
+    if (toggle.disabled !== disabled) toggle.disabled = disabled;
   }
 
   async function commit(team: ProjectedTeam) {
-    saving = team;
-    render();
+    pending = team;
+    sync();
     let accepted = false;
     try {
       accepted = await save(!team.value.enabled, team.revision);
     } finally {
-      if (saving === team && (!accepted || session?.team.getSnapshot() !== team)) {
-        saving = undefined;
-        render();
+      if (pending === team && (!accepted || session?.team.getSnapshot() !== team)) {
+        pending = undefined;
+        sync();
       }
     }
   }
 
   function confirmDisable(team: ProjectedTeam) {
     menu.hidePopover();
-    const origin = session;
+    pending = team;
     const confirmation = dialog = showConfirmation(doc, {
       action: "confirm-disable-team",
       title: t("team.disable"),
@@ -108,18 +112,18 @@ export function createTeamMode(
     }, confirmed => {
       if (dialog !== confirmation) return;
       dialog = undefined;
-      render();
-      if (origin !== session) return;
+      pending = undefined;
+      sync();
       selector.focus();
       if (confirmed && !toggle.disabled && session?.team.getSnapshot() === team) void commit(team);
     });
-    render();
+    sync();
   }
 
   cell.onclick = () => {
     if (!session) return;
     session.requestOwner();
-    render();
+    sync();
     onOpenPane?.(cell, t("team.label"), pane, () => (!toggle.disabled ? toggle : null));
   };
 
@@ -139,21 +143,22 @@ export function createTeamMode(
     badge,
     get confirmation() { return dialog; },
     bind(next: SessionObservations | undefined) {
-      if (session !== next) {
+      if (session !== next || (pending && next?.team.getSnapshot() !== pending)
+          || (dialog && next?.owner.getSnapshot() !== true)) {
         session = next;
-        saving = undefined;
-        dialog?.close();
+        pending = undefined;
+        const previous = dialog;
         dialog = undefined;
+        previous?.close();
       }
-      if (saving && session?.team.getSnapshot() !== saving) saving = undefined;
-      render();
+      sync();
       if (pane.isConnected && doc.activeElement === pane && !toggle.disabled) toggle.focus();
     },
-    render,
+    render() { sync(true); },
     dispose() {
       outlet?.dispose();
       session = undefined;
-      saving = undefined;
+      pending = undefined;
       dialog?.remove();
       dialog = undefined;
     },

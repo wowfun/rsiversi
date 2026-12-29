@@ -2967,8 +2967,10 @@ text changes. An interrupted read offers another attempt in Review.
 When the root projects [Team](../../../crates/rsi-agent/team/README.md), the
 model menu shows an Agent teamwork root cell with its saved state that drills
 into a settings pane with the toggle and explanation.
-When enabled the model button carries a Team label beside the icon. Compact
-buttons retain the icon and accessible description. A confirmed mode change
+While teamwork is enabled the model button carries a Team label beside the
+glyph and describes the mode even when the menu is closed. Compact buttons
+keep the glyph and accessible description. Disabling teamwork or switching
+Sessions removes the previous indicator. A confirmed mode change
 shows a dismissible status at the end of the Chat transcript. A confirmed
 `/plan` command uses the same row and tells the reader how to leave the mode.
 The command result stays outside the sticky composer, survives no reload and
@@ -2980,8 +2982,10 @@ the composer blocks competing changes.
 Only the owner can change it. A disable action after a model request explains
 the change to available tools and the potential cache cost before confirming.
 The model menu closes before the confirmation opens with Cancel focused.
-Escape cancels and returns focus to the model button. Cancelling or switching
-Sessions preserves the saved mode.
+Escape cancels and returns focus to the model button. A change of Session,
+command revision or owner access retires the confirmation without sending
+a command. If the Team projection disappears, close its open settings pane
+and return focus to the model button.
 A draft model selection alone needs no confirmation. The switch uses the displayed revision
 and reflects the saved projection. It never clears tasks or interrupts Agents.
 
@@ -3545,11 +3549,6 @@ fallback hint while a typed key takes precedence. When the
 default slot is missing a key, the warning explains how to set the family's
 conventional variable. Keep its name readable on a phone. A removal receipt
 distinguishes an already absent key from a deletion.
-
-While teamwork is enabled the model button identifies the mode through
-its accessible description and a team glyph. The glyph remains visible
-when the caption no longer fits. Switching the Session or disabling
-teamwork removes the previous Session's indicator.
 
 The Models page owns its setup updates while mounted. Catalog labels and
 reasoning levels update the default model controls in place. They leave the

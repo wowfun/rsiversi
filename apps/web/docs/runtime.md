@@ -1081,8 +1081,9 @@ refuses embedding through its framing policy. Closing the panel,
 changing workspaces or leaving the document releases native guests.
 Address checkpoints grant no access to the previous workspace's data.
 
-The Team switch follows the current command revision. An unrelated command
-leaves the Shared tasks panel in place when the totals and ordered
+The Team switch follows the current command revision. A revision change
+alone leaves its labels, switch and model button intact. An unrelated
+command leaves the Shared tasks panel in place when the totals and ordered
 [task revisions and dependency flags](../../../crates/rsi-agent/team/README.md)
 are unchanged. The activity panel requests [descriptions](../../../crates/rsi/session-api/README.md)
 only for inspected Shared tasks. It batches up to 16 task revisions per

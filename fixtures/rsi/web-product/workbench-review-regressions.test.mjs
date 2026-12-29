@@ -22555,14 +22555,15 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
 async function checkTeamIndicator(page, locale, compact) {
   const button = page.locator('.rsi-model-trigger');
   const indicator = button.locator('[data-slot="conversation.input.model.teamIcon"]');
-  const team = async enabled => page.evaluate(enabled => {
+  let revision = 6;
+  const team = enabled => page.evaluate(({enabled,control_seq}) => {
     const entry = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/10/stream') && s.req.input.records);
-    const cursor = {kind:'durable',control_seq:enabled ? 7 : 8,fact_seq:21};
+    const cursor = {kind:'durable',control_seq,fact_seq:21};
     const value = {enabled, total:0, completed:0, tasks:[]};
     entry.handlers.onItem({target:entry.req.target,source:'projections',body:{
-      cursor, entries:[{producer:'rsi.team.view',content:{kind:'value',value}}],
+      cursor, entries:enabled === null ? [] : [{producer:'rsi.team.view',content:{kind:'value',value}}],
     }});
-  }, enabled);
+  }, {enabled,control_seq:++revision});
   await team(true);
   await indicator.locator('[data-icon="team"], [data-icon="agents-outline"]').waitFor();
   const badge = button.locator('.rsi-team-badge');
@@ -22572,7 +22573,7 @@ async function checkTeamIndicator(page, locale, compact) {
   if (await caption.isVisible() && await caption.innerText() === (locale === "en" ? "Choose model" : "选择模型")) {
     assert(await caption.locator(":scope > :first-child").evaluate(el => el.scrollWidth <= el.clientWidth));
   }
-  assert.equal(await button.getAttribute('aria-describedby'), 'rsi-team-summary');
+  assert.equal(await button.getAttribute('aria-description'), locale === "en" ? "Agent teamwork" : "智能体协作");
   assert.equal(await indicator.getAttribute('aria-hidden'), 'true');
   assert(await button.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   if (process.env.RSI_WEB_REPORT) await page.screenshot({
@@ -22590,20 +22591,39 @@ async function checkTeamIndicator(page, locale, compact) {
     }));
     return {activeSessionRunning, sessionModelSelection, sessionModelUnavailableReason};
   });
-  await button.click();
   const menu = page.locator(".rsi-model-menu");
-  await menu.locator("#rsi-team-summary").click();
-  const change = menu.locator("[data-action=toggle-agent-team]");
-  await menu.locator("[data-action=toggle-agent-team]:enabled").waitFor();
-  await change.press("Space");
+  const change = menu.locator("[data-action=toggle-agent-team]:enabled");
   const confirm = page.locator("dialog[open]").filter({has:page.locator("[data-action=confirm-disable-team]")});
-  await confirm.waitFor({timeout:3000});
+  async function openSwitch() {
+    await button.click();
+    await menu.locator("[data-model-menu-pane=agent-team]").click();
+    await change.waitFor();
+  }
+  async function confirmDisable() {
+    await openSwitch();
+    await change.press("Space");
+    await confirm.waitFor({timeout:3000});
+  }
+  await confirmDisable();
   assert(await menu.isHidden());
   assert(await confirm.locator('button[value="cancel"]').evaluate(el=>el===document.activeElement));
   await page.keyboard.press("Escape");
   await confirm.waitFor({state:"detached"});
   await page.waitForFunction(()=>document.activeElement?.dataset.action==="model-options");
   assert.equal(await button.locator('.rsi-team-badge').textContent(), locale === 'en' ? 'Team' : '团队');
+  await confirmDisable();
+  await team(true);
+  await confirm.waitFor({state:"detached", timeout:3000});
+  assert(await button.evaluate(el => el === document.activeElement));
+  await confirmDisable();
+  await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(false));
+  await confirm.waitFor({state:"detached", timeout:3000});
+  await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(true));
+  await openSwitch();
+  await team(null);
+  assert(await menu.isHidden());
+  assert(await button.evaluate(el => el === document.activeElement));
+  await team(true);
   await page.evaluate(activeSessionRunning=>{
     window.__E2E__.controller.store.setState(s=>({...s,activeSessionRunning}));
   },savedState.activeSessionRunning);
@@ -22622,12 +22642,11 @@ async function checkTeamIndicator(page, locale, compact) {
   assert(await button.evaluate(el => el === document.activeElement));
   await team(false);
   assert(await indicator.isHidden());
-  assert.equal(await button.getAttribute('aria-describedby'), null);
+  assert.equal(await button.getAttribute('aria-description'), null);
   assert.equal(await page.evaluate(() => window.__teamIcon.isActionValid()), false);
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("team@1"));
   assert(await badge.isHidden());
-  await button.click();
-  if (!await change.isVisible()) await menu.locator("#rsi-team-summary").click();
+  await openSwitch();
   await change.click();
   await page.keyboard.press("Escape");
   const command = page.locator('.rsi-transcript [data-slot="conversation.chat.commandview"] [role="status"]');
