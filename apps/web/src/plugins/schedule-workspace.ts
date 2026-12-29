@@ -318,10 +318,24 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function rowKey(id:string,session="") {return session+"\0"+id;}
   let editor:ReturnType<typeof scheduleEditor>|undefined;
   let creating=false;
+  function rebuildEditor() {
+    const active=doc.activeElement;
+    const focused=editor?.form.contains(active);
+    const field=active?.getAttribute("name");
+    const text=active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
+    mountEditor();
+    if (!focused) return;
+    const target=field && editor?.form.elements.namedItem(field);
+    if (!(target instanceof HTMLElement)) return editor?.focus();
+    target.focus();
+    if (text?.selectionStart!=null && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+      target.setSelectionRange(text.selectionStart,text.selectionEnd,text.selectionDirection ?? undefined);
+    }
+  }
   function mountEditor(keepFields=false) {
     const key=selected?.key??"new";
     const entry=selected?.entry;
-    const show=canArchive && !entry?.rule.consumed && (!!entry || creating);
+    const show=canArchive && (creating || entry && (!entry.rule.consumed || drafts.has(key)));
     if (!show || !keepFields) {
       editor?.dispose();
       editor=undefined;
@@ -337,11 +351,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       replaceDraft(draft){
         if(draft) drafts.set(key,draft);else drafts.delete(key);
         if(creating) {detailBack.click();return;}
-        const field=doc.activeElement?.getAttribute("name");
-        mountEditor();
+        rebuildEditor();
         syncActions();
-        const target=field && editor?.form.elements.namedItem(field);
-        if(target instanceof HTMLElement) target.focus();else editor?.focus();
       },
       checkTasks() {
         select(null);
@@ -592,22 +603,23 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       const key=rowKey(rule.id,group?.position.session_id);
       let view = rows.get(key);
       const previous = view?.entry;
-      const changed = relabel || !previous || !sameTaskVersion(previous,entry);
+      const changed = !previous || !sameTaskVersion(previous,entry);
       if (view) view.entry = entry;
       else {
         view = makeRow(key, entry);
         rows.set(key, view);
       }
       if (changed) view.label.textContent = rule.title || rule.prompt;
-      if (changed || previous.executing !== executing || previous.archived !== entry.archived ||
+      if (changed || relabel || previous.executing !== executing || previous.archived !== entry.archived ||
           previous.group?.exhausted !== group?.exhausted) {
         view.metadata.textContent = summary(entry);
         if (view === selected) {
+          if (changed || relabel) showText(view);
+          else info.textContent = view.metadata.textContent;
           if (changed) {
-            showText(view);
             if (drafts.has(key)) editor?.observe(entry);
-            else mountEditor(!relabel);
-          } else info.textContent = view.metadata.textContent;
+            else mountEditor(true);
+          }
         }
       }
       if(reveal?.id===rule.id && reveal.session===group?.position.session_id) updateDetail(view);
@@ -813,6 +825,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           for (const [index, groups] of changes) pages[index] = groups;
           changes.clear();
           pages.length = update.pages;
+          editor?.refreshConversations();
           catalogReady=true;
           received();
         },
@@ -907,7 +920,13 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   localize();
   observe();
   title.focus();
-  const stopLocale = localeStore.subscribe(() => { localize(); resetHistory(); renderList(true); });
+  const stopLocale = localeStore.subscribe(() => {
+    localize();
+    if (creating && !reveal) name.textContent=t("schedule.new");
+    if (editor) rebuildEditor();
+    resetHistory();
+    renderList(true);
+  });
   const stopDirectory=controller.store.subscribe(()=>{
     const state=controller.store.getSnapshot();
     if (!state.connected) {
@@ -932,6 +951,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
     if (sessions !== state.sessions) {
       sessions = state.sessions;
+      editor?.refreshConversations();
       if (selected) showSession(selected.entry);
     }
     if(workspaces!==state.workspaces) {

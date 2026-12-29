@@ -26659,6 +26659,33 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     ]})));
     await field("delivery").selectOption("linked");
     await field("destination").selectOption("old-destination");
+    const changeTarget=patch=>page.evaluate(patch=>window.__E2E__.controller.store.setState(s=>({...s,
+      sessions:s.sessions.map(item=>item.sessionId==="old-destination"?{...item,...patch}:item),
+    })),patch);
+    await field("destination").focus();
+    await changeTarget({title:"ghp_"+"a".repeat(36)});
+    assert.equal(await field("destination").locator("option:checked").innerText(),"ghp_aaaa"+"*".repeat(32));
+    await changeTarget({title:"Renamed destination"});
+    assert.equal(await field("destination").locator("option:checked").innerText(),"Renamed destination");
+    assert(await field("destination").evaluate(el=>el===document.activeElement));
+    await field("task").evaluate(el=>{el.focus();el.setSelectionRange(1,5);});
+    for(const code of [locale==="en"?"zh-CN":"en",locale]) {
+      await page.evaluate(async code=>{
+        const {ensureLocaleLoaded,setLocale}=await import('/document/assets/kernel/i18n.js');
+        await ensureLocaleLoaded(code);
+        setLocale(code);
+      },code);
+      assert.equal(await action("save-reminder").innerText(),code==="en"?"Save task":"保存任务");
+      assert.equal(await field("destination").inputValue(),"old-destination");
+      assert.deepEqual(await field("task").evaluate(el=>[el.value,el===document.activeElement,el.selectionStart,el.selectionEnd]),
+        ["Send status",true,1,5]);
+    }
+    await changeTarget({archived:true});
+    assert.equal(await field("destination").inputValue(),"");
+    assert(await action("save-reminder").isDisabled());
+    await changeTarget({archived:false});
+    assert.equal(await field("destination").inputValue(),"","restoring a conversation cannot choose it for the user");
+    await field("destination").selectOption("old-destination");
     await action("close-reminder").click();
     await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,
       sessions:s.sessions.filter(item=>item.sessionId!=="old-destination"),

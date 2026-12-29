@@ -147,7 +147,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
     body.append(container);
     return input;
   }
-  function option(select:HTMLSelectElement,value:string,label:string) {
+  function option(select:HTMLSelectElement|DocumentFragment,value:string,label:string) {
     const item=doc.createElement("option");
     item.value=value;
     item.textContent=label;
@@ -180,24 +180,44 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   let destination=entry ? undefined : field("select","destination");
   function loadConversations(destination:HTMLSelectElement) {
     const {sessions}=controller.store.getSnapshot();
-    const fixed=source.draft?.retry?.target ?? (source.draft?.saving ? initial.session : undefined);
+    const fixed=draft?.retry?.target ?? (draft?.saving ? draft.values.session : undefined);
+    const length=destination.length;
+    const current=fixed ?? (length ? destination.value : initial.session);
+    const conversations=new Map<string,string|undefined>();
     if (fixed) {
-      const current=sessions.find(item=>item.sessionId===fixed);
-      option(destination,fixed,conversationTitle(current?.title || current?.cwd || fixed));
-      return;
+      const item=sessions.find(item=>item.sessionId===fixed);
+      conversations.set(fixed,item?.title || item?.cwd || fixed);
+    } else {
+      for (const item of sessions) {
+        conversations.set(item.sessionId,item.archived || item.draftKind ? undefined : item.title || item.cwd);
+      }
+      for (const page of source.pages) for (const group of page) {
+        const id=group.position.session_id;
+        if (group.archived) conversations.set(id,undefined);
+        else if (!conversations.has(id)) conversations.set(id,group.reminders[0]?.rule.title ?? id);
+      }
     }
-    const conversations=new Map<string,string>();
-    for (const item of sessions) if (!item.archived && !item.draftKind) {
-      conversations.set(item.sessionId,item.title || item.cwd);
+    const selected=conversations.get(current)===undefined ? "" : current;
+    let additions:DocumentFragment|undefined;
+    let index=0;
+    function show(id:string,label:string) {
+      const item=index<length ? destination.options[index] : undefined;
+      index++;
+      if (item?.value===id && item.textContent===label) return;
+      const title=id ? conversationTitle(label) : label;
+      if (!item) {
+        option(additions??=doc.createDocumentFragment(),id,title).disabled=!id;
+        return;
+      }
+      if (item.value!==id) item.value=id;
+      if (item.textContent!==title) item.textContent=title;
+      if (item.disabled!==!id) item.disabled=!id;
     }
-    for (const page of source.pages) for (const group of page) {
-      const id=group.position.session_id;
-      if (!group.archived && !conversations.has(id)) conversations.set(id,group.reminders[0]?.rule.title ?? id);
-    }
-    const selected=conversations.has(initial.session) ? initial.session : "";
-    if (!selected) option(destination,"",t("schedule.noSession")).disabled=true;
-    for (const [id,label] of conversations) option(destination,id,conversationTitle(label));
-    destination.value=selected;
+    if (!selected) show("",t("schedule.noSession"));
+    for (const [id,label] of conversations) if (label!==undefined) show(id,label);
+    if (additions) destination.append(additions);
+    if (index<length) destination.length=index;
+    if (destination.value!==selected) destination.value=selected;
   }
 
   const workspaceField = linked ? undefined : mountWorkspaceField();
@@ -310,7 +330,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   function showDestination() {
     const existing=delivery.value==="linked";
     if (destination) {
-      if (existing && !destination.length) loadConversations(destination);
+      if (existing) loadConversations(destination);
       destination.parentElement!.hidden=destination.disabled=!existing;
     }
     if (workspaceField) workspaceField.row.hidden=workspaceField.folder.disabled=existing;
@@ -499,6 +519,14 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
       target.focus();
     },
     refreshWorkspaces(){if (workspaceField) {workspaceField.refresh();refresh();}},
+    refreshConversations(){
+      if (!destination || destination.disabled) return;
+      loadConversations(destination);
+      if (edited.session===destination.value) return;
+      edited.session=destination.value;
+      if (draft) draft.values.session=edited.session;
+      refresh();
+    },
     setAvailability(next:typeof availability){if (next!==availability) {availability=next;refresh();}},
     dispose(){workspaceField?.dispose();form.remove();}};
 }
