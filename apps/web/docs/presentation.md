@@ -781,9 +781,14 @@ in its current typeface and size. A blank composer uses its two reserved
 lines for the full guidance when it fits, including at 390 pixels with the
 default type size. The shorter hint can also wrap within those lines on
 narrow screens or at larger type sizes. Keep the shortcut symbols with
-their labels. A docked editor stays on one line.
-The accessible placeholder retains the full guidance. Without a workspace
-the hint prompts selection first. Changing the hint preserves the draft.
+their labels. A docked editor stays on one line. Its compact Session
+hint labels the command and context menus beside their shortcut keys.
+Separate each key from its label so the hint does not look like a
+command or path to type. Keep the full guidance, including file and
+Session mentions, in the accessible placeholder.
+The visual hint must stay out of the editable text in the accessibility
+tree. Without a workspace the hint prompts selection first. Changing
+the hint preserves the draft.
 The placeholder has a contrast ratio of at least 4.5 to 1 in
 each built-in theme. The blank composer reserves two lines before it grows,
 including on touchscreens. When touch targets grow, the header and blank

@@ -333,7 +333,8 @@ html :is(
 }
 .rsi-composer-input[data-empty]:not(:has(.rsi-quote-chip, .rsi-token-pill)) {
   &::after {
-    content: attr(placeholder);
+    /* The textbox already exposes this guidance as its accessible placeholder. */
+    content: attr(aria-placeholder) / "";
     position: absolute;
     inset: 0;
     padding: inherit;
@@ -342,14 +343,17 @@ html :is(
     text-overflow: ellipsis;
     pointer-events: none;
   }
-  @container (width < 66ch) {
-    &[data-compact-hint]::after { content: attr(data-compact-hint); }
+  @container (width < 54ch) {
+    &[data-compact-hint]::after { content: attr(data-compact-hint) / ""; }
+  }
+  @container (width >= 22em) {
+    &:lang(zh)[data-compact-hint]::after { content: attr(aria-placeholder) / ""; }
   }
   .rsi-new-conversation &[data-compact-hint]::after {
     white-space: normal;
     word-break: keep-all;
     text-wrap: balance;
-    @container (width >= 33ch) { content: attr(placeholder); }
+    @container (width >= 33ch) { content: attr(aria-placeholder) / ""; }
   }
 }
 

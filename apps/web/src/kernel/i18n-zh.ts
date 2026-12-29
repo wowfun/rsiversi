@@ -1125,7 +1125,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "composer.blank": "说说你想做什么，/\u00a0调用命令，@\u00a0文件或对话",
     "composer.blankShort": "说说需求，/\u00a0命令，@\u00a0文件或对话",
     "composer.placeholder": "发消息或创建任务，/\u00a0调用命令，@\u00a0文件或对话",
-    "composer.placeholderShort": "发消息，/\u00a0命令，@\u00a0文件或对话",
+    "composer.placeholderShort": "/\u00a0命令 @\u00a0上下文",
     "composer.chooseWorkspace": "选择工作区以开始",
     "composer.input": "消息",
     "composer.fileSuggestions": "工作区路径",

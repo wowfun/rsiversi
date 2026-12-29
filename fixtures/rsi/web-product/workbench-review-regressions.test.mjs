@@ -3921,7 +3921,7 @@ Object.assign(window.__E2E__, {
       await touchPage.locator('[data-action=close-inspector]').tap();
       assert(await opener.evaluate(el => el === document.activeElement));
       const prompt = touchPage.locator('.rsi-composer-input');
-      assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /(?:chat|message).*\/.*@/i : /消息.*\/.*@/);
+      assert.match(await prompt.getAttribute('aria-placeholder'), locale === 'en' ? /(?:chat|message).*\/.*@/i : /消息.*\/.*@/);
       await prompt.fill("Review @my");
       const drill = touchPage.getByRole("button", {name:locale === "en" ? "Open folder my docs/" : "打开文件夹 my docs/"});
       await drill.waitFor();
@@ -4080,8 +4080,8 @@ Object.assign(window.__E2E__, {
         return width >= 44 && label.scrollWidth <= label.clientWidth &&
           [-21,21].every(dy => button.contains(document.elementFromPoint(x + width/2, y + height/2 + dy)));
       })), [true, true]);
-      assert.match(await prompt.getAttribute('placeholder'), locale === 'en'
-        ? /(?:task|build).*\/.*@.*file.*session/i : /(?:任务|构建).*\/.*@.*文件.*(?:会话|对话)/);
+      assert.match(await prompt.getAttribute('aria-placeholder'), locale === 'en'
+        ? /build.*\/.*@.*file.*session/i : /做什么.*\/.*@.*文件.*对话/);
       assert.equal(await prompt.getAttribute('aria-label'), locale === 'en' ? 'Message' : '消息');
       assert(await prompt.evaluate(field => field.scrollHeight <= field.clientHeight));
       const touchControls = touchPage.locator('.rsi-composer-bar .rsi-composer-icon');
@@ -7081,7 +7081,7 @@ Object.assign(window.__E2E__, {
       activeSessionId: null, historyLoaded: null, activeWorkspaceId: null, activeWorkspace: undefined,
     })));
     const choose = page.locator('[data-action="choose-workspace"]');
-    assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /workspace/ : /工作区/);
+    assert.match(await prompt.getAttribute('aria-placeholder'), locale === 'en' ? /workspace/ : /工作区/);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"files"}));
@@ -23075,23 +23075,24 @@ async function checkInputHint(context, origin, locale) {
     const prompt = page.locator('[data-composer-input]');
     await prompt.focus();
     const guide = locale === "en" ? "Describe the bug" : "描述遇到的问题";
-    const normal = await prompt.getAttribute("placeholder");
+    const normal = await prompt.getAttribute("aria-placeholder");
     assert.match(normal,locale === "en" ? /\/.*command.*@.*file.*session/ : /\/.*命令.*@.*文件.*对话/);
     const readHint = () => prompt.evaluate(el => {
       const style = getComputedStyle(el,"::after");
       const ctx = document.createElement("canvas").getContext("2d");
       ctx.font = style.font;
+      const text = JSON.parse(style.content.replace(/ \/ ""$/, ""));
       return {
-        text:JSON.parse(style.content),
-        width:ctx.measureText(JSON.parse(style.content)).width,
+        text,
+        width:ctx.measureText(text).width,
         height:el.getBoundingClientRect().height,
         available:el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
       };
     });
     const hint = await readHint();
     assert(hint.width <= hint.available,JSON.stringify(hint));
-    assert.match(hint.text,locale === "en" ? /\/.*command.*@.*file.*session/ : /\/.*命令.*@.*文件.*对话/);
-    assert.equal(await prompt.getAttribute("aria-placeholder"), normal);
+    assert.equal(hint.text, locale === "en" ? "/\u00a0command @\u00a0context" : "/\u00a0命令 @\u00a0上下文");
+    assert.doesNotMatch(await prompt.ariaSnapshot(), /- text:/, "the placeholder is not editable text");
     await page.setViewportSize({width:1440,height:900});
     const wide = await readHint();
     assert.match(wide.text,locale === "en" ? /task/ : /任务/);
@@ -23121,7 +23122,7 @@ async function checkInputHint(context, origin, locale) {
           font:style.font, whiteSpace:style.whiteSpace, textWrap:style.textWrap,
           wordBreak:style.wordBreak, overflowWrap:style.overflowWrap,
         });
-        sample.textContent = JSON.parse(style.content);
+        sample.textContent = JSON.parse(style.content.replace(/ \/ ""$/, ""));
         document.body.append(sample);
         const height = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
         const fits = sample.scrollWidth <= sample.clientWidth && sample.scrollHeight <= height + 1;
@@ -23159,7 +23160,6 @@ async function checkInputHint(context, origin, locale) {
       plugin.register({slot,id:"other",order:2,render(host){ host.textContent=""; }});
     },guide);
     const check = async placeholder => {
-      assert.equal(await prompt.getAttribute("placeholder"),placeholder);
       const editor = page.getByRole("textbox",{name:label,exact:true});
       assert(await editor.evaluate(el => el.isContentEditable && el.matches("[data-composer-input]")));
       assert.equal(await editor.getAttribute("aria-placeholder"),placeholder);
@@ -23174,7 +23174,7 @@ async function checkInputHint(context, origin, locale) {
     await prompt.pressSequentially("abc");
     const mutations = await prompt.evaluate(el => {
       const observer = new MutationObserver(() => {});
-      observer.observe(el,{attributes:true,attributeFilter:['aria-label','aria-description','aria-placeholder','placeholder']});
+      observer.observe(el,{attributes:true,attributeFilter:['aria-label','aria-description','aria-placeholder','data-compact-hint']});
       for (let i = 0; i < 100; ++i) el.dispatchEvent(new InputEvent("input",{bubbles:true}));
       return observer.takeRecords().length;
     });
@@ -23230,6 +23230,21 @@ async function checkInputHint(context, origin, locale) {
     console.info("guide lifecycle",JSON.stringify(after));
     assert.deepEqual(after.sessions,Array(7).fill("sess_a"));
     assert.equal(after.retired,7);
+    await page.evaluate(() => window.__E2E__.controller.selectSession("usage-fixture"));
+    await font(14, "monospace");
+    await page.setViewportSize({width:locale === "en" ? 600 : 480,height:844});
+    const docked = await readHint();
+    assert.equal(docked.text, normal, "the full task hint fits on one line");
+    assert(docked.width <= docked.available);
+    await page.setViewportSize({width:320,height:844});
+    const compact = await readHint();
+    assert.equal(compact.text, hint.text);
+    assert(compact.width <= compact.available, JSON.stringify(compact));
+    await font(22, "monospace");
+    const large = await readHint();
+    assert.equal(large.text, hint.text);
+    assert(large.width <= large.available, JSON.stringify(large));
+    assert.equal(await prompt.getAttribute("aria-placeholder"), normal);
   } finally { await page.close(); }
 }
 

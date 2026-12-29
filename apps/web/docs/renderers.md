@@ -364,8 +364,8 @@ and enforce the complete client composition contract:
   and suspends native submission, file picking, paste and drop. Focus
   follows the active editor if it was inside the replaced controls.
 - `conversation.input.placeholder` selects inline guidance by `sessionId`
-  for an empty, connected Session editor. The owner's textarea uses the
-  selected synchronous text as its native placeholder and accessible
+  for an empty, connected Session editor. The contenteditable textbox
+  uses the selected synchronous text as its accessible placeholder and
   description, keeping the [field name](presentation.md) stable.
   Return short noninteractive text. Declining, throwing or leaving it
   empty restores the localized default. A nonempty draft, a command

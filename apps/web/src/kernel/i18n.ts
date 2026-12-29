@@ -1130,7 +1130,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "composer.blank": "Describe what you want to build, /\u00a0commands, @\u00a0files or sessions",
     "composer.blankShort": "Ask\u00a0· /command\u00a0· @file or session",
     "composer.placeholder": "Message or run a task, /\u00a0commands, @\u00a0files or sessions",
-    "composer.placeholderShort": "Chat\u00a0· /command\u00a0· @file or session",
+    "composer.placeholderShort": "/\u00a0command @\u00a0context",
     "composer.chooseWorkspace": "Choose a workspace to start",
     "composer.input": "Message",
     "composer.fileSuggestions": "Workspace paths",

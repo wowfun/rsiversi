@@ -943,17 +943,15 @@ export function mountWorkbenchApp(
     const text = guidance === "session" ? hint.textContent.trim() : "";
     const key = guidance === "session" ? "composer.placeholder" : guidance;
     const placeholder = text || (key && t(key));
+    const description = text || null;
+    if (promptInput.ariaPlaceholder === placeholder && promptInput.ariaDescription === description) return;
     if (!text && (key === "composer.blank" || key === "composer.placeholder")) {
       promptInput.dataset.compactHint = t(key + "Short");
     } else {
       delete promptInput.dataset.compactHint;
     }
-    if (promptInput.getAttribute("placeholder") !== placeholder) {
-      promptInput.setAttribute("placeholder",placeholder);
-      promptInput.setAttribute("aria-placeholder",placeholder);
-    }
-    const description = text || null;
-    if (promptInput.ariaDescription !== description) promptInput.ariaDescription = description;
+    promptInput.ariaPlaceholder = placeholder;
+    promptInput.ariaDescription = description;
   }
   const hints = composition.handles["conversation.input.placeholder"]?.mountOutlet(hint, {
     visible:false,
