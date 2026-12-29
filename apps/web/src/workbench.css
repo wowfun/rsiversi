@@ -1029,11 +1029,24 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   }
 }
 
-.rsi-session-item[data-marquee] > .rsi-session-title {
-  mask-image: linear-gradient(to right, black calc(100% - 12px), transparent);
+.rsi-session-title[data-marquee] {
+  --rsi-marquee-duration: calc(var(--rsi-marquee-range) * 1s / 30);
+  mask-image: linear-gradient(to right, transparent, black 12px);
   text-overflow: clip;
-  text-indent: calc(-1 * var(--rsi-marquee-range, 0px));
-  transition: text-indent var(--rsi-marquee-duration, 0ms) linear;
+}
+.rsi-session-title[data-marquee] > span {
+  display: inline-block;
+  transform: translateX(calc(-1px * var(--rsi-marquee-range)));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rsi-session-title[data-marquee] { animation: rsi-title-fade 0s var(--rsi-marquee-duration) backwards; }
+  .rsi-session-title[data-marquee] > span { animation: rsi-title-slide var(--rsi-marquee-duration) linear; }
+}
+@keyframes rsi-title-fade {
+  from { mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent); }
+}
+@keyframes rsi-title-slide {
+  from { transform: translateX(0); }
 }
 .rsi-session-item[data-tail-time]:not([data-tail-status])::after,
 .rsi-session-item[data-tail-status]::after {
@@ -1231,7 +1244,6 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
 @media (hover: hover) and (pointer: fine) {
   :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, .is-menu-open, :has(button[aria-expanded="true"])) [data-slot="sidebar.session.row.trailing"],
   :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, .is-menu-open, :has(button[aria-expanded="true"])) .rsi-session-item::after { display: none; }
-  :is(.rsi-session-list li, .rsi-session-flat-row):hover .rsi-session-title { text-overflow: clip; }
 }
 :is(.rsi-archive-notice, .rsi-pairing-notice) { position: fixed; z-index: 35; inset-inline: 16px; bottom: 16px; margin-inline: auto; width: max-content; max-width: min(640px, 100% - 32px); display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 10px; background: var(--rsi-surface); color: var(--rsi-text); box-shadow: 0 4px 18px #0002; }
 :is(.rsi-archive-notice, .rsi-pairing-notice) > div { display: contents; }

@@ -601,6 +601,13 @@ the rows with the remaining distance. Reversing the gesture brings back the
 shortcuts once the rows reach the top. Pinch zoom and horizontal gestures
 keep their native behavior.
 
+Keep clipped Session titles ellipsized at rest. Hovering a row reveals
+the end of a long title at 30 pixels per second. Fade the edges that
+still hide text and stop with the last character fully visible. Skip
+the travel for at most 8 pixels of overflow and show the end immediately
+with reduced motion. Leaving the row restores its start. Touch taps
+leave the title still.
+
 Session and workspace hover cards (`244px` wide, `R16`, `12px 16px`
 padding) use a dark surface (`rgb(44, 44, 46)`) in both themes. Place
 the card beside the entire row, or above or below in tight spaces,

@@ -696,6 +696,12 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     input.select();
   }
 
+  function resetTitle(label: HTMLSpanElement) {
+    if (!label.hasAttribute("data-marquee")) return;
+    label.removeAttribute("data-marquee");
+    label.style.removeProperty("--rsi-marquee-range");
+  }
+
   function createSessionRow(wrapper: HTMLElement, item: SessionSummaryItem): SessionRow {
     const row = doc.createElement("button");
     row.type = "button";
@@ -713,23 +719,19 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     rowBindings.set(wrapper, binding);
     row.onclick = () => { navigate(); void controller.selectSession(binding.item); };
-    row.onpointerenter = () => {
-      if (doc.defaultView?.matchMedia && !doc.defaultView.matchMedia("(hover: hover)").matches) return;
+    wrapper.onpointerenter = event => {
+      if (event.pointerType === "touch") return;
       const overflow = label.scrollWidth - label.clientWidth;
-      if (overflow > 8) {
-        const range = overflow + 12;
-        row.dataset.marquee = "true";
-        row.style.setProperty("--rsi-marquee-range", `${range}px`);
-        row.style.setProperty("--rsi-marquee-duration", `${Math.round((range / 30) * 1000)}ms`);
+      if (overflow <= 8) return;
+      if (!label.firstElementChild) {
+        const travel = doc.createElement("span");
+        travel.append(title);
+        label.append(travel);
       }
+      label.setAttribute("data-marquee", "");
+      label.style.setProperty("--rsi-marquee-range", String(overflow));
     };
-    row.onpointerleave = () => {
-      if (row.dataset.marquee) {
-        delete row.dataset.marquee;
-        row.style.removeProperty("--rsi-marquee-range");
-        row.style.removeProperty("--rsi-marquee-duration");
-      }
-    };
+    wrapper.onpointerleave = () => resetTitle(label);
     label.onmousedown = event => {
       if (event.detail !== 1 || event.button !== 0) return;
       armedTitle = binding.item.sessionId;
@@ -913,16 +915,12 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     binding.active = active;
 
     const text = cachedTitleEntry.text;
-    binding.titleText = text;
-    const titleChanged = title.data !== text;
+    const titleChanged = binding.titleText !== text;
     if (titleChanged) {
+      binding.titleText = text;
       title.data = text;
-      if (row.dataset.marquee) {
-        delete row.dataset.marquee;
-        row.style.removeProperty("--rsi-marquee-range");
-        row.style.removeProperty("--rsi-marquee-duration");
-      }
     }
+    if (reused && (changed || titleChanged)) resetTitle(binding.labelEl);
     if (item.schedule) {
       if(!binding.clock) {
         const clock=binding.clock=doc.createElement("span");

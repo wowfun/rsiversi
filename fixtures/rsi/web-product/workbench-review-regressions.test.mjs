@@ -16641,6 +16641,27 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
       ['unread',6,6,0,true], ['running',14,14,0,true], ['waiting',6,6,0,true],
       ['failed',6,6,0,true], ['unknown',8,8,0,true],
     ]);
+    await row.evaluate(() => {
+      const {controller} = window.__E2E__;
+      controller.store.setState(s => ({...s,sessions:s.sessions.map(item => item.sessionId === "sess_a" ?
+        {...item,title:"A long Session title with distinguishing text at its very end"} : item)}));
+    });
+    const edges = () => title.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const box = el.getBoundingClientRect();
+      const text = range.getBoundingClientRect();
+      return {start: text.left - box.left, end: text.right - box.right};
+    });
+    await page.emulateMedia({reducedMotion:"reduce"});
+    await row.evaluate(el => el.parentElement.dispatchEvent(new PointerEvent("pointerenter", {pointerType:"touch"})));
+    assert.equal((await edges()).start,0);
+    await title.hover();
+    const tail = await edges();
+    assert(tail.start < -8 && Math.abs(tail.end) < 1, JSON.stringify(tail));
+    await search.hover();
+    assert.equal((await edges()).start,0);
+    await page.emulateMedia({reducedMotion:null});
     const prior = await title.elementHandle();
     await search.click();
     const writes = await prior.evaluate(label => {
