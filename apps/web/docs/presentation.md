@@ -4818,10 +4818,13 @@ closing the popover releases the detail controls and list rows. Search uses
 cached metadata and leaves the network idle.
 
 
-The composer lists commands declaring composer input. When the catalog exposes
-the structured Goal command, its action opens an objective editor in the input
-dock. Creating a Goal authorizes automatic rounds at the Host's configured
-limit unless the user supplies a positive maximum. The editor also lets the
+The composer lists commands declaring composer input. Keep the Goal controls
+unmounted until the Session projects a Goal or the user opens its editor.
+Closing the editor discards its draft. With no Goal left to show, the dock
+releases the controls. The structured Goal command opens an objective editor
+in the input dock when the catalog exposes it. Creating a Goal authorizes
+automatic rounds at the Host's configured limit unless the user supplies
+a positive maximum. The editor also lets the
 user raise an exhausted limit without losing charged rounds. A blocked Goal
 shows its reason. The controls use the displayed phase and live activation.
 The dock aligns its left and right edges with the composer in both empty
@@ -4830,8 +4833,9 @@ A single-line Goal bar shows the phase, literal objective and labelled edit,
 clear and pause or resume controls. The command bubble uses a leading
 `/goal` chip where space permits. Include the full chip and its padding in
 the line box while ellipsizing the objective. The smallest dock widths
-prioritize the objective over the chip. Keep further mentions as plain text. The editor
-exposes the full objective and round limit. A completed Goal leaves the bar.
+prioritize the objective over the chip. Keep further mentions as plain text.
+The editor exposes the full objective and round limit. A completed Goal
+leaves the bar.
 The bar creates no transcript entry. The collapsed Todo panel shows the
 active task and nonzero status counts, yielding space to the task in narrow
 columns. Expanding it shows progress counts and each task with a labelled

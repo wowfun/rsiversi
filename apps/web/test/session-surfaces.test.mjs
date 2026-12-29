@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createStore } from "../src/kernel/store.ts";
+import { createGoalBar } from "../src/plugins/goal-bar.ts";
 import { createDockStore } from "../src/kernel/dockkit.ts";
 import { setLocale } from "../src/kernel/i18n.ts";
 import { SESSION_SURFACES_API, WorkbenchController } from "../src/models/session-store.ts";
@@ -7,6 +9,17 @@ import {
   executeSurfaceAction,
   interpolateSurfaceTemplate,
 } from "../src/plugins/session-surfaces-view.ts";
+
+test("an empty Goal projection leaves the dock unmounted until a goal or editor is shown", () => {
+  const idle = () => assert.fail("an idle Goal created a view or activation stream");
+  const bar = createGoalBar({createElement:idle}, {subscribe:idle}, {register:idle}, idle);
+  const first = createStore(null);
+  bar.bind({target:"first", goal:first});
+  bar.localize();
+  bar.bind({target:"second", goal:createStore(null)});
+  first.setState({value:{id:"retired", phase:"active"}});
+  bar.dispose();
+});
 
 test("interpolateSurfaceTemplate and executeSurfaceAction interpolate bounded fields and gate diff review on active session", async () => {
   setLocale("en");

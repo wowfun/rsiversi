@@ -5548,6 +5548,7 @@ Object.assign(window.__E2E__, {
     await goalInput.fill('Old edit');
     await goalOpen({...baseGoal,id:'replacement',objective:'Replacement'},17);
     assert(await goalInput.isHidden());
+    assert(await goalRegion.evaluate(el => [...el.querySelectorAll('textarea, input')].every(field => field.value === '')));
     await goalRegion.getByText('Replacement',{exact:true}).waitFor();
     await goalRegion.getByRole('button',{name:locale === 'en'?'Clear goal':'清除目标'}).click();
     assert.deepEqual((await lastGoal()).input.action,{action:'clear',id:'replacement'});
