@@ -335,6 +335,8 @@ async fn verify_device_subscriptions(
     mut other: WebSocketStream<TcpStream>,
     path: &str,
 ) {
+    const DEVICE_SLOTS: u32 = 32;
+    let extra = DEVICE_SLOTS + 1;
     let mut rx = MuxClientReassembler::default();
     let header = serde_json::to_vec(&MuxBeginHeader {
         path: path.to_owned(),
@@ -348,23 +350,26 @@ async fn verify_device_subscriptions(
                 .into(),
         )
     };
-    // Hold all sixteen device slots at the input boundary on one socket.
-    for id in 1..=16 {
+    // Fill the device at the input boundary on one socket.
+    for id in 1..=DEVICE_SLOTS {
         first.feed(begin(id)).await.unwrap();
     }
     for socket in [&mut *first, &mut other] {
         socket
-            .send(Message::Text(format!("01:17:{path}\n{{}}").into()))
+            .send(Message::Text(format!("01:{extra}:{path}\n{{}}").into()))
             .await
             .unwrap();
         let frame = rx.next_message(socket).await;
-        assert_eq!(frame.mux_id, 17);
+        assert_eq!(frame.mux_id, extra);
         assert_eq!(frame.kind, MuxFrameKind::ReplyApiError);
         assert_eq!(frame.json, r#"{"code":"capacity"}"#);
     }
 
     // A slot released on one socket is immediately usable on the other.
-    first.send(Message::Text("05:16\n".into())).await.unwrap();
+    first
+        .send(Message::Text(format!("05:{DEVICE_SLOTS}\n").into()))
+        .await
+        .unwrap();
     assert_eq!(
         rx.next_message(first).await.kind,
         MuxFrameKind::PendingAborted
@@ -376,7 +381,7 @@ async fn verify_device_subscriptions(
         MuxFrameKind::PendingAborted
     );
     other.close(None).await.unwrap();
-    for id in 1..16 {
+    for id in 1..DEVICE_SLOTS {
         first
             .send(Message::Text(format!("05:{id}\n").into()))
             .await
