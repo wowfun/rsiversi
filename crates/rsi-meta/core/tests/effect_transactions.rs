@@ -642,6 +642,45 @@ async fn refused_single_cleanup_releases_its_wrapper_before_returning() {
 }
 
 #[tokio::test]
+async fn global_entry_refusal_returns_the_losing_generation_its_slot() {
+    let runtime = Runtime::new(RuntimeLimits {
+        topology: TopologyLimits {
+            maximum_effects_per_fiber: 1,
+            maximum_effects: 1,
+            ..TopologyLimits::default()
+        },
+        ..RuntimeLimits::default()
+    })
+    .unwrap();
+    let (first_fiber, first_context) = active_context(&runtime, "entry-a").await;
+    let (second_fiber, second_context) = active_context(&runtime, "entry-b").await;
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut first = first_context.begin_effect("first").unwrap();
+    let mut second = second_context.begin_effect("second").unwrap();
+    first.defer("held", record_cleanup(&order, "held")).unwrap();
+    assert!(matches!(
+        second.defer("refused", record_cleanup(&order, "refused")),
+        Err(MetaError::CapacityExhausted {
+            resource: "effects"
+        })
+    ));
+    let usage = runtime.resource_snapshot();
+    assert_eq!(usage.effects.current, 1);
+    assert_eq!(usage.effects.rejected, 1);
+    assert_eq!(usage.effect_transactions.current, 2);
+    assert!(first.abort().await.is_clean());
+    second
+        .defer("reused", record_cleanup(&order, "reused"))
+        .unwrap();
+    assert!(second.abort().await.is_clean());
+    assert_eq!(*order.lock().unwrap(), ["held", "reused"]);
+    assert_eq!(runtime.resource_snapshot().effects.high_watermark, 1);
+    assert!(first_fiber.dispose().await.is_clean());
+    assert!(second_fiber.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn transaction_capacity_is_generation_and_runtime_bounded_then_reusable() {
     let runtime = Runtime::new(RuntimeLimits {
         topology: TopologyLimits {

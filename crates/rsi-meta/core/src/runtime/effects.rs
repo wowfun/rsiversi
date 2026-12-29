@@ -2,10 +2,21 @@
 
 use super::*;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct GenerationEffects {
     pub(super) entries: AtomicUsize,
     pub(super) transactions: AtomicUsize,
+    runtime: Arc<limits::EffectLedgers>,
+}
+
+impl GenerationEffects {
+    pub(super) fn new(runtime: &Runtime) -> Self {
+        Self {
+            entries: AtomicUsize::new(0),
+            transactions: AtomicUsize::new(0),
+            runtime: Arc::clone(&runtime.inner.resources.effects),
+        }
+    }
 }
 
 type EntryReservation = EffectReservation<false>;
@@ -13,35 +24,28 @@ type TransactionReservation = EffectReservation<true>;
 
 struct EffectReservation<const TRANSACTION: bool> {
     generation: Arc<GenerationEffects>,
-    _runtime: ResourceReservation,
 }
 
 impl<const TRANSACTION: bool> EffectReservation<TRANSACTION> {
-    fn current(generation: &GenerationEffects) -> &AtomicUsize {
+    fn counters(generation: &GenerationEffects) -> (&AtomicUsize, &ResourceLedger) {
         if TRANSACTION {
-            &generation.transactions
+            (&generation.transactions, &generation.runtime.transactions)
         } else {
-            &generation.entries
+            (&generation.entries, &generation.runtime.entries)
         }
     }
 
     fn reserve(generation: &Arc<GenerationEffects>, runtime: &Runtime) -> Result<Self> {
         let topology = &runtime.inner.limits.topology;
-        let resources = &runtime.inner.resources;
-        let (limit, ledger, resource) = if TRANSACTION {
+        let (limit, resource) = if TRANSACTION {
             (
                 topology.maximum_effect_transactions_per_fiber,
-                &resources.effect_transactions,
                 "effect transactions",
             )
         } else {
-            (
-                topology.maximum_effects_per_fiber,
-                &resources.effects,
-                "effects",
-            )
+            (topology.maximum_effects_per_fiber, "effects")
         };
-        let current = Self::current(generation);
+        let (current, ledger) = Self::counters(generation);
         rsi_counters::observe!(Budgets);
         current
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -51,21 +55,22 @@ impl<const TRANSACTION: bool> EffectReservation<TRANSACTION> {
                 ledger.record_rejection();
                 MetaError::CapacityExhausted { resource }
             })?;
-        let Some(reservation) = ledger.try_reserve(1) else {
+        if !ledger.try_charge(1) {
             current.fetch_sub(1, Ordering::AcqRel);
             return Err(MetaError::CapacityExhausted { resource });
-        };
+        }
         Ok(Self {
             generation: Arc::clone(generation),
-            _runtime: reservation,
         })
     }
 }
 
 impl<const TRANSACTION: bool> Drop for EffectReservation<TRANSACTION> {
     fn drop(&mut self) {
-        let previous = Self::current(&self.generation).fetch_sub(1, Ordering::AcqRel);
+        let (current, ledger) = Self::counters(&self.generation);
+        let previous = current.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(previous > 0, "generation effect budget underflow");
+        ledger.release(1);
     }
 }
 

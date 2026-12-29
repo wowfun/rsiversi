@@ -197,9 +197,11 @@ Fiber handle; a late successful activation is still disposed when its result is 
 
 ## Transactional effects
 
-Each generation owns one shared pair of effect counts. Entry and transaction
-limits apply independently. A charge lasts through cleanup, even after the
-generation has transferred its effect table to the retirement driver.
+Each generation owns its pair of effect counts and shares the Runtime's
+entry and transaction ledgers. Each charge reserves one unit against both
+limits of its kind. A Runtime refusal rolls back the generation charge.
+Accepted charges last through cleanup, even after the generation transfers
+its effect table to the retirement driver.
 Caller-provided effect labels are bounded before registration. `defer` and
 `begin_effect` retain a static string slice or take ownership of a dynamic
 string. Activation, service withdrawal and listener removal borrow static

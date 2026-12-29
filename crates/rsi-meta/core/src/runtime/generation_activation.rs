@@ -45,7 +45,7 @@ impl Runtime {
             activation_cancellation: activation_cancellation.clone(),
             retirement: None,
             effects: BTreeMap::new(),
-            effect_budget: Arc::default(),
+            effect_budget: Arc::new(GenerationEffects::new(self)),
             services: BTreeMap::new(),
             local_services: BTreeMap::new(),
             local_listeners: BTreeMap::new(),

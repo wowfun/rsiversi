@@ -403,14 +403,19 @@ pub struct RuntimeResourceSnapshot {
     pub cleanup_runs: ResourceUsageSnapshot,
 }
 
+#[derive(Debug)]
+pub(super) struct EffectLedgers {
+    pub(super) entries: ResourceLedger,
+    pub(super) transactions: ResourceLedger,
+}
+
 pub(super) struct RuntimeResources {
     pub(super) preparations: ExecutionSlots,
     pub(super) fibers: Arc<ResourceLedger>,
     pub(super) retained_plugin_bytes: Arc<ResourceLedger>,
     pub(super) dependency_edges: Arc<ResourceLedger>,
     pub(super) services: Arc<ResourceLedger>,
-    pub(super) effects: Arc<ResourceLedger>,
-    pub(super) effect_transactions: Arc<ResourceLedger>,
+    pub(super) effects: Arc<EffectLedgers>,
     pub(super) listeners: Arc<ResourceLedger>,
     pub(super) capability_entries: Arc<ResourceLedger>,
     pub(super) queued_capability_references: Arc<ResourceLedger>,
@@ -434,10 +439,10 @@ impl RuntimeResources {
                 limits.topology.maximum_dependency_edges,
             )),
             services: Arc::new(ResourceLedger::new(limits.topology.maximum_services)),
-            effects: Arc::new(ResourceLedger::new(limits.topology.maximum_effects)),
-            effect_transactions: Arc::new(ResourceLedger::new(
-                limits.topology.maximum_effect_transactions,
-            )),
+            effects: Arc::new(EffectLedgers {
+                entries: ResourceLedger::new(limits.topology.maximum_effects),
+                transactions: ResourceLedger::new(limits.topology.maximum_effect_transactions),
+            }),
             listeners: Arc::new(ResourceLedger::new(limits.topology.maximum_event_listeners)),
             capability_entries: Arc::new(ResourceLedger::new(
                 limits.topology.maximum_capability_entries,
@@ -471,8 +476,8 @@ impl RuntimeResources {
             retained_plugin_bytes: self.retained_plugin_bytes.snapshot(),
             dependency_edges: self.dependency_edges.snapshot(),
             services: self.services.snapshot(),
-            effects: self.effects.snapshot(),
-            effect_transactions: self.effect_transactions.snapshot(),
+            effects: self.effects.entries.snapshot(),
+            effect_transactions: self.effects.transactions.snapshot(),
             listeners: self.listeners.snapshot(),
             capability_entries: self.capability_entries.snapshot(),
             queued_capability_references: self.queued_capability_references.snapshot(),
@@ -494,12 +499,12 @@ impl RuntimeResources {
     pub(super) async fn wait_zero(&self) {
         // Runtime admission and the scheduler have already drained their slots.
         for ledger in [
-            &self.fibers,
+            self.fibers.as_ref(),
             &self.retained_plugin_bytes,
             &self.dependency_edges,
             &self.services,
-            &self.effects,
-            &self.effect_transactions,
+            &self.effects.entries,
+            &self.effects.transactions,
             &self.listeners,
             &self.capability_entries,
             &self.queued_capability_references,
@@ -614,17 +619,21 @@ impl ResourceLedger {
     }
 
     pub(crate) fn try_reserve(self: &Arc<Self>, amount: usize) -> Option<ResourceReservation> {
+        self.try_charge(amount).then(|| ResourceReservation {
+            ledger: Arc::clone(self),
+            amount,
+        })
+    }
+
+    pub(super) fn try_charge(&self, amount: usize) -> bool {
         rsi_counters::observe!(Budgets);
         let mut current = self.current.load(Ordering::Acquire);
         loop {
-            let Some(next) = current.checked_add(amount) else {
+            if amount > self.limit - current {
                 self.record_rejection();
-                return None;
-            };
-            if next > self.limit {
-                self.record_rejection();
-                return None;
+                return false;
             }
+            let next = current + amount;
             match self.current.compare_exchange_weak(
                 current,
                 next,
@@ -633,10 +642,7 @@ impl ResourceLedger {
             ) {
                 Ok(_) => {
                     self.history.observe(next);
-                    return Some(ResourceReservation {
-                        ledger: Arc::clone(self),
-                        amount,
-                    });
+                    return true;
                 }
                 Err(observed) => current = observed,
             }
@@ -647,7 +653,7 @@ impl ResourceLedger {
         self.history.reject();
     }
 
-    fn release(&self, amount: usize) {
+    pub(super) fn release(&self, amount: usize) {
         if amount == 0 {
             return;
         }

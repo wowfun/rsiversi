@@ -808,6 +808,41 @@ impl PluginFactory for PreparedStateFactory {
 }
 
 #[tokio::test]
+async fn retained_state_rejects_a_charge_that_would_wrap_the_runtime_total() {
+    const STATE_BYTES: usize = usize::MAX / 3 + 1;
+    let runtime = Runtime::new(RuntimeLimits {
+        payloads: PayloadLimits {
+            maximum_prepared_state_bytes: STATE_BYTES,
+            maximum_retained_plugin_bytes: usize::MAX,
+            ..PayloadLimits::default()
+        },
+        ..RuntimeLimits::default()
+    })
+    .unwrap();
+    let factory = Arc::new(PreparedStateFactory {
+        retained_bytes: STATE_BYTES,
+        drops: Arc::default(),
+        takes: Arc::default(),
+    });
+    let prepare = || runtime.prepare(resolved(factory.clone()), Value::Null);
+    let first = prepare().unwrap();
+    let second = prepare().unwrap();
+    let held = runtime.resource_snapshot().retained_plugin_bytes.current;
+    assert!(matches!(
+        prepare(),
+        Err(MetaError::CapacityExhausted {
+            resource: "retained plugin bytes"
+        })
+    ));
+    let usage = runtime.resource_snapshot().retained_plugin_bytes;
+    assert_eq!(usage.current, held);
+    assert_eq!(usage.rejected, 1);
+    drop((first, second));
+    assert_eq!(runtime.resource_snapshot().retained_plugin_bytes.current, 0);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn opaque_prepared_state_is_exactly_accounted_moved_and_dropped() {
     const STATE_BYTES: usize = 5;
     let config_bytes = serde_json::to_vec(&json!("x")).unwrap().len();
