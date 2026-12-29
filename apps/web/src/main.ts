@@ -1,6 +1,6 @@
 import { deviceLocale, ensureLocaleLoaded } from "./kernel/i18n.ts";
 import { GovernedModuleLoader, readBootManifestFromDocument, type WebBootManifest, type ActivationProgress } from "./kernel/module-loader.ts";
-import { MuxClient } from "./kernel/mux-client.ts";
+import { MuxClient, type MuxPreconnection } from "./kernel/mux-client.ts";
 import type { ClientPreferenceSnapshot } from "./models/client-preferences.ts";
 import { WorkbenchController } from "./models/session-store.ts";
 import { mountWorkbenchApp } from "./plugins/workbench-view.ts";
@@ -15,7 +15,12 @@ export interface WorkbenchBootPayload {
 }
 
 export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null,
-    launcher?: {mounted(): void; activating: ActivationProgress; desktopHello?: Promise<unknown>}): Promise<void> {
+    launcher?: {
+      mounted(): void;
+      activating: ActivationProgress;
+      desktopHello?: Promise<unknown>;
+      preconnected?: MuxPreconnection;
+    }): Promise<void> {
   if (typeof document === "undefined") return;
 
   const rawPrefs = document.documentElement.dataset.rsiPreferences;
@@ -33,7 +38,7 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
       deviceId: bootstrap.device_id,
       hostEpoch: bootstrap.host_epoch,
     });
-    void mux.connect().catch(() => {});
+    void mux.connect(launcher?.preconnected).catch(() => {});
   }
   const controller = new WorkbenchController(mux, bootPreferences);
 

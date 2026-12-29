@@ -203,6 +203,11 @@ function connectionId(value: unknown): value is string {
 
 type StatusListener = (connected: boolean, signInRequired: boolean) => void;
 
+export interface MuxPreconnection {
+  subprotocol: string;
+  socket: WebSocket;
+}
+
 export class MuxClient {
   diagnostics?: LocalDiagnostics;
   #ws: WebSocket | null = null;
@@ -289,7 +294,7 @@ export class MuxClient {
     return { deviceId:this.#deviceId, hostEpoch:this.#hostEpoch };
   }
 
-  async connect(): Promise<void> {
+  async connect(preconnected?: MuxPreconnection): Promise<void> {
     this.#closedExplicitly = false;
     if (this.connected) return;
     if (this.#connecting) return this.#connecting;
@@ -299,21 +304,14 @@ export class MuxClient {
       if (typeof WebSocket === "undefined" || typeof location === "undefined") return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const subprotocol = `rsi-mux-v2.${deviceId}.${hostEpoch}`;
-      const preHolder = globalThis as {
-        __rsiPreconnectedMux?: { subprotocol: string; ws: WebSocket; failed: boolean };
-      };
-      const pre = preHolder.__rsiPreconnectedMux;
-      if (pre?.subprotocol === subprotocol) {
-        delete preHolder.__rsiPreconnectedMux;
+      if (preconnected && preconnected.subprotocol !== subprotocol) {
+        preconnected.socket.close();
+        preconnected = undefined;
       }
-      const reusable =
-        pre?.subprotocol === subprotocol &&
-        !pre.failed &&
-        (pre.ws.readyState === 1 || pre.ws.readyState === 0)
-          ? pre.ws
-          : null;
       await new Promise<void>((resolve, reject) => {
-        const ws = reusable ?? new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
+        const ws = preconnected && preconnected.socket.readyState <= WebSocket.OPEN
+          ? preconnected.socket
+          : new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
         ws.binaryType = "arraybuffer";
         const onOpen = () => {
           cleanup();
@@ -339,7 +337,7 @@ export class MuxClient {
           ws.removeEventListener("open", onOpen);
           ws.removeEventListener("error", onError);
         };
-        if (reusable && ws.readyState === 1) {
+        if (ws.readyState === WebSocket.OPEN && ws === preconnected?.socket) {
           onOpen();
           return;
         }

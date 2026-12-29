@@ -130,6 +130,12 @@ tree for scripts, styles, workers, source maps and lazy chunks. The public
 launcher has no copy of that tree. Mounting waits for both files. A failed
 stylesheet or script load offers the same Reload action. Login and ticket
 recovery do not request either asset.
+The launcher passes the pending socket directly to the document's mux.
+Only a connecting or open socket requested for the admitted device and Host
+epoch can be adopted. A failed preload closes the socket. Reconnects open
+their own socket. After mounting, the document releases the launch form,
+its handlers and bootstrap data.
+
 `app.js` immediately strips any one-use `#rsi-launch=` fragment from the URL via
 `history.replaceState`. An explicit `#rsi-launch=` ticket always takes precedence
 over any server-inlined authenticated bootstrap: on loopback HTTP it exchanges

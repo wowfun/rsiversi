@@ -43,6 +43,47 @@ async function seeded(t) {
   return {mux, opened, network};
 }
 
+for (const state of [0, 1]) {
+  test(`the workbench adopts the ${state ? "open" : "opening"} launch socket once`, async t => {
+    const {mux, opened} = sockets(t);
+    const deviceId = "1".repeat(32), hostEpoch = "a".repeat(32);
+    mux.seedIdentity({deviceId, hostEpoch});
+    const subprotocol = `rsi-mux-v2.${deviceId}.${hostEpoch}`;
+    const socket = new WebSocket("ws://localhost/api/v2/mux", [subprotocol]);
+    socket.readyState = state;
+    const ready = mux.connect({subprotocol, socket});
+    if (!state) {
+      await new Promise(setImmediate);
+      socket.readyState = 1;
+      socket.dispatchEvent(new Event("open"));
+    }
+    await ready;
+    assert.equal(opened.length, 1);
+    assert.equal(mux.connected, true);
+    assert.equal(getEventListeners(socket, "open").length, 0);
+    mux.close();
+    assert.equal(socket.readyState, 3);
+    await mux.connect();
+    assert.equal(opened.length, 2);
+    assert.deepEqual(opened[1].protocols, [subprotocol]);
+  });
+}
+
+test("a stale launch socket is closed and a failed one is replaced", async t => {
+  const {mux, opened} = sockets(t);
+  const deviceId = "1".repeat(32), hostEpoch = "a".repeat(32);
+  mux.seedIdentity({deviceId, hostEpoch});
+  const expected = `rsi-mux-v2.${deviceId}.${hostEpoch}`;
+  const stale = `rsi-mux-v2.${deviceId}.${"b".repeat(32)}`;
+  const socket = new WebSocket("ws://localhost/api/v2/mux", [stale]);
+  await mux.connect({subprotocol:stale, socket});
+  assert.equal(socket.readyState, 3);
+  assert.deepEqual(opened[1].protocols, [expected]);
+  mux.close();
+  await mux.connect({subprotocol:expected, socket:opened[1]});
+  assert.deepEqual(opened[2].protocols, [expected]);
+});
+
 test("the local connection time belongs to the current open socket only", async t => {
   let clock = 20_000;
   t.mock.method(Date, "now", () => clock);

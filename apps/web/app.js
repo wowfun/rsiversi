@@ -1,5 +1,3 @@
-let workbenchMounted = false;
-
 const LAUNCHER_COPY = {
   en: {
     opening: "Opening RSIversi…",
@@ -110,445 +108,445 @@ function detectLauncherLocale() {
   return "en";
 }
 
-const launcherLocale = detectLauncherLocale();
-const copy = LAUNCHER_COPY[launcherLocale];
-document.documentElement.lang = launcherLocale;
+await launch();
 
-let desktopHello;
-let launcherClose;
-if (
-  (window.top === undefined || window === window.top) &&
-  typeof window.__RSI_DESKTOP_INVOKE__ === "function"
-) {
-  const [name, version] = document.querySelector('meta[name="rsi-desktop-bridge"]').content.split("/");
-  const protocol = { name, version: Number(version) };
-  const call = operation =>
-    window
-      .__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol, operation }))
-      .catch(() => {});
-  launcherClose = ev => {
-    if (!workbenchMounted && typeof ev.detail === "number") {
-      call({ kind: "close", attempt: ev.detail, ready: true });
-    }
-  };
-  window.addEventListener("rsi-native-close", launcherClose);
-  desktopHello = call({ kind: "hello" });
-}
+async function launch() {
+  let workbenchMounted = false;
+  const launcherLocale = detectLauncherLocale();
+  const copy = LAUNCHER_COPY[launcherLocale];
+  document.documentElement.lang = launcherLocale;
 
-function takeFragment() {
-  const value = location.hash;
-  if (value) history.replaceState(null, "", location.pathname + location.search);
-  return value;
-}
-const fragment = takeFragment();
-const ticket = /^#rsi-launch=([0-9a-f]{64})$/.exec(fragment)?.[1];
-
-const inlineBootstrapEl = document.getElementById("rsi-authenticated-bootstrap");
-let inlineBootstrap = null;
-if (inlineBootstrapEl?.textContent) {
-  try {
-    inlineBootstrap = JSON.parse(inlineBootstrapEl.textContent);
-  } catch {
-    inlineBootstrap = null;
-  }
-  inlineBootstrapEl.remove();
-}
-
-const launcherShell = document.getElementById("launcher-shell");
-const statusEl = document.getElementById("status");
-const bootProgress = document.getElementById("boot-progress");
-const retryBoot = document.getElementById("retry-boot");
-const errorEl = document.getElementById("error");
-const recoveryEl = document.getElementById("session-recovery");
-const continueBtn = document.getElementById("continue-session");
-const loginPanel = document.getElementById("login-panel");
-const loginHeading = document.getElementById("login-heading");
-const loginForm = document.getElementById("login-form");
-const receiptLabel = document.querySelector('label[for="receipt"]');
-const receiptInput = document.getElementById("receipt");
-const connectBtn = document.getElementById("connect-button");
-const reconnectBtn = document.getElementById("reconnect-button");
-
-if (statusEl) statusEl.textContent = copy.opening;
-if (continueBtn) continueBtn.textContent = copy.continueSession;
-if (loginHeading) loginHeading.querySelector("span").textContent = copy.loginPrompt;
-if (receiptLabel) receiptLabel.textContent = copy.receiptLabel;
-if (connectBtn) connectBtn.textContent = copy.connect;
-if (reconnectBtn) reconnectBtn.textContent = copy.reconnect;
-
-function showStatus(text) {
-  if (!statusEl) return;
-  statusEl.hidden = !text;
-  statusEl.textContent = text;
-}
-
-function showError(text) {
-  if (!errorEl) return;
-  errorEl.hidden = !text;
-  errorEl.textContent = text;
-}
-
-let stopPairing;
-
-async function enterWorkbench(bootstrap) {
-  stopPairing?.();
-  stopPairing = undefined;
-  showError("");
-  recoveryEl.hidden = loginPanel.hidden = true;
-  bootProgress.hidden = false;
-  showStatus(copy.preparing);
-  let failure = copy.importFailed;
-  let plugin;
-  let preconnected = null;
-  try {
-    const styles = new Promise((resolve, reject) => {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = "/document/assets/workbench.css";
-      link.onload = resolve;
-      link.onerror = reject;
-      document.head.prepend(link);
-    });
-    const pending = Promise.all([import("/document/assets/workbench.js"), styles]);
-    if (bootstrap?.device_id && bootstrap?.host_epoch && typeof WebSocket === "function") {
-      const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const subprotocol = `rsi-mux-v2.${bootstrap.device_id}.${bootstrap.host_epoch}`;
-      try {
-        const ws = new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
-        ws.binaryType = "arraybuffer";
-        preconnected = { subprotocol, ws, failed: false };
-        ws.addEventListener("error", () => { preconnected.failed = true; }, { once: true });
-        globalThis.__rsiPreconnectedMux = preconnected;
-      } catch {}
-    }
-    const [mod] = await pending;
-    failure = copy.initFailed;
-    await mod.bootOwnedWorkbench(bootstrap ?? null, {
-      desktopHello,
-      mounted() {
-        workbenchMounted = true;
-        delete document.body.dataset.rsiLauncher;
-        launcherShell.dataset.connecting = "";
-        showStatus(copy.connecting);
-      },
-      activating(id, index, total) {
-        plugin = id;
-        showStatus(copy.activation(id, index + 1, total));
-        bootProgress.setAttribute("aria-valuemax", total);
-        bootProgress.setAttribute("aria-valuenow", index);
-        const arc = bootProgress.querySelector("circle");
-        arc.setAttribute("pathLength", total + 1);
-        arc.setAttribute("stroke-dasharray", (index + 1) + " " + (total + 1));
-      },
-    });
-    if (launcherClose) window.removeEventListener("rsi-native-close", launcherClose);
-    launcherShell.hidden = true;
-    launcherShell.remove();
-  } catch (error) {
-    if (preconnected && globalThis.__rsiPreconnectedMux === preconnected) {
-      delete globalThis.__rsiPreconnectedMux;
-      try { preconnected.ws.close(); } catch {}
-    }
-    console.error("[rsi] workbench activation failed", plugin || "(boot)", error);
-    workbenchMounted = false;
-    document.body.dataset.rsiLauncher = "1";
-    delete launcherShell.dataset.connecting;
-    bootProgress.hidden = true;
-    showStatus(copy.unableStart);
-    showError(plugin ? copy.activationFailed(plugin) : failure);
-    retryBoot.hidden = false;
-    retryBoot.textContent = copy.reload;
-    retryBoot.onclick = () => location.reload();
-    retryBoot.focus();
-  }
-}
-
-async function probeDocumentCookie() {
-  const res = await fetch("/document/", {
-    method: "HEAD",
-    credentials: "same-origin",
-  });
-  return res.ok;
-}
-
-function parseReceipt(raw) {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("{")) {
-    let parsed;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      throw new Error(copy.malformedJson);
-    }
-    const token = typeof parsed?.token === "string" ? parsed.token.trim() : "";
-    if (token.length !== 64) {
-      throw new Error(copy.invalidToken);
-    }
-    if (typeof parsed.id !== "string" || !/^[0-9a-f]{32}$/.test(parsed.id)) {
-      throw new Error(copy.invalidDevice);
-    }
-    return { token, deviceId: parsed.id };
-  }
-  if (trimmed.length === 64 && !/\s/.test(trimmed)) {
-    return { token: trimmed, deviceId: null };
-  }
-  throw new Error(copy.expectedReceipt);
-}
-
-function revealLogin(promptText, alertText = "", focus) {
-  bootProgress.hidden = true;
-  showStatus(promptText);
-  showError(alertText);
-  loginPanel.disabled = false;
-  if (loginPanel.hidden) {
-    loginPanel.hidden = false;
-    stopPairing = bindPairing();
-  }
-  const target = focus ?? (ticket || alertText ? receiptInput : document.getElementById("pair-code"));
-  target.focus({ preventScroll: true });
-}
-
-function bindPairing() {
-  const lifetime = new AbortController();
-  const events = { signal: lifetime.signal };
-  const form = document.getElementById("pair-form");
-  const input = document.getElementById("pair-code");
-  const request = document.getElementById("pair-request");
-  const instruction = document.getElementById("pair-instruction");
-  const number = document.getElementById("pair-number");
-  const check = document.getElementById("pair-check");
-  const cancel = document.getElementById("pair-cancel");
-  form.querySelector("label").textContent = copy.pairCode;
-  form.querySelector("button").textContent = copy.pairAsk;
-  check.textContent = copy.pairCheck;
-  cancel.textContent = copy.pairCancel;
-  let key;
-  let timer;
-  let active;
-  function prefill(hash) {
-    const code = /^#rsi-pair=([0-9]{6})$/.exec(hash)?.[1];
-    if (code && !key) {
-      input.value = code;
-      showError("");
-      showStatus(copy.connectPrompt);
-      input.focus({ preventScroll: true });
-    }
-  }
-  if (!inlineBootstrap && !ticket) prefill(fragment);
-  window.addEventListener("hashchange", () => {
-    if (location.hash.startsWith("#rsi-pair=")) prefill(takeFragment());
-  }, events);
-  document.addEventListener("visibilitychange", () => {
-    clearTimeout(timer);
-    if (key && !active && check.hidden && !document.hidden) void exchange("status");
-  }, events);
-
-  function finish(message) {
-    key = undefined;
-    number.textContent = "";
-    instruction.textContent = "";
-    request.hidden = true;
-    form.hidden = loginHeading.hidden = loginForm.hidden = false;
-    showStatus(message);
-    input.focus();
-  }
-
-  async function exchange(action) {
-    clearTimeout(timer);
-    active?.abort();
-    const current = new AbortController();
-    active = current;
-    const headers = {
-      "x-rsi-csrf": "1",
-      "x-rsi-pairing-key": key,
-      "x-rsi-pairing-action": action,
+  let desktopHello;
+  let launcherClose;
+  if (
+    (window.top === undefined || window === window.top) &&
+    typeof window.__RSI_DESKTOP_INVOKE__ === "function"
+  ) {
+    const [name, version] = document.querySelector('meta[name="rsi-desktop-bridge"]').content.split("/");
+    const protocol = { name, version: Number(version) };
+    const call = operation =>
+      window
+        .__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol, operation }))
+        .catch(() => {});
+    launcherClose = ev => {
+      if (!workbenchMounted && typeof ev.detail === "number") {
+        call({ kind: "close", attempt: ev.detail, ready: true });
+      }
     };
-    const starting = action === "claim" || action === "request";
-    if (starting) {
-      if (action === "claim") headers["x-rsi-pairing-code"] = input.value;
-      showStatus(copy.pairCreating);
-      input.value = "";
-      form.hidden = loginHeading.hidden = loginForm.hidden = true;
-      request.hidden = false;
-    }
-    check.hidden = true;
-    cancel.disabled = action !== "status";
-    showError("");
+    window.addEventListener("rsi-native-close", launcherClose);
+    desktopHello = call({ kind: "hello" });
+  }
+
+  function takeFragment() {
+    const value = location.hash;
+    if (value) history.replaceState(null, "", location.pathname + location.search);
+    return value;
+  }
+  const fragment = takeFragment();
+  const ticket = /^#rsi-launch=([0-9a-f]{64})$/.exec(fragment)?.[1];
+
+  const inlineBootstrapEl = document.getElementById("rsi-authenticated-bootstrap");
+  let inlineBootstrap = null;
+  if (inlineBootstrapEl?.textContent) {
     try {
-      const response = await fetch("/api/v2/browser-pairing", {
-        method: "POST", credentials: "same-origin", signal: AbortSignal.any([current.signal, AbortSignal.timeout(10000)]), headers,
-      });
-      if (!response.ok) {
-        if (current.signal.aborted) return;
-        if (response.status === 429) return finish(copy.pairLimit);
-        if (starting && [401, 404, 503].includes(response.status)) {
-          return finish(copy.pairUnavailable);
-        }
-        throw new Error();
-      }
-      const result = await response.json();
-      if (current.signal.aborted) return;
-      if (result.status === "completed") {
-        location.replace("/");
-      } else if (result.status === "pending") {
-        if (statusEl.textContent !== copy.pairWaiting) showStatus(copy.pairWaiting);
-        if (number.textContent !== result.confirmation) {
-          instruction.textContent = copy.pairWait;
-          number.textContent = result.confirmation;
-        }
-        if (!document.hidden) timer = setTimeout(() => exchange("status"), 2000);
-      } else {
-        finish(copy.pairOutcome[result.status] ?? copy.pairUnavailable);
-      }
+      inlineBootstrap = JSON.parse(inlineBootstrapEl.textContent);
     } catch {
-      if (current.signal.aborted) return;
-      showStatus(copy.connectPrompt);
-      showError(copy.pairLost);
-      check.hidden = false;
-    } finally {
-      if (active === current) {
-        active = undefined;
-        cancel.disabled = false;
-        if (starting && !request.hidden) (check.hidden ? cancel : check).focus();
+      inlineBootstrap = null;
+    }
+    inlineBootstrapEl.remove();
+  }
+
+  const launcherShell = document.getElementById("launcher-shell");
+  const statusEl = document.getElementById("status");
+  const bootProgress = document.getElementById("boot-progress");
+  const retryBoot = document.getElementById("retry-boot");
+  const errorEl = document.getElementById("error");
+  const recoveryEl = document.getElementById("session-recovery");
+  const continueBtn = document.getElementById("continue-session");
+  const loginPanel = document.getElementById("login-panel");
+  const loginHeading = document.getElementById("login-heading");
+  const loginForm = document.getElementById("login-form");
+  const receiptLabel = document.querySelector('label[for="receipt"]');
+  const receiptInput = document.getElementById("receipt");
+  const connectBtn = document.getElementById("connect-button");
+  const reconnectBtn = document.getElementById("reconnect-button");
+
+  if (statusEl) statusEl.textContent = copy.opening;
+  if (continueBtn) continueBtn.textContent = copy.continueSession;
+  if (loginHeading) loginHeading.querySelector("span").textContent = copy.loginPrompt;
+  if (receiptLabel) receiptLabel.textContent = copy.receiptLabel;
+  if (connectBtn) connectBtn.textContent = copy.connect;
+  if (reconnectBtn) reconnectBtn.textContent = copy.reconnect;
+
+  function showStatus(text) {
+    if (!statusEl) return;
+    statusEl.hidden = !text;
+    statusEl.textContent = text;
+  }
+
+  function showError(text) {
+    if (!errorEl) return;
+    errorEl.hidden = !text;
+    errorEl.textContent = text;
+  }
+
+  let stopPairing;
+
+  async function enterWorkbench(bootstrap) {
+    stopPairing?.();
+    stopPairing = undefined;
+    showError("");
+    recoveryEl.hidden = loginPanel.hidden = true;
+    bootProgress.hidden = false;
+    showStatus(copy.preparing);
+    let failure = copy.importFailed;
+    let plugin;
+    let preconnected;
+    try {
+      const styles = new Promise((resolve, reject) => {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = "/document/assets/workbench.css";
+        link.onload = resolve;
+        link.onerror = reject;
+        document.head.prepend(link);
+      });
+      const pending = Promise.all([import("/document/assets/workbench.js"), styles]);
+      if (bootstrap?.device_id && bootstrap?.host_epoch && typeof WebSocket === "function") {
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const subprotocol = `rsi-mux-v2.${bootstrap.device_id}.${bootstrap.host_epoch}`;
+        try {
+          const socket = new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
+          preconnected = { subprotocol, socket };
+        } catch {}
       }
+      const [mod] = await pending;
+      failure = copy.initFailed;
+      await mod.bootOwnedWorkbench(bootstrap ?? null, {
+        desktopHello,
+        preconnected,
+        mounted() {
+          workbenchMounted = true;
+          delete document.body.dataset.rsiLauncher;
+          launcherShell.dataset.connecting = "";
+          showStatus(copy.connecting);
+        },
+        activating(id, index, total) {
+          plugin = id;
+          showStatus(copy.activation(id, index + 1, total));
+          bootProgress.setAttribute("aria-valuemax", total);
+          bootProgress.setAttribute("aria-valuenow", index);
+          const arc = bootProgress.querySelector("circle");
+          arc.setAttribute("pathLength", total + 1);
+          arc.setAttribute("stroke-dasharray", (index + 1) + " " + (total + 1));
+        },
+      });
+      if (launcherClose) window.removeEventListener("rsi-native-close", launcherClose);
+      launcherShell.hidden = true;
+      launcherShell.remove();
+    } catch (error) {
+      preconnected?.socket.close();
+      console.error("[rsi] workbench activation failed", plugin || "(boot)", error);
+      workbenchMounted = false;
+      document.body.dataset.rsiLauncher = "1";
+      delete launcherShell.dataset.connecting;
+      bootProgress.hidden = true;
+      showStatus(copy.unableStart);
+      showError(plugin ? copy.activationFailed(plugin) : failure);
+      retryBoot.hidden = false;
+      retryBoot.textContent = copy.reload;
+      retryBoot.onclick = () => location.reload();
+      retryBoot.focus();
     }
   }
-  form.addEventListener("submit", ev => {
+
+  async function probeDocumentCookie() {
+    const res = await fetch("/document/", {
+      method: "HEAD",
+      credentials: "same-origin",
+    });
+    return res.ok;
+  }
+
+  function parseReceipt(raw) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{")) {
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        throw new Error(copy.malformedJson);
+      }
+      const token = typeof parsed?.token === "string" ? parsed.token.trim() : "";
+      if (token.length !== 64) {
+        throw new Error(copy.invalidToken);
+      }
+      if (typeof parsed.id !== "string" || !/^[0-9a-f]{32}$/.test(parsed.id)) {
+        throw new Error(copy.invalidDevice);
+      }
+      return { token, deviceId: parsed.id };
+    }
+    if (trimmed.length === 64 && !/\s/.test(trimmed)) {
+      return { token: trimmed, deviceId: null };
+    }
+    throw new Error(copy.expectedReceipt);
+  }
+
+  function revealLogin(promptText, alertText = "", focus) {
+    bootProgress.hidden = true;
+    showStatus(promptText);
+    showError(alertText);
+    loginPanel.disabled = false;
+    if (loginPanel.hidden) {
+      loginPanel.hidden = false;
+      stopPairing = bindPairing();
+    }
+    const target = focus ?? (ticket || alertText ? receiptInput : document.getElementById("pair-code"));
+    target.focus({ preventScroll: true });
+  }
+
+  function bindPairing() {
+    const lifetime = new AbortController();
+    const events = { signal: lifetime.signal };
+    const form = document.getElementById("pair-form");
+    const input = document.getElementById("pair-code");
+    const request = document.getElementById("pair-request");
+    const instruction = document.getElementById("pair-instruction");
+    const number = document.getElementById("pair-number");
+    const check = document.getElementById("pair-check");
+    const cancel = document.getElementById("pair-cancel");
+    form.querySelector("label").textContent = copy.pairCode;
+    form.querySelector("button").textContent = copy.pairAsk;
+    check.textContent = copy.pairCheck;
+    cancel.textContent = copy.pairCancel;
+    let key;
+    let timer;
+    let active;
+    function prefill(hash) {
+      const code = /^#rsi-pair=([0-9]{6})$/.exec(hash)?.[1];
+      if (code && !key) {
+        input.value = code;
+        showError("");
+        showStatus(copy.connectPrompt);
+        input.focus({ preventScroll: true });
+      }
+    }
+    if (!inlineBootstrap && !ticket) prefill(fragment);
+    window.addEventListener("hashchange", () => {
+      if (location.hash.startsWith("#rsi-pair=")) prefill(takeFragment());
+    }, events);
+    document.addEventListener("visibilitychange", () => {
+      clearTimeout(timer);
+      if (key && !active && check.hidden && !document.hidden) void exchange("status");
+    }, events);
+
+    function finish(message) {
+      key = undefined;
+      number.textContent = "";
+      instruction.textContent = "";
+      request.hidden = true;
+      form.hidden = loginHeading.hidden = loginForm.hidden = false;
+      showStatus(message);
+      input.focus();
+    }
+
+    async function exchange(action) {
+      clearTimeout(timer);
+      active?.abort();
+      const current = new AbortController();
+      active = current;
+      const headers = {
+        "x-rsi-csrf": "1",
+        "x-rsi-pairing-key": key,
+        "x-rsi-pairing-action": action,
+      };
+      const starting = action === "claim" || action === "request";
+      if (starting) {
+        if (action === "claim") headers["x-rsi-pairing-code"] = input.value;
+        showStatus(copy.pairCreating);
+        input.value = "";
+        form.hidden = loginHeading.hidden = loginForm.hidden = true;
+        request.hidden = false;
+      }
+      check.hidden = true;
+      cancel.disabled = action !== "status";
+      showError("");
+      try {
+        const response = await fetch("/api/v2/browser-pairing", {
+          method: "POST", credentials: "same-origin", signal: AbortSignal.any([current.signal, AbortSignal.timeout(10000)]), headers,
+        });
+        if (!response.ok) {
+          if (current.signal.aborted) return;
+          if (response.status === 429) return finish(copy.pairLimit);
+          if (starting && [401, 404, 503].includes(response.status)) {
+            return finish(copy.pairUnavailable);
+          }
+          throw new Error();
+        }
+        const result = await response.json();
+        if (current.signal.aborted) return;
+        if (result.status === "completed") {
+          location.replace("/");
+        } else if (result.status === "pending") {
+          if (statusEl.textContent !== copy.pairWaiting) showStatus(copy.pairWaiting);
+          if (number.textContent !== result.confirmation) {
+            instruction.textContent = copy.pairWait;
+            number.textContent = result.confirmation;
+          }
+          if (!document.hidden) timer = setTimeout(() => exchange("status"), 2000);
+        } else {
+          finish(copy.pairOutcome[result.status] ?? copy.pairUnavailable);
+        }
+      } catch {
+        if (current.signal.aborted) return;
+        showStatus(copy.connectPrompt);
+        showError(copy.pairLost);
+        check.hidden = false;
+      } finally {
+        if (active === current) {
+          active = undefined;
+          cancel.disabled = false;
+          if (starting && !request.hidden) (check.hidden ? cancel : check).focus();
+        }
+      }
+    }
+    form.addEventListener("submit", ev => {
+      ev.preventDefault();
+      key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+      void exchange(input.value ? "claim" : "request");
+    }, events);
+    check.addEventListener("click", () => exchange("status"), events);
+    cancel.addEventListener("click", () => exchange("cancel"), events);
+    return () => {
+      lifetime.abort();
+      clearTimeout(timer);
+      active?.abort();
+    };
+  }
+
+  continueBtn?.addEventListener("click", () => {
+    void enterWorkbench(inlineBootstrap);
+  });
+
+  reconnectBtn?.addEventListener("click", reconnect);
+  async function reconnect() {
+    loginPanel.disabled = true;
+    showError("");
+    showStatus(copy.checkingSession);
+    try {
+      if (location.protocol !== "https:") {
+        const res = await fetch("/api/v2/browser-bootstrap", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "x-rsi-csrf": "1" },
+        });
+        if (res.ok) {
+          await enterWorkbench(await res.json());
+          return;
+        }
+        if (res.status !== 404) {
+          revealLogin(copy.signIn, res.status === 401 ? copy.noCookie : copy.loginFailed(res.status));
+          return;
+        }
+      }
+      if (await probeDocumentCookie()) {
+        location.replace("/");
+        return;
+      }
+      revealLogin(copy.signIn, copy.noCookie);
+    } catch (err) {
+      revealLogin(copy.signIn, String(err?.message ?? err));
+    }
+  }
+
+  receiptInput?.addEventListener("input", () => {
+    if (!receiptInput.hasAttribute("aria-invalid")) return;
+    receiptInput.removeAttribute("aria-invalid");
+    showError("");
+  });
+
+  loginForm?.addEventListener("submit", async ev => {
     ev.preventDefault();
-    key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
-    void exchange(input.value ? "claim" : "request");
-  }, events);
-  check.addEventListener("click", () => exchange("status"), events);
-  cancel.addEventListener("click", () => exchange("cancel"), events);
-  return () => {
-    lifetime.abort();
-    clearTimeout(timer);
-    active?.abort();
-  };
-}
+    if (!receiptInput) return;
+    let credential;
+    try {
+      credential = parseReceipt(receiptInput.value);
+    } catch (err) {
+      receiptInput.setAttribute("aria-invalid", "true");
+      showError(String(err?.message ?? err));
+      receiptInput.focus();
+      return;
+    }
+    receiptInput.value = "";
+    loginPanel.disabled = true;
+    showError("");
+    showStatus(copy.authenticating);
+    try {
+      const headers = {
+        "x-rsi-csrf": "1",
+        authorization: `Bearer ${credential.token}`,
+      };
+      if (credential.deviceId) {
+        headers["x-rsi-expected-device"] = credential.deviceId;
+      }
+      const res = await fetch("/api/v2/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+      });
+      if (!res.ok) {
+        throw new Error(
+          res.status === 401
+            ? copy.tokenRejected
+            : copy.loginFailed(res.status),
+        );
+      }
+      const payload = await res.json().catch(() => null);
+      await enterWorkbench(payload);
+    } catch (err) {
+      revealLogin(copy.signIn, String(err?.message ?? err));
+    }
+  });
 
-continueBtn?.addEventListener("click", () => {
-  void enterWorkbench(inlineBootstrap);
-});
-
-reconnectBtn?.addEventListener("click", reconnect);
-async function reconnect() {
-  loginPanel.disabled = true;
-  showError("");
-  showStatus(copy.checkingSession);
   try {
-    if (location.protocol !== "https:") {
+    if (location.protocol === "https:") {
+      if (ticket) {
+        revealLogin(copy.signIn, copy.httpsReceipt);
+      } else if (inlineBootstrap) {
+        await enterWorkbench(inlineBootstrap);
+      } else {
+        revealLogin(copy.connectPrompt);
+      }
+    } else if (ticket) {
+      // Explicit #rsi-launch= ticket always takes precedence over any existing cookie/inline bootstrap.
       const res = await fetch("/api/v2/browser-bootstrap", {
         method: "POST",
         credentials: "same-origin",
-        headers: { "x-rsi-csrf": "1" },
+        headers: {
+          "x-rsi-csrf": "1",
+          "x-rsi-launch-ticket": ticket,
+        },
       });
       if (res.ok) {
-        await enterWorkbench(await res.json());
-        return;
+        const payload = await res.json().catch(() => null);
+        await enterWorkbench(payload);
+      } else if (res.status === 401) {
+        if (inlineBootstrap) {
+          recoveryEl.hidden = false;
+          reconnectBtn.hidden = true;
+        }
+        revealLogin(copy.connectPrompt, copy.launchExpired, inlineBootstrap ? continueBtn : receiptInput);
+      } else {
+        revealLogin(copy.signIn, copy.launchFailed(res.status));
       }
-      if (res.status !== 404) {
-        revealLogin(copy.signIn, res.status === 401 ? copy.noCookie : copy.loginFailed(res.status));
-        return;
-      }
-    }
-    if (await probeDocumentCookie()) {
-      location.replace("/");
-      return;
-    }
-    revealLogin(copy.signIn, copy.noCookie);
-  } catch (err) {
-    revealLogin(copy.signIn, String(err?.message ?? err));
-  }
-}
-
-receiptInput?.addEventListener("input", () => {
-  if (!receiptInput.hasAttribute("aria-invalid")) return;
-  receiptInput.removeAttribute("aria-invalid");
-  showError("");
-});
-
-loginForm?.addEventListener("submit", async ev => {
-  ev.preventDefault();
-  if (!receiptInput) return;
-  let credential;
-  try {
-    credential = parseReceipt(receiptInput.value);
-  } catch (err) {
-    receiptInput.setAttribute("aria-invalid", "true");
-    showError(String(err?.message ?? err));
-    receiptInput.focus();
-    return;
-  }
-  receiptInput.value = "";
-  loginPanel.disabled = true;
-  showError("");
-  showStatus(copy.authenticating);
-  try {
-    const headers = {
-      "x-rsi-csrf": "1",
-      authorization: `Bearer ${credential.token}`,
-    };
-    if (credential.deviceId) {
-      headers["x-rsi-expected-device"] = credential.deviceId;
-    }
-    const res = await fetch("/api/v2/login", {
-      method: "POST",
-      credentials: "same-origin",
-      headers,
-    });
-    if (!res.ok) {
-      throw new Error(
-        res.status === 401
-          ? copy.tokenRejected
-          : copy.loginFailed(res.status),
-      );
-    }
-    const payload = await res.json().catch(() => null);
-    await enterWorkbench(payload);
-  } catch (err) {
-    revealLogin(copy.signIn, String(err?.message ?? err));
-  }
-});
-
-try {
-  if (location.protocol === "https:") {
-    if (ticket) {
-      revealLogin(copy.signIn, copy.httpsReceipt);
     } else if (inlineBootstrap) {
       await enterWorkbench(inlineBootstrap);
+    } else if (desktopHello && (await desktopHello)?.reopen) {
+      await reconnect();
     } else {
       revealLogin(copy.connectPrompt);
     }
-  } else if (ticket) {
-    // Explicit #rsi-launch= ticket always takes precedence over any existing cookie/inline bootstrap.
-    const res = await fetch("/api/v2/browser-bootstrap", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "x-rsi-csrf": "1",
-        "x-rsi-launch-ticket": ticket,
-      },
-    });
-    if (res.ok) {
-      const payload = await res.json().catch(() => null);
-      await enterWorkbench(payload);
-    } else if (res.status === 401) {
-      if (inlineBootstrap) {
-        recoveryEl.hidden = false;
-        reconnectBtn.hidden = true;
-      }
-      revealLogin(copy.connectPrompt, copy.launchExpired, inlineBootstrap ? continueBtn : receiptInput);
-    } else {
-      revealLogin(copy.signIn, copy.launchFailed(res.status));
-    }
-  } else if (inlineBootstrap) {
-    await enterWorkbench(inlineBootstrap);
-  } else if (desktopHello && (await desktopHello)?.reopen) {
-    await reconnect();
-  } else {
-    revealLogin(copy.connectPrompt);
+  } catch (error) {
+    revealLogin(copy.unableReach, String(error?.message ?? error));
   }
-} catch (error) {
-  revealLogin(copy.unableReach, String(error?.message ?? error));
 }
