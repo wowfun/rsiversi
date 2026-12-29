@@ -3,6 +3,7 @@ use rsi_meta::{FactoryIdentity, PluginId, ResolvedFactory};
 use rsi_meta_profile::{ProfileError, ProfileResolver};
 use sha2::{Digest, Sha256};
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -275,10 +276,10 @@ impl fmt::Debug for AgentContributionCatalog {
 }
 
 impl ProfileResolver for AgentContributionCatalog {
-    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
         self.factories
             .get(plugin)
-            .cloned()
+            .map(Cow::Borrowed)
             .ok_or_else(|| ProfileError::UnknownPlugin {
                 plugin: plugin.clone(),
             })

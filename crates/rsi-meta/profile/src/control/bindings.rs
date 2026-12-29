@@ -227,7 +227,7 @@ mod tests {
     #[derive(Debug)]
     struct Resolver;
     impl ProfileResolver for Resolver {
-        fn resolve(&self, _: &rsi_meta::PluginId) -> Result<ResolvedFactory> {
+        fn resolve(&self, _: &rsi_meta::PluginId) -> Result<std::borrow::Cow<'_, ResolvedFactory>> {
             unreachable!()
         }
     }

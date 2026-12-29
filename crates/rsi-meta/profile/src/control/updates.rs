@@ -51,9 +51,8 @@ impl ProfileInput {
             {
                 return Ok(());
             }
-            let (_, _, factory) = resolved.into_parts();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                factory.prepare(leaf.config()).map(drop)
+                resolved.implementation().prepare(leaf.config()).map(drop)
             }))
             .map_err(|_| ProfileError::Preparation {
                 instance: leaf.id().clone(),

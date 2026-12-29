@@ -104,7 +104,10 @@ fn contribution_catalog_resolves_only_exact_allowlisted_factories() {
     );
     let mut catalog = AgentContributionCatalog::new([expected.clone()]).unwrap();
 
-    let resolved = catalog.resolve(&"agent.allowed".into()).unwrap();
+    let std::borrow::Cow::Borrowed(resolved) = catalog.resolve(&"agent.allowed".into()).unwrap()
+    else {
+        panic!("catalog lookup copied a frozen registration");
+    };
     assert_eq!(resolved.identity(), expected.identity());
     assert!(matches!(
         catalog.resolve(&"agent.unknown".into()),

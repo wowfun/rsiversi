@@ -107,6 +107,55 @@ fn paths(root: &std::path::Path) -> HostPaths {
     .unwrap()
 }
 
+#[test]
+fn linked_preflight_rereads_files_and_defers_only_declared_missing_plugins() {
+    use rsi_meta::{PluginId, ResolvedFactory};
+    use std::collections::BTreeSet;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("profile.toml");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let factory = Arc::new(RecordConfig(seen.clone()));
+    let mut builder = HostBuilder::new(paths(temp.path()));
+    let mode = UpdateMode::Replayable;
+    builder
+        .register_linked("linked", "1", mode, factory.clone())
+        .unwrap();
+    builder
+        .register_factory(ResolvedFactory::native(
+            "native",
+            "a".repeat(64),
+            mode,
+            factory,
+        ))
+        .unwrap();
+    let input = builder
+        .build()
+        .unwrap()
+        .profile_input(rsi_host::ProfileProgram::from_file(&path))
+        .unwrap();
+    let deferred = BTreeSet::from([PluginId::from("staged")]);
+    let selected = std::cell::RefCell::new(Vec::new());
+    let check = |name| {
+        let source = format!(
+            "format = 1\n[[steps]]\nkind = 'plugin'\nid = 'leaf'\nplugin = '{name}'\nconfig = {{source = '{name}'}}\n"
+        );
+        std::fs::write(&path, source).unwrap();
+        input.preflight_linked(&deferred, |_, key| {
+            selected.borrow_mut().push(key.to_string());
+            true
+        })
+    };
+    check("linked").unwrap();
+    check("native").unwrap();
+    check("staged").unwrap();
+    assert!(
+        matches!(check("other"), Err(ProfileError::UnknownPlugin { plugin }) if plugin.as_str() == "other")
+    );
+    assert_eq!(selected.into_inner(), ["linked", "native"]);
+    assert_eq!(*seen.lock().unwrap(), [json!({"source": "linked"})]);
+}
+
 #[tokio::test]
 async fn host_maps_group_isolation_and_exposes_profile_control_without_root_mutation() {
     let temp = tempfile::tempdir().unwrap();

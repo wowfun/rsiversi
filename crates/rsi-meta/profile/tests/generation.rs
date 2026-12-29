@@ -8,6 +8,7 @@ use rsi_meta_profile::{
     ProfileInput, ProfileLimits, ProfileProgram, ProfileResolver,
 };
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 struct MissingResolver;
 
 impl ProfileResolver for MissingResolver {
-    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
         Err(rsi_meta_profile::ProfileError::UnknownPlugin {
             plugin: plugin.clone(),
         })
@@ -32,20 +33,20 @@ struct OneFactoryResolver {
 }
 
 impl ProfileResolver for OneFactoryResolver {
-    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
         if plugin.as_str() != "test.effect" {
             return Err(rsi_meta_profile::ProfileError::UnknownPlugin {
                 plugin: plugin.clone(),
             });
         }
-        Ok(ResolvedFactory::linked(
+        Ok(Cow::Owned(ResolvedFactory::linked(
             plugin.clone(),
             "1",
             UpdateMode::Replayable,
             Arc::new(EffectFactory {
                 live: Arc::clone(&self.live),
             }),
-        ))
+        )))
     }
 }
 
@@ -82,18 +83,18 @@ struct SingleResolver {
 }
 
 impl ProfileResolver for SingleResolver {
-    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
         if plugin.as_str() != self.plugin {
             return Err(rsi_meta_profile::ProfileError::UnknownPlugin {
                 plugin: plugin.clone(),
             });
         }
-        Ok(ResolvedFactory::linked(
+        Ok(Cow::Owned(ResolvedFactory::linked(
             plugin.clone(),
             "1",
             UpdateMode::Replayable,
             Arc::clone(&self.factory),
-        ))
+        )))
     }
 }
 
@@ -183,7 +184,7 @@ struct ActivationFailureResolver {
 }
 
 impl ProfileResolver for ActivationFailureResolver {
-    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
         let factory: Arc<dyn PluginFactory> = match plugin.as_str() {
             "test.effect" => Arc::new(EffectFactory {
                 live: Arc::clone(&self.live),
@@ -197,12 +198,12 @@ impl ProfileResolver for ActivationFailureResolver {
                 });
             }
         };
-        Ok(ResolvedFactory::linked(
+        Ok(Cow::Owned(ResolvedFactory::linked(
             plugin.clone(),
             "1",
             UpdateMode::Replayable,
             factory,
-        ))
+        )))
     }
 }
 
@@ -288,13 +289,13 @@ fn nominal_resolution_enters_each_enabled_group_once() {
     #[derive(Debug, Default)]
     struct Resolver(AtomicUsize);
     impl ProfileResolver for Resolver {
-        fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
-            Ok(ResolvedFactory::linked(
+        fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
+            Ok(Cow::Owned(ResolvedFactory::linked(
                 plugin.clone(),
                 "1",
                 UpdateMode::Replayable,
                 Arc::new(PendingFactory),
-            ))
+            )))
         }
         fn local_contract_type(&self, _: &str) -> rsi_meta_profile::Result<std::any::TypeId> {
             self.0.fetch_add(1, Ordering::SeqCst);

@@ -12,6 +12,7 @@ use rsi_meta_profile::{
 };
 use sha2::{Digest as _, Sha256};
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -110,13 +111,13 @@ impl ProfileResolver for FrozenCatalog {
         }
         Ok(())
     }
-    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+    fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
         let registration = self.factories.get(plugin).ok_or_else(|| {
             rsi_meta_profile::ProfileError::UnknownPlugin {
                 plugin: plugin.clone(),
             }
         })?;
-        Ok(registration.clone())
+        Ok(Cow::Borrowed(registration))
     }
 
     fn local_contract_type(&self, key: &str) -> rsi_meta_profile::Result<TypeId> {
@@ -376,7 +377,7 @@ impl Host {
                     error: error.into(),
                 })
             })?;
-            if let Err(error) = runtime.prepare(resolved, leaf.config().clone()) {
+            if let Err(error) = runtime.prepare(resolved.into_owned(), leaf.config().clone()) {
                 return Err(Box::new(LeafPreparationFailure {
                     instance_id: Some(leaf.id().as_str().to_owned()),
                     plugin_id: Some(leaf.plugin().as_str().to_owned()),
@@ -419,7 +420,7 @@ impl Host {
         plugin: &PluginId,
         config: ConfigValue,
     ) -> Result<()> {
-        drop(runtime.prepare(self.catalog.resolve(plugin)?, config)?);
+        drop(runtime.prepare(self.catalog.resolve(plugin)?.into_owned(), config)?);
         Ok(())
     }
 
@@ -466,7 +467,7 @@ impl Host {
                 identity: resolved.identity().clone(),
             });
             if let Some(runtime) = runtime {
-                drop(runtime.prepare(resolved, leaf.config().clone())?);
+                drop(runtime.prepare(resolved.into_owned(), leaf.config().clone())?);
             }
         }
         Ok(leaves)

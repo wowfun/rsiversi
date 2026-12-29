@@ -9,6 +9,7 @@ use rsi_meta_profile::{
     WatcherHealth,
 };
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -238,21 +239,24 @@ impl ProfileResolver for Resolver {
         );
         Ok(())
     }
-    fn resolve(&self, plugin: &rsi_meta::PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+    fn resolve(
+        &self,
+        plugin: &rsi_meta::PluginId,
+    ) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
         if plugin.as_str() == "supply" {
-            return Ok(ResolvedFactory::linked(
+            return Ok(Cow::Owned(ResolvedFactory::linked(
                 plugin.clone(),
                 "test",
                 self.mode,
                 Arc::new(SupplyFactory),
-            ));
+            )));
         }
         if plugin.as_str() != "probe" {
             return Err(rsi_meta_profile::ProfileError::UnknownPlugin {
                 plugin: plugin.clone(),
             });
         }
-        Ok(ResolvedFactory::linked(
+        Ok(Cow::Owned(ResolvedFactory::linked(
             plugin.clone(),
             "test",
             self.mode,
@@ -262,7 +266,7 @@ impl ProfileResolver for Resolver {
                 prepare_calls: Arc::clone(&self.prepare_calls),
                 cleanup_gate: self.cleanup_gate.clone(),
             }),
-        ))
+        )))
     }
 
     fn local_contract_type(&self, key: &str) -> rsi_meta_profile::Result<std::any::TypeId> {
@@ -473,13 +477,13 @@ async fn live_and_rollback_preparation_leave_the_executor_available() {
         fn resolve(
             &self,
             plugin: &rsi_meta::PluginId,
-        ) -> rsi_meta_profile::Result<ResolvedFactory> {
-            Ok(ResolvedFactory::linked(
+        ) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
+            Ok(Cow::Owned(ResolvedFactory::linked(
                 plugin.clone(),
                 "gate",
                 UpdateMode::Replayable,
                 self.0.clone(),
-            ))
+            )))
         }
     }
     let temp = tempfile::tempdir().unwrap();
@@ -637,7 +641,7 @@ async fn recovery_after_failed_compensation_retains_actual_positions_and_new_bin
         fn resolve(
             &self,
             plugin: &rsi_meta::PluginId,
-        ) -> rsi_meta_profile::Result<ResolvedFactory> {
+        ) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
             self.0.resolve(plugin)
         }
         fn local_contract_type(&self, key: &str) -> rsi_meta_profile::Result<std::any::TypeId> {
@@ -1851,7 +1855,10 @@ fn control_object_is_send_sync() {
 #[derive(Debug)]
 struct PanickingSuccessor;
 impl ProfileResolver for PanickingSuccessor {
-    fn resolve(&self, _: &rsi_meta::PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
+    fn resolve(
+        &self,
+        _: &rsi_meta::PluginId,
+    ) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
         unreachable!("empty profile")
     }
     fn validate_successor(&self, _: &dyn ProfileResolver) -> rsi_meta_profile::Result<()> {

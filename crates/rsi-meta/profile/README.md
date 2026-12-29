@@ -291,7 +291,9 @@ and configuration errors before opening their native staging owner. It checks
 the complete program and its final limits before visiting enabled leaves in
 order. It resolves every non-deferred identity and prepares only linked leaves
 selected by the caller's instance/plugin predicate. This check borrows entries
-without constructing an activation candidate or computing its source digest.
+and frozen factory registrations without constructing an activation candidate
+or computing its source digest. A resolver can also supply an owned registration.
+Activation retains its own resolved factories for the generation.
 Native sources still have to agree across repeated includes. Ordinary optional leaf
 preparation belongs to Profile convergence, where its failure remains local.
 Preflight contains preparation

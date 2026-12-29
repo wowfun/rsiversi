@@ -99,6 +99,11 @@ impl ResolvedFactory {
         self.update_mode
     }
 
+    /// Borrows the executable for trusted resolver-side inspection or preflight.
+    pub fn implementation(&self) -> &dyn PluginFactory {
+        self.implementation.as_ref()
+    }
+
     /// Consumes the resolved value for trusted resolver-side implementation wrapping.
     /// This does not execute code, validate provenance, or confer Runtime authority.
     pub fn into_parts(self) -> (FactoryIdentity, UpdateMode, Arc<dyn PluginFactory>) {

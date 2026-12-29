@@ -9,6 +9,7 @@ use rsi_meta_profile::{
     ProfileProgram, ProfileResolver,
 };
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{
     Arc, Mutex,
@@ -101,13 +102,16 @@ impl PluginFactory for Factory {
 #[derive(Debug)]
 struct Resolver(Arc<Factory>);
 impl ProfileResolver for Resolver {
-    fn resolve(&self, plugin: &rsi_meta::PluginId) -> rsi_meta_profile::Result<ResolvedFactory> {
-        Ok(ResolvedFactory::linked(
+    fn resolve(
+        &self,
+        plugin: &rsi_meta::PluginId,
+    ) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
+        Ok(Cow::Owned(ResolvedFactory::linked(
             plugin.clone(),
             "one",
             UpdateMode::Replayable,
             self.0.clone(),
-        ))
+        )))
     }
     fn local_contract_type(&self, _: &str) -> rsi_meta_profile::Result<TypeId> {
         Ok(TypeId::of::<Counter>())

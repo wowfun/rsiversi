@@ -38,6 +38,7 @@ use rsi_meta::{
     MetaError, PendingReport, PluginFactory, PluginId, PreparedActivation, PreparedPlugin,
     ResolvedFactory, Runtime, UpdateMode,
 };
+use std::borrow::Cow;
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::fmt;
@@ -67,7 +68,9 @@ fn automatic_reload_backoff(consecutive_failures: u32) -> Duration {
 /// Frozen Host resolver used by Profile preflight and group isolation.
 pub trait ProfileResolver: Send + Sync + fmt::Debug + 'static {
     /// Resolves one catalog key to immutable executable provenance.
-    fn resolve(&self, plugin: &PluginId) -> Result<ResolvedFactory>;
+    /// Frozen catalogs lend their registrations. A resolver that constructs
+    /// a registration on demand can return an owned value.
+    fn resolve(&self, plugin: &PluginId) -> Result<Cow<'_, ResolvedFactory>>;
 
     /// Verifies that a successor preserves every registered nominal Local/event marker.
     /// Resolvers must opt in with a complete check; ordinary reload needs no successor.
@@ -504,7 +507,7 @@ impl ProfileGenerationPlan {
         let factories = candidate
             .leaves()
             .iter()
-            .map(|leaf| resolver.resolve(leaf.plugin()))
+            .map(|leaf| resolver.resolve(leaf.plugin()).map(Cow::into_owned))
             .collect::<Result<_>>()?;
         Ok(Self {
             candidate,
@@ -1879,7 +1882,7 @@ fn resolve_target(
         .into_iter()
         .map(|leaf| {
             Ok(Arc::new(ResolvedLeaf {
-                factory: resolver.resolve(leaf.plugin())?,
+                factory: resolver.resolve(leaf.plugin())?.into_owned(),
                 candidate: leaf,
             }))
         })
@@ -2151,7 +2154,7 @@ mod tests {
             dropped: Arc<AtomicBool>,
         }
         impl ProfileResolver for InspectOnDrop {
-            fn resolve(&self, _: &PluginId) -> Result<ResolvedFactory> {
+            fn resolve(&self, _: &PluginId) -> Result<Cow<'_, ResolvedFactory>> {
                 unreachable!("empty profile")
             }
         }
@@ -2218,13 +2221,13 @@ mod tests {
             }
         }
         impl ProfileResolver for Probe {
-            fn resolve(&self, _: &PluginId) -> Result<ResolvedFactory> {
-                Ok(ResolvedFactory::linked(
+            fn resolve(&self, _: &PluginId) -> Result<Cow<'_, ResolvedFactory>> {
+                Ok(Cow::Owned(ResolvedFactory::linked(
                     "probe",
                     "1",
                     UpdateMode::Replayable,
                     Arc::new(Probe),
-                ))
+                )))
             }
         }
         let input = |fail| {
@@ -2306,7 +2309,7 @@ mod tests {
         #[derive(Debug)]
         struct EmptyResolver;
         impl ProfileResolver for EmptyResolver {
-            fn resolve(&self, _: &PluginId) -> Result<ResolvedFactory> {
+            fn resolve(&self, _: &PluginId) -> Result<Cow<'_, ResolvedFactory>> {
                 panic!("empty Profile has no factories")
             }
         }
