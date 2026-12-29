@@ -20,6 +20,10 @@ submission, an event or a write. The domain's aggregate limit still applies.
 Retaining a table snapshot across writes
 requires copying that table's key map on its next mutation; values remain shared.
 Iteration and `TableSnapshot::get` borrow from that stable snapshot.
+`TableSnapshot::shared_entries` lets a consumer keep individual records
+after dropping the table view. `Table::put` and a batch's `Table::put_change`
+accept an owned value or the same immutable record the consumer plans to publish.
+Only a successful commit makes that record current.
 The typed table's `snapshot_and_subscribe` returns the Domain's existing
 handle-local revision with its table and change receiver. All three
 describe one publication boundary. The revision covers the entire Domain.

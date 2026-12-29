@@ -3,7 +3,7 @@ use super::{
     SessionId, StoredMetadata, WorkspaceAccount, WorkspaceId, storage_error,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,15 +55,15 @@ pub(super) fn load_document(domain: &Domain) -> Result<Document> {
         revision: revision.map_or(0, |value| value.revision),
         ..Document::default()
     };
-    for (key, value) in records.entries() {
+    for (key, value) in records.shared_entries() {
         let key = SessionId::new(key)
             .map_err(|_| ApiError::Invalid("invalid metadata identity".into()))?;
-        document.records.insert(key, value.clone());
+        document.records.insert(key, value);
     }
-    for (key, value) in orders.entries() {
+    for (key, value) in orders.shared_entries() {
         let key = WorkspaceId::parse(key)
             .map_err(|_| ApiError::Invalid("invalid account identity".into()))?;
-        document.workspace_orders.insert(key, value.clone());
+        document.workspace_orders.insert(key, value);
     }
     document.validate()?;
     Ok(document)
@@ -74,8 +74,8 @@ pub(super) fn load_document(domain: &Domain) -> Result<Document> {
 pub(super) struct DocumentChange {
     pub revision: u64,
     pub counts: Counts,
-    pub records: Vec<(SessionId, Option<StoredMetadata>)>,
-    pub orders: Vec<(WorkspaceId, Option<WorkspaceAccount>)>,
+    pub records: Vec<(SessionId, Option<Arc<StoredMetadata>>)>,
+    pub orders: Vec<(WorkspaceId, Option<Arc<WorkspaceAccount>>)>,
 }
 
 impl DocumentChange {

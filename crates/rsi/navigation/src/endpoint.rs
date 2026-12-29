@@ -183,12 +183,10 @@ pub(super) fn register(
     let archive_workspace_owner = owner.clone();
     let archive_workspace = registrar.register(
         NavigationOperation::ArchiveWorkspace.spec(),
-        json_handler(
-            move |context, request: ArchiveWorkspaceRequest| {
-                let owner = archive_workspace_owner.clone();
-                async move { owner.archive_workspace(context.origin, request)?.await }
-            },
-        ),
+        json_handler(move |context, request: ArchiveWorkspaceRequest| {
+            let owner = archive_workspace_owner.clone();
+            async move { owner.archive_workspace(context.origin, request)?.await }
+        }),
     )?;
     let reorder_owner = owner.clone();
     let reorder = registrar.register(

@@ -20,8 +20,10 @@ the anchor ineligible without writing the account.
 Self moves and already-positioned moves preserve the metadata revision. A
 replacement registration at the same directory starts empty. Explicit attachment
 removes the selected Session from a former registration in the same transaction.
-Reordering changes only the selected account. Enrollment checks other accounts
-only for the identity being attached.
+Reordering changes only the selected account. Enrollment looks up only
+the batch's Session IDs in an existing membership index. If no reader
+has built the index, a single pass over the accounts finds the prior
+memberships for the whole batch.
 Discovery intersects the account with the caller's visible Store identities.
 Sidebar pages, pins, complete manual order and exact summaries admit selected
 identities in bounded Store batches. Each batch observes protection and first-Turn
@@ -29,6 +31,9 @@ state together. The reader holds all granted protection leases through publicati
 The complete order seed supplies the caller-visible position in each account.
 The membership index shares each registration's immutable Workspace ID
 with the account and stores each Session's rank within that account.
+Readers of successive metadata revisions can share the same membership
+index until an account changes. The next membership read builds the
+new index while older readers keep their original ranks.
 Exact summaries carry the same current registration in requested order. Both
 join by registration identity, execution location and explicit membership. With no enrolled Session
 in the metadata revision, pages, pins, seeds and summaries skip the registration
@@ -49,7 +54,10 @@ them. A claim left by a crash is never replayed. Older domain versions are
 rejected before decoding any row.
 
 The Navigation writer commits membership and order changes before publication.
-It retains at most 8,192 workspace Session references.
+The Session and Workspace indexes retain the Domain's immutable metadata
+and account records. Retaining a reader across an edit preserves the
+previous revision. The writer replaces only the changed records.
+Navigation retains at most 8,192 Workspace Session references.
 A newly registered Workspace has no account row until its first member is
 attached. Removing its last member retains the Workspace's latest account
 change time and an empty list. That record contains no removed Session ID.

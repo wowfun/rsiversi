@@ -31,10 +31,10 @@ pub(crate) struct PendingRecord {
 }
 
 impl PendingRecord {
-    pub(crate) fn new<T: Serialize + Send + Sync + 'static>(value: T) -> Result<Self> {
-        let encoded = EncodedValue::encode(&value)?;
+    pub(crate) fn new<T: Serialize + Send + Sync + 'static>(value: Arc<T>) -> Result<Self> {
+        let encoded = EncodedValue::encode(value.as_ref())?;
         let record = Record {
-            value: Arc::new(value),
+            value,
             encoded_len: encoded.encoded_len(),
         };
         Ok(Self { record, encoded })
@@ -271,6 +271,12 @@ pub struct Change {
 impl Change {
     /// Constructs a replacement while encoding the trusted value once.
     pub fn put<T: Serialize + Send + Sync + 'static>(address: Address, value: T) -> Result<Self> {
+        Self::put_shared(address, Arc::new(value))
+    }
+    pub(crate) fn put_shared<T: Serialize + Send + Sync + 'static>(
+        address: Address,
+        value: Arc<T>,
+    ) -> Result<Self> {
         Ok(Self {
             address,
             value: Some(PendingRecord::new(value)?),

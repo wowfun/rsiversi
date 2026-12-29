@@ -43,21 +43,21 @@ pub struct WorkspaceConfig {
     pub backend: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, derive(Clone, schemars::JsonSchema))]
 struct DurableWorkspaceRecord {
     order: u64,
     #[serde(deserialize_with = "deserialize_record")]
-    record: Arc<WorkspaceRecord>,
+    record: WorkspaceRecord,
 }
 
 fn deserialize_record<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Arc<WorkspaceRecord>, D::Error> {
+) -> std::result::Result<WorkspaceRecord, D::Error> {
     let record = WorkspaceRecord::deserialize(deserializer)?;
     record.validate().map_err(serde::de::Error::custom)?;
-    Ok(Arc::new(record))
+    Ok(record)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -74,8 +74,8 @@ struct Allocation {
 #[derive(Debug, Default)]
 struct RegistryData {
     allocation: Allocation,
-    by_order: BTreeMap<u64, Arc<WorkspaceRecord>>,
-    by_id: BTreeMap<WorkspaceId, DurableWorkspaceRecord>,
+    by_order: BTreeMap<u64, Arc<DurableWorkspaceRecord>>,
+    by_id: BTreeMap<WorkspaceId, Arc<DurableWorkspaceRecord>>,
     coordinates: BTreeMap<WorkspaceKey, u64>,
 }
 
@@ -85,15 +85,15 @@ impl RegistryData {
     }
 
     fn default_record(&self) -> Option<WorkspaceRecord> {
-        let record = self.by_order.get(&self.allocation.default_order?)?;
-        Some(record.as_ref().clone())
+        let registration = self.by_order.get(&self.allocation.default_order?)?;
+        Some(registration.record.clone())
     }
 
     // On load, both identity and position must be vacant.
-    fn index(&mut self, registration: DurableWorkspaceRecord) -> bool {
+    fn index(&mut self, registration: Arc<DurableWorkspaceRecord>) -> bool {
         let order = self
             .by_order
-            .insert(registration.order, Arc::clone(&registration.record));
+            .insert(registration.order, Arc::clone(&registration));
         let id = self
             .by_id
             .insert(registration.record.id.clone(), registration);
@@ -103,14 +103,14 @@ impl RegistryData {
     fn registration(&self, id: &WorkspaceId) -> Result<(u64, &WorkspaceRecord)> {
         self.by_id
             .get(id)
-            .map(|item| (item.order, item.record.as_ref()))
+            .map(|item| (item.order, &item.record))
             .ok_or_else(|| WorkspaceError::Unknown(id.clone()))
     }
 
     fn at(&self, key: &WorkspaceKey) -> Option<&WorkspaceRecord> {
         self.coordinates
             .get(key)
-            .map(|order| self.by_order[order].as_ref())
+            .map(|order| &self.by_order[order].record)
     }
 }
 
@@ -210,7 +210,7 @@ impl WorkspaceRegistry for Service {
         let mut registrations = state.by_id.values();
         let visible = std::iter::from_fn(|| {
             loop {
-                let record = registrations.next()?.record.as_ref();
+                let record = &registrations.next()?.record;
                 match permissions.permits(record.coordinates.location()) {
                     Ok(true) => return Some(record),
                     Ok(false) => {}
@@ -254,10 +254,11 @@ impl WorkspaceRegistry for Service {
         let mut remaining = MAXIMUM_WORKSPACES_PER_PAGE;
         let mut last = start;
         let mut next = None;
-        for (order, record) in state
+        for (order, registration) in state
             .by_order
             .range((std::ops::Bound::Excluded(start), std::ops::Bound::Unbounded))
         {
+            let record = &registration.record;
             if !permissions.permits(record.coordinates.location())? {
                 continue;
             }
@@ -266,7 +267,7 @@ impl WorkspaceRegistry for Service {
                 break;
             }
             remaining -= record.extra_paths.len() + 1;
-            records.push(record.as_ref().clone());
+            records.push(record.clone());
             last = *order;
         }
         Ok(WorkspacePage { records, next })
@@ -584,7 +585,7 @@ fn load_registry(domain: &Domain) -> Result<RegistryData> {
         allocation: allocation.as_ref().clone(),
         ..RegistryData::default()
     };
-    for (key, durable) in snapshot.entries() {
+    for (key, durable) in snapshot.shared_entries() {
         let record = &durable.record;
         if durable.order == 0
             || durable.order > high_water
@@ -603,7 +604,7 @@ fn load_registry(domain: &Domain) -> Result<RegistryData> {
                 "workspace record identity or path is inconsistent".into(),
             ));
         }
-        if !state.index(durable.clone()) {
+        if !state.index(durable) {
             return Err(WorkspaceError::Corrupt(
                 "workspace order or identity is duplicated".into(),
             ));
@@ -723,10 +724,10 @@ impl Service {
             return Ok(record);
         }
         drop(state);
-        let value = DurableWorkspaceRecord {
+        let value = Arc::new(DurableWorkspaceRecord {
             order,
-            record: Arc::new(record.clone()),
-        };
+            record: record.clone(),
+        });
         let domain = self.domain.clone();
         let state = self.state.clone();
         let revision = self.revision.clone();
@@ -864,10 +865,10 @@ impl Service {
             display_order: Arc::new(display_order),
         };
         drop(state);
-        let durable = DurableWorkspaceRecord {
+        let durable = Arc::new(DurableWorkspaceRecord {
             order,
-            record: Arc::new(record.clone()),
-        };
+            record: record.clone(),
+        });
         let domain = self.domain.clone();
         let state = Arc::clone(&self.state);
         let revision = self.revision.clone();
@@ -1015,7 +1016,7 @@ fn visible_order(
 ) -> Result<WorkspaceDisplayOrder> {
     let mut ids = Vec::with_capacity(positions.len());
     for position in positions {
-        let record = &state.by_order[position];
+        let record = &state.by_order[position].record;
         if permissions.permits(record.coordinates.location())? {
             ids.push(record.id.clone());
         }
@@ -1123,7 +1124,7 @@ rsi_persistence_testkit::payload_contract!(
     {
         let mut sample = DurableWorkspaceRecord {
             order: 3,
-            record: Arc::new(WorkspaceRecord {
+            record: WorkspaceRecord {
                 id: rsi_workspace_protocol::WorkspaceId::from_bytes([2; 32]),
                 coordinates: rsi_workspace_protocol::ExecutionCoordinates::new(
                     rsi_workspace_protocol::ExecutionLocation::Local,
@@ -1135,12 +1136,11 @@ rsi_persistence_testkit::payload_contract!(
                 name: Some(rsi_workspace_protocol::WorkspaceName::parse("fixture 中🦀").unwrap()),
                 created_at_ms: Some(123_456),
                 renamed_at_ms: Some(123_789),
-            }),
+            },
         };
         let single = sample.clone();
-        let record = Arc::make_mut(&mut sample.record);
-        record.extra_paths = vec!["/other".into(), "/資料".into()];
-        record.environment_revision = 3;
+        sample.record.extra_paths = vec!["/other".into(), "/資料".into()];
+        sample.record.environment_revision = 3;
         vec![single, sample]
     },
     reject_prior_payload

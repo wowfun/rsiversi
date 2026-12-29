@@ -427,9 +427,13 @@ async fn snapshots_share_values_and_lagged_subscribers_resnapshot_without_a_gap(
     let fixture = Fixture::new().await;
     let domain = fixture.open().await;
     let table = domain.table::<Value>("rows").unwrap();
-    table.put("one", json!(0)).await.unwrap();
+    let mut original = Arc::new(json!(0));
+    table.put("one", original.clone()).await.unwrap();
     let stable = table.snapshot().unwrap();
     let shared = table.get("one").unwrap().unwrap();
+    assert!(Arc::ptr_eq(&original, &shared));
+    *Arc::make_mut(&mut original) = json!(42);
+    assert_eq!(shared.as_ref(), &json!(0));
     let owners = Arc::strong_count(&shared);
     let entry = stable.entries().next().unwrap().1;
     assert!(std::ptr::eq(stable.get("one").unwrap(), entry));
@@ -527,13 +531,14 @@ async fn global_null_and_multi_table_batch_are_visible_together() {
     let domain = fixture.facility.open(spec(), schema).await.unwrap();
     let rows = domain.table::<u64>("rows").unwrap();
     let labels = domain.table::<String>("labels").unwrap();
+    let label = Arc::new(String::from("label"));
     let global = domain.global::<Option<u64>>().unwrap();
     assert!(global.get().unwrap().is_none());
     let (_, mut events) = domain.snapshot_and_subscribe().unwrap();
     domain
         .batch(vec![
             rows.put_change("../中", 7).unwrap(),
-            labels.put_change("", "label".into()).unwrap(),
+            labels.put_change("", label.clone()).unwrap(),
             global.change(None).unwrap(),
         ])
         .await
@@ -543,11 +548,18 @@ async fn global_null_and_multi_table_batch_are_visible_together() {
     assert_eq!(events.try_recv().unwrap().revision, revision);
     assert_eq!(*rows.get("../中").unwrap().unwrap(), 7);
     assert_eq!(labels.get("").unwrap().unwrap().as_str(), "label");
+    let view = labels.snapshot().unwrap();
+    let (key, value) = view.shared_entries().next().unwrap();
+    assert_eq!(key, "");
+    assert!(Arc::ptr_eq(&label, &value));
+    assert!(std::ptr::eq(view.get("").unwrap(), value.as_ref()));
+    drop(view);
     assert_eq!(*global.get().unwrap().unwrap(), None);
     let published = global.set(None).await.unwrap();
     assert!(Arc::ptr_eq(&published, &global.get().unwrap().unwrap()));
 
     domain.close().await;
+    assert_eq!(value.as_str(), "label");
     let reopened = fixture
         .facility
         .open(

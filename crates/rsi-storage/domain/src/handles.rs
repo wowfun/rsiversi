@@ -69,13 +69,13 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
             marker: PhantomData,
         }
     }
-    /// Encodes and replaces a record through the domain's single queue.
-    pub async fn put(&self, key: &str, value: T) -> Result<()> {
+    /// Replaces a record through the queue, sharing a supplied immutable value.
+    pub async fn put(&self, key: &str, value: impl Into<Arc<T>>) -> Result<()> {
         let admission = self.domain.authority.admit().await?;
         self.domain
             .authority
             .submit(
-                Operation::Changes(vec![Change::put(self.address.with_key(key)?, value)?]),
+                Operation::Changes(vec![self.put_change(key, value)?]),
                 admission,
             )
             .await?;
@@ -120,7 +120,7 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
         let operation = Operation::Update(
             self.address.with_key(key)?,
             Box::new(move |current: &Record| {
-                PendingRecord::new(transform(current.declared_value())?)
+                PendingRecord::new(Arc::new(transform(current.declared_value())?))
             }),
         );
         self.domain
@@ -131,9 +131,9 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
             .expect("update returns its committed record")
             .get()
     }
-    /// Creates a typed change for a multi-table atomic batch.
-    pub fn put_change(&self, key: &str, value: T) -> Result<Change> {
-        Change::put(self.address.with_key(key)?, value)
+    /// Creates a typed batch change, sharing a supplied immutable record.
+    pub fn put_change(&self, key: &str, value: impl Into<Arc<T>>) -> Result<Change> {
+        Change::put_shared(self.address.with_key(key)?, value.into())
     }
     /// Creates a deletion for a multi-table atomic batch.
     pub fn delete_change(&self, key: &str) -> Result<Change> {
@@ -176,6 +176,15 @@ impl<T: Send + Sync + 'static> TableSnapshot<T> {
             .iter()
             .map(|(key, record)| (key.as_str(), record.declared_value()))
     }
+    /// Shares individual values without retaining the table's key map.
+    ///
+    /// # Panics
+    /// Panics if an internal record does not match its declared table codec.
+    pub fn shared_entries(&self) -> impl Iterator<Item = (&str, Arc<T>)> {
+        self.records
+            .iter()
+            .map(|(key, record)| (key.as_str(), record.get().expect("declared table codec")))
+    }
     /// Stable key iteration without constructing typed value handles.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.records.keys().map(String::as_str)
@@ -215,13 +224,14 @@ impl<T: Serialize + Send + Sync + 'static> Global<T> {
     /// the shared committed value for publishing an associated consumer cache.
     pub async fn set(&self, value: T) -> Result<Arc<T>> {
         let admission = self.domain.authority.admit().await?;
-        self.publish(PendingRecord::new(value)?, admission).await
+        self.publish(PendingRecord::new(Arc::new(value))?, admission)
+            .await
     }
     /// Returns `None` without submitting a write when the encoded value exceeds
     /// the caller's limit. The domain's own record and byte limits still apply.
     pub async fn set_if_fits(&self, value: T, maximum_bytes: usize) -> Result<Option<Arc<T>>> {
         let admission = self.domain.authority.admit().await?;
-        let pending = PendingRecord::new(value)?;
+        let pending = PendingRecord::new(Arc::new(value))?;
         if pending.record.encoded_len > maximum_bytes {
             return Ok(None);
         }

@@ -140,16 +140,17 @@ async fn one_metadata_edit_commits_two_records_and_preserves_old_snapshots() {
             )
             .unwrap();
     }
-    fixture.seed_document(&document).await;
-    owner.state.lock().unwrap().document = Arc::new(document);
-    let before = owner.document();
-    let old_row = fixture
-        .domain
-        .table::<StoredMetadata>("metadata")
-        .unwrap()
-        .get(untouched.as_str())
-        .unwrap()
+    let workspace = WorkspaceId::from_bytes([7; 32]);
+    document
+        .edit_order(&workspace, vec![changed.clone(), untouched.clone()])
         .unwrap();
+    fixture.seed_document(&document).await;
+    owner.state.lock().unwrap().document = Arc::new(load_document(&fixture.domain).unwrap());
+    let before = owner.document();
+    let old_position = before.account_member(&untouched).unwrap();
+    let records = fixture.domain.table::<StoredMetadata>("metadata").unwrap();
+    let old_row = records.get(untouched.as_str()).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&before.records[&untouched], &old_row));
     fixture
         .backend
         .state
@@ -174,18 +175,23 @@ async fn one_metadata_edit_commits_two_records_and_preserves_old_snapshots() {
         before.records[&changed].title.as_deref(),
         Some(changed.as_str())
     );
-    assert_eq!(
-        owner.document().records[&changed].title.as_deref(),
-        Some("updated")
-    );
-    let new_row = fixture
-        .domain
-        .table::<StoredMetadata>("metadata")
-        .unwrap()
-        .get(untouched.as_str())
-        .unwrap()
-        .unwrap();
+    let updated = owner.document();
+    assert_eq!(updated.records[&changed].title.as_deref(), Some("updated"));
+    assert!(std::ptr::eq(
+        old_position,
+        updated.account_member(&untouched).unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        &before.workspace_orders[&workspace],
+        &updated.workspace_orders[&workspace]
+    ));
+    assert!(Arc::ptr_eq(
+        &updated.records[&changed],
+        &records.get(changed.as_str()).unwrap().unwrap()
+    ));
+    let new_row = records.get(untouched.as_str()).unwrap().unwrap();
     assert!(Arc::ptr_eq(&old_row, &new_row));
+    assert!(Arc::ptr_eq(&updated.records[&untouched], &new_row));
     {
         let writes = fixture.backend.state.last_write.lock().unwrap();
         assert_eq!(writes.len(), 2);
@@ -260,7 +266,7 @@ async fn navigation_reopens_full_membership_within_the_domain_byte_limit() {
                     let id = SessionId::new(format!("{:0231}", group * 128 + n)).unwrap();
                     changes.push(
                         records
-                            .put_change(id.as_str(), metadata.clone().into())
+                            .put_change(id.as_str(), stored(metadata.clone()))
                             .unwrap(),
                     );
                     members.push(id);
@@ -269,10 +275,10 @@ async fn navigation_reopens_full_membership_within_the_domain_byte_limit() {
                     orders
                         .put_change(
                             &format!("{group:064}"),
-                            WorkspaceAccount {
+                            Arc::new(WorkspaceAccount {
                                 updated_at_ms: 1,
                                 members,
-                            },
+                            }),
                         )
                         .unwrap(),
                 );

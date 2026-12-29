@@ -48,22 +48,22 @@ pub const NAVIGATION_STORAGE_VERSION: u32 = 4;
 #[cfg_attr(test, derive(Serialize, Deserialize), serde(deny_unknown_fields))]
 struct Document {
     revision: u64,
-    records: BTreeMap<SessionId, StoredMetadata>,
+    records: BTreeMap<SessionId, Arc<StoredMetadata>>,
     #[cfg_attr(test, serde(default, skip_serializing_if = "BTreeMap::is_empty"))]
-    workspace_orders: BTreeMap<WorkspaceId, WorkspaceAccount>,
+    workspace_orders: BTreeMap<WorkspaceId, Arc<WorkspaceAccount>>,
     #[cfg_attr(test, serde(skip))]
     counts: Counts,
     #[cfg_attr(test, serde(skip))]
-    members: std::sync::OnceLock<std::collections::HashMap<SessionId, (WorkspaceId, usize)>>,
+    members: std::sync::OnceLock<Arc<std::collections::HashMap<SessionId, (WorkspaceId, usize)>>>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 struct WorkspaceAccount {
     updated_at_ms: u64,
     members: Vec<SessionId>,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 struct StoredMetadata {
@@ -199,7 +199,7 @@ impl Document {
         Ok(DocumentChange {
             revision,
             counts,
-            records: vec![(session.clone(), stored)],
+            records: vec![(session.clone(), stored.map(Arc::new))],
             orders: vec![],
         })
     }
@@ -233,11 +233,11 @@ impl Document {
             metadata.pinned = false;
             records.push((
                 session.clone(),
-                Some(StoredMetadata {
+                Some(Arc::new(StoredMetadata {
                     partition_revision: Some(revision),
                     title_attempt: previous.and_then(|row| row.title_attempt.clone()),
                     metadata,
-                }),
+                })),
             ));
         }
         if records.is_empty() {
@@ -568,7 +568,7 @@ impl Navigation {
             let metadata = document
                 .records
                 .get(&row.session_id)
-                .unwrap_or(&default_metadata);
+                .map_or(&default_metadata, Arc::as_ref);
             (!metadata.pinned && filter.matches_archive(metadata.archived)).then_some(Candidate {
                 id: &row.session_id,
                 metadata,

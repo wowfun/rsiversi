@@ -56,7 +56,7 @@ impl Document {
                         members.insert(id.clone(), (workspace.clone(), rank));
                     }
                 }
-                members
+                Arc::new(members)
             })
             .get(session)
     }
@@ -65,19 +65,44 @@ impl Document {
         self.account_member(session).map(|(workspace, _)| workspace)
     }
 
+    fn attachment_memberships(
+        &self,
+        batch: &[PendingAttach],
+    ) -> HashMap<SessionId, Option<WorkspaceId>> {
+        let mut membership: HashMap<_, _> = batch
+            .iter()
+            .map(|item| (item.session.clone(), None))
+            .collect();
+        if let Some(index) = self.members.get() {
+            for (session, former) in &mut membership {
+                *former = index.get(session).map(|(workspace, _)| workspace.clone());
+            }
+            return membership;
+        }
+        for (workspace, account) in &self.workspace_orders {
+            for session in &account.members {
+                if let Some(former) = membership.get_mut(session) {
+                    *former = Some(workspace.clone());
+                }
+            }
+        }
+        membership
+    }
+
     pub(super) fn validate_orders(&self) -> Result<usize> {
         let mut known = HashSet::new();
         for order in self.workspace_orders.values() {
+            if order.members.len() > 8192 - known.len() {
+                return Err(ApiError::Invalid(
+                    "at most 8192 workspace order references".into(),
+                ));
+            }
+            known.reserve(order.members.len());
             if order.updated_at_ms > rsi_workspace_protocol::MAXIMUM_WORKSPACE_TIMESTAMP_MS
                 || order.members.iter().any(|id| !known.insert(id))
             {
                 return Err(ApiError::Invalid(
                     "invalid Workspace Session account order".into(),
-                ));
-            }
-            if known.len() > 8192 {
-                return Err(ApiError::Invalid(
-                    "at most 8192 workspace order references".into(),
                 ));
             }
         }
@@ -136,7 +161,7 @@ impl DocumentChange {
         let previous = document.workspace_orders.get(&id);
         self.counts.order_members -= previous.map_or(0, |row| row.members.len());
         self.counts.order_members += account.as_ref().map_or(0, |row| row.members.len());
-        self.orders.push((id, account));
+        self.orders.push((id, account.map(Arc::new)));
     }
 }
 
@@ -265,18 +290,7 @@ impl Navigation {
 
     async fn commit_attaches(&self, batch: Vec<PendingAttach>) {
         let current = self.document();
-        let mut membership: HashMap<_, _> = batch
-            .iter()
-            .map(|item| (item.session.clone(), None))
-            .collect();
-        for (workspace, account) in &current.workspace_orders {
-            for session in &account.members {
-                if let Some(former) = membership.get_mut(session) {
-                    *former = Some(workspace.clone());
-                }
-            }
-        }
-
+        let mut membership = current.attachment_memberships(&batch);
         let mut registrations = HashMap::new();
         let mut orders: BTreeMap<WorkspaceId, VecDeque<SessionId>> = BTreeMap::new();
         let order = |id: &WorkspaceId| {

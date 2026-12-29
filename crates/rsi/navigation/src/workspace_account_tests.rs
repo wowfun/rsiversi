@@ -93,10 +93,10 @@ async fn seed_members(
     let mut document = Document::default();
     document.workspace_orders.insert(
         workspace.clone(),
-        WorkspaceAccount {
+        Arc::new(WorkspaceAccount {
             updated_at_ms: 1,
             members,
-        },
+        }),
     );
     document.validate().unwrap();
     domain.seed_document(&document).await;
@@ -161,10 +161,10 @@ async fn remount_discards_retired_accounts_and_preserves_registered_empty_clocks
     for id in [&live.id, &retired] {
         saved.workspace_orders.insert(
             id.clone(),
-            WorkspaceAccount {
+            Arc::new(WorkspaceAccount {
                 updated_at_ms: 9,
                 members: vec![],
-            },
+            }),
         );
     }
     saved.validate().unwrap();
@@ -406,11 +406,21 @@ async fn workspace_account_commit_failure_and_concurrent_moves_preserve_publishe
         .reject_write
         .store(false, std::sync::atomic::Ordering::SeqCst);
     // Disjoint moves commute; both must survive regardless of writer arrival order.
+    let before = owner.document();
+    assert_eq!(before.account_member(&id(1)).unwrap().1, 299);
     let (first, second) =
         tokio::join!(move_to(id(1), Some(id(300))), move_to(id(2), Some(id(299))));
     assert_eq!(first.unwrap(), WorkspaceMoveOutcome::Applied(row.clone()));
     assert_eq!(second.unwrap(), WorkspaceMoveOutcome::Applied(row));
-    assert_eq!(owner.document().revision, 2);
+    let moved = owner.document();
+    assert_eq!(moved.revision, 2);
+    assert_eq!(moved.account_member(&id(1)).unwrap().1, 0);
+    assert_eq!(before.account_member(&id(1)).unwrap().1, 299);
+    let orders = domain.domain.table::<WorkspaceAccount>("orders").unwrap();
+    assert!(Arc::ptr_eq(
+        &moved.workspace_orders[&workspace],
+        &orders.get(workspace.as_str()).unwrap().unwrap()
+    ));
     let mut expected = vec![id(1), id(300), id(2)];
     expected.extend((3..=299).rev().map(id));
     assert_eq!(account(&owner, &workspace).await, expected);
@@ -453,9 +463,11 @@ fn workspace_orders_preserve_membership_bounds_through_edits() {
                 .sum::<usize>()
         );
     }
-    let row = |members| WorkspaceAccount {
-        updated_at_ms: 42,
-        members,
+    let row = |members| {
+        Arc::new(WorkspaceAccount {
+            updated_at_ms: 42,
+            members,
+        })
     };
     document.workspace_orders = [(
         a.clone(),
@@ -474,10 +486,10 @@ fn workspace_orders_preserve_membership_bounds_through_edits() {
         .into(),
         [(
             a.clone(),
-            WorkspaceAccount {
+            Arc::new(WorkspaceAccount {
                 updated_at_ms: u64::MAX,
                 members: vec![],
-            },
+            }),
         )]
         .into(),
         [(
@@ -598,10 +610,10 @@ async fn registration_lookup_failure_stops_unpolled_account_groups() {
         append_member(&current, number, &format!("/group-{number}")).await;
         document.workspace_orders.insert(
             WorkspaceId::from_bytes([offset; 32]),
-            WorkspaceAccount {
+            Arc::new(WorkspaceAccount {
                 members: vec![SessionId::new(format!("row-{number}")).unwrap()],
                 updated_at_ms: 1,
-            },
+            }),
         );
     }
     document.validate().unwrap();
@@ -657,7 +669,7 @@ async fn concurrent_workspace_attachments_coalesce_commits_and_isolate_invalid_s
         ..Default::default()
     });
 
-    // Hold the Navigation writer so 5 valid attaches and 1 invalid sibling queue together.
+    // Queue five new members, a repeated attachment and one invalid sibling together.
     let held = current.writer.acquire().await.unwrap();
     let valid_ids: Vec<_> = (1..=5)
         .map(|n| SessionId::new(format!("row-{n:03}")).unwrap())
@@ -675,11 +687,17 @@ async fn concurrent_workspace_attachments_coalesce_commits_and_isolate_invalid_s
         );
         wait_for_pending_attaches(&current, index + 1).await;
     }
+    futs.push(
+        current
+            .attach_workspace_session(CallOrigin::Local, workspace.clone(), valid_ids[0].clone())
+            .unwrap(),
+    );
+    wait_for_pending_attaches(&current, 6).await;
     let bad_fut = current
         .attach_workspace_session(CallOrigin::Local, wrong_workspace, invalid_id.clone())
         .unwrap();
 
-    wait_for_pending_attaches(&current, 6).await;
+    wait_for_pending_attaches(&current, 7).await;
     drop(held);
 
     let (valid_results, bad_result) = tokio::join!(futures_util::future::join_all(futs), bad_fut);
@@ -693,7 +711,7 @@ async fn concurrent_workspace_attachments_coalesce_commits_and_isolate_invalid_s
     assert_eq!(
         domain.writes(),
         1,
-        "all 5 concurrent valid attaches must coalesce into one durable write"
+        "all concurrent valid attaches must coalesce into one durable write"
     );
     let reopened = load_document(&domain.domain).unwrap();
     assert!(!reopened.workspace_orders.contains_key(&former));

@@ -11,8 +11,9 @@ durable registration publication. Readers keep
 observing the previous committed snapshot while durable I/O is in flight. Once
 a mutation acquires the commit slot, a service-owned task completes durability
 and live publication even if the requesting future is dropped.
-The identity and insertion-order indexes share each immutable record
-with its Domain. The coordinate index points to the insertion position.
+The identity and insertion-order indexes share the Domain's immutable
+registration, including its insertion position. The coordinate index
+points to that position.
 A folder or name edit replaces both views together. Previously returned
 values keep their original contents.
 Retirement fences new access and drains the commit slot before withdrawing either

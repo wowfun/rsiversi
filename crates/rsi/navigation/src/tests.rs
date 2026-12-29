@@ -231,19 +231,17 @@ async fn archive_selection_includes_both_partitions_only_when_requested() {
         records: [
             (
                 SessionId::new("row-300").unwrap(),
-                SessionMetadata {
+                stored(SessionMetadata {
                     archived: true,
                     ..Default::default()
-                }
-                .into(),
+                }),
             ),
             (
                 SessionId::new("row-299").unwrap(),
-                SessionMetadata {
+                stored(SessionMetadata {
                     pinned: true,
                     ..Default::default()
-                }
-                .into(),
+                }),
             ),
         ]
         .into(),
@@ -688,14 +686,14 @@ fn account_document(workspace: WorkspaceId, enrolled: bool) -> Document {
     let mut document = Document::default();
     document.workspace_orders.insert(
         workspace,
-        WorkspaceAccount {
+        Arc::new(WorkspaceAccount {
             members: if enrolled {
                 vec![SessionId::new("row-300").unwrap()]
             } else {
                 vec![]
             },
             updated_at_ms: 1,
-        },
+        }),
     );
     document.validate().unwrap();
     document
@@ -735,12 +733,13 @@ async fn check_membership_lookups(enrolled: bool) {
         let mut state = owner.state.lock().unwrap();
         let document = Arc::make_mut(&mut state.document);
         for session in &sessions {
-            document
-                .records
-                .entry(session.clone())
-                .or_default()
-                .metadata
-                .pinned = true;
+            document.records.insert(
+                session.clone(),
+                stored(SessionMetadata {
+                    pinned: true,
+                    ..Default::default()
+                }),
+            );
         }
         document.validate().unwrap();
     }
@@ -1127,11 +1126,10 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
         revision: 1,
         records: [(
             SessionId::new("row-065").unwrap(),
-            SessionMetadata {
+            stored(SessionMetadata {
                 pinned: true,
                 ..Default::default()
-            }
-            .into(),
+            }),
         )]
         .into(),
         ..Document::default()
@@ -1229,12 +1227,7 @@ fn metadata_bounds_reject_durable_and_external_oversize_or_control_titles() {
         );
     }
     let records = (0..8193)
-        .map(|id| {
-            (
-                SessionId::new(format!("row-{id}")).unwrap(),
-                StoredMetadata::default(),
-            )
-        })
+        .map(|id| (SessionId::new(format!("row-{id}")).unwrap(), Arc::default()))
         .collect();
     assert!(
         Document {
@@ -1256,7 +1249,7 @@ async fn pins_without_authorizable_headers_are_hidden_and_metadata_is_retained()
         pinned: true,
     };
     let records = ["row-001", "row-300", "gone"]
-        .map(|id| (SessionId::new(id).unwrap(), metadata.clone().into()))
+        .map(|id| (SessionId::new(id).unwrap(), stored(metadata.clone())))
         .into();
     owner.state.lock().unwrap().document = Arc::new(Document {
         counts: Counts {
@@ -1347,21 +1340,19 @@ fn legacy_metadata_and_pin_capacity_have_explicit_durable_semantics() {
     for id in 0..64 {
         document.records.insert(
             SessionId::new(format!("pin-{id}")).unwrap(),
-            SessionMetadata {
+            stored(SessionMetadata {
                 pinned: true,
                 ..Default::default()
-            }
-            .into(),
+            }),
         );
     }
     assert!(document.validate().is_ok());
     document.records.insert(
         SessionId::new("pin-65").unwrap(),
-        SessionMetadata {
+        stored(SessionMetadata {
             pinned: true,
             ..Default::default()
-        }
-        .into(),
+        }),
     );
     assert!(document.validate().is_err());
     assert!(
@@ -1388,11 +1379,10 @@ async fn pinned_summaries_preserve_sorted_order_without_attaching_sessions() {
             .map(|id| {
                 (
                     SessionId::new(format!("row-{id:03}")).unwrap(),
-                    SessionMetadata {
+                    stored(SessionMetadata {
                         pinned: true,
                         ..Default::default()
-                    }
-                    .into(),
+                    }),
                 )
             })
             .collect(),
@@ -1425,11 +1415,10 @@ async fn measure_near_capacity_metadata_writes() {
             .map(|n| {
                 (
                     SessionId::new(format!("row-{n:04}")).unwrap(),
-                    SessionMetadata {
+                    stored(SessionMetadata {
                         title: Some(format!("session {n}")),
                         ..Default::default()
-                    }
-                    .into(),
+                    }),
                 )
             })
             .collect(),
@@ -1873,12 +1862,11 @@ async fn missing_unpinned_metadata_can_be_cleared_with_revision_cas() {
         revision: 7,
         records: [(
             missing.clone(),
-            SessionMetadata {
+            stored(SessionMetadata {
                 title: Some("Old archived conversation".into()),
                 archived: true,
                 pinned: false,
-            }
-            .into(),
+            }),
         )]
         .into(),
         ..Document::default()
@@ -2023,11 +2011,10 @@ async fn visibility_filters_before_order_capacity_cursors_pins_and_exact_summari
         let mut document = (*state.document).clone();
         document.records.insert(
             hidden[0].clone(),
-            SessionMetadata {
+            stored(SessionMetadata {
                 pinned: true,
                 ..Default::default()
-            }
-            .into(),
+            }),
         );
         document.validate().unwrap();
         state.document = Arc::new(document);
@@ -2315,11 +2302,10 @@ async fn protected_scope_is_hidden_in_pages_pins_order_membership_and_exact_summ
         workspace_orders: BTreeMap::new(),
         records: BTreeMap::from([(
             header.session_id().clone(),
-            SessionMetadata {
+            stored(SessionMetadata {
                 pinned: true,
                 ..Default::default()
-            }
-            .into(),
+            }),
         )]),
         counts: Counts {
             pins: 1,
@@ -2340,11 +2326,10 @@ async fn protected_scope_is_hidden_in_pages_pins_order_membership_and_exact_summ
         workspace_orders: BTreeMap::new(),
         records: BTreeMap::from([(
             header.session_id().clone(),
-            SessionMetadata {
+            stored(SessionMetadata {
                 archived: true,
                 ..Default::default()
-            }
-            .into(),
+            }),
         )]),
         ..Default::default()
     });
@@ -2582,16 +2567,16 @@ async fn purge_cleanup_requires_completion_preserves_other_records_and_retries_c
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: [(
             workspace.clone(),
-            WorkspaceAccount {
+            Arc::new(WorkspaceAccount {
                 updated_at_ms: 1,
                 members: vec![selected.clone(), other.clone()],
-            },
+            }),
         )]
         .into(),
         revision: 7,
         records: [
-            (selected.clone(), metadata.clone().into()),
-            (other.clone(), metadata.clone().into()),
+            (selected.clone(), stored(metadata.clone())),
+            (other.clone(), stored(metadata.clone())),
         ]
         .into(),
         ..Document::default()
@@ -2713,14 +2698,12 @@ async fn seed_purge_cleanup(
     }
 }
 
-impl From<SessionMetadata> for StoredMetadata {
-    fn from(metadata: SessionMetadata) -> Self {
-        Self {
-            metadata,
-            partition_revision: None,
-            title_attempt: None,
-        }
-    }
+fn stored(metadata: SessionMetadata) -> Arc<StoredMetadata> {
+    Arc::new(StoredMetadata {
+        metadata,
+        partition_revision: None,
+        title_attempt: None,
+    })
 }
 
 fn workspace_record(
