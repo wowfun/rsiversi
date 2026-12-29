@@ -242,10 +242,15 @@ that allowance without revalidating the frozen controls.
 Each `Message` shares its immutable content blocks across projections and
 requests. Construction and deserialization enforce the same role and content
 bounds. Each occurrence still counts toward its request's byte and media limits.
+An owner measuring a message for retention uses `Message::measure_retained`.
+That exact size follows the immutable message through clones. It is excluded
+from equality and the wire. One-off messages need no advance measurement.
 
 A caller that must inspect the size of a projected message list before emission
 can use `MeasuredMessages`. It owns the ordered list of borrowed and owned
-messages and its exact JSON array length. Admission consumes that list, checks
+messages and its exact JSON array length. Measurement uses the retained size
+of each message where available and includes the array brackets and commas.
+Admission consumes that list, checks
 the request relationships and the selected options' byte allowance, and reuses
 the measurement. Callers cannot supply a length. A replacement pass remeasures
 the array once if any message changed.

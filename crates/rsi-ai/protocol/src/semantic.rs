@@ -592,12 +592,20 @@ pub enum MessageContent {
 }
 
 /// A complete provider-neutral message.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Message {
     role: MessageRole,
     content: std::sync::Arc<[MessageContent]>,
+    #[serde(skip)]
+    measured: Option<std::num::NonZeroUsize>,
+}
+
+impl PartialEq for Message {
+    fn eq(&self, other: &Self) -> bool {
+        self.role == other.role && self.content == other.content
+    }
 }
 
 impl<'de> Deserialize<'de> for Message {
@@ -669,6 +677,22 @@ impl Message {
         &self.content
     }
 
+    /// Exact JSON length, reusing a retained measurement when available.
+    pub fn encoded_len(&self) -> Result<usize, SemanticError> {
+        if let Some(bytes) = self.measured {
+            return Ok(bytes.get());
+        }
+        validation::encoded_len(self)
+            .map_err(|reason| SemanticError::new("request.encoding", "request", reason))
+    }
+
+    /// Measures a message at retention so later views can reuse its exact size.
+    pub fn measure_retained(&mut self) -> Result<usize, SemanticError> {
+        let bytes = self.encoded_len()?;
+        self.measured = std::num::NonZeroUsize::new(bytes);
+        Ok(bytes)
+    }
+
     fn new_text(role: MessageRole, text: impl Into<String>) -> Result<Self, SemanticError> {
         Self::new(role, [MessageContent::Text { text: text.into() }])
     }
@@ -681,6 +705,7 @@ impl Message {
         Ok(Self {
             role,
             content: content.into(),
+            measured: None,
         })
     }
 
@@ -1189,10 +1214,24 @@ impl std::fmt::Debug for MeasuredMessages<'_> {
 impl<'a> MeasuredMessages<'a> {
     /// Measures borrowed and owned messages without copying their contents.
     pub fn new(messages: Vec<Cow<'a, Message>>) -> Result<Self, SemanticError> {
-        let encoded_len = message_bytes(&messages)?;
+        let encoded_len = Self::measure(&messages)?;
         Ok(Self {
             messages,
             encoded_len,
+        })
+    }
+
+    /// Returns the exact JSON array size for a planning view.
+    pub fn measure(messages: &[Cow<'_, Message>]) -> Result<usize, SemanticError> {
+        let punctuation = 2 + messages.len().saturating_sub(1);
+        messages.iter().try_fold(punctuation, |bytes, message| {
+            bytes.checked_add(message.encoded_len()?).ok_or_else(|| {
+                SemanticError::new(
+                    "request.encoding",
+                    "request",
+                    "encoded JSON length overflowed",
+                )
+            })
         })
     }
 
@@ -1221,7 +1260,7 @@ impl<'a> MeasuredMessages<'a> {
             }
         }
         if changed {
-            self.encoded_len = message_bytes(&self.messages)?;
+            self.encoded_len = Self::measure(&self.messages)?;
         }
         Ok(self)
     }
@@ -1234,11 +1273,6 @@ impl<'a> MeasuredMessages<'a> {
         let messages = self.messages.into_iter().map(Cow::into_owned).collect();
         LanguageRequest::admit(messages, options, Some(self.encoded_len))
     }
-}
-
-fn message_bytes(messages: &[impl Serialize]) -> Result<usize, SemanticError> {
-    validation::encoded_len(messages)
-        .map_err(|reason| SemanticError::new("request.encoding", "request", reason))
 }
 
 /// Validated non-message controls frozen before context planning.
@@ -1509,7 +1543,8 @@ impl LanguageRequest {
         let unique_media_bytes = Self::validate_messages(&messages)?;
         let bytes = match measured {
             Some(bytes) => bytes,
-            None => message_bytes(&messages)?,
+            None => validation::encoded_len(&messages)
+                .map_err(|reason| SemanticError::new("request.encoding", "request", reason))?,
         };
         if bytes > options.message_byte_budget {
             return Err(SemanticError::new(

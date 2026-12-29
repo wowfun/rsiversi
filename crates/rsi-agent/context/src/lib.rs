@@ -277,7 +277,7 @@ fn assembled_system(
         }
         instructions.push_str(&section.text);
     }
-    let system_message = if instructions.is_empty() {
+    let mut system_message = if instructions.is_empty() {
         None
     } else {
         Some(
@@ -286,8 +286,8 @@ fn assembled_system(
         )
     };
     let system_message_bytes = system_message
-        .as_ref()
-        .map(encoded_message_bytes)
+        .as_mut()
+        .map(measure_retained)
         .transpose()?
         .unwrap_or(0);
     Ok((system_message, system_message_bytes))
@@ -703,7 +703,7 @@ impl ContextFold {
     }
 
     fn restore_checkpoint_turns(&mut self, turns: Vec<CheckpointTurn>) -> Result<()> {
-        for turn in turns {
+        for mut turn in turns {
             if self.turn_index.contains_key(&turn.id)
                 || turn
                     .runtime_context
@@ -726,9 +726,9 @@ impl ContextFold {
             }
             outcomes::validate(&turn.batches, &turn.messages)?;
             let mut message_bytes = 0_usize;
-            for message in &turn.messages {
+            for message in &mut turn.messages {
                 message_bytes = message_bytes
-                    .checked_add(encoded_message_bytes(message)?)
+                    .checked_add(measure_retained(message)?)
                     .ok_or_else(|| {
                         ContextError::Invalid("checkpoint message bytes overflowed".into())
                     })?;
@@ -1027,8 +1027,8 @@ impl ContextFold {
         self.semantic_projection(limits)
     }
 
-    fn admit_message(&mut self, message: &Message) -> Result<usize> {
-        let bytes = encoded_message_bytes(message)?;
+    fn admit_message(&mut self, message: &mut Message) -> Result<usize> {
+        let bytes = measure_retained(message)?;
         if self.retained_messages >= MAXIMUM_CONTEXT_MESSAGES
             || bytes > MAXIMUM_CONTEXT_BYTES.saturating_sub(self.retained_message_bytes)
         {
@@ -1432,7 +1432,12 @@ impl ContextFold {
         self.insert_group(self.turn_key(turn_id), initial.into_iter().collect(), false)
     }
 
-    fn insert_group(&mut self, key: TurnKey, messages: Vec<Message>, terminal: bool) -> Result<()> {
+    fn insert_group(
+        &mut self,
+        key: TurnKey,
+        mut messages: Vec<Message>,
+        terminal: bool,
+    ) -> Result<()> {
         if self.turn_index.contains_key(&key) {
             return Err(ContextError::Invalid(
                 "turn was accepted more than once".into(),
@@ -1440,7 +1445,7 @@ impl ContextFold {
         }
         let index = self.turns.len();
         let mut message_bytes = 0;
-        for message in &messages {
+        for message in &mut messages {
             message_bytes += self.admit_message(message)?;
         }
         // A new prompt implies that any prior idle command has released its claim.
@@ -1470,11 +1475,11 @@ impl ContextFold {
     fn push_turn_message_with(
         &mut self,
         turn_id: &TurnId,
-        message: Message,
+        mut message: Message,
         commit: impl FnOnce(&mut ProjectedTurn),
     ) -> Result<()> {
         let index = self.turn_position(turn_id)?;
-        let bytes = self.admit_message(&message)?;
+        let bytes = self.admit_message(&mut message)?;
         let turn = &mut self.turns[index];
         turn.message_bytes += bytes;
         turn.messages.push(message);
@@ -1686,8 +1691,10 @@ fn media_descriptor(media: &rsi_media_protocol::MediaRef) -> Result<MediaDescrip
     .map_err(|error| ContextError::Invalid(error.to_string()))
 }
 
-fn encoded_message_bytes(message: &Message) -> Result<usize> {
-    encoded_bytes(message)
+fn measure_retained(message: &mut Message) -> Result<usize> {
+    message
+        .measure_retained()
+        .map_err(|error| ContextError::Invalid(error.to_string()))
 }
 
 /// Closed context projection failure taxonomy.

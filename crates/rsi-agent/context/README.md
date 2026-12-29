@@ -127,7 +127,9 @@ the explicit request cap. Full replay and checkpoints preserve the same safe
 interrupted-output projection.
 
 Each request shares unchanged [message blocks](../../rsi-ai/protocol/README.md)
-with the fold. Target-specific Tool image fallback rebuilds only affected Tool
+with the fold. The fold measures each retained message at admission or restore.
+Later projections reuse that exact size while still charging each occurrence.
+Target-specific Tool image fallback rebuilds only affected Tool
 results. Complete-request validation still bounds the projection. Checkpoint
 decoding validates each message before the fold checks Turn relationships and
 retained bytes. The allocation test covers request preparation, the checkpoint

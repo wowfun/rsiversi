@@ -1002,6 +1002,37 @@ fn canonical_request_preserves_provider_extension_integers_above_two_to_the_53()
 }
 
 #[test]
+fn retained_message_size_follows_the_blocks_and_replacements_use_their_own_size() {
+    use std::borrow::Cow;
+
+    let mut text = Message::user_text("a\\b\n\"界").unwrap();
+    let original = text.clone();
+    let expected = serde_json::to_vec(&text).unwrap();
+    assert_eq!(text.measure_retained().unwrap(), expected.len());
+    assert_eq!(text, original);
+    assert_eq!(serde_json::to_vec(&text).unwrap(), expected);
+    let mut forged = serde_json::to_value(&text).unwrap();
+    forged["measured"] = 1.into();
+    assert!(serde_json::from_value::<Message>(forged).is_err());
+
+    let messages = vec![
+        Cow::Borrowed(&text),
+        Cow::Owned(text.clone()),
+        Cow::Owned(original),
+    ];
+    let view = MeasuredMessages::new(messages).unwrap();
+    assert_eq!(view.encoded_len(), 3 * expected.len() + 4);
+    let replaced = view
+        .try_replace(|_| Message::user_text("different text").map(Some))
+        .unwrap();
+    assert_eq!(
+        replaced.encoded_len(),
+        serde_json::to_vec(replaced.messages()).unwrap().len()
+    );
+    assert_eq!(MeasuredMessages::new(vec![]).unwrap().encoded_len(), 2);
+}
+
+#[test]
 fn measured_messages_bind_their_weight_to_the_consumed_view() {
     use std::borrow::Cow;
 

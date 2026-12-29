@@ -5,9 +5,7 @@ use crate::{PendingModel, SummaryView, TurnKey};
 fn selection_key(selection: &CompactionSelection) -> TurnKey {
     TurnKey::new(&selection.session, &selection.turn)
 }
-use crate::{
-    ContextBuilderIdentity, ContextError, ContextFold, ContextLimits, Result, encoded_message_bytes,
-};
+use crate::{ContextBuilderIdentity, ContextError, ContextFold, ContextLimits, Result};
 use rsi_agent_session_protocol::{
     CompactionBuilder, CompactionPrior, CompactionSelection, CompactionSource, CompactionTrigger,
     ContextCompactionPlan, EffectId, MAXIMUM_COMPACTION_PLAN_BYTES, ModelPurpose, SessionId,
@@ -45,7 +43,9 @@ fn adjacent(left: &CompactionSelection, right: &CompactionSelection) -> bool {
 fn message_bytes(messages: &[Message]) -> Result<usize> {
     messages
         .iter()
-        .try_fold(0, |sum, message| Ok(sum + encoded_message_bytes(message)?))
+        .map(Message::encoded_len)
+        .sum::<std::result::Result<usize, _>>()
+        .map_err(|error| invalid(error.to_string()))
 }
 
 fn shrink_selections(
@@ -951,7 +951,8 @@ impl ContextFold {
             if pressure.requires_summary(view.len(), limits) {
                 (CompactionTrigger::CanonicalLimit, false)
             } else {
-                let bytes = crate::encoded_bytes(&view)?;
+                let bytes =
+                    MeasuredMessages::measure(&view).map_err(|error| invalid(error.to_string()))?;
                 if bytes > limits.max_bytes {
                     (CompactionTrigger::CanonicalLimit, false)
                 } else if let Some(trigger) = pressure.optional_trigger(bytes) {
@@ -1151,7 +1152,8 @@ impl ContextFold {
             }),
             region,
         )?;
-        Ok((view.len(), crate::encoded_bytes(&view)?))
+        let bytes = MeasuredMessages::measure(&view).map_err(|error| invalid(error.to_string()))?;
+        Ok((view.len(), bytes))
     }
 
     fn ensure_protected_fit(
@@ -1978,7 +1980,7 @@ mod view_tests {
         let small = message(1);
         fold.insert_group(key.clone(), vec![small.clone()], true)
             .unwrap();
-        let overhead = encoded_message_bytes(&small).unwrap() - 1;
+        let overhead = small.encoded_len().unwrap() - 1;
         let block = crate::MAXIMUM_CONTEXT_BYTES / 256;
         let mut rest = vec![message(block - overhead); 255];
         rest.push(message(block - 2 * overhead - 1));
@@ -2026,7 +2028,7 @@ mod view_tests {
                 }])
                 .unwrap(),
             ];
-            let message_bytes = encoded_message_bytes(&messages[0]).unwrap();
+            let message_bytes = messages[0].encoded_len().unwrap();
             fold.retained_messages += 1;
             fold.retained_message_bytes += message_bytes;
             fold.turn_index.insert(
