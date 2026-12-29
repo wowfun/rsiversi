@@ -16,7 +16,7 @@ const REBUILD: &str = "Install Web with `rsi plugin install web`, then run `rsi 
 
 #[derive(Clone)]
 pub(super) enum Identity {
-    Exact(String),
+    Exact(&'static str),
     Internal,
 }
 
@@ -26,17 +26,7 @@ pub struct VerifiedWebAssetsFactory;
 #[async_trait]
 impl PluginFactory for VerifiedWebAssetsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        rsi_counters::observe!(Serialization);
-        let mut config: Config = serde_json::from_value(desired.clone())
-            .map_err(|_| MetaError::InvalidInput("invalid Web assets configuration".into()))?;
-        config.validate()?;
-        config.pairing = Some(Identity::Internal);
-        config.discover_renderers = desired.get("files").is_none();
-        Ok(PreparedActivation::with_state(
-            ConfigValue::Null,
-            config,
-            32 * 1024,
-        ))
+        Config::prepare(desired, Some(Identity::Internal))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         WebAssetsFactory.activate(plan).await
@@ -150,17 +140,7 @@ impl PluginFactory for PairedWebAssetsFactory {
         let Some(family) = self.family else {
             return Err(self.diagnosed(format!("Web bundle has no build family. {REBUILD}")));
         };
-        rsi_counters::observe!(Serialization);
-        let mut config: Config = serde_json::from_value(desired.clone())
-            .map_err(|_| self.diagnosed("invalid Web assets configuration"))?;
-        config.validate().map_err(|e| self.diagnosed(e))?;
-        config.pairing = Some(Identity::Exact(family.to_owned()));
-        config.discover_renderers = desired.get("files").is_none();
-        Ok(PreparedActivation::with_state(
-            ConfigValue::Null,
-            config,
-            32 * 1024,
-        ))
+        Config::prepare(desired, Some(Identity::Exact(family))).map_err(|e| self.diagnosed(e))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         WebAssetsFactory
@@ -204,7 +184,7 @@ pub(super) fn read(
     if rsi_counters::observe!(Verification, receipt.format != 3)
         || rsi_counters::observe!(Verification, receipt.family_sha256.len() != 64)
         || !receipt.family_sha256.bytes().all(|b| b.is_ascii_hexdigit())
-        || matches!(identity, Identity::Exact(expected) if &receipt.family_sha256 != expected)
+        || matches!(identity, Identity::Exact(expected) if receipt.family_sha256 != *expected)
     {
         let actual = if rsi_counters::observe!(Verification, receipt.family_sha256.len() == 64)
             && receipt.family_sha256.bytes().all(|b| b.is_ascii_hexdigit())

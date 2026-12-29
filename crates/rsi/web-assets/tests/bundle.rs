@@ -678,3 +678,38 @@ async fn explicit_watch_keeps_bad_candidates_then_publishes_a_complete_graph_and
     assert!(running.shutdown().await.is_clean());
     assert_eq!(control.retained_bytes(), 0);
 }
+
+#[tokio::test]
+async fn preparation_charges_the_selected_directory_and_files() {
+    use rsi_meta::{MetaError, PayloadLimits, ResolvedFactory, Runtime, RuntimeLimits};
+
+    async fn prepare(maximum: usize, extra_files: usize) -> rsi_meta::Result<()> {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = vec!["index.html".to_owned()];
+        files.extend((0..extra_files).map(|n| format!("asset-{n}.js")));
+        let runtime = Runtime::new(RuntimeLimits {
+            payloads: PayloadLimits {
+                maximum_prepared_state_bytes: maximum,
+                ..PayloadLimits::default()
+            },
+            ..RuntimeLimits::default()
+        })?;
+        let result = runtime
+            .prepare(
+                ResolvedFactory::linked(
+                    "web",
+                    "1",
+                    UpdateMode::Replayable,
+                    Arc::new(rsi_web_assets::WebAssetsFactory),
+                ),
+                serde_json::json!({"directory":root.path(),"files":files}),
+            )
+            .map(drop);
+        assert!(runtime.shutdown().await.is_complete());
+        result
+    }
+    let small = prepare(4096, 0).await;
+    let large = prepare(32 * 1024, 1500).await;
+    assert!(matches!(large, Err(MetaError::PayloadTooLarge { .. })));
+    small.unwrap();
+}

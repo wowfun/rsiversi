@@ -282,6 +282,27 @@ fn kind(name: &str) -> Option<AssetType> {
     }
 }
 impl Config {
+    fn prepare(
+        desired: &ConfigValue,
+        pairing: Option<pairing::Identity>,
+    ) -> rsi_meta::Result<PreparedActivation> {
+        rsi_counters::observe!(Serialization);
+        let mut config = Self::deserialize(desired)
+            .map_err(|_| MetaError::InvalidInput("invalid Web assets configuration".into()))?;
+        config.validate()?;
+        config.discover_renderers = pairing.is_some() && desired.get("files").is_none();
+        config.pairing = pairing;
+        let retained = size_of::<Self>()
+            + config.directory.capacity()
+            + config.files.capacity() * size_of::<String>()
+            + config.files.iter().map(String::capacity).sum::<usize>();
+        Ok(PreparedActivation::with_state(
+            ConfigValue::Null,
+            config,
+            retained,
+        ))
+    }
+
     fn validate(&self) -> rsi_meta::Result<()> {
         rsi_counters::observe!(Verification);
         let mut unique = BTreeSet::new();
@@ -322,15 +343,7 @@ pub struct WebAssetsFactory;
 #[async_trait]
 impl PluginFactory for WebAssetsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        rsi_counters::observe!(Serialization);
-        let config: Config = serde_json::from_value(desired.clone())
-            .map_err(|_| MetaError::InvalidInput("invalid Web assets configuration".into()))?;
-        config.validate()?;
-        Ok(PreparedActivation::with_state(
-            ConfigValue::Null,
-            config,
-            32 * 1024,
-        ))
+        Config::prepare(desired, None)
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<Config>()?;
@@ -350,7 +363,7 @@ impl PluginFactory for WebAssetsFactory {
             }),
         )?;
         owner
-            .initialize(config.clone())
+            .initialize(config)
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let assets = plan

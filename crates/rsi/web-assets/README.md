@@ -9,9 +9,13 @@ file set plus the complete graph declared in the bounded `ui-renderers.json`.
 The same filename, file-count and retained-byte limits apply to that union;
 renderer declarations cannot replace bootstrap files. An explicit `files` list
 remains closed. Verified staging uses the same default graph admission.
+All three factories decode the supplied configuration once. The prepared state
+owns the selected directory and file list. Its Runtime charge covers that state
+and its owned buffers. Only a development watcher keeps the configuration
+after the initial bundle read.
 
 WebAssetsFactory is an ordinary native provider of immutable HttpAssets. It reads
-an explicit absolute bundle directory and a closed list of flat filenames at
+an explicit absolute bundle directory and a closed list of relative paths at
 activation. The compiled [bundle manifest](bundle.json) owns the fixed bootstrap set, each
 file's production stage, and initial renderer filenames. Rust admission, the
 frontend producer and development proxy consume that same source. It is build
@@ -19,8 +23,9 @@ input, never a receipt- or renderer-supplied override. Only HTML, JavaScript (`.
 GIF, WebP, SVG, ICO, WOFF, WOFF2, TTF and plain-text notices (`.txt`, `.md`)
 are accepted. Names contain
 ASCII letters, digits, dot, dash, underscore or relative `/` subpaths and cannot
-begin with dot. At most 4,096 files, 128 bytes per name and 64 MiB of aggregate
-retained file capacity are admitted. When `rsi-build.json` is absent, top-level
+start any segment with a dot. Bundle paths can occupy up to 512 bytes.
+Renderer references use the [UI protocol’s flat file names](../ui-protocol/README.md).
+At most 4,096 files and 64 MiB of aggregate retained file capacity are admitted. When `rsi-build.json` is absent, top-level
 bundle files and public static assets under `assets/` (excluding `document/`, which
 belongs to `WebModuleGraph`) are discovered directly from the directory with
 no-follow directory traversal, and `desktop_bridge` is parsed from the

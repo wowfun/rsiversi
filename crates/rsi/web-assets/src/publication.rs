@@ -226,21 +226,22 @@ impl WebAssetControl {
         self.shared_pool.clone()
     }
     pub(super) async fn initialize(self: &Arc<Self>, config: Config) -> AssetResult<()> {
-        let initial_stamp = if config.watch {
-            Some(self.stamp(config.clone()).await?)
+        let watch = if config.watch {
+            Some((config.clone(), self.stamp(config.clone()).await?))
         } else {
             None
         };
-        let bundle = self.read(config.clone()).await?;
+        let directory = config.directory.clone();
+        let bundle = self.read(config).await?;
         let mut state = self.state.lock().expect("Web assets poisoned");
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
         }
         self.changed.send_replace(bundle.revision.clone());
-        state.directory = Some(config.directory.clone());
+        state.directory = Some(directory);
         state.current = Some(bundle);
         drop(state);
-        if let Some(stamp) = initial_stamp {
+        if let Some((config, stamp)) = watch {
             self.start_watch(config, stamp);
         }
         Ok(())
