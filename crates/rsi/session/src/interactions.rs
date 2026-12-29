@@ -3,7 +3,9 @@ use super::{
     map_turn_error,
 };
 use futures_util::StreamExt as _;
-use rsi_session_protocol::{InteractionRetention, InteractionSnapshot, InteractionStream};
+use rsi_session_protocol::{
+    ApprovalSessions, InteractionRetention, InteractionSnapshot, InteractionStream,
+};
 use rsi_user_questions_protocol::{PendingChanges, UserQuestions};
 
 impl super::LocalSessionHandle {
@@ -22,10 +24,10 @@ impl super::LocalSessionHandle {
     }
 }
 
-async fn tree_members(turns: &Arc<dyn TurnService>, root: &SessionId) -> Result<Vec<SessionId>> {
+async fn tree_members(turns: &Arc<dyn TurnService>, root: &SessionId) -> Result<ApprovalSessions> {
     match turns.tree_sessions(root).await {
-        Ok(members) => Ok(members),
-        Err(TurnError::SessionNotFound(_)) => Ok(Vec::new()),
+        Ok(members) => ApprovalSessions::new(members),
+        Err(TurnError::SessionNotFound(_)) => Ok(ApprovalSessions::default()),
         Err(error) => Err(map_turn_error(error)),
     }
 }
@@ -35,13 +37,13 @@ async fn collect(
     approvals: &Arc<dyn SessionApprovalControl>,
     questions: Option<&Arc<dyn UserQuestions>>,
     root: &SessionId,
-    members: &[SessionId],
+    selected: &ApprovalSessions,
 ) -> Result<InteractionSnapshot> {
-    if members.is_empty() {
+    if selected.members().is_empty() {
         return Ok(InteractionSnapshot::default());
     }
     let reservation = retention.reserve_collection().await?;
-    let approval_snapshot = approvals.pending_for_sessions(members).await?;
+    let approval_snapshot = approvals.pending_for_sessions(selected).await?;
     let question_snapshot = match questions {
         Some(questions) => questions
             .pending(root.as_str())
@@ -83,6 +85,8 @@ pub(super) async fn observe(
             };
             if membership_changed {
                 members = tree_members(&turns, &root).await?;
+                // Reuse our slot. The new watch precedes the complete snapshot.
+                drop(approval_changes);
                 approval_changes = approvals.watch_pending(&members)?;
             }
             // The selected revision has been marked before collecting; changes

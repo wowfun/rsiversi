@@ -615,7 +615,11 @@ routing and mutation admission as an answer, including current subtree
 membership for an approval and exact root ownership for a question.
 `observe_interactions` produces one complete initial snapshot of tree approvals
 and this root's questions, followed by coalesced scoped changes. Each reconnect
-gets a fresh baseline. An empty baseline is a shared value with no retained
+gets a fresh baseline. The observer orders the bounded tree once in
+`ApprovalSessions` and shares those identities with its watch and reads until
+membership changes. A refresh releases the old subscription before arming the
+new one and reading its baseline, so it needs no spare subscription slot.
+This selection never authorizes a hold or answer. An empty baseline is a shared value with no retained
 payload charge. After the baseline, the stream emits an empty snapshot only
 when it clears previously pending interactions. It follows tree membership even
 while empty. Each nonempty snapshot retains its share of one 64 MiB application

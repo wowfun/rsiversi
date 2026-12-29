@@ -3286,7 +3286,8 @@ impl SessionHandle for LocalSessionHandle {
             .tree_sessions(self.session_id())
             .await
             .map_err(map_turn_error)?;
-        self.approvals.pending_for_sessions(&sessions).await
+        let selected = rsi_session_protocol::ApprovalSessions::new(sessions)?;
+        self.approvals.pending_for_sessions(&selected).await
     }
 
     async fn answer_approval(

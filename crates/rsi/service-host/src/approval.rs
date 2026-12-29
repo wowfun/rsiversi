@@ -5,8 +5,8 @@ use rsi_approval_protocol::{
 };
 use rsi_counters::Mutex;
 use rsi_session_protocol::{
-    MAXIMUM_PENDING_APPROVAL_BYTES, MAXIMUM_PENDING_APPROVALS, Result as SessionResult,
-    SessionApprovalControl, SessionError,
+    ApprovalSessions, MAXIMUM_PENDING_APPROVAL_BYTES, MAXIMUM_PENDING_APPROVALS,
+    Result as SessionResult, SessionApprovalControl, SessionError,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -101,7 +101,7 @@ impl rsi_meta::PluginFactory for ApprovalBrokerFactory {
 pub struct ApprovalBroker {
     inner: Arc<Mutex<Inner>>,
     stopped: CancellationToken,
-    changes: crate::changes::Changes,
+    changes: crate::changes::Changes<SessionId>,
 }
 
 #[derive(Debug, Default)]
@@ -265,10 +265,10 @@ fn approval_key(session_id: &SessionId, approval_id: &str) -> SessionResult<(Str
 impl SessionApprovalControl for ApprovalBroker {
     fn watch_pending(
         &self,
-        sessions: &[SessionId],
+        sessions: &ApprovalSessions,
     ) -> SessionResult<rsi_user_questions_protocol::PendingChanges> {
         self.changes
-            .subscribe(sessions)
+            .subscribe(Arc::clone(sessions.members()))
             .ok_or(SessionError::Capacity)
     }
     async fn pending_identities(
@@ -295,25 +295,24 @@ impl SessionApprovalControl for ApprovalBroker {
     }
     async fn pending_for_sessions(
         &self,
-        sessions: &[SessionId],
+        sessions: &ApprovalSessions,
     ) -> SessionResult<Vec<rsi_session_protocol::PendingApproval>> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
-        if sessions.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES {
-            return Err(SessionError::Capacity);
-        }
-        let selected = sessions
-            .iter()
-            .map(SessionId::as_str)
-            .collect::<std::collections::BTreeSet<_>>();
-        Ok(self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        Ok(inner
             .pending
             .iter()
-            .filter(|((session, _), _)| selected.contains(session.as_str()))
+            .filter(|((session, _), _)| {
+                sessions
+                    .members()
+                    .binary_search_by(|s| s.as_str().cmp(session))
+                    .is_ok()
+            })
             .map(|(_, pending)| pending.deadline.snapshot(pending.request.clone()))
             .collect())
     }
@@ -405,7 +404,8 @@ mod tests {
     async fn absent_approvals_and_retries_do_not_wake_observers() {
         let broker = ApprovalBroker::new();
         let owner = SessionId::new("session").unwrap();
-        let mut watch = broker.watch_pending(std::slice::from_ref(&owner)).unwrap();
+        let selected = ApprovalSessions::new(vec![owner.clone()]).unwrap();
+        let mut watch = broker.watch_pending(&selected).unwrap();
         let submit =
             || SessionApprovalControl::answer(&broker, &owner, "one", ApprovalDecision::AllowOnce);
         assert!(!submit().await.unwrap());
@@ -454,7 +454,11 @@ mod tests {
             expected.encoded_len()
         );
         assert_eq!(
-            broker.pending_for_sessions(&[owner]).await.unwrap()[0].request,
+            broker
+                .pending_for_sessions(&ApprovalSessions::new(vec![owner]).unwrap())
+                .await
+                .unwrap()[0]
+                .request,
             expected
         );
         drop(new);
@@ -467,6 +471,8 @@ mod tests {
         let members_257: Vec<SessionId> = (0..257)
             .map(|i| SessionId::new(format!("sess-tree-{i}")).unwrap())
             .collect();
+        let last_member = members_257[256].clone();
+        let members_257 = ApprovalSessions::new(members_257).unwrap();
         let mut watch = broker.watch_pending(&members_257).unwrap();
         assert!(
             broker
@@ -476,7 +482,6 @@ mod tests {
                 .is_empty()
         );
 
-        let last_member = members_257[256].clone();
         let req = ApprovalRequest::new(
             ApprovalSubject::new(last_member.as_str(), "turn-257", "eff-257").unwrap(),
             "appr-257".into(),
@@ -543,6 +548,7 @@ mod tests {
         let members_4096: Vec<SessionId> = (0..4_096)
             .map(|i| SessionId::new(format!("sess-max-{i}")).unwrap())
             .collect();
+        let members_4096 = ApprovalSessions::new(members_4096).unwrap();
         let _w4096 = broker.watch_pending(&members_4096).unwrap();
         assert!(broker.pending_for_sessions(&members_4096).await.is_ok());
 
@@ -550,11 +556,7 @@ mod tests {
             .map(|i| SessionId::new(format!("sess-over-{i}")).unwrap())
             .collect();
         assert!(matches!(
-            broker.watch_pending(&members_4097),
-            Err(SessionError::Capacity)
-        ));
-        assert!(matches!(
-            broker.pending_for_sessions(&members_4097).await,
+            ApprovalSessions::new(members_4097),
             Err(SessionError::Capacity)
         ));
     }

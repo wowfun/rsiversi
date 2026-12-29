@@ -199,6 +199,11 @@ removes the entry and sends the result under the same lock. Even after receipt
 eviction and identity reuse, a cancelled waiter can withdraw a request only
 while its own sender is still pending.
 
+Each broker admits up to 1,024 subscriptions. Each holds one pending change
+and a wake handle. The registry groups tree selections together and orders
+single-Session listeners by identity. A change visits the matching single
+listeners and checks tree membership against the same ordered selection
+used for reads. Stopping the broker signals each nonempty selection once.
 A subscription coalesces route changes for its selected Sessions until polled.
 Answering an absent request or retrying a receipt leaves the view unchanged
 and does not wake its observers. Dropping a subscription releases its routes.

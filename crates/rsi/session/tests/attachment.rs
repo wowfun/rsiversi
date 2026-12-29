@@ -995,7 +995,7 @@ impl SessionApprovalControl for TreeApprovals {
     }
     async fn pending_for_sessions(
         &self,
-        sessions: &[SessionId],
+        sessions: &rsi_session_protocol::ApprovalSessions,
     ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::PendingApproval>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(self
@@ -1003,7 +1003,7 @@ impl SessionApprovalControl for TreeApprovals {
             .lock()
             .await
             .iter()
-            .filter(|(id, _)| sessions.contains(id))
+            .filter(|(id, _)| sessions.members().contains(id))
             .flat_map(|(_, requests)| requests.iter().cloned())
             .map(|request| rsi_session_protocol::PendingApproval {
                 request,
@@ -1013,8 +1013,16 @@ impl SessionApprovalControl for TreeApprovals {
     }
     fn watch_pending(
         &self,
-        _sessions: &[SessionId],
+        _sessions: &rsi_session_protocol::ApprovalSessions,
     ) -> rsi_session_protocol::Result<rsi_user_questions_protocol::PendingChanges> {
+        // This live fixture has one slot, even during a tree refresh.
+        if self
+            .changes
+            .as_ref()
+            .is_some_and(|changes| changes.receiver_count() > 0)
+        {
+            return Err(rsi_session_protocol::SessionError::Capacity);
+        }
         Ok(self.changes.as_ref().map_or_else(
             || {
                 Box::pin(futures_util::stream::pending())

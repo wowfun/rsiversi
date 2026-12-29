@@ -1,12 +1,10 @@
 use futures_util::StreamExt as _;
+use rsi_counters::Mutex;
 use rsi_user_questions_protocol::{PendingChanges, PendingIdentity};
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAXIMUM_SUBSCRIBERS: usize = 1024;
-const MAXIMUM_SESSIONS: usize = rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES;
-type Subscribers = BTreeMap<Arc<str>, Vec<watch::Sender<()>>>;
 
 pub(super) fn pending_identities<'a>(
     sessions: &[&str],
@@ -23,91 +21,123 @@ pub(super) fn pending_identities<'a>(
         .collect()
 }
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct Changes(Arc<Mutex<Registry>>);
-#[derive(Debug, Default)]
-struct Registry {
-    sessions: Subscribers,
-    subscribers: usize,
-}
+#[derive(Clone, Debug)]
+pub(super) struct Changes<S>(Arc<Mutex<Vec<Subscriber<S>>>>);
 
-struct Registration {
-    hub: Changes,
-    sessions: Vec<Arc<str>>,
-    sender: watch::Sender<()>,
-}
-impl Drop for Registration {
-    fn drop(&mut self) {
-        let mut registry = self
-            .hub
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for session in &self.sessions {
-            if let Some(subscribers) = registry.sessions.get_mut(session) {
-                subscribers.retain(|subscriber| !subscriber.same_channel(&self.sender));
-                if subscribers.is_empty() {
-                    registry.sessions.remove(session);
-                }
-            }
-        }
-        registry.subscribers -= 1;
+impl<S> Default for Changes<S> {
+    fn default() -> Self {
+        Self(Arc::default())
     }
 }
 
-impl Changes {
-    pub(super) fn subscribe(&self, sessions: &[impl AsRef<str>]) -> Option<PendingChanges> {
-        if sessions.len() > MAXIMUM_SESSIONS {
-            return None;
+#[derive(Debug)]
+struct Subscriber<S> {
+    sessions: Arc<[S]>,
+    signal: Arc<Signal>,
+}
+
+impl<S: AsRef<str>> Subscriber<S> {
+    fn single(&self) -> Option<&str> {
+        match &*self.sessions {
+            [one] => Some(one.as_ref()),
+            _ => None,
         }
-        let mut sessions: Vec<Arc<str>> = sessions
-            .iter()
-            .map(|session| Arc::from(session.as_ref()))
-            .collect();
-        sessions.sort_unstable();
-        sessions.dedup();
-        let (sender, receiver) = watch::channel(());
+    }
+    fn signal(&self) {
+        if !self.signal.ready.swap(true, Ordering::Release) {
+            self.signal.waker.wake();
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Signal {
+    ready: AtomicBool,
+    waker: futures_util::task::AtomicWaker,
+}
+
+struct Registration<S> {
+    hub: Changes<S>,
+    signal: Arc<Signal>,
+}
+impl<S> futures_util::Stream for Registration<S> {
+    type Item = ();
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<()>> {
+        if !self.signal.ready.swap(false, Ordering::Acquire) {
+            self.signal.waker.register(cx.waker());
+            // A change may have won the race to register. Consume it now
+            // without retaining a waker for a completed poll.
+            if !self.signal.ready.swap(false, Ordering::Acquire) {
+                return std::task::Poll::Pending;
+            }
+            self.signal.waker.take();
+        }
+        std::task::Poll::Ready(Some(()))
+    }
+}
+
+impl<S> Drop for Registration<S> {
+    fn drop(&mut self) {
+        self.hub
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|s| !Arc::ptr_eq(&s.signal, &self.signal));
+    }
+}
+
+impl<S: Clone + AsRef<str> + Send + Sync + 'static> Changes<S> {
+    pub(super) fn subscribe(&self, sessions: Arc<[S]>) -> Option<PendingChanges> {
         let mut registry = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if registry.subscribers == MAXIMUM_SUBSCRIBERS {
+        if rsi_counters::observe!(Budgets, registry.len() == MAXIMUM_SUBSCRIBERS) {
             return None;
         }
-        for session in &sessions {
-            registry
-                .sessions
-                .entry(session.clone())
-                .or_default()
-                .push(sender.clone());
-        }
-        registry.subscribers += 1;
-        drop(registry);
-        let registration = Registration {
-            hub: self.clone(),
+        let signal = Arc::new(Signal::default());
+        let subscriber = Subscriber {
             sessions,
-            sender,
+            signal: signal.clone(),
         };
+        // Empty and tree selections precede the sorted single-Session listeners.
+        let position = registry.partition_point(|s| s.single() <= subscriber.single());
+        registry.insert(position, subscriber);
+        drop(registry);
         Some(
-            futures_util::stream::unfold(
-                (receiver, registration),
-                |(mut receiver, registration)| async move {
-                    receiver.changed().await.ok()?;
-                    Some(((), (receiver, registration)))
-                },
-            )
+            Registration {
+                hub: self.clone(),
+                signal,
+            }
             .boxed(),
         )
     }
+
     pub(super) fn notify(&self, session: &str) {
         let registry = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(subscribers) = registry.sessions.get(session) {
-            for sender in subscribers {
-                sender.send_replace(());
+        let (trees, singles) =
+            registry.split_at(registry.partition_point(|s| s.single().is_none()));
+        for subscriber in trees {
+            if subscriber
+                .sessions
+                .binary_search_by(|s| s.as_ref().cmp(session))
+                .is_ok()
+            {
+                subscriber.signal();
             }
+        }
+        let start = singles.partition_point(|s| s.single() < Some(session));
+        for subscriber in singles[start..]
+            .iter()
+            .take_while(|s| s.single() == Some(session))
+        {
+            subscriber.signal();
         }
     }
     pub(super) fn notify_all(&self) {
@@ -115,9 +145,9 @@ impl Changes {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for subscribers in registry.sessions.values() {
-            for sender in subscribers {
-                sender.send_replace(());
+        for subscriber in registry.iter() {
+            if !subscriber.sessions.is_empty() {
+                subscriber.signal();
             }
         }
     }
@@ -127,13 +157,16 @@ impl Changes {
 mod tests {
     use super::{Changes, MAXIMUM_SUBSCRIBERS};
     use futures_util::{FutureExt as _, StreamExt as _};
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn scoped_changes_coalesce_and_registration_drop_reclaims_keys() {
         let hub = Changes::default();
-        let mut first = hub.subscribe(&["first"]).unwrap();
-        let mut both = hub.subscribe(&["first", "second", "first"]).unwrap();
-        assert_eq!(hub.0.lock().unwrap().sessions["first"].len(), 2);
+        let mut first = hub.subscribe(Arc::from(["first"])).unwrap();
+        let mut both = hub
+            .subscribe(Arc::from(["first", "first", "second"]))
+            .unwrap();
+        assert_eq!(hub.0.lock().unwrap().len(), 2);
         hub.notify("unrelated");
         assert!(first.next().now_or_never().is_none());
         hub.notify("second");
@@ -149,39 +182,92 @@ mod tests {
         drop(both);
         hub.notify("first");
         assert_eq!(first.next().now_or_never(), Some(Some(())));
-        assert_eq!(hub.0.lock().unwrap().sessions.len(), 1);
+        assert_eq!(hub.0.lock().unwrap().len(), 1);
         drop(first);
-        let registry = hub.0.lock().unwrap();
-        assert_eq!(registry.subscribers, 0);
-        assert!(registry.sessions.is_empty());
+        assert!(hub.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_a_waiting_listener_is_woken_once_per_batch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::{Context, Poll, Wake, Waker};
+
+        #[derive(Default)]
+        struct Listener(AtomicUsize);
+        impl Wake for Listener {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let hub = Changes::default();
+        let mut stream = hub.subscribe(Arc::from(["target"])).unwrap();
+        let listener = Arc::new(Listener::default());
+        let waker = Waker::from(listener.clone());
+        let mut cx = Context::from_waker(&waker);
+        hub.notify("target");
+        assert_eq!(stream.as_mut().poll_next(&mut cx), Poll::Ready(Some(())));
+        hub.notify("target");
+        assert_eq!(listener.0.load(Ordering::Relaxed), 0);
+        assert_eq!(stream.as_mut().poll_next(&mut cx), Poll::Ready(Some(())));
+        assert!(stream.as_mut().poll_next(&mut cx).is_pending());
+        hub.notify("target");
+        hub.notify_all();
+        assert_eq!(listener.0.load(Ordering::Relaxed), 1);
+        assert_eq!(stream.as_mut().poll_next(&mut cx), Poll::Ready(Some(())));
+        assert!(stream.as_mut().poll_next(&mut cx).is_pending());
+        drop(stream);
+        hub.notify("target");
+        assert_eq!(listener.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn mixed_groups_preserve_independent_subscriptions_when_one_drops() {
+        let hub = Changes::default();
+        let mut last = hub.subscribe(Arc::from(["z"])).unwrap();
+        let mut matching = hub.subscribe(Arc::from(["m"])).unwrap();
+        let mut tree = hub.subscribe(Arc::from(["a", "m", "y"])).unwrap();
+        let mut first = hub.subscribe(Arc::from(["a"])).unwrap();
+        let mut same = hub.subscribe(Arc::from(["m"])).unwrap();
+        hub.notify("m");
+        assert!(first.next().now_or_never().is_none());
+        assert!(last.next().now_or_never().is_none());
+        for listener in [&mut matching, &mut tree, &mut same] {
+            assert_eq!(listener.next().now_or_never(), Some(Some(())));
+        }
+        drop(matching);
+        hub.notify("m");
+        hub.notify_all();
+        for listener in [&mut last, &mut first, &mut tree, &mut same] {
+            assert_eq!(listener.next().now_or_never(), Some(Some(())));
+            assert!(listener.next().now_or_never().is_none());
+        }
     }
 
     #[test]
     fn subscriptions_have_atomic_capacity_and_reuse_it_after_drop() {
         let hub = Changes::default();
         let mut subscriptions = (0..MAXIMUM_SUBSCRIBERS)
-            .map(|_| hub.subscribe(&["session"]).unwrap())
+            .map(|_| hub.subscribe(Arc::from(["session"])).unwrap())
             .collect::<Vec<_>>();
-        assert!(hub.subscribe(&["other"]).is_none());
-        assert_eq!(hub.0.lock().unwrap().sessions.len(), 1);
+        assert!(hub.subscribe(Arc::from(["other"])).is_none());
+        assert_eq!(hub.0.lock().unwrap().len(), MAXIMUM_SUBSCRIBERS);
         subscriptions.pop();
-        let replacement = hub.subscribe(&["other"]).unwrap();
+        let replacement = hub.subscribe(Arc::from(["other"])).unwrap();
         drop(subscriptions);
         drop(replacement);
-        assert!(hub.0.lock().unwrap().sessions.is_empty());
+        assert!(hub.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn empty_selection_is_idle_and_drop_releases_its_subscriber_slot() {
         let hub = Changes::default();
         for _ in 0..=MAXIMUM_SUBSCRIBERS {
-            let mut subscription = hub.subscribe(&[] as &[&str]).unwrap();
+            let mut subscription = hub.subscribe(Arc::from([] as [&str; 0])).unwrap();
             hub.notify_all();
             assert!(subscription.next().now_or_never().is_none());
-            assert_eq!(hub.0.lock().unwrap().subscribers, 1);
+            assert_eq!(hub.0.lock().unwrap().len(), 1);
             drop(subscription);
-            assert_eq!(hub.0.lock().unwrap().subscribers, 0);
-            assert!(hub.0.lock().unwrap().sessions.is_empty());
+            assert!(hub.0.lock().unwrap().is_empty());
         }
     }
 }

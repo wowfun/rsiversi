@@ -18,7 +18,7 @@ type Key = (String, String);
 pub struct QuestionBroker {
     inner: Arc<Mutex<State>>,
     stopped: CancellationToken,
-    changes: crate::changes::Changes,
+    changes: crate::changes::Changes<String>,
 }
 
 #[derive(Debug, Default)]
@@ -126,11 +126,19 @@ impl UserQuestions for QuestionBroker {
         &self,
         sessions: &[String],
     ) -> Result<rsi_user_questions_protocol::PendingChanges> {
+        if rsi_counters::observe!(
+            Budgets,
+            sessions.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
+        ) {
+            return Err(QuestionError::Capacity);
+        }
         for session in sessions {
             validate_identity(session)?;
         }
+        let mut keys = sessions.to_vec();
+        keys.sort_unstable();
         self.changes
-            .subscribe(sessions)
+            .subscribe(keys.into())
             .ok_or(QuestionError::Capacity)
     }
     async fn pending(

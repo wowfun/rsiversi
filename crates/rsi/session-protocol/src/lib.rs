@@ -149,6 +149,29 @@ pub enum HoldInteraction {
     },
 }
 
+/// A Session tree selection shared by one pending watcher and all its reads.
+#[derive(Clone, Debug, Default)]
+pub struct ApprovalSessions(Arc<[SessionId]>);
+
+impl ApprovalSessions {
+    /// Selects an unordered tree, including its root.
+    pub fn new(mut members: Vec<SessionId>) -> Result<Self> {
+        if rsi_counters::observe!(
+            Budgets,
+            members.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
+        ) {
+            return Err(SessionError::Capacity);
+        }
+        members.sort_unstable();
+        Ok(Self(members.into()))
+    }
+
+    /// Borrows the selected Session identities in lookup order.
+    pub fn members(&self) -> &Arc<[SessionId]> {
+        &self.0
+    }
+}
+
 /// Live approval control injected into one Session adapter.
 #[async_trait]
 pub trait SessionApprovalControl: fmt::Debug + Send + Sync + 'static {
@@ -158,13 +181,16 @@ pub trait SessionApprovalControl: fmt::Debug + Send + Sync + 'static {
         sessions: &[&str],
     ) -> Result<Vec<rsi_user_questions_protocol::PendingIdentity>>;
     /// Collects selected Sessions in one bounded registry pass.
-    async fn pending_for_sessions(&self, sessions: &[SessionId]) -> Result<Vec<PendingApproval>>;
+    async fn pending_for_sessions(
+        &self,
+        sessions: &ApprovalSessions,
+    ) -> Result<Vec<PendingApproval>>;
     /// Stops the foreground deadline for one exact pending approval.
     async fn hold(&self, owner: &SessionId, id: &str) -> Result<bool>;
     /// Subscribes before collecting the selected Sessions.
     fn watch_pending(
         &self,
-        sessions: &[SessionId],
+        sessions: &ApprovalSessions,
     ) -> Result<rsi_user_questions_protocol::PendingChanges>;
     /// Settles or confirms an identical retained answer; `false` means unavailable.
     async fn answer(
@@ -192,12 +218,15 @@ impl SessionApprovalControl for NoApprovalControl {
     async fn hold(&self, _: &SessionId, _: &str) -> Result<bool> {
         Ok(false)
     }
-    async fn pending_for_sessions(&self, _sessions: &[SessionId]) -> Result<Vec<PendingApproval>> {
+    async fn pending_for_sessions(
+        &self,
+        _sessions: &ApprovalSessions,
+    ) -> Result<Vec<PendingApproval>> {
         Ok(Vec::new())
     }
     fn watch_pending(
         &self,
-        _sessions: &[SessionId],
+        _sessions: &ApprovalSessions,
     ) -> Result<rsi_user_questions_protocol::PendingChanges> {
         Ok(Box::pin(futures_util::stream::pending()))
     }

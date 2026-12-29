@@ -1,7 +1,7 @@
 use rsi_agent_session_protocol::SessionId;
 use rsi_approval_protocol::{ApprovalAnswerer, ApprovalDecision, ApprovalRequest, ApprovalSubject};
 use rsi_service_host::ApprovalBroker;
-use rsi_session_protocol::SessionApprovalControl;
+use rsi_session_protocol::{ApprovalSessions, SessionApprovalControl};
 use tokio_util::sync::CancellationToken;
 
 fn request(id: &str) -> ApprovalRequest {
@@ -84,17 +84,18 @@ async fn pending_reviews_share_a_byte_budget_released_by_answer_and_drop() {
     assert!(after_drop.await.is_err());
 }
 
+fn selection(session: &str) -> ApprovalSessions {
+    ApprovalSessions::new(vec![SessionId::new(session).unwrap()]).unwrap()
+}
+
 async fn wait_pending(
     broker: &ApprovalBroker,
     count: usize,
 ) -> Vec<rsi_session_protocol::PendingApproval> {
-    let session = SessionId::new("session-1").unwrap();
+    let selected = selection("session-1");
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
-            let pending = broker
-                .pending_for_sessions(std::slice::from_ref(&session))
-                .await
-                .unwrap();
+            let pending = broker.pending_for_sessions(&selected).await.unwrap();
             if pending.len() == count {
                 return pending;
             }
@@ -120,7 +121,7 @@ async fn pending_is_session_scoped_and_first_valid_client_answer_wins() {
     );
     assert!(
         broker
-            .pending_for_sessions(&[SessionId::new("session-2").unwrap()])
+            .pending_for_sessions(&selection("session-2"))
             .await
             .unwrap()
             .is_empty()
@@ -238,7 +239,7 @@ async fn cancellation_and_host_stop_remove_live_requests_without_a_default_answe
     assert!(stopped.await.unwrap().is_err());
     assert!(
         broker
-            .pending_for_sessions(&[SessionId::new("session-1").unwrap()])
+            .pending_for_sessions(&selection("session-1"))
             .await
             .is_err()
     );
@@ -281,7 +282,7 @@ async fn take_time_and_first_answer_share_the_deadline_even_before_timer_poll() 
     use std::time::Duration;
     let broker = ApprovalBroker::new();
     let owner = SessionId::new("session-1").unwrap();
-    let mut changes = broker.watch_pending(std::slice::from_ref(&owner)).unwrap();
+    let mut changes = broker.watch_pending(&selection(owner.as_str())).unwrap();
     let mut expiring =
         ApprovalAnswerer::answer(&broker, request("expires"), CancellationToken::new());
     assert!(futures_util::poll!(&mut expiring).is_pending());
