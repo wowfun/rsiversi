@@ -1526,6 +1526,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.runAfter": "{time} 后可运行",
     "schedule.confirm": "删除此任务及其记录？",
     "schedule.reviewDelete": "任务已更新，请先核对规则再删除。",
+    "schedule.deleteRejected": "未能删除任务。请核对最新规则和任务状态。",
     "schedule.gone": "此任务已不存在。",
     "schedule.queued": "已加入关联对话的队列。",
     "schedule.deleted": "任务已删除。",

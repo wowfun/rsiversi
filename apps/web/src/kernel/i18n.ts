@@ -1531,6 +1531,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.runAfter": "Run after {time}",
     "schedule.confirm": "Delete this task and its records?",
     "schedule.reviewDelete": "Task changed. Review Rules before deleting.",
+    "schedule.deleteRejected": "Couldn’t delete this task. Review the latest rules and status.",
     "schedule.gone": "This task no longer exists.",
     "schedule.queued": "Queued in the linked conversation.",
     "schedule.deleted": "Task deleted.",

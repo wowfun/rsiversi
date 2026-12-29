@@ -2898,6 +2898,7 @@ const mockMux = {
     if (path.endsWith("/session/delete-scheduled-task/2/mutation")) {
       if (req.session_id !== "sess_a" || req.expected.id !== "review" ||
           req.expected.prompt !== "Send the review notes") throw new Error("Wrong reminder");
+      if (window.__E2E__.rejectDelete) throw new MuxCallError("domain", "Host diagnostic", {code:"invalid"});
       scheduleGroup.reminders = scheduleGroup.reminders.filter(({rule}) => rule.id !== req.expected.id);
       const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/6/stream"));
       stream.handlers.onItem({kind:"page", index:0, sessions:[scheduleGroup]});
@@ -4712,6 +4713,14 @@ Object.assign(window.__E2E__, {
       await page.evaluate(() => window.releaseReminder());
       await page.waitForFunction(() => !document.querySelector('[data-action="run-reminder"]').disabled);
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'reminder-workspace-' + locale + '.png')});
+      await page.evaluate(() => {window.__E2E__.rejectDelete = true;});
+      await action('reminder-actions').click();
+      await action('delete-reminder').click();
+      await action('confirm-delete-reminder').click();
+      await reminderDetail.getByRole('status').filter({hasText:locale === 'en'
+        ? /Couldn’t delete this task/ : /未能删除任务/}).waitFor();
+      assert(await action('reminder-actions').evaluate(el => el === document.activeElement));
+      await page.evaluate(() => {window.__E2E__.rejectDelete = false;});
       await action('reminder-actions').click();
       await action('delete-reminder').click();
       await action('confirm-delete-reminder').click();

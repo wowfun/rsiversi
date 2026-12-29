@@ -2804,7 +2804,10 @@ the update. Return focus to the actions button only if the prompt held it.
 Unchanged rules and live archive or execution flags do not invalidate
 that choice. The Host checks the reviewed Workspace revision or
 [linked reminder](../../../crates/rsi/session-api/README.md) on deletion,
-including when the local catalog is behind.
+including when the local catalog is behind. If the Host rejects the
+deletion as invalid, keep the task open and prompt the operator in the
+current language to review its rules and status. An unknown outcome
+cannot establish rejection.
 Confirming deletion sends the request before returning focus from the
 prompt to the actions button. Keep the task's fields disabled until the
 request fails or the task disappears, including after switching rows.

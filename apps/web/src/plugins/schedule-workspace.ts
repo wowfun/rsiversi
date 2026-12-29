@@ -1,5 +1,6 @@
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
+import { MuxCallError } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
 import { conversationTitle } from "../models/navigation.ts";
@@ -926,7 +927,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           : entry.rule.new_session_interval_secs ? "schedule.freshQueued" : "schedule.queued");
       }
     } catch (error) {
-      if (selected?.key === key) feedback.textContent = error instanceof Error ? error.message : String(error);
+      if (selected?.key === key) {
+        const rejected = action === "delete" && error instanceof MuxCallError &&
+          (error.kind === "api" || error.kind === "domain") && (error.detail as {code?:string})?.code === "invalid";
+        feedback.textContent = rejected ? t("schedule.deleteRejected") : error instanceof Error ? error.message : String(error);
+      }
     } finally {
       pending.delete(key);
       if (selected?.key === key) syncActions();
