@@ -43,6 +43,11 @@ reusing a caller-retained one after disarming its previous watch and draining
 queued events synchronously without background work. The kernel follows the
 retained descriptor through procfs. A readable signal is a hint to reacquire
 and check the target under the original policy. It carries no path authority.
+One notification descriptor can cover the distinct parent directories of
+a set of relative inputs. This also observes creation of a missing leaf and
+replacement by rename. Arming resolves parents beneath the retained root
+without following links. If a parent cannot be watched the caller falls back
+for the whole set.
 Missing procfs or kernel watch capacity can prevent arming. An ancestor move or
 a remote write can escape notification even when arming succeeds. A Linux caller
 can also check the stamp of an absolute name with a metadata-only handle,

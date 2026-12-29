@@ -8830,6 +8830,7 @@ dependencies = [
  "rsi-api-protocol",
  "rsi-application",
  "rsi-counters",
+ "rsi-files-native-fs",
  "rsi-host",
  "rsi-meta",
  "rsi-packages",

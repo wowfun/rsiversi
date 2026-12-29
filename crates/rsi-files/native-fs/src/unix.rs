@@ -243,6 +243,28 @@ impl Directory {
         self.arm_change_signal(None).map(|(fd, _)| fd)
     }
 
+    /// Arm a single change signal for the distinct parents of relative inputs.
+    /// The leaf may be absent. Every parent must resolve without links.
+    #[cfg(target_os = "linux")]
+    pub fn watch_parents<'a>(
+        &self,
+        inputs: impl Iterator<Item = &'a Path>,
+    ) -> std::io::Result<std::os::fd::OwnedFd> {
+        let signal = init_subtree_signal()?;
+        let mut parents = std::collections::BTreeSet::new();
+        for parent in inputs.filter_map(Path::parent) {
+            if !parents.insert(parent) {
+                continue;
+            }
+            if parent.as_os_str().is_empty() {
+                self.watch_subtree_dir(&signal)?;
+            } else {
+                open_relative_directory_no_follow(self, parent)?.watch_subtree_dir(&signal)?;
+            }
+        }
+        Ok(signal)
+    }
+
     /// Enroll this retained directory into a shared subtree notification descriptor.
     #[cfg(target_os = "linux")]
     pub fn watch_subtree_dir(&self, signal: &std::os::fd::OwnedFd) -> std::io::Result<()> {

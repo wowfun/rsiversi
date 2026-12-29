@@ -644,11 +644,18 @@ impl WebAssetControl {
                     () = owner.stop.cancelled() => break,
                     () = owner.execution.sleep(std::time::Duration::from_millis(250)) => {}
                 }
+                #[cfg(target_os = "linux")]
+                if watch.inputs.quiet() {
+                    continue;
+                }
                 let reader = owner.clone();
                 let Ok(next) = owner
                     .execution
                     .prepare(move || {
-                        if watch.inputs.changed(&watch.config.directory) {
+                        if watch
+                            .inputs
+                            .changed(&watch.config.directory, &reader.execution)
+                        {
                             let error = watch
                                 .reload(&reader)
                                 .err()
@@ -688,6 +695,8 @@ impl Watch {
 #[derive(Default)]
 pub(super) struct Inputs {
     files: Vec<(String, FileState)>,
+    #[cfg(target_os = "linux")]
+    signal: Option<(std::os::fd::OwnedFd, rsi_meta::Deadline)>,
 }
 
 impl Inputs {
@@ -696,9 +705,38 @@ impl Inputs {
             .push((name.to_owned(), file_state(directory, name)));
     }
 
-    fn changed(&mut self, root: &std::path::Path) -> bool {
+    #[cfg(target_os = "linux")]
+    fn quiet(&self) -> bool {
+        self.signal.as_ref().is_some_and(|(fd, deadline)| {
+            !deadline.has_elapsed()
+                && rustix::io::read(fd, &mut [0u8; 512]) == Err(rustix::io::Errno::AGAIN)
+        })
+    }
+
+    fn changed(&mut self, root: &std::path::Path, execution: &Execution) -> bool {
         rsi_counters::observe!(Fingerprinting);
         let directory = super::open_directory(root);
+        #[cfg(target_os = "linux")]
+        {
+            // Arm before checking so an edit during the scan wakes the next poll.
+            self.signal = directory.as_ref().ok().and_then(|dir| {
+                let root =
+                    rsi_files_native_fs::Directory::from_opened_file(dir.try_clone().ok()?).ok()?;
+                let fd = root
+                    .watch_parents(
+                        self.files
+                            .iter()
+                            .map(|(name, _)| std::path::Path::new(name)),
+                    )
+                    .ok()?;
+                Some((
+                    fd,
+                    execution.deadline_after(std::time::Duration::from_secs(5)),
+                ))
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = execution;
         let mut changed = false;
         for (name, previous) in &mut self.files {
             let next = match &directory {
@@ -752,6 +790,38 @@ fn file_state(directory: &super::AssetDirectory, name: &str) -> FileState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn idle_assets_skip_the_reader_until_a_parent_event_or_recheck() {
+        let execution = Execution::native(tokio::runtime::Handle::current());
+        let root = tempfile::tempdir().unwrap();
+        let dir = super::super::open_directory(root.path()).unwrap();
+        let nested = root.path().join("assets");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("a.js"), b"initial").unwrap();
+        let mut inputs = Inputs::default();
+        inputs.observe(&dir, "assets/a.js");
+        inputs.observe(&dir, "rsi-build.json");
+        assert!(!inputs.changed(root.path(), &execution));
+        assert!(inputs.quiet());
+
+        std::fs::write(nested.join("a.js"), b"replacement").unwrap();
+        assert!(!inputs.quiet());
+        assert!(inputs.changed(root.path(), &execution));
+        assert!(inputs.quiet());
+
+        std::fs::write(root.path().join("rsi-build.json"), b"{}").unwrap();
+        assert!(!inputs.quiet());
+        assert!(inputs.changed(root.path(), &execution));
+        assert!(inputs.quiet());
+
+        inputs.signal.as_mut().unwrap().1 = execution.deadline_after(std::time::Duration::ZERO);
+        assert!(!inputs.quiet());
+        std::fs::remove_dir_all(&nested).unwrap();
+        assert!(inputs.changed(root.path(), &execution));
+        assert!(inputs.signal.is_none());
+    }
 
     #[tokio::test]
     async fn policy_only_bootstrap_change_requires_restart() {

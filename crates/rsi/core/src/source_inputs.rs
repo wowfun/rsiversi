@@ -217,7 +217,7 @@ impl Observation {
         let mut observed = Self {
             stamps: Vec::with_capacity(inputs.len()),
             #[cfg(target_os = "linux")]
-            signal: watch_parents(root, inputs).ok(),
+            signal: root.watch_parents(inputs.iter().map(PathBuf::as_path)).ok(),
         };
         let mut record = |entry: Entry<'_>| {
             let stamp = match entry {
@@ -251,21 +251,6 @@ impl Observation {
         };
         Ok((observed, content))
     }
-}
-
-// Explicit file inputs can be replaced by rename, or absent at the start.
-#[cfg(target_os = "linux")]
-fn watch_parents(root: &Directory, inputs: &[PathBuf]) -> io::Result<std::os::fd::OwnedFd> {
-    let fd = rsi_files_native_fs::init_subtree_signal()?;
-    let parents: BTreeSet<_> = inputs.iter().filter_map(|p| p.parent()).collect();
-    for parent in parents {
-        if parent.as_os_str().is_empty() {
-            root.watch_subtree_dir(&fd)?;
-        } else {
-            open_relative_directory_no_follow(root, parent)?.watch_subtree_dir(&fd)?;
-        }
-    }
-    Ok(fd)
 }
 
 #[cfg(unix)]

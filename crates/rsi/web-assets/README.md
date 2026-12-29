@@ -160,6 +160,12 @@ keep the current bundle and a bounded diagnostic. Another observed edit retries.
 Changes to bootstrap files report RestartRequired. Production defaults to no
 watcher. Watch tasks and preparation readers share this activation’s cleanup owner.
 
+On Linux the first check arms a [shared change signal](../../rsi-files/native-fs/README.md)
+before comparing the selected files. An idle watcher can then skip the reader
+until a signal or a five-second recheck. This periodic check covers writes
+that escape local notifications. If a parent cannot be watched, ordinary
+polling continues. A signal alone never admits a file or triggers publication.
+
 Unchanged files are checked against their exact retained bytes in bounded chunks
 and reuse the same last-reader allocation and charge across generations, including
 when the new response carries a different document policy. Identical files served
