@@ -1240,9 +1240,6 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
           onSelect() { sourceView?.toggleWrap(); }},
       ];
     },
-    restoreScroll({top,left}) {
-      sourceView?.pre.parentElement.scrollTo(left,top);
-    },
     sourcePosition() {
       if (!sourceView) return;
       const {pre} = sourceView;

@@ -1613,8 +1613,8 @@ async function checkPreviewRace(browser, origin, locale) {
     await frame.waitFor({state:"hidden"});
     await files.click();
     await page.evaluate(()=>window.__E2E__.finishRead());
-    await untilRevision("switched during read");
     await fileTab.click();
+    await untilRevision("switched during read");
     assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset,"position after a background read");
     assert(!(await pre.evaluate(focused)), "returning to a tab never revives stale focus");
     await action.tap();
@@ -1650,6 +1650,33 @@ async function checkPreviewRace(browser, origin, locale) {
     assert.deepEqual(back,{updates:[["files",0]],focus:"notes.txt"});
     await page.setViewportSize({width:1440,height:900});
     await page.waitForFunction(()=>!window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    for (const disconnect of [false,true]) {
+      await page.evaluate(() => {
+        const env = window.__E2E__;
+        env.reads = 0;
+        env.nextPreview = () => ({version:"first",body:("const current = "+ ++env.reads +";\n").repeat(512)});
+        env.app.dock.openDocument({type:"file",id:"file-632e7473",path:"632e7473",name:"c.ts",textPath:"c.ts",line:415},
+          {mode:"background-eager"});
+      });
+      const background = page.locator('[data-dock-host="document:file-632e7473"]');
+      await background.locator(".rsi-inline-preview").waitFor({state:"attached"});
+      assert.equal(await background.locator(".code-line").count(),0,"a hidden tab defers source rendering");
+      if (disconnect) await page.evaluate(() => [...window.__E2E__.fileWatches].find(w=>w.input.path==="c.ts").disconnect());
+      const linkedTab = page.locator('[data-dock-strip-tab="document:file-632e7473"]');
+      await linkedTab.press("Enter");
+      const linked = background.locator('.code-line.is-target[data-line="415"]');
+      await linked.waitFor();
+      assert(await linked.evaluate(row => {
+        const view = row.closest(".preview-stage").getBoundingClientRect();
+        const line = row.getBoundingClientRect();
+        return line.top >= view.top - 1 && line.bottom <= view.bottom + 1;
+      }),"the first visible layout honors the delayed line link");
+      assert(await linkedTab.evaluate(focused), "a delayed source keeps focus on its tab");
+      const expected = disconnect ? 2 : 1;
+      assert.equal(await page.evaluate(() => window.__E2E__.reads),expected);
+      assert.equal(await linked.textContent(),"const current = "+expected+";\n");
+      await background.locator('.rsi-file-preview > header > button:last-child').click();
+    }
     await page.evaluate(() => {
       const env = window.__E2E__;
       env.nextPreview = () => ({version:"first",body:"const answer = 42;"});

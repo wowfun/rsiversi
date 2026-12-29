@@ -139,7 +139,7 @@ function assetTargets(base:string, references:Iterable<[string,AssetKind]>) {
   return targets;
 }
 
-export interface PackedDocument {
+interface PackedDocument {
   linked?: MessagePort;
   markdown?: {
     source:string;

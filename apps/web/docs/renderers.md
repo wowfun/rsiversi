@@ -907,7 +907,10 @@ and enforce the complete client composition contract:
     An ordinary tab switch preserves the loaded viewer and its reading
     position. Capture a source reader's offsets before hiding its pane.
     A watch replacement preserves them even if it starts or finishes in the
-    background. A hidden reader never reclaims keyboard focus.
+    background. When a watched read finishes in a hidden tab, wait for
+    activation to prepare the document, deliver bytes to the frame or
+    render the inline preview. Discard this pending result on invalidation,
+    observation loss or close. A hidden reader never reclaims keyboard focus.
     Refreshing a visible HTML or XLS file reuses the trusted renderer shell.
     A hidden invalidation or presentation takeover releases the read,
     watch and renderer frame together. Reactivation
@@ -992,10 +995,11 @@ and enforce the complete client composition contract:
     built-in inline source reader passes its displayed source string to the
     window clipboard only on an explicit copy request. This requires no
     file read or serialization from the DOM. The opaque HTML and XLS
-    viewer has no clipboard bridge. Initial paint starts at the requested
-    chunk for a line link and at the beginning otherwise. Attach the source
-    with that chunk already expanded. Restoring a saved scroll offset
-    waits for the visible chunks. Build rows and highlights from the
+    viewer has no clipboard bridge. A visible source attaches with the
+    requested chunk expanded for a line link and the first chunk otherwise.
+    Reveal the requested line once, without moving keyboard focus.
+    Restoring a saved scroll offset waits for the visible chunks.
+    Build rows and highlights from the
     decoded source. A source link skips
     construction of a rendered article or child frame. Load the Markdown
     renderer only in rendered mode. Reserve an unruled gutter wide

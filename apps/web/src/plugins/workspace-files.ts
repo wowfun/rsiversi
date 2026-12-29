@@ -5,7 +5,7 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import { FONT_FAMILIES, FONT_SIZES } from "../kernel/theme.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
-import { mountDocument, packDocument, type PackedDocument } from "./document-preview.ts";
+import { mountDocument, packDocument } from "./document-preview.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { copyButton, type CopyText } from "../primitives/copy-button.ts";
@@ -29,9 +29,10 @@ import { completeWorkspacePaths, sessionFileUrl, workspaceFiles, type PreviewRea
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { renderPatch } from "./review-lines.ts";
 
-interface Preview extends PreviewRead, PackedDocument {
-  format?: string;
+interface Preview {
+  reply: PreviewRead;
   parser?: Blob;
+  signal: AbortSignal;
 }
 
 function parentDirOf(relPath: string): string {
@@ -39,7 +40,7 @@ function parentDirOf(relPath: string): string {
   return idx >= 0 ? relPath.slice(0, idx) : "";
 }
 
-type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean; deferred?:boolean};
+type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean};
 
 interface InlinePreviewRenderer {
   readonly sourceText?: string;
@@ -47,7 +48,6 @@ interface InlinePreviewRenderer {
   readonly textActions?: ContextAction[];
   render(payload: Record<string, unknown>): Blob | undefined;
   sourcePosition(): SourcePosition | undefined;
-  restoreScroll(position: SourcePosition): void;
   reset(): void;
   revealLine(line: number): void;
   dispose(): void;
@@ -116,7 +116,8 @@ export function mountWorkspaceFiles(
   type FileSelection = WorkspaceFileSelection & {button?: HTMLButtonElement; toggle: HTMLButtonElement};
   const selected: FileSelection | undefined = initialFile && {...initialFile, toggle:button(navigatorLabel,"folder")};
   let documentView: ReturnType<typeof mountDocument> | undefined;
-  let reader: {abort():void; displayed:boolean} | undefined;
+  type Reader = {abort():void; displayed:boolean; pending?:Preview};
+  let reader: Reader | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
   let retained: PreviewRead | Blob | undefined;
   type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>; receive?: (event: MessageEvent) => void};
@@ -133,7 +134,10 @@ export function mountWorkspaceFiles(
     const watch = files.observeEntry(selected.textPath, () => {
       if (content.closest("[hidden]")) releaseReader();
       else void open(true);
-    }, () => { previewWatch = retained = undefined; });
+    }, () => {
+      previewWatch = retained = undefined;
+      if (reader?.pending) releaseReader();
+    });
     if (!watch.active) return;
     previewWatch = watch;
     signal.addEventListener("abort", stopPreviewWatch, {once:true});
@@ -444,8 +448,8 @@ export function mountWorkspaceFiles(
   }, listeners);
   back.addEventListener("click", () => selectFile(), listeners);
 
-  async function readPreview({path,textPath}: WorkspaceFileSelection, controls: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<Preview> {
-    const {format, image, kind:viewerKind} = controls;
+  async function readPreview({path}: WorkspaceFileSelection, controls: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<Preview> {
+    const {format, image} = controls;
     const opening = observePreview(signal);
     const file = retained && !(retained instanceof Blob) ? retained
       : files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
@@ -453,11 +457,8 @@ export function mountWorkspaceFiles(
       ? await Promise.all([file,loadLegacyParser(t("files.parserUnavailable"))])
       : [await file];
     signal.throwIfAborted();
-    const packed = viewerKind === "markdown" || viewerKind === "html"
-      ? packDocument(doc,viewerKind,textPath,reply.bytes,fileBytes,signal)
-      : undefined;
     if (previewWatch && !reply.changing && reply.bytes.byteLength <= 16 * 1024 * 1024) retained = reply;
-    return {...reply, format, parser, ...packed};
+    return {reply, parser, signal};
   }
 
   function frameTheme() {
@@ -471,35 +472,77 @@ export function mountWorkspaceFiles(
     };
   }
 
-  function display(entry: Preview, file: WorkspaceFileSelection, frame?: HTMLIFrameElement) {
-    const {name,line} = file;
+  const display = (active: Reader, {reply,parser,signal}: Preview) => {
+    const {name,line,textPath} = selected;
+    const controls = documentView!;
+    const {kind,format} = controls;
+    const packed = kind === "markdown" || kind === "html"
+      ? packDocument(doc,kind,textPath,reply.bytes,fileBytes,signal)
+      : undefined;
+    const frame = viewerFrame?.frame;
     const locale = localeStore.getSnapshot();
     if (frame) {
       frame.title = name;
       frame.hidden = false;
-      const {bytes,linked} = entry;
+      const {bytes} = reply;
+      const linked = packed?.linked;
       const transfer:Transferable[] = linked ? [linked] : [];
       if (bytes.byteLength >= 128 * 1024 && bytes.byteLength === bytes.buffer.byteLength) {
         transfer.push(bytes.buffer);
         retained = undefined;
       }
-      frame.contentWindow!.postMessage({...entry,name,line,locale,...frameTheme()}, "*", transfer);
+      frame.contentWindow!.postMessage({...reply,name,line,locale,format,parser,linked,...frameTheme()}, "*", transfer);
     } else {
       const inline = inlineView!;
       const {host, renderer} = inline;
       const restore = inline.suspended ?? renderer.sourcePosition();
-      // Only a new read that completes hidden needs an explicit scroll on reveal.
-      if (inline.suspended && content.closest("[hidden]")) inline.suspended.deferred = true;
-      else inline.suspended = undefined;
+      inline.suspended = undefined;
       host.title = name;
       host.hidden = false;
-      const image = renderer.render({...entry,name,line,locale,renderPatch,layoutSession,restore});
+      const image = renderer.render({...reply,name,line,locale,format,markdown:packed?.markdown,renderPatch,layoutSession,restore});
       host.dataset.previewName = name;
-      if (entry.format === "pdf" || entry.format === "xlsx") retained = undefined;
+      if (format === "pdf" || format === "xlsx") retained = undefined;
       else if (image && retained) retained = image;
     }
-    previewStatus.hidden = !entry.changing;
-    if (entry.changing) previewStatus.textContent = t("files.changing");
+    previewStatus.hidden = !reply.changing;
+    if (reply.changing) previewStatus.textContent = t("files.changing");
+    selected.line = undefined;
+    active.displayed = true;
+    controls.ready();
+    revealActions();
+  };
+
+  function showStatus(text: string) {
+    resetActivePreview();
+    previewStatus.textContent = text;
+    previewStatus.hidden = false;
+    revealActions();
+  }
+
+  function fail(active: Reader, error: unknown) {
+    active.abort();
+    reader = undefined;
+    if (viewerFrame?.pending) teardownFrame();
+    const domain = error instanceof MuxCallError && error.kind === "domain";
+    const missing = domain && error.detail === "missing";
+    if (domain) showStatus(t(missing ? "files.missing" : "files.previewFailed"));
+    else if (error instanceof DOMException && error.name === "TimeoutError") showStatus(t("files.previewTimeout"));
+    else showStatus(`${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
+    const retry = button(t("files.retry"));
+    retry.className = "rsi-btn";
+    const retryOpen = () => {
+      if (lifetime.signal.aborted) return;
+      toggle.focus();
+      void open();
+    };
+    retry.onclick = retryOpen;
+    previewStatus.append(" ", retry);
+    if (missing) openInApp.element.remove();
+    else {
+      openInApp.element.dataset.size = "large";
+      previewStatus.append(" ", openInApp.element);
+    }
+    documentView!.failed(retryOpen);
   }
 
   const open = async (forceReload = false) => {
@@ -538,53 +581,21 @@ export function mountWorkspaceFiles(
       }
       return entry;
     }, lifetime.signal);
-    // Keep cancellation through display without retaining the resolved file bytes.
-    const active = {abort:task.abort, displayed:false};
+    // The tab owns the raw result only until its first visible display.
+    const active: Reader = {abort:task.abort, displayed:false};
     reader = active;
     const current = () => reader === active && !lifetime.signal.aborted;
-    const showStatus = (text: string) => {
-      resetActivePreview();
-      previewStatus.textContent = text;
-      previewStatus.hidden = false;
-      revealActions();
-    };
     const loading = setTimeout(() => {
       if (current()) showStatus(t("files.loading"));
     }, 80);
     try {
       const entry = await task.promise;
       if (!current()) return;
-      display(entry, selected, view?.frame);
-      selected.line = undefined;
-      active.displayed = true;
-      controls.ready();
-      revealActions();
+      if (!content.closest("[hidden]")) display(active,entry);
+      else if (previewWatch) active.pending = entry;
+      else releaseReader();
     } catch (error) {
-      if (current()) {
-        active.abort();
-        reader = undefined;
-        if (view?.pending) teardownFrame();
-        const domain = error instanceof MuxCallError && error.kind === "domain";
-        const missing = domain && error.detail === "missing";
-        if (domain) showStatus(t(missing ? "files.missing" : "files.previewFailed"));
-        else if (error instanceof DOMException && error.name === "TimeoutError") showStatus(t("files.previewTimeout"));
-        else showStatus(`${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
-        const retry = button(t("files.retry"));
-        retry.className = "rsi-btn";
-        const retryOpen = () => {
-          if (lifetime.signal.aborted) return;
-          toggle.focus();
-          void open();
-        };
-        retry.onclick = retryOpen;
-        previewStatus.append(" ", retry);
-        if (missing) openInApp.element.remove();
-        else {
-          openInApp.element.dataset.size = "large";
-          previewStatus.append(" ", openInApp.element);
-        }
-        controls.failed(retryOpen);
-      }
+      if (current()) fail(active,error);
     } finally {
       clearTimeout(loading);
     }
@@ -1192,10 +1203,18 @@ export function mountWorkspaceFiles(
         if (inlineView?.suspended) inlineView.suspended.focused = false;
         return;
       }
-      if (inlineView?.suspended && !inlineView.host.hidden) {
-        if (inlineView.suspended.deferred) inlineView.renderer.restoreScroll(inlineView.suspended);
-        inlineView.suspended = undefined;
+      if (reader?.pending) {
+        const active = reader;
+        const entry = reader.pending;
+        active.pending = undefined;
+        try {
+          display(active,entry);
+        } catch (error) {
+          fail(active,error);
+        }
+        return;
       }
+      if (inlineView?.suspended && !inlineView.host.hidden) inlineView.suspended = undefined;
       refreshUnwatched();
     },
     findSource(target: Element) {
@@ -1216,6 +1235,7 @@ export function mountWorkspaceFiles(
     dispose() {
       documentView?.dispose();
       disposeNavigator();
+      reader = undefined;
       stopToggle();
       openInApp.dispose();
       teardownInlineView();
