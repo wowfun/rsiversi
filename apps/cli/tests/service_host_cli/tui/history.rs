@@ -2,14 +2,7 @@ use super::*;
 
 async fn open_history_query_session(terminal: &mut TerminalClient) {
     terminal.until("hello from daemon").await;
-    terminal.until_idle().await;
-    terminal.send(b"\x10");
-    terminal.select_menu("New session").await;
-    terminal
-        .until_screen("new session ready for history search", |screen| {
-            screen.contains("Ctrl+J adds a line") && !screen.contains("hello from daemon")
-        })
-        .await;
+    terminal.new_session("hello from daemon").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -110,8 +110,11 @@ these tests never fall back to an ordinary Cargo executable and arbitrary assets
 
 Headless task tests compare the local provider's echo with the exact submitted
 text. This covers arguments after `--`, resumed input and standard input.
-Terminal history tests wait for the source turn to settle and the new
-composer to replace the source transcript before issuing a query.
+Terminal tests switch sessions through the named action after the source
+turn settles. They wait for the new composer to replace the transcript
+before interacting with the next session. A dialog heading can arrive in
+an earlier PTY read than its focused input, so check the completed focus
+transfer before inspecting geometry.
 Headless process tests synchronize the phase they exercise before sending a
 signal. PTY, headless and core upgrade fixtures use their private
 [personal home](../../crates/rsi/core/docs/launch.md) along with their product

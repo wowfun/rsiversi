@@ -99,9 +99,7 @@ async fn skill_agent_file_and_frozen_reference_workflows_use_real_tui_actions() 
                 })
         );
     }
-    terminal.send(b"\x10");
-    terminal.select_menu("New session").await;
-    terminal.absent("VISIBLE_SOURCE_PTY").await;
+    terminal.new_session("VISIBLE_SOURCE_PTY").await;
     terminal.send(b"/reference tui-resource-source\r");
     terminal.until("Captured through record").await;
     terminal.until("VISIBLE_SOURCE_PTY").await;

@@ -120,7 +120,18 @@ async fn fullscreen_dialogs_keep_context_and_filter_geometry_without_background_
             ("/help", "RSIversi · Help"),
         ] {
             terminal.send(format!("{command}\r").as_bytes());
-            terminal.until(label).await;
+            let input = if command == "/model" {
+                "/model ▏"
+            } else {
+                "› ▏"
+            };
+            terminal
+                .until_screen(label, |screen| {
+                    screen.contains(label)
+                        && screen.contains(input)
+                        && screen.matches('▏').count() == 1
+                })
+                .await;
             let contents = terminal.screen.lock().unwrap().screen().contents();
             assert!(contents.contains("Retain this conversation context"));
             assert!(contents.contains("fixture-model · high"));

@@ -194,16 +194,7 @@ async fn verify_fixed_enter(remote: bool) {
         .enumerate()
     {
         if index > 0 {
-            terminal.action(0);
-            terminal
-                .until_screen("new Session composer", |screen| {
-                    screen.contains("Ctrl+J adds a line")
-                        && !screen.contains("Enter select")
-                        && !screen.contains("switch-reply-1")
-                })
-                .await;
-            // Opening details before Attached is consumed changes view_revision.
-            // Open it once, only after the causal transition above.
+            terminal.new_session("switch-reply-1").await;
             terminal.send(b"\x10");
             terminal.select_menu("Session details").await;
             terminal.until("Session: ").await;
@@ -801,11 +792,17 @@ plugin = "rsi.application.tui"
         self.select_menu("Recorded result").await;
     }
 
-    fn action(&mut self, index: usize) {
-        let mut keys = vec![0x10];
-        keys.extend(b"\x1b[B".repeat(index));
-        keys.push(b'\r');
-        self.send(&keys);
+    async fn new_session(&mut self, source: &str) {
+        self.until_idle().await;
+        self.send(b"\x10");
+        self.select_menu("New session").await;
+        self.until_screen("new session composer", |screen| {
+            screen.contains("Ctrl+J adds a line")
+                && screen.contains("› ▏")
+                && !screen.contains("Enter select")
+                && !screen.contains(source)
+        })
+        .await;
     }
 
     async fn select_menu(&mut self, label: &str) {
