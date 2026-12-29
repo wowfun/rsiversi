@@ -35,9 +35,10 @@ For the pinned Node Host, observe exclusive creation of a `*.lock` file
 and the system addon's POSIX `tryLock` call. Opening a descriptor for
 `flock` alone does not acquire the lock.
 
-Some reference owners execute a quota check or root schema parse directly
-in JavaScript. The counter-only preload samples precise V8 block execution
-at each barrier, including process exit. Match each direct operation to its
+Some application owners execute a quota check or root schema parse directly
+in JavaScript. In operation runs, sample precise V8 block execution at each
+browser barrier and in the Node preload, including Node process exit.
+Match each direct operation to its
 executed source block in the pinned build. Never charge a skipped branch or
 a whole function for work conditional on a narrower branch. A missing or
 ambiguous site in a loaded owner invalidates its category. Observer calls,
@@ -46,6 +47,17 @@ module loader exposes the YAML public API and document writer at import.
 Observe each outer parse or write once, including explicit `Document.toString`
 calls. Converting an individual YAML scalar to JSON inside that write is
 part of the same serialization. Product sources and requests stay unchanged.
+
+In each workbench document, count one verification per attempted Mux text
+frame or binary chunk admission, or per Gateway stream server message
+admission. Include malformed input. Ignore messages from a retired socket
+that never reach admission. The Gateway's forwarded-event stream checks its
+ready and subsequent event payloads against separate schemas. Count each
+payload admission once. Count one budget decision when a delivered Mux item
+advances the stream credit counter and applies its replenishment threshold.
+Reading a frame length, looking up a stream or decoding JSON alone does
+not establish any of these operations. Missing owner coverage invalidates
+the affected category even when no frames arrive in the interval.
 
 ## Coverage
 

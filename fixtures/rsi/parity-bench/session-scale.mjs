@@ -265,7 +265,7 @@ max_output_reserve_tokens = 16384
       viewport: { width: 1440, height: 900 },
     });
     const page = await context.newPage();
-    if (ceremonyOnly) await observeBrowserOperations(page);
+    if (ceremonyOnly) await observeBrowserOperations(page, product);
     page.setDefaultTimeout(120_000);
 
     await connectWithLocalLaunch(page, service.launchUrl);
@@ -447,7 +447,7 @@ ${winAcpEnv}`,
       viewport: { width: 1440, height: 900 },
     });
     const page = await context.newPage();
-    if (ceremonyOnly) await observeBrowserOperations(page);
+    if (ceremonyOnly) await observeBrowserOperations(page, product);
     page.setDefaultTimeout(120_000);
 
     await connectWithLocalLaunch(page, service.launchUrl);
@@ -728,7 +728,7 @@ async function openReferenceDirectory(browser, link, sessions) {
     viewport: { width: 1440, height: 900 },
   });
   const page = await context.newPage();
-  if (ceremonyOnly) await observeBrowserOperations(page);
+  if (ceremonyOnly) await observeBrowserOperations(page, product);
   page.setDefaultTimeout(120_000);
   await navigateShell(page, link);
   await page.locator('[data-composer-input][contenteditable="true"]').waitFor();

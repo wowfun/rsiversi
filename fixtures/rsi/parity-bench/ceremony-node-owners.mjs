@@ -2,6 +2,7 @@
 // executed V8 block containing each operation in the pinned, unmodified build.
 import {readFileSync} from 'node:fs';
 import {Session} from 'node:inspector';
+import {countExecutions} from './ceremony-v8.mjs';
 
 const verification = 5;
 const budgets = 7;
@@ -47,17 +48,6 @@ function findSites(url) {
   return {category:verification, offsets:offsets.length === 6 ? offsets : null};
 }
 
-function executions(functions, offset) {
-  let block;
-  for (const fn of functions) {
-    for (const range of fn.ranges) {
-      if (range.startOffset <= offset && offset < range.endOffset &&
-          (!block || range.endOffset - range.startOffset < block.endOffset - block.startOffset)) block = range;
-    }
-  }
-  return block?.count ?? 0;
-}
-
 export function observeNodeOwners() {
   const inspector = new Session();
   inspector.connect();
@@ -81,8 +71,7 @@ export function observeNodeOwners() {
         if (!entry) continue;
         sites.set(script.scriptId, entry);
       }
-      if (!entry.offsets) counts[entry.category] = NaN;
-      else for (const offset of entry.offsets) counts[entry.category] += executions(script.functions, offset);
+      counts[entry.category] += countExecutions(script.functions, entry.offsets);
     }
   };
 }

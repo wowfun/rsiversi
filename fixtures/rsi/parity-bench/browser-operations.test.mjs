@@ -4,6 +4,8 @@ import {once} from 'node:events';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
+import {totals} from './ceremony-collector.mjs';
+import {referenceGateway} from './shell-process.mjs';
 import {observeBrowserOperations, readBrowserCalls} from './browser-operations.mjs';
 
 const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -146,7 +148,7 @@ test('a dedicated HTTP worker is counted from startup and resolves script-relati
   const browser = await chromium.launch(launchBrowserOptions());
   t.after(()=>browser.close());
   const page = await browser.newPage();
-  await observeBrowserOperations(page, '**/document/layout.js');
+  await observeBrowserOperations(page, undefined, '**/document/layout.js');
   await page.goto('http://127.0.0.1:' + server.address().port);
   const location = await page.evaluate(()=>new Promise((resolve,reject)=>{
     window.worker = new Worker('/document/layout.js');
@@ -158,4 +160,71 @@ test('a dedicated HTTP worker is counted from startup and resolves script-relati
   assert.equal(worker['JSON.parse'],1);
   assert.equal(worker['TextEncoder.encode'],1);
   assert.equal((await readBrowserCalls(page)).workers[0]['JSON.parse'],0);
+});
+
+test('browser frame admission includes rejects and counts only executed stream credit and event checks', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const mux = `
+    function text(e){let t=e.indexOf(\`\n\`);if(t<4||e[2]!==":")return}
+    function chunk(e){let t=new DataView(e);if(t.byteLength<5||t.getUint8(0)!==ri.BinaryChunk)return}
+    function credit(t){if(!t.closed&&(t.deliveredSinceReplenish+=1,t.deliveredSinceReplenish>=2))t.deliveredSinceReplenish=0}
+  `;
+  const gateway = `
+    function receive(active,data){if(!active)return;if(typeof data!==\`string\`)throw new Error(\`api gateway: Remote stream WebSocket requires text messages\`)}
+    function ready(value){if(!isRemoteEventRecord(value)||!hasExactRemoteEventKeys(value,[\`type\`,\`clientId\`,\`host\`]))invalidRemoteEventFrame()}
+    function event(value){if(!isRemoteEventRecord(value))invalidRemoteEventFrame()}
+    function isRemoteEventRecord(){return false}
+    function invalidRemoteEventFrame(){}
+  `;
+  async function open(product, source) {
+    const page = await browser.newPage();
+    await observeBrowserOperations(page, product);
+    const script = product === 'native' ? '/document/assets/workbench.js'
+      : `/plugins/??a/client.js,${referenceGateway}/client.js,b/client.js&rev=0`;
+    await page.route('**/*', route => route.request().resourceType() === 'document'
+      ? route.fulfill({contentType:'text/html', body:'<script src="' + script + '"></script>'})
+      : route.fulfill({contentType:'text/javascript',body:source}));
+    await page.goto('https://fixture.invalid/');
+    return page;
+  }
+  async function counts(page) {
+    const {document} = await readBrowserCalls(page);
+    return [document['Application.verify'], document['Application.budget']];
+  }
+  const native = await open('native', mux);
+  assert.deepEqual(await counts(native), [0,0]);
+  await native.evaluate(() => {
+    text('');
+    text('00:1\n');
+    chunk(new ArrayBuffer(0));
+    credit({closed:true});
+    const stream = {deliveredSinceReplenish:0};
+    credit(stream);
+    credit(stream);
+  });
+  assert.deepEqual(await counts(native), [3,2]);
+  assert.deepEqual(await counts(native), [0,0]);
+  await native.close();
+
+  const reference = await open('reference', gateway);
+  await reference.evaluate(() => {
+    receive(false, null);
+    receive(true, 'message');
+    try { receive(true, null); } catch {}
+    ready(null);
+    event(null);
+  });
+  assert.deepEqual(await counts(reference), [4,0]);
+  assert.deepEqual(await counts(reference), [0,0]);
+  await reference.close();
+
+  const changed = await open('native', mux.replace('new DataView(e)', 'new DataView(e,0)'));
+  const cells = totals([{browser:[await readBrowserCalls(changed)],hosts:{}}]);
+  assert.deepEqual(cells.verification.coverage.missing_realms, ['document:0']);
+  assert.deepEqual(cells.budgets.coverage.observed_realms, ['document:0']);
+  assert.deepEqual(await counts(changed), [NaN,0]);
+  await changed.close();
+  const duplicate = await open('native', mux + 'function other(t){t.deliveredSinceReplenish+=1,t.deliveredSinceReplenish>=2}');
+  assert.deepEqual(await counts(duplicate), [0,NaN]);
 });

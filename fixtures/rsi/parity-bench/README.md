@@ -564,7 +564,8 @@ draft may be filled again before submission. The interval includes readiness.
 Failure to finish either workflow fails `--all` independently.
 
 Use `--browser-operations` with the same release inputs to count browser
-API calls between milestones. The first interval begins at initialization
+API calls and [direct frame and credit operations](ceremony-spec.md)
+between milestones. The first interval begins at initialization
 of the authenticated workbench. After settlement, keep the driver's
 durability acknowledgement in its own interval. Then request the same
 workspace file with one `present` call. Require one matching card and the

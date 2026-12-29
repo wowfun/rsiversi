@@ -37,7 +37,7 @@ async function openBrowser(ticket) {
   if (operations && phase !== 'preparation') {
     const context = await browser.newContext(workbenchPageOptions);
     page = await context.newPage();
-    await observeBrowserOperations(page);
+    await observeBrowserOperations(page, product);
   } else {
     page = await browser.newPage(workbenchPageOptions);
   }
@@ -221,7 +221,7 @@ try {
     await mark('tool_settled');
     phase = 'open appearance observer';
     const observer = await page.context().newPage();
-    await observeBrowserOperations(observer);
+    await observeBrowserOperations(observer, product);
     await observer.goto(new URL(page.url()).origin,{waitUntil:'domcontentloaded'});
     await waitForTheme(observer, native, 'light');
     operations.observer_opened = collector ? await collector.sample(page, service, observer) : await readBrowserCalls(observer);

@@ -448,7 +448,7 @@ try {
     viewport: { width: 1440, height: 900 },
   });
   const page = await context.newPage();
-  if (ceremonyOnly) await observeBrowserOperations(page);
+  if (ceremonyOnly) await observeBrowserOperations(page, product);
   page.setDefaultTimeout(45_000);
   const evidence = product === 'native' ? await runNative(page) : await runReference(page);
   await writeFile(

@@ -1,3 +1,5 @@
+import {observeBrowserOwners} from './ceremony-browser-owners.mjs';
+
 function instrumentBrowserOperations() {
   // Blob workers bypass the network. Keep URL-backed workers at their real origin.
   if (typeof Worker === 'function') {
@@ -84,10 +86,6 @@ function instrumentBrowserOperations() {
   for (const appCounter of ['Application.fingerprint', 'Application.verify', 'Application.count', 'Application.budget']) {
     calls[appCounter] = 0;
   }
-  Object.defineProperty(globalThis, '__rsiObserveCeremony', {value(category) {
-    const key = 'Application.' + category;
-    if (typeof calls[key] === 'number') calls[key]++;
-  }});
   Object.defineProperty(globalThis, '__rsiBenchmarkReadCalls', {value() {
     const interval = {...calls};
     for (const key of Object.keys(calls)) if (calls[key] !== null) calls[key] = 0;
@@ -95,15 +93,16 @@ function instrumentBrowserOperations() {
   }});
 }
 
-const retired = new WeakMap();
+const observations = new WeakMap();
 
-export async function observeBrowserOperations(page, workerScript) {
-  const missed = {frames: 0, workers: 0};
-  retired.set(page, missed);
+export async function observeBrowserOperations(page, product, workerScript) {
+  const session = (product || workerScript) && await page.context().newCDPSession(page);
+  const state = {frames:0, workers:0};
+  if (product) state.owners = await observeBrowserOwners(session, product);
+  observations.set(page, state);
   await page.addInitScript(instrumentBrowserOperations);
   // Let Chromium make the authenticated request. Only the operation pass sees this probe.
   if (workerScript) {
-    const session = await page.context().newCDPSession(page);
     session.on('Fetch.requestPaused', async ({requestId,responseStatusCode,responseHeaders}) => {
       if (responseStatusCode !== 200) return session.send('Fetch.continueRequest',{requestId});
       const result = await session.send('Fetch.getResponseBody',{requestId});
@@ -118,25 +117,27 @@ export async function observeBrowserOperations(page, workerScript) {
     });
     await session.send('Fetch.enable',{patterns:[{urlPattern:workerScript,requestStage:'Response'}]});
   }
-  page.on('framedetached', () => missed.frames++);
-  page.on('worker', worker => worker.once('close', () => missed.workers++));
+  page.on('framedetached', () => state.frames++);
+  page.on('worker', worker => worker.once('close', () => state.workers++));
 }
 
 export async function readBrowserCalls(page) {
   const main = page.mainFrame();
   const sample = realm => realm.evaluate(() => globalThis.__rsiBenchmarkReadCalls());
-  const missed = retired.get(page);
+  const state = observations.get(page);
   const children = (kind, realms) => {
     const calls = realms.map(realm => sample(realm).catch(() => 'unknown'));
-    for (let i = 0; i < missed[kind]; i++) calls.push('unknown');
-    missed[kind] = 0;
+    for (let i = 0; i < state[kind]; i++) calls.push('unknown');
+    state[kind] = 0;
     return Promise.all(calls);
   };
-  const [document, frames, workers] = await Promise.all([
+  const [document, frames, workers, owners] = await Promise.all([
     sample(main),
     children('frames', page.frames().filter(frame => frame !== main)),
     children('workers', page.workers()),
+    state.owners?.(),
   ]);
+  Object.assign(document, owners);
   return {document, frames, workers};
 }
 
