@@ -317,12 +317,15 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function rowKey(id:string,session="") {return session+"\0"+id;}
   let editor:ReturnType<typeof scheduleEditor>|undefined;
   let creating=false;
-  function mountEditor() {
-    editor?.dispose();
-    editor=undefined;
+  function mountEditor(keepFields=false) {
     const key=selected?.key??"new";
     const entry=selected?.entry;
-    if(!canArchive || entry?.rule.consumed || !entry && !creating) return;
+    const show=canArchive && !entry?.rule.consumed && (!!entry || creating);
+    if (!show || !keepFields) {
+      editor?.dispose();
+      editor=undefined;
+    }
+    if (!show) return;
     editor=scheduleEditor(doc,controller,{
       entry,draft:drafts.get(key),slots,pages,pickWorkspace,
       retain(draft){
@@ -356,8 +359,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         const restoreFocus=doc.activeElement===doc.body || editor?.form.contains(doc.activeElement);
         if(creating && saved) {
           const view=id ? rows.get(rowKey(id)) : undefined;
+          if(id) reveal={id};
           if(id && !view) {
-            reveal={id};
             name.textContent=draft.values.title || draft.values.task;
             feedback.textContent=t("schedule.loading");
           } else select(view ?? null);
@@ -371,8 +374,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           if(restoreFocus) (saved?name:editor)?.focus();
         }
       },
-    });
-    editorHost.replaceChildren(editor.form);
+    },editor);
+    if (!editor.form.parentNode) editorHost.append(editor.form);
   }
   function showTasks(target: Filter) {
     if (filter === target && !search.value) return;
@@ -439,6 +442,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     syncActions();
   }
   function updateDetail(view: Row | null) {
+    const created=creating && !!reveal && view?.entry.workspace?.reminder.id===reveal.id;
     reveal=undefined;
     if (view === selected && !creating) return false;
     selected?.row.removeAttribute("aria-current");
@@ -455,7 +459,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       view.row.setAttribute("aria-current", "true");
       showText(view);
     }
-    mountEditor();
+    mountEditor(created);
     return true;
   }
   function showSession(entry: Entry) {
@@ -472,7 +476,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   }
   function showText(view: Row) {
     const {rule,delivery}=view.entry;
-    name.textContent=rule.title || rule.prompt;
+    const heading=rule.title || rule.prompt;
+    if (name.textContent!==heading) name.textContent=heading;
     info.hidden=false;
     info.textContent=view.metadata.textContent;
     showSession(view.entry);
@@ -600,7 +605,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           if (changed) {
             showText(view);
             if (drafts.has(key)) editor?.observe(entry);
-            else mountEditor();
+            else mountEditor(!relabel);
           } else info.textContent = view.metadata.textContent;
         }
       }

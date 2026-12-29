@@ -26226,6 +26226,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         task={...task,archived};
         source.handlers.onItem([task]);
       };
+      window.setTaskActive=active=>{
+        task={...task,revision:task.revision+1,reminder:{...task.reminder,active}};
+        source.handlers.onItem([task]);
+      };
       const due_ms=Date.parse("2030-06-18T10:00:00Z");
       const delivery={message_id:"first",target_session_id:"sess_b",occurrence_ms:due_ms-120000,delivered_ms:due_ms-120000,available_ms:due_ms-60000};
       window.retargetWorkspaceTask=target=>{
@@ -26588,7 +26592,9 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         });
         assert(await field("title").isDisabled(),"a saved task stays visible while its Workspace catalog catches up");
       } else await other.click();
+      const heading=await page.locator("#rsi-selected-reminder").evaluateHandle(el=>el.firstChild);
       await page.evaluate(ended=>window.refreshWorkspaceTask(false,ended),id==="task-2");
+      assert(await heading.evaluate(node=>node.isConnected),"publication keeps the same announced task name");
       const saved=page.locator('[data-task-id="'+id+'"] button');
       assert.equal(await (id==="task-2"?saved:other).getAttribute("aria-current"),"true");
       assert(await page.locator("#rsi-selected-reminder").evaluate(el=>el===document.activeElement));
@@ -26598,6 +26604,13 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await query.fill("sess_b");
     await moved.click();
     await query.fill("");
+    assert(await field("task").evaluate(input=>{
+      input.focus();
+      input.setSelectionRange(2,10);
+      window.setTaskActive(false);
+      window.setTaskActive(true);
+      return input===document.activeElement && input.selectionStart===2 && input.selectionEnd===10;
+    }),"another user's pause and resume preserve the reader's selection");
     const revisions=await page.evaluate(()=>window.workspaceChanges.length);
     const toggle=action("toggle-reminder");
     await page.evaluate(()=>{window.holdWorkspaceSave=true;});
@@ -26609,6 +26622,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await toggle.evaluate(el=>el===document.activeElement));
     await page.keyboard.press("Enter");
     assert.equal(await page.evaluate(()=>window.workspaceChanges.length),revisions+1);
+    assert.equal(await page.evaluate(()=>window.workspaceChanges.at(-1).revision),4);
     await page.evaluate(()=>window.releaseWorkspaceSave("Pause failed"));
     await page.getByText("Pause failed",{exact:true}).waitFor();
     assert(await toggle.isEnabled());
@@ -26652,6 +26666,25 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await query.fill("sess_b");
     assert(await moved.isHidden(),"Records do not make an old destination searchable");
     assert(await action("open-delivery").isHidden());
+    await page.evaluate(()=>{
+      window.deferWorkspaceCatalog=false;
+      Date.now=()=>Date.parse("2030-06-18T09:00:00Z"); // One hour before the published task.
+    });
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    await field("title").fill("Check coverage");
+    await field("task").fill("Report missing checks");
+    const submitted=await field("task").elementHandle();
+    await action("save-reminder").click();
+    await page.locator('[data-task-id="task-4"] button[aria-current=true]').waitFor();
+    assert(await submitted.evaluate(input=>input.isConnected && !input.matches(":disabled")));
+    assert.equal(await field("destination").count(),0);
+    assert.equal(await field("delivery").locator('option[value="linked"]').count(),0);
+    assert.equal(await action("discard-reminder").textContent(),locale==="en"?"Discard":"放弃");
+    await field("title").fill("Check coverage again");
+    await action("save-reminder").click();
+    const savedEdit=await page.evaluate(()=>window.workspaceChanges.at(-1));
+    assert.deepEqual([savedEdit.action,savedEdit.id,savedEdit.revision],["edit","task-4",1]);
     const prior=await page.evaluate(async()=>{
       const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
       window.lostCreation=new MuxCallError("outcome_unknown","Create acknowledgement missing");
@@ -26679,14 +26712,14 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await query.inputValue(),"");
     assert(await query.evaluate(el=>el===document.activeElement));
     assert.equal(await action("filter-all").getAttribute("aria-pressed"),"true");
-    await page.locator('[data-task-id="task-4"]').getByText("Check the build").waitFor();
+    await page.locator('[data-task-id="task-5"]').getByText("Check the build").waitFor();
     await action("reminder-options").click();
     await action("manual-reminder").click();
     assert.equal(await field("task").inputValue(),"Review the build report");
     await action("discard-reminder").click();
     assert.equal(await page.evaluate(()=>window.workspaceChanges.length),prior+1,
       "checking the catalog and reopening the draft must not replay a Workspace create");
-    await page.locator('[data-task-id="task-4"] button').click();
+    await page.locator('[data-task-id="task-5"] button').click();
     await field("title").waitFor();
     await field("title").fill("Private unsaved name");
     await page.evaluate(()=>window.refreshWorkspaceTask(false,true));
@@ -26694,7 +26727,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await action("review-reminder-changes").isDisabled(),"ended tasks keep text for copying only");
     assert.match(await editor.getByRole("status").innerText(),locale==="en"?/task ended/:/任务已结束/);
     await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,canArchive:false})));
-    assert(await page.locator('[data-task-id="task-4"]').isHidden());
+    assert(await page.locator('[data-task-id="task-5"]').isHidden());
     assert(await editor.isHidden(),"losing owner access closes Workspace task details");
 
     await page.evaluate(()=>{

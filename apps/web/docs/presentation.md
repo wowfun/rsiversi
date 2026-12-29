@@ -2490,7 +2490,12 @@ An unchanged Workspace list,
 including confirmation of an already applied deletion, leaves both the
 task panel and the sidebar untouched. Refreshing the Workspace catalog
 or changing execution status leaves the selected editor mounted while the
-task revision is unchanged.
+task revision is unchanged. A status-only revision keeps the same controls,
+focus and selection and supplies the base for the next edit. A saved Workspace
+task with the same fields as the submitted form keeps its controls, drops
+the existing-conversation choice and offers Discard and Save changes.
+A different published rule shows the Host's
+values. Do not replace the focused heading when its text is unchanged.
 Reuse the current language's recommendation grid when returning to an
 empty list. Removed task rows and recommendations outside the active
 catalog cannot open a task or start a conversation.

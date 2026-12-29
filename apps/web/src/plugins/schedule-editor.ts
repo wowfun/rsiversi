@@ -44,7 +44,7 @@ function defaults(controller: WorkbenchController, entry?:TaskEntry) {
     task:rule?.prompt ?? "",
     target,
     workspace:entry?.workspace?.workspace_id ?? state.activeWorkspaceId ?? state.workspaces[0]?.id ?? "",
-    session:entry?.group?.position.session_id ?? state.activeSessionId ?? "",
+    session:entry ? entry.group?.position.session_id ?? "" : state.activeSessionId ?? "",
     frequency:timing?.kind === "every" ? "interval" : timing?.kind === "weekly" && timing.weekdays_mask === 127 ? "daily"
       : timing?.kind ?? "once",
     date:local.date,
@@ -100,7 +100,7 @@ function stage(values:Fields,original:Fields,entry?:TaskEntry):Draft|undefined {
   return {values,original,entry};
 }
 
-export function scheduleEditor(doc:Document,controller:WorkbenchController,source:{
+type EditorSource = {
   entry?:TaskEntry;
   draft?:Draft;
   slots:SlotRegistry;
@@ -110,12 +110,22 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   replaceDraft(draft?:Draft):void;
   checkTasks():void;
   settled(draft:Draft,id?:string):void;
-}) {
+};
+
+export function scheduleEditor(doc:Document,controller:WorkbenchController,source:EditorSource,
+  previous?:ReturnType<typeof mountForm>) {
   const entry=source.draft?.entry ?? source.entry;
   const original=source.draft?.original ?? defaults(controller,entry);
+  if (!source.draft && entry && previous?.adopt(source,entry,original)) return previous;
+  previous?.dispose();
+  return mountForm(doc,controller,source,entry,original);
+}
+
+function mountForm(doc:Document,controller:WorkbenchController,source:EditorSource,
+  entry:TaskEntry|undefined,original:Fields) {
   const initial=source.draft?.values ?? original;
   const linked=entry?.group?.position.session_id;
-  const workspace=entry?.workspace;
+  let workspace=entry?.workspace;
   const form=doc.createElement("form");
   form.className="rsi-schedule-editor";
   const fields=doc.createElement("fieldset");
@@ -167,7 +177,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   option(delivery,"new",t("schedule.newEach"));
   if (!workspace) option(delivery,"linked",t("schedule.existing"));
   delivery.value=initial.target;
-  const destination=entry ? undefined : field("select","destination");
+  let destination=entry ? undefined : field("select","destination");
   function loadConversations(destination:HTMLSelectElement) {
     const {sessions}=controller.store.getSnapshot();
     const fixed=source.draft?.retry?.target ?? (source.draft?.saving ? initial.session : undefined);
@@ -379,11 +389,11 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     const available=availability==="ready";
     const busy=!!draft?.saving;
     const retry=draft?.retry;
-    const unavailable=current.target!=="linked" && workspaceField?.folder.selectedOptions[0]?.disabled;
+    const unavailable=draft && !busy && current.target!=="linked" && workspaceField?.folder.selectedOptions[0]?.disabled;
     const needsDestination=unavailable && (!workspace || current.workspace!==original.workspace ||
       changes(original,{...current,title:original.title}));
     const message=newer ? t(newer.rule.consumed ? "schedule.endedWhileEditing" : "schedule.taskChanged")
-      : draft?.failure?.message ?? (draft && !busy && current.workspace && needsDestination
+      : draft?.failure?.message ?? (current.workspace && needsDestination
       ? t("schedule.chooseAvailableWorkspace") : "");
     if (notice.textContent!==message) notice.textContent=message;
     if (check) {
@@ -458,11 +468,33 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     }
     source.settled(submitted,id);
   };
+  function adopt(next:EditorSource,current:TaskEntry,base:Fields) {
+    // Only the selected task or its just-confirmed creation reaches this path.
+    // Reuse the controls only when the published fields match, including hidden choices.
+    const before=draft ? edited : original;
+    let key:keyof Fields;
+    for (key in base) if (before[key]!==base[key]) return false;
+    if (destination) {
+      destination.parentElement!.remove();
+      destination=undefined;
+      delivery.querySelector('option[value="linked"]')!.remove();
+      discard.textContent=t("schedule.discard");
+    }
+    source=next;
+    entry=current;
+    workspace=current.workspace;
+    original=base;
+    if (draft) {
+      draft=undefined;
+      refresh();
+    }
+    return true;
+  }
   showDestination();
   mountTiming();
   readFields();
   observe(source.entry);
-  return {form,observe,focus(){
+  return {form,observe,adopt,focus(){
       const target=check?.disabled ? notice : check ?? (draft?.retry ? save : title);
       target.focus();
     },
