@@ -167,16 +167,17 @@ that finished in the same poll, admits ready work up to capacity, and
 decides whether it can retire. The worker releases the guard before
 polling transitions or delivering completion notifications.
 
-A transition yields its
-global scheduler slot before joining nested Fiber work, waiting for
-preparation capacity, or draining admitted capability uses, and reacquires it
-before local mutation. External
+A transition keeps its scheduler slot through synchronous work. On the
+first pending poll of a nested operation, including activation, preparation,
+child work and capability drain, it yields the slot. It reacquires that slot
+before resuming mutation or rollback. External
 preparation remains fail-fast, while an already-admitted Runtime reconciliation
 waits for transient preparation pressure rather than terminalizing a healthy
 generation or spinning a retry intent.
 Preparation and reconciliation each use one semaphore for admission and current
-occupancy. A permit assigned to a queued operation stays occupied through
-handoff. Snapshots retain observed peak usage and nonblocking refusals. All
+occupancy. The scheduler assigns an available permit when dispatching
+each new transition. A permit assigned to a queued operation stays occupied
+through handoff. Snapshots retain observed peak usage and nonblocking refusals. All
 preparation permits retire before their Runtime admission. Reconciliation
 permits retire within their scheduler or cleanup runs.
 Caller cancellation or deadline expiry detaches only the waiter; admitted

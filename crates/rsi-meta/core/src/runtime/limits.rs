@@ -544,8 +544,12 @@ impl ExecutionSlots {
         }
     }
 
+    pub(super) fn available(&self) -> usize {
+        self.permits.available_permits()
+    }
+
     fn current(&self) -> usize {
-        self.limit - self.permits.available_permits()
+        self.limit - self.available()
     }
 
     pub(super) fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {

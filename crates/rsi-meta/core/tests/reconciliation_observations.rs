@@ -22,6 +22,9 @@ impl PluginFactory for Empty {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+        if plan.config().as_bool() == Some(true) {
+            tokio::task::yield_now().await;
+        }
         self.0.get_or_init(|| plan.context().clone());
         Ok(())
     }
@@ -61,7 +64,8 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         .unwrap();
     rsi_counters::snapshot(true);
     let fresh = root.apply_prepared(prepared).await.unwrap();
-    let fresh_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+    let counts = rsi_counters::snapshot(true);
+    let fresh_locks = counts[Category::Locking as usize];
     assert_eq!(fresh.snapshot().state, FiberState::Active);
     rsi_counters::snapshot(true);
     let replacement = fresh.reconfigure(Value::Null).await.unwrap();
@@ -69,6 +73,21 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
     assert_eq!(replacement.state, FiberState::Active);
     assert_eq!(replacement, fresh.snapshot());
     assert!(fresh.dispose().await.is_clean());
+    let prepared = runtime
+        .prepare(
+            resolver::resolved(Arc::new(Empty::default())),
+            Value::Bool(true),
+        )
+        .unwrap();
+    rsi_counters::snapshot(true);
+    let deferred = root.apply_prepared(prepared).await.unwrap();
+    let pending = rsi_counters::snapshot(true);
+    assert_eq!(
+        pending[Category::Budgets as usize],
+        counts[Category::Budgets as usize] + 1,
+        "only a pending activation needs to reacquire its slot"
+    );
+    assert!(deferred.dispose().await.is_clean());
     let (root_admission, child_admission) = apply_child(&runtime).await;
     let batch = (0..COUNT)
         .map(|_| {

@@ -146,32 +146,9 @@ impl RuntimeState {
     }
 }
 
-struct PausedReconciliation<'a> {
-    inner: &'a RuntimeInner,
-}
-
-impl<'a> PausedReconciliation<'a> {
-    fn new(inner: &'a RuntimeInner) -> Self {
-        inner.paused_reconciliations.fetch_add(1, Ordering::AcqRel);
-        inner.scheduler_wakeup.notify_one();
-        Self { inner }
-    }
-}
-
-impl Drop for PausedReconciliation<'_> {
-    fn drop(&mut self) {
-        let previous = self
-            .inner
-            .paused_reconciliations
-            .fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(previous > 0);
-        self.inner.scheduler_wakeup.notify_one();
-    }
-}
-
 tokio::task_local! {
     /// Release the current transition's slot before waiting on plugin work.
-    static RECONCILIATION_SLOT: std::cell::RefCell<Option<tokio::sync::OwnedSemaphorePermit>>;
+    static RECONCILIATION_SLOT: std::cell::Cell<Option<tokio::sync::OwnedSemaphorePermit>>;
 }
 
 impl Fiber {
@@ -252,30 +229,37 @@ impl Runtime {
         self.start_reconciliation_requests(action);
     }
 
-    /// Runs an operation without retaining the current transition slot, then
-    /// reacquires the slot before the enclosing Fiber resumes mutation.
+    /// Yield only when the operation actually suspends the transition.
     pub(super) async fn yield_reconciliation_slot<F, T>(&self, operation: F) -> T
     where
         F: std::future::Future<Output = T>,
     {
-        let permit = RECONCILIATION_SLOT
-            .try_with(|slot| slot.borrow_mut().take())
+        let mut permit = RECONCILIATION_SLOT
+            .try_with(std::cell::Cell::take)
             .ok()
             .flatten();
-        let Some(permit) = permit else {
+        if permit.is_none() {
             return operation.await;
+        }
+        let output = {
+            let mut operation =
+                std::pin::pin!(std::panic::AssertUnwindSafe(operation).catch_unwind());
+            std::future::poll_fn(|cx| {
+                let result = operation.as_mut().poll(cx);
+                if result.is_pending() && permit.take().is_some() {
+                    self.inner.scheduler_wakeup.notify_one();
+                }
+                result
+            })
+            .await
         };
-        drop(permit);
-        let paused = PausedReconciliation::new(&self.inner);
-        // Reinstall the slot before an unwind reaches the enclosing
-        // reconciliation catch boundary, so rollback cannot bypass admission.
-        let output = std::panic::AssertUnwindSafe(operation).catch_unwind().await;
-        let permit = self.inner.resources.reconciliations.acquire().await;
-        RECONCILIATION_SLOT.with(|slot| {
-            let previous = slot.borrow_mut().replace(permit);
-            debug_assert!(previous.is_none());
-        });
-        drop(paused);
+        // Rollback after a panic must hold the same slot as normal publication.
+        let permit = match permit {
+            Some(permit) => permit,
+            None => self.inner.resources.reconciliations.acquire().await,
+        };
+        let previous = RECONCILIATION_SLOT.with(|slot| slot.replace(Some(permit)));
+        debug_assert!(previous.is_none());
         match output {
             Ok(output) => output,
             Err(payload) => std::panic::resume_unwind(payload),
@@ -362,13 +346,15 @@ impl Runtime {
         first: Arc<Fiber>,
         mut more: bool,
     ) {
-        let concurrency = self
-            .inner
-            .limits
-            .execution
-            .maximum_concurrent_reconciliations;
+        let slots = &self.inner.resources.reconciliations;
+        // The sole worker dispatches and polls every transition. No other
+        // consumer can take a slot between checking capacity and dispatch.
+        let dispatch = |fiber| {
+            let permit = slots.try_acquire().expect("worker owns an available slot");
+            self.run_scheduled_transition(fiber, permit)
+        };
         let mut active = futures_util::stream::FuturesUnordered::new();
-        active.push(self.run_scheduled_transition(first));
+        active.push(dispatch(first));
         let mut finished = smallvec::SmallVec::<[Arc<Fiber>; 1]>::new();
         let mut replies = smallvec::SmallVec::<[Completion; 1]>::new();
         loop {
@@ -385,9 +371,7 @@ impl Runtime {
                     () = self.inner.scheduler_wakeup.notified() => {}
                 }
             }
-            let active_limit = concurrency
-                .saturating_add(self.inner.paused_reconciliations.load(Ordering::Acquire))
-                .min(self.inner.limits.topology.maximum_fibers);
+            let active_limit = active.len() + slots.available();
             let idle = {
                 let mut state = self.inner.state.lock().expect("runtime state poisoned");
                 for fiber in &finished {
@@ -397,7 +381,7 @@ impl Runtime {
                     }
                 }
                 while let Some(id) = state.reconciliations.take(active_limit) {
-                    active.push(self.run_scheduled_transition(Arc::clone(&state.fibers[&id])));
+                    active.push(dispatch(Arc::clone(&state.fibers[&id])));
                 }
                 let idle = active.is_empty();
                 if idle {
@@ -416,10 +400,14 @@ impl Runtime {
         }
     }
 
-    async fn run_scheduled_transition(&self, fiber: Arc<Fiber>) -> Arc<Fiber> {
+    async fn run_scheduled_transition(
+        &self,
+        fiber: Arc<Fiber>,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Arc<Fiber> {
         let transition = contain_panic_result(
             std::panic::AssertUnwindSafe(RECONCILIATION_SLOT.scope(
-                std::cell::RefCell::new(Some(self.inner.resources.reconciliations.acquire().await)),
+                std::cell::Cell::new(Some(permit)),
                 self.drive_transition(&fiber),
             ))
             .catch_unwind()
