@@ -9,30 +9,27 @@ mod endpoint_driver;
 use driver::CallDriver;
 
 impl Runtime {
-    pub(super) fn service(&self, context: &Context, key: &ServiceKey) -> Result<Capability> {
-        let owner = context.owner.ok_or_else(|| MetaError::ServiceUnavailable {
-            service: key.clone(),
-        })?;
+    pub(super) fn service(&self, context: &Context, key: &str) -> Result<Capability> {
+        let unavailable = || MetaError::ServiceUnavailable {
+            service: ServiceKey::new(key),
+        };
+        let owner = context.owner.ok_or_else(unavailable)?;
         let (binding, issuer) = {
             let state = self.inner.state.lock().expect("runtime state poisoned");
             let (_, data) = owner.live_in(&state.fibers)?;
-            let active = data
-                .active
-                .as_ref()
-                .ok_or_else(|| MetaError::ServiceUnavailable {
-                    service: key.clone(),
-                })?;
-            let slot = context.scope.service_slot(key);
-            let binding = if let Some(supply) = active.services.get(&slot) {
-                Arc::clone(&supply.binding)
-            } else if let Some(binding) = active.bindings.get(key) {
-                Arc::clone(binding)
+            let active = data.active.as_ref().ok_or_else(unavailable)?;
+            let own = if active.services.is_empty() {
+                None
             } else {
-                return Err(MetaError::ServiceUnavailable {
-                    service: key.clone(),
-                });
+                active
+                    .services
+                    .get(&context.scope.service_slot(key))
+                    .map(|supply| &supply.binding)
             };
-            (binding, Arc::clone(&active.lease))
+            let binding = own
+                .or_else(|| active.bindings.get(key))
+                .ok_or_else(unavailable)?;
+            (Arc::clone(binding), Arc::clone(&active.lease))
         };
         self.mint_capability(context, owner, issuer, binding)
     }

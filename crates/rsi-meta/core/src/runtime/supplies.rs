@@ -342,42 +342,23 @@ impl Runtime {
     pub(super) fn provide(
         &self,
         context: &Context,
-        key: ServiceKey,
-        contract: ContractId,
-        version: ContractVersion,
-        endpoint: Arc<dyn ServiceEndpoint>,
-    ) -> Result<SupplyHandle> {
-        let (supply, capability) =
-            self.provide_inner(context, key, contract, version, endpoint, false)?;
-        debug_assert!(capability.is_none());
-        Ok(supply)
-    }
-
-    pub(super) fn provide_and_capture(
-        &self,
-        context: &Context,
-        key: ServiceKey,
-        contract: ContractId,
-        version: ContractVersion,
-        endpoint: Arc<dyn ServiceEndpoint>,
-    ) -> Result<(SupplyHandle, Capability)> {
-        let (supply, capability) =
-            self.provide_inner(context, key, contract, version, endpoint, true)?;
-        Ok((
-            supply,
-            capability.expect("capture mode returns one capability"),
-        ))
-    }
-
-    fn provide_inner(
-        &self,
-        context: &Context,
-        key: ServiceKey,
-        contract: ContractId,
+        key: &str,
+        contract: &str,
         version: ContractVersion,
         endpoint: Arc<dyn ServiceEndpoint>,
         capture: bool,
     ) -> Result<(SupplyHandle, Option<Capability>)> {
+        let maximum = self.inner.limits.payloads.maximum_identifier_bytes;
+        if key.len() > maximum {
+            return Err(MetaError::InvalidInput(
+                "service identifier exceeds the configured byte limit".to_owned(),
+            ));
+        }
+        if contract.len() > maximum {
+            return Err(MetaError::InvalidInput(
+                "service contract identifier exceeds the configured byte limit".to_owned(),
+            ));
+        }
         let _runtime_admission = self.begin_admission()?;
         let owner = context.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot provide a service".to_owned())
@@ -393,14 +374,12 @@ impl Runtime {
             })?
             + 1;
         let id = SupplyId::new(owner.fiber, owner.generation, token);
-        let slot = ServiceSlot {
-            key: key.clone(),
-            isolation: context.scope.service_isolation(&key),
-        };
+        let slot = context.scope.service_slot(key);
+        let key = ServiceKey::new(key);
         let binding = Arc::new(ProviderBinding {
             supply: id,
             key: key.clone(),
-            contract,
+            contract: ContractId::new(contract),
             version,
             provider: owner.fiber,
             generation: owner.generation,

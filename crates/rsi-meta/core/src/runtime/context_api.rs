@@ -443,25 +443,15 @@ impl Context {
         version: ContractVersion,
         endpoint: Arc<dyn ServiceEndpoint>,
     ) -> Result<SupplyHandle> {
-        let key = key.as_ref();
-        if key.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "service identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        let contract = contract.as_ref();
-        if contract.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "service contract identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        self.runtime.provide(
+        let (supply, _) = self.runtime.provide(
             self,
-            ServiceKey::new(key),
-            ContractId::new(contract),
+            key.as_ref(),
+            contract.as_ref(),
             version,
             endpoint,
-        )
+            false,
+        )?;
+        Ok(supply)
     }
 
     /// Dynamically supplies one endpoint and captures its self-visible authority.
@@ -476,25 +466,15 @@ impl Context {
         version: ContractVersion,
         endpoint: Arc<dyn ServiceEndpoint>,
     ) -> Result<(SupplyHandle, Capability)> {
-        let key = key.as_ref();
-        if key.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "service identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        let contract = contract.as_ref();
-        if contract.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "service contract identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        self.runtime.provide_and_capture(
+        let (supply, capability) = self.runtime.provide(
             self,
-            ServiceKey::new(key),
-            ContractId::new(contract),
+            key.as_ref(),
+            contract.as_ref(),
             version,
             endpoint,
-        )
+            true,
+        )?;
+        Ok((supply, capability.expect("capture returns a capability")))
     }
 
     /// Captures the exact service binding resolved for the owning generation.
@@ -505,7 +485,7 @@ impl Context {
                 "service identifier exceeds the configured byte limit".to_owned(),
             ));
         }
-        self.runtime.service(self, &ServiceKey::new(key))
+        self.runtime.service(self, key)
     }
 }
 

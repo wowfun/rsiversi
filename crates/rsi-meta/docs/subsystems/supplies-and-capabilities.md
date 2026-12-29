@@ -21,6 +21,12 @@ own `Capability`. It reserves and registers that capability before the supply
 can enter the registry, so any capability failure leaves no supply to observe
 or withdraw.
 
+Portable lookups borrow the exact name from the caller. An activation plan
+reads its resolved requirement directly. A Context first checks its own
+supply in the selected isolation, then the generation's injected binding.
+Selecting another isolation cannot retarget the injection. Both publication
+forms apply the same identifier limits before claiming a supply.
+
 A Loading supply occupies its slot immediately and is available to its own
 providing generation, but it cannot satisfy external lookup, injection, or
 call opening until the provider is Active. This exception prevents a dependent

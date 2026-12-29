@@ -70,7 +70,7 @@ impl ActivationPlan {
 
     /// Returns one exact injected service capability.
     pub fn inject(&self, key: impl AsRef<str>) -> Option<&Capability> {
-        self.inject.get(&ServiceKey::new(key.as_ref()))
+        self.inject.get(key.as_ref())
     }
 
     /// Clones the exact safe-Rust Local object selected for this activation.

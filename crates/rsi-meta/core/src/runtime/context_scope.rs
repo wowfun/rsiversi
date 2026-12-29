@@ -59,17 +59,18 @@ impl IsolationUsage {
 }
 
 impl ContextScope {
-    pub(super) fn service_isolation(&self, key: &ServiceKey) -> IsolationId {
+    pub(super) fn service_isolation(&self, key: &str) -> IsolationId {
         self.isolation
             .as_ref()
-            .and_then(|lane| lane.get(key.as_str()))
+            .and_then(|lane| lane.get(key))
             .copied()
             .unwrap_or(IsolationId(0))
     }
 
-    pub(super) fn service_slot(&self, key: &ServiceKey) -> ServiceSlot {
+    pub(super) fn service_slot(&self, key: impl AsRef<str>) -> ServiceSlot {
+        let key = key.as_ref();
         ServiceSlot {
-            key: key.clone(),
+            key: ServiceKey::new(key),
             isolation: self.service_isolation(key),
         }
     }

@@ -185,6 +185,57 @@ impl PluginFactory for DuplicateCaptureProvider {
 }
 
 #[derive(Debug)]
+struct ShadowingConsumer;
+
+#[async_trait]
+impl PluginFactory for ShadowingConsumer {
+    fn prepare(&self, desired: &ConfigValue) -> Result<PreparedActivation> {
+        Ok(
+            PreparedActivation::new(desired.clone()).requiring(Requirement::new(
+                "dynamic",
+                "test.dynamic",
+                V1,
+            )),
+        )
+    }
+
+    async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+        let context = plan.context();
+        let name = &"dynamic.extra"[..7];
+        assert_eq!(context.service(name)?.contract().0.as_str(), "test.dynamic");
+        let isolated = context.clone().isolate(name, IsolationId(7))?;
+        isolated.provide(name, "shadow", V1, Arc::new(Echo))?;
+        assert_eq!(isolated.service(name)?.contract().0.as_str(), "shadow");
+        assert_eq!(context.service(name)?.contract().0.as_str(), "test.dynamic");
+        assert_eq!(
+            plan.inject(name).unwrap().contract().0.as_str(),
+            "test.dynamic"
+        );
+        assert!(plan.inject("dynamic.extra").is_none());
+        assert!(matches!(
+            context.service("dynamic.extra"),
+            Err(MetaError::ServiceUnavailable { service }) if service.as_str() == "dynamic.extra"
+        ));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn selected_self_supply_does_not_redirect_an_injected_binding() {
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    root.apply(resolved(Arc::new(ImmediateDynamicProvider)), Value::Null)
+        .await
+        .unwrap();
+    let consumer = root
+        .apply(resolved(Arc::new(ShadowingConsumer)), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(consumer.snapshot().state, FiberState::Active);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[derive(Debug)]
 struct TaggedEndpoint(&'static [u8]);
 
 #[async_trait]

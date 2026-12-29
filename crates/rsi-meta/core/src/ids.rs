@@ -50,6 +50,12 @@ string_id!(
     ServiceKey,
     "Logical service slot selected by a plugin requirement."
 );
+impl std::borrow::Borrow<str> for ServiceKey {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 string_id!(ContractId, "Language-neutral service contract identity.");
 
 /// Exact service contract revision. M1 deliberately performs no range negotiation.

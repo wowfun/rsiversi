@@ -400,7 +400,9 @@ fn dependencies(
                 key: requirement.key.clone(),
                 contract: requirement.contract.clone(),
                 version: requirement.version,
-                isolation: fiber.base_context.service_isolation(&requirement.key),
+                isolation: fiber
+                    .base_context
+                    .service_isolation(requirement.key.as_str()),
             },
             provider: active
                 .and_then(|active| active.bindings.get(&requirement.key))
