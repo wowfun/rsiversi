@@ -60,7 +60,7 @@ impl Record {
 pub(crate) struct Codec {
     type_id: TypeId,
     name: &'static str,
-    decode: fn(EncodedValue) -> Result<Record>,
+    decode: fn(&EncodedValue) -> Result<Record>,
     pub(crate) policy: RecordPolicy,
 }
 
@@ -95,7 +95,7 @@ impl Codec {
             },
         }
     }
-    pub(crate) fn decode(&self, encoded: EncodedValue) -> Result<Record> {
+    pub(crate) fn decode(&self, encoded: &EncodedValue) -> Result<Record> {
         (self.decode)(encoded)
     }
     pub(crate) fn check_type(&self, type_id: TypeId) -> Result<()> {
@@ -188,12 +188,23 @@ impl Snapshot {
             ..Self::default()
         }
     }
+    fn table_mut(&mut self, name: &str) -> &mut BTreeMap<String, Record> {
+        let tables = Arc::make_mut(&mut self.tables);
+        Arc::make_mut(tables.get_mut(name).expect("declared table"))
+    }
+    pub(crate) fn load(&mut self, address: std::borrow::Cow<'_, Address>, value: Record) {
+        if address.is_global() {
+            self.global = Some(value);
+        } else {
+            self.table_mut(address.table())
+                .insert(Address::take_key(address), value);
+        }
+    }
     pub(crate) fn put(&mut self, address: &Address, value: Record) -> Option<Record> {
         if address.is_global() {
             self.global.replace(value)
         } else {
-            let tables = Arc::make_mut(&mut self.tables);
-            let records = Arc::make_mut(tables.get_mut(address.table()).expect("declared table"));
+            let records = self.table_mut(address.table());
             if let Some(current) = records.get_mut(address.key()) {
                 Some(std::mem::replace(current, value))
             } else {
@@ -202,12 +213,7 @@ impl Snapshot {
         }
     }
     pub(crate) fn remove(&mut self, address: &Address) -> Option<Record> {
-        Arc::make_mut(
-            Arc::make_mut(&mut self.tables)
-                .get_mut(address.table())
-                .expect("declared table"),
-        )
-        .remove(address.key())
+        self.table_mut(address.table()).remove(address.key())
     }
     /// Handle-local commit revision; unrelated to a business global revision.
     pub const fn revision(&self) -> u64 {

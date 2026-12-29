@@ -676,10 +676,10 @@ fn test_unit(name: &str, version: u32) -> UnitDescriptor {
     .unwrap()
 }
 #[cfg(test)]
-fn test_records(snapshot: rsi_storage::UnitSnapshot) -> BTreeMap<String, Value> {
+fn test_records(snapshot: &rsi_storage::UnitSnapshot) -> BTreeMap<String, Value> {
     snapshot
         .records
-        .into_iter()
+        .iter()
         .map(|(address, value)| (address.key().to_owned(), value.decode().unwrap()))
         .collect()
 }
@@ -693,7 +693,7 @@ impl SqliteBackend {
     async fn load(&self, name: &str) -> Result<Option<TestRows>, StorageError> {
         let opened = <Self as KvBackend>::open(self, test_unit(name, 1)).await?;
         Ok(opened.snapshot.version.map(|_| TestRows {
-            records: test_records(opened.snapshot),
+            records: test_records(&opened.snapshot),
         }))
     }
     async fn put(
@@ -882,7 +882,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(
-                test_records(loaded),
+                test_records(&loaded),
                 BTreeMap::from([("old".into(), Value::Bool(true))])
             );
         }

@@ -78,8 +78,7 @@ impl MemoryBackend {
         let mut units = self.state.units.lock().unwrap();
         let unit = units.entry(name.into()).or_default();
         unit.version = Some(version);
-        unit.records
-            .insert(address, EncodedValue::encode(value).unwrap());
+        Arc::make_mut(&mut unit.records).insert(address, EncodedValue::encode(value).unwrap());
     }
     /// Decodes fixture values, indexed by the canonical accounting address.
     pub fn values(&self, name: &str) -> BTreeMap<String, Value> {
@@ -185,12 +184,13 @@ impl KvUnit for Unit {
             }
             let mut modified = false;
             self.state.last_write.lock().unwrap().clone_from(&changes);
+            let records = Arc::make_mut(&mut unit.records);
             for change in changes {
                 if let Some(value) = change.value {
-                    unit.records.insert(change.address, value);
+                    records.insert(change.address, value);
                     modified = true;
                 } else {
-                    modified |= unit.records.remove(&change.address).is_some();
+                    modified |= records.remove(&change.address).is_some();
                 }
             }
             if modified {

@@ -71,6 +71,7 @@ pub(super) fn load(
     #[cfg(any(unix, windows))]
     drop(io::namespace(&owner.backend.root, false)?);
     let mut snapshot = UnitSnapshot::default();
+    let records = std::sync::Arc::make_mut(&mut snapshot.records);
     let mut size = DomainRecordAccounting::default();
     let mut lengths = BTreeMap::new();
     if directory_exists(root)? {
@@ -110,7 +111,7 @@ pub(super) fn load(
                         .map_err(corrupt)?;
                     check_size(size).map_err(corrupt)?;
                     lengths.insert(address.clone(), value.encoded_len());
-                    if snapshot.records.insert(address, value).is_some() {
+                    if records.insert(address, value).is_some() {
                         return Err(corrupt("duplicate stored address"));
                     }
                 }

@@ -136,7 +136,9 @@ mod native {
             };
             let bytes = br#"{ "n": 1 }"#;
             let first = backend.open(descriptor(1)).await.unwrap();
+            assert_eq!(first.snapshot.version, None);
             first.unit.write(vec![put(bytes)]).await.unwrap();
+            assert!(first.snapshot.records.is_empty());
             drop(first);
             let path = options.path.join(if combined {
                 consolidated::STORE_FILE_NAME.to_owned()
@@ -170,11 +172,11 @@ mod native {
             drop(upgraded);
             let current = backend.open(descriptor(2)).await.unwrap();
             assert_eq!(current.snapshot.version, Some(2));
-            assert_eq!(
-                current.snapshot.records[&Address::record("rows", "entry").unwrap()].as_bytes(),
-                bytes
-            );
+            let key = Address::record("rows", "entry").unwrap();
+            let original = &current.snapshot.records[&key];
+            assert_eq!(original.as_bytes(), bytes);
             current.unit.write(vec![put(br#"{"n":1}"#)]).await.unwrap();
+            assert_eq!(original.as_bytes(), bytes);
             drop(current);
             drop(backend);
             let reopened = JsonBackend::open(options).unwrap();
@@ -717,7 +719,7 @@ mod native {
                 unreachable!()
             };
             let file = file.lock().unwrap();
-            let records = &file.data.records;
+            let records = file.data.records.as_ref();
             assert_eq!(durable.snapshot.records.len(), records.len());
             for (address, value) in records {
                 assert_eq!(
@@ -999,7 +1001,7 @@ mod native {
     }
 
     #[tokio::test]
-    async fn consolidated_store_packs_single_units_keeps_per_record_isolated_and_fences_uncertain_sync() {
+    async fn consolidated_units_share_snapshots_isolate_records_and_fence_uncertain_sync() {
         let root = tempfile::tempdir().unwrap();
         let storage_root = root.path().join("consolidated");
         let mut cfg = config(storage_root.clone());
@@ -1042,10 +1044,18 @@ mod native {
 
         assert!(storage_root.join(consolidated::STORE_FILE_NAME).is_file());
         assert!(storage_root.join(io::WRITER_LOCK_FILE).is_file());
-        assert_eq!(fs::metadata(storage_root.join(io::WRITER_LOCK_FILE)).unwrap().len(), 0);
+        assert_eq!(
+            fs::metadata(storage_root.join(io::WRITER_LOCK_FILE))
+                .unwrap()
+                .len(),
+            0
+        );
 
         // Concurrent backend on the same consolidated root is blocked by `.writer.lock`.
-        assert!(matches!(JsonBackend::open(cfg.clone()), Err(StorageError::Io(_))));
+        assert!(matches!(
+            JsonBackend::open(cfg.clone()),
+            Err(StorageError::Io(_))
+        ));
 
         // Backup-and-skip on Layout::PerRecord continues to isolate corrupt records independently.
         let backup = per_record
@@ -1057,6 +1067,9 @@ mod native {
 
         // Pre-replacement write failure rolls back in-memory state without fencing other units.
         drop(alpha);
+        let saved = backend.open(named_single("alpha")).await.unwrap().snapshot;
+        let other = backend.open(named_single("alpha")).await.unwrap().snapshot;
+        assert!(Arc::ptr_eq(&saved.records, &other.records));
         let alpha_unit = owned(&backend, named_single("alpha")).await;
         let rejected = alpha_unit
             .publish(vec![change("k1", Some(json!("rolled-back")))], |_, _, _| {
@@ -1065,8 +1078,13 @@ mod native {
             .await;
         assert!(matches!(rejected, Err(StorageError::Io(_))));
         assert!(beta.unit.ensure_available().is_ok());
+        drop(alpha_unit);
+        let key = Address::record("rows", "k1").unwrap();
+        let restored = backend.open(named_single("alpha")).await.unwrap().snapshot;
+        assert_eq!(restored.records[&key].as_bytes(), br#""v1""#);
 
         // Post-replacement directory sync failure returns OutcomeUnknown and fences all units.
+        let alpha_unit = owned(&backend, named_single("alpha")).await;
         let uncertain = alpha_unit
             .publish(
                 vec![change("k1", Some(json!("uncertain")))],
@@ -1078,7 +1096,10 @@ mod native {
             )
             .await;
         assert!(matches!(uncertain, Err(StorageError::OutcomeUnknown(_))));
-        assert_eq!(beta.unit.ensure_available(), Err(StorageError::RecoveryRequired));
+        assert_eq!(
+            beta.unit.ensure_available(),
+            Err(StorageError::RecoveryRequired)
+        );
         assert_eq!(
             beta.unit.write(vec![change("k3", Some(json!(1)))]).await,
             Err(StorageError::RecoveryRequired)
@@ -1087,12 +1108,9 @@ mod native {
 
         let reopened = JsonBackend::open(cfg).unwrap();
         let alpha = reopened.open(named_single("alpha")).await.unwrap();
-        assert_eq!(
-            alpha.snapshot.records[&Address::record("rows", "k1").unwrap()]
-                .decode::<String>()
-                .unwrap(),
-            "uncertain"
-        );
+        assert_eq!(saved.records[&key].as_bytes(), br#""v1""#);
+        assert_eq!(restored.records[&key].as_bytes(), br#""v1""#);
+        assert_eq!(alpha.snapshot.records[&key].as_bytes(), br#""uncertain""#);
     }
 
     #[tokio::test]

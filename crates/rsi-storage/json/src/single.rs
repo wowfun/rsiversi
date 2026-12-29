@@ -8,6 +8,7 @@ use serde::{
     ser::SerializeSeq,
 };
 use serde_json::value::RawValue;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -35,7 +36,7 @@ pub(super) struct File {
 pub(super) struct Contents {
     version: u32,
     #[serde(serialize_with = "serialize_records")]
-    pub(super) records: BTreeMap<Address, EncodedValue>,
+    pub(super) records: Arc<BTreeMap<Address, EncodedValue>>,
     #[serde(skip)]
     pub(super) size: DomainRecordAccounting,
 }
@@ -113,12 +114,17 @@ pub(super) fn load(
         let data = Contents::decode(owner, input.version, input.records)?;
         (data.snapshot(), data)
     } else {
-        (UnitSnapshot::default(), Contents::empty(owner))
+        let data = Contents::empty(owner);
+        let snapshot = UnitSnapshot {
+            version: None,
+            ..data.snapshot()
+        };
+        (snapshot, data)
     };
     let file = File { path, data };
     Ok((
         snapshot,
-        UnitState::Single(super::Arc::new(super::Mutex::new(file))),
+        UnitState::Single(Arc::new(super::Mutex::new(file))),
     ))
 }
 
@@ -126,7 +132,7 @@ impl Contents {
     pub(super) fn empty(owner: &UnitOwner) -> Self {
         Self {
             version: owner.descriptor.version(),
-            records: BTreeMap::new(),
+            records: Arc::default(),
             size: DomainRecordAccounting::default(),
         }
     }
@@ -141,6 +147,7 @@ impl Contents {
             version,
             ..Self::empty(owner)
         };
+        let admitted = Arc::make_mut(&mut data.records);
         for record in records.0 {
             owner
                 .descriptor
@@ -152,7 +159,7 @@ impl Contents {
                 .with_entry(None, record.address.raw_entry_bytes(value.encoded_len())?)
                 .map_err(corrupt)?;
             check_size(data.size).map_err(corrupt)?;
-            if data.records.insert(record.address, value).is_some() {
+            if admitted.insert(record.address, value).is_some() {
                 return Err(corrupt("duplicate stored address"));
             }
         }
@@ -170,8 +177,8 @@ impl Contents {
     pub(super) fn snapshot(&self) -> UnitSnapshot {
         UnitSnapshot {
             version: Some(self.version),
-            records: self.records.clone(),
-            ..UnitSnapshot::default()
+            records: Arc::clone(&self.records),
+            recoveries: Vec::new(),
         }
     }
 
@@ -210,10 +217,11 @@ impl Contents {
         }
         check_size(next)?;
         // The admitted batch is also the undo log. Untouched records stay in place.
+        let records = Arc::make_mut(&mut self.records);
         for change in &mut changes {
             change.value = match change.value.take() {
-                Some(value) => self.records.insert(change.address.clone(), value),
-                None => self.records.remove(&change.address),
+                Some(value) => records.insert(change.address.clone(), value),
+                None => records.remove(&change.address),
             };
         }
         Ok(Some(Undo {
@@ -226,11 +234,12 @@ impl Contents {
     pub(super) fn restore(&mut self, undo: Undo) {
         self.version = undo.version;
         self.size = undo.size;
+        let records = Arc::make_mut(&mut self.records);
         for change in undo.entries {
             if let Some(value) = change.value {
-                self.records.insert(change.address, value);
+                records.insert(change.address, value);
             } else {
-                self.records.remove(&change.address);
+                records.remove(&change.address);
             }
         }
     }

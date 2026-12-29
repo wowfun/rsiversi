@@ -57,7 +57,7 @@ pub(super) fn load(
     snapshot.commit().map_err(|error| sqlite_io(&error))?;
     Ok(UnitSnapshot {
         version: Some(version),
-        records,
+        records: records.into(),
         recoveries: Vec::new(),
     })
 }

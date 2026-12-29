@@ -33,8 +33,12 @@ The hub performs exact-name routing only. It does not open files, choose a
 default backend, retry failed writes, or expose mutable registry internals.
 
 A backend opens an owned unit from a validated descriptor and returns its initial
-bounded snapshot. The unit retains the descriptor and medium state; it does not
-clone routing/layout declarations for each mutation. One backend reserves a unit
+bounded snapshot. The raw record map can share the backend's immutable data.
+Readers retaining it see the original records through later writes.
+For a single decoding pass, `UnitSnapshot::take_or_borrow_records` drains a
+private map to release each value promptly or borrows an already shared map.
+The unit retains the descriptor and medium state across mutations.
+One backend reserves a unit
 name until its final lease is released. Domain close drains its queue and drops
 that unit. Actual background I/O retains a lease through completion. Separate
 JSON documents leave memory on unit close. The [consolidated layout](../json/README.md)

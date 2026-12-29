@@ -803,7 +803,7 @@ impl rsi_storage::KvBackend for FaultBackend {
         Ok(rsi_storage::OpenedUnit {
             snapshot: rsi_storage::UnitSnapshot {
                 version: Some(self.0.spec.version),
-                records,
+                records: Arc::new(records),
                 recoveries: vec![],
             },
             unit: Arc::new(FaultUnit(self.0.clone(), descriptor)),

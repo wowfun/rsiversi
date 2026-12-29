@@ -240,7 +240,7 @@ async fn retained_writer_corpus() {
                         opened
                             .snapshot
                             .records
-                            .into_iter()
+                            .iter()
                             .map(|(address, value)| (
                                 address.accounting_key(),
                                 value.decode::<Value>().unwrap()

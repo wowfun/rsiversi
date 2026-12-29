@@ -184,7 +184,7 @@ async fn retained_writer_corpus() {
                     .unwrap()
                     .snapshot
                     .records
-                    .into_iter()
+                    .iter()
                     .map(|(address, value)| (
                         address.key().to_owned(),
                         value.decode::<Value>().unwrap()

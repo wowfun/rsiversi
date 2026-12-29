@@ -305,14 +305,14 @@ impl BlankStore {
         }
     }
 
-    pub(super) fn from_opened(opened: OpenedUnit) -> Result<Self> {
+    pub(super) fn from_opened(mut opened: OpenedUnit) -> Result<Self> {
         let mut state = BlankState::default();
         let mut raw_stubs: Vec<(String, BlankStub)> = Vec::new();
-        for (address, value) in opened.snapshot.records {
+        for (address, value) in opened.snapshot.take_or_borrow_records() {
             match address.table() {
                 TABLE_TEMPLATES => {
                     state.templates.insert(
-                        address.key().to_owned(),
+                        Address::take_key(address),
                         TemplateEntry {
                             template: value.decode().map_err(storage_error)?,
                             refcount: 0,
@@ -321,7 +321,7 @@ impl BlankStore {
                 }
                 TABLE_BLANKS => {
                     let stub: BlankStub = value.decode().map_err(storage_error)?;
-                    raw_stubs.push((address.key().to_owned(), stub));
+                    raw_stubs.push((Address::take_key(address), stub));
                 }
                 _ => {
                     return Err(StoreError::Corrupt(
@@ -801,7 +801,7 @@ mod tests {
                 }),
                 snapshot: UnitSnapshot {
                     version,
-                    records: snapshot_records,
+                    records: snapshot_records.into(),
                     recoveries: Vec::new(),
                 },
             }

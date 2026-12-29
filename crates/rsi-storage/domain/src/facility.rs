@@ -84,11 +84,11 @@ impl Facility {
             ));
         }
         let opened = backend.open(descriptor).await?;
-        let stored = opened.snapshot;
+        let mut stored = opened.snapshot;
         let mut size = DomainRecordAccounting::default();
         let mut snapshot = Snapshot::with_tables(schema.tables.keys().cloned());
-        let mut recoveries = stored.recoveries;
-        for (address, value) in stored.records {
+        let mut recoveries = std::mem::take(&mut stored.recoveries);
+        for (address, value) in stored.take_or_borrow_records() {
             let projected = size
                 .with_entry(None, address.raw_entry_bytes(value.encoded_len())?)
                 .map_err(corrupt)?;
@@ -97,7 +97,7 @@ impl Facility {
                 return Err(corrupt("loaded domain exceeds its record or byte bound"));
             }
             let codec = schema.codec(&address).map_err(corrupt)?;
-            let record = match codec.decode(value) {
+            let record = match codec.decode(&value) {
                 Ok(record) => record,
                 Err(error) if codec.policy == RecordPolicy::BackupAndSkip => {
                     let backup = opened.unit.backup_record(&address).await?;
@@ -115,7 +115,7 @@ impl Facility {
                 Err(error) => return Err(error),
             };
             size = projected;
-            snapshot.put(&address, record);
+            snapshot.load(address, record);
         }
         if self.registry.closed.load(Ordering::Acquire) {
             return Err(closed());

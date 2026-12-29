@@ -1,6 +1,8 @@
 use crate::{EncodedValue, Result, StorageError, validate_identifier};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Requested document layout. Row stores retain unit-wide versioning for either.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -169,6 +171,13 @@ impl Address {
     pub fn key(&self) -> &str {
         &self.key
     }
+    /// Takes a private key or copies just the key of a shared record.
+    pub fn take_key(address: Cow<'_, Self>) -> String {
+        match address {
+            Cow::Owned(address) => address.key,
+            Cow::Borrowed(address) => address.key.clone(),
+        }
+    }
     /// Reuses an admitted table identity while admitting a different business key.
     pub fn with_key(&self, key: impl Into<String>) -> Result<Self> {
         if self.is_global() {
@@ -231,9 +240,30 @@ pub struct UnitSnapshot {
     /// No durable version before the first mutation.
     pub version: Option<u32>,
     /// Present records, including the global when it has been written.
-    pub records: BTreeMap<Address, EncodedValue>,
+    pub records: Arc<BTreeMap<Address, EncodedValue>>,
     /// Individual disposable sources preserved during durable admission.
     pub recoveries: Vec<Recovery>,
+}
+
+impl UnitSnapshot {
+    /// Reads the initial records once. An exclusive map is emptied so a decoder
+    /// can move keys and release encoded values as it advances. A shared map is
+    /// borrowed in place. Each input address appears once in table and key order.
+    pub fn take_or_borrow_records(
+        &mut self,
+    ) -> impl Iterator<Item = (Cow<'_, Address>, Cow<'_, EncodedValue>)> {
+        let private = Arc::get_mut(&mut self.records)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        private
+            .into_iter()
+            .map(|(address, value)| (Cow::Owned(address), Cow::Owned(value)))
+            .chain(
+                self.records
+                    .iter()
+                    .map(|(address, value)| (Cow::Borrowed(address), Cow::Borrowed(value))),
+            )
+    }
 }
 
 /// Value-free report of a disposable record preserved before it was skipped.
@@ -286,6 +316,31 @@ mod tests {
         assert!(Address::record("../table", "key").is_err());
         assert!(Address::record("table", "中".repeat(86)).is_err());
         assert!(Address::from_parts(String::new(), "key".into()).is_err());
+    }
+    #[test]
+    fn decode_pass_borrows_shared_rows_and_consumes_private_ones() {
+        let address = Address::record("rows", "key").unwrap();
+        let value = EncodedValue::encode(&17).unwrap();
+        let mut snapshot = UnitSnapshot {
+            version: Some(1),
+            records: Arc::new([(address, value)].into()),
+            recoveries: vec![],
+        };
+        let mut reader = snapshot.clone();
+        let (address, value) = reader.take_or_borrow_records().next().unwrap();
+        assert!(matches!(
+            (&address, &value),
+            (Cow::Borrowed(_), Cow::Borrowed(_))
+        ));
+        let key = address.key().as_ptr();
+        assert_eq!(Address::take_key(address), "key");
+        assert_eq!(value.as_bytes(), b"17");
+        drop(reader);
+        let (address, value) = snapshot.take_or_borrow_records().next().unwrap();
+        assert!(matches!(value, Cow::Owned(_)));
+        let transferred = Address::take_key(address);
+        assert_eq!(transferred.as_ptr(), key);
+        assert!(snapshot.records.is_empty());
     }
     #[test]
     fn compatible_versions_are_explicit_and_older() {

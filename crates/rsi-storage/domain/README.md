@@ -7,7 +7,8 @@ tree. Codecs must serialize values their own decoder accepts and must not expose
 interior mutation of persistent fields. Immutable records
 and snapshots share allocations; snapshots stay stable across later writes.
 Opening a domain decodes each admitted record directly into its declared table
-or global slot. The first snapshot is published after the complete load.
+or global slot. The table takes a private business key or copies a shared key.
+The first snapshot is published after the complete load.
 Snapshots keep each decoded value and the length of its original encoding.
 The backend owns the stored bytes. A pending write keeps its
 encoding until the backend accepts it.

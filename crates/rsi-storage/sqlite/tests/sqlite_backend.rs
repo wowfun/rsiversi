@@ -144,10 +144,10 @@ fn change(key: &str, value: Option<Value>) -> Mutation {
         value: value.map(|v| EncodedValue::encode(&v).unwrap()),
     }
 }
-fn decoded(snapshot: rsi_storage::UnitSnapshot) -> BTreeMap<String, Value> {
+fn decoded(snapshot: &rsi_storage::UnitSnapshot) -> BTreeMap<String, Value> {
     snapshot
         .records
-        .into_iter()
+        .iter()
         .map(|(a, v)| (a.accounting_key(), v.decode().unwrap()))
         .collect()
 }
@@ -219,7 +219,7 @@ async fn mutation_accounting_distinguishes_absence_global_null_arbitrary_keys_an
         })
     ));
     let opened = h.backend.open(spec(7)).await.unwrap();
-    assert_eq!(decoded(opened.snapshot), expected);
+    assert_eq!(decoded(&opened.snapshot), expected);
     opened
         .unit
         .write(vec![change("中文/\0", None), change("missing", None)])
@@ -228,7 +228,7 @@ async fn mutation_accounting_distinguishes_absence_global_null_arbitrary_keys_an
     drop(opened.unit);
     let opened = h.backend.open(spec(7)).await.unwrap();
     assert_eq!(opened.snapshot.version, Some(7));
-    assert_accounting(&h, &decoded(opened.snapshot));
+    assert_accounting(&h, &decoded(&opened.snapshot));
 }
 
 #[tokio::test]
@@ -343,7 +343,7 @@ async fn raw_backend_batch_uses_final_geometry_and_rejects_before_mutation() {
             .unwrap(),
         json!("updated")
     );
-    assert_accounting(&h, &decoded(opened.snapshot));
+    assert_accounting(&h, &decoded(&opened.snapshot));
 }
 
 #[tokio::test]

@@ -44,6 +44,8 @@ rejects group- or world-writable documents. The same open-file metadata
 supplies the identity, permissions and length checks.
 
 Both single-document modes admit records and apply batches by the same rules.
+The raw snapshot shares the unit's record map. A change copies that map only
+if a caller still retains the raw snapshot. The encoded values stay shared.
 When a batch only deletes absent keys or puts identical encoded bytes at the
 current version, it leaves the document untouched. A put against an older
 compatible version still stamps the current version. Deleting the last record

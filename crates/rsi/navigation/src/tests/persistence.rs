@@ -192,7 +192,7 @@ async fn retained_payload_bytes() {
                 spec.id.clone(),
                 UnitSnapshot {
                     version: Some(version),
-                    records,
+                    records: records.into(),
                     recoveries: vec![],
                 },
             );
