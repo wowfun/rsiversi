@@ -1050,18 +1050,13 @@ async fn operator_delete_stops_future_runs_and_preserves_a_claimed_sibling() {
         Err(rsi_session_protocol::SessionError::Invalid(reason)) if reason.contains("changed")
     ));
     assert_eq!(state(&handle).await.reminders, reminders);
-    assert!(
-        service
-            .delete_scheduled_task(task("Skip this one"))
-            .await
-            .unwrap()
-    );
-    assert!(
-        !service
-            .delete_scheduled_task(task("Skip this one"))
-            .await
-            .unwrap()
-    );
+    for removed in [true, false] {
+        let request = task("Skip this one");
+        assert_eq!(
+            service.delete_scheduled_task(request).await.unwrap(),
+            removed
+        );
+    }
     clock.advance(60_000);
     tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
         .await
