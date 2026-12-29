@@ -1,7 +1,7 @@
 //! Reserve before creating a destination. The inbox is the acknowledgment.
-use super::{Ceiling, SandboxMode, Suspension, Task};
+use super::{Ceiling, Observed, SandboxMode, Suspension, Task};
 use crate::{
-    DomainRequestId, ScheduleController, ScheduleService, SessionId, StoreError,
+    ScheduleController, ScheduleService, SessionId, StoreError,
     delivery::{matches_delivery, schedule_attribution},
     display,
 };
@@ -207,15 +207,13 @@ impl ScheduleService {
         Ok(())
     }
 
-    pub(crate) async fn dispatch_workspace(
-        &self,
-        id: &DomainRequestId,
-        now: u64,
-    ) -> Result<(), String> {
+    // Return the exact failed revision. A newer edit may already be visible to the timer.
+    pub(crate) async fn dispatch_workspace(&self, due: &Observed, now: u64) -> Result<(), u64> {
+        let id = &due.id;
         let workspace = &self.inner.workspace;
         let mut task = {
             let _guard = workspace.writer.lock().await;
-            let Some(current) = workspace.table.get(id.as_str()).map_err(display)? else {
+            let Some(current) = workspace.table.get(id.as_str()).map_err(|_| due.revision)? else {
                 return Ok(());
             };
             if current.due().is_none_or(|at| at > now)
@@ -226,8 +224,11 @@ impl ScheduleService {
             }
             let mut task = (*current).clone();
             if task.pending.is_none() {
-                task.reserve(now, false)?;
-                workspace.save(task.clone()).await.map_err(display)?;
+                task.reserve(now, false).map_err(|_| task.revision)?;
+                workspace
+                    .save(task.clone())
+                    .await
+                    .map_err(|_| task.revision)?;
                 task.revision += 1;
             }
             task
@@ -240,7 +241,8 @@ impl ScheduleService {
                     probe("before-confirm", &task.reserved_session_id);
                 }
                 self.hold_delivery(&task.reserved_session_id, id);
-                task.confirm(self.inner.clock.now_ms())?;
+                task.confirm(self.inner.clock.now_ms())
+                    .map_err(|_| task.revision)?;
             }
             Err(reason) => {
                 task.suspended = Some(reason);
@@ -250,7 +252,8 @@ impl ScheduleService {
             }
         }
         let _guard = workspace.writer.lock().await;
-        workspace.save(task).await.map_err(display)?;
+        let revision = task.revision;
+        workspace.save(task).await.map_err(|_| revision)?;
         Ok(())
     }
 }

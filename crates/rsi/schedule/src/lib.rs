@@ -90,6 +90,7 @@ struct Inner {
 struct Calendar {
     pending: BTreeMap<SessionId, Alarm>,
     running: BTreeMap<SessionId, Running>,
+    failed_tasks: usize,
 }
 #[derive(Debug)]
 enum Alarm {
@@ -157,15 +158,20 @@ impl ScheduleService {
     pub fn start(self, startup: Option<tokio::sync::watch::Receiver<bool>>) {
         let dispatcher = self.clone();
         self.inner.tasks.spawn(async move {
+            let mut failed = BTreeMap::new();
             let run = async {
                 if let Some(mut ready) = startup
                     && ready.wait_for(|started| *started).await.is_err()
                 {
                     return;
                 }
-                dispatcher.dispatch().await;
+                dispatcher.dispatch(&mut failed).await;
             };
             tokio::select! { biased; () = dispatcher.inner.stop.cancelled() => {}, () = run => {} }
+            if !failed.is_empty() {
+                dispatcher.inner.workspace.retain_current(&mut failed);
+                dispatcher.inner.calendar.lock().unwrap().failed_tasks = failed.len();
+            }
         });
     }
     /// Closes admission and joins all owned drivers before dependencies withdraw.
@@ -191,12 +197,13 @@ impl ScheduleService {
             .await
             .map_err(|_| "Schedule cleanup timed out")?;
         self.inner.workspace.domain.close().await;
+        let failed_tasks = self.inner.calendar.lock().unwrap().failed_tasks;
         let failures = self.inner.failures.lock().unwrap();
-        if failures.is_empty() {
+        if failures.is_empty() && failed_tasks == 0 {
             Ok(())
         } else {
             Err(format!(
-                "Schedule driver or cleanup failed for {} Session(s)",
+                "Schedule driver or cleanup failed for {} Session(s) and {failed_tasks} Workspace task(s)",
                 failures.len()
             ))
         }
@@ -800,8 +807,7 @@ impl ScheduleService {
         Some((owner.archive_changes(), owner.archived_sessions()))
     }
 
-    async fn dispatch(&self) {
-        let mut failed = BTreeMap::new();
+    async fn dispatch(&self, failed: &mut BTreeMap<DomainRequestId, u64>) {
         loop {
             let (next, workspace, mut archives_changed) = {
                 let (changes, archived) = self.archive_view().unzip();
@@ -815,7 +821,7 @@ impl ScheduleService {
                 drop(calendar);
                 let workspace = self.inner.workspace.next(
                     &self.inner.delivery_holds.borrow(),
-                    &failed,
+                    failed,
                     |session| archived.as_ref().is_some_and(|rows| rows.contains(session)),
                 );
                 (next, workspace, changes)
@@ -827,16 +833,11 @@ impl ScheduleService {
                 .chain(workspace.as_ref().map(|(_, at)| *at))
                 .min();
             let now = self.inner.clock.now_ms();
-            if let Some((id, _)) = workspace.filter(|(_, at)| Some(*at) == deadline && *at <= now) {
-                if let Err(error) = self.dispatch_workspace(&id, now).await {
-                    // Skip only the failed revision. A retry still has to
-                    // reconcile the durable attempt with the Session inbox.
-                    let workspace = &self.inner.workspace;
-                    if let Ok(task) = workspace.get(&id) {
-                        failed.retain(|id, rev| workspace.observed(id, *rev).is_ok());
-                        failed.insert(id, task.revision);
-                        self.record_failure(task.destination(), &error);
-                    }
+            if let Some((task, _)) = workspace.filter(|(_, at)| Some(*at) == deadline && *at <= now)
+            {
+                if let Err(revision) = self.dispatch_workspace(&task, now).await {
+                    self.inner.workspace.retain_current(failed);
+                    failed.insert(task.id, revision);
                 }
                 continue;
             }

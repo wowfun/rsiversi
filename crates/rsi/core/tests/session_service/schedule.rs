@@ -163,11 +163,13 @@ async fn due_reminder_uses_normal_turn_and_cannot_create_a_successor() {
 #[derive(Debug)]
 struct ManualClock {
     time: tokio::sync::watch::Sender<u64>,
+    waiting: tokio::sync::watch::Sender<u64>,
 }
 impl ManualClock {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             time: tokio::sync::watch::channel(1_000_000).0,
+            waiting: tokio::sync::watch::channel(0).0,
         })
     }
     fn advance(&self, delta: u64) {
@@ -180,6 +182,7 @@ impl rsi_agent_schedule::ScheduleClock for ManualClock {
         *self.time.borrow()
     }
     async fn wait_until(&self, at: u64, cancellation: CancellationToken) {
+        self.waiting.send_replace(at);
         let mut time = self.time.subscribe();
         loop {
             if *time.borrow_and_update() >= at {
@@ -2065,6 +2068,55 @@ async fn workspace_schedule_bulk_delete_publishes_once_and_observes_the_next_cre
     drop(stream);
     assert!(running.shutdown().await.is_clean());
     provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_publication_failure_blocks_only_its_current_revision() {
+    for recover in [false, true] {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|_: Bytes| async { response(None) }),
+        );
+        let (fixture, provider, clock) = clock_fixture(app).await;
+        let running = boot_with_clock(&fixture, clock.clone()).await;
+        let (_, id) = create_workspace_task(&running, &fixture, "new_once").await;
+        schedule_in_workspace(&running, &fixture, "new_once", 60_000).await;
+
+        // A directory at the destination prevents replacement before publication.
+        let store = fixture.paths.state().join("base/store.json");
+        let saved = store.with_extension("saved");
+        std::fs::rename(&store, &saved).unwrap();
+        std::fs::create_dir(&store).unwrap();
+        clock.advance(1);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            clock.waiting.subscribe().wait_for(|at| *at == 1_060_000),
+        )
+        .await
+        .expect("the failed revision must yield to the later task")
+        .unwrap();
+        std::fs::remove_dir(&store).unwrap();
+        std::fs::rename(&saved, &store).unwrap();
+        if recover {
+            let mut stream = workspace_stream(&running).await;
+            workspace_change(
+                &running,
+                json!({"action":"edit","id":id,"revision":1,"patch":{"title":"Recovered"}}),
+            )
+            .await;
+            workspace_update(&mut stream, |rows| {
+                rows.as_array().unwrap().iter().any(|task| {
+                    task["reminder"]["id"] == id
+                        && task["reminder"]["consumed"] == true
+                        && task["running"] == false
+                })
+            })
+            .await;
+        }
+        let report = running.shutdown().await;
+        assert_eq!(report.is_clean(), recover, "{report:?}");
+        provider.abort();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

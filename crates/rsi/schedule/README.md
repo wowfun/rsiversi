@@ -158,8 +158,12 @@ the [reminder](../../rsi-agent/schedule/README.md) is rejected before writing.
 `schedule/history/1` reads saved instructions and receipts for one task.
 The shared Host clock controls both types of schedules. Workspace
 deliveries share a writer with edits and deletes and use no per-rule timer.
-A failed record publication stops that revision until restart or an explicit
-change. Other rules continue to run.
+The timer skips the exact Workspace task revision whose publication
+failed. A later edit or deletion supersedes that failure. A failure that
+still applies at shutdown prevents a clean stop, including when storage
+cannot establish the outcome. A restart reconciles durable attempts
+against the inbox. Other rules continue to run. Workspace publication
+errors do not belong to the destination's Session reminders.
 
 The same calendar supplies the next armed task for authorized navigation
 rows. A reused Workspace destination becomes eligible after its first

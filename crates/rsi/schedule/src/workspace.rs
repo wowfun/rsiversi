@@ -111,7 +111,7 @@ pub(super) struct Task {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Observed {
-    id: DomainRequestId,
+    pub(super) id: DomainRequestId,
     revision: u64,
 }
 
@@ -531,7 +531,7 @@ impl WorkspaceSchedules {
         holds: &DeliveryHolds,
         failed: &std::collections::BTreeMap<DomainRequestId, u64>,
         archived: impl Fn(&SessionId) -> bool,
-    ) -> Option<(DomainRequestId, u64)> {
+    ) -> Option<(Observed, u64)> {
         let snapshot = self.table.snapshot().ok()?;
         snapshot
             .entries()
@@ -543,10 +543,34 @@ impl WorkspaceSchedules {
                 {
                     return None;
                 }
-                Some((&task.reminder.id, at))
+                Some((task, at))
             })
             .min_by_key(|(_, at)| *at)
-            .map(|(id, at)| (id.clone(), at))
+            .map(|(task, at)| {
+                (
+                    Observed {
+                        id: task.reminder.id.clone(),
+                        revision: task.revision,
+                    },
+                    at,
+                )
+            })
+    }
+
+    pub(super) fn retain_current(
+        &self,
+        failed: &mut std::collections::BTreeMap<DomainRequestId, u64>,
+    ) {
+        // Fenced storage cannot establish that a failed revision was superseded.
+        if !failed.is_empty()
+            && let Ok(snapshot) = self.table.snapshot()
+        {
+            failed.retain(|id, rev| {
+                snapshot
+                    .get(id.as_str())
+                    .is_some_and(|t| t.revision == *rev)
+            });
+        }
     }
 
     pub(super) fn get(&self, id: &DomainRequestId) -> ApiResult<Arc<Task>> {
