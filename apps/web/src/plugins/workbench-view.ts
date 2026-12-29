@@ -1084,6 +1084,11 @@ export function mountWorkbenchApp(
     let seatChanged = false;
     for (const entry of entries) {
       if (entry.target === transcript) continue;
+      if (entry.target === promptInput) {
+        promptInput.resize(entry.borderBoxSize[0]!);
+        if (entries.length === 1) return;
+        continue;
+      }
       seatChanged = true;
       const { blockSize, inlineSize } = entry.borderBoxSize[0]!;
       if (entry.target === composerSeat) composerHeight = blockSize;
@@ -1116,6 +1121,7 @@ export function mountWorkbenchApp(
   seatSize.observe(transcript, {box:"border-box"});
   seatSize.observe(scrollBody);
   seatSize.observe(composerSeat, {box:"border-box"});
+  seatSize.observe(promptInput, {box:"border-box"});
   function syncStatistics() {
     const state = controller.store.getSnapshot();
     const session = !transcript.hidden && trajectory && !isBlank(state) ? state.activeSessionId : displayedChat;

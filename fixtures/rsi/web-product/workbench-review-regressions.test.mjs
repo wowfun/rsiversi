@@ -4460,10 +4460,26 @@ Object.assign(window.__E2E__, {
       await prompt.fill(Array(40).fill('行 Draft').join('\n'));
       const fullHeight = (await prompt.boundingBox()).height;
       assert(await prompt.evaluate(el => el.scrollHeight > el.clientHeight));
-      await touchPage.setViewportSize({width:390,height:390});
+      await prompt.press('End');
+      assert(await draftCaretVisible(prompt));
+      await resizeDraft(touchPage, 390, 390);
+      assert(await draftCaretVisible(prompt), 'Keep the caret visible as a keyboard shortens the editor');
       assert((await prompt.boundingBox()).height < fullHeight);
       const sendBox = await touchPage.locator('[data-action="send-prompt"]').boundingBox();
       assert(sendBox.y + sendBox.height <= 390, JSON.stringify(sendBox));
+      await prompt.evaluate(el => { el.scrollTop = 0; });
+      await resizeDraft(touchPage, 390, 320);
+      assert.equal(await prompt.evaluate(el => el.scrollTop), 0, 'Leave a manually scrolled draft in place');
+      await resizeDraft(touchPage, 320, 844);
+      const wrapped = 'Wide text across the composer. '.repeat(180);
+      await prompt.fill(wrapped);
+      await prompt.evaluate((el, offset) => el.setSelectionRange(offset, offset), wrapped.length / 2);
+      assert(await draftCaretVisible(prompt));
+      await resizeDraft(touchPage, 900, 844);
+      assert(await draftCaretVisible(prompt), 'Keep the active caret visible when lines unwrap');
+      await resizeDraft(touchPage, 320, 844);
+      assert(await draftCaretVisible(prompt), 'Keep the active caret visible when lines wrap');
+      assert.equal(await prompt.evaluate(el => el.value), wrapped);
       await prompt.fill('');
       assert.equal((await prompt.boundingBox()).height, initialHeight);
       await touchPage.setViewportSize({width:390,height:844});
@@ -19512,6 +19528,21 @@ async function checkSessionDrop(context,origin,locale) {
   }
 }
 
+function draftCaretVisible(input) {
+  return input.evaluate(el => {
+    const selection = document.getSelection();
+    const caret = selection.getRangeAt(0).getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return document.activeElement === el && selection.isCollapsed && caret.height > 0
+      && caret.top >= box.top - 1 && caret.bottom <= box.bottom + 1;
+  });
+}
+
+async function resizeDraft(page, width, height) {
+  await page.setViewportSize({width, height});
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
 async function checkInlineDraftEditor(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -19534,7 +19565,11 @@ async function checkInlineDraftEditor(context, origin, locale) {
     });
     const preedit = text => cdp.send("Input.imeSetComposition",{text,selectionStart:text.length,selectionEnd:text.length});
     await preedit("ni");
+    await resizeDraft(page, 1440, 384);
+    assert(await draftCaretVisible(input), "Keep the preedit caret visible while the keyboard opens");
+    assert.deepEqual(await state(),[before+"ni",before,50,0]);
     await preedit("");
+    await resizeDraft(page, 1440, 900);
     assert.deepEqual(await state(),[before,before,50,0]);
     for (let i=0;i<10;i++) {
       const text = before + "你好".repeat(i);

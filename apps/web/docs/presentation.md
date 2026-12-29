@@ -2288,6 +2288,12 @@ submitting or restoring a draft clears its undo and redo steps.
 Cut copies and removes exactly the selected text, including line breaks.
 Plain text pastes at the caret or replaces the selection.
 An empty final line remains editable after removing its contents.
+Keep the active caret visible inside the editor when a keyboard shortens
+it. A height change alone leaves the reader in place if they scrolled
+away from the caret. When the editor width changes, the text can rewrap
+and the focused caret takes precedence over the old scroll position.
+Adjust only the editor's scroll position for a collapsed caret, including
+during composition. Leave selected text and an unfocused draft alone.
 
 Completion reads the unfinished token at the caret. The first
 `@` or `/` at the start of a word or immediately after an

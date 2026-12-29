@@ -84,6 +84,7 @@ export type DraftEdit = {text:string; caret?:{start:number;end:number}};
 
 export type DraftInput = HTMLDivElement & {
   value:string;
+  resize(size:ResizeObserverSize):void;
   selection():{start:number;end:number};
   setSelectionRange(start:number,end:number):void;
   setRangeText(text:string,start:number,end:number):void;
@@ -141,13 +142,34 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
     if (!selection) return;
     selection.setBaseAndExtent(a.node,a.offset,b.node,b.offset);
     // Replacing a run with chips can move the caret after the browser scrolled it.
+    revealSelection(selection,atEnd);
+  }
+
+  let lastSize:ResizeObserverSize | undefined;
+  input.resize = size => {
+    const before = lastSize;
+    lastSize = size;
+    if (!before) return;
+    const rewrap = size.inlineSize !== before.inlineSize;
+    if ((!rewrap && size.blockSize >= before.blockSize) || doc.activeElement !== input) return;
+    const selection = doc.getSelection();
+    if (selection?.isCollapsed && input.contains(selection.anchorNode)) {
+      revealSelection(selection,false,rewrap ? undefined : before.blockSize);
+    }
+  };
+
+  function revealSelection(selection:Selection, atEnd:boolean, previousHeight?:number) {
     if (input.scrollHeight <= input.clientHeight) return;
     if (atEnd) {
       input.scrollTop = input.scrollHeight;
       return;
     }
-    const rect = selection.getRangeAt(0).getBoundingClientRect();
+    let rect = selection.getRangeAt(0).getBoundingClientRect();
+    // On an empty line Chromium exposes the line's box on the anchor alone.
+    if (!rect.height && selection.anchorNode instanceof Element) rect = selection.anchorNode.getBoundingClientRect();
     const bounds = input.getBoundingClientRect();
+    // Without rewrapping, an already hidden caret means the user scrolled away.
+    if (previousHeight !== undefined && (rect.top < bounds.top || rect.top >= bounds.top + previousHeight)) return;
     if (rect.bottom > bounds.bottom) input.scrollTop += rect.bottom - bounds.bottom;
     else if (rect.height && rect.top < bounds.top) input.scrollTop -= bounds.top - rect.top;
   }
