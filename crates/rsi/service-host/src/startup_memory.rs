@@ -52,7 +52,7 @@ fn mapping(line: &str, dev: u64, ino: u64, prefix: usize) -> Option<Range<usize>
     Some(start..start + bytes)
 }
 
-fn clean_pages(
+fn image_pages(
     mut reader: impl BufRead,
     dev: u64,
     ino: u64,
@@ -61,7 +61,7 @@ fn clean_pages(
     let mut pages = Vec::new();
     let mut line = String::new();
     let mut candidate = None;
-    let mut clean = 0;
+    let mut file_backed = 0;
     let mut page_size = 0;
     loop {
         line.clear();
@@ -74,7 +74,7 @@ fn clean_pages(
             if candidate.is_none() && !pages.is_empty() {
                 return Ok(pages);
             }
-            clean = 0;
+            file_backed = 0;
             page_size = 0;
             continue;
         }
@@ -90,13 +90,14 @@ fn clean_pages(
                     .and_then(|n| n.checked_mul(1024))
                     .unwrap_or(0);
             }
-            Some("Private_Dirty:") if fields.next() == Some("0") => clean |= 1,
-            Some("Anonymous:") if fields.next() == Some("0") => clean |= 2,
-            Some("AnonHugePages:") if fields.next() == Some("0") => clean |= 4,
-            Some("Swap:") if fields.next() == Some("0") => clean |= 8,
+            // Private_Dirty includes dirty file cache after installation. A
+            // private write replaces the file page with an anonymous copy.
+            Some("Anonymous:") if fields.next() == Some("0") => file_backed |= 1,
+            Some("AnonHugePages:") if fields.next() == Some("0") => file_backed |= 2,
+            Some("Swap:") if fields.next() == Some("0") => file_backed |= 4,
             _ => continue,
         }
-        if clean == 15 && page_size > 0 {
+        if file_backed == 7 && page_size > 0 {
             let length = range.len() / page_size * page_size;
             if length > 0 {
                 pages.push(range.start..range.start + length);
@@ -115,11 +116,11 @@ fn release_executable_pages() -> io::Result<()> {
         return Ok(());
     };
     let maps = BufReader::new(File::open("/proc/self/smaps")?);
-    for pages in clean_pages(maps, metadata.dev(), metadata.ino(), prefix)? {
+    for pages in image_pages(maps, metadata.dev(), metadata.ino(), prefix)? {
         // SAFETY: These whole pages belong to the running ELF image and
-        // precede every writable or RELRO segment. Their private mapping
-        // is read-only with no anonymous, swapped or dirty bytes. Linux
-        // can discard the PTEs and repopulate identical bytes on demand.
+        // precede every writable or RELRO segment. The private, read-only
+        // mapping has no anonymous or swapped pages, so no private writes
+        // can be lost. Linux faults the same executable bytes back in.
         #[allow(unsafe_code)]
         unsafe {
             let _ = libc::madvise(
@@ -134,7 +135,7 @@ fn release_executable_pages() -> io::Result<()> {
 
 /// Reclaim cold pages from the calling process after Linux application startup.
 /// Runs synchronously at the caller's idle boundary. Failure to establish
-/// the executable's clean ranges leaves its mappings untouched.
+/// the executable's file-backed ranges leaves its mappings untouched.
 pub fn release_startup_memory() {
     let _ = release_executable_pages();
     // SAFETY: glibc releases only free arena pages. No live allocation
@@ -166,18 +167,22 @@ mod tests {
         assert_eq!(prefix, 0x7010);
         let record = "10000-18000 r-xp 00001000 08:20 424242 /tmp/rsi\nKernelPageSize: 4 kB\nPrivate_Dirty: 0 kB\nAnonymous: 0 kB\nAnonHugePages: 0 kB\nSwap: 0 kB\n";
         let pages = |smaps: &str| {
-            clean_pages(smaps.as_bytes(), libc::makedev(8, 32), 424_242, prefix).unwrap()
+            image_pages(smaps.as_bytes(), libc::makedev(8, 32), 424_242, prefix).unwrap()
         };
         let selected = pages(record);
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0], 0x10000..0x16000);
+        // An executable copied just before launch may still need writeback.
+        let fresh = record.replace("Private_Dirty: 0", "Private_Dirty: 32");
+        assert_eq!(pages(&fresh), selected);
+        assert!(pages(&fresh.replace("Anonymous: 0", "Anonymous: 4")).is_empty());
         for (from, to) in [
             ("r-xp", "rw-p"),
             ("424242", "424243"),
             ("08:20", "08:21"),
             ("00001000", "00007000"),
             ("Anonymous: 0", "Anonymous: 4"),
-            ("Private_Dirty: 0", "Private_Dirty: 4"),
+            ("Anonymous: 0 kB", ""),
             ("Swap: 0", "Swap: 4"),
             ("Swap: 0 kB", ""),
         ] {

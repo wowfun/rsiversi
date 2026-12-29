@@ -13,10 +13,12 @@ escalates to force, and reports PID and operating-system recovery guidance.
 
 Linux Host processes and their Desktop clients can release cold startup
 memory once, at the application's first idle transition. The shared operation
-trims glibc's free arenas and returns clean, private read-only executable
-pages to the kernel. Eligible pages must precede all writable and RELRO
-segments in the running ELF image. Incomplete or unreadable mapping evidence
-leaves pages alone. Each application owns the trigger. Releasing memory never
+trims glibc's free arenas and releases read-only pages still backed by the
+running executable. A newly installed file can still be dirty in the kernel's
+page cache. The process must have no private copy, including swapped pages.
+Eligible mappings must be private and precede all writable and RELRO segments
+in the running ELF image. Incomplete or unreadable mapping evidence leaves
+pages alone. Each application owns the trigger. Releasing memory never
 installs a sampler or changes listener ownership.
 
 This package owns the upper local API publication, HTTP diagnostics, Meta
