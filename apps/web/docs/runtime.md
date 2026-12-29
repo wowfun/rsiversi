@@ -1117,11 +1117,17 @@ The conversation host owns the scroll element marked `data-conversation-scroll`.
 Chat, its virtual rows, quote selection and Trajectory use this element for
 position and viewport geometry. The tabpanel holds content only. A shared
 resize observer compares the transcript, composer and scrollport block sizes.
-For fully mounted chat, follow changes to the end of the transcript after
-layout while the reader is at the end. Growth within a burst, including the
-running indicator, does not force synchronous scroll measurements on each
-render. Explicit session landings, history anchors and virtual window changes
-still position the requested rows. When pinning
+For both fully mounted and virtualized Chat, follow growth of a mounted
+reply after layout while the reader stays at the end. A pending scroll
+event from the last landing must not cancel following when more text
+arrives. If the reader moves away before that event, respect their
+[reading position](presentation.md) even when more text arrives in the
+same frame. When only text or reasoning on existing live Chat rows
+changes, update those rows in place, including data for offscreen rows.
+This requires no synchronous scroll measurement. Explicit session landings,
+history anchors and virtual window changes still position the requested rows.
+Each new landing, including a virtual row insertion, replaces the previous
+one before the next text or settlement update. When pinning
 would leave less than one 44-pixel target visible above it, the composer
 scrolls in normal flow without reserving a sticky inset. Detached views and hidden sessions
 cannot mark a position as read.

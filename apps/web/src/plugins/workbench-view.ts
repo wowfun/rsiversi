@@ -796,7 +796,7 @@ export function mountWorkbenchApp(
   }
   function updateScrollPosition() {
     // Our scroll event may arrive after the next fragment has already enlarged the transcript.
-    const atEnd = displayedChat === null || scrollBody.scrollTop === followedTo || nearListEnd(scrollBody);
+    const atEnd = displayedChat === null || nearListEnd(scrollBody, followedTo);
     if (!atEnd) followedTo = -1;
     setFollowing(atEnd);
     scheduleReading();
@@ -1077,7 +1077,7 @@ export function mountWorkbenchApp(
     const unpinning = seatChanged && !pinned && !composerSeat.classList.contains("is-inline");
     const focused = unpinning || (following && composerHeight > viewportHeight) ? doc.activeElement : null;
     const reveal = focused && composerSeat.contains(focused) ? focused : null;
-    if (following && !reveal) followLatest();
+    if (following && !reveal && (followedTo < 0 || nearListEnd(scrollBody, followedTo))) followLatest();
     if (seatChanged) {
       composerSeat.classList.toggle("is-inline", !pinned);
       const inset = pinned ? composerHeight + "px" : "0px";
@@ -3553,6 +3553,7 @@ export function mountWorkbenchApp(
       doc,
       scrollPort: scrollBody,
       insetBottom: () => composerHeight,
+      onEndPositioned: ownHistory ? top => { followedTo = top; } : undefined,
       host: root,
       getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
@@ -3686,6 +3687,24 @@ export function mountWorkbenchApp(
     });
     return {
       root, messages,
+      updateLive(live: ConversationEntry[]) {
+        // An intent entering or leaving the live tail changes the folded history.
+        if (liveSource?.length !== replies.length || live.length !== replies.length ||
+            live.some((entry, i) => entry.intentSeq !== undefined || entry.id !== replies[i]!.key)) return false;
+        liveSource = live;
+        for (let i = 0; i < replies.length; i++) {
+          const item = replies[i]!;
+          const entry = live[i]!;
+          if (entry === item.entry) continue;
+          item.entry = entry;
+          const row = reconciledEntries.get(entry.id);
+          if (row?.el.parentNode) {
+            buildOrUpdateArticle(row, entry, "chat", false, item.showReasoning);
+            messages?.render(row);
+          }
+        }
+        return true;
+      },
       retryLabel(id:string) {
         return reconciledEntries.get(id)?.el.querySelector<HTMLElement>('[data-notice="retry"] .rsi-process-title') ?? undefined;
       },
@@ -3754,22 +3773,6 @@ export function mountWorkbenchApp(
         if (live && (live !== liveSource || modeChanged)) {
           liveSource = live;
           const shown = pending ? live.filter(entry => entry.intentSeq === undefined) : live;
-          if (!historyChanged && shown.length === replies.length && shown.every((entry, i) => entry.id === replies[i]!.key)) {
-            // Update the list's live tail, including offscreen records for their next mount.
-            for (let i = 0; i < replies.length; i++) {
-              const item = replies[i]!;
-              const entry = shown[i]!;
-              if (entry === item.entry) continue;
-              item.entry = entry;
-              const row = reconciledEntries.get(entry.id);
-              if (row?.el.parentNode) {
-                buildOrUpdateArticle(row, entry, mode, false, item.showReasoning);
-                messages?.render(row);
-              }
-            }
-            if (layoutOpts?.anchorToEnd && virtualList.isVirtualized()) scrollBody.scrollTop = scrollBody.scrollHeight;
-            return historyItems.length + replies.length;
-          }
           replies = shown.map(entry => ({
             kind:"entry", key:entry.id, entry, turnNumber:0, showReasoning:true,
           }));
@@ -3992,7 +3995,7 @@ export function mountWorkbenchApp(
       else if (virtual && (change === "fold" || modeChanged)) anchorToEnd = durableRows.isPinnedToEnd();
       else if (modeChanged && state.viewMode === "trajectory") {
         anchorToEnd = scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96;
-      } else anchorToEnd = nearListEnd(scrollBody);
+      } else anchorToEnd = nearListEnd(scrollBody, followedTo);
     }
     const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
     const inheritedAnchor = savedAnchor
@@ -5662,7 +5665,6 @@ export function mountWorkbenchApp(
       next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind ||
       next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
       (next.viewMode === "trajectory" && next.modelRequests !== prevModel.modelRequests) ||
-      next.liveEntries !== prevModel.liveEntries ||
       next.activeSessionRunning !== prevModel.activeSessionRunning || next.lastTerminalTurn !== prevModel.lastTerminalTurn ||
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
@@ -5682,6 +5684,9 @@ export function mountWorkbenchApp(
           }
         }
       }
+    } else if (next.liveEntries !== prevModel.liveEntries && !flowSource && !transcript.hidden) {
+      if (!displayedChat || next.completedThrough !== prevModel.completedThrough ||
+          !durableRows.updateLive(next.liveEntries)) renderTranscript();
     }
     if (stagePanelsChanged || next.modelRequests !== prevModel.modelRequests ||
         next.connected !== prevModel.connected || next.historyLoaded !== prevModel.historyLoaded) syncRunning();

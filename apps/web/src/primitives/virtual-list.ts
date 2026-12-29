@@ -22,6 +22,7 @@ type VirtualListOptions<T, M extends string> = {
   overscanPx?: number | ((mode: M) => number);
   getFocusTarget?: (el: HTMLElement) => HTMLElement | null;
   onUnmountItem?: (key: string, el: HTMLElement) => void;
+  onEndPositioned?: (top: number) => void;
   shouldObserveResize?: (el: HTMLElement, mode: M) => boolean;
 } & (
   | {fixedHeight: (mode: M) => number; estimateHeight?: never}
@@ -51,12 +52,14 @@ const FALLBACK_VIEWPORT_HEIGHT = 900;
 
 const FOLLOW_DISTANCE = 25;
 
-function remainingScroll(port: HTMLElement): number {
-  return port.scrollHeight - port.scrollTop - port.clientHeight;
+function remainingScroll(port: HTMLElement, top = port.scrollTop): number {
+  return port.scrollHeight - top - port.clientHeight;
 }
 
-export function nearListEnd(port: HTMLElement): boolean {
-  return remainingScroll(port) <= FOLLOW_DISTANCE;
+export function nearListEnd(port: HTMLElement, previousEnd = -1): boolean {
+  const top = port.scrollTop;
+  return (previousEnd >= 0 && Math.abs(top - previousEnd) <= FOLLOW_DISTANCE) ||
+    remainingScroll(port, top) <= FOLLOW_DISTANCE;
 }
 
 export function createVirtualList<T, M extends string = string>(
@@ -117,6 +120,11 @@ export function createVirtualList<T, M extends string = string>(
   let hostTopDirty = true;
   let pinnedToEnd = false;
   let lastAnchoredScrollTop = -1;
+  function positionEnd() {
+    scrollPort.scrollTop = scrollPort.scrollHeight;
+    lastAnchoredScrollTop = scrollPort.scrollTop;
+    options.onEndPositioned?.(lastAnchoredScrollTop);
+  }
   let pointerDownKey: string | null = null;
   let disposed = false;
 
@@ -255,7 +263,7 @@ export function createVirtualList<T, M extends string = string>(
     resizeObserver = new doc.defaultView!.ResizeObserver(entries => {
       if (disposed) return;
       const modeHeights = ensureModeHeights(mode);
-      const nearBottom = virtualized && (pinnedToEnd || nearListEnd(scrollPort));
+      const nearBottom = virtualized && nearListEnd(scrollPort, pinnedToEnd ? lastAnchoredScrollTop : -1);
       const keepRow = virtualized && !nearBottom;
       const hostTop = keepRow ? getHostTopOffset() : 0;
       const firstVisible = keepRow ? findIndexAtOffset(scrollPort.scrollTop - hostTop) : 0;
@@ -283,8 +291,7 @@ export function createVirtualList<T, M extends string = string>(
       if (virtualized) {
         if (nearBottom) {
           reconcile(false, computeWindow(true));
-          scrollPort.scrollTop = scrollPort.scrollHeight;
-          lastAnchoredScrollTop = scrollPort.scrollTop;
+          positionEnd();
         } else {
           // A correction larger than the overscan must not evict its own anchor.
           const correctedTop = Math.max(0, scrollPort.scrollTop + aboveDelta);
@@ -508,12 +515,14 @@ export function createVirtualList<T, M extends string = string>(
 
   const onScroll = () => {
     if (disposed || !virtualized || host.hidden) return;
-    if (
-      pinnedToEnd &&
-      lastAnchoredScrollTop >= 0 &&
-      Math.abs(scrollPort.scrollTop - lastAnchoredScrollTop) < 1
-    ) {
-      return;
+    if (pinnedToEnd && lastAnchoredScrollTop >= 0) {
+      const movement = Math.abs(scrollPort.scrollTop - lastAnchoredScrollTop);
+      if (movement < 1) return;
+      if (movement <= FOLLOW_DISTANCE) {
+        // A small movement can reveal another row while the tail is growing.
+        reconcile(false);
+        return;
+      }
     }
     lastAnchoredScrollTop = -1;
     if (fixedHeight) {
@@ -757,8 +766,7 @@ export function createVirtualList<T, M extends string = string>(
         pinnedToEnd = true;
         const tailWindow = computeWindow(true);
         reconcile(true, tailWindow, modeSwitched);
-        scrollPort.scrollTop = scrollPort.scrollHeight;
-        lastAnchoredScrollTop = scrollPort.scrollTop;
+        positionEnd();
         return;
       }
 

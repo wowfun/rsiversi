@@ -347,8 +347,18 @@ test("uniform rows use one height per update and exact spacers across gaps and c
   list.update(items, "touch", {anchor});
   assert.equal(scrollPort.scrollTop, 45_000);
   assert.equal(scrollPort.scrollHeight, 3_000 * 50 - 6);
+  let top = scrollPort.scrollTop;
+  const end = scrollPort.scrollHeight - scrollPort.clientHeight;
+  Object.defineProperty(scrollPort, "scrollTop", {
+    get: () => top,
+    set(value) { top = Math.min(end, value); },
+  });
   list.update(items, "touch", {anchorToEnd:true});
   assert.ok(list.getMountedElement("2999"));
+  scrollPort.scrollTop -= 25;
+  scrollPort.dispatch("scroll");
+  assert.ok(list.getMountedElement("2998"), "a small movement can still reveal another row");
+  assert.equal(list.isPinnedToEnd(), true);
   assert.equal(reads, 3);
   list.update([], "small");
   assert.equal(list.getTotalHeight(), 0);

@@ -20349,7 +20349,7 @@ async function checkConversationScroll(context, origin, locale) {
         const store = window.__E2E__.controller.store;
         // Several chunks can arrive together before the next paint.
         const readHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight").get;
-        let reads = 0;
+        let reads = 0, initialReads = 0;
         Object.defineProperty(el, "scrollHeight", {configurable:true, get() {
           reads++;
           return readHeight.call(el);
@@ -20359,13 +20359,36 @@ async function checkConversationScroll(context, origin, locale) {
           store.setState(s => ({...s, liveEntries:[
             {id:"partial", role:"assistant", turnId:"next", text, streaming:true},
           ]}));
+          if (count === 360) initialReads = reads;
         }
         delete el.scrollHeight;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        return {remaining:el.scrollHeight - el.clientHeight - el.scrollTop, reads};
+        return {remaining:el.scrollHeight - el.clientHeight - el.scrollTop, reads, initialReads};
       });
       assert(Math.abs(burst.remaining) <= 1, JSON.stringify({length, burst}));
       if (length === 8) assert.equal(burst.reads, 0, "Fully mounted replies wait for layout before following a burst");
+      assert.equal(burst.reads, burst.initialReads, "Appending to the same live row needs no new height measurement");
+      const readerMove = await reader.evaluate(async el => {
+        const store = window.__E2E__.controller.store;
+        const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        async function growAfterMoving(distance) {
+          // The pending scroll event still refers to the previous end during this frame.
+          el.scrollTop -= distance;
+          const initial = el.scrollTop;
+          store.setState(s => ({...s, liveEntries:[{
+            ...s.liveEntries[0], text:s.liveEntries[0].text + "\n\nMore lines.".repeat(40),
+          }]}));
+          await paint();
+          return { movement:el.scrollTop - initial, remaining:el.scrollHeight - el.clientHeight - el.scrollTop };
+        }
+        const near = await growAfterMoving(25);
+        const away = await growAfterMoving(26);
+        document.querySelector('[data-action="jump-to-latest"]').click();
+        await paint();
+        return {near, away};
+      });
+      assert(Math.abs(readerMove.near.remaining) <= 1, JSON.stringify({length, readerMove}));
+      assert(Math.abs(readerMove.away.movement) <= 1, JSON.stringify({length, readerMove}));
       if (length === 8) {
         const nextTurn = await reader.evaluate(async el => {
           const {store} = window.__E2E__.controller;
@@ -20400,6 +20423,21 @@ async function checkConversationScroll(context, origin, locale) {
       await setRunning(false);
       await atEnd();
       assert.equal(await jump.count(), 0);
+      const completed = await reader.evaluate(async el => {
+        const {store} = window.__E2E__.controller;
+        const original = store.getSnapshot().entries;
+        const draft = {id:"quick", role:"assistant", turnId:"quick", text:"First line", streaming:true};
+        store.setState(s => ({...s, liveEntries:[draft]}));
+        const text = "First line" + "\n\nAdditional text".repeat(200);
+        store.setState(s => ({...s, liveEntries:[{...draft, text}]}));
+        store.setState(s => ({...s, liveEntries:[], entries:[...s.entries, {...draft, text, streaming:false}]}));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const remaining = el.scrollHeight - el.clientHeight - el.scrollTop;
+        store.setState(s => ({...s, entries:original}));
+        return remaining;
+      });
+      assert(Math.abs(completed) <= 1, JSON.stringify({length, completed}));
+      await atEnd();
     }
     if (locale === 'en') await checkSettledRowStyles(page);
     const position = () => reader.evaluate(async el => {
