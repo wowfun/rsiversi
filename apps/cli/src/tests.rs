@@ -341,10 +341,7 @@ fn tui_alias_preserves_application_arguments() {
     };
     assert_eq!(alias.profile, profile.profile);
     assert_eq!(alias.arguments, profile.arguments);
-    let Parse::Application(default) = parse(&[]).unwrap() else {
-        panic!("default application")
-    };
-    assert_eq!(default.profile.as_str(), "tui");
+    assert!(matches!(parse(&[]).unwrap(), Parse::DefaultApplication));
 }
 
 #[test]

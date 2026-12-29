@@ -128,7 +128,7 @@ pub struct LaunchConfiguration {
     /// Launch document format.
     pub format: u32,
     /// Application selected by a bare `rsi`.
-    pub default_application: String,
+    pub default_application: ApplicationProfileId,
     /// Single shared Service Profile source.
     pub service: LaunchProfile,
     /// Additional named Application Profile references.
@@ -145,7 +145,7 @@ impl Default for LaunchConfiguration {
     fn default() -> Self {
         Self {
             format: 1,
-            default_application: "tui".into(),
+            default_application: ApplicationProfileId::new("tui").expect("builtin profile"),
             service: LaunchProfile::default(),
             applications: BTreeMap::new(),
             sources: BTreeMap::new(),
@@ -256,7 +256,6 @@ impl LaunchConfiguration {
         if self.format != 1 {
             return Err(invalid("unsupported launch document format"));
         }
-        ApplicationProfileId::new(&self.default_application).map_err(invalid)?;
         if let Some(repository) = &self.repository {
             crate::package_repository::validate(repository)?;
         }
@@ -539,7 +538,8 @@ mod tests {
             b"default_application='web'\n[service]\nkind='file'\npath='profiles/main.toml'",
         )
         .unwrap();
-        assert_eq!(parsed.default_application, "web");
+        assert_eq!(parsed.default_application.as_str(), "web");
+        assert!(LaunchConfiguration::parse(b"default_application='../web'").is_err());
     }
 
     #[test]

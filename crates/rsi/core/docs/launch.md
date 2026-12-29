@@ -60,8 +60,13 @@ user instruction, agent and skill discovery; explicit product homes do not
 replace that separate discovery root.
 
 Global options precede the command. Application arguments after `--` are opaque
-to the launcher. A bare command selects the configured default application;
-`run NAME` selects an Application Profile explicitly.
+to the launcher. A bare command selects the configured default application.
+`run NAME` selects an Application Profile explicitly. Both resolve the
+application and source recipes from one validated launch document after
+home maintenance. The launcher validates the default Application Profile ID
+when it decodes the document. After startup only watch mode retains the
+configuration. It keeps the initially selected ID when it reloads the document. The resident Host resolves its Service
+Profile independently.
 
 The resident Host starts from the selected executable in place. On Windows,
 stop the Host before replacing an unmanaged executable that it is running.

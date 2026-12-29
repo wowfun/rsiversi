@@ -160,7 +160,6 @@ async fn run_main() -> u8 {
         Ok(parsed) => parsed,
         Err(error) => return report_error(&error),
     };
-    let default_application = arguments.is_empty();
     let parsed = match cli::parse_cli(arguments) {
         Ok(parsed) => parsed,
         Err(error) => return report_error(&error),
@@ -223,10 +222,10 @@ async fn run_main() -> u8 {
     {
         return report_error(&error);
     }
-    run_command(parsed, default_application).await
+    run_command(parsed).await
 }
 
-async fn run_command(parsed: Parse, default_application: bool) -> u8 {
+async fn run_command(parsed: Parse) -> u8 {
     match parsed {
         Parse::Help(help) => {
             print!("{help}");
@@ -237,22 +236,8 @@ async fn run_command(parsed: Parse, default_application: bool) -> u8 {
             println!("rsi {}{suffix}", env!("CARGO_PKG_VERSION"));
             0
         }
-        Parse::Application(mut command) => {
-            if let Err(error) = launch::maintain() {
-                return report_error(&error);
-            }
-            let configuration = match launch::current().and_then(launch::Startup::configuration) {
-                Ok(configuration) => configuration,
-                Err(error) => return report_error(&error),
-            };
-            if default_application {
-                command.profile = match ApplicationProfileId::new(configuration.default_application) {
-                    Ok(profile) => profile,
-                    Err(error) => return report_error(&boot(error)),
-                };
-            }
-            run_application(command).await
-        }
+        Parse::DefaultApplication => run_application(None).await,
+        Parse::Application(command) => run_application(Some(command)).await,
         Parse::Config(arguments) => launch::run_config(&arguments),
         Parse::Import(arguments) => import_cli::run(&arguments),
         #[cfg(any(target_os = "linux", windows))]

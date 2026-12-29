@@ -1,9 +1,9 @@
 #[cfg(any(target_os = "linux", windows))]
 use super::standard_coding_tools;
 use super::{
-    ApplicationInvocation, ProfileCatalog, RsiError, boot, capture_standard_environment,
-    standard_paths,
+    ApplicationInvocation, ProfileCatalog, RsiError, boot, capture_standard_environment, launch,
 };
+use std::sync::Arc;
 
 pub(super) fn print_help(invocation: &ApplicationInvocation) -> bool {
     if invocation
@@ -34,7 +34,7 @@ fn help(profile: &str) -> &'static str {
     }
 }
 
-pub(super) async fn run_application(invocation: ApplicationInvocation) -> u8 {
+pub(super) async fn run_application(invocation: Option<ApplicationInvocation>) -> u8 {
     match start(invocation).await {
         Ok(exit) => exit,
         Err(error) => report_error(&error),
@@ -42,21 +42,25 @@ pub(super) async fn run_application(invocation: ApplicationInvocation) -> u8 {
 }
 
 #[allow(clippy::too_many_lines)] // Keep activation, watch ownership and orderly retirement in one lifetime.
-async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
-    let paths = standard_paths()?;
-    let catalog = ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata());
-    let mut configuration = match super::launch::current() {
-        Ok(startup) => startup.configuration()?,
-        Err(_) => rsi::LaunchConfiguration::default(),
+async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
+    launch::maintain()?;
+    let startup = launch::current()?;
+    let paths = &startup.paths;
+    let watch = startup.options.watch;
+    let mut configuration = Arc::new(startup.configuration()?);
+    let mut invocation = match invocation {
+        Some(command) => command,
+        None => ApplicationInvocation {
+            profile: configuration.default_application.clone(),
+            arguments: Vec::new(),
+        },
     };
-    let watch = super::launch::current().is_ok_and(|startup| startup.options.watch);
     #[cfg(any(target_os = "linux", windows))]
-    let mut sources =
-        super::source_build::WatchSources::open(&paths, &configuration, watch).await?;
-    loop {
+    let mut sources = super::source_build::WatchSources::open(paths, &configuration, watch).await?;
+    let result = loop {
         let profile = {
-            let configuration = configuration.clone();
-            let catalog = catalog.clone();
+            let configuration = Arc::clone(&configuration);
+            let catalog = ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata());
             let id = invocation.profile.clone();
             tokio::task::spawn_blocking(move || configuration.application_profile(&catalog, &id))
                 .await
@@ -77,13 +81,13 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
         .with_source_watch(watch);
         #[cfg(any(target_os = "linux", windows))]
         {
-            composition = composition
-                .with_host_launcher(std::sync::Arc::new(super::host_cli::ProductHostLauncher));
+            composition =
+                composition.with_host_launcher(Arc::new(super::host_cli::ProductHostLauncher));
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
-            let configuration = configuration.clone();
-            let catalog = catalog.clone();
+            let configuration = Arc::clone(&configuration);
+            let catalog = ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata());
             let service =
                 tokio::task::spawn_blocking(move || configuration.service_profile(&catalog))
                     .await
@@ -95,33 +99,38 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
         let web = {
             let mut web = web;
             if watch {
-                web.frontend = super::source_build::frontend(&paths, &configuration)?;
+                web.frontend = super::source_build::frontend(paths, &configuration)?;
             }
             web
         };
         let application = rsi::ApplicationComposition::new(
             composition,
-            std::sync::Arc::new(rsi_app_catalog::Catalog::new(web)),
+            Arc::new(rsi_app_catalog::Catalog::new(web)),
             rsi::StandardAddonSet::default(),
         )
         .map_err(boot)?;
-        let started =
-            rsi::start_application(application, invocation.arguments.clone(), program).await;
-        let running = started?;
+        let arguments = if watch {
+            invocation.arguments.clone()
+        } else {
+            std::mem::take(&mut invocation.arguments)
+        };
+        let running = rsi::start_application(application, arguments, program).await?;
         #[cfg(target_os = "linux")]
         super::host_runtime::startup_memory::published();
         let lifetime = rsi_application::ApplicationLifetime::default().retain_background(watch);
+        if !watch {
+            drop(configuration);
+            break lifetime.run(&running).await;
+        }
         #[cfg(any(target_os = "linux", windows))]
-        let observation = if watch {
-            let active = rsi_service_host::ServiceHostPaths::from_host_paths(&paths)
+        let observation = {
+            let active = rsi_service_host::ServiceHostPaths::from_host_paths(paths)
                 .and_then(|paths| paths.read_metadata());
             match active {
                 Ok(None) => Ok(None),
-                Ok(Some(_)) => rsi::acquire_configuration_watch(&paths).await.map(Some),
+                Ok(Some(_)) => rsi::acquire_configuration_watch(paths).await.map(Some),
                 Err(error) => Err(boot(error)),
             }
-        } else {
-            Ok(None)
         };
         #[cfg(any(target_os = "linux", windows))]
         let mut observation = match observation {
@@ -141,28 +150,28 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
                 {
                     loop {
                         let package = sources.observe().await?;
-                    match source_requires_restart(&paths, &configuration, invocation.profile.as_str(), &package).await {
-                        Ok(true) => break Ok::<(), RsiError>(()),
-                        Ok(false) => {},
-                        Err(error) => eprintln!("Application update rejected; current generation retained: {error}"),
+                        match source_requires_restart(paths, &configuration, invocation.profile.as_str(), &package).await {
+                            Ok(true) => break Ok::<(), RsiError>(()),
+                            Ok(false) => {},
+                            Err(error) => eprintln!("Application update rejected; current generation retained: {error}"),
                         }
                     }
                 }
                 #[cfg(not(any(target_os = "linux", windows)))]
                 { std::future::pending::<rsi::Result<()>>().await }
-            }, if watch => {
+            } => {
                 lifetime.request_stop();
                 run.await.map_err(|error| RsiError::Run(error.to_string()))?;
                 result?;
                 None
             },
-            next = changed_configuration(&paths, &configuration, &invocation.profile), if watch => {
+            next = changed_configuration(paths, &configuration, &invocation.profile) => {
                 lifetime.request_stop();
                 run.await.map_err(|error| RsiError::Run(error.to_string()))?;
                 reconfigure = Some(next?);
                 None
             },
-            signal = tokio::signal::ctrl_c(), if watch => {
+            signal = tokio::signal::ctrl_c() => {
                 lifetime.request_stop();
                 let result = run.await;
                 signal.map_err(|error| RsiError::Run(error.to_string()))?;
@@ -175,7 +184,7 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
                     return;
                 }
                 std::future::pending::<()>().await;
-            }, if watch => {
+            } => {
                 lifetime.request_stop();
                 run.await.map_err(|error| RsiError::Run(error.to_string()))?;
                 return Err(RsiError::Run("Service Host disconnected during observation".into()));
@@ -184,26 +193,27 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
         #[cfg(any(target_os = "linux", windows))]
         drop(observation);
         if let Some(result) = result {
-            return result.map_err(|error| match error {
-                rsi_application::ApplicationError::MissingEntry => boot(error),
-                _ => RsiError::Run(error.to_string()),
-            });
+            break result;
         }
         if let Some(next) = reconfigure {
             #[cfg(any(target_os = "linux", windows))]
             if next.sources != configuration.sources {
                 sources.close().await;
-                sources = super::source_build::WatchSources::open(&paths, &next, watch).await?;
+                sources = super::source_build::WatchSources::open(paths, &next, watch).await?;
             }
-            configuration = next;
+            configuration = Arc::new(next);
         }
         eprintln!("Application source changed; resolving the selected package again.");
-    }
+    };
+    result.map_err(|error| match error {
+        rsi_application::ApplicationError::MissingEntry => boot(error),
+        _ => RsiError::Run(error.to_string()),
+    })
 }
 
 async fn changed_configuration(
     paths: &rsi_host::HostPaths,
-    previous: &rsi::LaunchConfiguration,
+    previous: &Arc<rsi::LaunchConfiguration>,
     application: &rsi::ApplicationProfileId,
 ) -> rsi::Result<rsi::LaunchConfiguration> {
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
@@ -212,11 +222,11 @@ async fn changed_configuration(
     loop {
         interval.tick().await;
         let paths = paths.clone();
-        let previous = previous.clone();
+        let previous = Arc::clone(previous);
         let application = application.clone();
         let candidate = tokio::task::spawn_blocking(move || {
             let candidate = rsi::LaunchConfiguration::load(paths.config())?;
-            if candidate == previous {
+            if candidate == *previous {
                 return Ok(None);
             }
             if candidate.service != previous.service {
@@ -353,7 +363,7 @@ pub(super) fn web_environment() -> rsi::Result<rsi_serve::WebLaunchEnvironment> 
         frontend: None,
         assets,
         ssh,
-        opener: Some(std::sync::Arc::new(SystemBrowserOpener)),
+        opener: Some(Arc::new(SystemBrowserOpener)),
     })
 }
 

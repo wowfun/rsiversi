@@ -102,6 +102,7 @@ pub(super) enum Parse {
     AddonUnsupported,
     Help(&'static str),
     Version,
+    DefaultApplication,
     Application(ApplicationInvocation),
     Profile(ProfileCommand),
     #[cfg(any(target_os = "linux", windows))]
@@ -796,10 +797,7 @@ fn parse_maintenance(first: &str, rest: Vec<OsString>) -> rsi::Result<Parse> {
 pub(super) fn parse_cli(arguments: impl IntoIterator<Item = OsString>) -> rsi::Result<Parse> {
     let mut arguments = arguments.into_iter();
     let Some(first) = arguments.next() else {
-        return Ok(parse_application(
-            ApplicationProfileId::new("tui").expect("builtin profile"),
-            arguments,
-        ));
+        return Ok(Parse::DefaultApplication);
     };
     let first = utf8(first)?;
     if matches!(first.as_str(), "-h" | "--help") {

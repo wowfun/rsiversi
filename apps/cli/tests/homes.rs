@@ -77,6 +77,53 @@ fn import_dry_run_refuses_pending_reset_without_recovering_it() {
     assert!(!paths.state().exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn application_selection_reads_one_launch_document() {
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, Reader, WatchFlags};
+
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    let launch = config.join("rsi.toml");
+    std::fs::write(&launch, "default_application = 'missing-default'\n").unwrap();
+    for (arguments, expected) in [
+        (&[][..], "missing-default"),
+        (&["run", "missing-explicit"][..], "missing-explicit"),
+    ] {
+        let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(
+            &watch,
+            &launch,
+            WatchFlags::OPEN | WatchFlags::CLOSE_NOWRITE,
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rsi"));
+        command
+            .env_clear()
+            .env("HOME", root.path())
+            .current_dir(root.path());
+        for name in ["config", "data", "state", "cache", "tmp"] {
+            command
+                .arg(format!("--{name}-home"))
+                .arg(root.path().join(name));
+        }
+        let output = command.args(arguments).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(expected), "{error}");
+
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 256];
+        let mut events = Reader::new(watch, &mut buffer);
+        assert_eq!(events.next().unwrap().events(), ReadFlags::OPEN);
+        assert_eq!(events.next().unwrap().events(), ReadFlags::CLOSE_NOWRITE);
+        assert!(
+            matches!(events.next(), Err(rustix::io::Errno::AGAIN)),
+            "another launch document could change {expected} during selection"
+        );
+    }
+}
+
 #[test]
 fn paths_is_read_only_and_resolves_all_explicit_relative_roots() {
     let root = tempfile::tempdir().unwrap();
