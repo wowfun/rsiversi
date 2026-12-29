@@ -1721,6 +1721,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "jsonschema",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files-protocol",
  "rsi-jobs",

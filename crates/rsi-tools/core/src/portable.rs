@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use rsi_counters::observe;
 use rsi_meta::{
     ActivationPlan, Capability, CapabilityCall, ConfigValue, ContractVersion, Message, MetaError,
     PluginFactory, PreparedActivation, Requirement,
@@ -27,8 +28,10 @@ pub struct PortableToolsFactory;
 #[async_trait]
 impl PluginFactory for PortableToolsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: Config = Config::deserialize(desired)
+        let config: Config = observe!(Serialization, Config::deserialize(desired))
             .map_err(|_| MetaError::InvalidInput("invalid Portable Tools configuration".into()))?;
+        observe!(Verification);
+        observe!(Budgets);
         if config.service.is_empty() || config.service.len() > MAXIMUM_TOOL_IDENTIFIER_BYTES {
             return Err(MetaError::InvalidInput(
                 "invalid Portable Tools service key".into(),
@@ -66,11 +69,13 @@ impl PluginFactory for PortableToolsFactory {
         else {
             return Err(activation_error(protocol_error()));
         };
+        observe!(Budgets);
         if tools.is_empty() || tools.len() > MAXIMUM_REGISTERED_TOOLS {
             return Err(activation_error(protocol_error()));
         }
         let mut registrations = Vec::with_capacity(tools.len());
         for tool in tools {
+            observe!(Budgets);
             if tool.timeout_ms == 0 || tool.timeout_ms > MAXIMUM_PORTABLE_TOOL_TIMEOUT_MS {
                 return Err(activation_error(protocol_error()));
             }
@@ -195,6 +200,7 @@ async fn exchange(
                 call.finish();
             }
             Response::Confine { program, arguments } => {
+                observe!(Budgets);
                 if confine_requests >= portable::MAXIMUM_CONFINE_REQUESTS {
                     return Err(protocol_error());
                 }

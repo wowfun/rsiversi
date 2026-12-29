@@ -8691,6 +8691,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "hex",
+ "rsi-counters",
  "rsi-execution",
  "rsi-meta",
  "rsi-meta-native-loader",
@@ -8710,6 +8711,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "jsonschema",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files-protocol",
  "rsi-jobs",

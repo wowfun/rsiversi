@@ -5,6 +5,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 use async_trait::async_trait;
+use rsi_counters::{Mutex, observe};
 use rsi_media_protocol::MediaRef;
 use rsi_meta_contract::LocalContract;
 use rsi_sandbox::{ConfinedProcess, EnforcementStamp, ProcessRequest, Sandbox, SandboxMode};
@@ -15,7 +16,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Mutex;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -134,6 +134,7 @@ impl ToolDefinition {
     fn from_wire(wire: WireDefinition) -> Result<Self> {
         validate_model_tool_name(&wire.name)?;
         validate_tool_description(&wire.description)?;
+        observe!(Verification);
         if !matches!(wire.input_schema, Value::Object(_) | Value::Bool(_)) {
             return Err(ToolError::InvalidInput(
                 "tool input schema must be an object or boolean JSON Schema".into(),
@@ -360,6 +361,7 @@ impl<'de> Deserialize<'de> for ToolExecutionPolicy {
 impl ToolExecutionPolicy {
     /// Validates process-plan paths before Tool preparation is started.
     pub fn validate(&self) -> Result<()> {
+        observe!(Verification);
         if !rsi_workspace_path::is_absolute_path(&self.cwd)
             || !rsi_workspace_path::is_absolute_path(&self.workspace)
         {
@@ -608,6 +610,7 @@ impl ToolExecution {
             .enforcement
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        observe!(Budgets);
         if enforcement.len() >= MAXIMUM_TOOL_ENFORCEMENT_STAMPS {
             return Err(ToolError::Execution(
                 "Tool enforcement record capacity is exhausted".into(),
@@ -726,6 +729,7 @@ impl ToolContextMessage {
         if messages.is_empty() {
             return Ok(());
         }
+        observe!(Budgets);
         if messages.len() > 64 {
             return Err(ToolError::InvalidInput(
                 "too many tool context messages".into(),
@@ -748,6 +752,7 @@ impl ToolContextMessage {
     pub fn validate(&self) -> Result<()> {
         Self::validate_source(&self.id, &self.source)?;
         output::bounded_json_len(self, 64 * 1024, "tool context")?;
+        observe!(Budgets);
         if self.text.is_empty()
             || self.text.len() > MAXIMUM_TOOL_CONTENT_ITEMS
             || self.text.iter().all(|s| s.trim().is_empty())
@@ -883,6 +888,7 @@ impl ToolResult {
     }
 
     fn validate_envelope(&self) -> Result<()> {
+        observe!(Verification);
         if self.is_error && self.concludes_turn {
             return Err(ToolError::InvalidInput(
                 "an error result cannot conclude a Turn".into(),
@@ -897,11 +903,13 @@ impl ToolResult {
             }
             validate_json("tool metadata", metadata)?;
         }
+        observe!(Budgets);
         if self.spills.len() > MAXIMUM_TOOL_CONTENT_ITEMS {
             return Err(ToolError::InvalidInput(
                 "tool result contains too many spill references".into(),
             ));
         }
+        observe!(Budgets);
         if self.content.len() > MAXIMUM_TOOL_CONTENT_ITEMS {
             return Err(ToolError::InvalidInput(
                 "tool result contains too many content items".into(),
@@ -912,6 +920,7 @@ impl ToolResult {
             match content {
                 ToolContent::Text { text } => {
                     validate_safe_text("tool result text", text, MAXIMUM_TOOL_TEXT_BYTES, true)?;
+                    observe!(Budgets);
                     text_bytes = text_bytes.checked_add(text.len()).ok_or_else(|| {
                         ToolError::InvalidInput("tool result text length overflow".into())
                     })?;
@@ -926,6 +935,7 @@ impl ToolResult {
                     .map_err(|error| ToolError::InvalidInput(error.to_string()))?,
             }
         }
+        observe!(Budgets);
         if self.enforcement.len() > MAXIMUM_TOOL_ENFORCEMENT_STAMPS {
             return Err(ToolError::InvalidInput(
                 "tool result contains too many enforcement stamps".into(),
@@ -1246,6 +1256,8 @@ impl ToolInvocation {
         validate_identifier("tool invocation", invocation_id)?;
         validate_identifier("tool call id", &call.id)?;
         validate_model_tool_name(&call.name)?;
+        observe!(Fingerprinting);
+        observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(br#"{"arguments":"#);
         output::write_bounded_json(
@@ -1261,7 +1273,7 @@ impl ToolInvocation {
         Ok(Self {
             invocation_id: invocation_id.to_owned(),
             call,
-            request_sha256: format!("{:x}", hash.finalize()),
+            request_sha256: observe!(Encoding, format!("{:x}", hash.finalize())),
         })
     }
 
@@ -1282,6 +1294,7 @@ impl ToolInvocation {
 
     /// Checks whether the provider prepared this invocation.
     pub fn matches(&self, identity: &ToolResultIdentity) -> bool {
+        observe!(Verification);
         self.invocation_id == identity.invocation_id()
             && self.call.id == identity.call_id()
             && self.request_sha256 == identity.request_sha256()
@@ -1384,6 +1397,7 @@ impl ToolResultIdentity {
         validate_identifier("tool result owner", &identity.owner_id)?;
         validate_identifier("tool invocation", &identity.invocation_id)?;
         validate_identifier("tool call id", &identity.call_id)?;
+        observe!(Verification);
         if identity.request_sha256.len() != 64
             || !identity
                 .request_sha256
@@ -1693,6 +1707,8 @@ impl Drop for ToolLease {
 
 /// Validates one exact tool or call identifier.
 pub fn validate_identifier(kind: &str, value: &str) -> Result<()> {
+    observe!(Verification);
+    observe!(Budgets);
     if value.is_empty()
         || value.len() > MAXIMUM_TOOL_IDENTIFIER_BYTES
         || !value
@@ -1711,6 +1727,8 @@ pub fn validate_identifier(kind: &str, value: &str) -> Result<()> {
 /// # Errors
 /// Rejects an empty, oversized or malformed Tool name.
 pub fn validate_model_tool_name(value: &str) -> Result<()> {
+    observe!(Verification);
+    observe!(Budgets);
     if value.is_empty()
         || value.len() > MAXIMUM_TOOL_IDENTIFIER_BYTES
         || !value.bytes().enumerate().all(|(index, byte)| {
@@ -1740,6 +1758,8 @@ fn validate_safe_text(
     maximum_bytes: usize,
     allow_empty: bool,
 ) -> Result<()> {
+    observe!(Verification);
+    observe!(Budgets);
     if (!allow_empty && value.is_empty())
         || value.len() > maximum_bytes
         || value.chars().any(|character| {
@@ -1767,6 +1787,8 @@ fn checked_json_size(kind: &str, value: &Value) -> Result<(usize, usize)> {
 }
 
 fn validate_json_structure(kind: &str, value: &Value) -> Result<usize> {
+    observe!(Verification);
+    observe!(Budgets);
     let mut remaining = MAXIMUM_TOOL_JSON_NODES;
     validate_json_node(kind, value, MAXIMUM_TOOL_JSON_DEPTH + 1, &mut remaining)?;
     Ok(MAXIMUM_TOOL_JSON_NODES - remaining)
@@ -1818,11 +1840,15 @@ pub fn parse_tool_arguments(text: &str) -> Result<Value> {
 }
 
 fn decode_tool_arguments(text: &str) -> Result<Value> {
+    observe!(Budgets);
     if text.is_empty() || text.len() > MAXIMUM_TOOL_JSON_BYTES {
         return Err(ToolError::InvalidInput(format!(
             "tool arguments must contain 1..={MAXIMUM_TOOL_JSON_BYTES} JSON bytes"
         )));
     }
+    observe!(Serialization);
+    observe!(Verification);
+    observe!(Budgets);
     rsi_meta_contract::decode_unique_json(
         text.as_bytes(),
         MAXIMUM_TOOL_JSON_DEPTH,

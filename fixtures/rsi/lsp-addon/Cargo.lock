@@ -5343,6 +5343,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
+ "rsi-counters",
  "rsi-execution",
  "rsi-meta",
  "rsi-tools-protocol",
@@ -5358,6 +5359,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "jsonschema",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files-protocol",
  "rsi-jobs",

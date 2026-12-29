@@ -6,6 +6,7 @@
 
 use async_trait::async_trait;
 use futures_util::FutureExt;
+use rsi_counters::{Mutex, observe};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
     MAXIMUM_ADMITTED_TOOL_INVOCATIONS, MAXIMUM_REGISTERED_TOOLS, MAXIMUM_TOOL_CATALOGS,
@@ -17,7 +18,7 @@ use rsi_tools_protocol::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -51,6 +52,7 @@ const fn default_shutdown_timeout_ms() -> u64 {
 
 impl ToolsConfig {
     fn validate(&self) -> Result<()> {
+        observe!(Budgets);
         if self.shutdown_timeout_ms == 0 || self.shutdown_timeout_ms > MAXIMUM_SHUTDOWN_TIMEOUT_MS {
             return Err(ToolError::InvalidInput(format!(
                 "shutdown_timeout_ms must be within 1..={MAXIMUM_SHUTDOWN_TIMEOUT_MS}"
@@ -214,6 +216,7 @@ impl ToolCatalogProvider for Provider {
             if !inner.accepting {
                 return Err(ToolError::ShuttingDown);
             }
+            observe!(Budgets);
             if inner.active_catalogs >= MAXIMUM_TOOL_CATALOGS {
                 return Err(ToolError::Capacity);
             }
@@ -326,11 +329,13 @@ impl ToolRegistrar for Registrar {
                 return Err(ToolError::Duplicate(name.to_owned()));
             }
         }
+        observe!(Budgets);
         if registrations.len() > MAXIMUM_REGISTERED_TOOLS - inner.definitions.len() {
             return Err(ToolError::InvalidInput(format!(
                 "Tool catalog cannot register more than {MAXIMUM_REGISTERED_TOOLS} definitions"
             )));
         }
+        observe!(Budgets);
         if 1 + inner.output_bytes + output_bytes
             > rsi_tools_protocol::MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES
         {
@@ -502,6 +507,7 @@ impl ToolRuntime for Registry {
 
 impl Registry {
     fn require_owned_identity(&self, identity: &ToolResultIdentity) -> Result<()> {
+        observe!(Verification);
         if self
             .definitions
             .values()
@@ -564,6 +570,7 @@ impl PreparedToolCall for Prepared {
             if self.entry.retirement.is_cancelled() {
                 return Err(ToolError::Withdrawn(self.call.name.clone()));
             }
+            observe!(Budgets);
             let admission = self
                 .provider
                 .admission
@@ -604,6 +611,7 @@ impl PreparedToolCall for Prepared {
             if entry.retirement.is_cancelled() {
                 return Err(ToolError::Withdrawn(call.name.clone()));
             }
+            observe!(Verification);
             let std::collections::btree_map::Entry::Vacant(slot) =
                 inner.retained.entry(identity.clone())
             else {
@@ -613,10 +621,7 @@ impl PreparedToolCall for Prepared {
             };
             let admission = match preparation_admission {
                 Some(admission) => admission,
-                None => provider
-                    .admission
-                    .clone()
-                    .try_acquire_owned()
+                None => observe!(Budgets, provider.admission.clone().try_acquire_owned())
                     .map_err(|_| ToolError::Capacity)?,
             };
             slot.insert(RetainedEntry {
@@ -858,6 +863,7 @@ async fn shutdown(state: Arc<ProviderState>) -> std::result::Result<(), String> 
 }
 
 fn validate_definition(definition: &ToolRegistration) -> Result<()> {
+    observe!(Verification);
     match definition.definition.program_role() {
         rsi_tools_protocol::ToolProgramRole::Callable
             if definition.run_policy.interaction == rsi_tools_protocol::ToolInteraction::Human =>
@@ -933,14 +939,14 @@ impl PluginFactory for ToolsFactory {
         let config = if desired.is_null() {
             ToolsConfig::default()
         } else {
-            serde_json::from_value(desired.clone())
+            observe!(Serialization, serde_json::from_value(desired.clone()))
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
         config
             .validate()
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         Ok(PreparedActivation::with_state(
-            serde_json::to_value(&config)
+            observe!(Serialization, serde_json::to_value(&config))
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?,
             config,
             std::mem::size_of::<ToolsConfig>(),

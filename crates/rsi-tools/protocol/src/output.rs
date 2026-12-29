@@ -1,6 +1,7 @@
 //! Validated output metadata, independent of model and presentation protocols.
 
 use crate::{Result, ToolContent, ToolError, ToolResult, validate_identifier, validate_json};
+use rsi_counters::observe;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -49,6 +50,7 @@ impl ToolOutputDeclaration {
         if version == 0 {
             return Err(invalid("tool output contract version must be positive"));
         }
+        observe!(Budgets);
         crate::validate_json_node("tool output schema", &schema, 32 + 1, &mut 1024)?;
         let mut wire = WireDeclaration {
             contract_id,
@@ -63,12 +65,18 @@ impl ToolOutputDeclaration {
             "tool output declaration",
         )? + DIGEST_HEX_BYTES;
         let mut compares_objects = false;
+        observe!(Verification);
         validate_schema(&wire.schema, &mut compares_objects)?;
         wire.schema.sort_all_objects();
+        observe!(Fingerprinting);
+        observe!(Hashing);
         let mut hash = Sha256::new();
-        serde_json::to_writer(&mut hash, &wire.schema)
-            .map_err(|_| invalid("tool output schema encoding failed"))?;
-        wire.schema_digest = format!("{:x}", hash.finalize());
+        observe!(
+            Serialization,
+            serde_json::to_writer(&mut hash, &wire.schema)
+        )
+        .map_err(|_| invalid("tool output schema encoding failed"))?;
+        wire.schema_digest = observe!(Encoding, format!("{:x}", hash.finalize()));
         Ok(Self(Arc::new(Declaration {
             wire,
             validator: OnceLock::new(),
@@ -106,6 +114,7 @@ impl ToolOutputDeclaration {
     pub fn validate_value(&self, value: &Value) -> Result<()> {
         validate_json("tool output value", value)?;
         let validator = self.0.validator.get_or_init(|| {
+            observe!(Verification);
             jsonschema::options()
                 .with_draft(jsonschema::Draft::Draft7)
                 .build(&self.0.wire.schema)
@@ -120,6 +129,7 @@ impl ToolOutputDeclaration {
         } else {
             value
         };
+        observe!(Verification);
         if !validator.is_valid(instance) {
             return Err(invalid(
                 "tool output value does not match its declared schema",
@@ -154,6 +164,7 @@ impl<'de> Deserialize<'de> for ToolOutputDeclaration {
         let wire = WireDeclaration::deserialize(deserializer)?;
         let result = Self::new(wire.contract_id, wire.version, wire.schema)
             .map_err(serde::de::Error::custom)?;
+        observe!(Verification);
         if result.schema_digest() != wire.schema_digest {
             return Err(serde::de::Error::custom(
                 "tool output schema digest mismatch",
@@ -185,8 +196,8 @@ impl<T: Serialize> TypedToolOutput<T> {
     }
     /// Serializes and validates one successful result before rendering it.
     pub fn result(&self, value: &T) -> Result<ToolResult> {
-        let canonical =
-            serde_json::to_value(value).map_err(|_| invalid("tool output serialization failed"))?;
+        let canonical = observe!(Serialization, serde_json::to_value(value))
+            .map_err(|_| invalid("tool output serialization failed"))?;
         self.declaration.validate_value(&canonical)?;
         ToolResult::from_validated_value(canonical, (self.render)(value), false)
     }
@@ -305,6 +316,7 @@ pub(super) fn bounded_json_len(
     maximum: usize,
     kind: &str,
 ) -> Result<usize> {
+    observe!(Counting);
     write_bounded_json(std::io::sink(), value, maximum, kind)
 }
 
@@ -314,6 +326,8 @@ pub(super) fn write_bounded_json(
     maximum: usize,
     kind: &str,
 ) -> Result<usize> {
+    observe!(Serialization);
+    observe!(Budgets);
     rsi_meta_contract::write_bounded_compact_json(writer, value, maximum)
         .map_err(|_| invalid(&format!("{kind} exceeds its byte bound")))
 }

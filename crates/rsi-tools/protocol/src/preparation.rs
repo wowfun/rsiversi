@@ -3,13 +3,11 @@ use super::{
     EnforcementStamp, ProcessRequest, Result, Sandbox, ToolEnforcement, ToolError, ToolExecution,
     ToolExecutionPolicy, ToolStart, execution_error,
 };
+use rsi_counters::{Mutex, observe};
 use rsi_execution::{ExecutionLease, ExecutionReview, PreparedProcess};
 use rsi_process::{ManagedProcess, Process, ProcessSpec};
 use std::ffi::OsString;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{path::PathBuf, sync::Arc};
 
 /// Tool-selected settings fixed before approval and used by the same process.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +24,8 @@ impl ProcessLimits {
     /// Binds a remembered approval to the effective timing without re-encoding the request.
     pub fn approval_key(self, request_sha256: &str) -> String {
         use sha2::{Digest as _, Sha256};
+        observe!(Fingerprinting);
+        observe!(Hashing);
         let mut digest = Sha256::new();
         digest.update(b"rsi.process-limits");
         digest.update(request_sha256);
@@ -33,7 +33,7 @@ impl ProcessLimits {
         if let Some(hard) = self.hard_execution_limit_ms {
             digest.update(hard.to_le_bytes());
         }
-        format!("{:x}", digest.finalize())
+        observe!(Encoding, format!("{:x}", digest.finalize()))
     }
 }
 
@@ -146,7 +146,12 @@ impl ToolPreparation {
     /// Freezes one preparation result from the exact context that produced it.
     pub fn new(execution: ToolExecution, process: Option<ToolProcess>) -> Result<Self> {
         let lease = execution.execution_lease();
-        let matches = match (process.as_ref().map(|process| &process.plan), &lease) {
+        let matches = match (
+            process
+                .as_ref()
+                .map(|process| observe!(Verification, &process.plan)),
+            &lease,
+        ) {
             (None, _) | (Some(Plan::Native(_)), None) => true,
             (Some(Plan::Target(plan)), Some(lease)) => plan.lease() == **lease,
             _ => false,
@@ -182,6 +187,7 @@ impl ToolPreparation {
     }
     /// Rejects changed execution authority before any Tool body or process can start.
     pub fn validate_start(&self, start: &ToolStart) -> Result<()> {
+        observe!(Verification);
         let lease = start.extensions.get::<ExecutionLease>();
         if self.policy != start.policy
             || self.lease != lease

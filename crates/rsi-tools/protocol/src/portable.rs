@@ -3,6 +3,7 @@
 use crate::{
     ToolCall, ToolDefinition, ToolError, ToolExecutionPolicy, ToolOutputDeclaration, ToolResult,
 };
+use rsi_counters::observe;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -179,18 +180,22 @@ pub fn encode<T: Serialize>(value: &T) -> crate::Result<Vec<u8>> {
             Ok(())
         }
     }
+    observe!(Budgets);
     let mut output = Bounded(Vec::with_capacity(32));
-    serde_json::to_writer(&mut output, value).map_err(|_| invalid())?;
+    observe!(Serialization, serde_json::to_writer(&mut output, value)).map_err(|_| invalid())?;
     Ok(output.0)
 }
 
 /// Checks framing before decoding a closed protocol value.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> crate::Result<T> {
+    observe!(Budgets);
     if bytes.len() > MAXIMUM_FRAME_BYTES {
         return Err(invalid());
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let text = observe!(Encoding, std::str::from_utf8(bytes)).map_err(|_| invalid())?;
     let value = crate::parse_tool_arguments(text).map_err(|_| invalid())?;
+    observe!(Serialization);
+    observe!(Verification);
     serde_json::from_value(value).map_err(|_| invalid())
 }
 

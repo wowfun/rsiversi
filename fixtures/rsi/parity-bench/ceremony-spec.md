@@ -111,6 +111,17 @@ For a pending Fiber, the entry and byte ceilings jointly admit one
 diagnostic reason. Count one budget per attempted admission, including
 the first refusal. After truncation, reasons contribute only to the
 total and incur no further admission.
+Count a strict Tool argument decode when the caller supplies JSON text.
+Canonical serialization into the request hash counts once for each attempt.
+The bounded sink enforces one byte budget across chunks. Encoding solely to
+measure size adds one counting pass. The source length check and the streaming
+depth and node admission are separate budgets. Observe each attempted
+identifier admission, execution authority check, caller-to-provider identity
+match and catalog ownership check. A shared identity copy does no digest work.
+Observe catalog and invocation reservations including refusals. Transferring
+a permit from preparation to execution is free. Count each explicit provider,
+staging, process and enforcement lock. Portable frame admission precedes the
+strict decoder and the subsequent typed decode.
 For Settings count each registry and document mutex acquisition, write
 admission lock and attempted file lock. The registered identity, revision,
 provider CAS and resolved schema have separate admission points. A local

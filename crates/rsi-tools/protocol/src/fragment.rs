@@ -1,4 +1,5 @@
 use crate::{Result, ToolContent, ToolError, ToolResult};
+use rsi_counters::observe;
 use serde_json::Value;
 
 /// Selects a UTF-8 fragment under a 1024..=16384 byte rendered-page budget.
@@ -20,8 +21,10 @@ pub fn bounded_json_fragment_page(
     let value = envelope(end);
     let text = format!(
         "{label}{}",
-        serde_json::to_string(&value).map_err(|_| invalid("invalid result page"))?
+        observe!(Serialization, serde_json::to_string(&value))
+            .map_err(|_| invalid("invalid result page"))?
     );
+    observe!(Budgets);
     if text.len() > maximum {
         return Err(invalid("result metadata exceeds presentation budget"));
     }
@@ -40,17 +43,20 @@ pub fn bounded_json_fragment_end<T: serde::Serialize>(
     envelope: impl Fn(usize) -> T,
 ) -> Result<usize> {
     let invalid = |message: &str| ToolError::InvalidInput(message.into());
+    observe!(Budgets);
     if !(1024..=16384).contains(&maximum) || !source.is_char_boundary(offset) {
         return Err(invalid(
             "result page maximum or UTF-8 cursor is out of bounds",
         ));
     }
+    observe!(Counting);
     let boundaries = source[offset..]
         .char_indices()
         .map(|(relative, ch)| offset + relative + ch.len_utf8())
         .take(maximum)
         .collect::<Vec<_>>();
     let fits = |end| -> Result<bool> {
+        observe!(Budgets);
         if label.len() > maximum {
             return Ok(false);
         }
@@ -58,6 +64,8 @@ pub fn bounded_json_fragment_end<T: serde::Serialize>(
             remaining: maximum - label.len(),
             exceeded: false,
         };
+        observe!(Counting);
+        observe!(Serialization);
         match serde_json::to_writer(&mut counter, &envelope(end)) {
             Ok(()) => Ok(true),
             Err(error) if counter.exceeded && error.is_io() => Ok(false),
