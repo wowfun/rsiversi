@@ -581,12 +581,13 @@ export function mountWorkspaceFiles(
 
     const filters = button(t("files.searchSettings"),"sliders");
     const settings = searchSettings(filters,controller.store.getSnapshot().activeWorkspaceId,queryFiles);
-    navTop.append(search,filters);
+    const fileTools = doc.createElement("div");
+    navTop.append(search,filters,fileTools);
     const createButtons = (["file", "directory"] as const).map(kind => {
       const action = kind === "file" ? button(t("files.newFile"), "file-plus") : button(t("files.newFolder"), "folder-plus");
       action.dataset.fileToolbarAction = kind === "file" ? "new-file" : "new-folder";
       action.addEventListener("click", () => promptChange({kind, parent: ""}), listeners);
-      navTop.append(action);
+      fileTools.append(action);
       return action;
     });
     function syncCreationActions() {
@@ -1022,7 +1023,7 @@ export function mountWorkspaceFiles(
     const reveal = button("");
     reveal.append(icon(doc, "folder-open"));
     reveal.setAttribute("aria-label", t("files.revealWorkspace"));
-    navTop.append(reveal);
+    fileTools.append(reveal);
     function syncReveal() {
       const path = controller.localSessionWorkspace;
       const {apps, busy} = launcher.state.getSnapshot();

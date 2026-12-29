@@ -246,6 +246,13 @@ try {
   const activeNav = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-navigator');
   const navigatorToggle = page.getByRole("button", {name:"File navigator",exact:true});
   await navigatorToggle.click();
+  await page.locator('.rsi-file-divider:visible').press('Home');
+  assert(await activeNav.evaluate(nav => {
+    const [search, settings, file, folder] = [...nav.querySelectorAll('.rsi-file-nav-header :is(input,button)')]
+      .map(control => control.getBoundingClientRect());
+    return search.top === settings.top && file.top >= search.bottom && file.top === folder.top &&
+      nav.scrollWidth === nav.clientWidth;
+  }), 'a narrow touch navigator keeps search and settings above both creation buttons');
   const transfer = await activeNav.getByRole('button', {name:'B.txt',exact:true}).evaluate(el => {
     const dataTransfer = new DataTransfer();
     el.dispatchEvent(new DragEvent("dragstart", {bubbles:true,dataTransfer}));

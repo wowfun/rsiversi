@@ -263,13 +263,14 @@ with the inspector collapsed. Undo and redo in the dock affect only
 geometry and order. Closing or losing access to a target prevents its
 restoration. See [inspector persistence](persistence.md).
 
-The Workspace Files navigator keeps search, search settings and two labelled, single-line
-icon buttons for creating a file or folder in one row. Its toolbar and
-row actions have 44 pixel touch targets. Rows keep the action buttons in one
-column. A short search hint fits the compact navigator. Its accessible
-name and command specify name search. Nested lists indent at the leading
-edge while space permits. Names
-use one line with an ellipsis, a full accessible label and a tooltip. Folder
+The Workspace Files navigator keeps search and its settings together.
+New File, New Folder and Reveal (when available) share that row when
+they fit and move together to a second row in a narrow navigator.
+The search field has a short hint. Its accessible name and command
+specify that it searches file names. Labelled icon buttons and row
+actions have 44 pixel touch targets. Row actions align in one column.
+Nested lists indent at the leading edge while space permits. Names use
+one line with an ellipsis, a full accessible label and a tooltip. Folder
 buttons announce their expanded state. Tab reaches the row menu before any
 child items. Right-click, the context menu key and Shift+F10 on either
 control open the same menu. Escape returns focus to the row's action
