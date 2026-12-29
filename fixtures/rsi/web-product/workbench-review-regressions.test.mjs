@@ -1360,7 +1360,7 @@ async function checkDesktopPaneShortcuts(browser, origin, locale) {
     const second = "https://two.example/";
     await address.fill(second);
     await address.press("Enter");
-    const third = "https://three.example/page#notes";
+    const third = "https://shared-project-documents.example/page#notes";
     await page.evaluate(url => {
       window.pageCommands.length = 0;
       dispatchEvent(new CustomEvent("rsi-browser-open-requested",{detail:{tab:window.sourceTab,url}}));
@@ -1371,6 +1371,21 @@ async function checkDesktopPaneShortcuts(browser, origin, locale) {
     await page.waitForFunction(url => window.pageCommands.includes(url), third);
     assert.deepEqual(await page.evaluate(() => window.pageCommands),["withdrawing","vacant",third]);
     assert.equal(await address.inputValue(),second);
+    const selected = page.locator("#rsi-inspector-selected");
+    assert(await selected.evaluate(tab => {
+      const close = tab.querySelector("[data-close-browser-tab]");
+      const r = close.getBoundingClientRect();
+      return close.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }), "a longer host name keeps Close in view in a crowded strip");
+    await selected.press("Home");
+    await page.evaluate(() => dispatchEvent(new CustomEvent("rsi-browser",{detail:{
+      tab:window.sourceTab,url:"https://redirect.example/",back:true,forward:false,busy:false,failed:false,
+    }})));
+    assert.equal(await peer.inputValue(),"https://redirect.example/");
+    assert(await page.locator(".rsi-dock-tab").first().evaluate(tab => {
+      const r = tab.getBoundingClientRect();
+      return tab === document.activeElement && tab.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }), "a redirect keeps the focused tab in view");
   } finally { await page.close(); }
 }
 

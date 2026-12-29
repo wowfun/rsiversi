@@ -432,8 +432,9 @@ focused action disappears or becomes unavailable. Preserve focus in
 other controls and panes. A rejected address keeps focus for correction.
 Link the rejection to the invalid field until the user edits it or returns
 to a known address. If a native redirect changes a focused address, the
-replacement stays selected so typing still replaces it. The tab strip
-reveals the selected tab after navigation.
+replacement stays selected so typing still replaces it. A navigation
+that changes the selected tab's title keeps its Close action in view.
+While exploring other tabs by keyboard, keep the focused tab visible.
 
 While plugin generations overlap, the first
 contribution in slot order for each plugin and tab ID supplies both the menu

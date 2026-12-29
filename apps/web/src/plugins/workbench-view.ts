@@ -4351,7 +4351,8 @@ export function mountWorkbenchApp(
 
   function revealSelectedTab() {
     if (dock.store.getSnapshot().openTabs.length < 2) return;
-    doc.getElementById("rsi-inspector-selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const selected = doc.getElementById("rsi-inspector-selected");
+    if (selected?.tabIndex === 0) selected.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   function inspectorClose() {
@@ -5826,9 +5827,10 @@ export function mountWorkbenchApp(
     const sidebarChanged = next.leftOpen !== previous.leftOpen || next.sidebarMode !== previous.sidebarMode;
     const primaryChanged = next.rightOpen !== previous.rightOpen || next.rightTab !== previous.rightTab;
     const orderChanged = next.openTabs !== previous.openTabs;
-    const tabsChanged = orderChanged || next.chatTabs !== previous.chatTabs ||
-      (next.browserTabs !== previous.browserTabs &&
-        next.browserTabs.some((tab, i) => tab.target?.title !== previous.browserTabs[i]?.target?.title));
+    const renamedBrowser = !orderChanged && next.browserTabs !== previous.browserTabs
+      ? next.browserTabs.find((tab, i) => tab.target?.title !== previous.browserTabs[i]?.target?.title)
+      : undefined;
+    const tabsChanged = orderChanged || next.chatTabs !== previous.chatTabs || !!renamedBrowser;
     if (sidebarChanged || compactChanged || next.rightOpen !== previous.rightOpen) syncColumns();
     if (sidebarChanged) renderLeftSidebar();
     else if (compactChanged) renderDrawerScrim();
@@ -5857,6 +5859,7 @@ export function mountWorkbenchApp(
       const reviewStarted = secondary && prepareReviewOpen(secondary, true);
       syncInspectorPanes(next);
       if (primaryChanged || splitChanged ||
+          (next.rightTab.kind === "browser" && next.rightTab.id === renamedBrowser?.id) ||
           (orderChanged && next.openTabs.indexOf(next.rightTab) !== previous.openTabs.indexOf(next.rightTab))) {
         revealSelectedTab();
       }
