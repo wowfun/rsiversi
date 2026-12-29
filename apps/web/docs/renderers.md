@@ -1032,6 +1032,10 @@ and enforce the complete client composition contract:
     Find handles case-sensitive, whole-word and regex options. Search
     committed input once, including when an input method finishes without
     a trailing input event. Preedit and cancellation keep the current match.
+    When the user moves to a result, include its line number and a short
+    excerpt from the starting line in the existing polite count status.
+    Keep focus on the search control and show just the count. Editing the
+    query or its options clears this context until the next navigation.
     A Uint32Array holds
     at most 10,001 UTF-16 offset pairs, never more pairs than the file has
     code units. Scan up to that prefix and label larger sets 10,000+.

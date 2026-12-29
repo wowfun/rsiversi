@@ -252,6 +252,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     input.setAttribute("aria-label",strings.find);
     const status = doc.createElement("output");
     status.setAttribute("aria-live","polite");
+    const detail = doc.createElement("span");
     const search = createSourceSearch(text);
     const options = {case:false,word:false,re:false};
     let query = "";
@@ -274,6 +275,14 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       const first = !selection;
       if (first) clear();
       const start = position(match.start);
+      if (direction !== undefined) {
+        // Keep the announcement local even for a regex spanning the entire file.
+        const from = Math.max(start.base,match.start - 30);
+        const to = Math.min(start.base + start.row.firstChild.length,match.end + 30,from + 90);
+        const excerpt = text.slice(from,to).replace(/[\ud800-\udfff]/gu,"").trim();
+        detail.textContent = " " + strings.matchLine(start.row.dataset.line,excerpt);
+        status.append(detail);
+      }
       const end = match.end <= start.base + start.row.firstChild.length ? start : position(match.end);
       const range = selection ??= doc.createRange();
       range.setStart(start.row.firstChild, match.start - start.base);

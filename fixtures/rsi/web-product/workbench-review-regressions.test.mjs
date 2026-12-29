@@ -381,16 +381,21 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.equal(await left.locator("output").textContent(),"1 / 10000+");
     assert(await find.evaluate(()=>CSS.highlights.get("source-match").priority > CSS.highlights.get("rsi-tok-cmt").priority));
     await find.press("Shift+Enter");
-    assert.equal(await left.locator("output").textContent(),"10005 / 10000+");
+    const result = left.locator(".source-find output");
+    const matchDetail = locale === "en" ? "Line 10006. const let var" : "第 10006 行。const let var";
+    const lastAnnouncement = "10005 / 10000+ " + matchDetail;
+    assert.equal(await result.textContent(),lastAnnouncement);
+    assert(await find.evaluate(el=>el===document.activeElement));
     await find.dispatchEvent("compositionstart");
     await compose("lett");
     await compose("let");
     await find.dispatchEvent("compositionend",{data:""});
     await find.dispatchEvent("input");
-    assert.equal(await left.locator("output").textContent(),"10005 / 10000+","cancel preserves the match");
+    assert.equal(await result.textContent(),lastAnnouncement,"cancel preserves the match and its announcement");
     assert.equal(await find.evaluate(()=>[...CSS.highlights.get("source-match")][0].startContainer.parentElement.dataset.line),"10006");
     await left.locator(".source-find button").nth(2).click();
     await find.fill("var\\nconst");
+    assert.equal(await result.textContent(),"1 / 10000+","a new query should only announce the count");
     assert.equal(await find.evaluate(()=>[...CSS.highlights.get("source-match")][0].toString()),"var\nconst");
     await find.fill("[");
     assert.equal(await find.getAttribute("aria-invalid"),"true");
@@ -477,6 +482,12 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert(await sourceMatchVisible(source,412), "Find must reveal the start of a tall wrapped line");
     await find.fill("last match");
     assert(await sourceMatchVisible(source,412), "Find must reveal the end of a tall wrapped line");
+    const countBox = await result.boundingBox();
+    await left.getByRole("button",{name:locale === "en" ? "Next match" : "下一个匹配项"}).click();
+    assert.deepEqual(await result.boundingBox(),countBox,"the announcement leaves the visible count in place");
+    const excerpt = await result.textContent();
+    assert(excerpt.endsWith("last match") && excerpt.includes("412") && excerpt.length < 100,
+      "Stepping through a long line should only announce the context near the match");
     const wrap = left.locator(".preview-bar button").first();
     for (const state of ["false", "true"]) {
       await wrap.click();
