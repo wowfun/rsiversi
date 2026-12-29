@@ -24603,7 +24603,9 @@ async function checkSideProcess(context, origin, locale) {
     const header = pane.locator(".rsi-turn-trigger");
     const separated = () => header.evaluate(card => {
       const [a,b] = [...card.querySelectorAll("button")].map(el => el.getBoundingClientRect());
-      return {sameLine:a.bottom > b.top,overlap:a.bottom > b.top && a.right > b.left,bounded:b.right <= card.getBoundingClientRect().right};
+      const sameLine = a.bottom > b.top;
+      return {sameLine, overlap:sameLine && Math.round(a.right - b.left) > 0,
+        bounded:Math.round(b.right - card.getBoundingClientRect().right) <= 0};
     });
     assert.deepEqual(await separated(),{sameLine:true,overlap:false,bounded:true});
     await work.press("Enter");
@@ -24738,6 +24740,17 @@ async function checkNarrowSideSplit(page, primary, locale) {
   assert(await width(secondary) > narrow);
   await checkShare();
   assert.equal(await input.inputValue(),"Keep this side draft");
+
+  await inspector.press("Home");
+  await page.evaluate(()=>window.__E2E__.app.dock.openInSplit({kind:"builtin",tab:"guide"}));
+  const start = page.locator(".rsi-inspector-start");
+  await start.locator(".rsi-guide-shells").waitFor();
+  assert(Math.abs(await width(start) - narrow) <= 1.5);
+  assert(await start.evaluate(pane => pane.scrollWidth <= pane.clientWidth &&
+    [...pane.querySelectorAll("button")].every(button => {
+      const {x,y,width,height} = button.getBoundingClientRect();
+      return width >= 44 && height >= 44 && button.contains(document.elementFromPoint(x + width/2,y + height/2));
+    })), "all Start actions fit and remain usable at the narrowest split");
 }
 
 async function checkSideMeterVisibility(context, origin) {

@@ -2081,13 +2081,14 @@ button.rsi-float-title {
 }
 .rsi-file-list button:focus-visible { outline-offset: -2px; }
 .rsi-dock-body.rsi-inspector-start {
+  container: guide / inline-size;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: safe center;
   gap: 14px;
   min-height: 0;
-  padding: 14px 24px;
+  padding: 14px clamp(6px, 50% - 136px, 24px);
 }
 @media (pointer: coarse) {
   .rsi-dock-body.rsi-inspector-start { padding-block-start: 8px; }
@@ -2203,6 +2204,19 @@ button.rsi-float-title {
   font-size: 11px;
   line-height: 1.4;
   color: var(--rsi-text-hint);
+}
+@container guide (width < 272px) {
+  .rsi-guide-desc { display: none; }
+  .rsi-guide-shells { width: 44px; align-items: center; }
+}
+@container guide (width < 200px) {
+  .rsi-guide-icon { display: none; }
+  .rsi-inspector-start .rsi-guide-card {
+    padding: 8px 2px;
+    justify-content: center;
+    text-align: center;
+    text-wrap: balance;
+  }
 }
 .rsi-guide-slot-host {
   width: min(380px, 100%);
