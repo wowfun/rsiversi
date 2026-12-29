@@ -1080,7 +1080,10 @@ and enforce the complete client composition contract:
     event. The state describes the child document loading only. The
     parent still requires the separate renderer readiness notice.
     Only the opaque frame entry point loads the HTML sanitizer. Keep the
-    original text for Source and the serialized result for the child.
+    original text for Source. While Static Safe is open, the iframe owns
+    the sanitized document. On leaving, retain the renderer's static
+    `srcdoc` value until the next return or revision. Never reuse live
+    child state or scripted content to construct a static preview.
     Release sanitizer diagnostics after each pass so removed attributes
     cannot keep an extra document tree alive. Inline document viewers
     run in the workbench without the frame message listener.

@@ -169,6 +169,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       const bar = node("div","preview-bar");
       const stage = node("div","preview-stage");
       let mode = line ? "source" : "static";
+      let safeHtml;
       let file;
       let assets;
       if (linked) activeCleanups.push(() => linked?.close());
@@ -230,12 +231,17 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
         frame.referrerPolicy = "no-referrer";
         frame.setAttribute("aria-busy","true");
         frame.addEventListener("load",() => frame.setAttribute("aria-busy","false"),{once:true});
-        frame.srcdoc = options.packedHtml(text,assets,scripted);
+        if (!scripted && safeHtml) {
+          frame.srcdoc = safeHtml;
+          safeHtml = undefined;
+        } else frame.srcdoc = options.packedHtml(text,assets,scripted);
         stage.replaceChildren(frame);
       }
 
       for (const [value, label] of [["static", strings.staticSafe], ["preview", strings.preview], ["source", strings.source]]) {
         function select(line) {
+          // The attribute belongs to the renderer. Never read a child's live document.
+          if (mode === "static") safeHtml = stage.firstElementChild.srcdoc;
           mode = value;
           bar.querySelector('[aria-pressed="true"]').setAttribute("aria-pressed", "false");
           button.setAttribute("aria-pressed", "true");

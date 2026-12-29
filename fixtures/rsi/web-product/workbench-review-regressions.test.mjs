@@ -1017,6 +1017,15 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       assert.equal(await inner.locator("article a").last().textContent(),"Local section");
     };
     await assertStatic();
+    await inner.locator("article a").last().evaluate(el => { el.textContent = "Transient edit"; });
+    await outer.evaluate(() => {
+      window.reportParses = 0;
+      const parse = DOMParser.prototype.parseFromString;
+      DOMParser.prototype.parseFromString = function(...args) {
+        window.reportParses++;
+        return parse.apply(this,args);
+      };
+    });
     const controls = outer.locator(".preview-bar button[aria-pressed]");
     assert.equal(await controls.count(),3);
     await controls.nth(1).click();
@@ -1085,6 +1094,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await outer.locator(".preview-bar button").first().click();
     await staticTitle.waitFor();
     await assertStatic();
+    assert.equal(await outer.evaluate(() => window.reportParses),0,"the same report returns to Static safe without another parse");
     assert.equal(await page.evaluate(()=>window.activations),1);
 
     await outer.locator("body").evaluate(body=>{
@@ -1118,6 +1128,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     const child = outer.locator('iframe.html-sandbox-host[aria-busy="false"]');
     await child.waitFor();
     assert.deepEqual(await child.evaluate(()=>window.busyBeforeLoad),["true"]);
+    assert.equal(await outer.evaluate(() => window.reportParses),1,"a newly delivered document gets its own sanitizer pass");
     assert.equal(network,0);
   } finally { await page.close(); }
 }
