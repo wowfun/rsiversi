@@ -268,6 +268,49 @@ fn invocation_binds_the_reviewed_call_and_detects_another_preparation() {
 }
 
 #[test]
+fn short_circuit_keeps_the_original_result_identity_and_exact_wire() {
+    use rsi_tools_protocol::ToolResultIdentity;
+
+    let original = ToolResultIdentity::new("owner", "effect", "call", "9".repeat(64)).unwrap();
+    let decided = original.clone().with_short_circuit("hook").unwrap();
+    assert_eq!(original.short_circuit_contribution(), None);
+    assert_eq!(decided.short_circuit_contribution(), Some("hook"));
+    assert_ne!(original, decided);
+    let mut wire = json!({
+        "owner_id": "owner",
+        "invocation_id": "effect",
+        "call_id": "call",
+        "request_sha256": "9".repeat(64)
+    });
+    for identity in [original, decided] {
+        if let Some(hook) = identity.short_circuit_contribution() {
+            wire["short_circuit_contribution"] = json!(hook);
+        }
+        let bytes = serde_json::to_vec(&identity).unwrap();
+        assert_eq!(bytes, serde_json::to_vec(&wire).unwrap());
+        assert_eq!(
+            serde_json::from_slice::<ToolResultIdentity>(&bytes).unwrap(),
+            identity
+        );
+    }
+    for key in [
+        "owner_id",
+        "invocation_id",
+        "call_id",
+        "request_sha256",
+        "short_circuit_contribution",
+        "extra",
+    ] {
+        let mut invalid = wire.clone();
+        invalid[key] = json!("invalid identity");
+        assert!(
+            serde_json::from_value::<ToolResultIdentity>(invalid).is_err(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn durable_tool_result_deserialization_revalidates_text() {
     let value = json!({
         "value": null,

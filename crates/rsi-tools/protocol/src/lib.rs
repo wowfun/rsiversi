@@ -1282,20 +1282,22 @@ impl ToolInvocation {
 
     /// Checks whether the provider prepared this invocation.
     pub fn matches(&self, identity: &ToolResultIdentity) -> bool {
-        self.invocation_id == identity.invocation_id
-            && self.call.id == identity.call_id
-            && self.request_sha256 == identity.request_sha256
+        self.invocation_id == identity.invocation_id()
+            && self.call.id == identity.call_id()
+            && self.request_sha256 == identity.request_sha256()
     }
 
     /// Binds the selected registration owner to the admitted call.
     pub fn bind(self, owner_id: &str) -> Result<(ToolCall, ToolResultIdentity)> {
         validate_identifier("tool result owner", owner_id)?;
         let identity = ToolResultIdentity {
-            owner_id: owner_id.to_owned(),
-            invocation_id: self.invocation_id,
-            call_id: self.call.id.clone(),
-            request_sha256: self.request_sha256,
-            short_circuit_contribution: None,
+            wire: Arc::new(WireIdentity {
+                owner_id: owner_id.to_owned(),
+                invocation_id: self.invocation_id,
+                call_id: self.call.id.clone(),
+                request_sha256: self.request_sha256,
+                short_circuit_contribution: None,
+            }),
         };
         Ok((self.call, identity))
     }
@@ -1325,10 +1327,17 @@ impl Serialize for Canonical<'_> {
 }
 
 /// Exact retained-result identity frozen before Tool execution starts.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "WireIdentity"))]
 pub struct ToolResultIdentity {
+    wire: Arc<WireIdentity>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename = "ToolResultIdentity")]
+struct WireIdentity {
     owner_id: String,
     invocation_id: String,
     call_id: String,
@@ -1337,36 +1346,20 @@ pub struct ToolResultIdentity {
     short_circuit_contribution: Option<String>,
 }
 
-impl<'de> Deserialize<'de> for ToolResultIdentity {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireIdentity {
-            owner_id: String,
-            invocation_id: String,
-            call_id: String,
-            request_sha256: String,
-            #[serde(default)]
-            short_circuit_contribution: Option<String>,
-        }
+impl Serialize for ToolResultIdentity {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.wire.serialize(serializer)
+    }
+}
 
-        let wire = WireIdentity::deserialize(deserializer)?;
-        let identity = Self::new(
-            wire.owner_id,
-            wire.invocation_id,
-            wire.call_id,
-            wire.request_sha256,
-        )
-        .map_err(serde::de::Error::custom)?;
-        match wire.short_circuit_contribution {
-            Some(contribution) => identity
-                .with_short_circuit(contribution)
-                .map_err(serde::de::Error::custom),
-            None => Ok(identity),
-        }
+impl<'de> Deserialize<'de> for ToolResultIdentity {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Self::from_wire(WireIdentity::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
 
@@ -1378,13 +1371,16 @@ impl ToolResultIdentity {
         call_id: impl Into<String>,
         request_sha256: impl Into<String>,
     ) -> Result<Self> {
-        let identity = Self {
+        Self::from_wire(WireIdentity {
             owner_id: owner_id.into(),
             invocation_id: invocation_id.into(),
             call_id: call_id.into(),
             request_sha256: request_sha256.into(),
             short_circuit_contribution: None,
-        };
+        })
+    }
+
+    fn from_wire(identity: WireIdentity) -> Result<Self> {
         validate_identifier("tool result owner", &identity.owner_id)?;
         validate_identifier("tool invocation", &identity.invocation_id)?;
         validate_identifier("tool call id", &identity.call_id)?;
@@ -1398,40 +1394,45 @@ impl ToolResultIdentity {
                 "tool request digest must be lowercase SHA-256 hex".into(),
             ));
         }
-        Ok(identity)
+        if let Some(contribution) = &identity.short_circuit_contribution {
+            validate_identifier("short-circuit contribution", contribution)?;
+        }
+        Ok(Self {
+            wire: Arc::new(identity),
+        })
     }
 
     /// Marks this identity as short-circuited by a pre-intent policy hook contribution.
     pub fn with_short_circuit(mut self, contribution_id: impl Into<String>) -> Result<Self> {
         let contribution_id = contribution_id.into();
         validate_identifier("short-circuit contribution", &contribution_id)?;
-        self.short_circuit_contribution = Some(contribution_id);
+        Arc::make_mut(&mut self.wire).short_circuit_contribution = Some(contribution_id);
         Ok(self)
     }
 
     /// Returns the deciding pre-intent policy hook contribution when short-circuited.
     pub fn short_circuit_contribution(&self) -> Option<&str> {
-        self.short_circuit_contribution.as_deref()
+        self.wire.short_circuit_contribution.as_deref()
     }
 
     /// Returns the exact Tool registration generation.
     pub fn owner_id(&self) -> &str {
-        &self.owner_id
+        &self.wire.owner_id
     }
 
     /// Returns the orchestrator-owned invocation identity.
     pub fn invocation_id(&self) -> &str {
-        &self.invocation_id
+        &self.wire.invocation_id
     }
 
     /// Returns the model-produced call identity.
     pub fn call_id(&self) -> &str {
-        &self.call_id
+        &self.wire.call_id
     }
 
     /// Returns the canonical request digest.
     pub fn request_sha256(&self) -> &str {
-        &self.request_sha256
+        &self.wire.request_sha256
     }
 }
 

@@ -79,7 +79,7 @@ struct ProviderInner {
     accepting: bool,
     next_catalog: u64,
     active_catalogs: usize,
-    retained: BTreeMap<Arc<ToolResultIdentity>, RetainedEntry>,
+    retained: BTreeMap<ToolResultIdentity, RetainedEntry>,
     active_preparations: usize,
 }
 
@@ -93,7 +93,7 @@ struct RetainedEntry {
 
 struct ActiveInvocation {
     provider: Arc<ProviderState>,
-    identity: Arc<ToolResultIdentity>,
+    identity: ToolResultIdentity,
     result: Option<Arc<RetainedToolResult>>,
 }
 
@@ -596,7 +596,6 @@ impl PreparedToolCall for Prepared {
         if let Some(preparation) = &preparation {
             preparation.validate_start(&start)?;
         }
-        let identity = Arc::new(identity);
         {
             let mut inner = lock_provider(&provider);
             if !inner.accepting {
@@ -606,7 +605,7 @@ impl PreparedToolCall for Prepared {
                 return Err(ToolError::Withdrawn(call.name.clone()));
             }
             let std::collections::btree_map::Entry::Vacant(slot) =
-                inner.retained.entry(Arc::clone(&identity))
+                inner.retained.entry(identity.clone())
             else {
                 return Err(ToolError::Execution(
                     "Tool invocation identity was already started".into(),

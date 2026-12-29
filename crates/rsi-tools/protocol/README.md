@@ -131,8 +131,9 @@ retained identity. Middleware borrows the same admitted request, including
 when the provider has no native plan. The Portable `ToolCall` carries only
 the call fields.
 Durable orchestrators use their own effect identity; the Tool layer does not
-guess session or turn structure from a model-produced call ID. A `ToolResultIdentity`
-may also carry an optional `short_circuit_contribution` identifier when a
+guess session or turn structure from a model-produced call ID. Copies of a
+`ToolResultIdentity` share immutable fields across the provider, caller and
+Facts. Adding a `short_circuit_contribution` creates a distinct identity when a
 pre-intent policy hook short-circuits native execution, binding `ToolIntent`,
 `ToolStarted`, `ToolResult`, and cold-recovery receipts to that deciding hook.
 Every definition also carries process-local scheduling metadata. `exclusive`
