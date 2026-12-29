@@ -47,10 +47,15 @@ test("upload completion cannot recreate released image previews", async t => {
   });
   t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
   const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
   const first = {id:"a".repeat(64), name:"same.png", bytes:3};
   const second = {...first, id:"b".repeat(64)};
   let count = 0;
-  mockUpload(t, () => ++count === 1 ? Response.json(first) : pending.promise);
+  mockUpload(t, () => {
+    if (++count === 1) return Response.json(first);
+    started.resolve();
+    return pending.promise;
+  });
   const controller = new WorkbenchController({
     bootstrapIdentity: async () => ({hostEpoch:"fixture", deviceId:"device"}), onStatusChange() {}, close() {},
   });
@@ -61,6 +66,7 @@ test("upload completion cannot recreate released image previews", async t => {
   assert.equal(controller.getAttachmentPreviewUrl(first.id), "blob:local/0");
   const late = controller.attachFile(new File(["two"], second.name));
   assert.equal(controller.draftImageUrl(draft.media.getSnapshot().files[1]), "blob:local/1");
+  await started.promise;
   controller.dispose();
   pending.resolve(Response.json(second));
   assert.deepEqual(await late, second);

@@ -83,6 +83,29 @@ test("a side reply settles in the reopened editor or releases the inactive draft
   }
 });
 
+test("disposal cancels files awaiting identity or resuming from the upload queue", async t => {
+  const sent = [];
+  mockUpload(t, (_, {body}) => {
+    sent.push(body.name);
+    return Response.json({id:"a".repeat(64),name:body.name,bytes:body.size});
+  });
+  const file = name => new File(["abc"],name);
+  const lookup = setup().controller;
+  const pending = lookup.attachFile(file("lookup"));
+  lookup.dispose();
+
+  const active = setup().controller;
+  const transfers = ["one","two","queued"].map(name => active.attachFile(file(name)));
+  // The first receipt hands its slot to the queued file before updating the draft.
+  const stop = active.store.getSnapshot().draft.media.subscribe(() => {
+    stop();
+    active.dispose();
+  });
+  const results = await Promise.all([pending,...transfers]);
+  assert.deepEqual(sent,["one","two"]);
+  assert.deepEqual(results.map(file => file?.name ?? null),[null,"one","two",null]);
+});
+
 test("the main and side composers share upload slots without redirecting waiting files", async t => {
   const requests = [];
   mockUpload(t, (_, {headers,body}) => {

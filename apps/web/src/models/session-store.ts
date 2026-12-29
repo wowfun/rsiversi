@@ -3864,13 +3864,12 @@ export class WorkbenchController {
     let result: DraftFile;
     try {
       const target = identity instanceof Promise ? await identity : identity;
-      if (signal.aborted) return null;
+      if (signal.aborted || this.#disposed) return null;
       if (this.#activeUploads < DEVICE_STREAMING_UPLOAD_SLOTS) this.#activeUploads++;
       else {
-        if (this.#disposed) return null;
         const waiting = this.#waitingUploads ??= new Map();
         const admitted = await new Promise<boolean>(resolve => waiting.set(pending, resolve));
-        if (!admitted) return null;
+        if (!admitted || this.#disposed) return null;
       }
       try {
         result = await publishFileAttachment(file, target, activeSessionId, signal, bytes => {

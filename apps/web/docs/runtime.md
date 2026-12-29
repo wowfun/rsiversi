@@ -995,9 +995,10 @@ in one update. Files in one selection share the same Host and device
 lookup. Each file keeps its own progress, receipt, retry and cancellation.
 All views in the document share the [per-device upload limit](../../../crates/rsi-api/http/README.md).
 When all slots are in use, later transfers wait in queue order.
-Removing a waiting file or disposing the workbench cancels its queued
-transfer before it sends bytes. A second document can still compete for
-the same slots. Report a capacity failure and let the user retry.
+Removing a file or disposing the workbench prevents a new transfer even
+if the Host identity lookup or slot handoff has just completed. A second
+document can still compete for the same slots. Report a capacity failure
+and let the user retry.
 A file over the 32 MiB publication limit gets a removable refusal in pick
 order before identity lookup or transfer. The draft retains no bytes for
 this refusal.
