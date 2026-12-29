@@ -369,12 +369,35 @@ async fn sections_are_exact_redacted_unicode_and_same_in_both_encodings() {
     );
     assert_eq!(value["last_provider_response"]["raw"], false);
     let response = collect(
-        store,
-        header,
+        store.clone(),
+        header.clone(),
         options("last-provider-response", ExportFormat::Json),
     )
     .await;
     assert!(!response.contains("private readable thought"));
+
+    append(
+        &store,
+        &header,
+        4,
+        vec![intent("next", evidence()), answer("next", "done")],
+    )
+    .await;
+    let diagnostic = collect(store, header, options("lpr", ExportFormat::Json)).await;
+    let latest: Value = serde_json::from_str(&diagnostic).unwrap();
+    let messages = &latest["last_provider_request"]["request"]["messages"];
+    assert_eq!(
+        messages,
+        &json!([
+            Message::system_text("recorded instructions").unwrap(),
+            Message::user_text("你好 🦀").unwrap(),
+            Message::assistant(vec![MessageContent::Text {
+                text: "visible answer".into()
+            }])
+            .unwrap(),
+        ])
+    );
+    assert!(!diagnostic.contains("private readable thought"));
 }
 
 #[tokio::test]

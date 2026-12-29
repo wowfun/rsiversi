@@ -50,12 +50,15 @@ a time, including when the final list repeats a large original message.
 At the first requested diagnostic, one backwards scan selects the latest
 completed Conversation effect within the accepted watermark. It supplies the
 intent and settled response directly. Only semantic reconstruction needs
-earlier Fact pages. Request evidence resolves exact section
-references and verifies their digests. Semantic message reconstruction uses the
-current pure Context projection, recorded options and recorded language profile,
-is always approximate and
-identifies its implementation and limitations. Missing evidence or reconstruction
-capacity produces an explicit unavailable diagnostic, never fabricated input.
+earlier Fact pages. Within one evidence record, sections referring to the same
+original Fact share a single read. Each must match its original section,
+digest and byte length independently. The [default Context projection](../../rsi-agent/context/README.md)
+uses recorded options and the recorded language profile. It excludes provider-private
+reasoning. Combining the projected conversation with recorded system and developer
+messages requires checking the new message relationships and aggregate size.
+The diagnostic identifies this approximate reconstruction and its limitations.
+Missing evidence or reconstruction capacity produces an explicit unavailable
+diagnostic, never fabricated input.
 Shared-pool pressure is transient: the same accepted watermark can yield an
 unavailable request diagnostic under pressure and an approximate reconstruction
 after capacity is released. Persisted sections retain the same watermark and
@@ -101,9 +104,9 @@ Pressure at any reconstruction stage reports `context_capacity`; semantic failur
 reports `semantic_reconstruction_unavailable`. Neither is a historical request.
 
 Evidence resolution uses conservative workspace for recorded text, decoded sections
-and metadata; reconstructed requests separately cover overlapping message/JSON
-copies. The exporter writes the pretty diagnostic once, admitting output buffer
-growth before allocation. Only Markdown looks for runs of backticks and adds
+and metadata. Reconstructed requests separately account for their typed
+projection and JSON output. The exporter writes the pretty diagnostic once,
+admitting output buffer growth before allocation. Only Markdown looks for runs of backticks and adds
 a longer fence in the same buffer. A failed reservation discards the partial
 render and reports `context_capacity` before yielding any diagnostic body.
 The producer releases reconstruction workspace when rendering finishes and

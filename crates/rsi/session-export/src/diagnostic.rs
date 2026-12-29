@@ -10,15 +10,16 @@ use rsi_agent_session_protocol::{
 };
 use rsi_agent_store_protocol::EvidenceOriginal;
 use rsi_ai_protocol::{
-    LanguageEvent, LanguageRequestOptions, Message, MessageContent, MessageRole,
+    LanguageEvent, LanguageRequest, LanguageRequestOptions, Message, MessageRole,
     PreparedCallSnapshot,
 };
+use serde::Deserialize;
 
 // Policy headroom for resolved section text, decoded JSON and metadata copies;
 // these factors account workspace, not Rust allocator overhead or an RSS bound.
 const EVIDENCE_WORKSPACE_FACTOR: usize = 8;
 const DIAGNOSTIC_METADATA_HEADROOM: usize = 16 * 1024;
-// Normalized messages and overlapping original/replacement/final request JSON.
+// Workspace policy for the typed reconstruction and its JSON representation.
 const REQUEST_WORKSPACE_FACTOR: usize = 4;
 
 pub(super) struct Latest<'a> {
@@ -100,16 +101,17 @@ pub(super) async fn evidence_record(
     id: &SessionId,
     fact: &SessionFact,
 ) -> Result<Option<Value>> {
-    match fact.body() {
+    let (mut record, evidence) = match fact.body() {
         SessionFactBody::ModelIntent {
             evidence,
             effect_id,
             purpose,
             snapshot,
             ..
-        } => Ok(Some(
-            json!({"session_id":id,"seq":fact.seq().to_string(),"effect_id":effect_id,"purpose":purpose,"snapshot":snapshot,"evidence":resolve(store,id,evidence).await?}),
-        )),
+        } => (
+            json!({"session_id":id,"seq":fact.seq().to_string(),"effect_id":effect_id,"purpose":purpose,"snapshot":snapshot}),
+            evidence,
+        ),
         SessionFactBody::ManualCompaction {
             command_id,
             effect_id,
@@ -126,51 +128,75 @@ pub(super) async fn evidence_record(
                 generation,
                 ..
             } = prepared.as_ref();
-            Ok(Some(
+            (
                 json!({"session_id":id,"seq":fact.seq().to_string(),"command_id":command_id,"effect_id":effect_id,
-                "purpose":{"kind":"context_compaction","plan":plan},"generation":generation,"snapshot":snapshot,"evidence":resolve(store,id,evidence).await?}),
-            ))
+                "purpose":{"kind":"context_compaction","plan":plan},"generation":generation,"snapshot":snapshot}),
+                evidence,
+            )
         }
-        _ => Ok(None),
-    }
+        _ => return Ok(None),
+    };
+    record["evidence"] = resolve(store, id, evidence).await?;
+    Ok(Some(record))
 }
+
 async fn resolve(
     store: &dyn SessionStore,
     id: &SessionId,
     evidence: &RequestEvidence,
 ) -> Result<Value> {
-    let RequestEvidence::Available { manifest, .. } = evidence else {
+    let RequestEvidence::Available {
+        configuration,
+        system,
+        tools,
+        manifest,
+    } = evidence
+    else {
         return serde_json::to_value(evidence).map_err(encoding);
     };
     let mut value = json!({"availability":"available","manifest":manifest});
-    for (section, part) in evidence.parts() {
-        let key = serde_json::to_value(section)
-            .map_err(encoding)?
-            .as_str()
-            .expect("section string")
-            .to_string();
-        let text: Result<String> = match part {
-            EvidencePart::Inline(inline) => Ok(inline.text().to_owned()),
-            EvidencePart::Reference {
+    let parts = [
+        ("configuration", configuration),
+        ("system", system),
+        ("tools", tools),
+    ];
+    let present = |part: &EvidencePart, text: &str| json!({"text":text,"sha256":part.sha256(),"bytes":part.bytes()});
+    for (key, part) in parts {
+        let source = match part {
+            EvidencePart::Inline(inline) => {
+                value[key] = present(part, inline.text());
+                continue;
+            }
+            EvidencePart::Reference { seq, .. } => *seq,
+        };
+        if value.get(key).is_some() {
+            continue;
+        }
+        // Resolve every section of this immutable Fact before releasing it.
+        let original = EvidenceOriginal::read(store, id, source).await.ok();
+        for (key, part) in parts {
+            let EvidencePart::Reference {
                 seq,
                 section,
                 sha256,
                 bytes,
-            } => match EvidenceOriginal::read(store, id, *seq).await {
-                Ok(original) => original
-                    .text(*section, sha256, *bytes)
-                    .map(str::to_owned)
-                    .map_err(encoding),
-                Err(error) => Err(encoding(error)),
-            },
-        };
-        // Evidence is opaque exact UTF-8. JSON parsing is needed only by reconstruction.
-        if let Ok(text) = text {
-            value[&key] = json!({"text":text,"sha256":part.sha256(),"bytes":part.bytes()});
-        } else {
-            value["availability"] = json!("unavailable");
-            value["reason"] = json!("evidence_reference_invalid_or_missing");
-            value[&key] = json!({"availability":"unavailable","reference":part});
+            } = part
+            else {
+                continue;
+            };
+            if *seq != source {
+                continue;
+            }
+            if let Some(text) = original
+                .as_ref()
+                .and_then(|fact| fact.text(*section, sha256, *bytes).ok())
+            {
+                value[key] = present(part, text);
+            } else {
+                value["availability"] = json!("unavailable");
+                value["reason"] = json!("evidence_reference_invalid_or_missing");
+                value[key] = json!({"availability":"unavailable","reference":part});
+            }
         }
     }
     Ok(value)
@@ -232,7 +258,8 @@ pub(super) async fn request(cut: &Cut, latest: &Latest<'_>) -> Result<Diagnostic
     .await?;
     let mut result = json!({"raw":false,"reconstructed":true,"approximate":true,"session_id":latest.interval.header.session_id(),"intent_seq":latest.intent.to_string(),"effect_id":latest.effect,"snapshot":snapshot,
         "reconstructor":DefaultContextBuilder::default().identity(),"projection_limits":ContextLimits::default(),
-        "warnings":["Reconstructed with the current default context builder; historical custom builders, context limits and provider transformations are not recorded. Default-context pruning and omission can differ from historical input. Recorded system/developer messages are placed before the reconstructed conversation; historical interleaving may differ.","Media are immutable references, not original provider payload bytes."],"evidence":evidence});
+        "warnings":["Reconstructed with the current default context builder; historical custom builders, context limits and provider transformations are not recorded. Default-context pruning and omission can differ from historical input. Recorded system/developer messages are placed before the reconstructed conversation; historical interleaving may differ.","Media are immutable references, not original provider payload bytes."]});
+    result["evidence"] = evidence;
     if result["evidence"]["availability"] != "available" {
         result["availability"] = json!("unavailable");
         result["reason"] = json!("request_evidence_unavailable");
@@ -336,7 +363,7 @@ async fn reconstruct(
     }
     let (options, profile) = recorded_inputs(evidence)?;
     let projected = cursor
-        .build(options, model, &profile)
+        .build(options.clone(), model, &profile)
         .map_err(context_error)?;
     let copies = projected
         .encoded_weight()
@@ -350,32 +377,16 @@ async fn reconstruct(
             .ok_or_else(|| invalid("missing request system"))?,
     )
     .map_err(encoding)?;
-    for message in projected
-        .messages()
-        .iter()
-        .filter(|message| !matches!(message.role(), MessageRole::System | MessageRole::Developer))
-    {
-        let content = message
-            .content()
+    messages.extend(
+        projected
+            .messages()
             .iter()
-            .map(|item| match item {
-                MessageContent::Reasoning { text, .. } => MessageContent::Reasoning {
-                    text: text.clone(),
-                    evidence: None,
-                },
-                other => other.clone(),
+            .filter(|message| {
+                !matches!(message.role(), MessageRole::System | MessageRole::Developer)
             })
-            .collect();
-        messages.push(if message.role() == MessageRole::Assistant {
-            Message::assistant(content).map_err(encoding)?
-        } else {
-            message.clone()
-        });
-    }
-    let mut request = serde_json::to_value(projected).map_err(encoding)?;
-    request["messages"] = serde_json::to_value(messages).map_err(encoding)?;
-    let request: rsi_ai_protocol::LanguageRequest =
-        serde_json::from_value(request).map_err(encoding)?;
+            .cloned(),
+    );
+    let request = LanguageRequest::new_with_options(messages, options).map_err(encoding)?;
     serde_json::to_value(request).map_err(encoding)
 }
 
@@ -395,19 +406,18 @@ fn recorded_inputs(
     )
     .map_err(encoding)?;
     let options = LanguageRequestOptions::new(
-        serde_json::from_value(tools["definitions"].clone()).map_err(encoding)?,
-        serde_json::from_value(tools["choice"].clone()).map_err(encoding)?,
-        serde_json::from_value(tools["hosted"].clone()).map_err(encoding)?,
-        serde_json::from_value(configuration["response_format"].clone()).map_err(encoding)?,
-        serde_json::from_value(configuration["settings"].clone()).map_err(encoding)?,
-        serde_json::from_value(configuration["extensions"].clone()).map_err(encoding)?,
+        Deserialize::deserialize(&tools["definitions"]).map_err(encoding)?,
+        Deserialize::deserialize(&tools["choice"]).map_err(encoding)?,
+        Deserialize::deserialize(&tools["hosted"]).map_err(encoding)?,
+        Deserialize::deserialize(&configuration["response_format"]).map_err(encoding)?,
+        Deserialize::deserialize(&configuration["settings"]).map_err(encoding)?,
+        Deserialize::deserialize(&configuration["extensions"]).map_err(encoding)?,
     )
     .map_err(encoding)?;
-    let profile = serde_json::from_value(
+    let profile = Deserialize::deserialize(
         configuration
             .get("language_profile")
-            .ok_or_else(|| invalid("historical language profile was not recorded"))?
-            .clone(),
+            .ok_or_else(|| invalid("historical language profile was not recorded"))?,
     )
     .map_err(encoding)?;
     Ok((options, profile))
@@ -457,26 +467,26 @@ mod tests {
             vec![accepted("original"), intent("original", original.clone())],
         )
         .await;
-        let original_part = original.part(EvidenceSection::System).unwrap();
         let mut referenced = original.clone();
-        let RequestEvidence::Available { system, .. } = &mut referenced else {
-            unreachable!()
-        };
-        *system = EvidencePart::Reference {
-            seq: 2,
-            section: EvidenceSection::System,
-            sha256: original_part.sha256().into(),
-            bytes: original_part.bytes().try_into().unwrap(),
-        };
+        for (section, part) in original.parts() {
+            *referenced.part_mut(section).unwrap() = EvidencePart::Reference {
+                seq: 2,
+                section,
+                sha256: part.sha256().into(),
+                bytes: part.bytes().try_into().unwrap(),
+            };
+        }
+        store.take_fact_read_cursors();
         let resolved = resolve(&store, header.session_id(), &referenced)
             .await
             .unwrap();
+        assert_eq!(store.take_fact_read_cursors(), [1]);
         assert_eq!(resolved["availability"], "available");
         assert_eq!(
-            resolved["system"]["text"],
+            resolved,
             resolve(&store, header.session_id(), &original)
                 .await
-                .unwrap()["system"]["text"]
+                .unwrap()
         );
         for corrupt_digest in [true, false] {
             let mut corrupt = referenced.clone();
@@ -499,6 +509,22 @@ mod tests {
             assert_eq!(resolved["reason"], "evidence_reference_invalid_or_missing");
             assert!(resolved["system"].get("text").is_none());
             assert!(resolved["configuration"].get("text").is_some());
+            assert!(resolved["tools"].get("text").is_some());
+            assert_eq!(store.take_fact_read_cursors(), [1]);
         }
+        // A different, invalid target between valid references cannot hide either sibling.
+        let Some(EvidencePart::Reference { seq, .. }) =
+            referenced.part_mut(EvidenceSection::System)
+        else {
+            unreachable!()
+        };
+        *seq = 1;
+        let resolved = resolve(&store, header.session_id(), &referenced)
+            .await
+            .unwrap();
+        assert_eq!(store.take_fact_read_cursors(), [1, 0]);
+        assert_eq!(resolved["system"]["availability"], "unavailable");
+        assert!(resolved["configuration"].get("text").is_some());
+        assert!(resolved["tools"].get("text").is_some());
     }
 }
