@@ -262,6 +262,10 @@ class FakeElement {
     }
     return false;
   }
+  after(...nodes) {
+    const next = this.nextSibling;
+    for (const node of nodes) this.parentNode.insertBefore(node, next);
+  }
   append(...nodes) {
     for (const item of nodes) {
       if (Array.isArray(item)) {

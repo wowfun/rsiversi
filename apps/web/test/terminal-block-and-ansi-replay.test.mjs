@@ -72,6 +72,11 @@ class MockElement {
     else this.childNodes.splice(idx, 0, node);
     return node;
   }
+  after(...nodes) {
+    const siblings = this.parentNode.childNodes;
+    const next = siblings[siblings.indexOf(this) + 1];
+    for (const node of nodes) this.parentNode.insertBefore(node, next);
+  }
   append(...nodes) {
     for (const node of nodes) {
       this.appendChild(typeof node === "string" ? new MockText(node) : node);
@@ -224,6 +229,31 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
   assert.ok(term);
   assert.equal(term.find(n => n.className === "rsi-terminal-command")?.textContent, "printf 'check-1\\ncheck-2\\n'");
   assert.equal(term.find(n => n.className.includes("rsi-terminal-stream"))?.textContent, "check-1\ncheck-2");
+});
+
+test("local and recorded shell commands share one isolated nonblank line and keep the complete command", async () => {
+  const command = "\t\r\n \n\u00a0printf 'שלום' \r\n  exit 3\n";
+  const toolResult = {value:{exit_code:3,stdout:{text:"שלום"},stderr:{text:""}}};
+  for (const [toolName,toolMeta] of [["pwsh",{command}],["bash",undefined]]) {
+    const row = createToolDisclosure(mockDoc(), {
+      id:"shell",role:"tool",toolName,toolMeta,toolResult,intentSeq:4,text:"",
+    }, {readIntent:async () => ({command})});
+    const summary = row.element.childNodes[0];
+    const label = () => summary.find(n => n.className === "rsi-process-summary");
+    assert.equal(!!label(), !!toolMeta);
+    for (let n = 0; n < 2; n++) {
+      row.element.open = true;
+      row.setMounted(true);
+      await Promise.resolve();
+      assert.equal(label().tagName, "BDI");
+      assert.equal(label().title, "printf 'שלום'");
+      assert.equal(label().textContent, label().title);
+      assert.equal(summary.textContent, (toolMeta ? "PowerShell" : "Bash") + "printf 'שלום'Exit code 3");
+      const lines = row.element.walk().filter(n => n.className === "rsi-terminal-command");
+      assert.equal(lines.map(n => n.textContent).join("\n") + "\n", command);
+      row.setMounted(false);
+    }
+  }
 });
 
 test("foreground TypeScript shows the returned value without process metadata", () => {

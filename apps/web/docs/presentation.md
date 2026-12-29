@@ -1417,8 +1417,12 @@ sticky Copy action with a 44 pixel touch target and scrollable ANSI-replayed out
 (`[data-terminal-output]`) or a localized no-output placeholder. Wrap both
 the directory name and command inside the space beside Copy. Keep every
 authored line readable even when the directory alone is wider than the
-card. Prefer the authored description in its row. Show a compact error dot
-and the recorded code, signal or explicit missing exit code once on a failed foreground
+card. Prefer the authored description in its row. For the fallback summary,
+read only through the first nonblank command line and trim surrounding
+whitespace. Give this line the same text direction isolation and title
+whether it comes from live metadata or a recorded intent. Keep the complete
+command in the terminal. Show a compact error dot and the recorded code,
+signal or explicit missing exit code once on a failed foreground
 command's disclosure row. Its terminal banner retains the run-state dot.
 Promoted, spilled and background receipts without a foreground outcome
 stay statusless. The open running command previews its current output.

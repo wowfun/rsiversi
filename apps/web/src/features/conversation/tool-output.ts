@@ -30,9 +30,10 @@ function resolveShellCwd(workdir: string | undefined, sessionCwd: string | undef
 }
 
 function firstCommandLine(command: string | undefined): string | undefined {
-  if (!command) return undefined;
-  const first = command.split("\n").find(line => line.trim().length > 0);
-  return first?.trim();
+  const text = command?.trimStart();
+  if (!text) return;
+  const end = text.indexOf("\n");
+  return (end < 0 ? text : text.slice(0, end)).trimEnd();
 }
 
 function str(value: unknown): string | undefined {
@@ -597,7 +598,6 @@ export function createToolDisclosure(
   titleEl.textContent = titleText;
   summary.append(leading, titleEl);
 
-  let summaryDetailEl: HTMLElement | undefined;
   if (name === "file_read") {
     const content = entry.toolResult?.content;
     const first = Array.isArray(content) ? content[0] : undefined;
@@ -606,12 +606,14 @@ export function createToolDisclosure(
       if (end > 0) summaryText = first.text.slice(0,end);
     }
   }
-  if (summaryText) {
+  let summaryDetailEl: HTMLElement | undefined;
+  function addSummary(text: string | undefined) {
+    if (!text) return;
     const sep = doc.createElement("span");
     sep.className = "rsi-process-sep";
     sep.setAttribute("aria-hidden","true");
     const label = doc.createElement("bdi");
-    label.textContent = label.title = summaryText;
+    label.textContent = label.title = text;
     if (relative && files) {
       const action = doc.createElement("button");
       action.type = "button";
@@ -632,8 +634,9 @@ export function createToolDisclosure(
       summaryDetailEl = link;
     } else summaryDetailEl = label;
     summaryDetailEl.className = "rsi-process-summary";
-    summary.append(sep, summaryDetailEl);
+    titleEl.after(sep, summaryDetailEl);
   }
+  addSummary(summaryText);
   if (phase) {
     const state = doc.createElement("span");
     state.className = "rsi-tool-phase";
@@ -645,7 +648,6 @@ export function createToolDisclosure(
       summary.onclick = event => event.preventDefault();
     }
   }
-  let exitBadgeEl: HTMLElement | undefined;
   const status = isShellTool && !phase && !meta?.background && value && value.status !== "promoted" &&
       !value.job_id && !value.spill && !entry.toolResult?.spill
     ? terminalStatus(value.exit_code, value.signal) : undefined;
@@ -653,7 +655,6 @@ export function createToolDisclosure(
     const badge = doc.createElement("span");
     badge.className = "rsi-exit-code";
     badge.textContent = status;
-    exitBadgeEl = badge;
     summary.append(badge);
   } else if (entry.isError && !sourceTitle) {
     const fail = doc.createElement("span");
@@ -671,22 +672,6 @@ export function createToolDisclosure(
   let intentFetch: AbortController | undefined;
   let source: HTMLElement | undefined;
   let mounted = false;
-
-  function hydrateShellSummary(cmd: string | undefined) {
-    const line = firstCommandLine(cmd);
-    if (!line || entry.isError || entry.toolMeta?.description) return;
-    if (!summaryDetailEl) {
-      const sep = doc.createElement("span");
-      sep.className = "rsi-process-sep";
-      sep.setAttribute("aria-hidden", "true");
-      const detail = doc.createElement("span");
-      detail.className = "rsi-process-summary";
-      summaryDetailEl = detail;
-      summary.insertBefore(sep, exitBadgeEl ?? null);
-      summary.insertBefore(detail, exitBadgeEl ?? null);
-    }
-    if (summaryDetailEl.textContent !== line) summaryDetailEl.textContent = line;
-  }
 
   function sync() {
     if (inspect) {
@@ -770,7 +755,7 @@ export function createToolDisclosure(
           } else if (needsCommand && terminalHandle) {
             const shell = toolIntentMeta(name, args);
             if (!shell) return;
-            hydrateShellSummary(shell.command);
+            if (!entry.isError && !summaryDetailEl) addSummary(firstCommandLine(shell.command));
             terminalHandle.update({
               command: shell.command ?? "",
               cwd: resolveShellCwd(shell.workdir, cwd),
