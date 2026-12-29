@@ -1041,7 +1041,9 @@ and enforce the complete client composition contract:
     code units. Scan up to that prefix and label larger sets 10,000+.
     Keep the first match available for wraparound. Beyond the prefix,
     reuse the remaining slots for recently scanned matches so Previous
-    and Next can revisit them without a scan per step.
+    and Next can revisit them without a scan per step. Once the scan
+    reaches the end, wrap directly between the first and last matches.
+    Rewind the scan only to recover a match outside those slots.
     Standalone .diff and .patch files keep
     preambles and inter-file headers. They share the Review parser,
     paged line layout, inner-line comparison, and synchronized columns.

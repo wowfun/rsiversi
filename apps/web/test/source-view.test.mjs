@@ -53,6 +53,19 @@ test("10,000+ find caches a prefix and steps across it without losing matches",(
   assert.equal(find.move().index,0);
 });
 
+test("wrapping between known matches skips an already exhausted suffix",t=>{
+  const text = "value ".repeat(10001) + "unmatched remainder";
+  const find = createSourceSearch(text);
+  const first = find.search("value");
+  const last = find.move(true);
+  assert.equal(last.index,10000);
+  const scan = t.mock.method(RegExp.prototype,"exec");
+  const wrapped = [find.move(),find.move(true)];
+  scan.mock.restore();
+  assert.deepEqual(wrapped,[first,last]);
+  assert(!scan.mock.calls.some(call=>call.arguments[0] === text));
+});
+
 test("long literal and regex walks keep exact non-overlapping UTF-16 offsets across both cache edges",()=>{
   const text = "🔎x x xxβ ".repeat(7309);
   const find = createSourceSearch(text);

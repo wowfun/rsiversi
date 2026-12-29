@@ -20,7 +20,6 @@ export function createSourceSearch(text) {
   // Keep match zero for wraparound. The other slots follow the most recent scan.
   const slot = index => index === 0 ? 0 : 2 + 2 * ((index - 1) % LIMIT);
   function scanThrough(index) {
-    regex.lastIndex = scanned ? pairs[slot(scanned - 1) + 1] : 0;
     let match;
     while (scanned <= index && (match = regex.exec(text))) {
       if (!match[0].length) {
@@ -50,14 +49,16 @@ export function createSourceSearch(text) {
   function move(backward = false) {
     if (!count) return;
     let index = current + (backward ? -1 : 1);
+    // A failed global exec resets lastIndex to zero. Only a cache miss needs a rewind.
     if (index < 0) {
-      if (count > LIMIT) scanThrough(Infinity);
+      if (regex.lastIndex) scanThrough(Infinity);
       index = scanned - 1;
     } else if (index === scanned) {
-      if (count > LIMIT) scanThrough(index);
+      if (regex.lastIndex) scanThrough(index);
       if (index === scanned) index = 0;
     } else if (index && index < scanned - LIMIT) {
       scanned = 1;
+      regex.lastIndex = pairs[1];
       scanThrough(index);
     }
     return select(index);
