@@ -205,6 +205,7 @@ export function mountSidebarBrowserPane(
     const heading = doc.createElement("strong");
     const url = doc.createElement("p");
     url.className = "rsi-browser-restore-url";
+    url.tabIndex = 0;
     url.textContent = restoreTarget.url;
     const restoreBtn = doc.createElement("button");
     restoreBtn.type = "button";

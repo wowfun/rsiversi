@@ -2151,7 +2151,8 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await settled.waitFor();
     const beforeFragment = requests.length;
     const saved = (await writes()).length;
-    await address.fill("https://three.example/second#notes");
+    const checkpoint = "https://three.example/second#notes-" + "section-".repeat(200);
+    await address.fill(checkpoint);
     await address.press("Enter");
     await settled.waitFor();
     await action("reload").click();
@@ -2189,6 +2190,12 @@ async function checkSidebarBrowser(browser, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`browser-address-${locale}.png`)});
     await page.locator("[data-close-browser-tab]").last().click();
     await action("restore").waitFor();
+    const link = page.locator("#rsi-inspector-content .rsi-browser-restore-url");
+    assert.equal(await link.textContent(),checkpoint);
+    assert(await action("restore").evaluate(button => {
+      const r = button.getBoundingClientRect();
+      return r.height >= 44 && button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }), "long saved addresses keep Restore in view");
     assert.equal(await page.locator(".rsi-browser-frame").count(),0);
     assert.equal(requests.length,before);
     assert.deepEqual(await writes(),[]);
@@ -2212,8 +2219,13 @@ async function checkSidebarBrowser(browser, origin, locale) {
     }
     assert.equal((await page.locator("#rsi-inspector").boundingBox()).width,320);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`browser-restore-${locale}.png`)});
-    await action("restore").press("Enter");
+    await action("sandbox").press("Tab");
+    assert(await link.evaluate(el => el === document.activeElement && el.scrollHeight > el.clientHeight));
+    await page.keyboard.press("Tab");
+    assert(await action("restore").evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Enter");
     assert(await focusedPage(),"restore");
+    assert.equal(await address.inputValue(),checkpoint);
     await page.frameLocator("#rsi-inspector-content .rsi-browser-frame").getByText("Local fixture").waitFor();
     assert.deepEqual(requests.slice(before),["three.example"]);
     await page.locator('#rsi-inspector-content .rsi-browser-content[aria-busy="false"]').waitFor();

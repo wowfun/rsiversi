@@ -407,7 +407,9 @@ defaults to `Mod+T` on Desktop, `Mod+Alt+T` on Windows/macOS Web, and unbound on
 Linux Web. Bare hostnames default to `https://`. Both platforms apply the
 [guest address rules](../../desktop/README.md) before opening a tab. Each tab provides
 Back, Forward, Reload, Go, Open in system browser and
-[explicit restoration of saved pages](runtime.md). Web frames have a
+[explicit restoration of saved pages](runtime.md). Keep the heading
+and Restore action visible while the user scrolls a saved address by
+keyboard or pointer. Preserve the full query and fragment. Web frames have a
 temporary per-tab sandbox toggle, an amber warning and guidance for sites
 that refuse embedding or change address. The Desktop child uses native
 navigation history and always retains its isolation. Go and Enter submit
