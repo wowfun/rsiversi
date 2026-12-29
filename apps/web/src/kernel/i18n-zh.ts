@@ -267,6 +267,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "preset.cannotCopy": "此预设包含无法复制的文件。",
     "preset.invalid": "请检查 TOML 和插件配置。",
     "preset.uncertain": "无法确认更改是否生效。请先检查当前源文件，再决定是否重试。",
+    "preset.copyUnconfirmed": "无法确认副本是否已创建。请先在列表中查找“{id}”，再决定是否重试。",
     "preset.readError": "无法加载此预设。",
     "preset.emptyForm": "根文件中没有可编辑的开关，请使用 TOML 编辑此预设。",
     "preset.working": "正在保存…",

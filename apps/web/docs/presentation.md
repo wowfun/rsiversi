@@ -910,6 +910,9 @@ when the touch target expands.
 The copy action is secondary to reading. On narrow screens the new ID,
 its hint and submission stack in that order. Short screens keep submission
 beside the ID to leave room for a readable line in the source.
+An unconfirmed copy closes the form and refreshes the catalog. The
+notice names the requested ID so the user can check whether it exists.
+Only a confirmed copy opens the new editor automatically.
 Tab and Shift+Tab cycle within the active guide or source dialog. They skip
 inactive pages, pending controls and disabled actions.
 A writable source opens with its literal plugin switches when present.

@@ -256,14 +256,12 @@ export function mountPresetSettingsSection(
       if (!host.contains(view)) return;
       if (editor.status === "rejected") return message(t("nav.panelLoadFailed", {name}));
       if (source.status === "rejected") return message(editor.value.editFailure(source.reason));
-      editor.value.openPresetEditor(presetDialog(host, name), setup, source.value, async (action, target) => {
-        if (selection) {
-          await selection;
-          if (!pending.signal.aborted) void load(action === "copy" ? target : undefined);
+      editor.value.openPresetEditor(presetDialog(host, name), setup, source.value, async (action, target, notice) => {
+        if (selection || action === "refresh" || action === "copy") {
+          if (selection) await selection;
+          if (!pending.signal.aborted) void load(action === "copy" ? target : undefined, notice);
           return;
         }
-        if (action === "refresh") { void load(); return; }
-        if (action === "copy") { void load(target); return; }
         if (action === "delete") {
           const feedback = t("preset.deleted", {name});
           if (radio.checked) { void load(undefined, feedback); return; }

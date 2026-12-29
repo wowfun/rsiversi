@@ -25,7 +25,7 @@ export function editFailure(error: unknown) {
 export function openPresetEditor(
   { doc, dialog, title, close, name }: ReturnType<typeof presetDialog>,
   setup: SetupController, initial: PresetSource,
-  onChange: (action: PresetWrite["action"] | "refresh", target: string) => void,
+  onChange: (action: PresetWrite["action"] | "refresh", target: string, notice?: string) => void,
   systemPreset = false,
 ) {
   const { id } = initial;
@@ -114,6 +114,11 @@ export function openPresetEditor(
       await setup.writePreset(change, request.signal);
     } catch (error) {
       if (!dialog.open) return;
+      if (change.action === "copy" && error instanceof MuxCallError && error.kind === "outcome_unknown") {
+        dialog.close();
+        onChange("refresh", change.id, t("preset.copyUnconfirmed", {id: change.id}));
+        return;
+      }
       working();
       dismissPrompt?.();
       message(editFailure(error));

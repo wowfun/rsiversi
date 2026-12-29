@@ -17782,10 +17782,22 @@ async function checkSettingsSections(page, name) {
   await reader.getByRole('button', {name:/Discard changes|放弃更改/}).click();
   assert.equal((await writes()).length, 2);
   assert(await inspect.evaluate(el => el === document.activeElement));
-  await delayDefault();
-  await notes.press('ArrowUp');
   const catalogs = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
     c.path.includes("agent-presets/list/")).length);
+  await page.evaluate(() => { delete window.__E2E__.presetAuthoring; });
+  await inspect.click();
+  await copySource.click();
+  await copyId.fill("review-this-copy");
+  await page.evaluate(() => { window.__E2E__.presetAuthoring = "mismatch"; });
+  const beforeCopyCheck = await catalogs();
+  await submitCopy.click();
+  assert.equal(await reader.count(), 0, 'an unconfirmed copy must retire its submit action');
+  assert.equal(await catalogs(), beforeCopyCheck + 1);
+  assert.equal((await writes()).length, 3, 'a missing receipt cannot replay the copy');
+  assert.match(await dialog.getByRole('status').filter({hasText:"review-this-copy"}).innerText(),
+    /could not be confirmed|无法确认/);
+  await delayDefault();
+  await notes.press('ArrowUp');
   const beforeEdit = await catalogs();
   await page.evaluate(() => { window.__E2E__.presetAuthoring = "edit"; });
   await inspect.click();

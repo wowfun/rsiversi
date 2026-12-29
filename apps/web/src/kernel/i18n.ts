@@ -273,6 +273,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "preset.cannotCopy": "This preset contains files that cannot be copied.",
     "preset.invalid": "Check the TOML and plugin settings.",
     "preset.uncertain": "The change could not be confirmed. Check the current source before trying again.",
+    "preset.copyUnconfirmed": "The copy could not be confirmed. Check the list for “{id}” before trying again.",
     "preset.readError": "Could not load this preset.",
     "preset.emptyForm": "No editable switches in the root. Use TOML to edit this preset.",
     "preset.working": "Saving…",
