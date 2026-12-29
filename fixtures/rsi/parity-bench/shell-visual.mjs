@@ -200,7 +200,7 @@ try {
                 break;
               } catch {}
             }
-            await overlay.waitFor();
+            await overlay.getByRole('searchbox').waitFor();
           } else if (plugins) {
             await openPlugins(page, !views.length, compact);
           } else if (settings) {
