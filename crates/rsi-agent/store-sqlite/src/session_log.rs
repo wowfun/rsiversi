@@ -562,23 +562,17 @@ fn validate_record_extents(
             minimum += len + FACT_LINE_OVERHEAD as u64;
         }
     }
-    let mut shortest = u32::MAX;
-    let mut longest = 0;
+    // Every control contributes its full length to the bounded frame.
+    const {
+        assert!(SESSION_LOG_SEAL_BYTES <= MAXIMUM_STORE_CONTROL_PAGE_BYTES);
+        assert!(MAXIMUM_SEGMENT_RAW_BYTES <= MAXIMUM_STORE_CONTROL_PAGE_BYTES);
+    }
     for &control in controls {
         let len = control.1;
-        shortest = shortest.min(len);
-        longest = longest.max(len);
+        if len == 0 {
+            return Err(StoreError::Corrupt("zero indexed control length".into()));
+        }
         minimum += u64::from(len) + control_line_overhead(control.fact_seq()) as u64;
-    }
-    if !controls.is_empty()
-        && rsi_counters::observe!(
-            Budgets,
-            shortest == 0 || longest as usize > MAXIMUM_STORE_CONTROL_PAGE_BYTES
-        )
-    {
-        return Err(StoreError::Corrupt(
-            "indexed control exceeds byte bound".into(),
-        ));
     }
     if !(minimum..=minimum + claim_slack).contains(&(raw_len as u64)) {
         return Err(StoreError::Corrupt(
@@ -4484,22 +4478,39 @@ mod frame_tests {
     }
 
     #[test]
-    fn control_extents_check_both_limits_independently_of_total_size() {
-        let max = u32::try_from(MAXIMUM_STORE_CONTROL_PAGE_BYTES).unwrap();
-        for (first, second) in [(1, max), (0, max), (max + 1, 1), (u32::MAX, 0)] {
-            let controls = [ControlEntryMeta(0, first), ControlEntryMeta(10, second)];
-            let raw = (first as usize)
-                .saturating_add(second as usize)
-                .saturating_add(control_line_overhead(0) + control_line_overhead(10));
-            let checked = validate_record_extents(&[], &controls, raw);
-            if first == 1 {
-                checked.unwrap();
-                assert!(validate_record_extents(&[], &controls, raw - 1).is_err());
-                assert!(validate_record_extents(&[], &controls, raw + 1).is_err());
-            } else {
-                assert!(matches!(checked, Err(StoreError::Corrupt(reason))
-                        if reason == "indexed control exceeds byte bound"));
-            }
+    fn nonzero_controls_must_fit_the_admitted_frame() {
+        for limit in [SESSION_LOG_SEAL_BYTES, MAXIMUM_SEGMENT_RAW_BYTES] {
+            let raw = u32::try_from(limit).unwrap();
+            let available =
+                raw - u32::try_from(control_line_overhead(0) + control_line_overhead(10)).unwrap();
+            let check = |raw_len, first, second| {
+                let controls = vec![ControlEntryMeta(0, first), ControlEntryMeta(10, second)];
+                if limit == SESSION_LOG_SEAL_BYTES {
+                    validate_tail_meta(&TailMeta {
+                        raw_len,
+                        controls,
+                        ..Default::default()
+                    })
+                } else {
+                    validate_segment_meta(&LogSegmentMeta {
+                        byte_offset: 1,
+                        byte_len: 1,
+                        raw_len,
+                        first_fact_seq: 1,
+                        facts: Vec::new(),
+                        first_control_seq: 1,
+                        controls,
+                    })
+                }
+            };
+            let first = available / 2;
+            let second = available - first;
+            check(raw, first, second).unwrap();
+            assert!(check(raw, 0, available).is_err());
+            assert!(check(raw, first, second - 1).is_err());
+            assert!(check(raw, first, second + 1).is_err());
+            assert!(check(raw + 1, first, second + 1).is_err());
+            assert!(check(raw, u32::MAX, 1).is_err());
         }
     }
 
