@@ -2186,10 +2186,13 @@ workspace name leaves room to read the selected preset and vice versa.
 In the narrowest pane the preset contracts to its icon and chevron.
 Both buttons retain their full accessible names when their text is
 truncated. Both touch targets are at least 44 pixels square, including
-the workspace action before any registration. The workspace button identifies the current
-selection. Opening it lists registered workspaces and keeps Add workspace outside the
-scrolling results. The workspace button, its choices, sidebar headings and
-empty session identify SSH targets and show distinguishing path suffixes
+the workspace action before any registration. Keep the focused choice’s
+whole touch target and focus ring clear of the composer and scroll edges
+during keyboard traversal and after resizing. The workspace button
+identifies the current selection. Opening it lists registered workspaces
+and keeps Add workspace outside the scrolling results.
+The workspace button, its choices, sidebar headings and empty session
+identify SSH targets and show distinguishing path suffixes
 for workspaces with the same display name on the same host. Known SSH
 targets use the same captions as the picker. The workspace preview,
 accessible path and Environment details retain the exact target id.

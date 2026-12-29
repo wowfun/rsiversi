@@ -4699,6 +4699,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) {
   white-space: nowrap;
 }
 .rsi-new-conversation .rsi-blank-choices { justify-content: start; }
+.rsi-blank-choices button:is(.rsi-workspace-chip, .rsi-preset-trigger) { scroll-margin-block: var(--rsi-workspace-gap); }
 .rsi-workspace-chip { anchor-name: --workspace-chip; }
 [data-slot="conversation.hero.workspace.mark"] { display: contents; pointer-events: none; }
 /* A fractional loss on the title is enough to trigger its ellipsis. */

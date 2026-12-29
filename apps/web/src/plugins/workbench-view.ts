@@ -1070,10 +1070,14 @@ export function mountWorkbenchApp(
   const composerSeat = doc.createElement("div");
   composerSeat.className = "rsi-composer-seat";
   scrollBody.append(sharedReading, sessionReading, transcript, composerSeat);
+  function aboveSeat(target:Element | null) {
+    return commandView?.outlet?.element.contains(target) ||
+      (!displayedChat && target?.matches(".rsi-blank-choices :is(.rsi-workspace-chip, .rsi-preset-trigger)"));
+  }
   scrollBody.addEventListener("focusin", event => {
     const target = event.target as Element;
     const inline = composerSeat.classList.contains("is-inline") && composerSeat.contains(target);
-    if ((inline || commandView?.outlet?.element.contains(target)) && !target.matches(":active")) {
+    if ((inline || aboveSeat(target)) && !target.matches(":active")) {
       target.scrollIntoView({block:target === promptInput ? "start" : "nearest"});
     }
   });
@@ -1114,7 +1118,7 @@ export function mountWorkbenchApp(
     }
     // Only the new inline layout gives the focused control its actual scroll offset.
     if (reveal) reveal.scrollIntoView({block:"start", inline:"nearest"});
-    else if (seatChanged && commandView?.outlet?.element.contains(doc.activeElement)) {
+    else if (seatChanged && aboveSeat(doc.activeElement)) {
       doc.activeElement?.scrollIntoView({block:"nearest"});
     }
   });

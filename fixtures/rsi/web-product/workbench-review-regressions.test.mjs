@@ -4470,6 +4470,13 @@ Object.assign(window.__E2E__, {
       await prompt.evaluate(el => { el.scrollTop = 0; });
       await resizeDraft(touchPage, 390, 320);
       assert.equal(await prompt.evaluate(el => el.scrollTop), 0, 'Leave a manually scrolled draft in place');
+      await presetButton.focus();
+      await touchTargets(presetButton, 1);
+      await touchPage.keyboard.press('Shift+Tab');
+      assert(await workspace.evaluate(el => el === document.activeElement));
+      await touchTargets(workspace, 1);
+      await resizeDraft(touchPage, 320, 384);
+      await touchTargets(workspace, 1);
       await resizeDraft(touchPage, 320, 844);
       const wrapped = 'Wide text across the composer. '.repeat(180);
       await prompt.fill(wrapped);
