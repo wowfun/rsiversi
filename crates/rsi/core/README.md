@@ -1205,6 +1205,9 @@ call on that owner. Revocation remains effective until an explicit owner restart
 The execution resolver publishes one common lease boundary for Local and SSH.
 Its Local provider freezes the Host's Sandbox, Process, Duplex, PTY and Files
 capabilities together with explicitly captured program/environment selections.
+Clones of the standard composition share their frozen coding tools. The
+resolver factory and Local provider retain just the immutable program catalog
+from those tools. Shell Job registration needs only the shell kind.
 SSH selection delegates to the target owner without substituting Local resources.
 Each lease retains its authenticated origin, rejects revoked devices and retires
 with its provider owner; queued and accepted operations keep their existing bounded

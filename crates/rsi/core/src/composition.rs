@@ -40,9 +40,7 @@ use rsi_process::ProcessContract;
 use rsi_sandbox::SandboxContract;
 use rsi_session_protocol::AgentSettingsContract;
 use rsi_settings_protocol::{SettingsContract, SettingsProviderContract};
-#[cfg(any(target_os = "linux", windows))]
-use rsi_shell_native::ShellKind;
-use rsi_shell_native::{ShellJobProducerFactory, ShellToolFactory};
+use rsi_shell_native::{ShellJobProducerFactory, ShellKind, ShellToolFactory};
 use rsi_storage::StorageHubContract;
 use rsi_storage_domain::DomainFacilityContract;
 use rsi_tools_protocol::{ToolCatalogProviderContract, ToolRegistrarContract};
@@ -128,7 +126,7 @@ pub struct StandardComposition {
     credential_store: Arc<dyn SecretStore>,
     pub(crate) agent_store_factory: rsi_agent_store_sqlite::SqliteStoreFactory,
     pub(crate) schedule_startup: Option<tokio::sync::watch::Receiver<bool>>,
-    coding_tools: Option<StandardCodingTools>,
+    coding_tools: Option<Arc<StandardCodingTools>>,
     agent_presets: Option<(AgentPresetCatalog, String)>,
     service_owner: Option<rsi_service_host::ServiceOwnerFactory>,
     addons: StandardAddonSet,
@@ -142,11 +140,10 @@ pub struct StandardComposition {
 /// Frozen process inputs required by the standard native coding-tool generation.
 #[derive(Clone, Debug)]
 pub struct StandardCodingTools {
-    shell_producer: ShellJobProducerFactory,
     shell_tool: ShellToolFactory,
     apply_patch: Option<ApplyPatchToolFactory>,
     review_git: Option<PathBuf>,
-    execution_programs: std::collections::BTreeMap<String, rsi_execution::ResolvedProgram>,
+    execution_programs: Arc<BTreeMap<String, rsi_execution::ResolvedProgram>>,
 }
 
 #[derive(Debug)]
@@ -225,7 +222,7 @@ impl StandardCodingTools {
                     reason = "Linux appends its independent apply-patch helper"
                 )
             )]
-            let mut execution_programs = std::collections::BTreeMap::from([(
+            let mut execution_programs = BTreeMap::from([(
                 kind.name().into(),
                 rsi_execution::ResolvedProgram {
                     program: shell_tool.executable().to_owned(),
@@ -251,8 +248,7 @@ impl StandardCodingTools {
                 None
             };
             Ok(Self {
-                execution_programs,
-                shell_producer: ShellJobProducerFactory::new(kind),
+                execution_programs: Arc::new(execution_programs),
                 shell_tool,
                 review_git,
                 apply_patch,
@@ -1015,7 +1011,7 @@ impl StandardComposition {
             documents_directory: None,
             paths,
             captured_environment,
-            coding_tools,
+            coding_tools: coding_tools.map(Arc::new),
             agent_presets: None,
             service_owner: None,
             addons: StandardAddonSet::default(),
@@ -1137,7 +1133,7 @@ impl StandardComposition {
             std::env::consts::ARCH
         ))?;
         let linked = self.addons.merged(standard_agent_addon(
-            self.coding_tools.as_ref(),
+            self.coding_tools.as_deref(),
             &self.paths.data().join("packages"),
         )?)?;
         Ok(self.linked_agent.get_or_init(|| linked))
@@ -1431,7 +1427,7 @@ impl StandardComposition {
         agent_addons: &StandardAddonSet,
         local_api: Option<&str>,
     ) -> rsi_host::Result<ServiceDeclarations> {
-        let coding_tools_enabled = self.coding_tools.is_some();
+        let coding = self.coding_tools.as_deref();
         let paths = &self.paths;
         let preset_settings = crate::agent_preset::ServicePresetSettingsFactory::new(
             paths.config().join("settings.json"),
@@ -1469,11 +1465,7 @@ impl StandardComposition {
         register_contracts(&mut builder)?;
         crate::execution_access::register(
             &mut builder,
-            self.coding_tools
-                .as_ref()
-                .map_or_else(std::collections::BTreeMap::new, |tools| {
-                    tools.execution_programs.clone()
-                }),
+            coding.map_or_else(Arc::default, |tools| Arc::clone(&tools.execution_programs)),
         )?;
         #[cfg(not(unix))]
         register(
@@ -1494,7 +1486,7 @@ impl StandardComposition {
             &mut builder,
             Arc::clone(&self.credential_store),
             self.captured_environment.clone(),
-            self.coding_tools.clone(),
+            coding.map(|tools| tools.shell_tool.kind()),
             agent_composition,
             self.agent_store_factory.clone(),
         )?;
@@ -1529,15 +1521,11 @@ impl StandardComposition {
             UpdateMode::RestartRequired,
             crate::spill::StandardSpillFactory(paths.cache().to_owned()),
         )?;
-        let review_git = self
-            .coding_tools
-            .as_ref()
-            .and_then(|tools| tools.review_git.as_deref());
         builder.register_fragment(base_fragment(
             paths,
-            coding_tools_enabled,
+            coding.is_some(),
             self.user_home.as_deref(),
-            review_git,
+            coding.and_then(|tools| tools.review_git.as_deref()),
         ))?;
         builder.register_local_contract::<rsi_session_protocol::SessionProtectionContract>()?;
         builder.register_local_contract::<rsi_session_protocol::FrozenSessionOwnerContract>()?;
@@ -1864,7 +1852,7 @@ fn register_factories(
     builder: &mut StandardAddonBuilder,
     credential_store: Arc<dyn SecretStore>,
     captured_environment: BTreeMap<String, SecretValue>,
-    coding_tools: Option<StandardCodingTools>,
+    shell: Option<ShellKind>,
     agent_composition: AgentCompositionFactory,
     agent_store_factory: rsi_agent_store_sqlite::SqliteStoreFactory,
 ) -> rsi_host::Result<()> {
@@ -1958,14 +1946,14 @@ fn register_factories(
         UpdateMode::RestartRequired,
         rsi_agent_program::ProgramRuntimeFactory,
     )?;
-    register_runtime_factories(builder, coding_tools, agent_composition)?;
+    register_runtime_factories(builder, shell, agent_composition)?;
     register_agent_ai_factories(builder, agent_store_factory)
 }
 
 #[allow(clippy::too_many_lines)] // The standard linked catalog is one product-owned composition boundary.
 fn register_runtime_factories(
     builder: &mut StandardAddonBuilder,
-    coding_tools: Option<StandardCodingTools>,
+    shell: Option<ShellKind>,
     agent_composition: AgentCompositionFactory,
 ) -> rsi_host::Result<()> {
     register(
@@ -1974,7 +1962,7 @@ fn register_runtime_factories(
         UpdateMode::RestartRequired,
         rsi_service_host::QuestionBrokerFactory,
     )?;
-    let sandbox_factory = if cfg!(target_os = "linux") && coding_tools.is_some() {
+    let sandbox_factory = if cfg!(target_os = "linux") && shell.is_some() {
         rsi_sandbox_local::SandboxLocalFactory::default().require_restricted_backend()
     } else {
         rsi_sandbox_local::SandboxLocalFactory::default()
@@ -2142,12 +2130,12 @@ fn register_runtime_factories(
         UpdateMode::Replayable,
         rsi_tools::ToolsFactory,
     )?;
-    if let Some(coding) = coding_tools {
+    if let Some(kind) = shell {
         register(
             builder,
             SHELL_PRODUCER_FACTORY,
             UpdateMode::Replayable,
-            coding.shell_producer,
+            ShellJobProducerFactory::new(kind),
         )?;
     }
     register(
@@ -2806,7 +2794,12 @@ mod tests {
             "pwsh"
         }));
         let environment = &coding.execution_programs[selector].environment;
-        assert_eq!(*environment, coding.shell_tool.environment().to_vec());
+        assert_eq!(environment.as_slice(), coding.shell_tool.environment());
+        let copy = coding.clone();
+        assert!(std::ptr::eq(
+            environment,
+            &copy.execution_programs[selector].environment
+        ));
         assert!(
             !environment
                 .iter()

@@ -12,7 +12,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 pub(crate) fn register(
     builder: &mut crate::StandardAddonBuilder,
-    programs: BTreeMap<String, ResolvedProgram>,
+    programs: Arc<BTreeMap<String, ResolvedProgram>>,
 ) -> rsi_host::Result<()> {
     builder.register_local_contract::<ExecutionResolverContract>()?;
     builder.register_linked(
@@ -33,7 +33,7 @@ pub(crate) fn register(
 }
 #[derive(Debug)]
 struct Factory {
-    programs: BTreeMap<String, ResolvedProgram>,
+    programs: Arc<BTreeMap<String, ResolvedProgram>>,
 }
 #[async_trait]
 impl PluginFactory for Factory {
@@ -64,7 +64,7 @@ impl PluginFactory for Factory {
                 pty: plan.local::<rsi_process::PtyProcessContract>()?,
                 files: plan.local::<rsi_files_protocol::FilesContract>()?,
             },
-            self.programs.clone(),
+            Arc::clone(&self.programs),
         )
         .map_err(|_| MetaError::Activation("Local execution provider unavailable".into()))?;
         let slots = Arc::new(ExecutionSlots::new(64));

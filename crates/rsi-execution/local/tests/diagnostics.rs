@@ -6,7 +6,7 @@ use rsi_sandbox::{Sandbox, SandboxError, SandboxMode};
 use rsi_tools_protocol::{
     ToolError, ToolExecution, ToolExecutionExtensions, ToolExecutionPolicy, ToolStart,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -68,7 +68,7 @@ async fn native_preparation_reports_the_same_sandbox_cause_with_or_without_a_lea
             pty: runtime.root().lookup_local::<PtyProcessContract>().unwrap(),
             files: Arc::new(rsi_files::LocalFiles::new().unwrap()),
         },
-        BTreeMap::new(),
+        Arc::default(),
     )
     .unwrap();
     let lease = provider.lease(Arc::new(Admission)).unwrap();

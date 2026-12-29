@@ -80,7 +80,7 @@ impl Fixture {
             pty: runtime.root().lookup_local::<PtyProcessContract>().unwrap(),
             files: Arc::new(rsi_files::LocalFiles::new().unwrap()),
         };
-        let programs = BTreeMap::from([
+        let programs = Arc::new(BTreeMap::from([
             (
                 "dispatch-alias".into(),
                 ResolvedProgram {
@@ -109,13 +109,15 @@ impl Fixture {
                     environment: vec![],
                 },
             ),
-        ]);
+        ]));
+        let catalog = Arc::downgrade(&programs);
         let provider = rsi_execution_local::provider(
             rsi_execution::HostEpoch::from_bytes([17; 16]),
             capabilities,
             programs,
         )
         .unwrap();
+        assert!(catalog.upgrade().is_some());
         let gate = Arc::new(Gate::default());
         let lease = provider.lease(gate.clone()).unwrap();
         Self {

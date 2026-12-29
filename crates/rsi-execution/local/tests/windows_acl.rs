@@ -8,7 +8,6 @@ use rsi_sandbox::{
     SandboxScratch,
 };
 use std::{
-    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
@@ -77,7 +76,7 @@ impl Fixture {
         let provider = rsi_execution_local::provider(
             rsi_execution::HostEpoch::from_bytes([23; 16]),
             capabilities,
-            BTreeMap::new(),
+            Arc::default(),
         )
         .unwrap();
         let lease = provider.lease(Arc::new(Admission)).unwrap();

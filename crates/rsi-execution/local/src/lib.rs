@@ -36,7 +36,7 @@ pub struct NativeCapabilities {
 #[derive(Debug)]
 struct NativeBackend {
     capabilities: NativeCapabilities,
-    programs: BTreeMap<String, ResolvedProgram>,
+    programs: Arc<BTreeMap<String, ResolvedProgram>>,
 }
 
 /// Freezes native providers and a finite explicit program catalog into a Local provider.
@@ -45,13 +45,13 @@ struct NativeBackend {
 pub fn provider(
     host_epoch: rsi_execution::HostEpoch,
     capabilities: NativeCapabilities,
-    programs: BTreeMap<String, ResolvedProgram>,
+    programs: Arc<BTreeMap<String, ResolvedProgram>>,
 ) -> Result<ExecutionProvider> {
     if programs.len() > 128 {
         return Err(ProcessError::Capacity);
     }
     let mut environment_bytes = 0usize;
-    for (selector, program) in &programs {
+    for (selector, program) in programs.iter() {
         if selector.is_empty() || selector.len() > 128 || selector.chars().any(char::is_control) {
             return Err(ProcessError::InvalidInput(
                 "invalid native program selector or path".into(),

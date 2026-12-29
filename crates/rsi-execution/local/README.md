@@ -6,9 +6,10 @@ providers. Composition supplies an exact finite program catalog; each program
 has an absolute executable path and a complete child environment. Missing
 selectors fail closed. Distinct selectors may resolve to the same executable with
 different environments; the opaque resolved program keeps that selection intact. No ambient PATH, HOME or environment lookup occurs.
-Program capture validates bounded absolute invocation paths and environments
-without filesystem I/O or rewriting the executable spelling. Construction is
-synchronous and moves the validated catalog into its provider. Sandbox owns
+The provider checks all invocation paths and environment bounds synchronously
+without filesystem I/O or rewriting the executable spelling. It shares the
+immutable catalog with the caller. Resolution copies only the selected program
+and its child environment for launch-specific preparation. Sandbox owns
 file admission when preparing the actual process; missing, directory or
 nonexecutable Unix targets fail there. This preserves multicall argv[0] and
 native Windows application execution aliases.
