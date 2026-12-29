@@ -19,6 +19,7 @@ schema = ["dep:schemars", "rsi-ai-protocol/schema", "rsi-approval-protocol/schem
 parity-counters = ["rsi-counters/enabled"]
 
 [dependencies]
+bytes.workspace = true
 rsi-counters.workspace = true
 schemars = { workspace = true, optional = true }
 rsi-meta-contract = { path = "../../rsi-meta/contract" }

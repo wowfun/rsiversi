@@ -5334,6 +5334,7 @@ dependencies = [
 name = "rsi-agent-session-protocol"
 version = "0.0.1"
 dependencies = [
+ "bytes",
  "hex",
  "jsonschema",
  "rsi-ai-protocol",

@@ -2,8 +2,9 @@
 //! to the destination's envelope and are excluded from the shared bytes.
 
 use super::{Result, SessionError};
+use bytes::Bytes;
 use serde::Serialize;
-use std::{fmt, io, sync::Arc};
+use std::{fmt, io};
 
 #[derive(Clone, Copy)]
 pub(super) struct BodyBudget {
@@ -25,9 +26,9 @@ impl io::Write for BoundedVecWriter {
             return Err(io::Error::other("record exceeds compact JSON limit"));
         }
         if end > self.bytes.capacity() {
+            // Leave room for closing fields after a long contiguous string.
             let capacity = (2 * self.bytes.capacity())
-                .max(256)
-                .max(end)
+                .max(end.saturating_add(256))
                 .min(self.maximum);
             self.bytes.reserve_exact(capacity - self.bytes.len());
         }
@@ -43,7 +44,7 @@ impl io::Write for BoundedVecWriter {
 #[derive(Clone)]
 pub(super) struct Encoded {
     pub(super) len: usize,
-    pub(super) body: Option<Arc<[u8]>>,
+    pub(super) body: Option<Bytes>,
 }
 
 impl Encoded {
@@ -94,7 +95,7 @@ impl Encoded {
         }
         Ok(Self {
             len: writer.bytes.len() + extra,
-            body: Some(writer.bytes.into()),
+            body: Some(writer.bytes.into_boxed_slice().into()),
         })
     }
 }

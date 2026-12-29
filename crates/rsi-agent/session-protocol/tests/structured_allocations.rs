@@ -5,7 +5,8 @@
 )]
 use rsi_agent_session_protocol::{
     ActivationId, ActivationOutcome, AgentMessage, AgentMessageContent, AgentMessageSource,
-    MessageId, MessageOptions, OutputContract, PriceQuote, PriceTable, SessionId,
+    MAXIMUM_TURN_TEXT_BYTES, MessageId, MessageOptions, OutputContract, PriceQuote, PriceTable,
+    SessionFact, SessionFactBody, SessionId, TurnId,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -35,7 +36,9 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        observe(size);
+        if size > layout.size() {
+            observe(size);
+        }
         // SAFETY: The caller satisfies GlobalAlloc's reallocation contract.
         unsafe { System.realloc(ptr, layout, size) }
     }
@@ -44,6 +47,27 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 #[test]
 fn bounded_validation_and_summaries_avoid_full_encoded_copies() {
+    let body = SessionFactBody::TurnAccepted {
+        turn_id: TurnId::new("large-turn").unwrap(),
+        text: "x".repeat(MAXIMUM_TURN_TEXT_BYTES),
+        model: None,
+        reasoning_effort: None,
+        sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+        require_approval: false,
+    };
+    ENABLED.store(true, Ordering::Relaxed);
+    let record = SessionFact::new(1, 1, body).unwrap();
+    ENABLED.store(false, Ordering::Relaxed);
+    assert_eq!(
+        LARGE.swap(0, Ordering::Relaxed),
+        1,
+        "grow once for a long contiguous string and retain that buffer"
+    );
+    assert_eq!(
+        record.encoded_body().unwrap(),
+        serde_json::to_vec(record.body()).unwrap()
+    );
+
     let message = AgentMessage {
         message_id: MessageId::new("completion").unwrap(),
         source: AgentMessageSource::Completion {

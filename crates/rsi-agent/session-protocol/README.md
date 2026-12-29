@@ -818,8 +818,9 @@ Custom deserialization revalidates nested protocol values, exact format,
 identifiers, paths, diagnostics, Fact size, and sequence rules. Older formats
 are rejected; this pre-release contract has no migration or compatibility
 reader. Newly admitted Facts and Agent control records encode their body
-once into bounded compact JSON. Their immutable body allocation is shared by
-clones, with the same field order and bytes as Serde. The exact flattened
+once into bounded compact JSON. Retaining the body transfers the encoder’s
+buffer, releasing spare capacity before sharing the immutable bytes across
+clones. Field order and bytes match Serde. The exact flattened
 record length includes the sequence and timestamp. Model and manual-compaction
 settlements enforce their 32 MiB body limit in that pass. For large live
 attempts the encoder can reserve scratch space from the recorded prefix
