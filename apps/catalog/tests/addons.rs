@@ -317,6 +317,16 @@ async fn preset_management_uses_actual_agent_declarations_and_rejects_a_mismatch
             .with_agent_presets(&manager)
             .is_err()
     );
+    let same = composition(root.path()).with_addons(extended.addons().clone());
+    same.with_agent_presets(&manager).unwrap();
+    let spelled = composition(&root.path().join(".")).with_addons(extended.addons().clone());
+    assert_eq!(spelled.paths(), extended.paths());
+    assert_ne!(
+        spelled.paths().state().as_os_str(),
+        extended.paths().state().as_os_str()
+    );
+    assert!(manager.authoring_catalog(&spelled).is_err());
+    assert!(spelled.with_agent_presets(&manager).is_err());
     let attached = extended.with_agent_presets(&manager).unwrap();
     // Replacing addon inputs after attachment cannot silently reuse a stale compiler.
     assert!(

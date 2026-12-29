@@ -77,7 +77,8 @@ struct SettingsWire {
 pub struct AgentPresetManager {
     catalog: Arc<AgentPresetCatalog>,
     host: ProfileOwner,
-    composition_identity: String,
+    declarations: String,
+    coding_tools: bool,
 }
 
 impl AgentPresetManager {
@@ -131,10 +132,10 @@ impl AgentPresetManager {
         composition: &crate::StandardComposition,
         config: AgentPresetCatalogConfig,
     ) -> Result<Self> {
-        let composition_identity = composition.agent_compiler_identity()?;
+        let (addons, coding_tools) = composition.agent_compiler_inputs()?;
         let paths = composition.paths().clone();
         let factory = Arc::new(plugin::CatalogFactory {
-            compiler: composition.agent_profile_compiler()?,
+            compiler: standard_agent_profile_compiler(&paths, coding_tools, addons)?,
             paths: paths.clone(),
             config,
             diagnostic: std::sync::Mutex::new(None),
@@ -158,12 +159,36 @@ impl AgentPresetManager {
         Ok(Self {
             catalog,
             host,
-            composition_identity,
+            declarations: addons.digest().to_owned(),
+            coding_tools,
         })
     }
 
-    pub(crate) fn composition_identity(&self) -> &str {
-        &self.composition_identity
+    pub(crate) fn declarations_for(
+        &self,
+        composition: &crate::StandardComposition,
+    ) -> Result<&str> {
+        // Profile expressions see the exact path spellings. Path equality folds aliases.
+        fn roots(paths: &HostPaths) -> [&std::ffi::OsStr; 5] {
+            [
+                paths.config(),
+                paths.data(),
+                paths.state(),
+                paths.cache(),
+                paths.tmp(),
+            ]
+            .map(std::path::Path::as_os_str)
+        }
+        let (addons, coding_tools) = composition.agent_compiler_inputs()?;
+        if self.coding_tools != coding_tools
+            || self.host.paths().map(roots) != Some(roots(composition.paths()))
+            || self.declarations != addons.digest()
+        {
+            return Err(RsiError::Boot(
+                "Agent-preset manager uses different addon declarations".into(),
+            ));
+        }
+        Ok(&self.declarations)
     }
 
     /// Returns the frozen base-declaration catalog backed by this manager's live Settings scope.
@@ -177,11 +202,7 @@ impl AgentPresetManager {
         &self,
         composition: &crate::StandardComposition,
     ) -> Result<AgentPresetCatalog> {
-        if self.composition_identity != composition.agent_compiler_identity()? {
-            return Err(RsiError::Boot(
-                "Agent-preset manager uses different addon declarations".into(),
-            ));
-        }
+        self.declarations_for(composition)?;
         Ok(self
             .catalog
             .as_ref()
@@ -250,18 +271,6 @@ pub(crate) fn native_agent_profile_compiler(
         base.agent_isolation_markers("local"),
         base.agent_isolation_markers("event"),
     ))
-}
-
-pub(crate) fn standard_agent_compiler_identity(
-    paths: &HostPaths,
-    coding_tools_enabled: bool,
-    addons: &crate::StandardAddonSet,
-) -> Result<String> {
-    rsi_counters::observe!(Fingerprinting);
-    Ok(
-        standard_agent_compiler(paths, coding_tools_enabled, addons)?
-            .frozen_source_digest(&[], &[]),
-    )
 }
 
 fn standard_agent_compiler(

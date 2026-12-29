@@ -887,13 +887,21 @@ impl StandardComposition {
         staging: crate::native_addons::NativeStaging,
         catalog: StandardAddonSet,
     ) -> crate::Result<Self> {
+        if let Some((mut presets, mut digest)) = self.agent_presets.take() {
+            let current = catalog.digest();
+            if digest != current {
+                let compiler = standard_agent_profile_compiler(
+                    &self.paths,
+                    self.coding_tools.is_some(),
+                    &catalog,
+                )?;
+                presets = presets.with_compiler(compiler);
+                current.clone_into(&mut digest);
+            }
+            self.agent_presets = Some((presets, digest));
+        }
         self.native_catalog = Some(catalog);
         self.native_staging = Some(staging);
-        if let Some((presets, _)) = self.agent_presets.take() {
-            let compiler = self.agent_profile_compiler()?;
-            let identity = self.agent_compiler_identity()?;
-            self.agent_presets = Some((presets.with_compiler(compiler), identity));
-        }
         Ok(self)
     }
 
@@ -1135,25 +1143,19 @@ impl StandardComposition {
         Ok(self.linked_agent.get_or_init(|| linked))
     }
 
-    pub(crate) fn agent_compiler_identity(&self) -> crate::Result<String> {
+    pub(crate) fn agent_compiler_inputs(&self) -> crate::Result<(&StandardAddonSet, bool)> {
         let addons = self
             .agent_addons()
             .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
-        crate::agent_preset::standard_agent_compiler_identity(
-            &self.paths,
-            self.coding_tools.is_some(),
-            addons,
-        )
+        Ok((addons, self.coding_tools.is_some()))
     }
 
     /// Derives the Agent preset compiler from the actual frozen contribution declarations.
     pub fn agent_profile_compiler(
         &self,
     ) -> crate::Result<rsi_agent_presets::AgentPresetProfileCompiler> {
-        let addons = self
-            .agent_addons()
-            .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
-        standard_agent_profile_compiler(&self.paths, self.coding_tools.is_some(), addons)
+        let (addons, coding_tools) = self.agent_compiler_inputs()?;
+        standard_agent_profile_compiler(&self.paths, coding_tools, addons)
     }
 
     pub(crate) fn agent_authoring_compiler(
@@ -1196,13 +1198,8 @@ impl StandardComposition {
         mut self,
         presets: &crate::AgentPresetManager,
     ) -> crate::Result<Self> {
-        let identity = self.agent_compiler_identity()?;
-        if identity != presets.composition_identity() {
-            return Err(crate::RsiError::Boot(
-                "Agent-preset manager uses different addon declarations".into(),
-            ));
-        }
-        self.agent_presets = Some((presets.catalog().clone(), identity));
+        let digest = presets.declarations_for(&self)?;
+        self.agent_presets = Some((presets.catalog().clone(), digest.to_owned()));
         Ok(self)
     }
 
@@ -1363,15 +1360,8 @@ impl StandardComposition {
         &self,
         agent_addons: &StandardAddonSet,
     ) -> rsi_host::Result<AgentPresetCatalog> {
-        if let Some((presets, identity)) = &self.agent_presets {
-            if identity
-                != &crate::agent_preset::standard_agent_compiler_identity(
-                    &self.paths,
-                    self.coding_tools.is_some(),
-                    agent_addons,
-                )
-                .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?
-            {
+        if let Some((presets, digest)) = &self.agent_presets {
+            if digest != agent_addons.digest() {
                 return Err(rsi_host::HostError::Bootstrap(
                     "Agent-preset manager uses different addon declarations".into(),
                 ));

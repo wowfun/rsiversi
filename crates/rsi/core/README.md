@@ -706,9 +706,12 @@ without custom fields. Custom descriptions are checked when supplied.
 A catalog near the aggregate limit uses exact lengths so escaping cannot
 reject a valid assembly or admit an oversized one. The ordered launch
 identity uses the same length-prefixed JSON as preview. Schema traversal
-retains only a depth-bounded iterator stack. A preset manager records
-its declaring composition identity, and attaching or later changing addon inputs
-cannot silently pair an old compiler with a different contribution catalog.
+retains only a depth-bounded iterator stack. A preset manager binds the exact five Host path spellings,
+the coding-tools selection and the ordered declaration digest. Attachment
+and authoring compare those inputs directly. Once attached, only the
+declarations can change. A different linked set cannot silently reuse the
+old compiler. A staged selection replaces the compiler and its packaged
+candidates only when its declaration identity changes.
 
 `StandardAddonSet::discovery` captures a read-only snapshot of factory metadata,
 explicitly exported Local contract names and, when supplied, one Agent pin's Tool
