@@ -7586,6 +7586,7 @@ async function checkWorkspacePreview(page) {
       const reply = await call(route, ...args);
       if (route.endsWith("/workspace/list/7/read")) {
         const ws = reply.records.find(row => row.id === wsA);
+        ws.name = reply.records.find(row => row.id !== wsA).name;
         ws.created_at_ms = created;
         ws.extra_paths = [target, ...Array.from({length:14}, (_, i) => "/docs/extra-" + i)];
       }
@@ -7599,6 +7600,9 @@ async function checkWorkspacePreview(page) {
   const card = page.locator("#rsi-workspace-preview");
   await heading.hover();
   await card.waitFor();
+  const headingName = await heading.textContent();
+  assert.ok(headingName.includes(" · "), "duplicate workspace names include a folder suffix");
+  assert.equal(await card.locator("strong").textContent(), headingName);
   const lines = card.locator(".rsi-hover-path button");
   assert.deepEqual((await lines.allTextContents()).slice(0,2), ["/repo/a", target]);
   assert.match(await card.innerText(), /2026[-年]2[-月]3日? 14:07/);
@@ -9098,6 +9102,25 @@ async function checkHistoryArchive(context, origin, locale) {
     await page.locator('[data-action="session-view-options"]').click();
     assert.equal(await page.locator('[data-action="filter-only-archived"]').getAttribute("aria-checked"), "true");
     await page.locator('[data-action="filter-show-archived"]').click();
+    const publish = patch => page.evaluate(patch => {
+      window.__E2E__.controller.store.setState(s => ({...s, sessions:s.sessions.map(row =>
+        row.sessionId === "sess_a" ? {...row,...patch} : row)}));
+    }, patch);
+    await publish({lastActivityMs:Date.now()-7_200_000});
+    await directory.locator('[data-session-id="sess_a"]').hover();
+    const card = page.locator("#rsi-session-preview");
+    const copy = await card.locator(".rsi-hover-title button").elementHandle();
+    await copy.focus();
+    assert.match(await card.innerText(), /2h ago|2小时前/);
+    await publish({lastActivityMs:Date.now(), archived:true});
+    assert.match(await card.innerText(), /now|刚刚/);
+    assert.match(await card.innerText(), /Archived|已归档/);
+    assert.doesNotMatch(await card.innerText(), /Idle|空闲/);
+    await publish({archived:false});
+    assert.match(await card.innerText(), /Idle|空闲/);
+    assert.doesNotMatch(await card.innerText(), /Archived|已归档/);
+    assert(await copy.evaluate(el=>el===document.activeElement));
+    await page.keyboard.press("Escape");
     const activeRows = await page.evaluate(() => {
       const sessions = window.__E2E__.controller.store.getSnapshot().sessions;
       return Object.freeze(sessions).map(item=>[item.sessionId,item.title]);

@@ -890,7 +890,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       row.draggable = isDraggable;
     }
     const renamed = changed || previous.title !== item.title;
-    if (preview.active && (renamed || previous?.cwd !== item.cwd || previous?.draftKind !== item.draftKind || previous?.schedule !== item.schedule)) preview.retire(row);
+    if (preview.active === row) {
+      if (renamed || previous.cwd !== item.cwd || previous.draftKind !== item.draftKind ||
+          previous.schedule?.title !== item.schedule?.title || previous.schedule?.due_ms !== item.schedule?.due_ms) {
+        preview.retire(row);
+      } else if (previous.lastActivityMs !== item.lastActivityMs || previous.archived !== item.archived) {
+        preview.refreshStatus(item);
+      }
+    }
     if (renamed) {
       row.title = item.title === null ? item.sessionId : cachedTitleEntry.text;
       if (item.title === null) row.setAttribute("aria-description", item.sessionId);
@@ -1452,7 +1459,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
 
     return {section, draw, release, get rows() { return group.rows; }, get record() { return group.record; }, update(next: Group, nested: boolean) {
-      if (group?.record !== next.record) preview.retire(select);
+      if (preview.active === select && (group.record !== next.record || group.workspace?.name !== next.workspace?.name)) {
+        preview.retire(select);
+      }
       group = next;
       if (nested && !branch) {
         branch = doc.createElement("div");

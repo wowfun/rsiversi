@@ -44,7 +44,7 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let card: HTMLElement | undefined;
   let hide: (() => void) | undefined;
-  let updateStatus: (() => void) | undefined;
+  let updateStatus: ((item?: SessionSummaryItem) => void) | undefined;
   let warmUntil = 0;
 
   function close(keepWarm = false) {
@@ -146,11 +146,10 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     return line;
   }
 
-  function showWorkspace(tip: HTMLElement, item: WorkspaceItem) {
+  function showWorkspace(tip: HTMLElement, row: HTMLButtonElement, item: WorkspaceItem) {
     const title = doc.createElement("strong");
-    title.textContent = item.name;
+    title.textContent = row.textContent;
     tip.append(title);
-    if (item.location.kind === "ssh") tip.append(item.sshName ?? item.location.target);
     tip.append(copyLine(item.path, "path"));
     for (const path of item.extraPaths) tip.append(copyLine(path, "path"));
     if (item.createdAtMs !== undefined) {
@@ -168,12 +167,9 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     const {sessionId, cwd} = item;
     tip.append(copyLine(row.querySelector(".rsi-session-title")!.textContent, "title"));
     if (cwd) tip.append(copyLine(cwd, "cwd"));
-    if (item.lastActivityMs !== undefined) {
-      const meta = doc.createElement("div");
-      meta.className = "rsi-hover-meta";
-      meta.textContent = formatHoverRelativeTime(item.lastActivityMs);
-      tip.append(meta);
-    }
+    const meta = doc.createElement("div");
+    meta.className = "rsi-hover-meta";
+    tip.append(meta);
     if (item.schedule) {
       const line = doc.createElement("div");
       line.className = "rsi-session-schedule";
@@ -188,22 +184,29 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     const statusRow = doc.createElement("div");
     statusRow.className = "rsi-hover-status";
     tip.append(statusRow);
-    const showIdle = !item.archived && item.lastActivityMs !== undefined;
-    updateStatus = () => {
+    let archived: HTMLElement | undefined;
+    updateStatus = next => {
+      if (next) {
+        meta.hidden = next.lastActivityMs === undefined;
+        if (next.lastActivityMs !== undefined) meta.textContent = formatHoverRelativeTime(next.lastActivityMs);
+        if (next.archived && !archived) {
+          archived = doc.createElement("div");
+          archived.className = "rsi-hover-status";
+          archived.append(icon(doc, "archive"), t("archive.show"));
+          statusRow.after(archived);
+        } else if (!next.archived && archived) {
+          archived.remove();
+          archived = undefined;
+        }
+      }
       const entry = attention.get(sessionId);
-      const status = entry && (!item.archived || entry.status === "running" || entry.status === "waiting")
+      const status = entry && (!archived || entry.status === "running" || entry.status === "waiting")
         ? attentionDisplay(entry) : undefined;
-      const label = status?.label ?? (showIdle ? t("nav.idle") : "");
+      const label = status?.label ?? (!archived && !meta.hidden ? t("nav.idle") : "");
       if (statusRow.hidden !== !label) statusRow.hidden = !label;
       if (label && statusRow.textContent !== label) statusRow.replaceChildren(stateDot(doc, status?.dot ?? "idle"), label);
     };
-    updateStatus();
-    if (item.archived) {
-      const archivedRow = doc.createElement("div");
-      archivedRow.className = "rsi-hover-status";
-      archivedRow.append(icon(doc, "archive"), t("archive.show"));
-      tip.append(archivedRow);
-    }
+    updateStatus(item);
     const display = slotList<true>(details, slots, name, (contrib, host) => {
       const release = slots.mountContribution(contrib, host, `preview:${sessionId}:${contrib.id}`, {sessionId}, "root");
       return () => {
@@ -228,7 +231,7 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
       showSession(tip, row, item);
     } else {
       tip.id = "rsi-workspace-preview";
-      showWorkspace(tip, item);
+      showWorkspace(tip, row, item);
     }
     if (card !== tip) return;
     tip.querySelector("button")!.setAttribute("aria-keyshortcuts", "ArrowRight");
@@ -300,8 +303,8 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
   }
 
   return {
-    watch, get active() { return !!active; },
-    refreshStatus() { updateStatus?.(); },
+    watch, get active() { return active; },
+    refreshStatus(item?: SessionSummaryItem) { updateStatus?.(item); },
     retire(row: HTMLElement) { if (row === active) close(); },
   };
 }

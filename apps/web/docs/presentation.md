@@ -613,14 +613,17 @@ contributions, live status with a `StateDot` indicator and an archive
 note when applicable. A non-archived Session with recorded activity
 shows Idle between runs even when a plugin adds details. Align the
 status and archive labels in a single column so a changing indicator
-never moves the text. Attention changes leave the open card and its
-copy controls in place. Keep a long working directory’s final folder
-visible by shortening the parent from the left. Hovering or focusing
+never moves the text. Refresh the activity time, status and archive
+note in place so the card stays open and keyboard focus stays on the
+chosen copy control. For a long working directory, shorten the parent from the
+left to keep the final folder visible. Hovering or focusing
 the path reveals the complete directory without moving the button.
+Prefer natural line breaks in paths before splitting long names.
 
-Workspace cards show the full display name, remote target when applicable,
-each registered path in order and the creation time when known. Keep
-long cards scrollable within the available space. Copy the visible
+Workspace cards use the heading’s full display name, including its remote
+target or distinguishing folder suffix. Show each registered path in
+order and the creation time when known. Keep long cards scrollable
+within the available space. Copy the visible
 Session title or exact path through the Desktop or browser clipboard.
 Selecting text does not copy the line. Announce success only after the
 clipboard write succeeds and show an error on rejection.

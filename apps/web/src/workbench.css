@@ -1110,7 +1110,6 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   margin-top: 8px;
   font-size: 12px;
   line-height: 16px;
-  word-break: break-all;
   color: var(--rsi-hovercard-secondary);
 }
 :is(.rsi-hover-title, .rsi-hover-path) {
@@ -1126,7 +1125,6 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   color: inherit;
   font: inherit;
   overflow-wrap: anywhere;
-  word-break: inherit;
   cursor: pointer;
   -webkit-user-select: text;
   user-select: text;
