@@ -44,6 +44,14 @@ struct Tab {
 }
 
 impl Tab {
+    fn layout(&self, bounds: Option<BrowserBounds>) -> Result<(), String> {
+        self.bounds.set(bounds);
+        if let Some(child) = self.child.get() {
+            child.layout(bounds)?;
+        }
+        Ok(())
+    }
+
     fn ready(&self, view: platform::View) -> Result<(), String> {
         view.layout(self.bounds.get())?;
         let url = self.pending.take().expect("first navigation");
@@ -139,26 +147,28 @@ fn apply(
     if let BrowserAction::Open {
         workspace,
         url,
-        bounds,
-        shortcuts,
-        recording,
+        setup,
     } = action
     {
         let url = target(&url)?;
-        let keys = Keyboard::new(shortcuts, recording);
         if let Some(tab) = tab {
             if tab.workspace != workspace {
                 return Err("Browser workspace changed".into());
             }
-            tab.keys.replace(keys);
-            tab.bounds.set(bounds);
+            if let Some(setup) = setup {
+                tab.keys
+                    .replace(Keyboard::new(setup.shortcuts, setup.recording));
+                tab.layout(setup.bounds)?;
+            } else {
+                tab.keys.borrow_mut().reset();
+            }
             if let Some(child) = tab.child.get() {
-                child.layout(bounds)?;
                 return child.navigate(&url);
             }
             tab.pending.replace(Some(url));
             return Ok(());
         }
+        let setup = setup.ok_or("Browser tab closed")?;
         let profile = TABS
             .with_borrow(|tabs| {
                 tabs.values()
@@ -173,10 +183,10 @@ fn apply(
             main,
             workspace,
             profile,
-            bounds: Cell::new(bounds),
+            bounds: Cell::new(setup.bounds),
             pending: RefCell::new(Some(url)),
             child: OnceCell::new(),
-            keys: RefCell::new(keys),
+            keys: RefCell::new(Keyboard::new(setup.shortcuts, setup.recording)),
         });
         TABS.with_borrow_mut(|tabs| tabs.insert(id, tab.clone()));
         if let Err(error) = platform::create(platform, &tab) {
@@ -198,11 +208,7 @@ fn apply(
         if bounds.is_none() {
             tab.keys.borrow_mut().reset();
         }
-        tab.bounds.set(bounds);
-        if let Some(child) = tab.child.get() {
-            child.layout(bounds)?;
-        }
-        return Ok(());
+        return tab.layout(bounds);
     }
     tab.child
         .get()

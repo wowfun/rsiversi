@@ -1,7 +1,8 @@
 [
-  {"name":"guest navigation","operation":{"kind":"browser","tab":7,"action":{"kind":"open","workspace":"7777777777777777777777777777777777777777777777777777777777777777","url":"https://example.org/","recording":false,"shortcuts":["Mod+KeyB","Mod+KeyJ+KeyK"],"bounds":{"x":200,"y":40,"width":500,"height":720}}},"valid":true},
+  {"name":"guest creation","operation":{"kind":"browser","tab":7,"action":{"kind":"open","workspace":"7777777777777777777777777777777777777777777777777777777777777777","url":"https://example.org/","setup":{"recording":false,"shortcuts":["Mod+KeyB","Mod+KeyJ+KeyK"],"bounds":{"x":200,"y":40,"width":500,"height":720}}}},"valid":true},
+  {"name":"guest navigation","operation":{"kind":"browser","tab":7,"action":{"kind":"open","workspace":"7777777777777777777777777777777777777777777777777777777777777777","url":"https://example.org/next","setup":null}},"valid":true},
   {"name":"guest replaces shortcuts","operation":{"kind":"browser","tab":7,"action":{"kind":"shortcuts","recording":true,"bindings":["Mod+KeyB"]}},"valid":true},
-  {"name":"guest rejects missing partition","operation":{"kind":"browser","tab":7,"action":{"kind":"open","workspace":null,"url":"https://example.org/","recording":false,"shortcuts":[]}},"valid":false},
+  {"name":"guest rejects missing partition","operation":{"kind":"browser","tab":7,"action":{"kind":"open","workspace":null,"url":"https://example.org/","setup":null}},"valid":false},
   {"name":"guest hidden","operation":{"kind":"browser","tab":7,"action":{"kind":"layout","bounds":null}},"valid":true},
   {"name":"guest close","operation":{"kind":"browser","tab":7,"action":{"kind":"close"}},"valid":true},
   {"name":"guest rejects parent label","operation":{"kind":"browser","tab":7,"action":{"kind":"close","label":"main"}},"valid":false},

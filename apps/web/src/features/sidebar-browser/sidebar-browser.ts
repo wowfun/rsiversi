@@ -314,12 +314,13 @@ export function mountSidebarBrowserPane(
 
   function navigate(target: BrowserTarget) {
     if (!native) return executeRequest(nav.navigate(target));
+    const retry = loadFailed;
     loadFailed = false;
     busy = true;
     page = target;
     showAddress(page);
     onNavigate(page);
-    native.open(page.url);
+    native.open(page.url, retry);
     syncUi();
   }
 

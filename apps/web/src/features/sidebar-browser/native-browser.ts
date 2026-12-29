@@ -102,8 +102,13 @@ export function nativeBrowser(
   };
 
   return {
-    open(url:string) {
+    open(url:string, retry = false) {
       if (!workspace) return failed();
+      let setup = null;
+      if (!open || retry) {
+        last = bounds();
+        setup = {bounds:last, shortcuts:shortcuts?.guestBindings() ?? [], recording:shortcuts?.recording ?? false};
+      }
       if (!open) {
         open = true;
         viewport.dataset.sidebarBrowserFrame = "native";
@@ -119,8 +124,7 @@ export function nativeBrowser(
         win.addEventListener("rsi-browser-open-requested", popup);
         unwatch = shortcuts?.watchGuestBindings(bindings => send({kind:"shortcuts", bindings, recording:shortcuts.recording}));
       }
-      last = bounds();
-      send({kind:"open", workspace, url, bounds:last, shortcuts:shortcuts?.guestBindings() ?? [],recording:shortcuts?.recording ?? false});
+      send({kind:"open", workspace, url, setup});
     },
     history(kind:"back" | "forward" | "reload") { send({kind}); },
     external(url:string) { send({kind:"external", url}); },

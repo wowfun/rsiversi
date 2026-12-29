@@ -23,9 +23,9 @@ begin with dot. At most 4,096 files, 128 bytes per name and 64 MiB of aggregate
 retained file capacity are admitted. When `rsi-build.json` is absent, top-level
 bundle files and public static assets under `assets/` (excluding `document/`, which
 belongs to `WebModuleGraph`) are discovered directly from the directory with
-no-follow directory traversal, and `desktop_bridge` is
-parsed from `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/13">` in
-`index.html`. The surrounding HTML may contain any valid UTF-8 text. A missing
+no-follow directory traversal, and `desktop_bridge` is parsed from the
+[Desktop bridge meta tag](../desktop-bridge/README.md) in `index.html`.
+The surrounding HTML may contain any valid UTF-8 text. A missing
 descriptor fails pre-window Desktop admission. A declared root meta tag
 must also match the Desktop interface in a supplied pairing receipt. The root document must be `index.html`
 and is also served at `/`.

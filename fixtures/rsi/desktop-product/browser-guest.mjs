@@ -9,12 +9,14 @@ export async function inspectBrowser({protocol, port}) {
   if (!/^platform=\w+; app_arch=\w+/u.test(details)) throw new Error("Missing device details");
   await refuse({kind:"device_info"}, {...protocol, version:protocol.version-1});
   const hosts = ["127.0.0.1","127.1","127.12.1.2","localhost","sub.localhost","[::1]","[::ffff:127.0.0.1]"];
-  const open = (workspace,url) => ({kind:"open",workspace:workspace.repeat(64),url,bounds:null,shortcuts:[],recording:false});
+  const open = (workspace,url,setup={bounds:null,shortcuts:[],recording:false}) =>
+    ({kind:"open",workspace:workspace.repeat(64),url,setup});
   for (const host of hosts) {
     const url = `http://${host}:${location.port}/`;
     await refuse({kind:"browser",tab:700,action:open("a",url)});
   }
   await refuse({kind:"browser",tab:700,action:{...open("a",address("missing")),workspace:null}});
+  await refuse({kind:"browser",tab:700,action:open("a",address("missing"),null)});
   const seen = [];
   const onGuest = ({detail}) => { seen.push(detail); };
   addEventListener("rsi-browser", onGuest);
@@ -49,7 +51,9 @@ export async function inspectBrowser({protocol, port}) {
     if (!seen.some(state => state.tab === 701 && state.released)) throw new Error("Hidden guest not released");
     await refuse({kind:"browser",tab:701,action:{kind:"reload"}});
     await refuse({kind:"browser",tab:702,action:open("b",address("reuse"))});
-    await act(703,open("b",address("guards")));
+    await refuse({kind:"browser",tab:702,action:open("b",address("reuse"),null)});
+    await refuse({kind:"browser",tab:703,action:open("b",location.href,null)});
+    await act(703,open("b",address("guards"),null));
     reports.push(await check("guards","present"));
     for (const tab of [702,703]) await act(tab,{kind:"close"});
     // An initial navigation can still be preparing when its owner closes.
@@ -79,11 +83,14 @@ export async function inspectBrowser({protocol, port}) {
       window.popupHints.push(event.detail.url);
     },{capture:true});
     const input = document.querySelector(".rsi-browser-address");
+    input.value = address("initial");
+    input.form.requestSubmit();
+    reports.push(await check("initial","empty"));
     input.value = address("visible");
     input.form.requestSubmit();
     input.focus();
     input.select();
-    reports.push(await check("visible","empty"));
+    reports.push(await check("visible","present"));
     const ready = new URL(input.value);
     if (ready.pathname !== "/guest-ready" || ready.searchParams.get("case") !== "visible") {
       throw new Error("Native redirect left the previous address visible");

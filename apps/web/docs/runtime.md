@@ -1026,9 +1026,13 @@ Fragment navigation in a live frame can skip both the load event and the
 document refresh on Reload. A fresh frame also separates a pending request
 from its replacement so late events cannot settle the new load. A URL change
 with the same tab title updates the checkpoint without re-laying out the dock.
-Desktop creates a [native guest](../../desktop/README.md) on the
-first navigation and withdraws it during a dock move or while a dialog or
-popover is open. Removing the overlay directly reveals the guest again.
+Desktop creates a [native guest](../../desktop/README.md) on the first
+navigation. The [bridge](../../../crates/rsi/desktop-bridge/README.md) receives
+placement and shortcut settings then, on changes and on an explicit retry
+after failure. Later addresses reuse the configured guest. A failed
+navigation waits for the user to retry. Withdraw the guest during a dock
+move or while a dialog or popover is open. Removing the overlay directly
+reveals the guest again.
 Ordinary disclosure toggles do not request a guest layout. At most two
 child views can remain live. Each one is bound to the current workspace. A native
 popup suggestion must still belong to a visible guest before it can open

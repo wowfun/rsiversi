@@ -46,7 +46,7 @@ chosen command directly to the invoking WebKit view. The document supplies
 no command, clipboard value or selection. The request completes when the
 popup closes. Other platforms reject the operation.
 
-Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v13) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/13">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
+Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v14) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/14">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
 Before window creation and listener readiness, Host Web control and Desktop check the descriptor retained with the actual
 Web bundle or reported by its supervised frontend and reject incompatible bundles or clients with an explicit reinstall diagnostic. Each call also checks both the token and protocol version.
 The shared conformance corpus exercises JavaScript encoding and Rust decoding.
@@ -59,9 +59,13 @@ no corresponding HTTP or Session operation.
 Desktop can synchronize its tray and theme, act on its own window, report
 platform information and show application or terminal menus. Browser
 operations address a workspace and the visible panel's client rectangle.
-The `browser` operation identifies a tab in the current document. `open`
-takes a required workspace identity, HTTP(S) URL and optional rectangle in physical
-client pixels. `layout` updates the rectangle or hides a covered view.
+The `browser` operation identifies a tab in the current document. Every
+`open` requires the tab's workspace identity and a permitted HTTP(S) URL.
+Creation and recovery also supply `setup` with the current shortcut settings
+and `bounds` in physical client pixels or null for a hidden view. Later
+addresses use `setup: null` and require the same live or initializing guest.
+While the guest initializes, only the last requested URL is loaded.
+`layout` updates the rectangle or hides a covered view.
 `back`, `forward` and `reload` use native history. Only `external` asks the
 system browser to open a validated destination. `close` and main document
 replacement release the child. Navigation events carry tab, address, busy,
@@ -73,11 +77,11 @@ emit a validated `rsi-browser-open-requested` event for its source tab. The
 [Desktop policy](../../../apps/desktop/README.md) governs every URL and
 partition.
 
-`open` carries the active application shortcuts as physical key bindings.
+`setup.shortcuts` carries the active application shortcuts as physical key bindings.
 `shortcuts` replaces those bindings when the user edits them. Both carry
 `recording`, which suppresses forwarding while a shortcut editor is active. A focused
 guest sends only a matched binding and its tab number to the workbench.
-Hiding, losing focus or changing the bindings clears held keys. The
+Hiding, losing focus, opening another address or changing the bindings clears held keys. The
 workbench resolves the binding again before calling a handler. Guest and
 sandbox frame chords can invoke only `find.open`, `sidebar.left.toggle`,
 `sidebar.right.toggle`, `pane.split`, `pane.fullscreen.toggle` and

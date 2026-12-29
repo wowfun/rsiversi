@@ -139,6 +139,18 @@ pub struct BrowserBounds {
     pub height: u16,
 }
 
+/// Initial or recovered native guest settings.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSetup {
+    /// Absent while obscured.
+    pub bounds: Option<BrowserBounds>,
+    /// Active application bindings from the main document.
+    pub shortcuts: Vec<String>,
+    /// Shortcut capture in the main document suspends guest forwarding.
+    pub recording: bool,
+}
+
 /// Workbench-owned navigation and positioning of one native browser tab.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -149,12 +161,8 @@ pub enum BrowserAction {
         workspace: WorkspaceId,
         /// Destination subject to the same policy as later navigations.
         url: String,
-        /// Absent while obscured.
-        bounds: Option<BrowserBounds>,
-        /// Active application bindings from the main document.
-        shortcuts: Vec<String>,
-        /// Shortcut capture in the main document suspends guest forwarding.
-        recording: bool,
+        /// Required to create or recover a guest.
+        setup: Option<BrowserSetup>,
     },
     /// Replace accelerators for the open guest.
     Shortcuts {

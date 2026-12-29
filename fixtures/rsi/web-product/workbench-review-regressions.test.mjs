@@ -787,17 +787,20 @@ async function checkGuestChords(context,origin) {
       viewport.style.height = "100%";
       panel.append(viewport);
       document.body.append(panel);
-      const frames=[], requests=[];
+      const frames=[], requests=[], opens=[];
       let source;
       const guest=nativeBrowser({async invoke({tab,action}) {
-        if ("bounds" in action) {
-          frames.push(action.bounds?.x ?? null);
+        if (action.kind === "open") opens.push([action.workspace, action.setup !== null]);
+        const placement = action.kind === "open" ? action.setup : action;
+        if (placement && "bounds" in placement) {
+          frames.push(placement.bounds?.x ?? null);
           source=tab;
         }
       }},"workspace",viewport,undefined,()=>{},()=>frames.push("failed"),address=>requests.push(address));
       const suggest=(url,tab=source)=>dispatchEvent(new CustomEvent("rsi-browser-open-requested",{detail:{tab,url}}));
       const draw=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       guest.open("https://fixture.invalid/");
+      guest.open("https://fixture.invalid/next");
       await draw();
       suggest("https://stale.example/",source+1);
       suggest("javascript:void(0)");
@@ -832,8 +835,9 @@ async function checkGuestChords(context,origin) {
 
       guest.dispose();
       suggest("https://retired.example/");
-      return {frames:frames.map(x=>x===null ? x : x/devicePixelRatio),requests};
+      return {frames:frames.map(x=>x===null ? x : x/devicePixelRatio),requests,opens};
     });
+    assert.deepEqual(layouts.opens,[["workspace",true],["workspace",false]]);
     assert.deepEqual(layouts.frames,[10,null,30,10,null,10]);
     assert.deepEqual(layouts.requests,[{
       ok:true, target:{kind:"https",url:"https://allowed.example/document",title:"allowed.example"},
@@ -846,23 +850,23 @@ async function checkGuestChords(context,origin) {
       container.className = "rsi-dock-body rsi-dock-body-browser";
       container.style.cssText = "width:320px;height:360px";
       document.body.append(container);
-      const opened = Promise.withResolvers();
+      let opened = Promise.withResolvers();
       const addresses = [];
       const guest = mountSidebarBrowserPane({
         container, tabId:"test", workspace:"workspace",
-        desktop:{async invoke({tab,action}) { if (action.kind === "open") opened.resolve(tab); }},
+        desktop:{async invoke({tab,action}) { if (action.kind === "open") opened.resolve({tab,setup:action.setup}); }},
         onNavigate:target=>addresses.push(target.url),
       });
       const read = selector => container.querySelector(selector);
       const address = read("input");
       address.value = "https://one.example";
       address.form.requestSubmit();
-      const tab = await opened.promise;
+      const {tab} = await opened.promise;
       const busy = () => read(".rsi-browser-content").getAttribute("aria-busy");
       const start = busy();
       const singleRow = read("form").offsetHeight <= 46 && address.offsetWidth >= 128;
-      const report = url => dispatchEvent(new CustomEvent("rsi-browser", {detail:{
-        tab, url, back:true, forward:false, busy:false, failed:false,
+      const report = (url,failed=false) => dispatchEvent(new CustomEvent("rsi-browser", {detail:{
+        tab, url, back:true, forward:false, busy:false, failed,
       }}));
       guest.focusAddress();
       report("https://two.example/");
@@ -878,8 +882,13 @@ async function checkGuestChords(context,origin) {
       guest.reload();
       report("https://two.example/");
       const restored = address.value === shown && read('[role="alert"]').hidden;
+      report(undefined,true);
+      opened = Promise.withResolvers();
+      guest.reload();
+      const recovered = !!(await opened.promise).setup;
+      report(shown);
       const result = {
-        addresses, start, finish:busy(), shown, singleRow, selected, edited, rejected, restored,
+        addresses, start, finish:busy(), shown, singleRow, selected, edited, rejected, restored, recovered,
         back:!read('[data-browser-action="back"]').disabled,
         iframeControls:!!read('[data-browser-action="sandbox"],.rsi-browser-warning,.rsi-browser-guidance,.rsi-browser-changed'),
       };
@@ -887,9 +896,9 @@ async function checkGuestChords(context,origin) {
       return result;
     });
     assert.deepEqual(state,{
-      addresses:["https://one.example/","https://two.example/"], start:"true", finish:"false",
+      addresses:["https://one.example/","https://two.example/","https://two.example/"], start:"true", finish:"false",
       shown:"https://two.example/", back:true, iframeControls:false, singleRow:true,
-      selected:true, edited:"still typing", rejected:true, restored:true,
+      selected:true, edited:"still typing", rejected:true, restored:true, recovered:true,
     });
   } finally {await page.close();}
 }
