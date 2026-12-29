@@ -1922,6 +1922,11 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await openWorkbench(page, origin);
     await open();
     assert.equal(await address.evaluate(el => el === document.activeElement), true);
+    await page.evaluate(() => window.__E2E__.app.dock.openInSplit({kind:"builtin",tab:"guide"}));
+    const peer = page.locator(".rsi-dock-secondary-header");
+    assert.equal((await peer.boundingBox()).height,44,"Start and its touch controls fit in a single row");
+    await peer.locator('[data-close-dock-tab="guide"]').tap();
+    await peer.waitFor({state:"detached"});
     const go = action("go");
     assert.equal(await go.textContent(),locale === "en" ? "Go" : "前往");
     await address.fill("javascript:alert(1)");

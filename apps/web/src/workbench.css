@@ -1424,9 +1424,6 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   border-bottom: 0;
   background: var(--rsi-bg);
 }
-.rsi-dock-header:has([data-dock-strip-tab="guide"][aria-selected="true"]) {
-  border-bottom-color: transparent;
-}
 .rsi-dock-tablist {
   display: flex;
   align-items: center;
@@ -1654,7 +1651,7 @@ button.rsi-float-title:hover {
   @media (pointer: coarse) {
     /* Clear the divider's 4px hit area, including fractional scroll positions. */
     padding-inline: 5px;
-    & .rsi-dock-tablist { flex-basis: 156px; }
+    & .rsi-dock-tablist { flex-basis: auto; min-width: min(111px, 100%); }
     & .rsi-dock-tablist:has(> .rsi-dock-tab + .rsi-dock-tab) { flex-basis: 232px; }
     & .rsi-dock-chrome { gap: 0; }
   }

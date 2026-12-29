@@ -214,9 +214,10 @@ or Files beside Diff Review; tab drags to the trailing split zone and Session
 row drops onto the dock can also place any `RightDockTab` into the secondary
 split pane with its own tab strip header. Split styling belongs to those
 headers so moving focus inside a pane does not restyle its neighbors.
-Split headers wrap their controls
-when the tab and actions cannot share one row. On touch screens, wrap
-the actions before clipping the first of two tabs. Below 560 pixels of
+Split headers wrap their controls when the tab and actions cannot share
+one row. On touch screens, size a single tab to its title and keep the
+selection and Close targets separate. Wrap the actions before clipping
+the first of two tabs. Below 560 pixels of
 inspector width the headers stack above the two panes. As the separator
 moves, the pane widths follow it and the selected tab, its close button
 and the action to end the split stay reachable. The visible separator
