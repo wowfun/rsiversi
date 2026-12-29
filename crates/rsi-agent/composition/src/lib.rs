@@ -23,8 +23,9 @@ use rsi_agent_composition_protocol::{
     AgentComposition, AgentCompositionContract, AgentCompositionError, AgentCompositionPin,
     AgentGenerationInputs, AgentGenerationInputsContract, AgentGenerationSeed, AgentPromptScope,
     AgentPromptScopeContract, ContributionCatalog, ContributionRegistrar,
-    ContributionRegistrarContract, DomainCatalog, DomainRegistrar, DomainRegistrarContract,
-    DomainRegistration, PromptAssembler, PromptAssemblerContract,
+    ContributionRegistrarContract, DomainCatalog, DomainError, DomainRegistrar,
+    DomainRegistrarContract, DomainRegistration, PromptAssembler, PromptAssemblerContract,
+    ToolOutputCatalog,
 };
 use rsi_agent_context::{ModelContextBuilder, ModelContextBuilderContract};
 use rsi_agent_presets::{AgentPresetCatalog, AgentPresetId, PresetError};
@@ -542,6 +543,7 @@ impl UnpublishedGeneration {
         &mut self,
         context: &Context,
         preset_id: &AgentPresetId,
+        seed: &AgentGenerationSeed,
         base_domains: &[DomainRegistration],
     ) -> rsi_agent_composition_protocol::Result<()> {
         let builder = context
@@ -556,42 +558,23 @@ impl UnpublishedGeneration {
             .map_err(|_| unavailable(preset_id, "Tool catalog sealing failed"))?;
         let declarations = tools.output_declarations();
         self.tools = Some(tools);
-        let inputs = context
-            .lookup_local::<AgentGenerationInputsContract>()
-            .ok_or_else(|| unavailable(preset_id, "Agent generation inputs unavailable"))?;
         // Historical declarations remain interpretable, but do not constrain today's Tools.
-        let _saved_outputs =
-            rsi_agent_composition_protocol::ToolOutputCatalog::from_baseline(inputs.seed.states())?;
-        let output_id = rsi_agent_composition_protocol::ToolOutputCatalog::identity();
-        let output_lease = if declarations.is_empty() {
+        ToolOutputCatalog::from_baseline(seed.states())?;
+        let outputs = if declarations.is_empty() {
             None
         } else {
-            let outputs = rsi_agent_composition_protocol::ToolOutputCatalog::new(declarations)?;
-            let definition = rsi_agent_composition_protocol::DomainDefinition::new(
-                output_id.clone(),
-                &outputs,
-                rsi_agent_composition_protocol::DomainValidation::NoReferences(
-                    rsi_agent_composition_protocol::ToolOutputCatalog::validate,
-                ),
-            )?;
-            let credential = context.registration_context().map_err(|_| {
-                unavailable(preset_id, "Tool output registration owner unavailable")
-            })?;
-            let (_, lease) =
-                definition.register(self.domain_stage.registrar().as_ref(), &credential)?;
-            Some(lease)
+            Some(ToolOutputCatalog::new(declarations)?.registration()?)
         };
-        let domains = self
-            .domain_stage
-            .seal(inputs.seed.states(), base_domains)
-            .map_err(|_| unavailable(preset_id, "Agent domain catalog sealing failed"))?;
-        if output_lease.is_none() && domains.contains(output_id.id()) {
-            return Err(rsi_agent_composition_protocol::DomainError::Duplicate(
-                output_id.id().into(),
-            )
-            .into());
-        }
-        self.domains = Some(domains);
+        self.domains = Some(
+            self.domain_stage
+                .seal(seed.states(), base_domains, outputs)
+                .map_err(|error| match error {
+                    DomainError::Duplicate(name) if name == ToolOutputCatalog::DOMAIN => {
+                        DomainError::Duplicate(name).into()
+                    }
+                    _ => unavailable(preset_id, "Agent domain catalog sealing failed"),
+                })?,
+        );
         self.contributions = Some(
             self.contribution_stage
                 .seal()
@@ -1102,6 +1085,7 @@ impl CompositionState {
                 unpublished.seal(
                     &generation_context,
                     preset_id,
+                    &inputs.seed,
                     (self.base_domains)(preset_id),
                 )
             },

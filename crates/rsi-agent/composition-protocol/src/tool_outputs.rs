@@ -1,6 +1,9 @@
 //! Historical output interpretation from a saved composition baseline.
 
-use crate::{AgentCompositionError, DomainError, Result};
+use crate::{
+    AgentCompositionError, DomainDefinition, DomainError, DomainRegistration, DomainValidation,
+    Result,
+};
 use rsi_agent_session_protocol::{DomainIdentity, DomainSnapshot};
 use rsi_tools_protocol::{
     MAXIMUM_REGISTERED_TOOLS, MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES, ToolOutputDeclaration,
@@ -23,12 +26,15 @@ impl<'de> Deserialize<'de> for ToolOutputCatalog {
 }
 
 impl ToolOutputCatalog {
+    /// Reserved even for generations with no typed Tools.
+    pub const DOMAIN: &'static str = "rsi.tools.outputs";
+
     /// Durable output catalog identity; distinct from the individual tool versions.
     ///
     /// # Panics
     /// Panics only if the fixed built-in domain identity becomes invalid.
     pub fn identity() -> DomainIdentity {
-        DomainIdentity::new("rsi.tools.outputs", 1).expect("fixed domain identity")
+        DomainIdentity::new(Self::DOMAIN, 1).expect("fixed domain identity")
     }
 
     /// Validates a complete snapshot from the sealed Tool runtime.
@@ -48,10 +54,9 @@ impl ToolOutputCatalog {
     /// # Errors
     /// Rejects unsupported domain codecs and invalid saved output declarations.
     pub fn from_baseline(baseline: &[DomainSnapshot]) -> Result<Option<Self>> {
-        let identity = Self::identity();
         let Some(snapshot) = baseline
             .iter()
-            .find(|state| state.identity().id() == identity.id())
+            .find(|state| state.identity().id() == Self::DOMAIN)
         else {
             return Ok(None);
         };
@@ -90,7 +95,7 @@ impl ToolOutputCatalog {
 
     fn invalid_saved() -> AgentCompositionError {
         DomainError::InvalidState {
-            domain: Self::identity().id().into(),
+            domain: Self::DOMAIN.into(),
             reason: "invalid saved tool output declarations".into(),
         }
         .into()
@@ -111,11 +116,21 @@ impl ToolOutputCatalog {
         &self.0
     }
 
-    /// Effect-free semantic validator for the immutable Domain definition.
+    /// Freezes the exact-name declarations for the owning generation.
     ///
     /// # Errors
-    /// Rejects invalid names and aggregate count or encoded-byte overflow.
-    pub fn validate(&self) -> std::result::Result<(), String> {
+    /// Rejects a catalog that cannot be stored in one Session Domain.
+    pub fn registration(&self) -> std::result::Result<DomainRegistration, DomainError> {
+        // Deserialize already checks the complete catalog including each schema digest.
+        DomainDefinition::new(
+            Self::identity(),
+            self,
+            DomainValidation::NoReferences(|_| Ok(())),
+        )
+        .map(|definition| definition.registration())
+    }
+
+    fn validate(&self) -> std::result::Result<(), String> {
         rsi_counters::observe!(Verification);
         rsi_counters::observe!(Budgets);
         if self.0.len() > MAXIMUM_REGISTERED_TOOLS {
@@ -128,7 +143,9 @@ impl ToolOutputCatalog {
             bytes += name.len() + 3 + output.encoded_len();
         }
         if bytes > MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES {
-            return Err("tool output catalog exceeds 256 KiB".into());
+            return Err(format!(
+                "tool output catalog exceeds {MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES} bytes"
+            ));
         }
         Ok(())
     }
@@ -155,6 +172,43 @@ mod tests {
     use super::*;
     use rsi_agent_session_protocol::DomainStateValue;
     use serde_json::json;
+
+    #[test]
+    fn registration_checks_the_schema_as_it_will_be_stored() {
+        // With arbitrary-precision JSON this object becomes a number on reload.
+        let mut schema = json!({"const": {}});
+        schema["const"]["$serde_json::private::Number"] = json!("42");
+        let declaration = ToolOutputDeclaration::new("fixture.number", 1, schema).unwrap();
+        let catalog = ToolOutputCatalog::new([("echo".into(), declaration)].into()).unwrap();
+        assert!(matches!(
+            catalog.registration(),
+            Err(DomainError::InvalidState { .. })
+        ));
+    }
+
+    #[test]
+    fn catalog_admission_and_session_storage_have_distinct_limits() {
+        let output = ToolOutputDeclaration::new(
+            "fixture.large",
+            1,
+            json!({"type":"object","description":"a".repeat(16384)}),
+        )
+        .unwrap();
+        let declarations = |count| {
+            (0..count)
+                .map(|n| (format!("probe-{n}"), output.clone()))
+                .collect()
+        };
+        let catalog = ToolOutputCatalog::new(declarations(16)).unwrap();
+        assert!(matches!(
+            catalog.registration(),
+            Err(DomainError::InvalidState { .. })
+        ));
+        assert!(matches!(
+            ToolOutputCatalog::new(declarations(128)),
+            Err(AgentCompositionError::InvalidInput(message)) if message.contains(&MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES.to_string())
+        ));
+    }
 
     #[test]
     fn inspection_checks_only_the_named_declaration_but_recovery_checks_the_catalog() {

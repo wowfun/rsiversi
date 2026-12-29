@@ -1,6 +1,11 @@
 # rsi-agent-composition-protocol
 
-The [output catalog](../composition/README.md) has two read boundaries.
+The [output catalog](../composition/README.md) is immutable. Composition
+reserves its name when freezing the Domains. The [Tool limit](../../rsi-tools/protocol/README.md)
+applies to the declarations and names together. A catalog saved in a Session
+must also fit [one Domain state](../session-protocol/README.md).
+
+The catalog has two read boundaries.
 Recovery validates the complete baseline, including aggregate limits.
 Read-only inspection of a saved result checks the catalog codec and the
 declaration at the exact Tool name. It never materializes other Tools or

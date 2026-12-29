@@ -36,13 +36,7 @@ async fn adoption_keeps_builtin_records_between_new_domains_and_replaces_only_ch
         )
         .unwrap();
         let catalog = ToolOutputCatalog::new([("echo".into(), spec)].into()).unwrap();
-        DomainDefinition::new(
-            ToolOutputCatalog::identity(),
-            &catalog,
-            DomainValidation::NoReferences(ToolOutputCatalog::validate),
-        )
-        .unwrap()
-        .registration()
+        catalog.registration().unwrap()
     };
     let original = DomainCatalog::new([
         flag("b.withdrawn"),

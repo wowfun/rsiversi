@@ -25,9 +25,6 @@ Cold preparation resolves current preset sources and code, validates retained st
 for current Domains, and initializes new Domains. It never loads historical
 executable recipes. See the [generation contract](../docs/subsystems/composition-generations.md).
 
-Every generation declares its current Tool output catalog, including an empty catalog.
-Historical typed outputs retain their saved declaration in Domain history.
-
 The generation also captures its optional native prompt assembler and exact ScopeKey.
 Its Local marker is isolated with the Context builder: an ancestor cannot substitute
 for the selected generation. A pin retains the assembler through awaited preparation
@@ -83,7 +80,7 @@ activates private Tool and domain registrars, then activates every static Profil
 requires the generation's unique `ModelContextBuilder`, seals its unpublished
 catalogs, and only then becomes current. The candidate owns the mutable Domain
 and execution contribution catalogs. Registrars and withdrawal callbacks keep
-weak references to that staging state. Each insertion requires an exact Meta
+weak references to that staging state. Each plugin insertion requires an exact Meta
 credential and lease. Sealing and rollback close admission under the same lock
 as insertion and withdrawal. A retained registrar cannot reopen the candidate.
 Callback destructors run outside that lock. A sealed pin preserves its
@@ -196,14 +193,14 @@ Pending failures identify the validated Profile instance and failure stage;
 plugin-owned diagnostic text is not copied into that error. A recorded mismatch also prevents sealing if a plugin
 ignores its failed state lookup.
 
-After Tools seal, composition registers their exact-name output declarations
-in the reserved `rsi.tools.outputs` Domain (codec 1) using the hidden Scope's
-Meta credential. Failed candidates release their registrations. A generation
-without declarations omits the Domain from its baseline. Removing the last
-declaration ends its coverage at that generation cut. Historical consumers
-interpret results using the declarations recorded for their generation.
-Cold recovery validates an existing
-catalog encoding and publishes the current declarations for future Tool results.
+After closing plugin admission, composition installs the sealed Tools' exact-name
+output declarations with the base Domains. The reserved `rsi.tools.outputs`
+Domain (codec 1) belongs to the generation. No plugin can replace it, even
+when an empty catalog omits the Domain from the baseline. Removing the last
+declaration ends its coverage at that generation cut. Failed candidates discard
+the set. Historical consumers interpret results using the declarations recorded
+for their generation. Cold recovery validates the catalog in the generation's
+own seed and publishes the current declarations for future Tool results.
 Unknown codecs reject recovery; changed declarations or a newly introduced catalog
 do not require a new conversation. History attachment remains independent of
 executable providers.

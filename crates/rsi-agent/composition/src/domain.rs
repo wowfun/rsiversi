@@ -3,7 +3,7 @@
 use super::stage::{Registrar, Stage};
 use rsi_agent_composition_protocol::{
     DomainBinding, DomainCatalog, DomainCatalogBuilder, DomainError, DomainRegistrar,
-    DomainRegistration,
+    DomainRegistration, ToolOutputCatalog,
 };
 use rsi_meta::{MetaError, RegistrationContext, RegistrationLease, RegistrationPosition};
 use std::{
@@ -24,6 +24,7 @@ impl DomainStage {
         &mut self,
         seed: &[rsi_agent_session_protocol::DomainSnapshot],
         base: &[DomainRegistration],
+        outputs: Option<DomainRegistration>,
     ) -> Result<DomainCatalog, DomainError> {
         let State {
             mut builder,
@@ -34,12 +35,17 @@ impl DomainStage {
                 builder.withdraw(&binding);
             }
         }
-        for definition in base {
-            builder.register(definition.clone())?;
+        let untyped = outputs.is_none();
+        for definition in base.iter().cloned().chain(outputs) {
+            builder.register(definition)?;
         }
         builder.retain_permission(seed)?;
         builder.retain_plugin_records(seed)?;
-        builder.finish()
+        let domains = builder.finish()?;
+        if untyped && domains.contains(ToolOutputCatalog::DOMAIN) {
+            return Err(DomainError::Duplicate(ToolOutputCatalog::DOMAIN.into()));
+        }
+        Ok(domains)
     }
 }
 
@@ -91,5 +97,37 @@ impl DomainRegistrar for Registrar<State> {
             },
         );
         result.map_err(|_| admission_error.unwrap_or(DomainError::RegistrationUnavailable))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_agent_composition_protocol::{DomainDefinition, DomainValidation};
+
+    #[tokio::test]
+    async fn presets_cannot_override_the_sealed_output_catalog_or_fill_an_empty_one() {
+        let runtime = rsi_meta::Runtime::default();
+        let spec = rsi_tools_protocol::ToolOutputDeclaration::new(
+            "fixture.echo",
+            1,
+            serde_json::json!({"type":"string"}),
+        )
+        .unwrap();
+        let catalog = ToolOutputCatalog::new([("echo".into(), spec)].into()).unwrap();
+        let other = DomainDefinition::new(
+            ToolOutputCatalog::identity(),
+            &false,
+            DomainValidation::NoReferences(|_| Ok(())),
+        )
+        .unwrap();
+        for outputs in [None, Some(catalog.registration().unwrap())] {
+            let mut stage = DomainStage::new(runtime.root().runtime_identity());
+            assert!(matches!(
+                stage.seal(&[], &[other.registration()], outputs),
+                Err(DomainError::Duplicate(id)) if id == ToolOutputCatalog::DOMAIN
+            ));
+        }
+        assert!(runtime.shutdown().await.is_clean());
     }
 }

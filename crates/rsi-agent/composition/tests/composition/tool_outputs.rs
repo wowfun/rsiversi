@@ -107,3 +107,25 @@ async fn new_output_domain_is_initialized_but_unknown_stored_codecs_are_rejected
     );
     fixture.stop().await;
 }
+
+#[tokio::test]
+async fn recovery_rejects_an_invalid_saved_declaration_even_after_its_tool_is_removed() {
+    let fixture = Fixture::new(&profile("stable")).await;
+    let saved = AgentGenerationSeed::new(vec![DomainSnapshot::new(
+        ToolOutputCatalog::identity(),
+        DomainStateValue::new(serde_json::json!({"retired": {
+            "contract_id": "fixture.retired", "version": 1,
+            "schema": {"type": "string"}, "schema_digest": "0".repeat(64)
+        }}))
+        .unwrap(),
+    )])
+    .unwrap();
+    assert!(matches!(
+        fixture.service.pin(&fixture.id, Some(&saved)).await,
+        Err(AgentCompositionError::Domain(
+            rsi_agent_composition_protocol::DomainError::InvalidState { .. }
+        ))
+    ));
+    assert!(fixture.service.pin(&fixture.id, None).await.is_ok());
+    fixture.stop().await;
+}
