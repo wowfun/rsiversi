@@ -21,7 +21,7 @@ export function transcriptClocks(shell: HTMLElement) {
     midnight.setHours(24, 0, 0, 0);
     timer = setTimeout(() => {
       timer = undefined;
-      const clocks = shell.querySelectorAll<HTMLTimeElement>(".rsi-entry-actions > time, .rsi-entry-readings > time, .rsi-turn-trigger-head > time");
+      const clocks = shell.querySelectorAll<HTMLTimeElement>(".rsi-entry-actions > time, .rsi-entry-readings > time, .rsi-turn-trigger-title > time");
       if (!clocks.length) return;
       schedule();
       for (const clock of clocks) {

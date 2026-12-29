@@ -26012,6 +26012,14 @@ async function checkSideProcess(context, origin, locale) {
     const {overlap,bounded}=await separated();
     assert(!overlap && bounded);
     assert(await header.evaluate(card=>card.scrollWidth<=card.clientWidth+1));
+    assert(await trigger.evaluate(button => {
+      const source = button.querySelector(".rsi-turn-trigger-title");
+      const time = button.querySelector("time");
+      const line = document.createRange();
+      line.selectNode(source.firstChild);
+      const label = line.getBoundingClientRect(), clock = time.getBoundingClientRect();
+      return line.getClientRects().length === 1 && (label.right <= clock.left || label.bottom <= clock.top);
+    }),"a full date leaves the waking source readable");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-narrow-"+locale+".png")});
     await trigger.press("Enter");
     assert.equal(await source.count(),0);

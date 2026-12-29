@@ -173,7 +173,7 @@ export function renderNotice(container:HTMLElement, entry:ConversationEntry, vie
 export function renderTurnTrigger(doc:Document,entry:ConversationEntry,appendClock:AppendClock,view?:NoticeReader,existing?:HTMLElement) {
   const [glyph,key] = turnTrigger(entry)!;
   const label = t(key);
-  if (existing?.querySelector(".rsi-turn-trigger-title")?.textContent === label) return existing;
+  if (existing?.querySelector(".rsi-turn-trigger-title")?.firstChild?.nodeValue === label) return existing;
   const section = doc.createElement("section");
   section.className = "rsi-turn-trigger";
   section.dataset.turnTrigger = entry.notice?.kind === "context" ? entry.notice.source : "";
@@ -187,7 +187,7 @@ export function renderTurnTrigger(doc:Document,entry:ConversationEntry,appendClo
   title.className = "rsi-turn-trigger-title";
   title.textContent = label;
   header.append(leading,title);
-  appendClock(header, entry.timestampMs);
+  appendClock(title, entry.timestampMs);
   if (header.hasAttribute("aria-expanded")) {
     const chevron = icon(doc,"chevron-down");
     chevron.classList.add("rsi-turn-trigger-chevron");

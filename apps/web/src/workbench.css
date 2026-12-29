@@ -3176,8 +3176,18 @@ button.rsi-float-title {
 }
 .rsi-turn-trigger-icon { display: inline-flex; align-items: center; min-height: 18px; flex: none; color: inherit; }
 .rsi-turn-trigger-icon .rsi-icon { width: 14px; height: 14px; }
-.rsi-turn-trigger-title { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
-.rsi-turn-trigger-head > time { flex: none; margin-inline-start: auto; color: inherit; font-size: 12px; font-variant-numeric: tabular-nums; }
+.rsi-turn-trigger-title {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.rsi-turn-trigger-title > time { font-size: 12px; font-variant-numeric: tabular-nums; }
 .rsi-turn-trigger-chevron { flex: none; width: 12px; height: 12px; color: inherit; transition: transform 120ms ease; }
 .rsi-turn-trigger-head[aria-expanded="true"] .rsi-turn-trigger-chevron { transform: rotate(180deg); }
 small.rsi-turn-trigger-head { cursor: default; }
@@ -3414,14 +3424,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-agent-path > .rsi-agent-switcher { min-width: 44px; gap: 2px; }
 }
 @container side-chat (width < 260px) {
-  .rsi-child-history .rsi-turn-trigger > .rsi-turn-trigger-head {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    padding: 8px;
-    gap: 4px 6px;
-  }
-  .rsi-child-history .rsi-turn-trigger-head > time { grid-column: 1 / -1; grid-row: 2; margin-inline-start: 0; }
-  .rsi-child-history .rsi-turn-trigger-chevron { grid-column: 3; }
+  .rsi-child-history .rsi-turn-trigger > .rsi-turn-trigger-head { padding: 8px; gap: 6px; }
   .rsi-child-history .rsi-turn-trigger > .rsi-notice-source { margin-inline: 8px; }
   .rsi-child-history .rsi-child-fold-item .rsi-turn-fold > .rsi-turn-fold-toggle { height: auto; }
   .rsi-child-history .rsi-turn-fold-label { white-space: normal; }
@@ -3439,7 +3442,6 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-chat > .rsi-child-history { padding-inline: 8px; }
   .rsi-child-history .rsi-entry-assistant > .rsi-entry-actions { margin-inline: 0; }
   .rsi-child-history .rsi-turn-trigger-icon { display: none; }
-  .rsi-child-history .rsi-turn-trigger-title { grid-column: 1 / 3; }
   .rsi-child-history .rsi-turn-trigger > .rsi-turn-trigger-head { padding-inline: 4px; gap: 4px; }
   .rsi-child-composer-card { border-radius: 16px; gap: 4px; }
   .rsi-child-composer-bar { flex-wrap: wrap; padding-inline: 4px; }

@@ -524,8 +524,10 @@ trailing angle brackets or button hover frames). Move the source below
 the title when the two cannot fit side by side. Opening a disclosure
 reads only its recorded input, prompt or compaction summary. Closing it releases the
 body. Waking deliveries use the recorded source family, child outcome and
-available timestamp. Messages from agents can include updates as well as
-assignments. Their label identifies the sender’s role. The visible trigger stays outside the work count. A
+available timestamp. If the time and source cannot fit together, move the
+time under the source. Messages from agents can include updates as well
+as assignments. Their label identifies the sender’s role. The visible
+trigger stays outside the work count. A
 trigger and its reply alone have no work disclosure. Other context records
 in the same Turn remain inside that Turn’s process. A completed subagent’s
 notification and its parent’s work disclosure share one header when no
