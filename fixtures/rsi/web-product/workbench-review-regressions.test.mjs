@@ -3393,6 +3393,7 @@ Object.assign(window.__E2E__, {
     await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
     await checkTrajectoryInspection(context, serverOrigin, locale);
+    await checkTrajectoryLoading(context, serverOrigin, locale);
     await checkTrajectoryRequests(context, serverOrigin, locale);
     await checkCodeFenceHighlights(page);
     await checkMarkdownControls(page, locale);
@@ -23932,6 +23933,58 @@ async function checkRecordedEdits(context, origin, locale) {
     await dock.waitFor({state:"hidden"});
     await edits.waitFor({state:"detached"});
   } finally { await page.close(); }
+}
+
+async function checkTrajectoryLoading(context, origin, locale) {
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    await page.setViewportSize({width:1280, height:900});
+    const path = "**/features/conversation/trajectory-view.js";
+    const tab = page.locator("#rsi-tab-trajectory");
+    const chat = page.locator("#rsi-tab-chat");
+    const banner = page.locator(".rsi-error-banner");
+    for (const leave of [true, false]) {
+      const pending = Promise.withResolvers();
+      let requested = false;
+      const hold = async route => {
+        requested = true;
+        await pending.promise;
+        await route.abort();
+      };
+      await page.route(path, hold);
+      try {
+        await openWorkbench(page, origin);
+        await tab.focus();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(requested, false, "focus alone does not import the inspector");
+        const [request] = await Promise.all([page.waitForRequest(path), tab.press("Enter")]);
+        const panel = page.locator('[role="tabpanel"][aria-busy="true"]');
+        await panel.waitFor();
+        await page.evaluate(() => {
+          const {store} = window.__E2E__.controller;
+          for (let i = 0; i < 3; i++) store.setState(s => ({...s,
+            entries:[...s.entries,{id:"new-"+i,role:"assistant",text:"Update "+i}]}));
+        });
+        if (leave) await chat.click();
+        pending.resolve();
+        await page.evaluate(async url => { await import(url).catch(() => {}); }, request.url());
+        if (leave) assert(await banner.isHidden(), "a late failure cannot replace Chat");
+        else await banner.filter({hasText:locale === "en" ? /reload/ : /重新加载/}).waitFor();
+        await page.waitForFunction(() => document.activeElement?.id === "rsi-tab-chat");
+        assert.equal(await chat.getAttribute("aria-selected"), "true");
+        assert.equal(await panel.count(), 0);
+        await page.locator('[data-entry-id="new-2"]').waitFor();
+        assert.deepEqual(errors, []);
+      } finally {
+        pending.resolve();
+        await page.unrouteAll({behavior:"wait"});
+      }
+    }
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkTrajectoryRequests(context, origin, locale) {

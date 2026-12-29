@@ -26,10 +26,9 @@ interface ViewOptions {
   unpinned: Set<string>;
   covered(): boolean;
   onVisibilityChange(hidden: boolean): void;
-  onPrewarm?(id: string): void;
 }
 
-export function createConversationViews({controller, slots, actions, mainArea, transcript, unpinned, covered, onVisibilityChange, onPrewarm}: ViewOptions) {
+export function createConversationViews({controller, slots, actions, mainArea, transcript, unpinned, covered, onVisibilityChange}: ViewOptions) {
   const doc = transcript.ownerDocument;
   const row = doc.createElement("div");
   row.className = "rsi-view-navigation";
@@ -148,11 +147,6 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     button.dataset.viewMode = id;
     button.setAttribute("role", "tab");
     button.className = "rsi-seg-btn";
-    if (id !== "chat" && onPrewarm) {
-      const warm = () => onPrewarm(id);
-      button.addEventListener("pointerenter", warm, { passive: true });
-      button.addEventListener("focus", warm, { passive: true });
-    }
     button.onclick = () => { if (button.parentElement === tabs) open(id); };
     return button;
   }

@@ -32,6 +32,11 @@ again. A browser that retains a failed module request may require a reload.
 Only the active placement can mount controls or report an import failure.
 If a main panel fails to load, restore the conversation and its opener
 before reporting the error.
+Trajectory loads on activation. Focus and pointer motion through the
+tab strip leave the inspector unloaded. One pending activation preserves
+the reading position and waits for the latest transcript. A failed load
+restores Chat, returns tab focus if still held and explains how to recover.
+Switching away withdraws the pending activation and its error.
 Chat actions and Desktop updates use the same small confirmation dialog
 without opening or downloading either view.
 Session rename, workspace edit and removal, and Service extensions open a

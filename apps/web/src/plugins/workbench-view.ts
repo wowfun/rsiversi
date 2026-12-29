@@ -139,15 +139,6 @@ if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/workbenc
   void loadToolOutputModule();
 }
 
-let trajectoryModCache: typeof import("../features/conversation/trajectory-view.ts") | undefined;
-let trajectoryModPromise: Promise<typeof import("../features/conversation/trajectory-view.ts")> | undefined;
-function loadTrajectoryViewModule() {
-  return (trajectoryModPromise ??= import("../features/conversation/trajectory-view.ts").then(mod => {
-    trajectoryModCache = mod;
-    return mod;
-  }));
-}
-
 function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
   return slots.forGeneration("rsi.plugins", "rsi.plugins").register({
     slot: "settings.navigation.action", id: "plugins", order: 15,
@@ -421,6 +412,7 @@ export function mountWorkbenchApp(
   earlierHistory.addEventListener("click", () => { void controller.loadEarlierHistory(); });
   transcript.append(earlierHistory);
 
+  let trajectoryModule: typeof import("../features/conversation/trajectory-view.ts") | undefined;
   let trajectory: ReturnType<typeof createTrajectoryView> | undefined;
   let trajectoryQuery: RegExp | undefined;
 
@@ -2735,9 +2727,6 @@ export function mountWorkbenchApp(
           actions:composition.handles["conversation.session.header.views.actions"],
           covered: () => !!reading,
           onVisibilityChange: syncNativeReading,
-          onPrewarm: id => {
-            if (id === "trajectory") void loadTrajectoryViewModule();
-          },
         });
         topbar.insertBefore(views.element, dockToggles);
       }
@@ -3402,7 +3391,7 @@ export function mountWorkbenchApp(
         if (row.restoreMasks) {
           userTextRenderer.conceal(el);
           if (controller.store.getSnapshot().viewMode === "trajectory" &&
-              (!trajectoryQuery || trajectoryModCache!.matchesTrajectory(entry,trajectoryQuery))) {
+              (!trajectoryQuery || trajectoryModule!.matchesTrajectory(entry,trajectoryQuery))) {
             userTextRenderer.forget(entry);
           }
         }
@@ -3904,10 +3893,15 @@ export function mountWorkbenchApp(
     inheritedAnchor: ReturnType<typeof durableRows.captureAnchor>;
     anchor: ReturnType<typeof durableRows.captureAnchor>;
   } | undefined;
+  function cancelTrajectoryLoad() {
+    if (!pendingTrajectoryAnchor) return;
+    pendingTrajectoryAnchor = undefined;
+    transcript.removeAttribute("aria-busy");
+  }
+
   function revealRecord({entry,inherited}:{entry:LedgerEntry; inherited:boolean}, focus:boolean) {
-    if (!trajectoryModCache) {
+    if (!trajectoryModule) {
       pendingReveal = {entry, inherited, focus};
-      void loadTrajectoryViewModule();
       return;
     }
     pendingReveal = undefined;
@@ -4036,7 +4030,7 @@ export function mountWorkbenchApp(
     if (sessionChanged) {
       toBottom.hidden = true;
       pendingReveal = undefined;
-      pendingTrajectoryAnchor = undefined;
+      cancelTrajectoryLoad();
       trajectory?.dispose();
       trajectory = undefined;
       previousTranscriptSessionId = state.activeSessionId;
@@ -4048,6 +4042,9 @@ export function mountWorkbenchApp(
       if (change === "view") views?.selectNative();
       return;
     }
+    const savedAnchor = state.viewMode === "trajectory" ? pendingTrajectoryAnchor : undefined;
+    if (savedAnchor && !trajectoryModule) return;
+    cancelTrajectoryLoad();
     const locale = localeStore.getSnapshot();
     const modeChanged = previousTranscriptMode !== state.viewMode;
     if (modeChanged) {
@@ -4062,8 +4059,6 @@ export function mountWorkbenchApp(
       nativeOffset = undefined;
       updateScrollPosition();
     }
-    const savedAnchor = state.viewMode === "trajectory" ? pendingTrajectoryAnchor : undefined;
-    pendingTrajectoryAnchor = undefined;
     const virtual = durableRows.isVirtualized();
     const followLayout = displayedChat !== null && !pendingSessionOpenAnchor && !modeChanged && !virtual;
     let anchorToEnd = false;
@@ -4092,8 +4087,9 @@ export function mountWorkbenchApp(
       trajectory = undefined;
     }
     if (state.viewMode === "trajectory") {
-      if (!trajectoryModCache) {
-        pendingTrajectoryAnchor = { anchorToEnd, inheritedAnchor, anchor };
+      if (!trajectoryModule) {
+        const pending = pendingTrajectoryAnchor = { anchorToEnd, inheritedAnchor, anchor };
+        transcript.setAttribute("aria-busy", "true");
         if (displayedChat !== null) {
           displayedChat = null;
           durableRows.messages?.show(isBlank(state) ? undefined : state.viewMode);
@@ -4102,14 +4098,20 @@ export function mountWorkbenchApp(
           if (!turnOutline.nav.hidden) turnOutline.update(lastDurableTurns, 0, false);
           syncStatistics();
         }
-        void loadTrajectoryViewModule().then(() => {
-          if (!workbenchDisposed && controller.store.getSnapshot().viewMode === "trajectory") {
-            renderTranscript("controls");
-          }
+        const current = () => !workbenchDisposed && pendingTrajectoryAnchor === pending;
+        void import("../features/conversation/trajectory-view.ts").then(module => {
+          trajectoryModule = module;
+          if (current()) renderTranscript("controls");
+        }, () => {
+          if (!current()) return;
+          pendingReveal = undefined;
+          controller.store.setState(s => ({ ...s, viewMode:"chat",
+            lastError:t("nav.panelLoadFailed", {name:t("view.trajectory")}) }));
+          if (doc.activeElement?.id === "rsi-tab-trajectory") doc.getElementById("rsi-tab-chat")?.focus();
         });
         return;
       }
-      trajectory ??= trajectoryModCache.createTrajectoryView(
+      trajectory ??= trajectoryModule.createTrajectoryView(
         transcript,filterTrajectory,controller,revealRecord,() => {
           foldRevision++;
           renderTranscript("fold");
@@ -4199,7 +4201,7 @@ export function mountWorkbenchApp(
     if (pendingReveal) {
       const target = pendingReveal;
       pendingReveal = undefined;
-      if (state.viewMode === "trajectory" && trajectoryModCache) {
+      if (state.viewMode === "trajectory" && trajectoryModule) {
         revealRecord(target, target.focus);
       }
     }
@@ -4232,6 +4234,7 @@ export function mountWorkbenchApp(
     transcript.hidden = hidden;
     syncStagePanels();
     if (!transcript.hidden) return renderTranscript("controls");
+    cancelTrajectoryLoad();
     running.hide();
     userTextRenderer.conceal();
     clearCommandView();
