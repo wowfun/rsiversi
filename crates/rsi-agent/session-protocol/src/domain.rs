@@ -173,7 +173,11 @@ impl<'de> Deserialize<'de> for DomainStateValue {
 pub struct DomainSnapshot {
     identity: DomainIdentity,
     state: DomainStateValue,
-    references: crate::ReferenceCollector,
+    #[cfg_attr(
+        any(test, feature = "schema"),
+        schemars(with = "crate::ReferenceCollector")
+    )]
+    references: crate::references::SnapshotReferences,
 }
 
 impl DomainSnapshot {
@@ -182,19 +186,19 @@ impl DomainSnapshot {
         Self {
             identity,
             state,
-            references: crate::ReferenceCollector::default(),
+            references: crate::ReferenceCollector::default().into(),
         }
     }
     /// Attaches canonical references derived by the current owning Domain definition.
     /// This constructor grants no execution or mutation authority.
     #[must_use]
     pub fn with_references(mut self, references: crate::ReferenceCollector) -> Self {
-        self.references = references;
+        self.references = references.into();
         self
     }
     /// Canonical references usable without loading the Domain plugin.
-    pub const fn references(&self) -> &crate::ReferenceCollector {
-        &self.references
+    pub fn references(&self) -> &crate::ReferenceCollector {
+        self.references.edges()
     }
 
     /// Returns the required codec identity.
@@ -212,7 +216,7 @@ impl DomainSnapshot {
             + self.identity.version().ilog10() as usize
             + 1
             + self.state.encoded_len()
-            + self.references.encoded_len()
+            + self.references.encoded_len
     }
     /// Canonical complete snapshot identity, including the codec name and version.
     pub fn sha256(&self) -> Result<String> {

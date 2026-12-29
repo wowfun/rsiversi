@@ -89,7 +89,7 @@ impl ReferenceCollector {
         self.0.iter()
     }
 
-    pub(crate) fn encoded_len(&self) -> usize {
+    fn encoded_len(&self) -> usize {
         // Both identity grammars exclude JSON escapes. CAS byte lengths are positive.
         let mut bytes = b"[]".len() + self.0.len().saturating_sub(1);
         for edge in &self.0 {
@@ -124,6 +124,36 @@ impl ReferenceCollector {
             self.insert(reference.clone())?;
         }
         Ok(())
+    }
+}
+
+// Only complete snapshots share their edges. Transient collectors stay mutable.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(from = "ReferenceCollector")]
+pub(crate) struct SnapshotReferences {
+    edges: Option<std::sync::Arc<ReferenceCollector>>,
+    pub(crate) encoded_len: usize,
+}
+
+impl From<ReferenceCollector> for SnapshotReferences {
+    fn from(edges: ReferenceCollector) -> Self {
+        Self {
+            encoded_len: edges.encoded_len(),
+            edges: (!edges.0.is_empty()).then(|| std::sync::Arc::new(edges)),
+        }
+    }
+}
+
+impl SnapshotReferences {
+    pub(crate) fn edges(&self) -> &ReferenceCollector {
+        static EMPTY: ReferenceCollector = ReferenceCollector(BTreeSet::new());
+        self.edges.as_deref().unwrap_or(&EMPTY)
+    }
+}
+
+impl Serialize for SnapshotReferences {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.edges().serialize(serializer)
     }
 }
 

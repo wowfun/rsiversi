@@ -12,6 +12,39 @@ fn bounded_measurement_stops_at_the_compact_wire_limit() {
 }
 
 #[test]
+fn domain_snapshot_copies_share_canonical_edges_and_keep_the_exact_length() {
+    use rsi_agent_session_protocol::{ReferenceCollector, SessionId};
+    let empty = DomainSnapshot::new(
+        DomainIdentity::new("test", 12).unwrap(),
+        DomainStateValue::new(serde_json::json!({"a":true})).unwrap(),
+    );
+    let mut wire = serde_json::to_value(&empty).unwrap();
+    assert_eq!(wire["references"], serde_json::json!([]));
+    wire.as_object_mut().unwrap().remove("references");
+    assert!(serde_json::from_value::<DomainSnapshot>(wire.clone()).is_err());
+    wire["references"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<DomainSnapshot>(wire).is_err());
+
+    let mut edges = ReferenceCollector::default();
+    edges.cas(&"b".repeat(64), 10).unwrap();
+    edges.session(&SessionId::new("s").unwrap()).unwrap();
+    let snapshot = empty.clone().with_references(edges);
+    let bytes = serde_json::to_vec(&snapshot).unwrap();
+    let decoded: DomainSnapshot = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(decoded, snapshot);
+    for original in [snapshot, decoded] {
+        let copy = original.clone();
+        assert!(std::ptr::eq(original.references(), copy.references()));
+        assert_eq!(
+            original.with_references(ReferenceCollector::default()),
+            empty
+        );
+        assert_eq!(copy.encoded_len(), bytes.len());
+        assert_eq!(serde_json::to_vec(&copy).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn aggregate_domain_references_are_rejected_before_publication() {
     use rsi_agent_session_protocol::*;
     let updates = (0..3)

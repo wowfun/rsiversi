@@ -185,6 +185,11 @@ durable references across all its snapshots, before it can become a publication.
 The sum of the individual set sizes is an upper bound. Only a larger sum
 requires comparison across sets. Repeated edges count once.
 
+A complete Domain snapshot owns its canonical reference set. Copies share
+the immutable edges and the compact length established on attachment or
+decode. Empty sets require no allocation. Every snapshot encodes the
+required sorted, unique `references` array, including `[]` for an empty set.
+
 `DomainStateUpdate` encodes both expected and successor revisions. Ordinary
 mutations advance once. A baseline update always carries zero and one, even
 when it replaces a previous draft value. Generation commits may retain a nonzero revision or
