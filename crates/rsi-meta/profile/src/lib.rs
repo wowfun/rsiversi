@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -567,7 +567,9 @@ pub struct IsolationSpec {
 }
 
 /// Independent namespace lane for Profile isolation.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum IsolationLane {
     /// Nominal safe-Rust Local services.
@@ -2166,31 +2168,26 @@ fn validate_isolation(isolation: &IsolationSpec, state: &CompileState<'_>) -> Re
     {
         state.validate_identifier("isolation", value)?;
     }
-    if has_duplicates(&isolation.local)
-        || has_duplicates(&isolation.events)
-        || has_duplicates(&isolation.portable)
-    {
-        return Err(ProfileError::InvalidProgram(
-            "group isolation keys must be unique within each lane".to_owned(),
-        ));
-    }
-    let mut keys = BTreeSet::new();
+    let duplicate = || {
+        ProfileError::InvalidProgram("group isolation keys must be unique within each lane".into())
+    };
+    let mut keys = HashSet::with_capacity(isolation.len());
     for (lane, values) in [
         (IsolationLane::Local, &isolation.local),
         (IsolationLane::Event, &isolation.events),
         (IsolationLane::Portable, &isolation.portable),
     ] {
         for key in values.iter() {
-            keys.insert((lane, key.as_str()));
+            if !keys.insert((lane, key.as_str())) {
+                return Err(duplicate());
+            }
         }
     }
     for named in isolation.named.iter() {
         state.validate_identifier("isolation", &named.key)?;
         state.validate_identifier("isolation label", &named.label)?;
         if !keys.insert((named.lane, named.key.as_str())) {
-            return Err(ProfileError::InvalidProgram(
-                "group isolation keys must be unique within each lane".into(),
-            ));
+            return Err(duplicate());
         }
     }
     Ok(())
@@ -2298,11 +2295,6 @@ fn visit_nodes(
         }
     }
     Ok(())
-}
-
-fn has_duplicates(values: &[String]) -> bool {
-    let mut unique = HashSet::new();
-    values.iter().any(|value| !unique.insert(value))
 }
 
 fn toml_to_json(value: toml::Value, field: &'static str) -> Result<Value> {

@@ -139,9 +139,11 @@ borrows programmatic IDs and owns IDs from transient documents.
 the complete tree; one `PluginId` may appear at several leaves. Groups own
 enabled state and exact Local, event, and Portable isolation declarations for
 their descendants. Each lane accepts a fresh contract key string or
-`{ key = "contract.key", label = "shared-label" }`. A key occurs at most once
-per lane in a group. Contract keys and labels obey the identifier bound; the
-complete resulting tree has at most `maximum_isolation_bindings` declarations
+`{ key = "contract.key", label = "shared-label" }`. Fresh and named entries
+share one uniqueness check per group. The same key may appear in different
+lanes and at most once within each lane. Contract keys and labels obey the
+identifier bound. The complete resulting tree has at most
+`maximum_isolation_bindings` declarations
 (16,384 by default), including disabled groups. After patches, only enabled
 branches contribute executable leaves. The full tree remains available for
 inspection and identity. Compiled leaves and target

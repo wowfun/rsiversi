@@ -460,6 +460,12 @@ plugin = "probe"
     );
     for invalid in [
         source.replace("key = \"shared\", label", "key = \"fresh\", label"),
+        source.replace("local = [", "local = [\"fresh\", "),
+        source.replace("events = [", "events = [\"repeat\", \"repeat\", "),
+        source.replace(
+            "portable = [",
+            "portable = [{key=\"shared\",label=\"other\"}, ",
+        ),
         source.replace("label = \"label\"", "label = \"\""),
         source.replace("label = \"label\"", "label = \"label\", unknown = true"),
     ] {
