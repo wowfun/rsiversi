@@ -163,21 +163,23 @@ pub fn encode<T: Serialize>(value: &T) -> crate::Result<Vec<u8>> {
     struct Bounded(Vec<u8>);
     impl std::io::Write for Bounded {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len() > MAXIMUM_FRAME_BYTES.saturating_sub(self.0.len()) {
+            let required = self.0.len() + bytes.len();
+            if required > MAXIMUM_FRAME_BYTES {
                 return Err(std::io::ErrorKind::OutOfMemory.into());
             }
-            let required = self.0.len() + bytes.len();
             if required > self.0.capacity() {
-                self.0.reserve_exact(required - self.0.len());
+                // The frame ceiling is a power of two, so growth stays within it.
+                self.0
+                    .reserve_exact(required.next_power_of_two() - self.0.len());
             }
-            self.0.write_all(bytes)?;
+            self.0.extend_from_slice(bytes);
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    let mut output = Bounded(Vec::new());
+    let mut output = Bounded(Vec::with_capacity(32));
     serde_json::to_writer(&mut output, value).map_err(|_| invalid())?;
     Ok(output.0)
 }

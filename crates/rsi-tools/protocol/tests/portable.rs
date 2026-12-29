@@ -31,6 +31,17 @@ fn frames_reject_extra_fields_duplicate_keys_invalid_numbers_and_oversized_buffe
     );
 }
 
+#[test]
+fn small_serializer_chunks_share_one_bounded_frame() {
+    // Each single-character item and its comma use four bytes.
+    let mut items = vec!["x"; portable::MAXIMUM_FRAME_BYTES / 4 - 1];
+    let frame = portable::encode(&items).unwrap();
+    assert_eq!(frame, serde_json::to_vec(&items).unwrap());
+    assert!(frame.capacity() <= portable::MAXIMUM_FRAME_BYTES);
+    items.push("x");
+    assert!(portable::encode(&items).is_err());
+}
+
 #[cfg(unix)]
 #[test]
 fn process_plans_preserve_non_utf8_os_strings_and_reject_foreign_platform() {

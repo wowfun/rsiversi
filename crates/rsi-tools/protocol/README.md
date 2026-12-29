@@ -201,7 +201,8 @@ No bridge response establishes that a failed foreign callback has ceased work.
 
 Each JSON frame uses the canonical Tool JSON decoder (including duplicate-key,
 depth, node and exact-number checks) and is bounded to 256 KiB before decode or
-during encode. Tool content variants reject unknown fields. Each
+during encode. The encoder grows its output buffer geometrically up to that
+same limit. Tool content variants reject unknown fields. Each
 execution admits at most 256 Confine requests. These are this wire's limits;
 linked Tool values retain their own wider bounds. Oversize, unknown fields,
 extra messages/capabilities, wrong variants and missing terminal fail closed.
