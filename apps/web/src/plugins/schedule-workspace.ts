@@ -216,6 +216,9 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     else clearTimeout(runTimer);
   };
   const remove = button("delete-reminder", () => {
+    const {title,prompt}=selected!.entry.rule;
+    excerpt.textContent=title && title!==prompt ? prompt : "";
+    feedback.textContent="";
     confirming.hidden = false;
     actionsMenu.trigger.hidden = true;
     cancel.focus();
@@ -224,18 +227,23 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   detailActions.append(toggle,actionsMenu.trigger,actionsMenu.popover,detailBack);
   detailBar.append(detailTabs, detailActions);
   const confirming = doc.createElement("div");
+  confirming.className="rsi-schedule-confirm";
+  confirming.setAttribute("role","group");
   const question = doc.createElement("p");
-  function dismissDelete() {
+  question.id="rsi-schedule-delete-question";
+  confirming.setAttribute("aria-labelledby",question.id+" "+name.id);
+  const excerpt=doc.createElement("p");
+  function dismissDelete(restoreFocus=true) {
     confirming.hidden = true;
     actionsMenu.trigger.hidden = false;
-    actionsMenu.trigger.focus();
+    if (restoreFocus) actionsMenu.trigger.focus();
   }
-  const cancel = button("cancel-delete-reminder", dismissDelete);
+  const cancel = button("cancel-delete-reminder", dismissDelete, "rsi-btn-ghost");
   const confirm = button("confirm-delete-reminder", () => {
     void mutate("delete");
     dismissDelete();
-  });
-  confirming.append(question, cancel, confirm);
+  }, "rsi-btn rsi-btn-danger");
+  confirming.append(question, excerpt, cancel, confirm);
   detail.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault();
@@ -289,7 +297,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (editor) editor.actions.hidden=showRecords;
     if (showRecords) void loadHistory();
   }
-  detailBody.append(confirming,feedback,name,info,rulesView,history);
+  detailBody.append(feedback,name,info,confirming,rulesView,history);
   detail.append(detailBar,detailBody);
   detail.hidden=history.hidden=confirming.hidden=true;
   root.replaceChildren(pane,detail);
@@ -650,6 +658,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           if (changed || relabel) showText(view);
           else if (info.textContent !== text) info.textContent = text;
           if (changed) {
+            if (!confirming.hidden) {
+              feedback.textContent=t("schedule.reviewDelete");
+              dismissDelete(confirming.contains(focused));
+            }
             if (drafts.has(key)) editor?.observe(entry);
             else mountEditor(true);
           }

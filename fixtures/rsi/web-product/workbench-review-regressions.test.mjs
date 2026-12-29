@@ -27471,6 +27471,19 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       publish(scheduleGroup);
       return {sibling,archived,held,expression};
     }),{sibling:true,archived:true,held:true,expression:"0 8 * * 1-5"});
+    await action("reminder-actions").click();
+    await action("delete-reminder").click();
+    await query.focus();
+    await page.evaluate(()=>{
+      const {streams,scheduleGroup}=window.__E2E__;
+      const {handlers}=[...streams.values()].find(s=>s.path.endsWith("/scheduled-tasks-observe/6/stream"));
+      const updated=structuredClone(scheduleGroup);
+      updated.reminders[0].rule.recurrence.expression="0 8 * * 1-5";
+      handlers.onItem({kind:"page",index:0,sessions:[updated]});
+      handlers.onItem({kind:"complete",pages:1});
+    });
+    assert(await action("confirm-delete-reminder").isHidden(),"a linked edit cancels the old deletion prompt");
+    assert(await query.evaluate(field=>field===document.activeElement),"a remote edit must leave focus outside the prompt alone");
     await action("reminder-options").click();
     await action("manual-reminder").click();
     for (const exit of ["close-schedules","close-reminder"]) {
@@ -27780,6 +27793,22 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.evaluate(()=>window.atRunBoundary(0));
     await page.waitForFunction(()=>!document.querySelector('[data-action="run-reminder"]').disabled);
     await action("delete-reminder").click();
+    const cancelDelete=action("cancel-delete-reminder");
+    assert(await cancelDelete.evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>window.archiveDestination(true));
+    assert(await cancelDelete.evaluate(el=>el===document.activeElement),"archive flags do not replace the reviewed rule");
+    await page.evaluate(()=>window.archiveDestination(false));
+    await action("confirm-delete-reminder").focus();
+    await page.evaluate(()=>window.updateTaskRule({prompt:"Keep this task"}));
+    assert(await action("confirm-delete-reminder").isHidden(),"Records cannot approve deleting an unseen edit");
+    assert(await action("reminder-actions").evaluate(el=>el===document.activeElement));
+    const reviewNotice=page.getByText(locale==="en"?"Task changed. Review Rules before deleting.":"任务已更新，请先核对规则再删除。",{exact:true});
+    assert(await reviewNotice.isVisible());
+    await action("reminder-actions").click();
+    await action("delete-reminder").click();
+    assert(await reviewNotice.isHidden());
+    const prompt=page.getByRole("group",{name:/Delete this task and its records|删除此任务及其记录/});
+    assert(await prompt.getByText("Keep this task",{exact:true}).isVisible());
     await page.evaluate(()=>{
       window.deferWorkspaceCatalog=true;
       window.holdWorkspaceSave=true;
@@ -27811,7 +27840,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_a").schedule?.id),
       "linked-live","workspace activity cannot clear a newer reminder on another Session");
     const changes=await page.evaluate(()=>window.workspaceChanges);
-    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",4],["delete",5],["delete",5]]);
+    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",4],["delete",6],["delete",6]]);
     assert.deepEqual(changes[2],changes[3]);
     assert.equal(changes[1].patch.rule.day,27);
     assert.equal(changes[2].patch.rule.kind,"rrule");

@@ -12092,6 +12092,27 @@ button.rsi-history-notice { cursor: pointer; }
   overflow-y: auto;
   padding: 20px 24px 18px;
 }
+.rsi-schedule-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+.rsi-schedule-confirm p { flex-basis: 100%; margin: 0; }
+.rsi-schedule-confirm p:empty { display: none; }
+.rsi-schedule-confirm p + p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--rsi-text-muted);
+  font-size: 13px;
+  line-height: 22px;
+}
 .rsi-schedule-detail-footer > p {
   flex-basis: 100%;
   font-size: 13px;
