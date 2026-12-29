@@ -21466,6 +21466,15 @@ async function checkTrajectoryWindow(page) {
   await turn.press("Enter");
   assert.equal(await turn.getAttribute("aria-expanded"),"true");
   assert(await focusedInView(turn), "expanding a long Turn keeps its focused number in view even at the end of history");
+  const boundary = page.locator('[data-entry-id=log-140] .rsi-record-turn');
+  const turnLabel = el => [el.innerText,el.ariaLabel];
+  const label = await turn.evaluate(turnLabel);
+  await filter.fill("Group B 140");
+  assert(await boundary.evaluate(el => el.getBoundingClientRect().right <=
+    el.nextElementSibling.querySelector(".rsi-record-toggle > span").getBoundingClientRect().left),
+    "a filtered Turn number must not overlap its role");
+  assert.deepEqual(await boundary.evaluate(turnLabel),label);
+  assert.equal(await turn.count(),0);
   await filter.fill('Group A');
   assert.equal(await records.count(),24);
   const record = page.locator('[data-entry-id=log-0] .rsi-record-toggle');

@@ -4104,7 +4104,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   & .rsi-entry {
     position: relative;
     display: grid;
-    grid-template-columns: var(--turn-width) minmax(0, 1fr) var(--time-width) var(--record-height);
+    grid-template-columns: minmax(var(--turn-width), max-content) minmax(0, 1fr) var(--time-width) var(--record-height);
     align-self: stretch;
     max-width: none;
     padding: 0;
@@ -4155,20 +4155,13 @@ small.rsi-turn-trigger-head { cursor: default; }
     color: var(--rsi-accent-ink);
     background: var(--rsi-hover-bg);
   }
-  & .rsi-record-turn[data-number] {
-    position: absolute;
-    top: 0;
-    left: 0;
-    z-index: 2;
-    padding: 1px 5px;
-    border-radius: 0 0 2px 0;
-    background: light-dark(#f5f6f7, #353638);
+  & .rsi-record-turn[aria-label] {
+    padding-inline: 2px;
     color: var(--rsi-text-tertiary);
-    font: 8px/10px var(--rsi-code-font);
-    font-variant-numeric: tabular-nums;
+    font: 10px/var(--record-height) var(--rsi-code-font);
+    text-align: center;
     white-space: nowrap;
     user-select: none;
-    pointer-events: none;
   }
   & .rsi-record-content { grid-column: 2; min-width: 0; }
   & .rsi-record-toggle {
@@ -4323,10 +4316,8 @@ small.rsi-turn-trigger-head { cursor: default; }
     --role-width: 19px;
     --role-gap: 7px;
     & .rsi-entry {
-      grid-template-columns: var(--turn-width) minmax(0, 1fr) var(--time-width) minmax(8px, max-content);
+      grid-template-columns: minmax(var(--turn-width), max-content) minmax(0, 1fr) var(--time-width) minmax(8px, max-content);
     }
-    & .rsi-record-turn[data-number] { font-size: 0; line-height: 10px; }
-    & .rsi-record-turn[data-number]::after { content: attr(data-number); font: 8px/10px var(--rsi-code-font); }
     & .rsi-entry:not([data-record-role="request"]) {
       & .rsi-record-toggle > span:first-child { width: 19px; height: 19px; padding: 0; }
       & .rsi-record-role-icon { display: inline-flex; }

@@ -1326,7 +1326,10 @@ when the corresponding measurements are available. Exclude the initial delay
 from generation time. Never extrapolate missing timings or read a parent's
 intent through a child Session.
 The compact table includes the role, Turn boundary,
-elapsed time when known and a short preview. Show an imported message’s
+elapsed time when known and a short preview. A Turn number occupies its
+own column, including when filtering removes the fold action. Keep the
+same compact number and localized accessible name in both cases. Leave
+the full number clear of the role and request labels. Show an imported message’s
 source above its preview, including when the role collapses to an icon.
 Keep the role, source and masked preview legible independently.
 Show a recorded unsuccessful

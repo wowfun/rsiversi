@@ -910,25 +910,23 @@ function createRow(
           turnButton.type = "button";
           turnButton.onclick = () => toggleTurn(entry.turnId!,inherited);
           turnCell.replaceChildren(turnButton);
-          delete turnCell.dataset.number;
-        }
-        const number = "#" + turn.number;
-        if (turnButton.textContent !== number) {
-          turnButton.textContent = number;
-          turnButton.setAttribute("aria-label",t("trajectory.turn",{number:turn.number}));
+          turnCell.removeAttribute("aria-label");
         }
         if (turnButton.ariaExpanded !== String(!folded)) turnButton.ariaExpanded = String(!folded);
-      } else if (first) {
+      } else if (turnButton) {
+        turnButton = undefined;
+        turnCell.replaceChildren();
+      }
+      if (first) {
+        const label = turnButton ?? turnCell;
         const number = "#" + turn.number;
-        if (turnCell.dataset.number !== number) {
-          turnButton = undefined;
-          turnCell.textContent = t("trajectory.turn",{number:turn.number});
-          turnCell.dataset.number = number;
+        if (label.textContent !== number) {
+          label.textContent = number;
+          label.setAttribute("aria-label",t("trajectory.turn",{number:turn.number}));
         }
       } else if (turnCell.hasChildNodes()) {
-        turnButton = undefined;
         turnCell.textContent = "";
-        delete turnCell.dataset.number;
+        turnCell.removeAttribute("aria-label");
       }
       const total = first && turn.duration !== undefined;
       const elapsed = total ? turn.duration : data?.elapsed;
