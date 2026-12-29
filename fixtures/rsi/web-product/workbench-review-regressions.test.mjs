@@ -3456,6 +3456,7 @@ Object.assign(window.__E2E__, {
     await checkSettingsMarks(context, serverOrigin, locale);
     await checkRightbar(context, serverOrigin, locale);
     await checkInspectorGuide(context, serverOrigin, locale);
+    await checkDraftShellChooser(context, serverOrigin, locale);
     await checkInspectorLayoutReload(context, serverOrigin);
     await checkTabMenu(context, serverOrigin, locale);
     await checkDocumentBodies(context, serverOrigin, locale);
@@ -12701,6 +12702,77 @@ async function checkInspectorGuide(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     assert.equal(await page.evaluate(()=>window.__E2E__.guide.filter(ctx=>ctx.isActionValid()).length),0);
     console.info("inspector guide",JSON.stringify({hidden,height,choices:identifiers.length}));
+  } finally { await page.close(); }
+}
+
+async function checkDraftShellChooser(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await openWorkbench(page, origin);
+    await page.evaluate(() => {
+      const {controller, wsA} = window.__E2E__;
+      controller.selectWorkspace(wsA, "blank");
+      const {mux} = controller;
+      const call = mux.call.bind(mux);
+      window.__choices = [];
+      mux.call = (path, ...args) => {
+        if (!path.endsWith("/session/workspace-shells/1/read")) return call(path, ...args);
+        const next = Promise.withResolvers();
+        window.__choices.push({workspace:args[0], signal:args[1], resolve:next.resolve});
+        return next.promise;
+      };
+    });
+    const input = page.locator("[data-composer-input]:visible").first();
+    await input.fill("Pick up here");
+    await page.locator('[data-action="open-inspector"]').click();
+    const picker = page.locator(".rsi-guide-shells");
+    await picker.press("Enter");
+    assert(await page.evaluate(() => window.__choices[0]?.workspace === window.__E2E__.wsA));
+    await page.keyboard.press("Escape");
+    assert(await picker.evaluate(button => document.activeElement === button && window.__choices[0].signal.aborted));
+    await picker.press("Enter");
+    await page.evaluate(() => window.__choices[1].resolve([{id:"bash",label:"Bash"},{id:"zsh",label:"Zsh"}]));
+    const zsh = page.getByRole("menuitem", {name:"Zsh"});
+    await zsh.waitFor();
+    const current = page.locator('[role="menuitem"][aria-current="true"]');
+    assert.equal(await current.textContent(),"Bash");
+    assert(await current.evaluate(button => button.lastElementChild?.dataset.icon === "check" &&
+      button.lastChild === button.lastElementChild));
+    await page.evaluate(() => window.__choices[0].resolve([{id:"sh", label:"Expired"}]));
+    assert(await zsh.isVisible(), "a late catalog cannot replace the reopened chooser");
+    const counts = () => page.evaluate(() => {
+      const {controller, rpcLog} = window.__E2E__;
+      const calls = path => rpcLog.filter(r => r.path.includes("/session/" + path + "/"));
+      return [controller.store.getSnapshot().draft.text, calls("create").length,
+        calls("terminal-shells").length, calls("terminal").filter(r => r.req.input.type === "create").map(r => r.req.input.shell)];
+    });
+    assert.deepEqual(await counts(), ["Pick up here",0,0,[]]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"draft-shell-"+locale+".png")});
+    const connect = connected => page.evaluate(connected => {
+      window.__E2E__.controller.store.setState(s => ({...s, connected, signInRequired:!connected}));
+    },connected);
+    await connect(false);
+    assert(!await zsh.isVisible() && await picker.isDisabled());
+    assert(await page.locator('[data-guide="terminal"] .rsi-guide-card').isDisabled());
+    await connect(true);
+    await picker.press("Enter");
+    await page.evaluate(() => {
+      const {controller, wsA, wsB} = window.__E2E__;
+      controller.selectWorkspace(wsB,"blank");
+      controller.selectWorkspace(wsA,"blank");
+      window.__choices[2].resolve([{id:"sh",label:"Expired"}]);
+    });
+    assert(await picker.evaluate(button => button.ariaExpanded === "false" && window.__choices[2].signal.aborted));
+    assert.deepEqual(await counts(), ["Pick up here",0,0,[]]);
+    await picker.press("Enter");
+    await page.evaluate(() => window.__choices[3].resolve([{id:"bash",label:"Bash"},{id:"zsh",label:"Zsh"}]));
+    await zsh.press("Enter");
+    await page.waitForFunction(() => window.__E2E__.controller.activeTerminalKey);
+    assert.deepEqual(await counts(), ["Pick up here",1,1,["zsh"]]);
+    await page.locator('[data-dock-action="add-tab"]').click();
+    await picker.click();
+    assert.equal(await current.textContent(),"Zsh");
+    assert.deepEqual(await counts(), ["Pick up here",1,1,["zsh"]]);
   } finally { await page.close(); }
 }
 

@@ -19,6 +19,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::PurgeStatus
             | Operation::Create
             | Operation::WorkspaceConversation
+            | Operation::WorkspaceShells
             | Operation::ChatImportLimits
             | Operation::ImportChat
             | Operation::Recent

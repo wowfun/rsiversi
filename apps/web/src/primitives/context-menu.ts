@@ -6,6 +6,7 @@ interface MenuItem {
   readonly id: string;
   readonly label: string;
   readonly icon?: WorkbenchIcon;
+  readonly current?: boolean;
   readonly disabled?: boolean;
   readonly danger?: boolean;
   readonly separatorBefore?: boolean;
@@ -145,6 +146,10 @@ export function createContextMenu(doc: Document) {
       button.append(glyph, doc.createTextNode(action.label));
     } else {
       button.textContent = action.label;
+    }
+    if (action.current) {
+      button.setAttribute("aria-current", "true");
+      button.append(icon(doc,"check"));
     }
     if (action.disabled) button.disabled = true;
     if ("children" in action) {

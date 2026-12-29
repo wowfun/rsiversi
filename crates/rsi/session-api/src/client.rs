@@ -139,6 +139,7 @@ pub(super) fn failure(
                 operation,
                 Operation::Terminal
                     | Operation::TerminalShells
+                    | Operation::WorkspaceShells
                     | Operation::TerminalOutput
                     | Operation::TerminalInput
             ) && error.validate().is_ok()
@@ -397,6 +398,18 @@ impl SessionService for SessionClient {
         request: rsi_session_protocol::ChatImport,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::ChatImported> {
         self.state.call(Operation::ImportChat, &request).await
+    }
+    async fn workspace_shells(
+        &self,
+        workspace: &rsi_workspace_protocol::WorkspaceId,
+    ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::terminal::ShellChoice>> {
+        let choices: Vec<_> = self
+            .state
+            .call(Operation::WorkspaceShells, workspace)
+            .await?;
+        rsi_session_protocol::terminal::ShellChoice::validate_list(&choices)
+            .map_err(|_| malformed(Operation::WorkspaceShells))?;
+        Ok(choices)
     }
     async fn open_workspace(
         &self,

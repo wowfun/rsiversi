@@ -470,7 +470,10 @@ the frozen Bubblewrap policy. The sandbox provider decides whether it can
 confine a restricted PTY. Windows uses an explicit unconfined ConPTY plan
 with profiles disabled and an allowlist of non-secret Windows variables.
 
-The catalog and `Create` use the same ordered shell candidates. Each executable
+The [Workspace preview](../session-protocol/README.md#live-session-terminals)
+requires Local or Device authority and the caller's current execution
+access to the registered location.
+It shares the ordered shell candidates with the catalog and `Create`. Each executable
 has one entry using its first installed absolute path. A missing local default
 is unavailable. Selection stops at the first matching ID or exact discovered
 path. Listing shells never constructs a launch environment. A local launch

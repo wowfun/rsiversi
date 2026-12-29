@@ -39,6 +39,22 @@ impl AgentShell {
     }
 }
 
+/// One entry in a Workspace shell chooser, before a Session exists.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellChoice {
+    /// Stable shell identifier accepted by manual launch.
+    pub id: String,
+    /// Label to show in the chooser.
+    pub label: String,
+}
+impl ShellChoice {
+    /// Checks a complete remote Workspace preview.
+    pub fn validate_list(choices: &[Self]) -> rsi_pty_protocol::Result<()> {
+        validate_shells(choices, |choice| (&choice.id, &choice.label))
+    }
+}
+
 /// One product-authorized shell option available on the Session's execution target.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,27 +144,40 @@ fn validate_binding(key: &str, shell: &str, title: Option<&str>) -> rsi_pty_prot
     Ok(())
 }
 
+fn validate_shells<T>(
+    shells: &[T],
+    fields: impl Fn(&T) -> (&str, &str),
+) -> rsi_pty_protocol::Result<()> {
+    if shells.is_empty() || shells.len() > 16 {
+        return Err(PtyError::Invalid("invalid terminal catalog bounds".into()));
+    }
+    for (index, shell) in shells.iter().enumerate() {
+        let (id, label) = fields(shell);
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || label.is_empty()
+            || label.len() > 120
+            || label.chars().any(char::is_control)
+            || shells[..index].iter().any(|other| fields(other).0 == id)
+        {
+            return Err(PtyError::Invalid("invalid terminal shell option".into()));
+        }
+    }
+    Ok(())
+}
+
 impl Catalog {
     /// Validates remote catalog bounds and item invariants before presentation.
     pub fn validate(&self) -> rsi_pty_protocol::Result<()> {
-        if self.shells.is_empty() || self.shells.len() > 16 || self.bindings.len() > 64 {
+        if self.bindings.len() > 64 {
             return Err(PtyError::Invalid("invalid terminal catalog bounds".into()));
         }
-        let mut seen_ids = std::collections::BTreeSet::new();
+        validate_shells(&self.shells, |option| (&option.id, &option.label))?;
         for option in &self.shells {
-            if option.id.is_empty()
-                || option.id.len() > 64
-                || !option
-                    .id
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                || option.label.is_empty()
-                || option.label.len() > 120
-                || option.label.chars().any(char::is_control)
-                || option.program.as_os_str().is_empty()
-                || option.arguments.len() > 16
-                || !seen_ids.insert(option.id.as_str())
-            {
+            if option.program.as_os_str().is_empty() || option.arguments.len() > 16 {
                 return Err(PtyError::Invalid("invalid terminal shell option".into()));
             }
         }

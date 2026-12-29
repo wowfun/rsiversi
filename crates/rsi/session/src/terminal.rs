@@ -1,7 +1,10 @@
 //! Session authorization and generation lifetime for independent terminal scopes.
+use super::access::credential_device;
 use super::{Arc, LocalSessionHandle, PathBuf, Result, SessionError, SessionHeader, SessionId};
 use rsi_pty_protocol::{PtyProvider, PtyScope};
-use rsi_session_protocol::terminal::{Operation, PtyError, Reply, Request, ShellOption};
+use rsi_session_protocol::terminal::{
+    Operation, PtyError, Reply, Request, ShellChoice, ShellOption,
+};
 mod agent;
 mod creation;
 use std::{
@@ -235,15 +238,6 @@ impl LocalSessionHandle {
             })?;
         Ok(Box::new(creation::Held { scope, attachment }))
     }
-    fn terminal_owner(&self) -> Result<Option<&rsi_api_protocol::DeviceId>> {
-        match &self.origin {
-            rsi_api_protocol::CallOrigin::Local => Ok(None),
-            rsi_api_protocol::CallOrigin::Device(device) => Ok(Some(&device.id)),
-            rsi_api_protocol::CallOrigin::Ingress(_) => {
-                Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
-            }
-        }
-    }
     pub(super) async fn read_terminal_catalog(
         &self,
     ) -> Result<rsi_session_protocol::terminal::Catalog> {
@@ -261,13 +255,11 @@ impl LocalSessionHandle {
             .map_err(super::map_turn_error)?;
         let cwd = PathBuf::from(selected.path());
         let location = header.coordinates().location().clone();
-        let local = location == rsi_execution::ExecutionLocation::Local;
-        let sandbox = terminal_mode(local, header.settings().sandbox())?;
-        let root = windows_root(local)?;
-        let shells: Vec<_> = shell_options(local, root.as_deref())?.collect();
+        let (sandbox, shells) =
+            catalog_shells::<ShellOption>(&location, header.settings().sandbox())?;
         let default_shell = &shells[0];
         let bindings = terminals
-            .bindings(&self.session_id, self.terminal_owner()?)
+            .bindings(&self.session_id, credential_device(&self.origin)?)
             .await?;
         Ok(rsi_session_protocol::terminal::Catalog {
             location,
@@ -289,7 +281,7 @@ impl LocalSessionHandle {
         terminals
             .wait_key_closed((
                 self.session_id.clone(),
-                self.terminal_owner()?.cloned(),
+                credential_device(&self.origin)?.cloned(),
                 key.into(),
             ))
             .await
@@ -312,7 +304,7 @@ impl LocalSessionHandle {
                 .read_until_retired(terminals.operate(&self.session_id, operation, None))
                 .await;
         }
-        let owner = self.terminal_owner()?.cloned();
+        let owner = credential_device(&self.origin)?.cloned();
         let guards = (admission, self.begin_activity()?);
         let binding = |key| {
             (
@@ -513,19 +505,60 @@ impl LocalSessionHandle {
         Ok(())
     }
 }
+
 struct ManualShell {
     id: String,
     program: PathBuf,
     arguments: Vec<String>,
     environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
-fn shell(id: &str, label: &str, program: PathBuf, args: &[&str], is_default: bool) -> ShellOption {
-    ShellOption {
-        id: id.into(),
-        label: label.into(),
+
+// Discovery borrows the catalog literals. Only an actual launch or the full
+// Session catalog needs owned arguments.
+pub(super) struct ShellCandidate {
+    id: &'static str,
+    label: &'static str,
+    program: PathBuf,
+    args: &'static [&'static str],
+    is_default: bool,
+}
+fn shell(
+    id: &'static str,
+    label: &'static str,
+    program: PathBuf,
+    args: &'static [&'static str],
+    is_default: bool,
+) -> ShellCandidate {
+    ShellCandidate {
+        id,
+        label,
         program,
-        arguments: args.iter().map(|arg| (*arg).into()).collect(),
+        args,
         is_default,
+    }
+}
+impl ShellCandidate {
+    fn arguments(&self) -> Vec<String> {
+        self.args.iter().map(|arg| (*arg).into()).collect()
+    }
+}
+impl From<ShellCandidate> for ShellChoice {
+    fn from(shell: ShellCandidate) -> Self {
+        Self {
+            id: shell.id.into(),
+            label: shell.label.into(),
+        }
+    }
+}
+impl From<ShellCandidate> for ShellOption {
+    fn from(shell: ShellCandidate) -> Self {
+        Self {
+            id: shell.id.into(),
+            label: shell.label.into(),
+            arguments: shell.arguments(),
+            program: shell.program,
+            is_default: shell.is_default,
+        }
     }
 }
 
@@ -560,7 +593,7 @@ fn unix_program(candidates: &[&str]) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 
-fn unix_alternatives() -> impl Iterator<Item = ShellOption> {
+fn unix_alternatives() -> impl Iterator<Item = ShellCandidate> {
     [
         (
             "zsh",
@@ -598,7 +631,7 @@ fn program_files() -> impl Iterator<Item = PathBuf> {
         .filter(|root| root.is_absolute())
 }
 
-fn windows_alternatives(root: &Path) -> impl Iterator<Item = ShellOption> + '_ {
+fn windows_alternatives(root: &Path) -> impl Iterator<Item = ShellCandidate> + '_ {
     use std::iter::once_with;
     let powershell = once_with(|| {
         let program = program_files()
@@ -641,11 +674,26 @@ fn windows_alternatives(root: &Path) -> impl Iterator<Item = ShellOption> + '_ {
     powershell.chain(cmd).chain(git_bash).flatten()
 }
 
+pub(super) fn catalog_shells<T: From<ShellCandidate>>(
+    location: &rsi_execution::ExecutionLocation,
+    requested: rsi_sandbox::SandboxMode,
+) -> Result<(rsi_sandbox::SandboxMode, Vec<T>)> {
+    let local = *location == rsi_execution::ExecutionLocation::Local;
+    let sandbox = terminal_mode(local, requested)?;
+    let root = windows_root(local)?;
+    Ok((
+        sandbox,
+        shell_options(local, root.as_deref())?
+            .map(T::from)
+            .collect(),
+    ))
+}
+
 // Each executable owns a single candidate list. Only listing consumes all of them.
 fn shell_options(
     local: bool,
     root: Option<&Path>,
-) -> Result<impl Iterator<Item = ShellOption> + '_> {
+) -> Result<impl Iterator<Item = ShellCandidate> + '_> {
     let default = if let Some(root) = root {
         let program = root.join("System32/WindowsPowerShell/v1.0/powershell.exe");
         if !program.is_file() {
@@ -674,10 +722,10 @@ fn shell_options(
 }
 
 fn select_shell(
-    mut shells: impl Iterator<Item = ShellOption>,
+    mut shells: impl Iterator<Item = ShellCandidate>,
     selector: Option<&str>,
     windows: bool,
-) -> Result<ShellOption> {
+) -> Result<ShellCandidate> {
     shells
         .find(|option| {
             selector.is_none_or(|requested| {
@@ -719,9 +767,9 @@ fn manual_shell(local: bool, workspace: &Path, selector: Option<&str>) -> Result
         Vec::new()
     };
     Ok(ManualShell {
-        id: selected.id,
+        id: selected.id.into(),
+        arguments: selected.arguments(),
         program: selected.program,
-        arguments: selected.arguments,
         environment,
     })
 }
@@ -858,11 +906,31 @@ mod tests {
     }
 
     #[test]
+    fn remote_catalog_offers_only_target_shells_and_respects_confinement() {
+        use rsi_sandbox::SandboxMode;
+        let remote = rsi_execution::ExecutionLocation::Ssh {
+            target: rsi_execution::ExecutionTargetId::parse("a".repeat(32)).unwrap(),
+        };
+        let (policy, choices) =
+            catalog_shells::<ShellChoice>(&remote, SandboxMode::ReadOnly).unwrap();
+        assert_eq!(policy, SandboxMode::ReadOnly);
+        assert_eq!(
+            choices,
+            [ShellChoice {
+                id: "bash".into(),
+                label: "Bash".into()
+            }]
+        );
+        assert!(catalog_shells::<ShellChoice>(&remote, SandboxMode::DangerFullAccess).is_err());
+    }
+
+    #[test]
     fn local_catalog_contains_each_executable_once_in_preference_order() {
-        let root = windows_root(true).unwrap();
-        let shells = shell_options(true, root.as_deref())
-            .unwrap()
-            .collect::<Vec<_>>();
+        let (_, shells) = catalog_shells::<ShellOption>(
+            &rsi_execution::ExecutionLocation::Local,
+            rsi_sandbox::SandboxMode::WorkspaceWrite,
+        )
+        .unwrap();
         let mut seen = std::collections::BTreeSet::new();
         for (position, option) in shells.iter().enumerate() {
             assert!(option.program.is_absolute());

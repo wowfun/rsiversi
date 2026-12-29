@@ -803,6 +803,29 @@ impl SessionService for LocalSessionService {
             .await?)
     }
 
+    async fn workspace_shells(
+        &self,
+        workspace: &rsi_workspace_protocol::WorkspaceId,
+    ) -> Result<Vec<rsi_session_protocol::terminal::ShellChoice>> {
+        self.check_origin()?;
+        access::credential_device(&self.origin)?;
+        if self.terminals.is_none() {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable));
+        }
+        let workspace = self
+            .workspace
+            .get(workspace)
+            .await
+            .map_err(|e| map_workspace_error(&e))?;
+        let location = workspace.coordinates.location();
+        let _admission = self.admit(location)?;
+        if self.projection_stopped.is_cancelled() {
+            return Err(SessionError::ShuttingDown);
+        }
+        let (_, choices) = terminal::catalog_shells(location, self.settings.current()?.sandbox())?;
+        Ok(choices)
+    }
+
     async fn attach(&self, session_id: &SessionId) -> Result<Arc<dyn SessionHandle>> {
         self.attach_local(session_id)
             .await

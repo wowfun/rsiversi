@@ -4422,6 +4422,20 @@ export class WorkbenchController {
     }
   }
 
+  async workspaceShells(workspace: string, signal: AbortSignal) {
+    try {
+      const choices = await this.mux.call<Array<{id:string;label:string}>>(
+        `/api/v2/${SESSION_API}/session/workspace-shells/1/read`, workspace, signal);
+      if (!Array.isArray(choices)) throw new Error("Invalid terminal choices");
+      return choices;
+    } catch (err) {
+      if (!signal.aborted && this.store.getSnapshot().activeWorkspaceId === workspace) {
+        this.store.setState(s => ({...s, lastError:sessionErrorMessage(err)}));
+      }
+      return [];
+    }
+  }
+
   loadTerminalTabs(): Promise<TerminalCatalogView | null> {
     const { activeSessionId, terminalCatalog } = this.store.getSnapshot();
     if (!activeSessionId || terminalCatalog) return Promise.resolve(terminalCatalog);

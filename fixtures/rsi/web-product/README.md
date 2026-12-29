@@ -8,6 +8,11 @@ before driving its controller. Page load alone can precede that selection.
 Create agent terminal tabs through the Session surface stream. Repeated
 notices attach the same shell once. Switching between a custom pane and
 the native terminal must reuse that attachment without a catalog read.
+The Start chooser test dismisses an in-flight Workspace read, then delivers
+the old reply after reopening. Switching Workspaces and signing out
+invalidate stale choices. The real terminal fixture checks that browsing
+the shell list on a private draft makes just one discovery request, preserves
+the input and offers the same choices as the Session on that target.
 The sandbox test applies its own response policy. Packaged product checks
 use the paired release on disk.
 

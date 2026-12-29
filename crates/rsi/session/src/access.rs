@@ -86,6 +86,18 @@ impl LocalSessionService {
         }))
     }
 }
+pub(super) fn credential_device(
+    origin: &rsi_api_protocol::CallOrigin,
+) -> Result<Option<&rsi_api_protocol::DeviceId>> {
+    match origin {
+        rsi_api_protocol::CallOrigin::Local => Ok(None),
+        rsi_api_protocol::CallOrigin::Device(d) => Ok(Some(&d.id)),
+        rsi_api_protocol::CallOrigin::Ingress(_) => {
+            Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
+        }
+    }
+}
+
 pub(super) fn credential_is_host_owner(
     origin: &rsi_api_protocol::CallOrigin,
     slot: Option<&'static str>,
@@ -485,17 +497,6 @@ struct RecentCut {
     expires: tokio::time::Instant,
 }
 impl RecentCursors {
-    fn principal(
-        origin: &rsi_api_protocol::CallOrigin,
-    ) -> Result<Option<&rsi_api_protocol::DeviceId>> {
-        match origin {
-            rsi_api_protocol::CallOrigin::Local => Ok(None),
-            rsi_api_protocol::CallOrigin::Device(d) => Ok(Some(&d.id)),
-            rsi_api_protocol::CallOrigin::Ingress(_) => {
-                Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
-            }
-        }
-    }
     fn read(
         &self,
         origin: &rsi_api_protocol::CallOrigin,
@@ -512,7 +513,7 @@ impl RecentCursors {
         cursor: &super::RecentSessionCursor,
         edited_domain: Option<&str>,
     ) -> Result<usize> {
-        let principal = Self::principal(origin)?;
+        let principal = credential_device(origin)?;
         self.cuts
             .iter()
             .position(|c| {
@@ -532,7 +533,7 @@ impl RecentCursors {
         origin: &rsi_api_protocol::CallOrigin,
         cursor: &super::RecentSessionCursor,
     ) {
-        let Ok(principal) = Self::principal(origin) else {
+        let Ok(principal) = credential_device(origin) else {
             return;
         };
         self.cuts
@@ -548,7 +549,7 @@ impl RecentCursors {
     ) -> Result<super::RecentSessionCursor> {
         let now = tokio::time::Instant::now();
         self.cuts.retain(|c| c.expires > now);
-        let principal = Self::principal(origin)?;
+        let principal = credential_device(origin)?;
         let replace = if let Some(cursor) = predecessor {
             Some(self.lookup(origin, cursor, edited_domain)?)
         } else {

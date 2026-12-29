@@ -2200,9 +2200,13 @@ A floating terminal offers the same inline edit through its title
 button or a double-click on the drag grip. Enter saves, Escape cancels
 and both return focus to the title. During composition those keys stay
 with the input method. The Guide
-offers a terminal action and a separate chooser. Opening the chooser reads
-`session/terminal-shells/1/read` on demand. The choice applies to new shells
-in the displayed Session. A live Agent terminal opens in that Session only.
+offers a terminal action and a separate chooser. Opening the chooser
+loads [shell choices](runtime.md) on demand and leaves a private draft
+in place. Escape returns focus to the chooser. Changing the target
+or losing the connection closes the chooser and discards late replies.
+Shell actions are unavailable while disconnected. A trailing check and
+`aria-current` mark the shell for new tabs in the displayed Session.
+A live Agent terminal opens in that Session only.
 The shell viewport uses the full available height. A shield identifies the
 execution target (Local or SSH), controller and OS sandbox, distinguishing
 current-user permissions from restricted sandboxes. Touch controls are at

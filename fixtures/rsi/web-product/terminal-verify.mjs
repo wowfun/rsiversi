@@ -32,6 +32,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   let service, context, page;
   const errors = [];
   const terminal = {subscriptions:0, pages:0, binaryBytes:0, writes:0, inputBytes:0};
+  let previewCalls;
   try {
     service = await startService({defaultWorkspace:true, binary, assets, report: directory });
     context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
@@ -71,6 +72,9 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
             terminal.writes++;
             terminal.inputBytes += data.length - header;
           }
+        }
+        if (previewCalls && /\/session\/(?:workspace-shells|workspace-conversation|create|terminal(?:-shells)?)\//.test(path)) {
+          previewCalls.push(path.split('/session/')[1]);
         }
         if (path?.endsWith('/session/terminal-output/6/stream')) {
           outputId = muxId;
@@ -117,10 +121,37 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} terminal verification`));
     const ws = await fixtureDefaultWorkspace(page, service.home);
+    for (const [unregistered, status] of [["/tmp", 400], ["0".repeat(64), 422]]) {
+      const denied = await rsiApi(page, protocols.session, 'session', 'workspace-shells', 1, 'read', unregistered);
+      assert.equal(denied.status, status);
+    }
+    const input = page.locator('[data-composer-input]:visible').first();
+    await input.fill('Keep this draft');
+    previewCalls = [];
+    await page.locator('[data-action="open-inspector"]').click();
+    const picker = page.locator('.rsi-guide-shells');
+    await picker.press('Enter');
+    const choices = page.locator('[role=menu]:visible [data-menu-action^="shell-"]');
+    await choices.first().waitFor();
+    const preview = await choices.evaluateAll(items => items.map(button => ({
+      id:button.dataset.menuAction.slice(6), label:button.textContent,
+    })));
+    await page.screenshot({path:join(directory, 'draft-shells.png')});
+    await page.keyboard.press('Escape');
+    assert(await picker.evaluate(button => button === document.activeElement));
+    assert.deepEqual(previewCalls, ['workspace-shells/1/read']);
+    terminal.preview = previewCalls;
+    previewCalls = undefined;
+    assert.equal(await input.evaluate(field => field.value), 'Keep this draft');
+    await input.fill('');
     const sessionId = 'sess_terminal_fixture';
     const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1,
       'mutation', {workspace_id: ws.id, fresh: sessionId, agent_preset_id: null});
     assert.equal(opened.status, 200);
+    const catalog = await rsiApi(page, protocols.session, 'session', 'terminal-shells', 1,
+      'read', {target:sessionId, input:null});
+    assert.equal(catalog.status, 200);
+    assert.deepEqual(preview, catalog.body.body.shells.map(({id,label}) => ({id,label})));
     await page.reload();
     await waitForWorkbench(page);
     await page.locator('[data-action="new-session"]').click();

@@ -1550,6 +1550,13 @@ pub trait SessionService: fmt::Debug + Send + Sync + 'static {
     ) -> Result<Arc<dyn SessionHandle>> {
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
     }
+    /// Previews manual shell choices on a registered Workspace without creating a Session.
+    async fn workspace_shells(
+        &self,
+        _workspace: &WorkspaceId,
+    ) -> Result<Vec<terminal::ShellChoice>> {
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    }
     /// Resolves a live draft or attaches to one exact durable session from Store alone.
     async fn attach(&self, session_id: &SessionId) -> Result<Arc<dyn SessionHandle>>;
     /// Lists one bounded creation-time-descending page.

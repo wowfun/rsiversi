@@ -1,6 +1,6 @@
 # rsi-session-api
 
-Version 85 requires a matching Web interface. Programs are foreground Tool calls.
+Version 86 requires a matching Web interface. Programs are foreground Tool calls.
 History and normal Tool settlement carry their results.
 
 Credential-scoped `chat-import-limits` v1 takes null and returns the
@@ -15,6 +15,10 @@ The Host receives no archive, filesystem path or external execution target.
 The credential-scoped `workspace-conversation` mutation opens an eligible
 member or creates a shared blank in the named registration. It returns the
 chosen Header so the client can address the actual Session in its next request.
+
+The credential-scoped `workspace-shells` v1 Data read accepts a registered
+Workspace ID and returns the [manual shell choices](../session-protocol/README.md#live-session-terminals)
+for a new Session there. Session-targeted clients cannot address this read.
 
 `surface-observe` v10 follows one attached conversation. The request
 has one input key. `records` takes a SurfaceView (source mask and cursor)

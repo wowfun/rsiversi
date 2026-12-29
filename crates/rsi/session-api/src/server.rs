@@ -128,6 +128,10 @@ fn register_root_operations(
                 owner.open_workspace(request).await?.header().await
             }
         ),
+        root!(
+            WorkspaceShells,
+            |owner, id: rsi_workspace_protocol::WorkspaceId| owner.workspace_shells(&id).await
+        ),
         root!(Create, |owner, creation: CreateSession| {
             let draft = owner
                 .create(creation.clone())

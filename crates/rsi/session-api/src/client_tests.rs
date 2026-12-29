@@ -902,6 +902,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
     let versions = [
         (Operation::Create, 12),
         (Operation::WorkspaceConversation, 1),
+        (Operation::WorkspaceShells, 1),
         (Operation::ChatImportLimits, 1),
         (Operation::ImportChat, 1),
         (Operation::Attach, 9),
@@ -1098,6 +1099,42 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
     })]);
     assert!(handle.terminal(request).await.is_err());
     assert_eq!(remote.output.used(), 0);
+}
+
+#[tokio::test]
+async fn workspace_shells_are_ordered_choices_without_launch_parameters() {
+    use rsi_session_protocol::terminal::ShellChoice;
+    let remote = Remote::new();
+    let client = SessionClient::new(remote.clone());
+    let id = rsi_workspace_protocol::WorkspaceId::from_bytes([7; 32]);
+    let bash = json!({"id":"bash", "label":"Bash"});
+    for invalid in [
+        json!([]),
+        json!([bash, bash]),
+        json!([{"id":"shell", "label":"Bad\nname"}]),
+        json!([{"id":"bash","label":"Bash","program":"/bin/bash"}]),
+    ] {
+        remote.reply(&invalid);
+        assert!(client.workspace_shells(&id).await.is_err());
+    }
+    remote.reply(&json!([bash, {"id":"sh","label":"POSIX sh"}]));
+    assert_eq!(
+        client.workspace_shells(&id).await.unwrap(),
+        [
+            ShellChoice {
+                id: "bash".into(),
+                label: "Bash".into()
+            },
+            ShellChoice {
+                id: "sh".into(),
+                label: "POSIX sh".into()
+            },
+        ]
+    );
+    assert_eq!(
+        remote.requests.lock().unwrap().last(),
+        Some(&(Operation::WorkspaceShells.spec(), json!(id)))
+    );
 }
 
 #[tokio::test]

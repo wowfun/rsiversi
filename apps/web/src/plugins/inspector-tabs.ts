@@ -118,7 +118,8 @@ export interface InspectorStartOptions {
   readonly browserEnabled: () => boolean;
   readonly addBrowser: () => void;
   readonly openTerminal: (shell?:string) => void;
-  readonly shells: () => Promise<ContextAction[]>;
+  readonly connected: () => boolean;
+  readonly shells: (signal:AbortSignal) => Promise<ContextAction[]>;
   readonly toggleWebBrowser?: () => void;
 }
 
@@ -127,14 +128,15 @@ export function mountInspectorStart(options: InspectorStartOptions) {
   const doc = host.ownerDocument;
   host.classList.add("rsi-inspector-start");
 
-  let moreMenu: ReturnType<typeof createContextMenu> | undefined;
-  let guideOutlet: SlotOutletController | undefined;
+  let syncShells: (() => void) | undefined;
+  const sync = () => syncShells?.();
 
   function renderDefaultGuide(
     container: HTMLElement,
     rowOwner?: NonNullable<InstalledWorkbenchComposition["handles"]>["sidebar.right.tab.guide.entry"],
     focusTarget?: () => void,
   ) {
+    let moreMenu: ReturnType<typeof createContextMenu> | undefined;
     const entryOutlets: SlotOutletController[] = [];
     const hero = doc.createElement("span");
     hero.className = "rsi-guide-hero";
@@ -181,12 +183,22 @@ export function mountInspectorStart(options: InspectorStartOptions) {
         chooser.setAttribute("aria-haspopup","menu");
         chooser.setAttribute("aria-expanded","false");
         chooser.title = t("terminal.chooseShell");
+        syncShells = () => {
+          button.disabled = chooser.disabled = !options.connected();
+          if (moreMenu?.opener !== chooser) return;
+          moreMenu.close();
+          if (!chooser.disabled) chooser.focus();
+          else focusTarget?.();
+        };
+        syncShells();
         const open = async () => {
           const menu = moreMenu ??= createContextMenu(doc);
           if (menu.opener === chooser) { menu.close(); return; }
-          menu.open(chooser,[{id:"loading",label:t("workspace.loading"),disabled:true,onSelect() {}}]);
-          const shells = await options.shells();
-          if (menu.opener !== chooser || !chooser.isConnected) return;
+          const request = new AbortController();
+          menu.open(chooser,[{id:"loading",label:t("workspace.loading"),disabled:true,onSelect() {}}],
+            undefined, () => () => request.abort());
+          const shells = await options.shells(request.signal);
+          if (request.signal.aborted || !chooser.isConnected) return;
           menu.close();
           menu.open(chooser,shells.length ? shells : [{id:"retry",label:t("files.retry"),onSelect:open}]);
         };
@@ -276,18 +288,14 @@ export function mountInspectorStart(options: InspectorStartOptions) {
       (moreMenu ??= createContextMenu(doc)).open(more, actions);
     };
     return () => {
+      syncShells = undefined;
+      moreMenu?.dispose();
       for (const outlet of entryOutlets) outlet.dispose();
     };
   }
 
   const owner = handles?.["sidebar.right.tab.guide"];
-  if (!owner) {
-    const disposeEntries = renderDefaultGuide(host);
-    return () => {
-      disposeEntries();
-      moreMenu?.dispose();
-    };
-  }
+  if (!owner) return {sync, dispose:renderDefaultGuide(host)};
 
   const builtinTabs: readonly Extract<RightDockTab, { kind: "builtin" }>[] = [
     { kind: "builtin", tab: "files" },
@@ -327,7 +335,7 @@ export function mountInspectorStart(options: InspectorStartOptions) {
   const wrapper = doc.createElement("div");
   wrapper.className = "rsi-guide-slot-host";
   host.append(wrapper);
-  guideOutlet = owner.mountOutlet(wrapper, {
+  const guideOutlet = owner.mountOutlet(wrapper, {
     props,
     focusOnRemoval,
     mountFallback(fallbackHost) {
@@ -348,10 +356,7 @@ export function mountInspectorStart(options: InspectorStartOptions) {
     },
   });
 
-  return () => {
-    moreMenu?.dispose();
-    guideOutlet?.dispose();
-  };
+  return {sync, dispose:() => guideOutlet.dispose()};
 }
 
 export function createInspectorTabs(

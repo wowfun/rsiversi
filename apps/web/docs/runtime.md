@@ -774,6 +774,10 @@ cursor position queries. It uses the shell's own serialized input path,
 including when another tab is selected. A page waits for its batched
 reply before returning stream credit. Read-only and reset pages produce
 no writes. A change of controller invalidates queued replies.
+The Start shell chooser reads `session/workspace-shells/1/read` for the
+selected Workspace before a Session exists. It never creates or selects a
+Session. A selected Session supplies its own shell choices from the
+terminal catalog. Closing a chooser releases its pending Workspace read.
 Opening a terminal from a workspace draft shares the draft's pending
 Session creation with the composer. Preserve its text, attachments,
 references and preset on promotion. Changing selection during creation

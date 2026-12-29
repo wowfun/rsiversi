@@ -58,6 +58,7 @@ pub enum Operation {
     TerminalInput,
     Create,
     WorkspaceConversation,
+    WorkspaceShells,
     ChatImportLimits,
     ImportChat,
     Attach,
@@ -135,7 +136,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 87] = [
+    pub const ALL: [Self; 88] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -150,6 +151,7 @@ impl Operation {
         Self::TerminalInput,
         Self::Create,
         Self::WorkspaceConversation,
+        Self::WorkspaceShells,
         Self::ChatImportLimits,
         Self::ImportChat,
         Self::Attach,
@@ -263,6 +265,7 @@ impl Operation {
             Self::WorkspaceConversation => {
                 ("workspace-conversation", Data, Mutation, 8192, HEADER_REPLY)
             }
+            Self::WorkspaceShells => ("workspace-shells", Data, Read, 8192, 8192),
             Self::ReadSummary => ("read-summary", Data, Read, 4096, HEADER_REPLY + 256),
             Self::Attach => (ATTACH_NAME, Data, Read, 4096, HEADER_REPLY),
             Self::Recent => ("recent", Data, Read, 4096, LARGE_REPLY),
@@ -395,6 +398,7 @@ impl Operation {
                 self,
                 Self::Cancel
                     | Self::WorkspaceConversation
+                    | Self::WorkspaceShells
                     | Self::ChatImportLimits
                     | Self::ImportChat
                     | Self::GoalControl
@@ -755,6 +759,7 @@ mod setup_tests {
             Operation::SelectPreset,
             Operation::SelectPublishedPreset,
             Operation::WorkspaceConversation,
+            Operation::WorkspaceShells,
             Operation::ChatImportLimits,
             Operation::ImportChat,
             Operation::Compact,

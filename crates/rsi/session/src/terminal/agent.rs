@@ -1,7 +1,7 @@
 //! The controller lease is held only by its opener. A registry receipt stores a weak reference.
 use super::{
-    Arc, LocalSessionHandle, Operation, PtyError, Reply, Result, Terminals, creation, settle_keyed,
-    unavailable,
+    Arc, LocalSessionHandle, Operation, PtyError, Reply, Result, Terminals, creation,
+    credential_device, settle_keyed, unavailable,
 };
 use rsi_agent_session_protocol::SessionPermission;
 use rsi_execution::{ExecutionCoordinates, ExecutionLease};
@@ -122,7 +122,7 @@ impl LocalSessionHandle {
             .await?;
         let identity = (
             self.session_id.clone(),
-            self.terminal_owner()?.cloned(),
+            credential_device(&self.origin)?.cloned(),
             key,
         );
         let authority = Arc::new(Authority {
@@ -192,7 +192,7 @@ impl Terminals {
     ) -> Result<Vec<rsi_session_protocol::terminal::AgentShell>> {
         use rsi_session_protocol::terminal::{AgentShell, Phase};
 
-        let principal = owner.terminal_owner()?;
+        let principal = credential_device(&owner.origin)?;
         let state = self.running()?;
         let Some(entry) = state.scopes.get(&owner.session_id) else {
             return Ok(Vec::new());

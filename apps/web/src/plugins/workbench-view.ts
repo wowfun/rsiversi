@@ -4479,12 +4479,17 @@ export function mountWorkbenchApp(
     const key = controller.activeTerminalKey;
     if (key) dock.selectRightTab({kind:"terminal",id:key},{replaceGuide:true});
   }
-  async function terminalShells() {
-    if (!controller.store.getSnapshot().activeSessionId && !await controller.createSession()) return [];
-    const catalog = await controller.loadTerminalTabs();
-    return catalog?.shells.map(shell => ({
-      id:"shell-" + shell.id,label:shell.label,
-      icon:(selectedShell ? shell.id === selectedShell : shell.is_default) ? "check" as const : undefined,
+  async function terminalShells(signal:AbortSignal) {
+    const {activeSessionId, activeWorkspaceId} = controller.store.getSnapshot();
+    if (!activeSessionId && !activeWorkspaceId) {
+      return [{id:"workspace",label:t("workspace.choose"),onSelect:() => { void openRootDirectory("blank"); }}];
+    }
+    const shells = activeSessionId ? (await controller.loadTerminalTabs())?.shells
+      : await controller.workspaceShells(activeWorkspaceId!, signal);
+    return shells?.map((shell, index) => ({
+      id:"shell-" + shell.id, label:shell.label,
+      current:selectedShell ? shell.id === selectedShell
+        : "is_default" in shell ? shell.is_default === true : index === 0,
       onSelect:() => newTerminal(shell.id),
     })) ?? [];
   }
@@ -5414,7 +5419,7 @@ export function mountWorkbenchApp(
     if (activeBuiltinTab === "guide") {
       entryHost.controls = {
         tab: "guide",
-        dispose: mountInspectorStart({
+        ...mountInspectorStart({
           entryMenu: pluginMenu,
           host: content,
           plugins: pluginTabs,
@@ -5427,6 +5432,7 @@ export function mountWorkbenchApp(
           },
           browserEnabled: () => browserFeatureEnabled,
           addBrowser: () => addBrowserTab({ replaceGuide: true }),
+          connected: () => controller.store.getSnapshot().connected,
           openTerminal:newTerminal, shells:terminalShells,
           toggleWebBrowser: bridge.isDesktop ? undefined : toggleWebBrowserFeature,
         }),
@@ -5705,8 +5711,11 @@ export function mountWorkbenchApp(
         activity?.update();
       }
     }
-    if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
-        next.connected !== prevModel.connected) refreshHint(next);
+    const targetChanged = next.activeWorkspaceId !== prevModel.activeWorkspaceId || next.connected !== prevModel.connected;
+    if (sessionChanged || targetChanged) refreshHint(next);
+    if (!sessionChanged && targetChanged) {
+      for (const [tab,host] of tabHosts.entries()) if (isGuideTab(tab)) host.controls?.sync?.();
+    }
     if (frameHero && next.connected !== prevModel.connected) onboarding.showHome(next.connected);
     if (next.connected !== prevModel.connected || next.signInRequired !== prevModel.signInRequired) service.sync();
     if (

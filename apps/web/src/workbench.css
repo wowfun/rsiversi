@@ -2076,6 +2076,7 @@ button.rsi-float-title {
 .rsi-context-menu[data-child-page] { visibility: hidden; }
 .rsi-context-menu [aria-haspopup="menu"] { -webkit-tap-highlight-color: transparent; }
 .rsi-context-menu [role="menuitem"]:is(:active,[aria-expanded="true"]) { background: var(--rsi-hover-bg); }
+.rsi-context-menu [aria-current="true"] > .rsi-icon { margin-inline-start: auto; }
 .rsi-context-menu [aria-haspopup="menu"] > .rsi-icon { margin-inline-start: auto; transform: rotate(-90deg); }
 .rsi-context-menu .rsi-context-menu-item.is-danger,
 .rsi-context-menu .rsi-context-menu-item.is-danger > span { color: var(--rsi-danger-ink); }

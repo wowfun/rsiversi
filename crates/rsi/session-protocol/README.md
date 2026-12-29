@@ -689,6 +689,15 @@ Session owns acquisition and bounded cache policy.
 
 ## Live Session terminals
 
+Before choosing a Session, an authorized caller can preview the manual
+shells available for a registered Workspace. The list contains the same
+shell identifiers and labels as a fresh Session on that target, default
+first. Discovery uses the current terminal sandbox policy and returns no
+executable paths, arguments, directories or live bindings. It creates no
+draft, attachment or process. A preview grants no launch authority.
+An explicit launch uses the selected Session's actual location and
+policy and resolves the requested identifier again.
+
 A trusted local Agent holds an exclusive controller lease from the
 [Session service](../session/README.md). Clients can take control and
 explicitly return it through `HandBack`. The `agent` role is reserved.

@@ -354,6 +354,12 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
         "Local trust is independent of Device Use"
     );
     revoked.cancel();
+    assert!(matches!(
+        scoped
+            .workspace_shells(&rsi_workspace_protocol::WorkspaceId::from_bytes([0; 32]))
+            .await,
+        Err(SessionError::Api(ApiError::Unauthorized))
+    ));
     let unknown = rsi_session_protocol::RecentSessionCursor {
         token: "b".repeat(32),
         after: None,
