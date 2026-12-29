@@ -3,7 +3,7 @@ import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import { ACTION_CARDS } from "../models/action-decisions.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
-import { moveMenuFocus } from "../primitives/menu-navigation.ts";
+import { anchorMenu, moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { slotList } from "./slot-list.ts";
 
 const PANEL_PINS = "rsi.sidebar.pinnedPanels";
@@ -178,6 +178,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   });
   const anchored = CSS.supports("position-area", "bottom");
   function openChoices() {
+    const stopScroll = anchorMenu(more, root.parentElement!, () => closeChoices(true));
     content ??= createMenuContent();
     const host = root.closest("#rsi-navigation") ?? doc.body;
     host.append(choices);
@@ -205,6 +206,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     doc.addEventListener("pointerdown", onPointerDown, true);
     doc.addEventListener("keydown", onEscape, true);
     detachChoices = () => {
+      stopScroll();
       doc.removeEventListener("pointerdown", onPointerDown, true);
       doc.removeEventListener("keydown", onEscape, true);
     };
@@ -287,8 +289,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     }
     entry.rename(entry.button.title);
     arrange();
-    if (root.parentElement) root.parentElement.scrollLeft = 0;
-    (pinning ? entry.button : more).focus({ preventScroll: true });
+    (pinning ? entry.button : more).focus();
   }
   const refresh = createSlotRefresh(() => {
     const bodies = slots.contributionsFor("main.panel");

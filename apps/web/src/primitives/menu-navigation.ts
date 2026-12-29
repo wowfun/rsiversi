@@ -1,3 +1,15 @@
+/** A wheel dismissal can leave the keyboard on a trigger outside the scrollport. */
+export function anchorMenu(trigger: HTMLElement, scroller: Element, dismiss: () => void) {
+  trigger.scrollIntoView({block:"nearest", inline:"nearest"});
+  // Ignore the pending event from bringing the trigger into view.
+  const top = scroller.scrollTop;
+  const moved = () => {
+    if (scroller.scrollTop !== top) dismiss();
+  };
+  scroller.addEventListener("scroll", moved);
+  return () => scroller.removeEventListener("scroll", moved);
+}
+
 /** Navigate the enabled choices in a popover, including after a window resize. */
 export function moveMenuFocus(event: KeyboardEvent, choices?: ArrayLike<HTMLElement>) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||

@@ -8547,7 +8547,47 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(await originalIcon.isVisible(), "the launcher restores its original glyph");
     assert.equal(await wrap.count(),0);
     assert.equal(await page.evaluate(() => window.__sessionWrap.isActionValid() || window.__panelGlyph.isActionValid()), false);
-    if (touch) return;
+    if (touch) {
+      await page.setViewportSize({width:320, height:360});
+      await nav.tap();
+      await waitForNavigation(page);
+      await page.evaluate(() => {
+        const extra = window.__E2E__.app.slots.forGeneration("shortcuts@1", "shortcuts");
+        for (let order = 0; order < 8; order++) {
+          const id = "shortcut-" + order;
+          extra.register({slot:"sidebar.panellist", id, title:id, order, render() {}});
+          extra.register({slot:"main.panel", id:id + "-body", key:id, order, render() {}});
+        }
+      });
+      await pin.tap();
+      assert(await focused(more));
+      await touchTargets(more, 1);
+      await page.keyboard.press("Enter");
+      await touchTargets(schedule.or(pin), 2);
+      await pin.tap();
+      assert(await focused(schedule));
+      await touchTargets(schedule, 1);
+      const shortcuts = page.locator(".rsi-sidebar-scroll");
+      for (const trigger of [more, action("session-view-options")]) {
+        await trigger.tap();
+        assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+        await shortcuts.evaluate(el => { el.scrollTop = 0; });
+        await page.locator('#rsi-navigation [role="menu"]:visible').waitFor({state:"hidden"});
+        assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+        assert(await focused(trigger));
+        await page.keyboard.press("Enter");
+        await touchTargets(page.locator('#rsi-navigation [role="menu"] :focus'), 1);
+        if (trigger === more) await touchTargets(more, 1);
+        await page.keyboard.press("Escape");
+        await touchTargets(trigger, 1);
+        assert(await trigger.evaluate(button => {
+          const scroller = button.closest(".rsi-sidebar-scroll");
+          const fade = scroller.querySelector(".rsi-sidebar-scroll-fade");
+          return button.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().bottom - fade.offsetHeight;
+        }), "Keyboard focus remains clear of the sidebar fade");
+      }
+      return;
+    }
     await page.evaluate(() => {
       const {slots} = window.__E2E__.app;
       const launcher = slots.forGeneration("notes@1", "notes");

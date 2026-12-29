@@ -643,7 +643,11 @@ The shortcuts can scroll out of view to make room for rows. Keep the brand, New 
 area. A vertical wheel gesture first moves the shortcuts away, then scrolls
 the rows with the remaining distance. Reversing the gesture brings back the
 shortcuts once the rows reach the top. Pinch zoom and horizontal gestures
-keep their native behavior.
+keep their native behavior. Scrolling the shortcuts dismisses More or View
+options so a command cannot remain active after its trigger scrolls away.
+Scrolling the choices inside either menu keeps it open. Reopening from
+the keyboard brings the focused trigger back into view, clear of the
+fade at the bottom of the shortcuts.
 
 Keep clipped Session titles ellipsized at rest. Hovering a row reveals
 the end of a long title at 30 pixels per second. Fade the edges that
@@ -761,8 +765,9 @@ can show a count after its label or a compact mark over its rail icon.
 
 Plugins stays in the sidebar. Automation tasks and live plugin launchers can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
-hidden launcher restores its sidebar button and keyboard focus. Unpinning
-moves focus to More. The [device](persistence.md) remembers stable launchers’
+hidden launcher restores its sidebar button and focuses it. Unpinning
+moves focus to More. Keep the new focus target in view even when the
+shortcuts scroll. The [device](persistence.md) remembers stable launchers’
 visibility. Withdrawing a launcher retires both its open and pin controls,
 even if a replacement uses the same ID. Build More actions on first use.
 The menu opens on its first action. Up and Down wrap through focusable actions,
@@ -1822,10 +1827,10 @@ the older-sessions action when another page exists. A keyboard request
 moves focus to the first newly available row. Refresh focuses the first
 displayed conversation in the current grouping. Long errors wrap inside the sidebar.
 
-For **Show archived** and **Archived only**, read the first archive
+For **Include archived** and **Archived only**, read the first archive
 page when the directory is visible. Offer **Load older archived sessions**
 while the Host returns an archive cursor, even after a page with no matches.
-Only **Show archived** also offers ordinary paging. Both sources use the
+Only **Include archived** also offers ordinary paging. Both sources use the
 same row fields, including activity for sorting, pin and schedule marks.
 An archive read failure keeps loaded rows and offers **Refresh archived
 sessions** from the first page. Show **No archived sessions yet** only
@@ -2011,11 +2016,11 @@ conversation titles remain available.
 Search shares the session list’s archive filter. The selector below
 the results shows the current choice. Changing it preserves the query,
 replaces both pending searches and updates View options without loading
-a second directory behind the search. Hide archived, All conversations
+a second directory behind the search. Hide archived, Include archived
 and Archived only apply to titles and streamed message matches. External
 records and Sessions without known archive membership appear in Hide archived
-and All conversations. Archived only requires a known archived Session.
-Opening All conversations with an empty query shows recent rows immediately.
+and Include archived. Archived only requires a known archived Session.
+Selecting Include archived with an empty query shows recent rows immediately.
 Saved title updates and archived results belong to the search. They leave
 the active directory, including its draft and live activity state, untouched.
 When saved results confirm a visible row, keep its masked title, workspace

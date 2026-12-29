@@ -86,7 +86,7 @@ import { createUserPathRuns } from "../features/conversation/path-presence.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { createContextMenu } from "../primitives/context-menu.ts";
-import { moveMenuFocus } from "../primitives/menu-navigation.ts";
+import { anchorMenu, moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { fileOptionStart } from "../primitives/path-label.ts";
@@ -1824,14 +1824,17 @@ export function mountWorkbenchApp(
       if (event.key === "Tab") closeMenu();
       else moveMenuFocus(event);
     };
+    let stopScroll: () => void;
     menu.onbeforetoggle = event => {
-      const open = event.newState === "open";
-      options.setAttribute("aria-expanded", String(open));
-      if (!open) {
+      if (event.newState === "closed") {
+        stopScroll();
+        options.setAttribute("aria-expanded", "false");
         if (menu.contains(doc.activeElement)) options.focus({preventScroll:true});
         menu.replaceChildren();
         return;
       }
+      stopScroll = anchorMenu(options, sidebarScroll, closeMenu);
+      options.setAttribute("aria-expanded", "true");
       const state = workspaceBrowser.getViewOptions();
       const material = doc.createElement("div");
       material.className = "rsi-menu-material";

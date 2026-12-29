@@ -553,12 +553,14 @@ pre,
   from { opacity: 0; }
 }
 .rsi-sidebar-scroll {
+  --rsi-fade-height: 24px;
   position: relative;
   flex: 1;
   min-height: 132px; /* Header and two touch rows. */
   margin-inline: -8px;
   padding-inline: 8px;
   overflow: hidden auto;
+  scroll-padding-block-end: var(--rsi-fade-height);
   container-type: size;
   container-type: size scroll-state;
   scrollbar-width: none;
@@ -574,8 +576,8 @@ pre,
   left: 0;
   right: 0;
   flex: none;
-  height: 24px;
-  margin-top: -24px;
+  height: var(--rsi-fade-height);
+  margin-top: calc(-1 * var(--rsi-fade-height));
   pointer-events: none;
   background: linear-gradient(to bottom, transparent, var(--rsi-sidebar));
   z-index: 2;
@@ -3823,14 +3825,13 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-panel-choices:not([hidden]) {
     inset: auto;
     position-anchor: --sidebar-panels;
-    top: max(12px, calc(anchor(bottom) + 4px));
-    bottom: 12px;
-    left: max(12px, anchor(left));
+    position-area: bottom span-all;
+    margin: 4px 12px 12px;
     height: fit-content;
     max-height: calc(100dvh - 24px);
-    align-self: start;
-    justify-self: start;
-    position-try-fallbacks: flip-block, --panel-window;
+    align-self: safe start;
+    justify-self: safe start;
+    position-try-fallbacks: flip-block, --directory-window;
   }
   .rsi-topbar .rsi-inspector-choices:popover-open {
     inset: auto;
