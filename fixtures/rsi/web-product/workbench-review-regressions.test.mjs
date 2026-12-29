@@ -7515,6 +7515,31 @@ async function checkContributedViews(context, origin, locale) {
     const alt = page.getByRole('tab', {name:'Notes', exact:true});
     const notes = page.getByRole('textbox', {name:'Editor'});
     const more = page.locator('[data-action=more-views]');
+    const trajectory = page.locator('#rsi-tab-trajectory');
+    const title = await trajectory.innerText();
+    const panel = page.getByRole("tabpanel",{name:title,exact:true});
+    await trajectory.click();
+    await page.locator(".rsi-trajectory-toolbar").waitFor();
+    await more.click();
+    await page.setViewportSize({width:320,height:700});
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await panel.isVisible(), "the narrow transcript must keep its accessible name");
+    assert(await trajectory.isVisible());
+    const choices = page.locator(".rsi-view-choices:popover-open");
+    assert(await choices.isVisible(), "native tabs need no menu rebuild on resize");
+    assert(await choices.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && el.contains(document.activeElement);
+    }), "keep the menu and its keyboard focus in reach");
+    await page.keyboard.press("Escape");
+    await more.press("Shift+Tab");
+    assert(await trajectory.evaluate(el => {
+      const style = getComputedStyle(el);
+      return el.matches(":focus-visible") && parseFloat(style.outlineWidth) > 0 &&
+        parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth) <= 0;
+    }), "fit the tab focus ring inside the scrollable strip");
+    await chat.click();
+    await page.setViewportSize({width:1440,height:900});
     await page.evaluate(() => {
       const plugin = window.__E2E__.app.slots.forGeneration('extra@1','extra');
       window.__retireTitle = plugin.register({
@@ -7612,6 +7637,20 @@ async function checkContributedViews(context, origin, locale) {
         },
       });
     });
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s=>({...s,
+      entries:[{id:"visible",role:"user",text:"Available in both views"}],
+    })));
+    await trajectory.click();
+    await more.click();
+    await page.evaluate(() => window.__menuContext.props.onPinnedChange("trajectory",false));
+    assert.equal(await trajectory.count(),0);
+    assert(await panel.isVisible(), "an unpinned native view keeps its name");
+    assert.equal(await panel.getAttribute("aria-labelledby"),null);
+    assert(await panel.locator(".rsi-entry").first().evaluate(el => getComputedStyle(el).display === "grid"));
+    await more.click();
+    await page.getByRole("button",{name:"Show " + title,exact:true}).click();
+    assert.equal(await panel.getAttribute("aria-labelledby"),"rsi-tab-trajectory");
+    await chat.click();
     await page.setViewportSize({width:390, height:844});
     await alt.waitFor({state:'hidden'});
     await more.click();
@@ -24595,8 +24634,7 @@ async function checkAdmissionFailure(context, origin, locale) {
     await trigger.locator("button").press("Enter");
     await trigger.locator(".rsi-notice-source").waitFor();
     await statuses(chat);
-    await page.locator("[data-action=more-views]").click();
-    await page.locator(".rsi-view-choices").getByText(locale === "en" ? "Trajectory" : "轨迹", {exact:true}).click();
+    await page.getByRole("tab", {name:locale === "en" ? "Trajectory" : "轨迹", exact:true}).click();
     await chat.locator(".rsi-record-toggle").first().waitFor();
     await statuses(chat);
     assert(await chat.locator(".rsi-record-content").first().evaluate(cell =>

@@ -1017,11 +1017,17 @@ The opener appears while the inspector is closed and expands it directly,
 restoring the open tabs just like the inspector shortcut. Restoring a tab does
 not start a new terminal or reset a review. The second row keeps Chat and
 Trajectory (对话 and 轨迹 in Chinese) visible without an inline Open in split
-button. Session plugins can add views. Narrow rows keep Chat and fold
-additional tabs into More views. The current folded view has a check mark. Opening a view
+button. Session plugins can add views. Keep the native tabs visible on
+narrow rows unless explicitly unpinned. Additional views that do not fit
+fold into More views. Keep the keyboard focus ring within the scrollable
+tab strip. A resize with only native tabs keeps this menu open, within
+the viewport and below the opener where anchor positioning is available.
+The current folded view has a check mark. Opening a view
 leaves its pin unchanged. Removing the active view returns to the built-in
 transcript and preserves the composer. The More views button names the active
-view when its tab is folded. A tab only references a mounted panel. When
+view when its tab is folded. A tab only references a mounted panel.
+The transcript takes its name from the selected native tab, or directly
+from the localized view name while that tab is folded. When
 switching between Sessions, preserve the shared tabs and their keyboard
 focus. Close the previous view and menu before binding new content.
 The two rows normally occupy 76 pixels including the bottom rule. On touch

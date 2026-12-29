@@ -2692,6 +2692,7 @@ export function mountWorkbenchApp(
       mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
       transcript.removeAttribute("aria-labelledby");
+      transcript.removeAttribute("aria-label");
       transcript.tabIndex = -1;
       syncNativeVisibility();
     }
@@ -4061,11 +4062,7 @@ export function mountWorkbenchApp(
       );
       if (filterText) trajectory.filter.value = filterText;
     }
-    const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
     const empty = isBlank(state);
-    if (state.activeSessionId && transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
-      transcript.setAttribute("aria-labelledby", targetLabelledBy);
-    }
     if (change === "controls" || change === "view" || localeChanged) syncHistoryControls(state);
     if (localeChanged) {
       earlierHistory.textContent = t("history.earlier");

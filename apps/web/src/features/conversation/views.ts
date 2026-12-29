@@ -41,6 +41,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
   let active: ActiveView | undefined;
   let menu: ReturnType<typeof createMenu> | undefined;
   let limit = Infinity;
+  let resize: ResizeObserver | undefined;
 
   const selected = () => extra ?? controller.store.getSnapshot().viewMode;
 
@@ -65,6 +66,14 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     if (row.hidden !== replaced) row.hidden = replaced;
     const shown = !mainArea.hidden && !replaced;
     const visible = current.button.parentElement === tabs;
+    if (!current.renderer) {
+      const attribute = visible ? "aria-labelledby" : "aria-label";
+      const name = visible ? current.button.id : current.label;
+      if (transcript.getAttribute(attribute) !== name) {
+        transcript.removeAttribute(visible ? "aria-label" : "aria-labelledby");
+        transcript.setAttribute(attribute,name);
+      }
+    }
     const focusable = visible ? current.button : views.get("chat")!.button;
     for (const {button, renderer} of views.values()) {
       const tabIndex = button === focusable ? 0 : -1;
@@ -126,7 +135,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     let cursor = tabs.firstElementChild;
     let count = 0;
     for (const view of views.values()) {
-      if (menu && view.id !== "chat" && (unpinned.has(view.id) || count >= limit)) {
+      if (menu && view.id !== "chat" && (unpinned.has(view.id) || (view.renderer && count >= limit))) {
         folded.push(view);
         continue;
       }
@@ -192,13 +201,6 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     panel.ontoggle = () => {
       if (panel.matches(":popover-open")) panel.querySelector<HTMLElement>("button:enabled")?.focus();
     };
-    const resize = new doc.defaultView!.ResizeObserver(([entry]) => {
-      const next = Math.max(1, Math.floor((entry!.contentRect.width - 48) / 120));
-      if (limit === next) return;
-      limit = next;
-      draw();
-    });
-    resize.observe(row);
     return {
       button, panel,
       update(next:View[]) {
@@ -206,7 +208,6 @@ export function createConversationViews({controller, slots, actions, mainArea, t
         entries = next;
       },
       dispose() {
-        resize.disconnect();
         outlet.dispose();
         panel.remove();
         button.remove();
@@ -241,6 +242,20 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     } else if (menu) {
       menu.dispose();
       menu = undefined;
+    }
+    if (menu && entries.length) {
+      if (!resize) {
+        resize = new doc.defaultView!.ResizeObserver(([entry]) => {
+          const next = Math.max(1, Math.floor((entry!.contentRect.width - 48) / 120));
+          if (limit === next) return;
+          limit = next;
+          draw();
+        });
+        resize.observe(row);
+      }
+    } else if (resize) {
+      resize.disconnect();
+      resize = undefined;
       limit = Infinity;
     }
     row.classList.toggle("is-extended", !!menu || !!entries.length);
@@ -266,6 +281,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     dispose() {
       releaseViews();
       releaseMenu?.();
+      resize?.disconnect();
       menu?.dispose();
       closeView();
       tabs.replaceChildren();

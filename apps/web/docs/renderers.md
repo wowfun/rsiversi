@@ -570,7 +570,8 @@ and enforce the complete client composition contract:
   `onPinnedChange(id, pinned)` and `onDismiss()`. These callbacks expire
   on close or replacement of their menu. Chat remains pinned. Pin choices
   apply across Sessions in this workbench and stay in memory. The row
-  observes its width only when the menu has providers.
+  observes its width only when both contributed views and menu providers
+  exist.
 - `conversation.session.header.actions` is the Session list between the
   title and Jobs. The built-in Agent preset label occupies order −10.
   Removing a focused contribution returns focus to More conversation actions.
