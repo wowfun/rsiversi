@@ -254,11 +254,7 @@ struct ClaimedCleanup {
     transactions: BTreeMap<u64, Arc<EffectRecord>>,
 }
 
-struct PendingApplyOwnership {
-    runtime: Weak<RuntimeInner>,
-    fiber: Arc<Fiber>,
-    armed: bool,
-}
+struct PendingApplyOwnership(Option<FiberHandle>);
 
 struct SharedRun<T> {
     started: AtomicBool,
@@ -580,11 +576,6 @@ impl Runtime {
             fiber_reservation,
             notify,
         } = prepared;
-        let owner_runtime = Arc::downgrade(&self.inner);
-        rsi_counters::observe!(Verification);
-        if !runtime.ptr_eq(&owner_runtime) {
-            return Err(MetaError::PreparedForDifferentRuntime);
-        }
         let base_context = parent.scope.clone();
 
         let (fiber, scheduled) = {
@@ -664,17 +655,18 @@ impl Runtime {
         // of the shutdown root snapshot; the proof's external admission can
         // be released before reconciliation continues.
         drop(admission);
-        let ownership = PendingApplyOwnership {
-            runtime: owner_runtime,
+        let ownership = PendingApplyOwnership(Some(FiberHandle {
+            runtime: self.clone(),
             fiber,
-            armed: true,
-        };
+        }));
         if let Some((ticket, action)) = scheduled {
             self.start_reconciliation_requests(action);
             self.yield_reconciliation_slot(ticket)
                 .await
                 .expect("an admitted apply settles before the worker retires");
-        } else if let Some(notify) = &ownership.fiber.notify {
+        } else if let Some(handle) = &ownership.0
+            && let Some(notify) = &handle.fiber.notify
+        {
             notify.notify_one();
         }
         Ok(ownership)

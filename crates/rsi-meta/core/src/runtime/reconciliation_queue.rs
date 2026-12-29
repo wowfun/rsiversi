@@ -175,22 +175,22 @@ impl FiberData {
 }
 
 impl PendingApplyOwnership {
-    pub(super) fn acknowledge(mut self, runtime: Runtime) -> FiberHandle {
-        self.armed = false;
-        FiberHandle {
-            runtime,
-            fiber: self.fiber.clone(),
-        }
+    pub(super) async fn finish(
+        deadline: &crate::Deadline,
+        registration: impl Future<Output = Result<Self>>,
+    ) -> Result<FiberHandle> {
+        let mut ownership = deadline
+            .timeout(registration)
+            .await
+            .map_err(|_| MetaError::Timeout("plugin transition"))??;
+        Ok(ownership.0.take().expect("only acknowledged once"))
     }
 }
 
 impl Drop for PendingApplyOwnership {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if let Some(inner) = self.runtime.upgrade() {
-            Runtime { inner }.request_disposal(&self.fiber);
+        if let Some(handle) = &self.0 {
+            handle.runtime.request_disposal(&handle.fiber);
         }
     }
 }

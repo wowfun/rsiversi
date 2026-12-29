@@ -51,14 +51,14 @@ async fn observe_missing_requirements(
     limits.payloads.maximum_diagnostic_bytes = bytes;
     let runtime = Runtime::new(limits).unwrap();
     let notify = Arc::new(tokio::sync::Notify::new());
+    let factory = || resolver::resolved(Arc::new(Empty::default()));
+    let config = || serde_json::json!(["one", "two", "x"]);
+    rsi_counters::snapshot(true);
     let prepared = runtime
-        .prepare(
-            resolver::resolved(Arc::new(Empty::default())),
-            serde_json::json!(["one", "two", "x"]),
-        )
+        .prepare(factory(), config())
         .unwrap()
         .notify_on_change(&notify);
-    rsi_counters::snapshot(true);
+    let preparing = rsi_counters::snapshot(true);
     let waiting = runtime.root().apply_prepared(prepared).await.unwrap();
     let counts = rsi_counters::snapshot(true);
     assert_eq!(
@@ -82,6 +82,17 @@ async fn observe_missing_requirements(
                 && report.reasons.len() == retained
                 && report.truncated == (retained < 3)
     ));
+    rsi_counters::snapshot(true);
+    let direct = runtime.root().apply(factory(), config()).await.unwrap();
+    let combined = rsi_counters::snapshot(true);
+    let verification = Category::Verification as usize;
+    assert_eq!(
+        preparing[verification] + counts[verification],
+        combined[verification] + 1,
+        "only a separately supplied proof needs an issuing Runtime check"
+    );
+    assert_eq!(direct.snapshot().state, waiting.snapshot().state);
+    assert!(direct.dispose().await.is_clean());
     assert!(waiting.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
 }

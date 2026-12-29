@@ -81,8 +81,12 @@ Appearance and withdrawal at any watched slot schedule fresh resolution.
 
 An unapplied `PreparedPlugin` retains its pessimistic Fiber and attempt
 reservations until consumed or dropped. Shutdown cannot report zero resources
-while that proof is still live. The state has one owner and can be taken successfully at most
-once; a wrong-type take preserves it. Its declared byte charge remains owned by
+while that proof is still live. `Context::apply_prepared` checks that the
+receiving Runtime issued the proof. `Context::apply` takes its own preparation
+directly to registration in that same Runtime.
+
+Prepared state has one owner. Only one take can succeed and a wrong-type take
+preserves it. Its declared byte charge remains owned by
 the attempt until that attempt retires, including after activation takes the
 value, because core cannot observe whether the plugin moved it into
 generation-owned state. This is deliberately conservative rather than a claim
@@ -114,10 +118,11 @@ providers again after activation.
 Reconfiguration and disposal use the same registry-to-Fiber lock order. A
 previously admitted disposal blocks installation and reconfiguration. A
 later request returns `FiberDisposed` without starting preparation or
-scheduling a worker. Dropping an unacknowledged apply requests the same
-disposal and cancels the generation's current activation. Successful
-activation commits its setup transaction and becomes `Active` in one
-registry publication.
+scheduling a worker. Registration holds the new handle through reconciliation
+and transfers it to the caller only on timely completion. Dropping an
+unacknowledged apply requests disposal and cancels the generation's current
+activation. Successful activation commits its setup transaction and becomes
+`Active` in one registry publication.
 
 The generation owner installs the root setup transaction, transfers the
 activation inputs out of the registry and owns rollback and final

@@ -26,6 +26,15 @@ pub struct PreparedPlugin {
 }
 
 impl PreparedPlugin {
+    pub(super) fn for_runtime(self, runtime: &Runtime) -> Result<Self> {
+        rsi_counters::observe!(Verification);
+        if std::ptr::eq(self.runtime.as_ptr(), Arc::as_ptr(&runtime.inner)) {
+            Ok(self)
+        } else {
+            Err(MetaError::PreparedForDifferentRuntime)
+        }
+    }
+
     /// Wake a composing owner after this Fiber publishes a lifecycle change.
     ///
     /// Several prepared plugins can share one wakeup. It coalesces changes,

@@ -384,11 +384,8 @@ impl Context {
                 .timeout(std::pin::pin!(preparation))
                 .await
                 .map_err(|_| MetaError::Timeout("plugin transition"))??;
-            deadline
-                .timeout(std::pin::pin!(self.runtime.apply_prepared(self, prepared)))
-                .await
-                .map_err(|_| MetaError::Timeout("plugin transition"))?
-                .map(|ownership| ownership.acknowledge(self.runtime.clone()))
+            let registration = self.runtime.apply_prepared(self, prepared);
+            PendingApplyOwnership::finish(&deadline, std::pin::pin!(registration)).await
         }
     }
 
@@ -398,16 +395,14 @@ impl Context {
     /// transition deadline drops only the waiter; an inserted unacknowledged
     /// Fiber remains Runtime-owned through disposal.
     pub async fn apply_prepared(&self, prepared: PreparedPlugin) -> Result<FiberHandle> {
+        let prepared = prepared.for_runtime(&self.runtime)?;
         let deadline = self
             .runtime
             .inner
             .execution
             .deadline_after(self.runtime.inner.limits.deadlines.transition);
-        deadline
-            .timeout(std::pin::pin!(self.runtime.apply_prepared(self, prepared)))
-            .await
-            .map_err(|_| MetaError::Timeout("plugin transition"))?
-            .map(|ownership| ownership.acknowledge(self.runtime.clone()))
+        let registration = self.runtime.apply_prepared(self, prepared);
+        PendingApplyOwnership::finish(&deadline, std::pin::pin!(registration)).await
     }
 
     /// Begins one wrapper-first effect transaction on the owning generation.
