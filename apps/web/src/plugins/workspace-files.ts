@@ -258,7 +258,6 @@ export function mountWorkspaceFiles(
   layout.className = "rsi-file-layout";
   const viewer = doc.createElement("div");
   viewer.className = "rsi-file-viewer";
-  viewer.hidden = true;
   const previewStatus = doc.createElement("p");
   previewStatus.setAttribute("role", "status");
   previewStatus.hidden = true;
@@ -452,7 +451,6 @@ export function mountWorkspaceFiles(
   function display(entry: Preview, file: WorkspaceFileSelection, frame?: HTMLIFrameElement) {
     const {name,line} = file;
     const locale = localeStore.getSnapshot();
-    viewer.hidden = false;
     if (frame) {
       frame.title = name;
       frame.hidden = false;
@@ -503,7 +501,6 @@ export function mountWorkspaceFiles(
     if (controls.covered) {
       releaseReader();
       controls.ready();
-      viewer.hidden = false;
       revealActions();
       return;
     }
@@ -525,7 +522,6 @@ export function mountWorkspaceFiles(
     const current = () => reader === active && !lifetime.signal.aborted;
     const showStatus = (text: string) => {
       resetActivePreview();
-      viewer.hidden = false;
       previewStatus.textContent = text;
       previewStatus.hidden = false;
       revealActions();
@@ -1098,9 +1094,11 @@ export function mountWorkspaceFiles(
       },
       show(active:boolean) {
         tree.hidden = !active;
-        toggle.setAttribute("aria-expanded", String(active));
-        layout.classList.toggle("is-browsing", active);
-        resizer?.show(active);
+        if (resizer) {
+          toggle.setAttribute("aria-expanded", String(active));
+          layout.classList.toggle("is-browsing", active);
+          resizer.show(active);
+        }
         actions?.show(active);
         if (active) {
           const stopReveal = launcher.state.subscribe(syncReveal);

@@ -1754,16 +1754,33 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   else await page.route(useFrame ? '**/preview-local.html' : '**/vendor/local-preview.js',
     route => blocked.resolve(route), {times:1});
   const parserReady = sheet && page.waitForResponse('**/preview-xls.js');
+  const browseEarly = stall === 'frame' || stall === 'module';
+  if (browseEarly) await page.clock.pauseAt(new Date(Date.now() + 5000));
   await page.getByRole('button', {name:entryName, exact:true}).click();
   if (parserReady) await (await parserReady).finished();
   assert.deepEqual(await watches(), ['', 'docs', entryPath]);
   if (stall !== 'watch') {
     const route = await blocked.promise;
     assert.equal(await reads(), 1);
+    const preview = page.locator('#rsi-inspector-content .rsi-file-preview');
+    const toggle = preview.locator('header [aria-controls^="rsi-file-navigator-"]');
+    if (browseEarly) {
+      await toggle.press('Enter');
+      const tree = preview.locator('nav');
+      const rect = await tree.boundingBox();
+      assert(await preview.locator('.rsi-file-divider').isVisible(), 'resize the navigator during the first read');
+      await page.clock.fastForward(80);
+      assert.deepEqual(await tree.boundingBox(), rect, 'loading feedback leaves the navigator in place');
+    }
     if (useFrame) assert(await page.locator(".rsi-file-viewer iframe").evaluate(frame =>
-      frame.hidden && frame.offsetWidth > 0 && frame.offsetHeight === frame.parentElement.clientHeight &&
+      frame.hidden && frame.offsetWidth > 0 && frame.offsetWidth === frame.parentElement.clientWidth &&
+        frame.offsetHeight === frame.parentElement.clientHeight &&
         getComputedStyle(frame).visibility === "hidden"),
-      "an unready renderer gets the viewer's full height without becoming visible");
+      "an unready renderer fits its viewer without becoming visible");
+    if (browseEarly) {
+      await toggle.press('Enter');
+      await page.clock.resume();
+    }
     if (stall === 'renderer') {
       await route.fulfill({status:503,contentType:"text/html",body:"<p>Renderer offline</p>"});
       const frame = page.frameLocator('.rsi-file-preview iframe');

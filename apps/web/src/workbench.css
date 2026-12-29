@@ -2277,11 +2277,10 @@ button.rsi-float-title {
 .rsi-file-layout { position: relative; display: flex; min-height: 0; flex: 1; }
 .rsi-file-layout > nav { flex: 1; min-width: 0; overflow: auto; padding: 8px; }
 .rsi-file-layout [aria-current="true"] { background: var(--rsi-surface-muted); font-weight: 600; }
-.rsi-file-viewer { display: flex; flex-direction: column; min-width: 0; flex: 1; overflow: auto; }
+.rsi-file-viewer { position: relative; display: flex; flex-direction: column; min-width: 0; flex: 1; overflow: auto; }
 .rsi-file-viewer iframe,
 .rsi-file-viewer .rsi-inline-preview { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; border: 0; }
 .rsi-file-viewer iframe { display: block; }
-.rsi-file-viewer[hidden]:has(> iframe),
 .rsi-file-viewer > iframe[hidden] {
   display: block !important;
   visibility: hidden;
@@ -2392,7 +2391,7 @@ button.rsi-float-title {
 .rsi-inline-preview .pptx-slide { aspect-ratio: 16 / 9; display: flex; flex-direction: column; justify-content: flex-start; }
 @media (min-width: 768px) {
   @container (min-width: 400px) {
-    .is-browsing:has(.rsi-file-viewer:not([hidden])) .rsi-file-divider {
+    .is-browsing > .rsi-file-divider {
       display: block;
       position: absolute;
       inset-block: 8px;
@@ -2408,7 +2407,7 @@ button.rsi-float-title {
       inset: 0 3px;
       background: var(--rsi-accent);
     }
-    .is-browsing:has(.rsi-file-viewer:not([hidden])) nav {
+    .is-browsing > nav {
       flex: 0 0 var(--navigator, 260px);
       margin: 8px;
       border-radius: 8px;
@@ -2417,7 +2416,7 @@ button.rsi-float-title {
     }
   }
   @container (400px <= width < 560px) {
-    .is-browsing:has(.rsi-file-viewer:not([hidden])) nav {
+    .is-browsing > nav {
       position: absolute;
       inset: 0 0 0 auto;
       width: var(--navigator, 260px);

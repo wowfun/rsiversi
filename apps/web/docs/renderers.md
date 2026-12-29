@@ -908,8 +908,9 @@ and enforce the complete client composition contract:
     starts a fresh read and waits for the new frame's readiness notice.
     Unwatched results cannot satisfy a later open.
     Each open has one 15 s deadline for the watch, file read and
-    initial viewer load together. Pending HTML and XLS frames start
-    at the viewer's full height while hidden outside the normal flow.
+    initial viewer load together. Pending HTML and XLS frames occupy
+    the viewer's width and height while hidden outside the normal flow,
+    including beside an open [navigator](presentation.md).
     A reset inline reader has no layout box.
     The deadline and owner cancellation apply even if a viewer import
     cannot itself be interrupted. Mount the
@@ -927,11 +928,9 @@ and enforce the complete client composition contract:
     have no text-path actions. The local launcher resolves the native
     absolute target against the current workspace and rechecks it when the
     user invokes a menu choice. No file paths enter dock geometry checkpoints.
-    A newly presented file focuses its navigator toggle after the document
-    or opening status appears, unless the user has moved focus elsewhere.
-    A closed pane returns focus to the chosen file. Closing or evicting a
-    tab releases its frame, listeners, observers, workers, highlights and
-    Blob URLs.
+    Follow the [file toolbar focus rules](presentation.md). Closing or
+    evicting a tab releases its frame, listeners, observers, workers,
+    highlights and Blob URLs.
     Preview controls and text follow the workbench color scheme while open,
     including explicit overrides of the system preference. The text canvas
     matches the conversation background. The [preview style boundary](runtime.md)

@@ -295,7 +295,9 @@ an open navigator and its focus in place. Choosing a file explicitly
 returns to the viewer. Close retires the tab and returns to Files in one
 dock update, restoring focus to the file when it is still listed. Closing the tab from the strip selects a remaining tab.
 A resizable navigator pushes the viewer at wide sizes,
-overlays it in a narrow pane and fills a phone drawer. The navigator
+overlays it in a narrow pane and fills a phone drawer. A document tab
+uses that layout as soon as the navigator opens. Loading feedback and
+the arrival of the file leave its width and position unchanged. The navigator
 groups search results under expandable parent folders and follows the
 Session's Local or SSH execution location. Files group New File and New
 Folder under New in this folder. Directory
