@@ -228,7 +228,7 @@ async function exercise(locale) {
   const fieldHint = name => input(name).evaluate(el =>
     document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
   assert.match(await fieldHint('output_bytes'), zh ? /末尾.*完整输出.*可能.*文件/ : /most recent bytes.*full output may.*file/i);
-  assert.match(await fieldHint('timeout_ms'), zh ? /后台.*程序.*终止/ : /background.*program.*stop/i);
+  assert.match(await fieldHint('timeout_ms'), zh ? /直接命令.*后台.*程序.*终止/ : /direct commands.*background.*program.*stop/i);
   await input('timeout_ms').fill('4111');
   await detail.locator('[data-action=discard-plugin-settings]').click();
   assert.equal(await input('timeout_ms').inputValue(),String(shell.value.timeout_ms));
@@ -302,6 +302,7 @@ async function exercise(locale) {
   await back();
   await open('subagent');
   await fieldTargets();
+  assert.match(await fieldHint('default_model'), zh ? /父智能体未指定.*角色模型优先/ : /agent.*without choosing.*role.*keeps that model/i);
   await input('max_depth').fill(zh ? '2' : '0');
   await input('max_live').fill(zh ? '3' : '2');
   await input('allowed_models_mode').selectOption('disallow');
@@ -436,6 +437,7 @@ async function exercise(locale) {
   assert(await focused(input('secret')));
   assert.deepEqual((await read('rsi.retrieval')).value,selected);
   assert.equal(await input('web_search').inputValue(),'disabled');
+  assert.match(await fieldHint('web_search'), zh ? /尚未.*密钥.*保留/ : /if needed.*keeps the key/i);
   await deepseek.click();
   await input('secret').waitFor({state:'detached'});
   assert.equal(await status('deepseek'),'configured');

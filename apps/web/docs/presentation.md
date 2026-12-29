@@ -3662,7 +3662,9 @@ Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and
 `Subagent parallelism limit`, each with an inline `?` help disclosure) with
 `Model selection`. Side-by-side numeric inputs stay aligned when only one
 limit has a Reset action, its header wraps or a help disclosure opens.
-The default Subagent model inherits the parent route.
+Explain when the [delegation model rules](../../../crates/rsi-agent/kernel/README.md)
+use the configured default or parent route. Distinguish an explicit choice
+by the parent agent from a model supplied by the Subagent's role.
 A separate native selector shows which models agents can request explicitly
 (Any, None or Selected). Its description follows the current choice.
 Switching away from Selected keeps the draft for a switch back. If the
@@ -3693,8 +3695,9 @@ Keep an unlisted saved provider visible but unselectable alongside the
 available choices. Mark it unavailable only after successful discovery.
 Discarding edits restores that selection. Each section and
 selector share a heading. The hint follows the selection and explains what
-leaves the Host. Off explains key retention or the public URL requirement
-without naming providers that may be absent. A successful empty list says
+leaves the Host. When search is off, explain how to reuse a saved key or
+add a missing one. When fetch is off, describe the public URL requirement.
+Neither hint names providers that may be absent. A successful empty list says
 that no provider is available for that tool.
 Selecting DeepSeek discloses the paid API, the query or
 public URL it receives and the dedicated key shared by Search and Fetch.
