@@ -109,9 +109,19 @@ async fn completed_shutdown_rejects_context_structural_mutations_before_validati
         root.clone().isolate_event_fresh::<LongName>(),
         Err(MetaError::InvalidInput(_))
     ));
+    let contracts = std::collections::BTreeMap::from([("local", TypeId::of::<LongName>())]);
+    let events = std::collections::BTreeMap::new();
+    assert!(matches!(
+        root.clone().isolate_local_catalog(&contracts, &events),
+        Err(MetaError::InvalidInput(_))
+    ));
     assert!(runtime.shutdown().await.is_complete());
     let resources = runtime.resource_snapshot();
     let revision = runtime.snapshot().revision;
+    assert!(matches!(
+        root.clone().isolate_local_catalog(&contracts, &events),
+        Err(MetaError::RuntimeShuttingDown)
+    ));
     let oversized_key = "portable";
     assert!(matches!(
         root.clone().isolate_local::<LongName>(LocalIsolationId(1)),

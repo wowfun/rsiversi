@@ -140,6 +140,35 @@ impl Context {
         self.select_local(LocalKey::Event(event), catalog_key, None)
     }
 
+    /// Selects fresh isolations for a resolver's frozen Local catalog.
+    ///
+    /// Both maps must identify each marker by its registered key. One admission
+    /// covers the contracts followed by the events, each in key order. Every
+    /// selection uses the Runtime's identifier, entry and byte limits.
+    pub fn isolate_local_catalog(
+        mut self,
+        contracts: &BTreeMap<&str, TypeId>,
+        events: &BTreeMap<&str, TypeId>,
+    ) -> Result<Self> {
+        let admission = self.runtime.begin_admission()?;
+        for (lane, catalog) in [
+            (&mut self.scope.local_isolation, contracts),
+            (&mut self.scope.event_isolation, events),
+        ] {
+            for (&key, marker) in catalog {
+                self.scope.retained.select(
+                    lane,
+                    marker,
+                    self.runtime.next_local_isolation_id()?,
+                    key.len(),
+                    &self.runtime.inner.limits,
+                )?;
+            }
+        }
+        drop(admission);
+        Ok(self)
+    }
+
     fn select_local(
         mut self,
         key: LocalKey,

@@ -80,6 +80,47 @@ fn paths() -> HostPaths {
     .unwrap()
 }
 
+#[tokio::test]
+async fn child_catalog_isolation_uses_the_parent_context_limits_for_both_lanes() {
+    use rsi_meta::{LocalIsolationId, Runtime, RuntimeLimits};
+
+    let mut builder = HostBuilder::without_paths("native");
+    builder.register_local_contract::<LocalA>().unwrap();
+    builder.register_local_event::<EventA>().unwrap();
+    let host = builder.build().unwrap();
+    let bytes = ProfileControlContract::KEY.len()
+        + LocalA::KEY.len()
+        + EventA::KEY.len()
+        + 3 * std::mem::size_of::<LocalIsolationId>();
+    let mut limits = RuntimeLimits::default();
+    limits.topology.maximum_context_entries = 3;
+    limits.payloads.maximum_context_bytes = bytes;
+    let runtime = Runtime::new(limits.clone()).unwrap();
+    let (parent, _) = runtime.root().isolate_local_fresh::<LocalA>().unwrap();
+    let child = host.isolate_local_context(parent.clone()).unwrap();
+    let (child, _) = child.isolate_event_fresh::<EventA>().unwrap();
+    assert!(matches!(
+        child.isolate_local_fresh::<LocalB>(),
+        Err(MetaError::CapacityExhausted {
+            resource: "context entries"
+        })
+    ));
+    parent.isolate_local_fresh::<LocalB>().unwrap();
+    assert!(runtime.shutdown().await.is_clean());
+    assert!(matches!(
+        host.isolate_local_context(runtime.root()),
+        Err(HostError::Meta(MetaError::RuntimeShuttingDown))
+    ));
+
+    limits.payloads.maximum_context_bytes -= 1;
+    let limited = Runtime::new(limits).unwrap();
+    assert!(matches!(
+        host.isolate_local_context(limited.root()),
+        Err(HostError::Meta(MetaError::PayloadTooLarge { maximum })) if maximum == bytes - 1
+    ));
+    assert!(limited.shutdown().await.is_clean());
+}
+
 #[test]
 fn catalog_markers_fragments_defines_and_profile_identity_freeze_before_build() {
     let mut builder = HostBuilder::new(paths());

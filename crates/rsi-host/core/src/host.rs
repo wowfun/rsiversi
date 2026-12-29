@@ -509,15 +509,10 @@ impl Host {
     /// Unregistered and Portable mappings remain inherited from the supplied Context.
     /// This is not an authority allowlist: callers must supply a least-authority
     /// parent or explicitly isolate additional inherited capabilities.
-    pub fn isolate_local_context(&self, mut context: Context) -> Result<Context> {
-        context = context.isolate_local_fresh::<ProfileControlContract>()?.0;
-        for (key, contract) in &self.catalog.local_contracts {
-            context = context.isolate_local_type_fresh(*contract, key)?.0;
-        }
-        for (key, event) in &self.catalog.local_events {
-            context = context.isolate_event_type_fresh(*event, key)?.0;
-        }
-        Ok(context)
+    pub fn isolate_local_context(&self, context: Context) -> Result<Context> {
+        let (context, _) = context.isolate_local_fresh::<ProfileControlContract>()?;
+        Ok(context
+            .isolate_local_catalog(&self.catalog.local_contracts, &self.catalog.local_events)?)
     }
 
     async fn prepare_profile(

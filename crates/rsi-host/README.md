@@ -60,10 +60,12 @@ isolation remains unchanged. Runtime execution and global policy belong to the
 already running Runtime and are not replaced by an input.
 
 `Host::isolate_local_context` derives a caller-supplied Context with fresh Local
-identities for the frozen contract/event catalog and Profile control. It creates
-no Fiber or Runtime and does not activate a provider. Unregistered contracts and
-Portable identities keep the caller's mappings; explicit Profile groups own any
-additional isolation. This lets a product isolate a complete child catalog
+identities for Profile control, then the frozen Local catalog. The Runtime
+admits the catalog once and applies each contract before the events, in key
+order within each lane. Each selection uses the caller's Runtime limits.
+It creates no Fiber or Runtime and activates no provider. Unregistered Local
+contracts and Portable identities keep the caller's mappings. Explicit Profile
+groups own any additional isolation. This lets a product isolate a complete child catalog
 without duplicating its marker list, while retaining chosen uncatalogued parent
 dependencies. The caller still owns the real child Scope and its cleanup.
 This is catalog name isolation, not a capability allowlist or a security sandbox.
