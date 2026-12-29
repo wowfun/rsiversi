@@ -20442,12 +20442,16 @@ async function checkConversationScroll(context, origin, locale) {
         }
         const near = await growAfterMoving(25);
         const away = await growAfterMoving(26);
+        el.scrollTop = el.scrollHeight;
+        await paint();
+        const returned = await growAfterMoving(26);
         document.querySelector('[data-action="jump-to-latest"]').click();
         await paint();
-        return {near, away};
+        return {near, away, returned};
       });
       assert(Math.abs(readerMove.near.remaining) <= 1, JSON.stringify({length, readerMove}));
       assert(Math.abs(readerMove.away.movement) <= 1, JSON.stringify({length, readerMove}));
+      assert(Math.abs(readerMove.returned.movement) <= 1, JSON.stringify({length, readerMove}));
       if (length === 8) {
         const nextTurn = await reader.evaluate(async el => {
           const {store} = window.__E2E__.controller;
@@ -21414,23 +21418,32 @@ async function checkTrajectoryWindow(page) {
       turnId:i>=140?'long':'single-'+i,
     }));
     entries[1] = {id:'log-1', role:'tool', toolName:'read', text:'Group A tool result'};
+    entries.at(-1).text += "\n\nParagraph.".repeat(100);
     const store = window.__E2E__.controller.store;
     store.setState(s => ({...s,entries,liveEntries:[],viewMode:'trajectory'}));
   });
   const filter = page.locator('input[type=search][aria-controls=rsi-conversation-transcript]');
   const records = page.locator('.rsi-transcript .rsi-entry');
-  await page.locator('[data-trajectory=turns]').click();
   const port = page.locator(".rsi-scroll-body");
+  const focusedInView = control => control.evaluate(async el => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const rect = el.getBoundingClientRect();
+    const view = el.closest(".rsi-scroll-body").getBoundingClientRect();
+    return document.activeElement === el && rect.top >= view.top && rect.bottom <= view.bottom;
+  });
+  await port.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const last = page.locator('[data-entry-id=log-299] .rsi-record-toggle');
+  await last.press("Enter");
+  assert.equal(await last.getAttribute("aria-expanded"),"true");
+  assert(await focusedInView(last), "opening the last record keeps its disclosure in view");
+  await last.press("Enter");
+  await page.locator('[data-trajectory=turns]').click();
   await port.evaluate(el => { el.scrollTop = el.scrollHeight; });
   const turn = page.locator('[data-entry-id=log-140] .rsi-record-turn button');
   await turn.waitFor();
   await turn.press("Enter");
   assert.equal(await turn.getAttribute("aria-expanded"),"true");
-  assert(await turn.evaluate(el => {
-    const rect = el.getBoundingClientRect();
-    const view = el.closest(".rsi-scroll-body").getBoundingClientRect();
-    return document.activeElement === el && rect.top >= view.top && rect.bottom <= view.bottom;
-  }), "expanding a long Turn keeps its focused number in view even at the end of history");
+  assert(await focusedInView(turn), "expanding a long Turn keeps its focused number in view even at the end of history");
   await filter.fill('Group A');
   assert.equal(await records.count(),24);
   const record = page.locator('[data-entry-id=log-0] .rsi-record-toggle');

@@ -91,7 +91,7 @@ import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { fileOptionStart } from "../primitives/path-label.ts";
 import { bindFloatGrip, createPanelDrag, createSplitDivider, createWidthDivider } from "../primitives/inspector-divider.ts";
-import { createVirtualList, nearListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
+import { createVirtualList, followedListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   RIGHTBAR_DEFAULT_RATIO,
@@ -796,9 +796,9 @@ export function mountWorkbenchApp(
   }
   function updateScrollPosition() {
     // Our scroll event may arrive after the next fragment has already enlarged the transcript.
-    const atEnd = displayedChat === null || nearListEnd(scrollBody, followedTo);
-    if (!atEnd) followedTo = -1;
-    setFollowing(atEnd);
+    if (displayedChat === null) return;
+    followedTo = followedListEnd(scrollBody, followedTo);
+    setFollowing(followedTo >= 0);
     scheduleReading();
   }
   scrollBody.addEventListener("scroll", updateScrollPosition, {passive:true});
@@ -1077,7 +1077,7 @@ export function mountWorkbenchApp(
     const unpinning = seatChanged && !pinned && !composerSeat.classList.contains("is-inline");
     const focused = unpinning || (following && composerHeight > viewportHeight) ? doc.activeElement : null;
     const reveal = focused && composerSeat.contains(focused) ? focused : null;
-    if (following && !reveal && (followedTo < 0 || nearListEnd(scrollBody, followedTo))) followLatest();
+    if (following && !reveal && (followedTo < 0 || followedListEnd(scrollBody, followedTo) >= 0)) followLatest();
     if (seatChanged) {
       composerSeat.classList.toggle("is-inline", !pinned);
       const inset = pinned ? composerHeight + "px" : "0px";
@@ -3329,9 +3329,11 @@ export function mountWorkbenchApp(
     const root = doc.createElement("div");
     root.className = "rsi-transcript-rows";
     root.addEventListener("click", event => {
-      if (event.target instanceof Element) {
-        const article = event.target.closest<HTMLElement>("article.rsi-entry");
-        if (article) virtualList.observeElement(article);
+      if (!(event.target instanceof Element)) return;
+      const article = event.target.closest('button[aria-expanded="true"]')?.closest<HTMLElement>("article[data-record-role]");
+      if (article) {
+        followedTo = -1;
+        virtualList.observeExpansion(article);
       }
     }, { passive: true });
     const MAX_RETAINED_ROWS = 96;
@@ -3995,7 +3997,7 @@ export function mountWorkbenchApp(
       else if (virtual && (change === "fold" || modeChanged)) anchorToEnd = durableRows.isPinnedToEnd();
       else if (modeChanged && state.viewMode === "trajectory") {
         anchorToEnd = scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96;
-      } else anchorToEnd = nearListEnd(scrollBody, followedTo);
+      } else anchorToEnd = followedListEnd(scrollBody, followedTo) >= 0;
     }
     const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
     const inheritedAnchor = savedAnchor

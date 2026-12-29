@@ -273,9 +273,13 @@ test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items wit
   scrollPort.scrollTop = end - 25;
   scrollPort.dispatch("scroll");
   assert.equal(vlist.isPinnedToEnd(), true, "returning to the end resumes following");
-  measure(vlist.getMountedElement("row-479"), 2100);
+  const tail = vlist.getMountedElement("row-479");
+  // The scroll extent has already changed when ResizeObserver is notified.
+  tail._measuredHeight = 2100;
+  measure(tail, 2100);
   assert.equal(scrollPort.scrollTop, scrollPort.scrollHeight);
-  measure(vlist.getMountedElement("row-479"), 100);
+  tail._measuredHeight = 100;
+  measure(tail, 100);
 
   // A long reply above a jump may grow by more than the entire overscan.
   const jumped = vlist.scrollToKey("row-200", "start");

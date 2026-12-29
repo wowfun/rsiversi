@@ -1290,7 +1290,8 @@ attempt timing from adjacent conversation rows.
 The Trajectory tab owns its virtualized table, toolbar and disclosures. Mount
 the toolbar and timeline only in the selected native view. Preserve the current
 Session’s choices when switching to Chat and back. A record disclosure controls
-only its content cell. That cell keeps new reply text hidden while collapsed.
+only its content cell. Opening a long record keeps its disclosure control
+in view. That cell keeps new reply text hidden while collapsed.
 The toolbar clears the selected-tab indicator by one CSS pixel. Keep the
 inspector action in its own column so it never obscures a preview or elapsed
 time. Reveal it on focus or
@@ -1458,7 +1459,9 @@ view while the visible range and spacer heights change. Preserve the
 reader's distance from the end when a layout pass temporarily shortens
 the list. A reader within 25 CSS pixels of the end follows
 incoming text through large updates. Moving farther up releases that position
-until the reader returns. The current position before a text update decides
+until the reader returns. Scrolling back has the same effect as Jump to latest.
+Measure the 25px threshold from the end of the list, including after a
+manual return. The current position before a text update decides
 whether to follow even if the scroll event has not arrived.
 When switching views or loading earlier history in the middle, keep the
 first visible row and its offset from the viewport top if the row is shared

@@ -41,7 +41,7 @@ export interface VirtualListController<T, M extends string = string> {
   getTotalHeight: () => number;
   isVirtualized: () => boolean;
   isPinnedToEnd: () => boolean;
-  observeElement: (el: HTMLElement) => void;
+  observeExpansion: (el: HTMLElement) => void;
   clearMeasurements: (mode?: M) => void;
   dispose: () => void;
 }
@@ -52,14 +52,16 @@ const FALLBACK_VIEWPORT_HEIGHT = 900;
 
 const FOLLOW_DISTANCE = 25;
 
-function remainingScroll(port: HTMLElement, top = port.scrollTop): number {
-  return port.scrollHeight - top - port.clientHeight;
+function listEnd(port: HTMLElement): number {
+  return Math.max(0, port.scrollHeight - port.clientHeight);
 }
 
-export function nearListEnd(port: HTMLElement, previousEnd = -1): boolean {
+/** Return the end the reader is following, or -1 when they move away. */
+export function followedListEnd(port: HTMLElement, previousEnd = -1): number {
   const top = port.scrollTop;
-  return (previousEnd >= 0 && Math.abs(top - previousEnd) <= FOLLOW_DISTANCE) ||
-    remainingScroll(port, top) <= FOLLOW_DISTANCE;
+  if (previousEnd >= 0 && Math.abs(top - previousEnd) <= FOLLOW_DISTANCE) return previousEnd;
+  const end = listEnd(port);
+  return end - top <= FOLLOW_DISTANCE ? end : -1;
 }
 
 export function createVirtualList<T, M extends string = string>(
@@ -263,7 +265,7 @@ export function createVirtualList<T, M extends string = string>(
     resizeObserver = new doc.defaultView!.ResizeObserver(entries => {
       if (disposed) return;
       const modeHeights = ensureModeHeights(mode);
-      const nearBottom = virtualized && nearListEnd(scrollPort, pinnedToEnd ? lastAnchoredScrollTop : -1);
+      const nearBottom = virtualized && followedListEnd(scrollPort, pinnedToEnd ? lastAnchoredScrollTop : -1) >= 0;
       const keepRow = virtualized && !nearBottom;
       const hostTop = keepRow ? getHostTopOffset() : 0;
       const firstVisible = keepRow ? findIndexAtOffset(scrollPort.scrollTop - hostTop) : 0;
@@ -515,8 +517,9 @@ export function createVirtualList<T, M extends string = string>(
 
   const onScroll = () => {
     if (disposed || !virtualized || host.hidden) return;
+    const top = scrollPort.scrollTop;
     if (pinnedToEnd && lastAnchoredScrollTop >= 0) {
-      const movement = Math.abs(scrollPort.scrollTop - lastAnchoredScrollTop);
+      const movement = Math.abs(top - lastAnchoredScrollTop);
       if (movement < 1) return;
       if (movement <= FOLLOW_DISTANCE) {
         // A small movement can reveal another row while the tail is growing.
@@ -526,17 +529,20 @@ export function createVirtualList<T, M extends string = string>(
     }
     lastAnchoredScrollTop = -1;
     if (fixedHeight) {
-      const remaining = cachedHostTopOffset + totalHeight - scrollPort.scrollTop - getViewportHeight();
+      const remaining = cachedHostTopOffset + totalHeight - top - getViewportHeight();
       pinnedToEnd = remaining <= FOLLOW_DISTANCE;
       reconcile(false);
       return;
     }
-    const remaining = remainingScroll(scrollPort);
+    const end = listEnd(scrollPort);
+    const remaining = end - top;
     pinnedToEnd = remaining <= FOLLOW_DISTANCE;
+    if (pinnedToEnd) lastAnchoredScrollTop = end;
     if (reconcile(false) && pinnedToEnd) {
       // A layout read during the window swap can clamp the browser's offset.
-      const drift = remainingScroll(scrollPort) - remaining;
-      if (Math.abs(drift) >= 1) scrollPort.scrollTop += drift;
+      lastAnchoredScrollTop = listEnd(scrollPort);
+      const target = lastAnchoredScrollTop - remaining;
+      if (Math.abs(scrollPort.scrollTop - target) >= 1) scrollPort.scrollTop = target;
     }
   };
 
@@ -831,7 +837,10 @@ export function createVirtualList<T, M extends string = string>(
       return pinnedToEnd;
     },
 
-    observeElement(el) {
+    observeExpansion(el) {
+      // An explicit expansion should leave its trigger in view.
+      pinnedToEnd = false;
+      lastAnchoredScrollTop = -1;
       if (resizeObserver && !observedElements.has(el)) {
         observedElements.add(el);
         resizeObserver.observe(el);
