@@ -544,7 +544,7 @@ impl Drop for ResumeAdmissionGuard {
                 session.admission_reservations == 0
                     && session.turns.is_empty()
                     && session.pending.is_empty()
-                    && !session.header_pending
+                    && session.creation.is_none()
                     && !session.flush_inflight
             });
         if remove {
@@ -655,6 +655,11 @@ impl SessionLoad {
     }
 }
 
+struct PendingCreation {
+    controls: Vec<AgentControlRecord>,
+    _resources: rsi_agent_composition_protocol::DomainBaseline,
+}
+
 struct SessionRuntime {
     program_scope: std::sync::OnceLock<Arc<rsi_agent_turn_protocol::ProgramScope>>,
     workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
@@ -668,9 +673,7 @@ struct SessionRuntime {
     durable_seq: u64,
     pending: VecDeque<Arc<SessionFact>>,
     pending_bytes: usize,
-    header_pending: bool,
-    pending_initial_controls: Vec<AgentControlRecord>,
-    pending_baseline_resources: Option<rsi_agent_composition_protocol::DomainBaseline>,
+    creation: Option<PendingCreation>,
     turns: BTreeMap<TurnId, TurnControl>,
     turn_order: Vec<TurnId>,
     updates: watch::Sender<LiveWatermarks>,
@@ -713,25 +716,8 @@ impl DurabilityWait {
 }
 
 struct PreparedFlushBatch {
-    session_id: SessionId,
-    expected_seq: u64,
-    header: Option<SessionHeader>,
-    facts: Vec<Arc<SessionFact>>,
+    batch: AppendBatch,
     baseline: Vec<AgentControlRecord>,
-}
-
-impl PreparedFlushBatch {
-    fn into_store_batch(self) -> (AppendBatch, Vec<AgentControlRecord>) {
-        (
-            AppendBatch {
-                session_id: self.session_id,
-                expected_seq: self.expected_seq,
-                header: self.header,
-                facts: self.facts,
-            },
-            self.baseline,
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -933,11 +919,22 @@ impl SessionRuntime {
         self.turns.values().any(|turn| turn.terminal.is_none())
     }
 
+    fn fresh(prepared: PreparedFreshSession, controls: Vec<AgentControlRecord>) -> Self {
+        let workspace = prepared.workspace_environment().cloned();
+        let (header, composition, resources) = prepared.into_parts();
+        let mut session = Self::new(header, composition, 0);
+        session.workspace_environment = workspace;
+        session.creation = Some(PendingCreation {
+            controls,
+            _resources: resources,
+        });
+        session
+    }
+
     fn new(
         header: impl Into<Arc<SessionHeader>>,
         composition: AgentCompositionPin,
         durable_seq: u64,
-        header_pending: bool,
     ) -> Self {
         let (updates, _) = watch::channel(LiveWatermarks {
             live_seq: durable_seq,
@@ -960,9 +957,7 @@ impl SessionRuntime {
             durable_seq,
             pending: VecDeque::new(),
             pending_bytes: 0,
-            header_pending,
-            pending_initial_controls: vec![],
-            pending_baseline_resources: None,
+            creation: None,
             turns: BTreeMap::new(),
             turn_order: Vec::new(),
             updates,
@@ -1026,9 +1021,7 @@ fn apply_committed_flush(
         process_pending_bytes.fetch_sub(released, Ordering::AcqRel);
     }
     session.durable_seq = commit.durable_seq;
-    session.header_pending = false;
-    session.pending_initial_controls.clear();
-    session.pending_baseline_resources = None;
+    session.creation = None;
     session.retry_failures = 0;
     session.retry_not_before = None;
     let _previous = session.flush_status.send_replace(FlushStatus {

@@ -111,6 +111,10 @@ For a pending Fiber, the entry and byte ceilings jointly admit one
 diagnostic reason. Count one budget per attempted admission, including
 the first refusal. After truncation, reasons contribute only to the
 total and incur no further admission.
+Each pending Fact considered for a write-behind batch makes one budget
+decision against its count and byte limits, including a refusal. Count
+the terminal correlation record's temporary encoding only when its
+exact size is needed. The Store admits the resulting append separately.
 Count a strict Tool argument decode when the caller supplies JSON text.
 Canonical serialization into the request hash counts once for each attempt.
 The bounded sink enforces one byte budget across chunks. Encoding solely to

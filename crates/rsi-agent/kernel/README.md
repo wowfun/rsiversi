@@ -554,8 +554,13 @@ subscribe to the exact flush status under the same Kernel lock as the source
 sequence. Only an outstanding prefix needs a worker wake and a timed wait.
 Completed Session eviction may close the sender but cannot erase a published
 watermark. Waiting never looks up that Session again to recover its receipt.
-Successful Store commit watermarks notify only touched Sessions. Publication
-of a new immutable Header also notifies that root's tree-membership watch.
+Successful Store commit watermarks notify only touched Sessions. A Fact-only
+flush invalidates cached Activity cuts, publishes the resident durability
+receipt, then wakes history readers. A model publisher can use its receipt
+immediately. History and live delivery can still race and the full settlement
+remains available on replay. Fresh submission always holds the Header with its
+initial Domain control and resources until atomic publication, which also
+notifies that root's tree-membership watch.
 One atomic commit retires the execution leases of its claimed, discarded
 and replaced inputs together before notifying Session observers. Its Session
 watermarks, edited domains and new child membership publish under one watch

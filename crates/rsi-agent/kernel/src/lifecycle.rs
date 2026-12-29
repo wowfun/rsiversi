@@ -401,30 +401,24 @@ impl AgentKernel {
     }
 
     async fn flush_prepared(&self, prepared: PreparedFlushBatch) -> SessionId {
-        let session_id = prepared.session_id.clone();
-        let (batch, baseline) = prepared.into_store_batch();
-        let result =
-            if !baseline.is_empty() || batch.facts.iter().any(|fact| is_terminal_fact(fact)) {
-                // The atomic writer publishes both stream positions and tree membership.
-                self.flush_control_batch(batch, baseline).await
-            } else {
-                let created_root = batch
-                    .header
-                    .as_ref()
-                    .map(|header| header.agent_root_id().clone());
-                let result = self.inner.store.append(batch).await;
-                if let Ok(receipt) = &result {
-                    self.inner
-                        .session_changes
-                        .advanced(&session_id, receipt.durable_seq, 0);
-                }
-                // Creation may have committed before its acknowledgement was lost.
-                if let Some(root) = created_root {
-                    self.inner.session_changes.created_in_tree(&root);
-                }
-                result
-            };
-        self.complete_flush(&session_id, result);
+        let PreparedFlushBatch { batch, baseline } = prepared;
+        let session_id = batch.session_id.clone();
+        // Preparation stops at the first terminal Fact.
+        if batch.header.is_some()
+            || batch
+                .facts
+                .last()
+                .is_some_and(|fact| is_terminal_fact(fact))
+        {
+            // The atomic writer publishes both stream positions and tree membership.
+            let result = self.flush_control_batch(batch, baseline).await;
+            self.complete_flush(&session_id, result);
+        } else {
+            match self.inner.store.append(batch).await {
+                Ok(receipt) => self.publish_fact_receipt(&session_id, receipt),
+                Err(error) => self.complete_flush(&session_id, Err(error)),
+            }
+        }
         session_id
     }
 
@@ -510,7 +504,7 @@ impl AgentKernel {
         Ok(())
     }
 
-    fn prepare_flush_batch(
+    pub(super) fn prepare_flush_batch(
         session_id: &SessionId,
         session: &mut SessionRuntime,
     ) -> Option<PreparedFlushBatch> {
@@ -523,48 +517,44 @@ impl AgentKernel {
         {
             return None;
         }
-        let mut facts = Vec::new();
-        let baseline = if session.header_pending {
-            session.pending_initial_controls.clone()
-        } else {
-            vec![]
-        };
+        let mut facts = Vec::with_capacity(session.pending.len().min(MAXIMUM_STORE_BATCH_FACTS));
+        let baseline = session
+            .creation
+            .as_ref()
+            .map_or_else(Vec::new, |fresh| fresh.controls.clone());
         let mut bytes = baseline
             .iter()
             .map(AgentControlRecord::encoded_len)
             .sum::<usize>();
         for fact in &session.pending {
+            rsi_counters::observe!(Budgets);
             if facts.len() == MAXIMUM_STORE_BATCH_FACTS {
                 break;
             }
-            let encoded = fact.encoded_len();
-            let marker_bytes = if is_terminal_fact(fact) {
-                notifications::terminal_boundary_record(u64::MAX, fact)
-                    .expect("bounded typed terminal identity fits its control envelope")
-                    .encoded_len()
-            } else {
-                0
-            };
+            let terminal = is_terminal_fact(fact);
+            bytes += fact.encoded_len();
             if !facts.is_empty()
-                && bytes.saturating_add(encoded).saturating_add(marker_bytes)
-                    > MAXIMUM_STORE_BATCH_BYTES
+                && (bytes > MAXIMUM_STORE_BATCH_BYTES
+                    || terminal && !notifications::terminal_boundary_fits(bytes, fact))
             {
                 break;
             }
-            bytes = bytes.saturating_add(encoded);
             facts.push(Arc::clone(fact));
-            if is_terminal_fact(fact) {
+            if terminal {
                 break;
             }
         }
         session.flush_inflight = true;
         Some(PreparedFlushBatch {
-            session_id: session_id.clone(),
-            expected_seq: session.durable_seq,
-            header: session
-                .header_pending
-                .then(|| session.header.as_ref().clone()),
-            facts,
+            batch: AppendBatch {
+                session_id: session_id.clone(),
+                expected_seq: session.durable_seq,
+                header: session
+                    .creation
+                    .as_ref()
+                    .map(|_| session.header.as_ref().clone()),
+                facts,
+            },
             baseline,
         })
     }
@@ -1146,12 +1136,8 @@ impl AgentKernel {
                 } else if let Err(error) = published {
                     Err(error)
                 } else {
-                    let mut session = SessionRuntime::new(
-                        header.clone(),
-                        composition.clone(),
-                        loaded.fact_seq,
-                        false,
-                    );
+                    let mut session =
+                        SessionRuntime::new(header.clone(), composition.clone(), loaded.fact_seq);
                     session.working_directory = working_directory;
                     session.workspace_environment = workspace;
                     session.turns = loaded.turns;
@@ -1245,8 +1231,6 @@ impl AgentKernel {
         let inserted_fresh = matches!(&session_selection, SubmitSession::Fresh(_));
         match session_selection {
             SubmitSession::Fresh(prepared) => {
-                let workspace = prepared.workspace_environment().cloned();
-                let (header, composition, resources) = prepared.into_parts();
                 if state.sessions.contains_key(&session_id)
                     || !state.fresh_reservations.remove(&session_id)
                 {
@@ -1254,10 +1238,7 @@ impl AgentKernel {
                         "fresh submission lacks its exact resident reservation".into(),
                     ));
                 }
-                let mut resident = SessionRuntime::new(header, composition, 0, true);
-                resident.workspace_environment = workspace;
-                resident.pending_initial_controls = baseline;
-                resident.pending_baseline_resources = Some(resources);
+                let resident = SessionRuntime::fresh(prepared, baseline);
                 state.sessions.insert(session_id.clone(), resident);
             }
             SubmitSession::Resume(prepared) => {

@@ -66,19 +66,17 @@ impl AgentComposition for ClaimFixture {
     }
 }
 
-#[tokio::test]
-async fn claim_fact_page_keeps_captured_suffix_across_flush() {
+async fn session_fixture(name: &str) -> (AgentKernel, SessionHeader, AgentCompositionPin) {
     use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
-
     let kernel = AgentKernel::recover(
         Arc::new(rsi_agent_testkit::MemoryStore::new()),
         Arc::new(ClaimFixture),
     )
     .await
     .unwrap();
-    let executor = TurnExecution::register(&kernel, "captured-reader".into()).unwrap();
+    let id = SessionId::new(name).unwrap();
     let header = SessionHeader::new_local(
-        SessionId::new("captured-session").unwrap(),
+        id,
         1,
         "/workspace",
         AgentPresetId::new("test").unwrap(),
@@ -92,35 +90,49 @@ async fn claim_fact_page_keeps_captured_suffix_across_flush() {
         .unwrap(),
     )
     .unwrap();
-    let session_id = header.session_id().clone();
-    let turn_id = TurnId::new("captured-turn").unwrap();
     let pin = ClaimFixture
         .pin(header.agent_preset_id(), None)
         .await
         .unwrap();
-    let mut session = SessionRuntime::new(header.clone(), pin, 0, true);
-    let accepted = |seq, turn: &TurnId| {
-        Arc::new(
-            SessionFact::new(
-                seq,
-                seq,
-                SessionFactBody::TurnAccepted {
-                    reasoning_effort: None,
-                    turn_id: turn.clone(),
-                    text: "retained input".into(),
-                    model: None,
-                    sandbox: rsi_sandbox::SandboxMode::ReadOnly,
-                    require_approval: false,
-                },
-            )
-            .unwrap(),
+    (kernel, header, pin)
+}
+
+fn fresh_session(header: SessionHeader, pin: AgentCompositionPin) -> SessionRuntime {
+    let prepared = PreparedFreshSession::new(header, pin).unwrap();
+    let controls = lifecycle::initial_controls(&prepared).unwrap();
+    SessionRuntime::fresh(prepared, controls)
+}
+
+fn accepted_fact(seq: u64, turn: &TurnId) -> Arc<SessionFact> {
+    Arc::new(
+        SessionFact::new(
+            seq,
+            seq,
+            SessionFactBody::TurnAccepted {
+                reasoning_effort: None,
+                turn_id: turn.clone(),
+                text: "retained input".into(),
+                model: None,
+                sandbox: rsi_sandbox::SandboxMode::ReadOnly,
+                require_approval: false,
+            },
         )
-    };
+        .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn claim_fact_page_keeps_captured_suffix_across_flush() {
+    let (kernel, header, pin) = session_fixture("captured-session").await;
+    let executor = TurnExecution::register(&kernel, "captured-reader".into()).unwrap();
+    let session_id = header.session_id().clone();
+    let turn_id = TurnId::new("captured-turn").unwrap();
+    let mut session = fresh_session(header.clone(), pin);
     let deferred = TurnId::new("queued-turn").unwrap();
-    let fact = accepted(1, &turn_id);
+    let fact = accepted_fact(1, &turn_id);
     for (id, entry) in [
         (&turn_id, Arc::clone(&fact)),
-        (&deferred, accepted(2, &deferred)),
+        (&deferred, accepted_fact(2, &deferred)),
     ] {
         session
             .turns
@@ -200,7 +212,7 @@ async fn invalid_claim_quarantines_only_its_session_and_releases_its_prepared_la
         .pin(header.agent_preset_id(), None)
         .await
         .unwrap();
-    let mut session = SessionRuntime::new(header.clone(), pin, 1, false);
+    let mut session = SessionRuntime::new(header.clone(), pin, 1);
     let pool = Arc::new(Semaphore::new(1));
     let lane = Arc::new(TreeClaimLane {
         pool: pool.clone(),
@@ -243,7 +255,7 @@ async fn invalid_claim_quarantines_only_its_session_and_releases_its_prepared_la
         .pin(healthy_header.agent_preset_id(), None)
         .await
         .unwrap();
-    let mut healthy = SessionRuntime::new(healthy_header.clone(), healthy_pin, 1, false);
+    let mut healthy = SessionRuntime::new(healthy_header.clone(), healthy_pin, 1);
     healthy
         .turns
         .insert(turn_id.clone(), TurnControl::new(1, 1));
@@ -1056,58 +1068,15 @@ fn store_admission_refusals_are_capacity_and_retryable_human_waits() {
 }
 
 #[tokio::test(start_paused = true)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one paused-time refusal history verifies pending ownership, successful reset and independent escalation"
-)]
 async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
-    use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
-    let kernel = AgentKernel::recover(
-        Arc::new(rsi_agent_testkit::MemoryStore::new()),
-        Arc::new(ClaimFixture),
-    )
-    .await
-    .unwrap();
-    let header = SessionHeader::new_local(
-        SessionId::new("busy-flush").unwrap(),
-        1,
-        "/workspace",
-        AgentPresetId::new("test").unwrap(),
-        FrozenAgentSettings::new(
-            "test",
-            "system",
-            rsi_ai_protocol::ModelRef::new("test", "test").unwrap(),
-            rsi_sandbox::SandboxMode::ReadOnly,
-            false,
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let (kernel, header, pin) = session_fixture("busy-flush").await;
     let id = header.session_id().clone();
-    let pin = ClaimFixture
-        .pin(header.agent_preset_id(), None)
-        .await
-        .unwrap();
-    let mut session = SessionRuntime::new(header.clone(), pin, 0, true);
-    let mut fact = Arc::new(
-        SessionFact::new(
-            1,
-            1,
-            SessionFactBody::TurnAccepted {
-                reasoning_effort: None,
-                turn_id: TurnId::new("busy-turn").unwrap(),
-                text: "retained input".into(),
-                model: None,
-                sandbox: rsi_sandbox::SandboxMode::ReadOnly,
-                require_approval: false,
-            },
-        )
-        .unwrap(),
-    );
-    push_pending(&kernel.inner, &mut session, fact.clone()).unwrap();
+    let mut session = fresh_session(header, pin);
+    let first = accepted_fact(1, &TurnId::new("busy-turn").unwrap());
+    push_pending(&kernel.inner, &mut session, first).unwrap();
     session.retry_failures = MAXIMUM_CONSECUTIVE_FLUSH_FAILURES - 1;
     session.flush_inflight = true;
-    let mut bytes = session.pending_bytes;
+    let bytes = session.pending_bytes;
     lock_state(&kernel.inner)
         .sessions
         .insert(id.clone(), session);
@@ -1126,30 +1095,27 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
             .unwrap(),
     )
     .await;
-    {
+    let (fact, bytes) = {
         let mut state = lock_state(&kernel.inner);
         let session = state.sessions.get_mut(&id).unwrap();
+        assert!(session.creation.is_some());
         apply_committed_flush(
             session,
             AppendCommit { durable_seq: 1 },
             &kernel.inner.process_pending_bytes,
         );
 
+        assert!(session.creation.is_none());
         assert_eq!(session.retry_failures, 0);
         assert_eq!(
             kernel.inner.process_pending_bytes.load(Ordering::Acquire),
             0
         );
-        let mut body = fact.body().clone();
-        let SessionFactBody::TurnAccepted { turn_id, .. } = &mut body else {
-            unreachable!()
-        };
-        *turn_id = TurnId::new("busy-turn-2").unwrap();
-        fact = Arc::new(SessionFact::new(2, 2, body).unwrap());
+        let fact = accepted_fact(2, &TurnId::new("busy-turn-2").unwrap());
         push_pending(&kernel.inner, session, fact.clone()).unwrap();
-        bytes = session.pending_bytes;
         session.retry_failures = MAXIMUM_CONSECUTIVE_FLUSH_FAILURES - 1;
-    }
+        (fact, session.pending_bytes)
+    };
     kernel.complete_flush(&id, Err(StoreError::ValidationBusy));
     tokio::time::advance(Duration::from_secs(1)).await;
     kernel.complete_flush(&id, Err(StoreError::ReadCapacity));
@@ -1275,30 +1241,8 @@ async fn live_issuance_still_requires_current_registration_acceptance_and_header
 async fn claimed_model_with_output(
     output: Option<rsi_agent_session_protocol::InitialOutputContract>,
 ) -> (AgentKernel, TurnClaim, EffectId) {
-    use rsi_agent_session_protocol::{
-        AgentPresetId, FrozenAgentSettings, ModelEventPurpose, StepId,
-    };
-    let kernel = AgentKernel::recover(
-        Arc::new(rsi_agent_testkit::MemoryStore::new()),
-        Arc::new(ClaimFixture),
-    )
-    .await
-    .unwrap();
-    let header = SessionHeader::new_local(
-        SessionId::new("live-fence-session").unwrap(),
-        1,
-        "/workspace",
-        AgentPresetId::new("test").unwrap(),
-        FrozenAgentSettings::new(
-            "test",
-            "system",
-            rsi_ai_protocol::ModelRef::new("test", "test").unwrap(),
-            rsi_sandbox::SandboxMode::ReadOnly,
-            false,
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    use rsi_agent_session_protocol::{ModelEventPurpose, StepId};
+    let (kernel, header, pin) = session_fixture("live-fence-session").await;
     let header = header.with_initial_output(output).unwrap();
     let session_id = header.session_id().clone();
     let turn_id = TurnId::new("turn-live").unwrap();
@@ -1307,10 +1251,6 @@ async fn claimed_model_with_output(
     let executor_id = "exec-live";
     let registration_id = 1_u64;
     let claim_id = 7_u64;
-    let pin = ClaimFixture
-        .pin(header.agent_preset_id(), None)
-        .await
-        .unwrap();
     let header = Arc::new(header);
     let claim = kernel.inner.claim_issuer.issue(
         executor_id.into(),
@@ -1350,12 +1290,128 @@ async fn claimed_model_with_output(
     {
         let mut state = lock_state(&kernel.inner);
         state.executors.insert(executor_id.into(), registration_id);
-        let mut session = SessionRuntime::new(Arc::clone(&header), pin, 1, false);
+        let mut session = SessionRuntime::new(Arc::clone(&header), pin, 1);
         session.turns.insert(turn_id, turn);
         state.sessions.insert(session_id, session);
     }
 
     (kernel, claim, effect_id)
+}
+
+#[tokio::test]
+async fn write_behind_stops_at_the_first_terminal_and_before_the_next_overflow() {
+    let (kernel, header, pin) = session_fixture("write-behind").await;
+    let id = header.session_id().clone();
+    let mut session = fresh_session(header, pin);
+    let turn_id = TurnId::new("first").unwrap();
+    let first = accepted_fact(1, &turn_id);
+    let terminal = SessionFact::new(
+        2,
+        2,
+        SessionFactBody::TurnTerminal {
+            turn_id,
+            outcome: TurnOutcome::Completed,
+            result: None,
+        },
+    )
+    .unwrap();
+    for fact in [
+        first,
+        Arc::new(terminal),
+        accepted_fact(3, &TurnId::new("next").unwrap()),
+    ] {
+        push_pending(&kernel.inner, &mut session, fact).unwrap();
+    }
+    let first = AgentKernel::prepare_flush_batch(&id, &mut session).unwrap();
+    assert_eq!(first.batch.facts.len(), 2);
+    assert!(is_terminal_fact(&first.batch.facts[1]));
+    assert!(first.batch.header.is_some());
+    assert_eq!(first.baseline.len(), 1);
+    apply_committed_flush(
+        &mut session,
+        AppendCommit { durable_seq: 2 },
+        &kernel.inner.process_pending_bytes,
+    );
+    session.flush_inflight = false;
+    for seq in 4..=MAXIMUM_STORE_BATCH_FACTS as u64 + 3 {
+        let fact = accepted_fact(seq, &TurnId::new(format!("turn-{seq}")).unwrap());
+        push_pending(&kernel.inner, &mut session, fact).unwrap();
+    }
+    #[cfg(feature = "parity-counters")]
+    let start = rsi_counters::snapshot(false);
+    let full = AgentKernel::prepare_flush_batch(&id, &mut session).unwrap();
+    assert!(full.batch.header.is_none() && full.baseline.is_empty());
+    assert_eq!(full.batch.facts.len(), MAXIMUM_STORE_BATCH_FACTS);
+    #[cfg(feature = "parity-counters")]
+    {
+        let budget = rsi_counters::Category::Budgets as usize;
+        // A concurrent test can add observations. The refused Fact still counts.
+        assert!(
+            rsi_counters::snapshot(false)[budget] - start[budget]
+                > MAXIMUM_STORE_BATCH_FACTS as u64
+        );
+    }
+}
+
+#[tokio::test]
+async fn fact_only_flush_publishes_the_resident_receipt_before_history_wakes() {
+    use std::task::{Context, Wake, Waker};
+    struct Reader<F> {
+        sample: F,
+        seen: AtomicU64,
+    }
+    impl<F: Fn() -> u64 + Send + Sync> Wake for Reader<F> {
+        fn wake(self: Arc<Self>) {
+            self.seen.store((self.sample)(), Ordering::Relaxed);
+        }
+    }
+    fn sample_at_wake<F: Fn() -> u64 + Send + Sync + 'static>(
+        changed: std::pin::Pin<&mut impl Future>,
+        sample: F,
+    ) -> Arc<Reader<F>> {
+        let reader = Arc::new(Reader {
+            sample,
+            seen: AtomicU64::new(0),
+        });
+        let waker = Waker::from(reader.clone());
+        assert!(changed.poll(&mut Context::from_waker(&waker)).is_pending());
+        reader
+    }
+
+    let (kernel, header, pin) = session_fixture("history").await;
+    let id = header.session_id().clone();
+    let workers = kernel.start_workers();
+    let turn = TurnId::new("running").unwrap();
+    kernel
+        .submit(SubmitTurn {
+            session: SubmitSession::Fresh(PreparedFreshSession::new(header, pin).unwrap()),
+            turn_id: turn.clone(),
+            text: "work".into(),
+            model: None,
+            sandbox: None,
+            reasoning_effort: None,
+        })
+        .await
+        .unwrap();
+    let status = lock_state(&kernel.inner).sessions[&id]
+        .flush_status
+        .subscribe();
+    let revision = kernel.inner.session_changes.revision().unwrap();
+    let mut waiter = status.clone();
+    let mut receipt = std::pin::pin!(waiter.changed());
+    let activity = sample_at_wake(receipt.as_mut(), {
+        let kernel = kernel.clone();
+        move || kernel.inner.session_changes.revision().unwrap()
+    });
+    let mut history = kernel.inner.session_changes.session(&id);
+    let mut changed = std::pin::pin!(history.changed());
+    let reader = sample_at_wake(changed.as_mut(), move || status.borrow().durable_seq);
+    assert!(kernel.cancel(&id, &turn, None).await.unwrap().accepted);
+    receipt.await.unwrap();
+    changed.await;
+    assert_eq!(activity.seen.load(Ordering::Relaxed), revision + 1);
+    assert_eq!(reader.seen.load(Ordering::Relaxed), 2);
+    kernel.shutdown(workers).await.unwrap();
 }
 
 #[tokio::test]

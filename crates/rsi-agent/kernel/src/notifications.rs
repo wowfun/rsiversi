@@ -73,11 +73,19 @@ impl SessionWatchHub {
     }
 
     fn publish(&self, update: impl FnOnce(&Watchers)) {
+        self.invalidate_activity();
+        self.notify(update);
+    }
+
+    fn invalidate_activity(&self) {
         let _exhausted = self
             .revision
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 value.checked_add(1)
             });
+    }
+
+    fn notify(&self, update: impl FnOnce(&Watchers)) {
         let channels = self.channels();
         if channels.is_empty() {
             return;
@@ -134,10 +142,6 @@ impl SessionWatchHub {
                 sender.send_modify(|head| *head = None);
             }
         });
-    }
-
-    pub(super) fn created_in_tree(&self, root: &SessionId) {
-        self.publish(|channels| wake(channels, &WatchKey::TreeMembership(root.clone())));
     }
 }
 
@@ -200,6 +204,16 @@ impl Drop for SessionWatch {
         {
             hub.remove(&self.key);
         }
+    }
+}
+
+impl AgentKernel {
+    pub(super) fn publish_fact_receipt(&self, id: &SessionId, receipt: AppendCommit) {
+        let hub = &self.inner.session_changes;
+        // A durability waiter may read Activity immediately upon waking.
+        hub.invalidate_activity();
+        self.complete_flush(id, Ok(receipt));
+        hub.notify(|channels| advance(channels, id, receipt.durable_seq, 0));
     }
 }
 
@@ -389,7 +403,20 @@ pub(super) fn correlate_terminal_boundaries(
     Ok(())
 }
 
-pub(super) fn terminal_boundary_record(
+/// Only a nearly full batch needs to size a boundary before the control cursor is known.
+pub(super) fn terminal_boundary_fits(bytes: usize, terminal: &SessionFact) -> bool {
+    if bytes <= MAXIMUM_STORE_BATCH_BYTES - MAXIMUM_SESSION_FACT_BYTES {
+        return true;
+    }
+    rsi_counters::observe!(Counting);
+    bytes
+        + terminal_boundary_record(u64::MAX, terminal)
+            .expect("bounded typed terminal identity fits its control envelope")
+            .encoded_len()
+        <= MAXIMUM_STORE_BATCH_BYTES
+}
+
+fn terminal_boundary_record(
     seq: u64,
     terminal: &SessionFact,
 ) -> rsi_agent_session_protocol::Result<AgentControlRecord> {
@@ -414,6 +441,25 @@ pub(super) fn terminal_boundary_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_boundary_admits_the_exact_remaining_space() {
+        let terminal = SessionFact::new(
+            u64::MAX,
+            u64::MAX,
+            SessionFactBody::TurnTerminal {
+                turn_id: TurnId::new("bounded").unwrap(),
+                outcome: TurnOutcome::Completed,
+                result: None,
+            },
+        )
+        .unwrap();
+        let marker = terminal_boundary_record(u64::MAX, &terminal).unwrap();
+        let used = MAXIMUM_STORE_BATCH_BYTES - marker.encoded_len();
+        assert!(terminal_boundary_fits(0, &terminal));
+        assert!(terminal_boundary_fits(used, &terminal));
+        assert!(!terminal_boundary_fits(used + 1, &terminal));
+    }
 
     #[test]
     fn activity_revision_needs_no_observers_and_exhaustion_disables_caching() {
@@ -468,7 +514,7 @@ mod tests {
         session.changed().await;
         session.mark_seen();
         assert!(!session.receiver.as_ref().unwrap().has_changed().unwrap());
-        hub.created_in_tree(&first);
+        hub.committed(&[], Some(first), BTreeSet::new());
         tree.changed().await;
         assert!(!session.receiver.as_ref().unwrap().has_changed().unwrap());
         drop(session);

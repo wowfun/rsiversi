@@ -431,7 +431,7 @@ impl AgentKernel {
                 session.admission_reservations == 0
                     && session.turns.is_empty()
                     && session.pending.is_empty()
-                    && !session.header_pending
+                    && session.creation.is_none()
                     && !session.flush_inflight,
             )
         };

@@ -159,9 +159,8 @@ pub(super) fn reserve(
                 || state.controlled_work.busy(id)
                 || state.queued.iter().any(|(session, _)| session == id)
                 || state.sessions.get(id).is_some_and(|session| {
-                    session.header_pending
+                    session.creation.is_some()
                         || !session.pending.is_empty()
-                        || !session.pending_initial_controls.is_empty()
                         || session.flush_inflight
                         || session.permanent_flush_error.is_some()
                         || session.admission_reservations != 0
