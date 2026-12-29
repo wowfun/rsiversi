@@ -24437,12 +24437,28 @@ async function checkTrajectoryInspection(context, origin, locale) {
     assert.equal(await timeline.getAttribute("aria-valuenow"), "243", "still on the answer after hiding a call");
     await action("subcalls").click();
     assert.equal(await timeline.getAttribute("aria-valuenow"), "244");
-    await action("calls").click();
-    await call.locator(".rsi-tool-result[open]").waitFor();
-    await action("calls").click();
+    const search = page.locator('.rsi-trajectory-toolbar input');
+    const calls = action("calls");
+    const result = call.locator(".rsi-tool-result");
+    const glyph = calls.locator(".rsi-trajectory-action-icon");
+    for (const opened of [true, false]) {
+      await calls.click();
+      assert.equal(await result.evaluate(el => el.open), opened);
+      if (opened) await result.locator(":scope > summary").click();
+      else await result.locator(":scope > summary").press("Enter");
+      assert.equal(await result.evaluate(el => el.open), !opened);
+      await search.fill("forty-two");
+      assert.equal(await call.count(), 0);
+      await search.fill("run_code");
+      assert.equal(await result.evaluate(el => el.open), !opened,
+        "a restored disclosure keeps the individual choice after the bulk action");
+      assert.equal(await glyph.textContent(), opened ? "⊟" : "⊞");
+      await search.fill("");
+      await timeline.press("End");
+      assert.equal(await result.evaluate(el => el.open), !opened);
+    }
     await action("turns").click();
     assert.equal(await call.count(),0,"hidden grouped call");
-    const search = page.locator('.rsi-trajectory-toolbar input');
     await timeline.press("=");
     await search.fill("run_code");
     await call.waitFor();
@@ -24488,6 +24504,15 @@ async function checkTrajectoryInspection(context, origin, locale) {
     assert.equal(await search.inputValue(),"");
     assert.equal(await action("duration").getAttribute("aria-pressed"),"true");
     assert.equal(await action("wrap").getAttribute("aria-pressed"),"true");
+    await timeline.press("End");
+    assert(await result.evaluate(el => el.open), "the override survives the virtual window and Chat");
+    await timeline.press("Home");
+    await table.locator('[data-entry-id=u0]').waitFor();
+    assert.equal(await call.count(), 0);
+    await calls.press("Enter");
+    await calls.press("Enter");
+    await timeline.press("End");
+    assert.equal(await result.evaluate(el => el.open), false, "Calls resets offscreen choices");
   } finally { await page.close(); }
 }
 

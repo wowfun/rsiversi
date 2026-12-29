@@ -379,18 +379,22 @@ export function createTrajectoryView(
     if (actionGlyph) {
       actionGlyph.className = "rsi-trajectory-action-icon";
       actionGlyph.setAttribute("aria-hidden", "true");
-      actionGlyph.textContent = "⊟";
       button.append(actionGlyph, t("trajectory." + id));
     } else {
       button.append(icon(doc, id === "duration" ? "clock" : "keyboard"), t("trajectory." + id));
     }
-    button.setAttribute("aria-pressed","false");
-    button.title = t("trajectory." + off);
+    function reflect(pressed:boolean) {
+      button.setAttribute("aria-pressed",String(pressed));
+      if (actionGlyph) {
+        const expand = id === "calls" ? !pressed : pressed;
+        actionGlyph.textContent = expand ? "⊞" : "⊟";
+      }
+      button.title = t("trajectory." + (pressed ? on : off));
+    }
+    reflect(false);
     button.onclick = () => {
       const pressed = button.getAttribute("aria-pressed") !== "true";
-      button.setAttribute("aria-pressed",String(pressed));
-      if (actionGlyph) actionGlyph.textContent = pressed ? "⊞" : "⊟";
-      button.title = t("trajectory." + (pressed ? on : off));
+      reflect(pressed);
       change(pressed);
     };
     toolbar.append(button);
@@ -398,7 +402,8 @@ export function createTrajectoryView(
   let duration = false;
   let collapsed = false;
   let subcallsHidden = false;
-  let calls: boolean | undefined;
+  let callsOpen = false;
+  let callOverrides: WeakSet<Entry> | undefined;
   const mounted = new Map<HTMLElement,LedgerRow>();
   const expanded = new WeakSet<Entry>();
   let active:LedgerRow | undefined;
@@ -428,8 +433,9 @@ export function createTrajectoryView(
   });
   toggle("turns","group","ungroup",value => { collapsed = value; refresh(); });
   toggle("calls","openCalls","closeCalls",value => {
-    calls = value;
-    for (const row of mounted.values()) row.setToolOpen(value);
+    callsOpen = value;
+    callOverrides = undefined;
+    for (const row of mounted.values()) if (row.tool) row.tool.open = value;
   });
   toggle("subcalls","hideSubcalls","showSubcalls",value => { subcallsHidden = value; refresh(); });
   toggle("wrap","wrap","nowrap",value => {
@@ -520,7 +526,7 @@ export function createTrajectoryView(
       }
       const view = createRow(doc, entry, inherited, controller, present, summarize, expanded, inspect);
       view.update(data);
-      if (calls !== undefined) view.setToolOpen(calls);
+      if (view.tool && (callOverrides?.delete(entry) ? !callsOpen : callsOpen)) view.tool.open = true;
       mounted.set(view.article,view);
       return view.article;
     },
@@ -528,6 +534,8 @@ export function createTrajectoryView(
       const row = mounted.get(el);
       if (!row) return;
       if (active === row) inspect(row);
+      // A mounted disclosure owns its state. Only carry exceptions while offscreen.
+      if (row.tool && row.tool.open !== callsOpen) (callOverrides ??= new WeakSet()).add(row.entry);
       row.dispose();
       mounted.delete(el);
     },
@@ -712,7 +720,7 @@ interface LedgerRow {
   updateStream(refreshPreview:boolean):void;
   open():void;
   close():void;
-  setToolOpen(open:boolean):void;
+  readonly tool:HTMLDetailsElement|undefined;
   dispose():void;
 }
 
@@ -756,7 +764,6 @@ function createRow(
   let preview:HTMLElement|undefined;
   if (entry.role === "tool") {
     content = present(main,entry,inherited);
-    if (content.tool && expanded.has(entry)) content.tool.open = true;
   } else {
     toggle = doc.createElement("button");
     toggle.className = "rsi-record-toggle";
@@ -855,14 +862,8 @@ function createRow(
       inspectButton?.removeAttribute("aria-controls");
       inspectButton?.setAttribute("aria-expanded","false");
     },
-    setToolOpen(open) {
-      if (content?.tool) content.tool.open = open;
-    },
+    tool:content?.tool,
     dispose() {
-      if (content?.tool) {
-        if (content.tool.open) expanded.add(entry);
-        else expanded.delete(entry);
-      }
       content?.dispose();
     },
   };

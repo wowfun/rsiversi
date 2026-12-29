@@ -1229,8 +1229,11 @@ Trajectory can filter the loaded records by message text, reasoning, tool name
 or textual tool output. Filtering is local to the open view. The list receives
 only matches in their original order, including new live records and earlier
 pages. Filtering out an open tool releases its mounted output. Clearing the
-query restores the rows and their disclosure state. Leaving Trajectory clears
-the query.
+query restores the rows and their disclosure state. The Calls action
+expands or collapses Tool results, including results outside the visible
+window. Its plus or minus glyph and tooltip describe the next action.
+Individual overrides survive filtering, scrolling and a switch to Chat
+until the next Calls action. Leaving Trajectory clears the query.
 Trajectory includes each recorded language request, even a Tool-only
 reply, retry or compaction. A request split across pages occupies one row.
 Opening its details reads the recorded configuration, system prompt or Tool
