@@ -1974,6 +1974,7 @@ Saved title updates and archived results belong to the search. They leave
 the active directory, including its draft and live activity state, untouched.
 When saved results confirm a visible row, keep its masked title, workspace
 hint and controls in place. Apply changed fields to the same button.
+Replace a changed title and its highlights in a single update.
 Keep the archive action and its accessible name aligned with the current
 label and restore permission.
 Use the first match’s current Navigation label for the entire group.
@@ -1985,6 +1986,9 @@ the current query and the directory when reopened.
 When a message matches a visible title, show the excerpt in the same row.
 Give the title the full row width until a disclosure is present. Leave
 space for it once, keeping the title and disclosure targets separate.
+Keep the masked title on one line, ellipsized when clipped, with or
+without highlights. The full masked name remains available to assistive
+technology. A message excerpt replaces the workspace hint below the title.
 Moving focus from the field or between a result, its disclosure and the
 continuation action keeps the full target visible above the archive filter,
 including when the viewport shortens with the shortcuts still visible.
@@ -2008,8 +2012,10 @@ excerpt under its title. If the complete, unmasked excerpt repeats the displayed
 title exactly, let the title stand for that hit and show the first different
 excerpt instead. Keep all other hits in one disclosure in result order,
 including the repeated hit when a different one takes its place. Label
-the disclosure with the number of additional hits across pages. Render
-unseen matches when the disclosure opens, retaining the full preview
+the disclosure with the number of additional hits across pages. Publish
+the count and accessible name together after each consecutive group of
+hits for the same conversation in a History frame. Render unseen matches
+when the disclosure opens, retaining the full preview
 for credential masking. Later hits join the list in order while it is open.
 Conceal revealed credentials when an excerpt leaves the results, including
 excerpts attached to a title. Opening an external original replaces the

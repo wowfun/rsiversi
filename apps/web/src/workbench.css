@@ -4565,6 +4565,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   padding-inline-start: 9px;
 }
 .rsi-search-result-row[aria-description]::after {
+  margin-block-start: 2px;
   content: attr(aria-description);
   content: attr(aria-description) / "";
   display: block;
@@ -10769,13 +10770,18 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   flex: none;
   height: 100cqh;
 }
-.rsi-history-results button.rsi-search-result-row,
+.rsi-history-results button.rsi-search-result-row {
+  display: block;
+  align-content: start;
+}
 .rsi-history-results [data-history="messages"] > div {
+  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
   gap: 2px;
+}
+.rsi-history-results button.rsi-search-result-row,
+.rsi-history-results [data-history="messages"] > div {
   width: 100%;
   min-height: 48px;
   padding: 6px 9px 6px 31px;
@@ -10878,13 +10884,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   text-underline-offset: -.92em;
 }
 /* Both title marks and workspace hints may disappear while the button is pressed. */
-.rsi-history-results button[data-session-id] > span,
+.rsi-history-results button[data-session-id] > mark,
 .rsi-history-results .rsi-search-result-row::after { pointer-events: none; }
-.rsi-history-results .rsi-search-result-row > span {
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-}
 @keyframes rsi-search-pulse {
   0%, 100% { opacity: .95; }
   50% { opacity: .45; }
@@ -10931,7 +10932,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-history-results p[role="status"] { margin: 6px 8px; color: var(--rsi-text-muted); font-size: 13px; }
 .rsi-history-results p[role="status"]:empty { margin: 0; }
 .rsi-history-results footer button { color: var(--rsi-accent-ink); font-size: 13px; }
-.rsi-history-results [data-history="messages"] > div { position: relative; }
 .rsi-history-results [data-history="messages"] details:not([open]) { margin-top: -2px; }
 .rsi-history-results [data-history="messages"] details summary {
   position: absolute;

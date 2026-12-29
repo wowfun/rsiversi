@@ -1662,7 +1662,7 @@ test("history promotes the same focused title button and never leaves a duplicat
   }
 });
 
-test("history uses the first distinct excerpt and keeps title repeats in the match count across pages", () => {
+test("history uses the first distinct excerpt and keeps title repeats in the match count across pages", t => {
   const {doc, win} = createFakeEnv();
   const previous = globalThis.window;
   globalThis.window = win;
@@ -1699,12 +1699,19 @@ test("history uses the first distinct excerpt and keeps title repeats in the mat
     body.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0},next:{after:"two"}});
     search.element.querySelector("footer").querySelector("button").click();
     button.focus();
-    body.onItem({type:"matches", labels:{}, matches:[hit("Find this in the answer"), hit("Find the next one")]});
-    assert.ok(doc.activeElement === button);
-    assert.deepEqual(visible(), ["Find this in the answer"]);
-    assert.equal(row.querySelector("summary").textContent, "+3");
     const extra = row.querySelector("details");
     const summary = extra.querySelector("summary");
+    const counts = t.mock.setter(summary, "textContent");
+    const names = t.mock.method(summary, "setAttribute");
+    body.onItem({type:"matches", labels:{}, matches:[
+      hit("Find this in the answer"), hit("Find the next one"), hit("Find a different conversation","two"),
+    ]});
+    assert.ok(doc.activeElement === button);
+    assert.deepEqual(visible(), ["Find this in the answer"]);
+    assert.equal(summary.textContent, "+3");
+    assert.equal(counts.mock.callCount(), 1);
+    assert.equal(names.mock.callCount(), 1);
+    assert.equal(masked.querySelector("summary").textContent, "+1");
     const remaining = () => [...extra.querySelectorAll("p")].map(el => el.textContent);
     assert.match(summary.getAttribute("aria-label"), /3/);
     assert.deepEqual(remaining(), [title], "only the original hit has already been rendered");

@@ -27,7 +27,7 @@ type SearchFrame =
   | { type: "done"; progress: Coverage; next: object | null }
   | { type: "stale"; reason: string };
 
-function mark(host: HTMLElement, text: string, ranges: readonly Highlight[], offset = 0) {
+function mark(host: HTMLElement | DocumentFragment, text: string, ranges: readonly Highlight[], offset = 0) {
   let cursor = 0;
   for (const range of ranges) {
     const start = Math.max(cursor, range.start - offset);
@@ -62,7 +62,7 @@ function markTitle(button: HTMLButtonElement, title: string, terms: readonly str
     button.textContent = title;
     return;
   }
-  const label = button.ownerDocument.createElement("span");
+  const label = button.ownerDocument.createDocumentFragment();
   mark(label, title, ranges);
   button.replaceChildren(label);
 }
@@ -199,7 +199,7 @@ export function createHistorySearch(
   let stopStream: (() => void) | undefined;
   let trigger: (() => void) | undefined;
   // The stream labels each Session once. Remember excluded groups across later frames.
-  type Group = { row: HTMLElement; append?: (match: Match) => void };
+  type Group = { row: HTMLElement; append?: ReturnType<typeof additionalMatches> };
   const rows = new Map<string, Group | null>();
   let canRestore = false;
   const recentRows = new Map<string, HTMLButtonElement>();
@@ -325,7 +325,7 @@ export function createHistorySearch(
       for (const [text, spans] of pending) details.append(renderExcerpt(text, spans));
       pending = undefined;
     });
-    return ({hit, highlights}: Match) => {
+    return ({hit, highlights}: Match, lastInGroup: boolean) => {
       if (first.hidden && first.textContent !== hit.preview) {
         // Keep the original hit first when a later page supplies distinct context.
         first.hidden = false;
@@ -337,6 +337,7 @@ export function createHistorySearch(
         // Opening queues a toggle event. Preserve arrival order until it runs.
         (pending ??= []).push([hit.preview, highlights]);
       }
+      if (!lastInGroup) return;
       const count = details.childElementCount - 1 + (pending?.length ?? 0);
       summary.textContent = "+" + count;
       summary.setAttribute("aria-label", summary.title + " · " + count);
@@ -600,13 +601,14 @@ export function createHistorySearch(
       failure(signal, error);
       finish();
     }
-    function add(match: Match, labels: MatchLabels) {
+    function add(match: Match, labels: MatchLabels, next?: Match) {
       const {id, kind} = match.scope.conversation;
       const existing = kind === "native" ? rows.get(id) : undefined;
       if (existing === null) return;
       if (existing) {
         existing.append ??= additionalMatches(existing.row);
-        existing.append(match);
+        const following = next?.scope.conversation;
+        existing.append(match, following?.kind !== "native" || following.id !== id);
         return;
       }
       let row: HTMLElement;
@@ -666,7 +668,8 @@ export function createHistorySearch(
         onItem(frame) {
           if (signal.aborted || complete) return;
           if (frame.type === "matches") {
-            for (const match of frame.matches) add(match, frame.labels);
+            const {matches, labels} = frame;
+            for (let i = 0; i < matches.length; ++i) add(matches[i]!, labels, matches[i + 1]);
             return;
           }
           if (frame.type === "stale") {

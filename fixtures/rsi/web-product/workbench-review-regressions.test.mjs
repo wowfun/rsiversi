@@ -9579,8 +9579,16 @@ async function checkMaskedSessionTitle(context, origin, locale) {
     async function searchTitle() {
       await page.locator('[data-action="search-history"]:visible').first().click();
       assert.ok((await recent.innerText()).includes(masked));
+      const clipped = () => recent.evaluate(el => {
+        const style = getComputedStyle(el);
+        // An anonymous flex item clips the text before the button can draw an ellipsis.
+        return el.scrollWidth > el.clientWidth && style.display === "block" &&
+          style.whiteSpace === "nowrap" && style.textOverflow === "ellipsis";
+      });
+      assert(await clipped(), "the initial masked title needs a visible ellipsis");
       await search.getByRole("searchbox").fill("History details");
       await page.waitForFunction(() => Boolean(window.__E2E__.releaseMessages));
+      assert(await clipped(), "highlighting keeps the same clipping boundary");
     }
     // Press each line while the title and the workspace hint are replaced.
     for (const line of [16, 36]) {
