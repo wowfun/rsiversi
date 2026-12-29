@@ -1597,7 +1597,9 @@ expose their selected state to assistive technology.
 First hover, keyboard focus or activation reads that answer's saved rating.
 The two controls share that read and show the selected thumb filled.
 A matching click retracts the current version directly, including on a cold row.
-A different rating opens the form. The operator can submit a rating alone
+A different rating opens the form. A late read can update the saved
+rating on a hidden answer, but it must not open a dialog from a hidden
+pane or over a newer form. The operator can submit a rating alone
 or include a category and an optional note. Only the observed version and
 rating stay with an interacted answer in memory. Changes leave transcript
 entries and their focus intact.

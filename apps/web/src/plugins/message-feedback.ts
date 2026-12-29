@@ -67,10 +67,12 @@ export function messageFeedbackActions(
     button.setAttribute("aria-busy","true");
     const current = () => button.isConnected && !editor.signal.aborted;
     try {
-      await ensure();
+      const pending = ensure();
+      if (pending) await pending;
       if (!current()) return;
       const head = editor.current();
       if (head?.rating !== rating) {
+        if (pending && (!button.checkVisibility() || button.ownerDocument.querySelector("dialog:modal"))) return;
         openFeedback(root,controller,button,{editor,paint,rating});
         return;
       }

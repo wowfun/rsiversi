@@ -2834,6 +2834,7 @@ const mockMux = {
     }
     if (path.endsWith("/session/message-feedback/1/read")) {
       window.__E2E__.feedbackReads = (window.__E2E__.feedbackReads ?? 0) + 1;
+      if (window.__E2E__.pauseRating) await new Promise(resolve => { window.__E2E__.finishRating = resolve; });
       return { target:req.target, body: window.__E2E__.feedback ?? null };
     }
     if (path.endsWith("/session/change-message-feedback/1/mutation")) {
@@ -3680,6 +3681,7 @@ Object.assign(window.__E2E__, {
     await checkSideRootQuestion(context,serverOrigin,locale);
     await checkReopenChildSplit(context, serverOrigin, locale);
     await checkSideMeterVisibility(context, serverOrigin);
+    await checkSideFeedback(context, serverOrigin);
     await checkSideProcess(context, serverOrigin, locale);
     await checkPausedSideChat(context, serverOrigin);
     await checkActivityDetails(context, serverOrigin, locale);
@@ -26175,6 +26177,47 @@ async function checkSideMeterVisibility(context, origin) {
     assert(await history.evaluate(el => el === document.activeElement), "Earlier moves focus to the history");
     await page.keyboard.press("PageUp");
     await page.waitForFunction(y => document.activeElement.scrollTop < y, top);
+  } finally { await page.close(); }
+}
+
+async function checkSideFeedback(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await openWorkbench(page,origin);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.pauseRating = true;
+      env.app.dock.openChatTab({id:"paged-fixture",title:"History"});
+      env.app.dock.openChatTab({id:"usage-fixture",title:"Answers"},{split:true});
+    });
+    const pane = page.locator('[data-sidebar-chat="usage-fixture"]');
+    const first = pane.locator('[data-message-action="thumb-up"]').first();
+    const last = pane.locator('[data-message-action="thumb-down"]').last();
+    const dialog = pane.locator("dialog.rsi-feedback:modal");
+    const toggle = () => page.evaluate(() => window.__E2E__.app.dock.toggleSplit());
+    const finish = async () => {
+      await page.evaluate(() => window.__E2E__.finishRating());
+      await pane.locator("[data-message-action][aria-busy]").waitFor({state:"detached"});
+    };
+    await first.press("Enter");
+    await toggle();
+    await pane.waitFor({state:"hidden"});
+    await finish();
+    assert.equal(await dialog.count(),0,"a hidden answer cannot block the workbench with an invisible modal");
+
+    await toggle();
+    await last.press("Enter");
+    await first.press("Enter");
+    const note = dialog.locator("textarea");
+    await note.fill("Keep my review");
+    await finish();
+    assert.equal(await dialog.count(),1,"a pending answer cannot open another form over the current review");
+    assert.equal(await note.inputValue(),"Keep my review");
+    assert.equal(await page.evaluate(() => window.__E2E__.feedbackReads),2);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"detached"});
+    assert(await first.evaluate(el => document.activeElement === el));
   } finally { await page.close(); }
 }
 
