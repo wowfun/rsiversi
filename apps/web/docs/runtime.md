@@ -441,6 +441,10 @@ and caret across the draft, chip decorations and suggestions. Only text
 containing mention markers needs decoration. Plain edits without an active
 trigger need no suggestion task. A command, staged session or selected quote
 adds no characters to the editable body. The editor adds no durable state.
+The mounted editor owns text undo and redo across the browser's atomic
+chip replacements. Each step keeps the removed text and the offset and
+length of the inserted span. Replaying it creates the opposite step.
+Replacing the draft discards both stacks even when the same text recurs.
 
 While the slash or unquoted mention menu is open, the composer reads
 `rsi.workspace-skills` with one `session/resource/1/read` List request

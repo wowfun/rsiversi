@@ -2145,6 +2145,17 @@ and skill chips preserve the written spelling, punctuation and line breaks.
 The browser owns preedit, including its marked text and selection. During
 composition only the live text changes. Keep existing chips anchored and
 defer new decoration, completion and submitting until composition ends.
+A committed candidate replaces the selection held at composition start,
+including a selection on the last line.
+
+Undo and redo affect the active draft's text. Consecutive typing or
+deletion at the same caret groups while keys are at most one second
+apart. A committed IME candidate, cut, paste, mention edit, file drop
+or recalled prompt takes one step. A new edit discards redo. Switching drafts,
+submitting or restoring a draft clears its undo and redo steps.
+Cut copies and removes exactly the selected text, including line breaks.
+Plain text pastes at the caret or replaces the selection.
+An empty final line remains editable after removing its contents.
 
 Completion reads the unfinished token at the caret. The first
 `@` or `/` at the start of a word or immediately after an
@@ -2202,7 +2213,11 @@ A removable chip represents each occurrence in place. An unquoted
 `@` token is a path when it includes a dot or slash. Selecting a file
 with neither character quotes its name. The remove button edits only
 that occurrence, including any quotes and one adjacent separator.
-Other mentions, punctuation, indentation and line breaks stay in place.
+Adding, completing or removing a mention preserves the other chips
+and their mounted icons. Punctuation, indentation and line breaks
+stay in place.
+Backspace and Delete remove an adjacent chip as a unit. Typing over
+a selection replaces the selected text, including any chips in it.
 Focus returns to the editor.
 Dragging external files over a conversation shows a full-window drop target
 and the per-file limit. File drops outside an active composer or into an

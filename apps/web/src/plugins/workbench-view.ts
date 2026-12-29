@@ -830,7 +830,6 @@ export function mountWorkbenchApp(
   });
 
   let recalledSeq: number | undefined;
-  let replacingPrompt = false;
   let submittingCommand: CommandClaim | undefined;
   let commandView: {outlet?:SlotOutletController} | undefined;
   function clearCommandView() {
@@ -889,9 +888,8 @@ export function mountWorkbenchApp(
       }
     });
   }
-  function edited(edit = promptInput.readEdit()) {
+  function edited(edit = promptInput.readEdit(), state = controller.store.getSnapshot()) {
     recalledSeq = undefined;
-    const state = controller.store.getSnapshot();
     state.draft.text = edit.text;
     updateComposer(state);
     return edit;
@@ -1205,7 +1203,7 @@ export function mountWorkbenchApp(
     if (!mentions.length) return;
     const cur = promptInput.value;
     const prefix = cur && !/\s$/.test(cur) ? " " : "";
-    promptInput.value = `${cur}${prefix}${mentions.join(" ")} `;
+    promptInput.setRangeText(`${prefix}${mentions.join(" ")} `, cur.length, cur.length);
     promptInput.dispatchEvent(new Event("input", { bubbles: true }));
     promptInput.focus();
   };
@@ -1291,18 +1289,32 @@ export function mountWorkbenchApp(
       void controller.attachFile(new File([img.bytes], "clipboard.png", {type: img.mediaType}));
     }).catch(() => {});
   });
+  function commitInput(event:InputEvent|CompositionEvent) {
+    const state = controller.store.getSnapshot();
+    return edited(promptInput.readInput(state.draft.text,event),state);
+  }
+  function replayDraft(redo:boolean, nativeChange=false) {
+    const state = controller.store.getSnapshot();
+    const edit = promptInput.replay(state.draft.text,redo,nativeChange);
+    if (!edit) return;
+    suggestions.close();
+    edited(edit,state);
+  }
+  promptInput.addEventListener("beforeinput", event => {
+    if (event.cancelable && (event.inputType === "historyUndo" || event.inputType === "historyRedo")) {
+      if (event.isComposing || compositionTarget === promptInput) return;
+      event.preventDefault();
+      replayDraft(event.inputType === "historyRedo");
+    }
+  });
   promptInput.addEventListener("input", event => {
     const {inputType, isComposing, data} = event as InputEvent;
     if (isComposing || compositionTarget === promptInput || (inputType === "insertCompositionText" && data === "")) return;
-    if (replacingPrompt || inputType === "historyUndo" || inputType === "historyRedo") {
-      edited(promptInput.readEdit(true));
-      suggestions.close();
-    } else {
-      void suggestions.refresh(edited());
-    }
+    if (inputType === "historyUndo" || inputType === "historyRedo") return replayDraft(inputType === "historyRedo",true);
+    void suggestions.refresh(commitInput(event as InputEvent));
   });
   promptInput.addEventListener("compositionend", event => {
-    const edit = edited();
+    const edit = commitInput(event);
     if (event.data && doc.activeElement === promptInput) void suggestions.refresh(edit);
   });
   function recallPrompt(older: boolean): boolean {
@@ -1328,19 +1340,11 @@ export function mountWorkbenchApp(
       break;
     }
     if (older && seq === undefined) return false;
-    // Browser editing commands preserve the browser's native undo stack.
-    promptInput.select();
-    replacingPrompt = true;
-    try {
-      if (!doc.execCommand(text ? "insertText" : "delete", false, text)) {
-        promptInput.setSelectionRange(value.length, value.length);
-        return false;
-      }
-      recalledSeq = seq;
-      return true;
-    } finally {
-      replacingPrompt = false;
-    }
+    promptInput.setRangeText(text,0,value.length);
+    edited(promptInput.readEdit(true));
+    suggestions.close();
+    recalledSeq = seq;
+    return true;
   }
   function submitPrompt(alternate: boolean) {
     if (sendBtn.disabled || !nativeComposerActive()) return;
@@ -6286,6 +6290,14 @@ export function mountWorkbenchApp(
         return;
       }
       if (suggestions.keyDown(ev)) return;
+      if (target === promptInput && (ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+        const key = ev.key.toLowerCase();
+        if (key === "z" || (key === "y" && ev.ctrlKey && !ev.shiftKey)) {
+          ev.preventDefault();
+          replayDraft(ev.shiftKey || key === "y");
+          return;
+        }
+      }
       if (ev.key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && target
           && (composerCard.contains(target) || transcript.contains(target))
           && !historySearch && drawerScrim.hidden && panelArea.hidden

@@ -40,6 +40,7 @@ import {
   detectComposerTrigger,
 } from "../src/features/composer/rich-composer.ts";
 import {formatMention, inlineMentions, mentionDeletion, mentionPath} from "../src/features/composer/mentions.ts";
+import {DraftHistory} from "../src/features/composer/draft-history.ts";
 import {
   createQuotePreviewController,
   splitLeadingBlockquotes,
@@ -2230,6 +2231,38 @@ test("session suggestions stop after the first six eligible matches, following f
   composer.syncTokens();
   assert.equal(composer.tokenBar.querySelector('[role="status"]'), null);
   composer.dispose();
+});
+
+test("the active draft groups adjacent typing and keeps IME and replacement edits distinct", () => {
+  const history = new DraftHistory();
+  history.input("ab", "a😀b", 3, "insertText", "😀", 100);
+  history.input("a😀b", "a😀xb", 4, "insertText", "x", 1100);
+  history.input("a😀xb", "a😀xyb", 5, "insertText", "y", 2101);
+  history.input("a😀xyb", "a😀你好b", 5, "compositionend", "你好", 2150);
+  history.input("a😀你好b", "a😀你好b", 5, "insertText", "你好", 2151);
+  assert.deepEqual(history.undo("a😀你好b"), {start:3,length:2,text:"xy"});
+  assert.deepEqual(history.undo("a😀xyb"), {start:4,length:1,text:""});
+  assert.deepEqual(history.undo("a😀xb"), {start:1,length:3,text:""});
+  assert.equal(history.undo("ab"),undefined);
+  assert.deepEqual(history.redo("ab"), {start:1,length:0,text:"😀x"});
+  history.input("a😀xb","a\n😀xb",2,"insertFromPaste",null,3000);
+  assert.equal(history.redo("a\n😀xb"),undefined);
+  assert.deepEqual(history.undo("a\n😀xb"), {start:1,length:1,text:""});
+  history.clear();
+  assert.equal(history.undo("a😀xb"),undefined);
+  assert.equal(history.redo("a😀xb"),undefined);
+});
+
+test("backward and forward deletion preserve the order of removed draft text", () => {
+  const history = new DraftHistory();
+  history.input("abcdef", "abdef", 2, "deleteContentBackward", null, 100);
+  history.input("abdef", "adef", 1, "deleteContentBackward", null, 110);
+  history.input("adef", "aef", 1, "deleteContentForward", null, 120);
+  history.input("aef", "af", 1, "deleteContentForward", null, 130);
+  assert.deepEqual(history.undo("af"), {start:1,length:0,text:"de"});
+  assert.deepEqual(history.undo("adef"), {start:1,length:0,text:"bc"});
+  assert.deepEqual(history.redo("abcdef"), {start:1,length:2,text:""});
+  assert.deepEqual(history.redo("adef"), {start:1,length:2,text:""});
 });
 
 test("removing a mention edits the first exact span and preserves surrounding text", () => {

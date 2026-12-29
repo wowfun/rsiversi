@@ -20337,16 +20337,6 @@ async function checkDraftLabels(page, locale) {
   },retained);
   await retained.dispose();
   assert.deepEqual(result,{changes:0,visible:true,stable:true,bounded:true,scrollable:true});
-  await page.evaluate(() => {
-    window.removeReferenceIcon = window.__E2E__.app.slots.forGeneration('ref@1','ref').register({
-      slot:'conversation.input.reference.icon', id:'doc', key:'file', order:1,
-      render(host, ctx) { host.dataset.iconLabel = ctx.props.label; },
-    });
-  });
-  assert.equal(await chips.first().locator('[data-icon-label]').getAttribute('data-icon-label'),paths[0]);
-  await page.evaluate(() => window.removeReferenceIcon());
-  assert.equal(await chips.locator('[data-icon-label]').count(),0);
-  assert.equal(await chips.first().locator('[data-icon="file"]').count(),1);
   const send = page.locator('[data-action=send-prompt]');
   for (const control of [input, send]) {
     assert(await control.evaluate(el => {
@@ -20355,17 +20345,91 @@ async function checkDraftLabels(page, locale) {
     }));
   }
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'draft-labels-'+locale+'.png')});
+  await page.evaluate(() => {
+    window.removeReferenceIcon = window.__E2E__.app.slots.forGeneration('ref@1','ref').register({
+      slot:'conversation.input.reference.icon', id:'doc', key:'file', order:1,
+      render(host, ctx) { host.dataset.iconLabel = ctx.props.label; },
+    });
+  });
+  const icon = await chips.first().locator('[data-icon-label]').elementHandle();
+  assert.equal(await icon.getAttribute('data-icon-label'),paths[0]);
   await buttons.last().press('Enter');
+  assert(await icon.evaluate(host => host.isConnected), "an unrelated icon remains mounted");
+  await icon.dispose();
+  await page.evaluate(() => window.removeReferenceIcon());
+  assert.equal(await chips.locator('[data-icon-label]').count(),0);
+  assert.equal(await chips.first().locator('[data-icon="file"]').count(),1);
   assert(await input.evaluate(el => document.activeElement === el));
   assert.equal(await input.evaluate(field => field.value), paths.slice(0,-1).join(' ') + ' ' + 'x'.repeat(20));
   await input.fill('see @readme.md and @readme.md again');
+  const original = await chips.first().elementHandle();
   await buttons.last().tap();
+  assert(await chips.first().evaluate((chip, old) => chip === old, original),
+    "removing a duplicate leaves the other occurrence mounted");
   assert.equal(await input.evaluate(el => el.value), 'see @readme.md and again');
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await input.press(mod+'+z');
+  assert.equal(await input.evaluate(el => el.value), 'see @readme.md and @readme.md again');
+  await input.press(mod+'+Shift+z');
+  assert.equal(await input.evaluate(el => el.value), 'see @readme.md and again');
+  assert(await original.evaluate(chip => chip.isConnected), "replay keeps the untouched chip");
+  await original.dispose();
   await input.fill('  $lint-fast $lint @"src/a.ts" end');
   await input.locator('[data-skill-pill=lint] button').tap();
   assert.equal(await input.evaluate(field => field.value), '  $lint-fast @"src/a.ts" end');
   await input.locator('[data-reference-pill=file] button').tap();
   assert.equal(await input.evaluate(field => field.value), '  $lint-fast end');
+  await input.fill('@one.js\n@two.md\nend');
+  await buttons.first().tap();
+  assert.equal(await input.evaluate(field => field.value), '\n@two.md\nend');
+  const replay = inputType => input.evaluate((field,inputType) => {
+    field.dispatchEvent(new InputEvent('beforeinput', {inputType,bubbles:true,cancelable:true}));
+    return field.value;
+  },inputType);
+  assert.equal(await replay('historyUndo'), '@one.js\n@two.md\nend');
+  assert.equal(await replay('historyRedo'), '\n@two.md\nend');
+  await input.fill('first\n@one.js\nlast');
+  await input.evaluate(el => el.setSelectionRange(6,13));
+  await input.press('x');
+  assert.equal(await input.evaluate(el => el.value), 'first\nx\nlast');
+  await input.press(mod+'+z');
+  await input.press('Backspace');
+  assert.equal(await input.evaluate(el => el.value), 'first\n\nlast');
+  await input.fill('first\n@one.js\nlast');
+  const cut = await input.evaluate(el => {
+    el.setSelectionRange(5,13);
+    const event = new ClipboardEvent("cut",{bubbles:true,cancelable:true,clipboardData:new DataTransfer()});
+    el.dispatchEvent(event);
+    return [event.clipboardData.getData("text/plain"),el.value];
+  });
+  assert.deepEqual(cut,['\n@one.js','first\nlast']);
+  await input.press(mod+'+z');
+  assert.equal(await input.evaluate(el => el.value), 'first\n@one.js\nlast');
+  await input.fill('first\n@one.js ');
+  await input.evaluate(el => el.setSelectionRange(6,14));
+  await page.keyboard.insertText('文字');
+  assert.equal(await input.evaluate(el => el.value), 'first\n文字');
+  await input.press(mod+'+z');
+  assert.equal(await input.evaluate(el => el.value), 'first\n@one.js ');
+  await input.evaluate(el => {
+    el.setSelectionRange(6,14);
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('text/plain','pasted');
+    el.dispatchEvent(new InputEvent("beforeinput",{inputType:"insertFromPaste",bubbles:true,cancelable:true,dataTransfer}));
+  });
+  assert.equal(await input.evaluate(el => el.value), 'first\npasted');
+  await input.press(mod+'+z');
+  assert.equal(await input.evaluate(el => el.value), 'first\n@one.js ');
+  await buttons.first().tap();
+  await input.press('x');
+  assert.equal(await input.evaluate(el => el.value), 'first\nx');
+  await input.fill('See @front.ts @abc.');
+  await page.keyboard.insertText('ts ');
+  assert.equal(await chips.count(),2);
+  await input.press(mod+'+z');
+  assert.equal(await input.evaluate(el => el.value), 'See @front.ts @abc.');
+  await input.press(mod+'+Shift+z');
+  assert.equal(await input.evaluate(el => el.value), 'See @front.ts @abc.ts ');
 
   await input.fill('');
   await page.evaluate(() => window.__E2E__.bridge.drop({
@@ -20375,8 +20439,14 @@ async function checkDraftLabels(page, locale) {
   assert.equal(await buttons.count(), 2);
   assert(await page.evaluate(() => Boolean(window.__E2E__.controller.store.getSnapshot().lastError)));
   await page.evaluate(() => window.__E2E__.controller.clearError());
+  const prior = await chips.last().elementHandle();
+  await page.evaluate(() => window.__E2E__.bridge.drop({phase:'drop', entries:[{path:'src/second.ts'}]}));
+  assert.equal(await input.evaluate(field => field.value), '@"src/some name.txt" @src/second.ts @src/second.ts ');
+  assert(await prior.evaluate(chip => chip.isConnected), "dropping the same file keeps the prior occurrence");
+  await prior.dispose();
   await input.fill('');
   assert.equal(await chips.count(),0);
+  assert.equal(await input.evaluate(field => field.value),'');
 }
 
 async function checkPromptRecall(page) {
