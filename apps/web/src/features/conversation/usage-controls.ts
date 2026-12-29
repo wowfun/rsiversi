@@ -32,6 +32,13 @@ function tokenLabel(tokens: TokenCounts) {
   return t("stats.tokens", {count: formatTokenCount(tokens.input_tokens + tokens.output_tokens)});
 }
 
+function sameContext(a: SessionMetrics["context"], b: SessionMetrics["context"]) {
+  return a?.used === b?.used && a?.window === b?.window &&
+    a?.composition?.system === b?.composition?.system &&
+    a?.composition?.tools === b?.composition?.tools &&
+    a?.composition?.messages === b?.composition?.messages;
+}
+
 function tokenRows(tokens: TokenCounts, scope: "turn" | "session"): Reading[] {
   const hit = cacheHitPercent(tokens, scope === "turn" ? 1 : 0);
   const writes = tokens.cache_write_tokens;
@@ -349,13 +356,16 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
       const moved = session !== id;
       const changed = nextMode !== mode || language !== locale;
       if (!moved && !changed && next === snapshot) return;
+      const keepMeter = !moved && !changed && sameContext(snapshot?.context, next?.context);
       if (opener && (moved || changed)) popup.hidePopover();
       session = id;
       snapshot = next;
       mode = nextMode;
       locale = language;
       if (moved && show) show(id ?? undefined);
-      else for (const [key, host] of hosts) showReading(key, host);
+      else for (const [key, host] of hosts) {
+        if (key !== "context" || !keepMeter) showReading(key, host);
+      }
       if (!show) dock.hidden = ids.every(key => hosts.get(key)!.hidden);
     },
     dispose() {

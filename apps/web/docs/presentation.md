@@ -3928,7 +3928,11 @@ the same ID and order. Other contributions keep their own positions.
 Detailed activity shows turns and model attempts, including retries.
 Show the session token control only when at least one input or output
 token was billed. It shows the total in tok and adds the cache hit rate
-only when reported. Zero cache reads and an absent reading remain distinct.
+only when reported. Session and Turn totals abbreviate thousands and
+millions as K and M. Round the token count to the nearest tenth of that
+unit below 100 units, otherwise to a whole unit. Round ties up and omit
+trailing decimal zeros. Breakdowns show the exact grouped integers.
+Zero cache reads and an absent reading remain distinct.
 The session breakdown omits an unused cache-write bucket. Individual turns
 retain all explicitly reported counts, including zero.
 Compact mode keeps the speed and cache rate when available. The same gauge
@@ -3981,7 +3985,9 @@ clear the readings and remove the active state from the action row. If focus was
 transcript without changing the scroll position.
 In short windows only the readings scroll, keeping Close reachable.
 An arriving Turn updates the Session readings and any open Session breakdown
-in place. The focused control stays mounted. An open completed Turn keeps
+in place. A token-only update leaves the context breakdown intact.
+A change to its composition updates the estimates even when the total
+is unchanged. The focused control stays mounted. An open completed Turn keeps
 its own values. Escape returns focus to the opener. Leaving Chat, switching
 Sessions, clicking outside or removing the opener dismisses the breakdown
 and releases its contents. Switching between Chat and Trajectory retains

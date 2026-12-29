@@ -1,13 +1,10 @@
 import type { SessionMetrics } from "../../models/usage.ts";
 
 export function formatTokenCount(value: number): string {
-  if (!Number.isFinite(value) || value < 0) return "0";
-  const rounded = Math.round(value);
-  if (rounded < 1_000) return String(rounded);
-  if (rounded < 100_000) return `${(rounded / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
-  if (rounded < 1_000_000) return `${Math.round(rounded / 1_000)}K`;
-  if (rounded < 100_000_000) return `${(rounded / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  return `${Math.round(rounded / 1_000_000)}M`;
+  if (value < 1_000) return String(value);
+  const unit = value < 1_000_000 ? 1_000 : 1_000_000;
+  const count = value < 100 * unit ? Math.round(value / (unit / 10)) / 10 : Math.round(value / unit);
+  return count + (unit === 1_000 ? "K" : "M");
 }
 
 // Both supported locales group decimal counts in threes.

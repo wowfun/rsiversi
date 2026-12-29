@@ -854,11 +854,18 @@ test("SessionPanel: details cancel pending MCP reads across sessions and dismiss
   panel.dispose();
 });
 
+test("short token totals round half units up without trailing decimals", () => {
+  assert.equal(formatTokenCount(850), "850");
+  assert.equal(formatTokenCount(1_150), "1.2K");
+  assert.equal(formatTokenCount(1_950), "2K");
+  assert.equal(formatTokenCount(12_400), "12.4K");
+  assert.equal(formatTokenCount(100_500), "101K");
+  assert.equal(formatTokenCount(1_150_000), "1.2M");
+  assert.equal(formatTokenCount(1_500_000), "1.5M");
+});
+
 test("Context meter follows only its session and updates independently of token totals", () => {
   setLocale("en");
-  assert.equal(formatTokenCount(850), "850");
-  assert.equal(formatTokenCount(12_400), "12.4K");
-  assert.equal(formatTokenCount(1_500_000), "1.5M");
   const { doc } = createFakeDoc();
   const statistics = createUsageControls(doc, new SlotRegistry());
   doc.body.append(statistics.dock, statistics.popup);

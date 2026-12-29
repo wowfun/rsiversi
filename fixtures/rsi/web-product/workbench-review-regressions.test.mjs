@@ -2933,7 +2933,7 @@ const mockMux = {
         attempts:turns, reported_attempts:turns, failed_attempts:0,
         timing:{turns, timed_attempts:turns, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
         tokens:window.__E2E__.usageSample ?? {input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, reasoning_tokens:4*turns},
-        last_context:{input_tokens:100, composition:{system:24,tools:16,messages:40}, description:{profile:{context_window_tokens:8192}}},
+        last_context:{input_tokens:100, composition:window.__E2E__.usageComposition ?? {system:24,tools:16,messages:40}, description:{profile:{context_window_tokens:8192}}},
       }}};
     }
     if (path.endsWith("/session/agent-subtree/1/read")) {
@@ -19918,6 +19918,18 @@ async function checkUsageControls(context, origin, locale) {
     assert.deepEqual(await popup.locator("dd").allTextContents(), ["360","300","10","50","60","3%"]);
     assert.deepEqual({unbilled, noWrites}, {unbilled:false, noWrites:["240","200","0","40","0%"]},
       "unbilled attempts retain activity only, zero cache reads remain meaningful");
+    await meter.press('Enter');
+    const messages = popup.locator('dd').last();
+    assert.equal(await messages.textContent(), "≈50");
+    const original = await messages.elementHandle();
+    await page.evaluate(() => { delete window.__E2E__.usageSample; });
+    await nextTurn(4);
+    assert(await messages.evaluate((node, old) => node === old, original),
+      "a new billed total leaves unchanged context readings intact");
+    await original.dispose();
+    await page.evaluate(() => { window.__E2E__.usageComposition = {system:24,tools:8,messages:48}; });
+    await nextTurn(5);
+    assert.equal(await messages.textContent(), "≈60", "a new mix updates the estimate even at the same total");
   } finally { await page.close(); }
 }
 
