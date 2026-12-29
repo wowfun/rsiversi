@@ -244,22 +244,16 @@ pub struct WebModuleGraph {
     lease_released: Arc<Notify>,
 }
 
+fn portable_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('.')
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 fn validate_portable_rel(path: &str) -> AssetResult<()> {
-    if path.is_empty()
-        || path.len() > 512
-        || !path.is_ascii()
-        || path.starts_with('/')
-        || path.ends_with('/')
-        || path.split('/').any(|seg| {
-            seg.is_empty()
-                || seg == "."
-                || seg == ".."
-                || seg.starts_with('.')
-                || seg
-                    .bytes()
-                    .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
-        })
-    {
+    if path.len() > 512 || !path.split('/').all(portable_segment) {
         return Err(AssetError::Invalid(format!(
             "invalid module graph relative asset path: {path}"
         )));
@@ -366,112 +360,87 @@ fn parse_workbench_tree(
     Ok(out)
 }
 
-fn validate_dir_segment(seg: &str) -> AssetResult<()> {
-    if seg.is_empty()
-        || seg.len() > 255
-        || !seg.is_ascii()
-        || seg == "."
-        || seg == ".."
-        || seg.starts_with('.')
-        || seg
-            .bytes()
-            .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
-    {
-        return Err(AssetError::Invalid(format!(
-            "invalid module graph directory segment: {seg}"
-        )));
-    }
-    Ok(())
+struct DirectoryAssets<'a> {
+    reader: super::DirectoryReader<'a>,
+    workbench_inline_styles: Option<bool>,
+    files: WorkbenchFiles,
+    visited: usize,
 }
 
-struct PendingDirectoryAsset {
-    dir_handle: Arc<super::AssetDirectory>,
-    rel: String,
-    kind: rsi_api_http::AssetType,
-}
-
-fn collect_directory_entries(
-    dir_handle: &Arc<super::AssetDirectory>,
-    current_path: &Path,
-    prefix: &str,
-    depth: usize,
-    visited: &mut usize,
-    entries: &mut Vec<PendingDirectoryAsset>,
-) -> AssetResult<()> {
-    if depth > MAXIMUM_DIRECTORY_DEPTH {
-        return Err(AssetError::Invalid(
-            "web asset directory depth exceeds ceiling".into(),
-        ));
-    }
-    for entry in fs::read_dir(current_path).map_err(|e| {
-        AssetError::Invalid(format!("read directory {}: {e}", current_path.display()))
-    })? {
-        *visited = visited.saturating_add(1);
-        if *visited > MAXIMUM_TRAVERSED_ENTRIES {
+impl DirectoryAssets<'_> {
+    fn collect(
+        &mut self,
+        directory: &Arc<super::AssetDirectory>,
+        path: &Path,
+        prefix: &str,
+        depth: usize,
+    ) -> AssetResult<()> {
+        if depth > MAXIMUM_DIRECTORY_DEPTH {
             return Err(AssetError::Invalid(
-                "web asset directory entry count exceeds ceiling".into(),
+                "web asset directory depth exceeds ceiling".into(),
             ));
         }
-        let entry = entry.map_err(|e| AssetError::Invalid(format!("dir entry: {e}")))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|e| AssetError::Invalid(format!("stat entry: {e}")))?;
-        if file_type.is_symlink() {
-            return Err(AssetError::Invalid(
-                "symlinks are not permitted in web asset directories".into(),
-            ));
-        }
-        let raw_name = entry.file_name();
-        let Some(file_name) = raw_name.to_str() else {
-            continue;
-        };
-        if file_name.starts_with('.') {
-            continue;
-        }
-        let rel = if prefix.is_empty() {
-            file_name.to_owned()
-        } else {
-            format!("{prefix}/{file_name}")
-        };
-        if file_type.is_dir() {
-            validate_dir_segment(file_name)?;
-            if rel.len() > 512 {
+        let entries = fs::read_dir(path)
+            .map_err(|e| AssetError::Invalid(format!("read directory {}: {e}", path.display())))?;
+        for entry in entries {
+            self.visited += 1;
+            if self.visited > MAXIMUM_TRAVERSED_ENTRIES {
+                return Err(AssetError::Invalid(
+                    "web asset directory entry count exceeds ceiling".into(),
+                ));
+            }
+            let entry = entry.map_err(|e| AssetError::Invalid(format!("dir entry: {e}")))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|e| AssetError::Invalid(format!("stat entry: {e}")))?;
+            if file_type.is_symlink() {
+                return Err(AssetError::Invalid(
+                    "symlinks are not permitted in web asset directories".into(),
+                ));
+            }
+            let raw_name = entry.file_name();
+            let Some(name) = raw_name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') || !(file_type.is_dir() || file_type.is_file()) {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if !portable_segment(name)
+                || rel.len() > 512
+                || (file_type.is_dir() && name.len() > 255)
+            {
                 return Err(AssetError::Invalid(format!(
                     "invalid module graph relative asset path: {rel}"
                 )));
             }
-            let child_handle =
-                super::open_subdirectory(dir_handle, file_name).map_err(super::io_error)?;
-            let child_path = current_path.join(file_name);
-            collect_directory_entries(
-                &Arc::new(child_handle),
-                &child_path,
-                &rel,
-                depth + 1,
-                visited,
-                entries,
-            )?;
-            continue;
+            if file_type.is_dir() {
+                let child = super::open_subdirectory(directory, name).map_err(super::io_error)?;
+                self.collect(&Arc::new(child), &path.join(name), &rel, depth + 1)?;
+                continue;
+            }
+            let Some(kind) = kind(&rel) else {
+                continue;
+            };
+            if self.files.len() >= MAXIMUM_WORKBENCH_FILES {
+                return Err(AssetError::Invalid(
+                    "web asset directory file count exceeds ceiling".into(),
+                ));
+            }
+            let defer = self.workbench_inline_styles.is_some() && super::deferred::cold(&rel);
+            let file = self.reader.open(directory, name, defer, None)?;
+            let policy = self
+                .workbench_inline_styles
+                .map(|inline| super::workbench_policy(&rel, inline))
+                .unwrap_or_default();
+            self.files.insert(rel, StoredAsset { file, kind, policy });
         }
-        if !file_type.is_file() {
-            continue;
-        }
-        validate_portable_rel(&rel)?;
-        let Some(asset_kind) = kind(&rel) else {
-            continue;
-        };
-        if entries.len() >= MAXIMUM_WORKBENCH_FILES {
-            return Err(AssetError::Invalid(
-                "web asset directory file count exceeds ceiling".into(),
-            ));
-        }
-        entries.push(PendingDirectoryAsset {
-            dir_handle: Arc::clone(dir_handle),
-            rel,
-            kind: asset_kind,
-        });
+        Ok(())
     }
-    Ok(())
 }
 
 fn collect_directory_assets(
@@ -480,38 +449,14 @@ fn collect_directory_assets(
     shared_pool: &SharedAssetPool,
     workbench_inline_styles: Option<bool>,
 ) -> AssetResult<WorkbenchFiles> {
-    let mut entries = Vec::new();
-    let mut visited = 0;
-    collect_directory_entries(
-        &Arc::new(directory),
-        root,
-        "",
-        0,
-        &mut visited,
-        &mut entries,
-    )?;
-    let mut out = BTreeMap::new();
-    let mut reader = shared_pool.reader();
-    for item in entries {
-        let file = reader.open(
-            &item.dir_handle,
-            item.rel.rsplit('/').next().expect("file name"),
-            workbench_inline_styles.is_some() && super::deferred::cold(&item.rel),
-            None,
-        )?;
-        let policy = workbench_inline_styles
-            .map(|inline| super::workbench_policy(&item.rel, inline))
-            .unwrap_or_default();
-        out.insert(
-            item.rel,
-            StoredAsset {
-                kind: item.kind,
-                file,
-                policy,
-            },
-        );
-    }
-    Ok(out)
+    let mut assets = DirectoryAssets {
+        reader: shared_pool.reader(),
+        workbench_inline_styles,
+        files: BTreeMap::new(),
+        visited: 0,
+    };
+    assets.collect(&Arc::new(directory), root, "", 0)?;
+    Ok(assets.files)
 }
 
 fn load_directory_workbench(

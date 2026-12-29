@@ -94,8 +94,10 @@ name, are hashed at admission. Archives validate every entry against the header.
 Leased `web_assets` workbenches use the package's declared paths, lengths and
 digests directly. They skip directory discovery and opening cold files during
 staging. The selected generation retains the lease through a cold lookup.
-A cold lookup uses the retained directory or archive file, never a path from the
-request. Off the async executor, the provider rechecks size and digest before
+Module graph directory staging reads files as it visits their parent. Only
+the active traversal and deferred sources need directory handles. Staging
+publishes nothing until the entire walk succeeds. A cold lookup uses the
+retained directory or archive file, never a path from the request. Off the async executor, the provider rechecks size and digest before
 returning any bytes. Missing or changed data fails that request. Concurrent
 lookups share a successful load within the generation and every retained copy
 consumes the same pool budget as startup assets. No publication lock spans I/O.

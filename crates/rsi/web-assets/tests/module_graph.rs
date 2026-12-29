@@ -204,6 +204,56 @@ async fn same_size_archive_assets_reuse_every_matching_buffer() {
 }
 
 #[tokio::test]
+async fn wide_workbench_loads_distinct_sibling_files_and_preserves_lazy_sources() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("index.html"),
+        b"<html><head></head></html>",
+    )
+    .unwrap();
+    for n in 0..80 {
+        let dir = root.path().join(format!("plugin-{n}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("view.js"), format!("export default {n}")).unwrap();
+    }
+    let chunks = root.path().join("assets/chunks");
+    std::fs::create_dir_all(&chunks).unwrap();
+    std::fs::write(chunks.join("view.js"), b"export default 'lazy'").unwrap();
+    let graph = Arc::new(
+        WebModuleGraph::with_budget(
+            ByteBudget::new(32 * 1024).unwrap(),
+            ProtocolDescriptor {
+                name: "rsi.desktop.bridge".into(),
+                version: 10,
+            },
+        )
+        .unwrap(),
+    );
+    graph
+        .stage_workbench(WorkbenchSource::Directory(root.path()), None, &[], false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    for n in 0..80 {
+        let script = graph
+            .get_asset(&format!("/document/plugin-{n}/view.js"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            script.bytes.as_bytes(),
+            format!("export default {n}").as_bytes()
+        );
+    }
+    let lazy = graph
+        .get_asset("/document/assets/chunks/view.js")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lazy.bytes.as_bytes(), b"export default 'lazy'");
+}
+
+#[tokio::test]
 async fn workbench_document_policy_stays_with_its_document() {
     use rsi_api_http::DocumentPolicy;
 
