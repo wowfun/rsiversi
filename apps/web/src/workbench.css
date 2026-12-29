@@ -2260,6 +2260,10 @@ button.rsi-float-title {
 }
 .rsi-file-directory { color: var(--rsi-text-muted); }
 .rsi-file-preview > p, .rsi-file-viewer > p { padding-inline: 12px; }
+.rsi-file-viewer > p:has(~ :is(iframe, .rsi-inline-preview):not([hidden])) {
+  margin-block: 4px;
+  font-size: 12px;
+}
 .rsi-file-preview > header > .rsi-open-in-split { flex: none; }
 :is(.rsi-file-preview, .rsi-review-actions) .rsi-open-in-split > button { background: transparent; }
 .rsi-file-preview > header > button:is(:hover, [aria-expanded="true"]),

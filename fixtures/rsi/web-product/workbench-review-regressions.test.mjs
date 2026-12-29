@@ -282,6 +282,18 @@ async function checkSourceContrast(host) {
   }
 }
 
+function sourceMatchVisible(source,line) {
+  return source.evaluate((pre,line) => {
+    const hit = [...CSS.highlights.get("source-match")][0];
+    const bounds = hit.getBoundingClientRect();
+    const stage = pre.parentElement;
+    const view = stage.getBoundingClientRect();
+    return pre.contains(hit.startContainer) && hit.startContainer.parentElement.dataset.line === String(line) &&
+      bounds.top >= view.top - 1 && bounds.bottom <= view.top + stage.clientHeight + 1 &&
+      bounds.left >= view.left - 1 && bounds.right <= view.left + stage.clientWidth + 1;
+  },line);
+}
+
 async function checkDocumentSourceAndGfm(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -447,15 +459,6 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     await reveal(8);
     assert.equal(await source.evaluate(pre=>pre.scrollHeight),layout.total);
     await source.press("Control+f");
-    const matchVisible = () => source.evaluate(pre => {
-      const hit = [...CSS.highlights.get("source-match")][0];
-      const bounds = hit.getBoundingClientRect();
-      const stage = pre.parentElement;
-      const view = stage.getBoundingClientRect();
-      return hit.startContainer.parentElement.dataset.line === "412" &&
-        bounds.top >= view.top - 1 && bounds.bottom <= view.top + stage.clientHeight + 1 &&
-        bounds.left >= view.left - 1 && bounds.right <= view.left + stage.clientWidth + 1;
-    });
     assert(await find.evaluate(input => {
       const type = value => {
         input.value = value;
@@ -467,14 +470,14 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       const next = type("first match");
       return first === next && source === next.startContainer && next.toString() === "first match";
     }), "Refining a query before the next frame must retain the matching source row and range");
-    assert(await matchVisible(), "Find must reveal the start of a tall wrapped line");
+    assert(await sourceMatchVisible(source,412), "Find must reveal the start of a tall wrapped line");
     await find.fill("last match");
-    assert(await matchVisible(), "Find must reveal the end of a tall wrapped line");
+    assert(await sourceMatchVisible(source,412), "Find must reveal the end of a tall wrapped line");
     const wrap = left.locator(".preview-bar button").first();
     for (const state of ["false", "true"]) {
       await wrap.click();
       assert.equal(await wrap.getAttribute("aria-pressed"),state);
-      assert(await matchVisible(), "Wrap must keep the active match in view");
+      assert(await sourceMatchVisible(source,412), "Wrap must keep the active match in view");
     }
     if (process.env.RSI_WEB_REPORT) await left.screenshot({path:join(process.env.RSI_WEB_REPORT,"wrapped-source-"+locale+".png")});
     await checkSourceContrast(source);
@@ -1015,7 +1018,9 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await find.click();
     const input = outer.locator(".source-find input");
     await input.fill("Quarterly");
+    assert(await sourceMatchVisible(outer.locator("pre"),1), "Find must leave room for a result in a short frame");
     await input.press("Escape");
+    assert(await linked.isVisible());
     await outer.locator("pre").press("Control+f");
     assert(await input.evaluate(el => el === document.activeElement));
     await input.press("Escape");
@@ -1349,6 +1354,16 @@ async function checkPreviewRace(browser, origin, locale) {
       dock.setFloatRect(tab,{x:245,y:520,width:460,height:360});
     });
     await checkFileMenu();
+    await page.evaluate(()=>{
+      const {dock} = window.__E2E__.app;
+      dock.setFloatRect(dock.store.getSnapshot().floating[0].tab,{x:245,y:520,width:340,height:260});
+    });
+    await action.tap();
+    await page.locator('[data-menu-action="find-source"]').tap();
+    await search.fill("Draft");
+    assert(await sourceMatchVisible(frame.locator("pre"),1), "A change notice must leave room for the match");
+    await frame.locator(".source-find button").last().tap();
+    assert(await frame.locator("pre").evaluate(focused));
     await page.evaluate(()=>{
       const {dock} = window.__E2E__.app;
       dock.dockTab(dock.store.getSnapshot().floating[0].tab);

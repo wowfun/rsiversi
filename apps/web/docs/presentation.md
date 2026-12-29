@@ -360,8 +360,10 @@ Changing Wrap keeps the active result visible without restarting Find.
 Refining a query updates the active range in place. Closing Find or
 losing the last match releases it.
 Keep the options together and the match count next to its navigation
-controls. In a narrow pane wrap
-the control groups before they crowd the query. A line link opens
+controls. In a narrow pane wrap the control groups before they crowd
+the query. In a short pane Find can take the place of the preview toolbar
+to leave room for the matched line. Keep any file change notice visible.
+Closing Find restores the toolbar and the selected source. A line link opens
 Source directly and temporarily marks the corresponding one-based line. Activating the same link again reveals
 that line even in a retained, inactive file tab. Switching tabs directly
 keeps the reader's position. Choosing the active preview mode preserves
