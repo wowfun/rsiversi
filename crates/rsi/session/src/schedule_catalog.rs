@@ -283,6 +283,7 @@ impl LocalSessionService {
                     cursor = next;
                     if cursor.is_none() { break; }
                 }
+                drop(archived);
                 if changed || digests.len() != count as usize {
                     digests.truncate(count as usize);
                     yield ScheduleCatalogUpdate::Complete { pages: count };

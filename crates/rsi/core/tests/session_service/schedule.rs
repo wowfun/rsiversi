@@ -454,8 +454,11 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
         session_id: first.sessions[0].position.session_id.clone(),
         expected: first.sessions[0].reminders[0].rule.clone(),
     };
-    let mut cursors = vec![first.next.unwrap()];
-    for _ in 1..8 {
+    let tail = service.scheduled_tasks(first.next.as_ref()).await.unwrap();
+    assert_eq!(tail.sessions.len(), 1);
+    let last_id = &tail.sessions[0].position.session_id;
+    let mut cursors = Vec::new();
+    for _ in 0..8 {
         cursors.push(service.scheduled_tasks(None).await.unwrap().next.unwrap());
     }
     for (index, size) in [(0, SCHEDULE_CATALOG_PAGE_SIZE), (1, 1)] {
@@ -468,8 +471,12 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
         };
         assert_eq!(actual, index);
         assert_eq!(sessions.len(), size);
-        if index == 1 {
-            set_archived(&running, sessions[0].position.session_id.as_str(), true).await;
+        if index == 0 {
+            // Changing page two mid-scan must only affect the next pass.
+            set_archived(&running, last_id.as_str(), true).await;
+        } else {
+            assert_eq!(&sessions[0].position.session_id, last_id);
+            assert!(!sessions[0].archived);
         }
     }
     assert!(matches!(
@@ -484,6 +491,7 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
     let ScheduleCatalogUpdate::Page { index: 1, sessions } = page else {
         panic!("only the archived group should be republished");
     };
+    assert_eq!(&sessions[0].position.session_id, last_id);
     assert!(sessions[0].archived);
     assert!(matches!(
         changes.next().await.unwrap().unwrap(),

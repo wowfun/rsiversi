@@ -591,6 +591,8 @@ Recent listing scans at most 128
 source pages per request and returns an opaque continuation for the last scanned
 row, including an empty visible page. A Schedule observer advances a private
 Store position within each pass and uses the delivery watch from that pass.
+It reads one archive view across the pages of a pass and releases that view
+before publishing completion or waiting for further changes.
 A caller's visibility admission precedes any cursor lookup. Only paginated
 caller requests enter the continuation table. Observation fills each logical
 page directly, keeping the protection leases for every emitted group through
