@@ -201,7 +201,9 @@ impl ToolPreparation {
     ) -> Result<(ToolExecution, ToolEnforcement)> {
         self.validate_start(&start)?;
         let (mut execution, enforcement) = ToolExecution::from_start(call_id, start)?;
-        execution.prepared_process = Arc::new(Mutex::new(self.process));
+        execution.prepared_process = self
+            .process
+            .map(|process| Arc::new(Mutex::new(Some(process))));
         Ok((execution, enforcement))
     }
 }
@@ -266,9 +268,12 @@ impl ToolExecution {
     pub fn take_prepared_process(&self) -> Result<ToolProcess> {
         let plan = self
             .prepared_process
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+            .as_ref()
+            .and_then(|slot| {
+                slot.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+            })
             .ok_or_else(|| {
                 ToolError::Execution("Tool has no unconsumed prepared process".into())
             })?;

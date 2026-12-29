@@ -25,9 +25,9 @@ can join two sealed catalogs for one request while keeping each invocation's
 preparation, retained result and commit with its original owner.
 
 Invocation admission and shutdown are provider-wide rather than multiplied by
-the number of immutable catalogs. One admission remains owned by an active Tool
-body until it truly settles, then moves with its retained result until commit or
-catalog withdrawal. A runtime generation pins exact executors for admitted
+the number of immutable catalogs. One admission covers an active Tool body
+through settlement and its retained result until commit or catalog withdrawal.
+A runtime generation pins exact executors for admitted
 calls; dropping the caller waiter cannot abandon their eventual result.
 Catalog lifetime is owned by its Agent generation, while provider shutdown
 cancels and joins all admitted work under the same bound. Running explicit

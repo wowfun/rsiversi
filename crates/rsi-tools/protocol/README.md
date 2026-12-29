@@ -253,8 +253,10 @@ non-authorizing execution review metadata separately from the request digest.
 Only a Local lease or a standalone native call materializes the contribution's
 native program and environment. A remote lease resolves its selector on the target.
 The prepared call retains that plan. Start rejects a changed policy, lease or
-native Sandbox; body code consumes the plan once. A standalone Runtime caller
-that omits explicit preparation gets the same preparation before body execution.
+native Sandbox. All clones of a started execution share one consumption of
+its reviewed plan and record one enforcement stamp together. Calls without
+a plan have no process slot. A standalone Runtime caller that omits explicit
+preparation gets the same preparation before body execution.
 Sandbox-owned temporary-directory selection is applied before the complete
 environment is frozen, including standalone native preparation. The Tool
 body receives the opaque plan and supplies only I/O options. It cannot

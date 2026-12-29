@@ -79,99 +79,47 @@ struct ProviderInner {
     accepting: bool,
     next_catalog: u64,
     active_catalogs: usize,
-    retained: BTreeMap<ToolResultIdentity, RetainedEntry>,
-    active: BTreeSet<ToolResultIdentity>,
+    retained: BTreeMap<Arc<ToolResultIdentity>, RetainedEntry>,
     active_preparations: usize,
-    active_by_owner: BTreeMap<String, usize>,
-    abandoned_owners: BTreeSet<String>,
 }
 
 #[derive(Debug)]
-enum RetainedEntry {
-    Pending,
-    Settled {
-        result: Arc<RetainedToolResult>,
-        _admission: OwnedSemaphorePermit,
-    },
-}
-
-enum RetainedSnapshot {
-    Pending,
-    Settled(Arc<RetainedToolResult>),
+struct RetainedEntry {
+    // Withdrawal detaches pending slots until their bodies actually settle.
+    catalog: Option<Arc<CancellationToken>>,
+    result: Option<Arc<RetainedToolResult>>,
+    _admission: OwnedSemaphorePermit,
 }
 
 struct ActiveInvocation {
     provider: Arc<ProviderState>,
-    identity: ToolResultIdentity,
-    owner_id: String,
-    admission: Option<OwnedSemaphorePermit>,
-    finished: bool,
+    identity: Arc<ToolResultIdentity>,
+    result: Option<Arc<RetainedToolResult>>,
 }
 
-struct ActivePreparation(Arc<ProviderState>);
+struct ActivePreparation<'a>(&'a ProviderState);
 
-impl Drop for ActivePreparation {
+impl Drop for ActivePreparation<'_> {
     fn drop(&mut self) {
-        lock_provider(&self.0).active_preparations -= 1;
+        lock_provider(self.0).active_preparations -= 1;
         self.0.settled.notify_waiters();
-    }
-}
-
-impl ActiveInvocation {
-    fn finish(&mut self, retained: Arc<RetainedToolResult>) {
-        let mut inner = lock_provider(&self.provider);
-        let abandoned = inner.abandoned_owners.contains(&self.owner_id);
-        if inner.accepting && !abandoned {
-            let admission = self
-                .admission
-                .take()
-                .expect("active Tool invocation owns admission");
-            inner.retained.insert(
-                self.identity.clone(),
-                RetainedEntry::Settled {
-                    result: retained,
-                    _admission: admission,
-                },
-            );
-        } else {
-            inner.retained.remove(&self.identity);
-        }
-        remove_active_invocation(&mut inner, &self.identity, &self.owner_id);
-        self.finished = true;
-        drop(inner);
-        self.provider.settled.notify_waiters();
     }
 }
 
 impl Drop for ActiveInvocation {
     fn drop(&mut self) {
-        if self.finished {
-            return;
-        }
         let mut inner = lock_provider(&self.provider);
-        inner.retained.remove(&self.identity);
-        remove_active_invocation(&mut inner, &self.identity, &self.owner_id);
+        if inner.accepting
+            && let Some(result) = self.result.take()
+            && let Some(slot) = inner.retained.get_mut(&self.identity)
+            && slot.catalog.is_some()
+        {
+            slot.result = Some(result);
+        } else {
+            inner.retained.remove(&self.identity);
+        }
         drop(inner);
         self.provider.settled.notify_waiters();
-    }
-}
-
-fn remove_active_invocation(
-    inner: &mut ProviderInner,
-    identity: &ToolResultIdentity,
-    owner_id: &str,
-) {
-    inner.active.remove(identity);
-    let remove_owner = inner
-        .active_by_owner
-        .get_mut(owner_id)
-        .is_some_and(|active| {
-            *active = active.saturating_sub(1);
-            *active == 0
-        });
-    if remove_owner {
-        inner.active_by_owner.remove(owner_id);
-        inner.abandoned_owners.remove(owner_id);
     }
 }
 
@@ -182,10 +130,7 @@ impl Default for ProviderInner {
             next_catalog: 0,
             active_catalogs: 0,
             retained: BTreeMap::new(),
-            active: BTreeSet::new(),
             active_preparations: 0,
-            active_by_owner: BTreeMap::new(),
-            abandoned_owners: BTreeSet::new(),
         }
     }
 }
@@ -193,7 +138,7 @@ impl Default for ProviderInner {
 #[derive(Debug)]
 struct CatalogLife {
     provider: Weak<ProviderState>,
-    retirement: CancellationToken,
+    retirement: Arc<CancellationToken>,
 }
 
 impl Drop for CatalogLife {
@@ -234,7 +179,7 @@ struct StageInner {
 #[derive(Debug)]
 struct Entry {
     owner_id: String,
-    retirement: CancellationToken,
+    retirement: Arc<CancellationToken>,
     definition: ToolRegistration,
 }
 
@@ -248,22 +193,17 @@ struct Registry {
 impl Drop for Registry {
     fn drop(&mut self) {
         self.life.retirement.cancel();
-        let owners = self
-            .definitions
-            .values()
-            .map(|entry| entry.owner_id.as_str())
-            .collect::<BTreeSet<_>>();
-        let mut inner = lock_provider(&self.provider);
-        inner
-            .retained
-            .retain(|identity, _| !owners.contains(identity.owner_id()));
-        for owner in owners {
-            if inner.active_by_owner.contains_key(owner) {
-                inner.abandoned_owners.insert(owner.to_owned());
+        lock_provider(&self.provider).retained.retain(|_, slot| {
+            if slot
+                .catalog
+                .as_ref()
+                .is_some_and(|catalog| Arc::ptr_eq(catalog, &self.life.retirement))
+            {
+                slot.catalog = None;
+                return slot.result.is_none();
             }
-        }
-        drop(inner);
-        self.provider.settled.notify_waiters();
+            true
+        });
     }
 }
 
@@ -284,7 +224,7 @@ impl ToolCatalogProvider for Provider {
             inner.active_catalogs += 1;
             let life = CatalogLife {
                 provider: Arc::downgrade(&self.state),
-                retirement: CancellationToken::new(),
+                retirement: Arc::new(CancellationToken::new()),
             };
             (inner.next_catalog, life)
         };
@@ -396,7 +336,7 @@ impl ToolRegistrar for Registrar {
         {
             return Err(ToolError::Capacity);
         }
-        let retirement = life.retirement.clone();
+        let retirement = Arc::clone(&life.retirement);
         let first = inner.next_registration;
         inner.next_registration = first
             .checked_add(registrations.len() as u64)
@@ -411,7 +351,7 @@ impl ToolRegistrar for Registrar {
                     self.state.catalog_id,
                     first + index as u64 + 1
                 ),
-                retirement: retirement.clone(),
+                retirement: Arc::clone(&retirement),
                 definition,
             };
             inner.definitions.insert(name.clone(), Arc::new(entry));
@@ -511,17 +451,14 @@ impl ToolRuntime for Registry {
         self.require_owned_identity(identity)?;
         let retained = {
             let inner = lock_provider(&self.provider);
-            inner.retained.get(identity).map(|retained| match retained {
-                RetainedEntry::Pending => RetainedSnapshot::Pending,
-                RetainedEntry::Settled { result, .. } => {
-                    RetainedSnapshot::Settled(Arc::clone(result))
-                }
-            })
+            let Some(slot) = inner.retained.get(identity) else {
+                return Ok(RetainedToolResult::Absent);
+            };
+            slot.result.clone()
         };
         Ok(match retained {
-            None => RetainedToolResult::Absent,
-            Some(RetainedSnapshot::Pending) => RetainedToolResult::Pending,
-            Some(RetainedSnapshot::Settled(retained)) => retained.as_ref().clone(),
+            None => RetainedToolResult::Pending,
+            Some(result) => result.as_ref().clone(),
         })
     }
 
@@ -549,10 +486,10 @@ impl ToolRuntime for Registry {
         self.require_owned_identity(identity)?;
         let mut inner = lock_provider(&self.provider);
         match inner.retained.get(identity) {
-            Some(RetainedEntry::Pending) => Err(ToolError::Execution(
+            Some(slot) if slot.result.is_none() => Err(ToolError::Execution(
                 "cannot retire a pending Tool invocation".into(),
             )),
-            Some(RetainedEntry::Settled { .. }) => {
+            Some(_) => {
                 inner.retained.remove(identity);
                 Ok(())
             }
@@ -636,7 +573,7 @@ impl PreparedToolCall for Prepared {
             inner.active_preparations += 1;
             admission
         };
-        let running = ActivePreparation(Arc::clone(&self.provider));
+        let running = ActivePreparation(&self.provider);
         let prepared =
             prepare_execution(&self.entry, &self.call, start, &self.provider.shutdown).await?;
         let review = prepared.review()?;
@@ -659,13 +596,7 @@ impl PreparedToolCall for Prepared {
         if let Some(preparation) = &preparation {
             preparation.validate_start(&start)?;
         }
-        let (sender, receiver) = oneshot::channel();
-        let shutdown = provider.shutdown.clone();
-        let pending_identity = identity.clone();
-        let active_identity = identity.clone();
-        let owner_id = identity.owner_id().to_owned();
-        let active_owner = owner_id.clone();
-        let active_provider = Arc::clone(&provider);
+        let identity = Arc::new(identity);
         {
             let mut inner = lock_provider(&provider);
             if !inner.accepting {
@@ -674,11 +605,13 @@ impl PreparedToolCall for Prepared {
             if entry.retirement.is_cancelled() {
                 return Err(ToolError::Withdrawn(call.name.clone()));
             }
-            if inner.retained.contains_key(&identity) {
+            let std::collections::btree_map::Entry::Vacant(slot) =
+                inner.retained.entry(Arc::clone(&identity))
+            else {
                 return Err(ToolError::Execution(
                     "Tool invocation identity was already started".into(),
                 ));
-            }
+            };
             let admission = match preparation_admission {
                 Some(admission) => admission,
                 None => provider
@@ -687,29 +620,37 @@ impl PreparedToolCall for Prepared {
                     .try_acquire_owned()
                     .map_err(|_| ToolError::Capacity)?,
             };
-            inner
-                .retained
-                .insert(pending_identity, RetainedEntry::Pending);
-            let active = ActiveInvocation {
-                provider: active_provider,
-                identity: active_identity,
-                owner_id: active_owner,
-                admission: Some(admission),
-                finished: false,
-            };
-            inner.active.insert(identity);
-            *inner.active_by_owner.entry(owner_id).or_default() += 1;
-            tokio::spawn(async move {
-                let mut active = active;
-                let result = settle(entry, call, start, shutdown, preparation, middleware).await;
-                let retained = Arc::new(match &result {
-                    Ok(result) => RetainedToolResult::Returned(result.clone()),
-                    Err(error) => RetainedToolResult::Failed(retained_failure(error)),
-                });
-                active.finish(retained);
-                let _ = sender.send(result);
+            slot.insert(RetainedEntry {
+                catalog: Some(Arc::clone(&entry.retirement)),
+                result: None,
+                _admission: admission,
             });
         }
+        // The guard must exist even if the settlement task is never polled.
+        let active = ActiveInvocation {
+            provider,
+            identity,
+            result: None,
+        };
+        let (sender, receiver) = oneshot::channel();
+        tokio::spawn(async move {
+            let mut active = active;
+            let result = settle(
+                entry,
+                call,
+                start,
+                &active.provider.shutdown,
+                preparation,
+                middleware,
+            )
+            .await;
+            active.result = Some(Arc::new(match &result {
+                Ok(result) => RetainedToolResult::Returned(result.clone()),
+                Err(error) => RetainedToolResult::Failed(retained_failure(error)),
+            }));
+            drop(active);
+            let _ = sender.send(result);
+        });
         receiver.await.unwrap_or_else(|_| {
             Err(ToolError::Execution(
                 "Tool settlement task ended without an outcome".into(),
@@ -724,14 +665,15 @@ async fn prepare_execution(
     mut start: ToolStart,
     shutdown: &CancellationToken,
 ) -> Result<rsi_tools_protocol::ToolPreparation> {
-    let cancellation = start.cancellation.clone();
-    if cancellation.is_cancelled() || entry.retirement.is_cancelled() || shutdown.is_cancelled() {
+    if start.cancellation.is_cancelled()
+        || entry.retirement.is_cancelled()
+        || shutdown.is_cancelled()
+    {
         return Err(ToolError::Cancelled);
     }
-    let owned_cancellation = CancellationToken::new();
-    start.cancellation = owned_cancellation.clone();
+    let cancellation = std::mem::take(&mut start.cancellation);
     let (execution, _) = ToolExecution::from_start(call.id.clone(), start)?;
-    {
+    let process = 'prepare: {
         let future = AssertUnwindSafe(
             entry
                 .definition
@@ -749,16 +691,17 @@ async fn prepare_execution(
             });
         let stopped = tokio::select! {
             biased;
-            result = &mut future => return rsi_tools_protocol::ToolPreparation::new(execution.clone(), unwind_tool(result)?),
+            result = &mut future => break 'prepare unwind_tool(result)?,
             () = cancellation.cancelled() => ToolError::Cancelled,
             () = entry.retirement.cancelled() => ToolError::Cancelled,
             () = shutdown.cancelled() => ToolError::Cancelled,
             () = tokio::time::sleep(timeout) => ToolError::Timeout,
         };
-        owned_cancellation.cancel();
+        execution.cancellation.cancel();
         let _settled = unwind_tool(future.await);
-        Err(stopped)
-    }
+        return Err(stopped);
+    };
+    rsi_tools_protocol::ToolPreparation::new(execution, process)
 }
 
 enum ToolCompletion {
@@ -770,28 +713,24 @@ enum ToolCompletion {
 async fn settle(
     entry: Arc<Entry>,
     call: ToolCall,
-    start: ToolStart,
-    shutdown: CancellationToken,
+    mut start: ToolStart,
+    shutdown: &CancellationToken,
     preparation: Option<rsi_tools_protocol::ToolPreparation>,
     middleware: Option<Box<dyn rsi_tools_protocol::AroundTool>>,
 ) -> Result<ToolResult> {
-    let cancellation = start.cancellation.clone();
-    if cancellation.is_cancelled() || entry.retirement.is_cancelled() || shutdown.is_cancelled() {
+    if start.cancellation.is_cancelled()
+        || entry.retirement.is_cancelled()
+        || shutdown.is_cancelled()
+    {
         return Err(ToolError::Cancelled);
     }
     let preparation = match preparation {
         Some(preparation) => preparation,
-        None => prepare_execution(&entry, &call, start.clone(), &shutdown).await?,
+        None => prepare_execution(&entry, &call, start.clone(), shutdown).await?,
     };
-    let owned_cancellation = CancellationToken::new();
-    let execution_start = ToolStart {
-        cancellation: owned_cancellation.clone(),
-        policy: start.policy,
-        sandbox: start.sandbox,
-        job_scope: start.job_scope,
-        extensions: start.extensions,
-    };
-    let (execution, enforcement) = preparation.start(call.id, execution_start)?;
+    let cancellation = std::mem::take(&mut start.cancellation);
+    let owned_cancellation = start.cancellation.clone();
+    let (execution, enforcement) = preparation.start(call.id, start)?;
     let future = AssertUnwindSafe(async {
         let body = rsi_tools_protocol::ToolBody::new(
             entry.definition.executor.as_ref(),
@@ -885,9 +824,7 @@ async fn shutdown(state: Arc<ProviderState>) -> std::result::Result<(), String> 
     {
         let mut inner = lock_provider(&state);
         inner.accepting = false;
-        inner
-            .retained
-            .retain(|_, retained| matches!(retained, RetainedEntry::Pending));
+        inner.retained.retain(|_, slot| slot.result.is_none());
     }
     state.shutdown.cancel();
     state.settled.notify_waiters();
@@ -898,7 +835,7 @@ async fn shutdown(state: Arc<ProviderState>) -> std::result::Result<(), String> 
             let _already_notified = notified.as_mut().enable();
             let settled = {
                 let inner = lock_provider(&state);
-                inner.active.is_empty() && inner.active_preparations == 0
+                inner.retained.is_empty() && inner.active_preparations == 0
             };
             if settled {
                 return;
@@ -912,7 +849,7 @@ async fn shutdown(state: Arc<ProviderState>) -> std::result::Result<(), String> 
     {
         let (unresolved, preparations) = {
             let inner = lock_provider(&state);
-            (inner.active.len(), inner.active_preparations)
+            (inner.retained.len(), inner.active_preparations)
         };
         return Err(format!(
             "Tool provider shutdown timed out with unsettled work: {unresolved} invocation(s), {preparations} preparation(s)"

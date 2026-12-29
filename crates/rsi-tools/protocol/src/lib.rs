@@ -507,7 +507,7 @@ pub use preparation::{ProcessLimits, ToolPreparation, ToolProcess};
 #[derive(Clone, Debug)]
 pub struct ToolExecution {
     _admission: Option<Arc<rsi_execution::ExecutionOperation>>,
-    prepared_process: Arc<Mutex<Option<ToolProcess>>>,
+    prepared_process: Option<Arc<Mutex<Option<ToolProcess>>>>,
     /// Exact call identity.
     pub call_id: String,
     /// Cooperative cancellation token.
@@ -630,7 +630,7 @@ impl ToolExecution {
         Ok((
             Self {
                 _admission: admission,
-                prepared_process: Arc::new(Mutex::new(None)),
+                prepared_process: None,
                 call_id,
                 cancellation: start.cancellation,
                 policy: start.policy,

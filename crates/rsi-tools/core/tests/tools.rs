@@ -92,6 +92,27 @@ async fn workspace_read_uses_pinned_tool_policy_without_fabricating_process_enfo
     }
 }
 
+#[tokio::test]
+async fn reviewed_process_is_consumed_once_across_execution_clones() {
+    let start = tool_start(CancellationToken::new());
+    let (context, _) = ToolExecution::from_start("call".into(), start.clone()).unwrap();
+    let exhausted = ToolError::Execution("Tool has no unconsumed prepared process".into());
+    assert_eq!(context.take_prepared_process().unwrap_err(), exhausted);
+
+    let process = context
+        .prepare_process("fixture", || ("/fixture".into(), Vec::new()), Vec::new())
+        .await
+        .unwrap();
+    let preparation = rsi_tools_protocol::ToolPreparation::new(context, Some(process)).unwrap();
+    let (execution, stamps) = preparation.start("call".into(), start).unwrap();
+    let plan = execution.clone().take_prepared_process().unwrap();
+    assert_eq!(execution.take_prepared_process().unwrap_err(), exhausted);
+    let result = stamps
+        .attach(ToolResult::new(json!({}), Vec::new(), false).unwrap())
+        .unwrap();
+    assert_eq!(result.enforcement, [plan.enforcement().clone()]);
+}
+
 #[async_trait]
 impl Sandbox for TestSandbox {
     async fn workspace_read(
@@ -1541,42 +1562,56 @@ async fn provider_cleanup_reports_unsettled_noncooperative_tools_within_its_boun
     let (fiber, provider) = activated_with(json!({"shutdown_timeout_ms":5})).await;
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let tools = seal(
-        &provider,
-        vec![ToolRegistration {
-            output: None,
-            definition: ToolDefinition::new("stubborn", "stubborn", true.into()).unwrap(),
-            run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
-                std::time::Duration::from_secs(10),
-            ),
-            executor: Arc::new(StubbornTool {
-                entered: entered.clone(),
-                release: release.clone(),
-            }),
-        }],
-    );
-    let prepared = tools
-        .prepare(invoke(
-            "effect-1",
-            ToolCall {
-                id: "call-1".into(),
-                name: "stubborn".into(),
-                arguments: json!({}),
-            },
-        ))
-        .unwrap();
-    let invocation =
-        tokio::spawn(async move { prepared.start(tool_start(CancellationToken::new())).await });
+    let registration = || ToolRegistration {
+        output: None,
+        definition: ToolDefinition::new("stubborn", "stubborn", true.into()).unwrap(),
+        run_policy: rsi_tools_protocol::ToolRunPolicy::execution(std::time::Duration::from_secs(
+            10,
+        )),
+        executor: Arc::new(StubbornTool {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }),
+    };
+    let prepare = |tools: &Arc<dyn ToolRuntime>| {
+        tools
+            .prepare(invoke(
+                "effect-1",
+                ToolCall {
+                    id: "call-1".into(),
+                    name: "stubborn".into(),
+                    arguments: json!({}),
+                },
+            ))
+            .unwrap()
+    };
+    let tools = seal(&provider, vec![registration()]);
+    let prepared = prepare(&tools);
+    let identity = prepared.identity().clone();
+    let invocation = tokio::spawn(prepared.start(tool_start(CancellationToken::new())));
     entered.notified().await;
+
+    let withdrawn = seal(&provider, vec![registration()]);
+    let late = tokio::spawn(prepare(&withdrawn).start(tool_start(CancellationToken::new())));
+    entered.notified().await;
+    drop(withdrawn);
+    assert_eq!(tools.query(&identity).unwrap(), RetainedToolResult::Pending);
 
     let report = tokio::time::timeout(std::time::Duration::from_secs(1), fiber.dispose())
         .await
         .expect("provider cleanup must have a finite wait bound");
     assert!(!report.is_clean());
-    assert!(report.failures()[0].error.contains("unsettled work"));
+    assert!(
+        report.failures()[0]
+            .error
+            .contains("unsettled work: 2 invocation(s), 0 preparation(s)")
+    );
+    assert_eq!(tools.query(&identity).unwrap(), RetainedToolResult::Pending);
 
-    release.notify_one();
+    release.notify_waiters();
     assert_eq!(invocation.await.unwrap().unwrap().value, json!({}));
+    assert_eq!(late.await.unwrap().unwrap().value, json!({}));
+    assert_eq!(tools.query(&identity).unwrap(), RetainedToolResult::Absent);
     drop(tools);
     drop(provider);
 }

@@ -52,22 +52,21 @@ or `wait` is materialized after the provider lock is released.
 Starting a prepared call transfers settlement to the provider-wide result
 owner while the immutable runtime pins its exact catalog generation.
 Dropping the caller's waiter does not abandon the body or its retained outcome.
-The provider admits at most 1,024 active-or-retained invocations. Admission is
-acquired before execution starts, remains with a non-cooperative body after
-timeout, cancellation, or catalog withdrawal, and moves to the settled retained
-entry only after the body has actually returned. Commit or catalog withdrawal
-releases a settled admission. Capacity exhaustion and provider shutdown have
-their own stable protocol errors rather than being reported as Tool execution
-failures.
+Each started invocation holds one result slot under its exact identity from
+admission through settlement. Its permit counts toward the provider-wide limit
+of 1,024 active-or-retained invocations, including non-cooperative bodies after
+timeout, cancellation or catalog withdrawal. Commit or catalog withdrawal
+releases a settled slot. Capacity exhaustion and provider shutdown have their
+own stable protocol errors.
 Retained-result waiters register their notification before querying the
 snapshot, so settlement cannot be lost between observation and suspension.
 Tool-body panics and destruction of their panic payloads use separate unwind
 boundaries; a recursively panicking payload becomes a retained execution
 failure instead of terminating the provider-owned settlement task.
 An orchestrator retires a settled outcome only after its own durable evidence
-is committed. Dropping the catalog cancels its active calls, removes its
-settled retained entries immediately, and discards any outcome that settles
-after catalog authority has disappeared.
+is committed. Dropping the catalog cancels its active calls and removes its
+settled entries immediately. Its pending slots remain visible to shutdown
+until the bodies settle, at which point the provider discards those outcomes.
 
 Provider cleanup stops new admission, releases settled results, cancels active
 calls, and joins them for `shutdown_timeout_ms` (default 10 seconds, maximum 5
