@@ -1425,6 +1425,17 @@ test("history renders the current native label with its first excerpt without an
     assert.deepEqual(Array.from(fresh, row => row.children[0].textContent),
       ["Loaded title", "older", "remote", "missing", "remote"],
       "an unavailable label may fall back to the loaded directory but never to another query's metadata");
+    input.value = "loaded";
+    search.element.querySelector("form").dispatchEvent({type:"submit"});
+    const recent = search.element.querySelector("[data-history='recent']");
+    assert.ok(recent.querySelector("p"), "a matching local title received the native excerpt");
+    controller.mux.call = async () => ({text:"Source original", has_more:false});
+    const external = [...search.element.querySelectorAll("button")].find(el => el.textContent === "remote");
+    const standalone = external.parentElement.parentElement;
+    external.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(standalone.textContent, "Source original");
+    assert.equal(recent.childElementCount, 0);
   } finally {
     search.dispose();
     globalThis.window = prevWindow;

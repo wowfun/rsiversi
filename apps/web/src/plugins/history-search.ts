@@ -167,9 +167,10 @@ export function createHistorySearch(
   form.append(field, scroll, scope);
   element.append(form);
   const {render:mask, conceal} = createUserText();
-  function clearResults() {
+  function clearExcerpts() {
+    // A title row may own the only revealed text, leaving the messages container empty.
     conceal();
-    results.replaceChildren();
+    if (results.childElementCount) results.replaceChildren();
   }
   const range = { kind: "accessible_host" };
   const api = `/api/v2/${HISTORY_API}/history/`;
@@ -207,6 +208,12 @@ export function createHistorySearch(
   function clearTitles() {
     recentRows.clear();
     if (recent.childElementCount) recent.replaceChildren();
+  }
+
+  function clearResults() {
+    clearExcerpts();
+    clearTitles();
+    rows.clear();
   }
 
   function select(item: ConversationLabel | string) {
@@ -333,7 +340,7 @@ export function createHistorySearch(
     currentQuery = input.value.trim();
     const query = currentQuery.toLowerCase();
     const terms = query.match(/[^"\s]+/gu);
-    rows.clear();
+    clearResults();
     const snapshot = controller.store.getSnapshot();
     canRestore = snapshot.canArchive;
     const foldersChanged = cachedWsSource !== snapshot.workspaces;
@@ -362,7 +369,6 @@ export function createHistorySearch(
       } else found = sessions;
     }
     if (recent.hidden) recent.hidden = false;
-    clearTitles();
     let positions: Map<string, number> | undefined;
     let start = 0;
     let next: object | null = null;
@@ -480,7 +486,6 @@ export function createHistorySearch(
       }
     }
     page();
-    if (results.childElementCount) clearResults();
     if (actions.childElementCount) actions.replaceChildren();
     if (status.textContent) status.textContent = "";
     if (mode === "composing") return;
@@ -536,12 +541,9 @@ export function createHistorySearch(
     const continuation = page && "continuation" in page ? page.continuation : null;
     const signal = requestSignal();
     function discardMatches() {
+      if (!rows.size) return clearExcerpts();
       clearResults();
-      if (rows.size) {
-        rows.clear();
-        clearTitles();
-        refreshTitles();
-      }
+      refreshTitles();
     }
     if (page) {
       if (!after) {

@@ -9243,7 +9243,26 @@ async function checkMaskedSessionTitle(context, origin, locale) {
       assert.equal(await toggle.getAttribute("aria-pressed",{timeout:3000}), expected);
     }
     assert.deepEqual(await exposed(), []);
+    const revealed = await revealCredential(other);
+    await search.getByRole("searchbox").fill("Next query");
+    await checkRetiredCredential(revealed);
   } finally { await page.close(); }
+}
+
+async function revealCredential(root) {
+  const control = root.locator(".rsi-mask-toggle").first();
+  await control.press("Enter");
+  assert.equal(await control.getAttribute("aria-pressed"), "true");
+  return control.elementHandle();
+}
+
+async function checkRetiredCredential(control) {
+  assert(await control.evaluate(eye => {
+    eye.click();
+    return !eye.isConnected && eye.getAttribute("aria-pressed") === "false" &&
+      !eye.previousElementSibling?.textContent.includes("q".repeat(36));
+  }));
+  await control.dispose();
 }
 
 async function checkAuxiliaryMasks(context, origin) {
@@ -9270,36 +9289,23 @@ async function checkAuxiliaryMasks(context, origin) {
       };
       env.openHistory=env.app.dock;
     });
-    const inspect=async root=>{
-      const control=root.locator(".rsi-mask-toggle");
-      await control.first().press("Enter");
-      assert.equal(await control.first().getAttribute("aria-pressed"),"true");
-      return control.first().elementHandle();
-    };
-    const expired=async control=>{
-      assert(await control.evaluate(eye=>{
-        eye.click();
-        return !eye.isConnected && eye.getAttribute("aria-pressed")==="false" &&
-          !eye.previousElementSibling?.textContent.includes("q".repeat(36));
-      }));
-    };
     await page.locator('[data-action="search-history"]:visible').first().click();
     const search=page.locator("search.rsi-history-search");
     const input=search.getByRole("searchbox");
     await input.fill("History");
     await input.press("Enter");
-    const match=await inspect(search);
+    const match=await revealCredential(search);
     await input.fill("Other");
-    await expired(match);
+    await checkRetiredCredential(match);
     await input.press("Escape");
     await page.evaluate(()=>window.__E2E__.openHistory.openChatTab({id:"child",title:"Child"}));
     const child=page.locator(".rsi-child-chat");
-    const initial=await inspect(child);
+    const initial=await revealCredential(child);
     await child.locator(".rsi-child-history-actions button:visible").first().click();
-    await expired(initial);
-    const again=await inspect(child);
+    await checkRetiredCredential(initial);
+    const again=await revealCredential(child);
     await page.evaluate(()=>window.__E2E__.openHistory.closeChatTabs());
-    await expired(again);
+    await checkRetiredCredential(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
   } finally { await page.close(); }
 }
