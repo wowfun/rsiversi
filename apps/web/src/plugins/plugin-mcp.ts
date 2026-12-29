@@ -13,6 +13,7 @@ import { importServers } from "./plugin-server-import.ts";
 interface Rail {
   host:HTMLElement;
   update(servers:Server[], selected?:string):void;
+  showingServers():boolean;
   select(id?:string):void;
   error(message:string):void;
   back():void;
@@ -45,7 +46,6 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   let snapshot:Servers|undefined;
   let active:string|undefined;
   let busy = false;
-  let official = false;
   let acceptEnabled:((enabled:boolean)=>void)|undefined;
   let acceptRefresh:((updated?:Status)=>void)|undefined;
   let dismissAccount:(()=>void)|undefined;
@@ -80,33 +80,39 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     title.textContent = label;
     description.textContent = explanation;
     body.replaceChildren();
-    retry.hidden = true;
-    message();
+    if (snapshot) {
+      retry.hidden = true;
+      message();
+    }
   }
-  function show(id?:string) {
+  function show(id?:string, focus = true) {
     active = id;
-    official = false;
-    if (!snapshot) return;
-    const server = snapshot.servers.find(s => s.id === id);
+    const server = id ? snapshot?.servers.find(s => s.id === id) : undefined;
     if (id && !server) active = undefined;
     rail.select(active);
-    if (active === undefined) overview(snapshot);
+    if (!snapshot) reset(t(id === "" ? "mcp.addServer" : "plugins.connectors"),"");
+    else if (active === undefined) overview(snapshot);
     else edit(snapshot,server);
-    if (!panel.closest("[hidden]")) title.focus({preventScroll:true});
+    if (focus) title.focus({preventScroll:true});
   }
   async function reload() {
     if (busy) return;
     busy = true;
     message(t("plugin.state.loading"));
-    retry.disabled = true;
+    retry.ariaDisabled = "true";
     try {
       const current = await readServers(mux,signal);
       if (signal.aborted) return;
       snapshot = current;
       rail.update(current.servers,active);
-      if (!official) show(active);
+      if (rail.showingServers()) {
+        show(active,doc.activeElement === retry || body.contains(doc.activeElement));
+      } else {
+        retry.hidden = true;
+        message();
+      }
     } catch (error) {failed(error);}
-    finally {busy = false; retry.disabled = false;}
+    finally {busy = false; retry.ariaDisabled = null;}
   }
   function offerRefresh(server:Server|null) {
     refreshTarget = server;
@@ -140,7 +146,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
         return;
       }
       message(t("mcp.refreshed"));
-      if (active === undefined && !official && canRefreshHttp(snapshot)) {
+      if (active === undefined && rail.showingServers() && canRefreshHttp(snapshot)) {
         offerRefresh(null);
       } else {
         if (doc.activeElement === retry) title.focus({preventScroll:true});
@@ -165,12 +171,14 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
         if (state === "reconciled") rail.update(saved.servers, active);
         else if (actual) toggle.setAttribute("aria-checked",String(actual.enabled));
         if (active === change.server.id && actual) acceptEnabled?.(actual.enabled);
-        if (!official && active === undefined) overview(saved);
+        if (active === undefined && rail.showingServers()) overview(saved);
       } else {
         if (active === origin && change.action === "upsert" && origin === "") active = change.server.id;
         if (change.action === "remove" && change.id === active) active = undefined;
         rail.update(saved.servers,active);
-        if (!official && (active === undefined || change.action === "upsert" && active === change.server.id)) show(active);
+        if (rail.showingServers() && (active === undefined || change.action === "upsert" && active === change.server.id)) {
+          show(active,doc.activeElement === doc.body || body.contains(doc.activeElement));
+        }
       }
       message(retained ? t("mcp."+state)+" "+t("mcp.retained") : t("mcp."+state));
       if (state === "failed" || state === "pending_reload" || saved.status.settings_pending) {
@@ -347,7 +355,6 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     show, reload, toggle, dismiss,
     official(id:string, artwork:SVGSVGElement) {
       active = undefined;
-      official = true;
       reset(t("plugins.connector."+id),t("plugins.officialConnector"));
       connectorDetail(body,mux,detail.signal,id,artwork,()=>show(""));
       title.focus();

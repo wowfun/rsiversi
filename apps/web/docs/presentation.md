@@ -3911,6 +3911,10 @@ controls cannot submit a saved or discarded value.
 Official connectors open a service detail page with setup, sign-in and
 connection actions. Custom server rows show a real enable switch and open an
 HTTP or local stdio editor. The Host supplies each caller's available transports.
+The initial server read fills the Installed list. Build the overview or
+editor when selected. Show the requested heading while the list loads.
+Completing a read must leave focus in Search or any other destination
+the user has since chosen.
 Enabling a server from the list changes only its accepted enable setting.
 Keep the list switch focused and retain unsaved editor fields, including an
 unfinished new server. A replaced server row cannot reopen its editor or

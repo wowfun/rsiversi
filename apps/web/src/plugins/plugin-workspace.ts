@@ -746,6 +746,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     connectors = mountMcpSettings(host,controller.mux,slots,{
       host:screen,
       update:serverRows,
+      showingServers: () => activeSubView === "connectors" && !officialList.contains(currentEntry ?? null),
       select(id) {
         if (activeSubView !== "connectors") return;
         const row = id ? customList.querySelector<HTMLButtonElement>(`[data-server="${CSS.escape(id)}"] .rsi-mine-entry-btn`) : undefined;

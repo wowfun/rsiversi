@@ -8908,7 +8908,10 @@ async function checkConnectorTabs(context, origin, locale) {
         return current;
       }
       mux.call = async (path, req, signal) => {
-        if (path.includes('/mcp-configuration/read/')) return connectorFixture(await call(path,req,signal));
+        if (path.includes('/mcp-configuration/read/')) {
+          if (!env.finishRead) await new Promise(resolve=>{env.finishRead=resolve;});
+          return connectorFixture(await call(path,req,signal));
+        }
         if (!env.interruptMcp && path.includes('/mcp-configuration/save/')) {
           const saved = await call(path,req,signal);
           connectorFixture(saved.saved);
@@ -8966,7 +8969,18 @@ async function checkConnectorTabs(context, origin, locale) {
     assert(await manage.evaluate(node => node === document.activeElement));
     await page.keyboard.press("Enter");
     const servers = page.locator('#rsi-plugins-connectors');
-    await servers.getByRole('button',{name:/Import servers|导入服务器/}).click();
+    assert.equal(await servers.locator('h2').textContent(),locale==='en'?'Connectors':'连接器');
+    await page.setViewportSize({width:1440,height:844});
+    const filter = page.locator('.rsi-mine-rail input[type="search"]');
+    await filter.fill('sh');
+    await page.evaluate(()=>window.__E2E__.finishRead());
+    const importServers = servers.getByRole('button',{name:/Import servers|导入服务器/});
+    await importServers.waitFor();
+    await page.keyboard.type('e');
+    assert.equal(await filter.inputValue(),'she');
+    await filter.fill('');
+    await page.setViewportSize({width:390,height:844});
+    await importServers.click();
     const dialog = page.locator('dialog[data-mcp-import]');
     await dialog.locator('[name=notes]').check();
     await dialog.getByRole('button').last().click();
