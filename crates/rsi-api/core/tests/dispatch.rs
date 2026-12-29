@@ -584,6 +584,47 @@ async fn device_finite_quotas_and_shared_subscription_slots_preserve_independent
 }
 
 #[tokio::test]
+async fn browser_revocation_after_dispatch_cancels_reads_but_preserves_mutations() {
+    let registry = registry();
+    for effect in [OperationEffect::Read, OperationEffect::Mutation] {
+        let operation = spec("shared", OperationClass::Data, effect);
+        let gate = Gate::new();
+        let registration = registry.register(operation.clone(), gate.clone()).unwrap();
+        let revoked = tokio_util::sync::CancellationToken::new();
+        let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+            DeviceId::from_bytes([1; 16]),
+            revoked.clone(),
+        ));
+        let call = registry
+            .admit_with_browser_owner(
+                &operation.call(),
+                origin,
+                Some(DeviceId::from_bytes([2; 16])),
+            )
+            .unwrap();
+        let delivery = call.retain_admission();
+        let input = call.input_budget().copy(b"null").unwrap();
+        let response = call.invoke(input);
+        gate.entered.acquire().await.unwrap().forget();
+        revoked.cancel();
+        gate.release.add_permits(1);
+        match effect {
+            OperationEffect::Read => {
+                assert!(matches!(response.await, Err(ApiError::Unauthorized)));
+                assert_eq!(gate.completed.load(Ordering::SeqCst), 0);
+            }
+            OperationEffect::Mutation => {
+                assert!(matches!(response.await, Ok(ApiOutput::Reply(_))));
+                assert_eq!(gate.completed.load(Ordering::SeqCst), 1);
+            }
+        }
+        registration.close().await;
+        drop(delivery);
+    }
+    registry.close().await;
+}
+
+#[tokio::test]
 async fn disconnected_mutations_retain_device_admission_until_actual_completion() {
     let registry = registry();
     let gate = Gate::new();

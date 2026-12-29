@@ -87,8 +87,10 @@ materialization and retained typed values have independent admission owned by
 the domain; an already admitted immutable value may be measured before exact
 wire allocation without reserving another operation maximum. Wire-buffer owners may outlive
 call-slot release. Adapters retain a separate admission lease until response
-delivery ends, including queued transport writes. This lease retains class and
-device quota without retaining the domain handler or delaying its retirement.
+delivery ends, including queued transport writes. This lease holds the class
+and device slots alone. The invocation transfers its caller to the handler.
+Read and subscription supervision share its revocation signal. Retaining the
+lease cannot keep the caller or handler alive or delay retirement.
 Transport scratch and domain draft limits have their own owners.
 
 Device authentication and local administration are separate capabilities. A

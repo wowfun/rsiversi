@@ -35,16 +35,16 @@ impl Routes {
 /// One registry generation with explicit task execution and bounded resource lanes.
 #[derive(Clone, Debug)]
 pub struct ApiRegistry {
-    pub(crate) execution: Execution,
-    pub(crate) state: Arc<Shared>,
-    input: [ByteBudget; 3],
-    output: [ByteBudget; 3],
+    state: Arc<Shared>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Shared {
+    pub(crate) execution: Execution,
+    pub(crate) input: [ByteBudget; 3],
+    output: [ByteBudget; 3],
     routes: RwLock<Routes>,
-    calls: Quota,
+    calls: Arc<Quota>,
     devices: RwLock<HashMap<DeviceId, Arc<Quota>>>,
 }
 
@@ -136,10 +136,14 @@ impl ApiRegistry {
     /// Creates independent input/output budgets and the standard non-queuing limits.
     pub fn new(execution: Execution) -> Self {
         Self {
-            execution,
-            state: Arc::default(),
-            input: budgets(),
-            output: budgets(),
+            state: Arc::new(Shared {
+                execution,
+                input: budgets(),
+                output: budgets(),
+                routes: RwLock::default(),
+                calls: Arc::default(),
+                devices: RwLock::default(),
+            }),
         }
     }
 
@@ -208,7 +212,7 @@ impl ApiRegistrar for ApiRegistry {
 
 impl ApiDispatch for ApiRegistry {
     fn input_budget(&self, class: OperationClass) -> ByteBudget {
-        self.input[class.lane()].clone()
+        self.state.input[class.lane()].clone()
     }
     fn operation(
         &self,
@@ -280,34 +284,36 @@ impl ApiDispatch for ApiRegistry {
         let entry = Arc::clone(entry);
         drop(routes);
         let quota = Arc::new(QuotaOwner {
-            shared: self.state.clone(),
-            origin,
+            global: self.state.calls.clone(),
             device_quota,
             class: entry.spec.class,
         });
-        let owner = CallOwner { entry, quota };
+        let owner = CallOwner {
+            entry,
+            quota,
+            shared: self.state.clone(),
+        };
         let spec = &owner.entry.spec;
         let output = if spec.class == OperationClass::Subscription {
             ApiResponseCapacity::Subscription {
-                budget: self.output[lane].clone(),
+                budget: self.state.output[lane].clone(),
                 maximum: spec.maximum_response_bytes,
             }
         } else if spec.effect == rsi_api_protocol::OperationEffect::Read {
             ApiResponseCapacity::Finite(rsi_api_protocol::FiniteResponseCapacity::Measured {
-                budget: self.output[lane].clone(),
+                budget: self.state.output[lane].clone(),
                 maximum: spec.maximum_response_bytes,
             })
         } else {
             ApiResponseCapacity::Finite(
-                self.output[lane]
+                self.state.output[lane]
                     .reserve(spec.maximum_response_bytes)?
                     .into(),
             )
         };
         Ok(Box::new(Invocation {
-            execution: self.execution.clone(),
             owner,
-            input: self.input[lane].clone(),
+            origin,
             output,
         }))
     }
@@ -354,17 +360,12 @@ impl Entry {
 pub(crate) struct CallOwner {
     pub entry: Arc<Entry>,
     pub quota: Arc<QuotaOwner>,
-}
-impl CallOwner {
-    pub(crate) fn origin(&self) -> &CallOrigin {
-        &self.quota.origin
-    }
+    pub shared: Arc<Shared>,
 }
 impl Drop for CallOwner {
     fn drop(&mut self) {
         if self.entry.release() {
-            self.quota
-                .shared
+            self.shared
                 .write_routes()
                 .entries
                 .remove(&self.entry.spec.id);
@@ -377,8 +378,7 @@ impl Drop for CallOwner {
 /// Dropping releases global and per-device concurrency atomically without locks.
 #[derive(Debug)]
 pub(crate) struct QuotaOwner {
-    shared: Arc<Shared>,
-    pub(crate) origin: CallOrigin,
+    global: Arc<Quota>,
     device_quota: Option<Arc<Quota>>,
     class: OperationClass,
 }
@@ -388,6 +388,6 @@ impl Drop for QuotaOwner {
         if let Some(device) = &self.device_quota {
             device.release(lane);
         }
-        self.shared.calls.release(lane);
+        self.global.release(lane);
     }
 }
