@@ -430,13 +430,14 @@ it never depends on Rust `Debug` formatting. Because native path bytes and the
 explicit platform value are inputs, the digest is a host-platform-scoped
 identity and must not be used as a cross-platform cache key.
 
-`ProfileFragment::source_digest` fingerprints a linked declaration with the same
-source encoding used by the compiler, under a fixed path-free identity domain.
-That domain uses the `rsi-meta-profile-source-v1` format, absent paths,
-`fragment-identity` platform and empty defines. Computing it needs no compiler or
-expression engine and evaluates no expressions or patch targets. It is suitable for catalog source
-identity before assembly; it does not replace whole-program preflight or prove
-that any plugin configuration will activate.
+A linked declaration uses one tagged encoding, including its ID, body
+and end marker. `ProfileFragment::hash_source` appends it to the caller's
+SHA-256 state so catalogs can include multiple fragments in one pass.
+`ProfileFragment::source_digest` computes a standalone identity over that
+encoding in the fixed `rsi-meta-profile-source-v1` domain, with absent paths,
+`fragment-identity` platform and empty defines. Both operations accept
+references to earlier declarations without evaluating expressions, resolving
+patch targets or preparing plugins. The complete program still owns preflight.
 
 For native authoring, `ProfileCompiler::preview_file_edit` compiles replacement
 bytes for the selected root file without writing it. The existing regular-file

@@ -329,8 +329,22 @@ impl ProfileFragment {
             platform: "fragment-identity".into(),
             defines: BTreeMap::new(),
         });
-        hash_fragment(&mut digest, self);
+        self.hash_source(&mut digest);
         hex_lower(digest.finalize().as_slice())
+    }
+
+    /// Appends this declaration, including its ID and end marker, to a catalog hash.
+    /// The caller owns the domain and order. This does not resolve patch targets.
+    pub fn hash_source(&self, digest: &mut Sha256) {
+        hash_fragment_start(digest, self);
+        let document = &self.0.document;
+        for entry in &document.entries {
+            hash_entry(digest, entry, &source_config(entry.config()));
+        }
+        for step in &document.steps {
+            hash_step(digest, step);
+        }
+        hash_marker(digest, b"linked-fragment-end");
     }
 
     /// Creates an ordered linked fragment of plugin leaves.
@@ -811,7 +825,7 @@ impl ProfileCompiler {
     ) -> String {
         let mut digest = source_hasher(&self.environment);
         for fragment in fragments {
-            hash_fragment(&mut digest, fragment);
+            fragment.hash_source(&mut digest);
         }
         for patch in patches {
             hash_patch(&mut digest, patch);
@@ -1157,18 +1171,6 @@ fn hash_marker(digest: &mut Sha256, marker: &[u8]) {
 fn hash_fragment_start(digest: &mut Sha256, fragment: &ProfileFragment) {
     hash_marker(digest, b"linked-fragment");
     digest_component(digest, b"fragment-id", fragment.id().as_bytes());
-}
-
-fn hash_fragment(digest: &mut Sha256, fragment: &ProfileFragment) {
-    hash_fragment_start(digest, fragment);
-    let document = &fragment.0.document;
-    for entry in &document.entries {
-        hash_entry(digest, entry, &source_config(entry.config()));
-    }
-    for step in &document.steps {
-        hash_step(digest, step);
-    }
-    hash_marker(digest, b"linked-fragment-end");
 }
 
 fn hash_entry(digest: &mut Sha256, entry: &ProfileEntry, config: &[u8]) {

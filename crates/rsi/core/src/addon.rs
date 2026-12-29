@@ -748,7 +748,7 @@ impl StandardAddonSet {
         rsi_counters::observe!(Fingerprinting);
         rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
-        digest.update(b"rsi.standard.addons.v2");
+        digest.update(b"rsi.standard.addons.v3");
         let mut encoded = Vec::new();
         for addon in addons {
             component(&mut digest, b"addon-id");
@@ -760,10 +760,22 @@ impl StandardAddonSet {
             }
             for description in addon.descriptions() {
                 component(&mut digest, b"factory");
+                component(&mut digest, description.plugin.as_bytes());
+                component(&mut digest, description.scope.digest_tag());
+                let (kind, source) = match description.identity {
+                    FactoryIdentity::Linked { revision, .. } => (b"linked", revision),
+                    FactoryIdentity::Native { sha256, .. } => (b"native", sha256),
+                };
+                component(&mut digest, kind);
+                component(&mut digest, source.as_bytes());
+                component(&mut digest, description.update_mode.as_bytes());
+                component(&mut digest, description.summary.as_bytes());
                 encoded.clear();
-                rsi_counters::observe!(Serialization);
-                serde_json::to_writer(&mut encoded, &description)
-                    .expect("bounded factory description serializes into memory");
+                if let Some(schema) = description.configuration_schema {
+                    rsi_counters::observe!(Serialization);
+                    serde_json::to_writer(&mut encoded, schema)
+                        .expect("bounded factory schema serializes into memory");
+                }
                 component(&mut digest, &encoded);
             }
             for marker in &addon.markers {
@@ -782,7 +794,7 @@ impl StandardAddonSet {
             for (scope, fragment) in &addon.fragments {
                 component(&mut digest, b"fragment");
                 component(&mut digest, scope.digest_tag());
-                component(&mut digest, fragment.source_digest().as_bytes());
+                fragment.hash_source(&mut digest);
             }
             component(&mut digest, b"agent-portable-isolations");
             component(
@@ -919,7 +931,7 @@ pub(crate) fn measure_compact_json(
 }
 
 impl AddonScope {
-    // These bytes participate in the persisted v2 declaration identity.
+    // Scope tags use the same spelling as public declarations.
     fn digest_tag(self) -> &'static [u8] {
         match self {
             Self::Service => b"\"service\"",
@@ -945,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn all_scope_tags_keep_the_serialized_v2_identity() {
+    fn all_scope_tags_match_their_serialized_identity() {
         for scope in [
             AddonScope::Service,
             AddonScope::Agent,
@@ -954,6 +966,82 @@ mod tests {
         ] {
             assert_eq!(scope.digest_tag(), serde_json::to_vec(&scope).unwrap());
         }
+    }
+
+    #[test]
+    fn factory_identity_includes_provenance_behavior_and_metadata() {
+        let digest = |scope, identity, mode, summary: &str, schema| {
+            let mut addon = StandardAddonBuilder::new("fixture");
+            addon
+                .register_resolved(
+                    scope,
+                    ResolvedFactory::new(identity, mode, Arc::new(rsi_tools::PortableToolsFactory)),
+                )
+                .unwrap();
+            addon.describe_factory("plugin", summary, schema).unwrap();
+            StandardAddonSet::new([addon.build().unwrap()])
+                .unwrap()
+                .digest()
+                .to_owned()
+        };
+        let revision = "c".repeat(64);
+        let linked = || FactoryIdentity::linked("plugin", &revision);
+        let scope = AddonScope::Service;
+        let mode = UpdateMode::Replayable;
+        let base = digest(scope, linked(), mode, "", None);
+        assert_ne!(base, digest(AddonScope::Agent, linked(), mode, "", None));
+        assert_ne!(
+            base,
+            digest(
+                scope,
+                FactoryIdentity::native("plugin", &revision),
+                mode,
+                "",
+                None
+            )
+        );
+        assert_ne!(
+            base,
+            digest(
+                scope,
+                FactoryIdentity::linked("plugin", "next"),
+                mode,
+                "",
+                None
+            )
+        );
+        assert_ne!(
+            base,
+            digest(scope, linked(), UpdateMode::RestartRequired, "", None)
+        );
+        assert_ne!(base, digest(scope, linked(), mode, "summary", None));
+        assert_ne!(base, digest(scope, linked(), mode, "", Some(Value::Null)));
+        assert_ne!(
+            digest(scope, linked(), mode, "", Some(Value::Bool(true))),
+            digest(scope, linked(), mode, "", Some(Value::Bool(false)))
+        );
+    }
+
+    #[test]
+    fn catalog_identity_binds_fragment_order_scope_and_source() {
+        fn identity(scope: AddonScope, value: u64, order: [&str; 2]) -> String {
+            let mut addon = StandardAddonBuilder::new("fixture");
+            for id in order {
+                let entry = rsi_host::ProfileEntry::new(id, "plugin", Value::from(value));
+                addon
+                    .register_fragment_at(scope, ProfileFragment::new(id, [entry]))
+                    .unwrap();
+            }
+            StandardAddonSet::new([addon.build().unwrap()])
+                .unwrap()
+                .digest()
+                .to_owned()
+        }
+        let base = identity(AddonScope::Service, 1, ["one", "two"]);
+        assert_eq!(base, identity(AddonScope::Service, 1, ["one", "two"]));
+        assert_ne!(base, identity(AddonScope::Client, 1, ["one", "two"]));
+        assert_ne!(base, identity(AddonScope::Service, 1, ["two", "one"]));
+        assert_ne!(base, identity(AddonScope::Service, 2, ["one", "two"]));
     }
 
     #[test]
@@ -1146,11 +1234,11 @@ mod tests {
             .unwrap()
             .digest()
             .to_owned();
-        // v2 shared-marker encoding: marker / scope / lane / key, with no
+        // v3 shared-marker encoding: marker / scope / lane / key, with no
         // isolation field. Review changes to this persisted identity explicitly.
         assert_eq!(
             shared,
-            "45ab5578854feed924b08cd33b2992b2371ee4e2499e25971bc858d92248fb95"
+            "b000bf9895c6db0c36536238addb06fa7378c8e136ab8204cfe3c2afa228d19a"
         );
         let mut isolated = StandardAddonBuilder::new("test.isolation");
         isolated.isolate_agent_local::<FixtureLocal>().unwrap();
