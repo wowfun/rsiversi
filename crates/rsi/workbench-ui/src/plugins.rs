@@ -435,7 +435,10 @@ impl PluginsFeature {
             }
             PluginsCommand::McpRefresh { server } => {
                 let result = client
-                    .refresh(&McpRefreshRequest { server })
+                    .refresh(&McpRefreshRequest {
+                        server,
+                        expected: None,
+                    })
                     .await
                     .map_err(error);
                 let mut state = self.state.lock().expect("plugin view poisoned");

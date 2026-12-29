@@ -1,7 +1,8 @@
 # rsi-configuration-api
 
-Interface version 18 includes managed Anthropic and Gemini deployments alongside
-the enhancements catalog, reviewed installations and retrieval providers.
+The [wire contract](wire-contract.json) covers managed Anthropic and Gemini
+deployments, the enhancements catalog, reviewed installations, retrieval
+providers and connector management.
 
 ## Enhancements catalog
 
@@ -336,10 +337,18 @@ the caller's tier. The SSH owner retains its separate target grants.
   for the enabled server at the requested saved version. It requires the same
   stdio tier and uses the confirmed launch definition.
   It retains no trial catalog or process and makes no Settings write.
+- `refresh/2` without a target applies pending settings and refreshes HTTP
+  servers only. A named browser refresh also selects HTTP only unless the
+  managed browser owner supplies the reviewed Settings `expected` version
+  for an editable server. A Profile command is outside that version.
+  The MCP owner checks its registration and revision under the same admission
+  as configuration and discovery. A stale confirmation reports
+  `catalog_changed` without starting a process. Local callers can still
+  refresh a named saved command directly. SSH has separate authorization.
 
 ## Connector authorization
 
-MCP configuration uses separate finite `mcp-configuration.* / 1` operations.
+MCP authorization uses separate finite `mcp-configuration.* / 1` operations.
 For an explicitly configured [HTTP connector](../../rsi-mcp/protocol/README.md)
 `oauth-start` opens a single-use loopback listener and returns an authorization
 URL. The input contains a server ID and a fresh, browser-generated

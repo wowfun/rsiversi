@@ -8967,6 +8967,7 @@ async function checkConnectorTabs(context, origin, locale) {
         if (!env.interruptMcp && path.includes('/mcp-configuration/save/')) {
           const saved = await call(path,req,signal);
           connectorFixture(saved.saved);
+          env.savedVersion = saved.saved.version;
           saved.convergence = {state:'pending_reload'};
           saved.saved.status.settings_pending = true;
           return saved;
@@ -8974,6 +8975,8 @@ async function checkConnectorTabs(context, origin, locale) {
         if (path.includes('/mcp-configuration/refresh/')) {
           env.refreshed.push(req.server);
           const local = req.server === 'command';
+          if (local) env.reviewedVersion = req.expected;
+          if (env.replaceCommand) return {server:req.server,error:'catalog_changed'};
           return {server:req.server,error:null,status:{settings_pending:false,servers:[{
             id:req.server,transport:local ? 'stdio' : 'http',enabled:true,ready:true,
             credential:local ? null : {owner:'rsi.mcp',slot:'managed-test'},tools:[{name:'listed'}],
@@ -9094,7 +9097,7 @@ async function checkConnectorTabs(context, origin, locale) {
     const retryCommand = servers.getByRole('button',{name:locale === 'en' ? 'Refresh command' : '刷新 command'});
     await retryCommand.press('Enter');
     await confirm.getByText('fixture-command',{exact:true}).waitFor();
-    assert.match(await confirm.locator('p').innerText(),locale === 'en' ? /may have changed/ : /可能已更改/);
+    assert.match(await confirm.locator('p').innerText(),locale === 'en' ? /host account/ : /主机账户/);
     await page.keyboard.press('Escape');
     await confirm.waitFor({state:'detached'});
     assert(await retryCommand.evaluate(el => el === document.activeElement));
@@ -9103,6 +9106,8 @@ async function checkConnectorTabs(context, origin, locale) {
     await confirm.getByRole('button',{name:locale === 'en' ? 'Run saved command' : '运行已保存的命令'}).click();
     await retryCommand.waitFor({state:'hidden'});
     assert.deepEqual(await page.evaluate(() => window.__E2E__.refreshed),['inactive','command']);
+    const version = key => page.evaluate(key => window.__E2E__[key], key);
+    assert.deepEqual(await version('reviewedVersion'),await version('savedVersion'));
     await page.setViewportSize({width:1280,height:920});
     const probe = servers.locator('[data-action=probe-mcp]');
     await probe.click();
@@ -9115,6 +9120,22 @@ async function checkConnectorTabs(context, origin, locale) {
     assert(await probe.isDisabled());
     assert.equal(await servers.locator('input[name=tool][value=stale]').count(),0);
     assert.equal(await servers.getByRole('status').innerText(),saved);
+    await toggle.press('Space');
+    await page.locator('.rsi-mcp-dialog').getByRole('button',{name:locale === 'en' ? 'Trust and run' : '信任并运行'}).click();
+    await retryCommand.press('Enter');
+    const beforeConfirmation = await calls();
+    await page.evaluate(() => {window.__E2E__.replaceCommand = true;});
+    await confirm.getByRole('button',{name:locale === 'en' ? 'Run saved command' : '运行已保存的命令'}).click();
+    const reload = servers.getByRole('button',{name:locale === 'en' ? 'Reload' : '刷新',exact:true});
+    await reload.waitFor();
+    assert.match(await servers.getByRole('status').innerText(),locale === 'en' ? /changed/ : /变更|更改/);
+    assert.deepEqual(await version('reviewedVersion'),await version('savedVersion'));
+    assert.equal(await calls(),beforeConfirmation);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'command-changed-'+locale+'.png')});
+    await reload.press('Enter');
+    await reload.waitFor({state:'hidden'});
+    assert.equal(await calls(),beforeConfirmation+1);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.refreshed),['inactive','command','command']);
   } finally {
     await page.close();
   }

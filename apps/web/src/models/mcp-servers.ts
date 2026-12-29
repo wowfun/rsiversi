@@ -59,7 +59,8 @@ interface Receipt {
 type Probe = {state:"passed"; server:Status} | {state:"failed"; error:string};
 export function mcp<T>(mux: MuxClient, operation: string, request: unknown, signal?: AbortSignal) {
   const effect = ["read", "scan", "status", "credential-status", "oauth-wait"].includes(operation) ? "read" : "mutation";
-  return mux.call<T>(`/api/v2/${CONFIG_API}/mcp-configuration/${operation}/1/${effect}`, request, signal);
+  const version = operation === "refresh" ? 2 : 1;
+  return mux.call<T>(`/api/v2/${CONFIG_API}/mcp-configuration/${operation}/${version}/${effect}`, request, signal);
 }
 
 export function readServers(mux:MuxClient, signal:AbortSignal) {
@@ -99,12 +100,15 @@ export async function probeServer(mux:MuxClient, server:Server, expected:Setting
 }
 
 /** A null target applies pending settings and refreshes HTTP endpoints only. */
-export async function refreshServers(mux:MuxClient, server:Server|null, signal:AbortSignal) {
+export async function refreshServers(mux:MuxClient, server:Server|null, expected:SettingsVersionWire, signal:AbortSignal) {
   const id = server?.id ?? null;
+  const command = server?.transport.kind === "stdio";
   const reply = await mcp<{server:string|null; error:string|null; status:Servers["status"]}>(
-    mux, "refresh", {server:id}, signal,
+    mux, "refresh", command ? {server:id, expected} : {server:id}, signal,
   );
-  if (reply?.server !== id || reply.error !== null ||
+  if (reply?.server !== id) return;
+  if (command && reply.error === "catalog_changed") return "changed";
+  if (reply.error !== null ||
       typeof reply.status?.settings_pending !== "boolean" || !Array.isArray(reply.status.servers)) return;
   if (!server) return {status:reply.status};
   const observed = readyStatus(server, reply.status.servers.find(item => item.id === id));

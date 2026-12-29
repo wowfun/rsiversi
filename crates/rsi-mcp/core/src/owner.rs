@@ -85,7 +85,7 @@ pub enum Refresh<'a> {
         /// The caller holds local process authority.
         allow_stdio: bool,
     },
-    /// Apply this saved Settings revision. Verify only the edited enabled server.
+    /// Apply this exact Settings revision and verify only the named managed server.
     Saved {
         /// Committed revision from this owner.
         version: &'a SettingsVersion,
@@ -352,23 +352,26 @@ impl McpOwner {
     ) -> std::result::Result<(), McpError> {
         let _permit = self.refresh.try_acquire().map_err(|_| McpError::Busy)?;
         let snapshot = self.settings.get().map_err(|_| McpError::Protocol)?;
+        if let Refresh::Saved { version, server } = request {
+            if snapshot.scope_id != version.scope_id || snapshot.revision != version.revision {
+                return Err(McpError::CatalogChanged);
+            }
+            if server.is_some_and(|id| self.stdio.iter().any(|fixed| fixed.id == id)) {
+                return Err(McpError::NotFound);
+            }
+        }
         let config = self.merged(
             &snapshot.value,
             &self.remote.lock().expect("MCP SSH configuration"),
         )?;
         let mut targets = Vec::new();
         match request {
-            Refresh::Saved { version, server } => {
-                if snapshot.version() != *version {
-                    return Err(McpError::CatalogChanged);
-                }
-                if let Some(id) = server {
-                    targets.push(id.to_owned());
-                }
+            Refresh::Saved { server: None, .. } => {}
+            Refresh::Saved {
+                server: Some(id), ..
             }
-            Refresh::Explicit {
-                server: Some(id),
-                allow_stdio,
+            | Refresh::Explicit {
+                server: Some(id), ..
             } => {
                 let server = config
                     .servers
@@ -377,7 +380,15 @@ impl McpOwner {
                     .ok_or(McpError::NotFound)?;
                 match server.transport {
                     TransportConfig::SshStdio(_) => return Err(McpError::ProcessUnavailable),
-                    TransportConfig::Stdio { .. } if !allow_stdio => {
+                    TransportConfig::Stdio { .. }
+                        if matches!(
+                            request,
+                            Refresh::Explicit {
+                                allow_stdio: false,
+                                ..
+                            }
+                        ) =>
+                    {
                         return Err(McpError::ProcessUnavailable);
                     }
                     _ => targets.push(id.to_owned()),

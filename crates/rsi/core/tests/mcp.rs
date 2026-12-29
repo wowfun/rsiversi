@@ -372,7 +372,10 @@ async fn real_grants_fence_status_and_hold_refresh_through_reply_loss_and_revoca
         .unwrap();
     assert!(api.status().await.unwrap().settings_pending);
     fixture.mode.lock().unwrap().wait_list = true;
-    let request = McpRefreshRequest { server: None };
+    let request = McpRefreshRequest {
+        server: None,
+        expected: None,
+    };
     let peer = api.clone();
     let refresh = tokio::spawn(async move { peer.refresh(&request).await });
     fixture.started.notified().await;
@@ -572,7 +575,8 @@ async fn remote_mcp_credentials_bind_current_http_reference_and_stdio_remains_ob
     }
     assert!(matches!(
         api.refresh(&McpRefreshRequest {
-            server: Some("private-stdio".into())
+            server: Some("private-stdio".into()),
+            expected: None,
         })
         .await,
         Err(ApiError::Unauthorized)
@@ -594,7 +598,10 @@ async fn remote_mcp_credentials_bind_current_http_reference_and_stdio_remains_ob
         .await
         .unwrap();
     let refreshed = api
-        .refresh(&McpRefreshRequest { server: None })
+        .refresh(&McpRefreshRequest {
+            server: None,
+            expected: None,
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -620,11 +627,14 @@ async fn remote_mcp_credentials_bind_current_http_reference_and_stdio_remains_ob
     assert!(!text.contains("fixture-secret"));
     assert!(!text.contains("store_path"));
     assert!(
-        api.refresh(&McpRefreshRequest { server: None })
-            .await
-            .unwrap()
-            .error
-            .is_none()
+        api.refresh(&McpRefreshRequest {
+            server: None,
+            expected: None
+        })
+        .await
+        .unwrap()
+        .error
+        .is_none()
     );
     assert!(fixture.credentials_seen.load(Ordering::Acquire) >= 5);
     let changed = rsi_configuration_api::McpCredentialTarget {

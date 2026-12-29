@@ -99,6 +99,15 @@ async fn managed_stdio_requires_explicit_confirmation_and_a_pairing_grant_cannot
     assert_eq!(
         request(
             &paired,
+            McpOperation::Refresh,
+            json!({"server":"private","expected":visible["version"]})
+        )
+        .await,
+        Err(ApiError::Unauthorized)
+    );
+    assert_eq!(
+        request(
+            &paired,
             McpOperation::Save,
             json!({"expected":visible["version"],"change":{"action":"remove","id":"private"}})
         )
@@ -113,6 +122,101 @@ async fn managed_stdio_requires_explicit_confirmation_and_a_pairing_grant_cannot
         .await
         .unwrap();
     assert_eq!(after, visible.clone());
+    assert!(host.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn browser_refresh_cannot_launch_a_replacement_command_without_review() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../rsi-mcp/core/tests/support/stdio.py")
+        .canonicalize()
+        .unwrap();
+    let command = |id: &str, output: &Path| {
+        json!({"id":id,"enabled":true,"tools":["echo"],
+            "transport":{"kind":"stdio","program":"/usr/bin/python3","cwd":root,
+                         "arguments":["-u",script,"private",output]}})
+    };
+    let fixed = root.join("fixed");
+    let profile = Profile::program([rsi_host::ProfileStep::Patch(
+        rsi_host::ProfilePatch::ReplaceConfig {
+            target: "rsi-mcp".into(),
+            config: json!({"servers":[command("fixed",&fixed)]}),
+        },
+    )]);
+    let host = composition(&root)
+        .build()
+        .unwrap()
+        .start(profile)
+        .await
+        .unwrap();
+    product::ready(&host).await;
+    let owner = client(&host, true, "0").await;
+    let initial = request(&owner, McpOperation::Read, json!({}))
+        .await
+        .unwrap();
+    let marker = root.join("replacement");
+    let edit = |version: &Value, output: &Path| {
+        json!({"expected":version,"change":{"action":"upsert","confirm_stdio":true,
+                                           "server":command("private",output)}})
+    };
+    let reviewed = request(
+        &owner,
+        McpOperation::Save,
+        edit(&initial["version"], &root.join("reviewed")),
+    )
+    .await
+    .unwrap();
+    let previous = &reviewed["saved"]["version"];
+    let replaced = request(&owner, McpOperation::Save, edit(previous, &marker))
+        .await
+        .unwrap();
+    assert_eq!(replaced["convergence"]["state"], "applied");
+    std::fs::remove_file(&marker).unwrap();
+
+    let unconfirmed = request(&owner, McpOperation::Refresh, json!({"server":"private"})).await;
+    assert!(
+        !marker.exists(),
+        "an ID-only browser request started the new command"
+    );
+    assert_eq!(unconfirmed, Err(ApiError::Unauthorized));
+    assert!(matches!(
+        request(&owner, McpOperation::Refresh, json!({"expected":previous})).await,
+        Err(ApiError::Invalid(_))
+    ));
+    let confirmation = |expected: &Value| json!({"server":"private","expected":expected});
+    let stale = request(&owner, McpOperation::Refresh, confirmation(previous))
+        .await
+        .unwrap();
+    assert_eq!(stale["error"], "catalog_changed");
+    assert!(!marker.exists());
+    let current = &replaced["saved"]["version"];
+    std::fs::remove_file(&fixed).unwrap();
+    let outside = request(
+        &owner,
+        McpOperation::Refresh,
+        json!({"server":"fixed","expected":current}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outside["error"], "not_found");
+    assert!(!fixed.exists());
+    let accepted = request(&owner, McpOperation::Refresh, confirmation(current))
+        .await
+        .unwrap();
+    assert!(accepted["error"].is_null());
+    std::fs::remove_file(&marker).unwrap();
+
+    let local = Client {
+        origin: CallOrigin::Local,
+        ..owner
+    };
+    let accepted = request(&local, McpOperation::Refresh, json!({"server":"private"}))
+        .await
+        .unwrap();
+    assert!(accepted["error"].is_null());
+    assert!(marker.exists());
     assert!(host.shutdown().await.is_clean());
 }
 

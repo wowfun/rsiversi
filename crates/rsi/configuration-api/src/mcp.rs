@@ -22,7 +22,7 @@ pub enum McpOperation {
     Probe,
     /// Redacted actual readiness.
     Status,
-    /// Explicit connection verification; remote callers are HTTP-only.
+    /// Explicit connection verification, including owner-reviewed local commands.
     Refresh,
     /// Redacted availability for one exact configured credential reference.
     CredentialStatus,
@@ -62,7 +62,7 @@ impl McpOperation {
                     Self::OAuthWait => "oauth-wait",
                     Self::OAuthCancel => "oauth-cancel",
                 },
-                1,
+                if matches!(self, Self::Refresh) { 2 } else { 1 },
             )
             .expect("static MCP operation"),
             access: OperationAccess::Credential,
@@ -89,12 +89,15 @@ impl McpOperation {
         }
     }
 }
-/// Explicit HTTP refresh, or one Local-only stdio refresh.
+/// Refresh HTTP servers or a named, authorized endpoint.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpRefreshRequest {
     /// Exact configured server; `None` applies settings and refreshes all HTTP endpoints.
     pub server: Option<String>,
+    /// Settings reviewed by the managed browser operator before a command launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<rsi_settings_protocol::SettingsVersion>,
 }
 fn server(value: &str) -> Result<()> {
     if value.is_empty()
@@ -112,6 +115,8 @@ impl McpRefreshRequest {
     pub fn validate(&self) -> Result<()> {
         if let Some(id) = &self.server {
             server(id)?;
+        } else if self.expected.is_some() {
+            return Err(ApiError::Invalid("Expected a named MCP server".into()));
         }
         Ok(())
     }

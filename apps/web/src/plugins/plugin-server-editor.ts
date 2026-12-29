@@ -8,7 +8,7 @@ export function confirmStdio(panel: HTMLElement, server: StdioServer, signal: Ab
   const title = element("h2", t("mcp.launch", {name:server.id}));
   title.id = "rsi-mcp-launch-title";
   dialog.setAttribute("aria-labelledby", title.id);
-  const warning = element("p", t(operation === "refresh" ? "mcp.refreshRisk" : "mcp.risk"));
+  const warning = element("p", t("mcp.risk"));
   warning.id = "rsi-mcp-launch-risk";
   dialog.setAttribute("aria-describedby", warning.id);
   const {program, arguments:argv, cwd, environment} = server.transport;

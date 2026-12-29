@@ -185,6 +185,10 @@ itself negotiates the service connection.
   selector to open its native picker. Escape closes just the picker and
   leaves focus on the selector.
   The MCP shortcut and Connectors must share the same server editor.
+  Cancel and then confirm a pending local command retry. Check that only
+  confirmation sends the reviewed registration and revision. Replacing that
+  command in another window must offer a read of the new settings without
+  starting the replacement or replaying the request.
   Keep the previous server row across a settings save. Activating its
   retired controls must preserve the new draft and the stored version.
   Check the Installed search label and Add MCP server touch targets, then

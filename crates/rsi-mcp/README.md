@@ -114,8 +114,11 @@ output ceiling.
 The Host merges fixed Profile stdio, a private `rsi.mcp` Settings scope for
 editable HTTP and local stdio servers, and separately authorized SSH inputs.
 [Connector management](../rsi/configuration-api/README.md#connector-management)
-owns visibility, admission and live apply receipts. Commands, arguments and
-environment mappings never enter shared Settings discovery or reads. Startup
+owns visibility, admission and live apply receipts. A verified Settings
+revision selects only its own enabled entries. The owner checks the revision
+and selects the target under the same permit that serializes settings edits.
+Commands, arguments and environment mappings never enter shared Settings
+discovery or reads. Startup
 attempts one bounded refresh. Pending application or incomplete discovery blocks
 fresh composition until verification succeeds.
 

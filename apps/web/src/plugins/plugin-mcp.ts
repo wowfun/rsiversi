@@ -56,8 +56,9 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     status.hidden = !text;
   }
   function failed(error:unknown) {
-    if (signal.aborted) return;
-    const text = settingsError(error);
+    if (!signal.aborted) offerReload(settingsError(error));
+  }
+  function offerReload(text:string) {
     message(text);
     refreshTarget = undefined;
     retry.textContent = t("browser.reload");
@@ -122,16 +123,21 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   function canRefreshHttp(current:Servers) {
     return current.status.settings_pending || current.status.servers.some(row => row.transport === "http" && row.enabled);
   }
-  async function refreshStatus(server:Server|null, scope:AbortSignal) {
-    const current = snapshot;
-    const result = await refreshServers(mux, server, scope);
-    if (scope.aborted || !result || !current || snapshot !== current) return false;
+  async function refreshStatus(server:Server|null, scope:AbortSignal, current = snapshot) {
+    if (!current) return false;
+    const result = await refreshServers(mux, server, current.version, scope);
+    if (scope.aborted || !result || snapshot !== current) return false;
+    if (result === "changed") {
+      offerReload(t("mcp.refreshChanged"));
+      return false;
+    }
     current.status = result.status;
     acceptRefresh?.(result.observed);
     return true;
   }
   async function refresh(server:Server|null) {
     if (busy || !snapshot || signal.aborted) return;
+    const current = snapshot;
     const scope = detail.signal;
     busy = true;
     retry.ariaDisabled = "true";
@@ -139,8 +145,8 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       if (server?.transport.kind === "stdio" &&
           !await confirmStdio(panel,server as StdioServer,scope,"refresh")) return;
       message(t("mcp.checking"));
-      const ready = await refreshStatus(server,scope);
-      if (scope.aborted) return;
+      const ready = await refreshStatus(server,scope,current);
+      if (scope.aborted || refreshTarget === undefined) return;
       if (!ready || snapshot.status.settings_pending) {
         message(t(ready ? "mcp.pending" : "mcp.failure"));
         return;
@@ -153,7 +159,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
         retry.hidden = true;
       }
     } catch (error) {
-      if (!scope.aborted) message(settingsError(error));
+      if (!scope.aborted) failed(error);
     } finally {busy = false; retry.ariaDisabled = null;}
   }
   async function save(change:Change, toggle?:HTMLButtonElement) {

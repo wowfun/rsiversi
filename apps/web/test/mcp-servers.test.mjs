@@ -33,10 +33,10 @@ test("probe and refresh use only the requested connection's verified tool list",
   const status = {settings_pending:false,servers:[{...observed,id:"other"}, observed]};
   const response = {server:"notes",error:null,status};
   const refresh = reply => refreshServers({async call(path,request) {
-    assert.match(path,/\/refresh\/1\/mutation$/);
+    assert.match(path,/\/refresh\/2\/mutation$/);
     assert.deepEqual(request, {server:"notes"});
     return reply;
-  }}, server, signal);
+  }}, server, version, signal);
   const probe = result => probeServer({async call(path,request) {
     assert.match(path,/\/probe\/1\/mutation$/);
     assert.deepEqual(request,{id:server.id,expected:version});
@@ -56,7 +56,19 @@ test("probe and refresh use only the requested connection's verified tool list",
     assert.deepEqual(request,{server:null});
     return {...response,server:null};
   }};
-  assert.deepEqual(await refreshServers(list,null,signal),{status});
+  assert.deepEqual(await refreshServers(list,null,version,signal),{status});
+});
+
+test("refresh of a reviewed command carries the version and reports a changed catalog without retry", async () => {
+  const requests = [];
+  const mux = {async call(path,body) {
+    requests.push(body);
+    return {server:body.server,error:"catalog_changed"};
+  }};
+  const target = {id:"notes",transport:{kind:"stdio"}};
+  const result = await refreshServers(mux,target,version,signal);
+  assert.deepEqual(requests,[{server:target.id,expected:version}]);
+  assert.equal(result,"changed");
 });
 
 test("a lost MCP credential save reconciles by one authorized read without resending the secret", async ()=>{

@@ -1,6 +1,7 @@
 use super::{Never, meta};
 use rsi_api_protocol::{
-    ApiError, ApiRegistrar, ApiRegistration, DeviceAdministrationContract, Result, json_handler,
+    ApiError, ApiRegistrar, ApiRegistration, CallOrigin, DeviceAdministrationContract, Result,
+    json_handler,
 };
 use rsi_configuration_access::ConfigurationAccess;
 use rsi_configuration_api::{
@@ -10,7 +11,7 @@ use rsi_configuration_api::{
 use rsi_credentials_protocol::{
     CredentialStoreFailure, CredentialsAdminContract, CredentialsError, CredentialsStatusContract,
 };
-use rsi_mcp::{McpOwner, TransportConfig};
+use rsi_mcp::{McpOwner, Refresh, TransportConfig};
 use rsi_meta::ActivationPlan;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -75,34 +76,33 @@ pub(super) fn register(
                     let grant = authority.clone();
                     async move {
                         input.validate()?;
-                        let allow_stdio = devices.owns_managed_slot(
-                            crate::application_services::LOCAL_WEB_SLOT,
-                            &context.origin,
-                        )?;
-                        if input
-                            .server
-                            .as_deref()
-                            .is_some_and(|id| owner.is_ssh_stdio(id))
+                        let local = matches!(context.origin, CallOrigin::Local);
+                        if input.expected.is_some()
+                            && !devices.owns_managed_slot(
+                                crate::application_services::LOCAL_WEB_SLOT,
+                                &context.origin,
+                            )?
                         {
                             return Err(ApiError::Unauthorized);
                         }
-                        if input.server.as_deref().is_some_and(|id| owner.is_stdio(id))
-                            && !allow_stdio
-                        {
+                        if input.server.as_deref().is_some_and(|id| {
+                            owner.is_ssh_stdio(id)
+                                || (!local && input.expected.is_none() && owner.is_stdio(id))
+                        }) {
                             return Err(ApiError::Unauthorized);
                         }
                         grant
                             .retained(&context.origin, async move {
-                                let error = owner
-                                    .refresh(
-                                        rsi_mcp::Refresh::Explicit {
-                                            server: input.server.as_deref(),
-                                            allow_stdio,
-                                        },
-                                        CancellationToken::new(),
-                                    )
-                                    .await
-                                    .err();
+                                let server = input.server.as_deref();
+                                let refresh = match &input.expected {
+                                    Some(version) => Refresh::Saved { version, server },
+                                    None => Refresh::Explicit {
+                                        server,
+                                        allow_stdio: local,
+                                    },
+                                };
+                                let error =
+                                    owner.refresh(refresh, CancellationToken::new()).await.err();
                                 let status = owner.observation();
                                 status.validate().map_err(|_| ApiError::Unavailable)?;
                                 Ok(Ok::<_, Never>(McpRefreshResult {

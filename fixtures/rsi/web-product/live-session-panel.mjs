@@ -104,8 +104,8 @@ try {
   assert.equal(catalog.status, 200, 'Host operation catalog HTTP status');
   const mcpOperations = catalog.body.filter(({protocol, id}) =>
     protocol.name === protocols.configuration.name && protocol.version === protocols.configuration.version &&
-    id.domain === 'mcp-configuration' && id.version === 1).map(({id}) => id.name);
-  for (const operation of ['status','refresh','credential-status','credential-set','credential-unset','oauth-start','oauth-cancel','oauth-wait']) {
+    id.domain === 'mcp-configuration').map(({id}) => id.name + '/' + id.version);
+  for (const operation of ['status/1','refresh/2','credential-status/1','credential-set/1','credential-unset/1','oauth-start/1','oauth-cancel/1','oauth-wait/1']) {
     assert.ok(mcpOperations.includes(operation), 'standard Host must publish MCP ' + operation);
   }
   if (process.platform === 'win32') assert(!mcpOperations.some(name => name.startsWith('ssh-')));
