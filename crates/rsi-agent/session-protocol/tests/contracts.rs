@@ -6,6 +6,14 @@ use rsi_tools_protocol::{ToolContent, ToolResult, ToolResultIdentity};
 use serde_json::json;
 
 #[test]
+fn safe_mailbox_text_rejects_nul_and_del_in_utf8() {
+    for text in ["\0字", "字\u{7f}", "字\0😀", "😀\u{7f}字"] {
+        assert!(validate_agent_message_text(text).is_err());
+    }
+    assert!(validate_agent_message_text("字\t😀\u{80}\u{1f}").is_ok());
+}
+
+#[test]
 fn identifiers_keep_their_wire_text_without_copying_long_names() {
     let name = "x".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES);
     let id = SessionId::new(&name).unwrap();

@@ -41,7 +41,8 @@ caller without the owning Session and execution context.
 A single plain-text message between agents, including the first delegated task,
 uses the same nonempty, safe UTF-8 bound as an agent mailbox text block
 (`MAXIMUM_AGENT_MESSAGE_BYTES`). Direct human and application messages use the
-separate Turn text limit.
+separate Turn text limit. Safe text excludes NUL and DEL. Neither ASCII byte
+can occur inside a multibyte UTF-8 character.
 
 An explicit region trigger records the inclusive start and end offsets in the
 current conversation after the system prompt. A prior head checkpoint, when

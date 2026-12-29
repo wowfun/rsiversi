@@ -3764,9 +3764,7 @@ fn validate_plugin_name(plugin: &str) -> Result<()> {
 fn validate_safe_text(kind: &str, value: &str, maximum: usize, allow_empty: bool) -> Result<()> {
     if (!allow_empty && value.is_empty())
         || value.len() > maximum
-        || value
-            .chars()
-            .any(|character| character == '\0' || character == '\u{7f}')
+        || memchr::memchr2(0, 0x7f, value.as_bytes()).is_some()
     {
         return Err(SessionError::Invalid(format!(
             "{kind} must contain {}..={maximum} safe UTF-8 bytes",
