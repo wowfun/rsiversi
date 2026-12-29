@@ -103,6 +103,7 @@ def verify_history(script, until, click):
         until(lambda: script("""
             const hidden = document.querySelector(".rsi-browser-error").hidden;
             return document.querySelector(".rsi-browser-content").ariaBusy === "false" &&
+              document.querySelector(".rsi-browser-viewport").hidden === !!arguments[1] &&
               document.querySelector(".rsi-browser-address").value === arguments[0] &&
               (arguments[1] ? !hidden && window.guestFailures === arguments[1] : hidden);
         """, [url, failures]), 5)

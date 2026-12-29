@@ -135,7 +135,8 @@ the second tab in a shared workspace. Fragment visits, Back, Forward
 and a page's own history edit must update the address and settle the
 loading state. Inserting a new entry at the same URL retires Forward.
 Replacing a pending navigation must not trigger a failure. A dropped
-response and explicit retry must report the failed address both times.
+response and explicit retry must report the failed address both times
+and withdraw the previous page until a successful navigation.
 The composed Xvfb screenshot uses Pillow with XCB support.
 A native pointer press in the workbench after opening the guest checks
 that GTK window resizing still receives the expected widget hierarchy.

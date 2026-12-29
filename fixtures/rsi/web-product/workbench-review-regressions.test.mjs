@@ -882,11 +882,18 @@ async function checkGuestChords(context,origin) {
       guest.reload();
       report("https://two.example/");
       const restored = address.value === shown && read('[role="alert"]').hidden;
+      const viewport = read(".rsi-browser-viewport");
+      const reload = read('[data-browser-action="reload"]');
+      viewport.focus();
       report(undefined,true);
+      const withdrawn = viewport.hidden && document.activeElement === reload &&
+        read('[role="alert"]').textContent.includes(reload.getAttribute("aria-label"));
       opened = Promise.withResolvers();
       guest.reload();
-      const recovered = !!(await opened.promise).setup;
+      const retry = (await opened.promise).setup;
+      const hiddenUntilReady = viewport.hidden && retry?.bounds === null;
       report(shown);
+      const recovered = withdrawn && hiddenUntilReady && !viewport.hidden;
       const result = {
         addresses, start, finish:busy(), shown, singleRow, selected, edited, rejected, restored, recovered,
         back:!read('[data-browser-action="back"]').disabled,

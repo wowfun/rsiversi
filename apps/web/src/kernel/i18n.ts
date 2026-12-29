@@ -1316,7 +1316,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "browser.sandboxDisable": "Temporarily disable sandbox for this tab",
     "browser.sandboxEnable": "Re-enable sandbox",
     "browser.sandboxWarning": "Sandbox off for this tab. Use the shield to turn it back on.",
-    "browser.loadFailed": "This page could not be embedded or failed to load.",
+    "browser.loadFailed": "Couldn’t load this page. Choose Reload to try again.",
     "browser.embedHint": "Blank page? Use ↗ to open the site in your browser.",
     "browser.addressUnknownHint": "The current address is unavailable. Reload returns to the last address you opened.",
     "browser.restorePrevious": "Previous page",

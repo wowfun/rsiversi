@@ -270,10 +270,18 @@ export function mountSidebarBrowserPane(
     if (failureBanner.hidden !== hideFailure) failureBanner.hidden = hideFailure;
     if (failureBanner.textContent !== nextFailure) failureBanner.textContent = nextFailure;
 
-    const nextBusy = String((busy || status === "loading") && !loadFailed);
+    const loading = (busy || status === "loading") && !loadFailed;
+    const nextBusy = String(loading);
     if (content.getAttribute("aria-busy") !== nextBusy) content.setAttribute("aria-busy", nextBusy);
 
-    if (!iframeUi) return;
+    if (!iframeUi) {
+      // A failed guest can still be showing the previous document.
+      if (!loading && viewport.hidden !== loadFailed) {
+        if (loadFailed && doc.activeElement === viewport) reloadBtn.focus({preventScroll:true});
+        viewport.hidden = loadFailed;
+      }
+      return;
+    }
     const {changedBadge, guidanceBar} = iframeUi;
     if (changedBadge.hidden === unknown) {
       changedBadge.hidden = !unknown;

@@ -1029,9 +1029,13 @@ with the same tab title updates the checkpoint without re-laying out the dock.
 Desktop creates a [native guest](../../desktop/README.md) on the first
 navigation. The [bridge](../../../crates/rsi/desktop-bridge/README.md) receives
 placement and shortcut settings then, on changes and on an explicit retry
-after failure. Later addresses reuse the configured guest. A failed
-navigation waits for the user to retry. Withdraw the guest during a dock
-move or while a dialog or popover is open. Removing the overlay directly
+after failure. Later addresses reuse the configured guest. If a native
+navigation fails, withdraw the guest until navigation succeeds. The
+previous page must not remain interactive under a failed address.
+Keep Reload available with localized retry guidance. If the withdrawn
+viewport had focus, place it on Reload. Preserve focus elsewhere.
+Withdraw the guest during a dock move or while a dialog or popover is
+open. Removing the overlay directly
 reveals the guest again.
 Ordinary disclosure toggles do not request a guest layout. At most two
 child views can remain live. Each one is bound to the current workspace. A native

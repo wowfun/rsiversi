@@ -1311,7 +1311,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "browser.sandboxDisable": "为此标签页临时关闭沙箱",
     "browser.sandboxEnable": "重新启用沙箱",
     "browser.sandboxWarning": "此标签页的沙箱已关闭。点击盾牌图标可重新启用。",
-    "browser.loadFailed": "页面拒绝嵌入或加载失败。",
+    "browser.loadFailed": "页面加载失败。选择“刷新”重试。",
     "browser.embedHint": "如页面空白，请点 ↗ 在系统浏览器中打开。",
     "browser.addressUnknownHint": "无法读取当前地址。刷新可回到上次打开的地址。",
     "browser.restorePrevious": "上次浏览的页面",
