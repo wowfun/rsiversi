@@ -21,16 +21,8 @@ function* activeFirst(agents: Subagent[], branches: Map<string, Subagent[]>, exp
   }
 }
 
-function renderStatusGlyph(doc: Document, status: Subagent["status"]): HTMLElement {
-  const wrap = doc.createElement("span");
-  wrap.className = "rsi-subagent-status-glyph";
-  wrap.dataset.status = status;
-  wrap.append(activityStatusIcon(doc, status === "idle" ? "inactive" : status));
-  const sr = doc.createElement("span");
-  sr.className = "rsi-sr-only";
-  sr.textContent = t("sessionPanel." + status);
-  wrap.append(sr);
-  return wrap;
+function statusIcon(doc: Document, status: Subagent["status"]) {
+  return activityStatusIcon(doc, status === "idle" ? "inactive" : status);
 }
 
 function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots, item: Subagent, select: (item: Subagent) => void,
@@ -62,7 +54,11 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
   }
   element.append(open, status, actions, disclosure);
   const props = { itemId: item.sessionId };
-  const fallback = renderStatusGlyph(doc, item.status);
+  const fallback = doc.createElement("span");
+  fallback.className = "rsi-subagent-status-glyph";
+  const statusLabel = doc.createElement("span");
+  statusLabel.className = "rsi-sr-only";
+  fallback.append(statusIcon(doc, item.status), statusLabel);
   const statusSlot = slots["conversation.session.panel.activity.item.status"]?.mountOutlet(status, {
     entryKey: "subagents", props: { ...props, status: item.status }, fallback,
   });
@@ -77,7 +73,6 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
     entryKey: "subagents", props: actionProps(item.status), fallback: beside,
   });
   if (!actionsSlot && beside) actions.append(beside);
-  let previousStatus = item.status;
   let releaseDetails: (() => void) | undefined;
   let childCount = 0;
   let branch: { host: HTMLUListElement; level: ActivityLevel } | undefined;
@@ -135,6 +130,7 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
   return {
     element,
     update(next: Subagent, children: number) {
+      const previousStatus = item.status;
       item = next;
       childCount = children;
       open.textContent = next.taskName || next.sessionId;
@@ -147,10 +143,9 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
       summary.textContent = children ? t("sessionPanel.branch", {count: children}) : t("sessionPanel.itemDetails");
       const label = t("sessionPanel.subagentDetails", { name: open.textContent });
       summary.setAttribute("aria-label", children ? label + " · " + summary.textContent : label);
-      fallback.replaceChildren(...renderStatusGlyph(doc, next.status).childNodes);
-      fallback.dataset.status = next.status;
+      statusLabel.textContent = t("sessionPanel." + next.status);
       if (previousStatus !== next.status) {
-        previousStatus = next.status;
+        fallback.replaceChildren(statusIcon(doc, next.status), statusLabel);
         statusSlot?.update({ props: { ...props, status: next.status } });
         actionsSlot?.update({ props: actionProps(next.status) });
       }
@@ -327,42 +322,71 @@ export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: 
   let current:HTMLElement | undefined;
   function focus(row:HTMLElement | undefined) {
     if (!row) return;
-    if (current) current.tabIndex = -1;
-    current = row;
-    row.tabIndex = 0;
+    if (current !== row) {
+      if (current) current.tabIndex = -1;
+      current = row;
+      row.tabIndex = 0;
+    }
     row.focus();
   }
-  function branch(parent:HTMLElement, id:string, level:number) {
+  function pathToParent(id: string): string[] | undefined {
+    if (id === agent.parentId) return [];
     for (const child of tree.get(id) ?? []) {
+      if (!tree.has(child.sessionId)) continue;
+      const path = pathToParent(child.sessionId);
+      if (path) {
+        path.push(child.sessionId);
+        return path;
+      }
+    }
+  }
+  function branch(parent:HTMLElement, id:string, level:number, path?:string[]) {
+    for (const child of tree.get(id) ?? []) {
+      const name = child.taskName || child.sessionId;
       const item = doc.createElement("div");
       item.setAttribute("role","treeitem");
       item.setAttribute("aria-level",String(level));
       item.setAttribute("aria-selected",String(agent.sessionId === child.sessionId));
-      item.setAttribute("aria-label",child.taskName || child.sessionId);
+      item.setAttribute("aria-label",name + " · " + t("sessionPanel." + child.status));
       item.dataset.agentId = child.sessionId;
-      item.tabIndex = -1;
-      if (agent.sessionId === child.sessionId) current = item;
+      if (agent.sessionId === child.sessionId && !current) current = item;
+      item.tabIndex = item === current ? 0 : -1;
       const line = doc.createElement("div");
+      line.append(statusIcon(doc,child.status),name);
+      item.append(line);
       const nested = tree.get(child.sessionId)?.length;
       let group:HTMLElement | undefined;
+      let disclosure: HTMLButtonElement | undefined;
+      function toggle(reveal?:string[]) {
+        if (group) {
+          group.remove();
+          group = undefined;
+        } else {
+          group = doc.createElement("div");
+          group.setAttribute("role","group");
+          branch(group,child.sessionId,level+1,reveal);
+          item.append(group);
+        }
+        item.ariaExpanded = disclosure!.ariaExpanded = String(!!group);
+      }
       if (nested) {
-        const arrow = icon(doc,"chevron-right");
-        arrow.onclick = event => {
+        disclosure = doc.createElement("button");
+        disclosure.type = "button";
+        disclosure.tabIndex = -1;
+        disclosure.setAttribute("aria-label", t("sessionPanel.branch", {count:nested}) + " · " + name);
+        disclosure.append(icon(doc,"chevron-right"));
+        disclosure.onclick = event => {
           event.stopPropagation();
-          toggle(!group!.hidden);
+          toggle();
           focus(item);
         };
-        line.append(arrow);
-        group = doc.createElement("div");
-        group.setAttribute("role","group");
-        item.setAttribute("aria-expanded","true");
-        branch(group,child.sessionId,level+1);
+        line.append(disclosure);
+        item.ariaExpanded = disclosure.ariaExpanded = "false";
+        if (path && child.sessionId === path.at(-1)) {
+          path.pop();
+          toggle(path);
+        }
       }
-      function toggle(hidden:boolean) {
-        group!.hidden = hidden;
-        item.setAttribute("aria-expanded",String(!hidden));
-      }
-      line.append(renderStatusGlyph(doc,child.status),child.taskName || child.sessionId);
       line.onclick = () => {
         popover.hidePopover();
         if (child.sessionId !== agent.sessionId) select(child);
@@ -372,16 +396,16 @@ export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: 
         if (event.target !== item) return;
         switch (event.key) {
           case "ArrowLeft":
-            if (group && !group.hidden) toggle(true);
+            if (group) toggle();
             else focus(item.parentElement?.closest<HTMLElement>('[role="treeitem"]') ?? undefined);
             break;
           case "ArrowRight":
-            if (group?.hidden) toggle(false);
+            if (disclosure && !group) toggle();
             else focus(group?.firstElementChild as HTMLElement | undefined);
             break;
           case "Enter": case " ": line.click(); break;
           case "ArrowDown": case "ArrowUp": case "Home": case "End": {
-            const rows = [...popover.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter(row => !row.closest("[hidden]"));
+            const rows = [...popover.querySelectorAll<HTMLElement>('[role="treeitem"]')];
             const index = rows.indexOf(item);
             focus(event.key === "Home" ? rows[0] : event.key === "End" ? rows.at(-1) :
               rows[index + (event.key === "ArrowDown" ? 1 : -1)]);
@@ -392,25 +416,27 @@ export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: 
         event.preventDefault();
         event.stopPropagation();
       };
-      item.append(line);
-      if (group) item.append(group);
       parent.append(item);
     }
   }
   popover.addEventListener("beforetoggle",event => {
     const open = event.newState === "open";
     switcher.setAttribute("aria-expanded",String(open));
-    if (!open) return;
-    if (!popover.childElementCount) branch(popover,root,1);
-    const rect = switcher.getBoundingClientRect();
-    popover.style.top = Math.round(rect.bottom+4)+"px";
-    popover.style.left = Math.max(8,Math.min(rect.left,doc.documentElement.clientWidth-288))+"px";
-    queueMicrotask(() => focus(current ?? popover.firstElementChild as HTMLElement));
+    if (open && !popover.childElementCount) {
+      branch(popover,root,1,agent.parentId === root ? undefined : pathToParent(root));
+    }
+  });
+  popover.addEventListener("toggle", event => {
+    if (event.newState === "open") focus(current ?? popover.firstElementChild as HTMLElement);
+    else {
+      current = undefined;
+      popover.replaceChildren();
+    }
   });
   switcher.onkeydown = event => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    popover.showPopover();
+    switcher.click();
   };
   trail.append(back,sep,switcher,popover);
   return trail;

@@ -2732,7 +2732,13 @@ the reply field and Send stay reachable even with a multiline draft.
 If attachments or an outstanding review leave too little height for the
 controls, the entire pane can scroll. An accessible
 lineage tree lets the user return to the parent or inspect another descendant
-without changing the primary Session. When every direct child already has
+without changing the primary Session. Opening the switcher reveals the current
+agent through its ancestors. Other branches open on demand. Each row announces
+the agent name and status. Align siblings, indent children and distinguish
+the current agent from the hovered row. The disclosure and the Right and Left
+keys open or close a branch without switching conversations. Up, Down, Home and
+End move among visible rows. Keep the choices within the window and restore
+focus to the switcher on Escape. When every direct child already has
 a tab, the tabs serve as the switcher. Closing a tab makes the tree
 available again. A deeper hierarchy always retains the tree. Closing a
 single child tab returns to the parent.

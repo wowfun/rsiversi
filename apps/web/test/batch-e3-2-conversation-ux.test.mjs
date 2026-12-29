@@ -1330,8 +1330,11 @@ test("long subagent lists mount active rows and retire folded actions independen
   const nested = details.querySelector(".rsi-activity-fold");
   assert.equal(fold.textContent,"Show all 128 subagents");
   const label = fold.firstChild;
+  const status = panel.panel.querySelector(".rsi-subagent-status-glyph");
+  const glyph = status.firstChild;
   refresh();
   assert.equal(fold.firstChild,label);
+  assert.ok(status.firstChild === glyph,"an unchanged activity state retains its status icon");
   assert.equal(actions.size,3);
   fold.click();
   assert.equal(actions.size,129);

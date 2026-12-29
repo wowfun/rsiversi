@@ -2981,7 +2981,7 @@ const mockMux = {
       return {target:req.target,body:{facts:[{seq:2,timestamp_ms:1,type:"model_attempt_settled",purpose:"context_compaction",
         attempt:{v:2,records:[{k:"text",i:0,s:["## Stored summary"]}]}}]}};
     }
-    if (path.includes("session/conversation-history/15") && (req.target === "sess_child_1" ||
+    if (path.includes("session/conversation-history/15") && (req.target === "sess_child_1" || req.target === "proof" ||
         (req.target === "second" && window.__E2E__.continuations)) && req.input.include_inherited === false) {
       if (req.input.limit !== (req.input.before === null ? 32 : 128)) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
@@ -3944,6 +3944,7 @@ Object.assign(window.__E2E__, {
       await touchAside.tap();
       await disclosure.waitFor({state:'hidden'});
       await touchPage.locator('#rsi-inspector').getByText('complete',{exact:true}).waitFor();
+      await checkChildLineage(touchPage, locale, true);
       await touchPage.locator('[data-action=close-inspector]').tap();
       await touchPage.evaluate(() => { window.__E2E__.childPaneProbe = false; });
       await checkTouchDeliveries(touchPage, locale);
@@ -18815,6 +18816,7 @@ async function checkToolResults(page, locale) {
     const beforeAside = await childReads();
     await beside.press("Enter");
     await childPane.getByText("complete", {exact:true}).waitFor();
+    await checkChildLineage(page, locale);
     const inspected = await treeReads() - beforeAsideInspection;
     const history = await childReads() - beforeAside;
     console.log("child conversation reads", JSON.stringify({locale, inspected, history}));
@@ -24744,6 +24746,56 @@ async function checkSideRootQuestion(context, origin, locale, compact = false) {
       compact ? [attempt,attempt] : [attempt]);
     assert.equal(await saved(),null);
   } finally { await page.close(); }
+}
+
+async function checkChildLineage(page, locale, touch = false) {
+  const viewport = page.viewportSize();
+  if (touch) await page.setViewportSize({width:320,height:260});
+  const pane = page.locator('[data-sidebar-chat="sess_child_1"]');
+  const trigger = pane.locator(".rsi-agent-switcher");
+  const tree = pane.getByRole("tree");
+  await trigger.press("ArrowDown");
+  const current = tree.locator('[aria-selected="true"]');
+  await current.and(page.locator(":focus")).waitFor();
+  const nested = tree.locator('[data-agent-id="proof"]');
+  assert.equal(await nested.count(),0, "descendants mount only on expansion");
+  const branch = current.getByRole("button", {name:/Review/});
+  if (touch) {
+    const box = await branch.boundingBox();
+    assert(box.width >= 44 && box.height >= 44);
+    await branch.tap({position:{x:box.width - 3, y:box.height / 2}});
+  } else await current.press("ArrowRight");
+  await nested.waitFor();
+  assert.match(await nested.getAttribute("aria-label"),locale === "en" ? /Waiting/ : /等待中/);
+  assert.equal(await current.getAttribute("aria-expanded"),"true");
+  await page.keyboard.press("ArrowRight");
+  assert(await nested.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await nested.count(),0);
+  await page.keyboard.press("End");
+  assert(await tree.evaluate(el => {
+    const last = el.lastElementChild;
+    const {left,top,width,height} = last.getBoundingClientRect();
+    return last === document.activeElement && top + height <= innerHeight &&
+      last.contains(document.elementFromPoint(left + width / 2,top + height / 2));
+  }), "the last agent stays reachable on a short screen");
+  await page.keyboard.press("Home");
+  assert(await current.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  await tree.waitFor({state:"hidden"});
+  assert(await trigger.evaluate(el => el === document.activeElement));
+  if (touch) {
+    await page.setViewportSize(viewport);
+    await trigger.tap();
+    await current.press("ArrowRight");
+    await nested.press("Enter");
+    const proof = page.locator('[data-sidebar-chat="proof"]');
+    await proof.getByText("complete", {exact:true}).waitFor();
+    await proof.locator(".rsi-agent-switcher").press("ArrowDown");
+    await proof.locator('[data-agent-id="proof"][aria-selected="true"]:focus').waitFor();
+    await page.keyboard.press("Escape");
+  }
 }
 
 async function checkChildFollowUp(context, origin, locale, compact = false) {
