@@ -2473,7 +2473,9 @@ acknowledged byte prefix. An unconfirmed write leaves output running and
 input read-only until **Take control** succeeds. Drop queued bytes from
 the previous controller. Input never creates a shell or replays an
 uncertain command. The viewport accepts typing, composition and paste
-directly. Enter sends CR. The shell owns line editing and command history.
+directly. Enter sends CR. Browser and native menu text pastes send each
+line break (CRLF, CR or LF) as one Enter, preserving blank lines inside
+or outside bracketed paste mode. The shell owns line editing and command history.
 Combining marks follow their base cell during screen edits, scrolling and
 resize. Replacing or clipping either half of a wide character removes its
 whole glyph. Find, copy and the viewport use the same resulting text.

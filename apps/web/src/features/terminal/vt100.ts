@@ -1583,6 +1583,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
 
   function paste(text:string) {
     if (readOnly || !text || disposed) return;
+    text = text.replace(/\r?\n/g, "\r");
     const payload = screen?.bracketedPaste ? `\x1b[200~${text}\x1b[201~` : text;
     emitInput(sharedEncoder.encode(payload));
   }

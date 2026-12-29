@@ -387,6 +387,24 @@ test("Vt100Screen preserves exact screen lines across 1-byte and 8 KiB chunk bou
 
 const terminalLabels = { label: "Terminal", inputHint: "Shift+Tab" };
 
+test("Terminal text pastes send one Enter per line break, including bracketed paste", () => {
+  const writes = [];
+  const view = createTerminalViewport({
+    doc:createMockDocument(), ...terminalLabels, onInput: bytes => writes.push(new TextDecoder().decode(bytes)),
+  });
+  const screen = new Vt100Screen();
+  view.setScreen(screen, false);
+  const text = "甲\r\n\r\n乙\n丙\r丁";
+  view.paste(text);
+  screen.writeText("\x1b[?2004h");
+  const root = view.element.find(el => el.className === "rsi-terminal-view");
+  root.listeners.get("paste")[0]({ clipboardData:{getData:() => text}, preventDefault() {} });
+  view.setScreen(screen, true);
+  view.paste(text);
+  assert.deepEqual(writes, ["甲\r\r乙\r丙\r丁", "\x1b[200~甲\r\r乙\r丙\r丁\x1b[201~"]);
+  view.dispose();
+});
+
 test("Terminal IME shows only active preedit and commits once to its original screen", () => {
   const writes = [];
   const view = createTerminalViewport({
