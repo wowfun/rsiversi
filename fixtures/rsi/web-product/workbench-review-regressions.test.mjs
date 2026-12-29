@@ -9042,8 +9042,12 @@ async function checkHistoryArchive(context, origin, locale) {
     assert(await flat.evaluate(el => el === document.activeElement && el.getAttribute("aria-checked") === "true"));
     await flat.press("Enter");
     assert.equal(await directory.getAttribute("data-group-mode"), "flat");
+    const option = (en, zh) => page.getByRole("menuitemradio", {name:locale === "zh-CN" ? zh : en, exact:true});
     await view.click();
-    await page.locator('[data-action="group-workspace"]').click();
+    await option("Nested workspaces", "按工作区层级").click();
+    assert.equal(await directory.getAttribute("data-group-mode"), "workspace-tree");
+    await view.click();
+    await option("Workspace", "按工作区").click();
     assert.equal(await directory.getAttribute("data-group-mode"), "workspace");
     await page.evaluate(() => {
       const { controller } = window.__E2E__;
@@ -9115,7 +9119,7 @@ async function checkHistoryArchive(context, origin, locale) {
     await query.press("Escape");
     await page.locator('[data-action="session-view-options"]').click();
     assert.equal(await page.locator('[data-action="filter-only-archived"]').getAttribute("aria-checked"), "true");
-    await page.locator('[data-action="filter-show-archived"]').click();
+    await option("Include archived", "包含已归档").click();
     const publish = patch => page.evaluate(patch => {
       window.__E2E__.controller.store.setState(s => ({...s, sessions:s.sessions.map(row =>
         row.sessionId === "sess_a" ? {...row,...patch} : row)}));

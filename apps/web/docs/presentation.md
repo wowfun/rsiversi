@@ -1717,13 +1717,16 @@ and pending read, even at the same metadata revision. A reply ahead of the
 live directory can be shown without repeatedly fetching its first page.
 
 In flat view the heading reads Sessions. The Workspace section header exposes
-an inline search button, a `View options` trigger
-grouping `Group by` (`workspace`, `workspace-tree` with `--rsi-workspace-indent`
-nearest same-machine ancestor groups, or `flat`), `Order by` (`manual` or `updated`), and
-`Filter sessions` (`default` hide archived, `show` archived inline in caption
-ink, or `only` archived with an action to view active sessions, persisted lazily
-in `rsi.workspace.view`), and `Add workspace`. Each radio selects its named
-value. Selecting the current value keeps it. Build the menu on demand.
+an inline search button, a `View options` trigger and `Add workspace`. View options groups its choices under Group by,
+Order by and Filter sessions. Workspace shows peer groups. Nested workspaces
+indents each child under the nearest ancestor on the same machine with
+`--rsi-workspace-indent`. In one list removes the grouping. Order can be
+manual or by last update. Both the directory and History search offer the
+same archive choices. Hide archived is the default. Include archived shows
+archived Sessions inline in caption ink. Archived only offers a way back
+to active Sessions. [View preferences](persistence.md) persist on demand.
+Each radio selects its named value. Selecting the current value keeps it.
+Build the menu on demand.
 Keep the action cluster inside the directory gutter. Highlight its open menu trigger.
 Arrow keys move between actions and Home and End reach either end. Escape
 or selecting an item returns focus to View options. Keep the menu within
@@ -3934,6 +3937,8 @@ only when the active preference or Automatic selects it. Keep the launcher’s
 language until the workbench can present its selected language. If the
 dictionary fails to load, use English for this window and show a reload hint.
 Keep the saved preference. A late load cannot override a newer choice.
+Both dictionaries cover the same active controls and dynamic messages,
+including messages selected by Host status codes.
 A language change updates the open General
 panel in place, preserving expanded font controls, drafts, focus and selection.
 The served workbench uses the Profile color scheme before first paint and its
