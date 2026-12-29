@@ -201,6 +201,8 @@ declaration ends its coverage at that generation cut. Failed candidates discard
 the set. Historical consumers interpret results using the declarations recorded
 for their generation. Cold recovery validates the catalog in the generation's
 own seed and publishes the current declarations for future Tool results.
+[The frozen output catalog](../composition-protocol/README.md) owns this
+comparison, including validation of a removed Tool's historical declarations.
 Unknown codecs reject recovery; changed declarations or a newly introduced catalog
 do not require a new conversation. History attachment remains independent of
 executable providers.

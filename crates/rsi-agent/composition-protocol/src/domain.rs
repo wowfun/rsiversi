@@ -192,6 +192,29 @@ impl Codec for OutputCodec {
 }
 
 impl ToolOutputCatalog {
+    /// Seals the active Tools and checks the generation's historical declarations.
+    ///
+    /// # Errors
+    /// Rejects an invalid current or historical catalog, including retired Tools.
+    pub fn seal(
+        declarations: BTreeMap<String, rsi_tools_protocol::ToolOutputDeclaration>,
+        seed: &crate::AgentGenerationSeed,
+    ) -> crate::Result<Option<DomainRegistration>> {
+        let current = if declarations.is_empty() {
+            None
+        } else {
+            Some(Self::new(declarations)?.registration()?)
+        };
+        if let Some(saved) = seed.by_name(Self::DOMAIN)
+            && current.as_ref().is_none_or(|entry| {
+                rsi_counters::observe!(Verification, entry.codec.initial() != saved)
+            })
+        {
+            Self::decode_saved(saved)?;
+        }
+        Ok(current)
+    }
+
     /// Freezes the exact-name declarations for the owning generation.
     ///
     /// # Errors

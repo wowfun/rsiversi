@@ -6,10 +6,13 @@ applies to the declarations and names together. A catalog saved in a Session
 must also fit [one Domain state](../session-protocol/README.md).
 
 The catalog has two read boundaries.
-Recovery validates the complete baseline, including aggregate limits. The frozen
-catalog's encoded state has already passed that check. An equal state needs no
-second schema decode or digest. Equality includes the complete JSON values, the
-version and the canonical references. Object key order has no bearing on
+Recovery validates the complete baseline, including aggregate limits.
+At generation sealing, Composition compares the saved seed with the current
+catalog's validated snapshot. An exact match needs no second schema decode
+or digest. The same rule applies when replay checks the frozen state.
+Equality includes the complete JSON values, the version and the canonical
+references. Historical output catalogs have no reference edges, including
+after the last Tool retires. Object key order has no bearing on
 a Tool output schema. A changed historical catalog is validated in full before
 it can be replaced.
 Read-only inspection of a saved result checks the catalog codec and the

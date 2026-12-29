@@ -51,15 +51,22 @@ impl ToolOutputCatalog {
     /// # Errors
     /// Rejects unsupported domain codecs and invalid saved output declarations.
     pub fn from_baseline(baseline: &[DomainSnapshot]) -> Result<Option<Self>> {
-        let Some(snapshot) = baseline
+        baseline
             .iter()
             .find(|state| state.identity().id() == Self::DOMAIN)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(
-            Self::deserialize(Self::saved_value(snapshot)?).map_err(|_| Self::invalid_saved())?,
-        ))
+            .map(Self::decode_saved)
+            .transpose()
+    }
+
+    pub(super) fn decode_saved(snapshot: &DomainSnapshot) -> Result<Self> {
+        let value = Self::saved_value(snapshot)?;
+        if rsi_counters::observe!(
+            Verification,
+            snapshot.references() != &rsi_agent_session_protocol::ReferenceCollector::default()
+        ) {
+            return Err(Self::invalid_saved());
+        }
+        Self::deserialize(value).map_err(|_| Self::invalid_saved())
     }
 
     /// Decodes only one declaration for read-only presentation of a saved result.
@@ -188,8 +195,16 @@ mod tests {
         references
             .session(&SessionId::new("extra").unwrap())
             .unwrap();
+        let with_edge = saved.with_references(references);
+        let seed = crate::AgentGenerationSeed::new(vec![with_edge.clone()]).unwrap();
         assert!(matches!(
-            current.validate_snapshot(&saved.with_references(references)),
+            ToolOutputCatalog::seal(BTreeMap::new(), &seed),
+            Err(AgentCompositionError::Domain(
+                DomainError::InvalidState { .. }
+            ))
+        ));
+        assert!(matches!(
+            current.validate_snapshot(&with_edge),
             Err(DomainError::InvalidState { .. })
         ));
         let future = DomainSnapshot::new(

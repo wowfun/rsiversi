@@ -558,13 +558,7 @@ impl UnpublishedGeneration {
             .map_err(|_| unavailable(preset_id, "Tool catalog sealing failed"))?;
         let declarations = tools.output_declarations();
         self.tools = Some(tools);
-        // Historical declarations remain interpretable, but do not constrain today's Tools.
-        ToolOutputCatalog::from_baseline(seed.states())?;
-        let outputs = if declarations.is_empty() {
-            None
-        } else {
-            Some(ToolOutputCatalog::new(declarations)?.registration()?)
-        };
+        let outputs = ToolOutputCatalog::seal(declarations, seed)?;
         self.domains = Some(
             self.domain_stage
                 .seal(seed.states(), base_domains, outputs)

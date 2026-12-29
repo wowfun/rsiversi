@@ -31,11 +31,15 @@ fn seed_identity() {
 }
 
 fn restored_output_catalog() {
-    let catalog = |kind| {
+    let declarations = |kind| {
         let output =
             ToolOutputDeclaration::new("echo", 1, serde_json::json!({"type":kind})).unwrap();
-        let outputs = ToolOutputCatalog::new([("echo".into(), output)].into()).unwrap();
-        DomainCatalog::new([outputs.registration().unwrap()]).unwrap()
+        [("echo".into(), output)].into()
+    };
+    let catalog = |kind| {
+        let frozen =
+            ToolOutputCatalog::seal(declarations(kind), &AgentGenerationSeed::default()).unwrap();
+        DomainCatalog::new(frozen).unwrap()
     };
     let current = catalog("string");
     let saved =
@@ -47,4 +51,18 @@ fn restored_output_catalog() {
     assert_eq!((identities, hashes, writes, encodes), (0, 0, 0, 0));
     current.validate_snapshot(&older.baseline()[0]).unwrap();
     assert!(rsi_counters::snapshot(false)[2] > 0);
+
+    let seal_hashes = |seed: &AgentGenerationSeed| {
+        let declarations = declarations("string");
+        rsi_counters::snapshot(true);
+        ToolOutputCatalog::seal(declarations, seed).unwrap();
+        rsi_counters::snapshot(false)[2]
+    };
+    let fresh = seal_hashes(&AgentGenerationSeed::default());
+    assert_eq!(
+        seal_hashes(&AgentGenerationSeed::new(vec![saved]).unwrap()),
+        fresh
+    );
+    let changed = AgentGenerationSeed::new(older.baseline().to_vec()).unwrap();
+    assert!(seal_hashes(&changed) > fresh);
 }

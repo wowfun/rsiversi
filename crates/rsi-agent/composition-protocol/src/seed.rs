@@ -92,7 +92,7 @@ impl AgentGenerationSeed {
             .filter(|state| state.identity() == identity)
     }
 
-    fn by_name(&self, id: &str) -> Option<&DomainSnapshot> {
+    pub(crate) fn by_name(&self, id: &str) -> Option<&DomainSnapshot> {
         let states = self.states();
         let index = states
             .binary_search_by(|state| state.identity().id().cmp(id))
