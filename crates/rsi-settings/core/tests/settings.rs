@@ -744,6 +744,9 @@ async fn discovery_is_bounded_to_active_names_and_registration_metadata() {
         entry.namespace = format!("test-{index:02}");
         leases.push(registry.register(entry).unwrap());
     }
+    let mut private = spec();
+    private.namespace = "test-63-private".into();
+    let _hidden = registry.register_private(private).unwrap();
     let first = access.list(None, 64).await.unwrap();
     assert_eq!(first.namespaces.len(), 64);
     assert_eq!(first.namespaces[0], "test-00");
@@ -756,6 +759,10 @@ async fn discovery_is_bounded_to_active_names_and_registration_metadata() {
             .collect::<Vec<_>>()
     );
     assert!(last.next.is_none());
+    let tail = access.list(Some("test-62"), 7).await.unwrap();
+    assert_eq!(tail.namespaces.len(), 7);
+    assert!(tail.next.is_none());
+    assert_eq!(access.list(Some("test-63-other"), 64).await.unwrap(), last);
     let description = access.describe("test-00").await.unwrap();
     assert_eq!(*description.value, spec().defaults);
     assert_eq!(*description.metadata, spec().metadata);

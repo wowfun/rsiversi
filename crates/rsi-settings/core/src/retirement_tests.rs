@@ -2,10 +2,14 @@ use super::*;
 use rsi_settings_protocol::SettingsMetadata;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Debug)]
-struct Provider;
+struct Provider(Weak<ServiceState>);
 #[async_trait]
 impl SettingsProvider for Provider {
     fn writable(&self) -> bool {
+        assert!(
+            self.0.upgrade().unwrap().inner.try_lock().is_ok(),
+            "writability queried under registry lock"
+        );
         true
     }
     async fn load(&self) -> Result<SettingsDocument> {
@@ -21,19 +25,30 @@ impl SettingsProvider for Provider {
     }
 }
 fn service() -> Service {
-    Service {
-        provider: Arc::new(Provider),
-        state: Arc::new(ServiceState {
-            inner: Mutex::new(ServiceInner {
-                raw: SettingsDocument::new(),
-                pending: HashMap::new(),
-                next_registration: 0,
-                namespaces: HashMap::new(),
-            }),
-            write_lock: Arc::new(AsyncMutex::new(())),
+    let state = Arc::new(ServiceState {
+        inner: Mutex::new(ServiceInner {
+            raw: SettingsDocument::new(),
+            pending: HashMap::new(),
+            next_registration: 0,
+            namespaces: BTreeMap::new(),
         }),
+        write_lock: Arc::new(AsyncMutex::new(())),
+    });
+    Service {
+        provider: Arc::new(Provider(Arc::downgrade(&state))),
+        state,
     }
 }
+
+#[tokio::test]
+async fn describing_an_active_namespace_calls_the_provider_outside_the_registry_lock() {
+    let service = service();
+    let _registration = service
+        .register(fixture_spec("fixture", callback(&service, None, false)))
+        .unwrap();
+    assert!(service.describe("fixture").await.unwrap().writable);
+}
+
 fn fixture_spec(
     name: &str,
     validator: Arc<dyn rsi_settings_protocol::SettingsValidator>,

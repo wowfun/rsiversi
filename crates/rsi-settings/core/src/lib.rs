@@ -20,7 +20,7 @@ use rsi_settings_protocol::{
     SettingsVersion, validate_namespace, validate_settings_page,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -37,6 +37,21 @@ struct ServiceState {
 }
 
 impl ServiceState {
+    async fn project<T>(
+        &self,
+        provider: &dyn SettingsProvider,
+        namespace: &str,
+        read: impl Fn(&ServiceInner) -> Result<T>,
+    ) -> Result<T> {
+        match read(&self.lock()) {
+            Err(SettingsError::RecoveryRequired(_)) => {}
+            result => return result,
+        }
+        let _write = observe!(Locking, self.write_lock.lock().await);
+        reconcile(self, provider, namespace).await?;
+        read(&self.lock())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, ServiceInner> {
         self.inner
             .lock()
@@ -49,7 +64,7 @@ struct ServiceInner {
     raw: SettingsDocument,
     pending: HashMap<String, Reconciliation>,
     next_registration: u64,
-    namespaces: HashMap<String, NamespaceState>,
+    namespaces: BTreeMap<String, NamespaceState>,
 }
 
 #[derive(Debug)]
@@ -234,6 +249,13 @@ struct NamespaceState {
 }
 
 impl NamespaceState {
+    fn version(&self) -> SettingsVersion {
+        SettingsVersion {
+            scope_id: self.scope_id.clone(),
+            revision: self.revision,
+        }
+    }
+
     fn snapshot(&self) -> SettingsSnapshot {
         SettingsSnapshot {
             scope_id: self.scope_id.clone(),
@@ -266,59 +288,62 @@ struct Scope {
 #[async_trait]
 impl SettingsAccess for Service {
     async fn list(&self, after: Option<&str>, limit: usize) -> Result<SettingsPage> {
+        use std::ops::Bound::{Excluded, Unbounded};
         validate_settings_page(after, limit)?;
         let state = self.state.lock();
-        let mut names = std::collections::BTreeSet::new();
-        for (name, entry) in &state.namespaces {
-            if entry.retiring || entry.private || after.is_some_and(|after| name.as_str() <= after)
-            {
-                continue;
-            }
-            names.insert(name.as_str());
-            if names.len() > limit + 1 {
-                names.pop_last();
-            }
-        }
-        let more = names.len() > limit;
-        let namespaces: Vec<String> = names.into_iter().take(limit).map(str::to_owned).collect();
-        let next = more.then(|| namespaces.last().expect("nonempty lookahead page").clone());
+        let start = after.map_or(Unbounded, Excluded);
+        let mut names = state
+            .namespaces
+            .range::<str, _>((start, Unbounded))
+            .filter(|(_, entry)| !entry.retiring && !entry.private)
+            .map(|(name, _)| name);
+        let mut namespaces = Vec::with_capacity(limit.min(state.namespaces.len()));
+        namespaces.extend(names.by_ref().take(limit).cloned());
+        let next = names.next().and_then(|_| namespaces.last().cloned());
         Ok(SettingsPage { namespaces, next })
     }
     async fn describe(&self, namespace: &str) -> Result<SettingsDescription> {
-        self.project(namespace, |state, entry| {
-            let mut overridden = Vec::new();
-            if let Some(properties) = entry
-                .spec
-                .metadata
-                .schema
-                .get("properties")
-                .and_then(Value::as_object)
-                && let Some(user) = state.raw.get(namespace).and_then(|value| value.as_object())
-            {
-                overridden.extend(
-                    properties
-                        .keys()
-                        .filter(|key| user.contains_key(*key))
-                        .cloned(),
-                );
-                overridden.sort_unstable();
-            }
-            SettingsDescription {
-                overridden,
-                namespace: namespace.into(),
-                version: SettingsVersion {
-                    scope_id: entry.scope_id.clone(),
-                    revision: entry.revision,
-                },
-                value: entry.resolved.clone(),
-                metadata: Arc::clone(&entry.spec.metadata),
-                writable: self.provider.writable(),
-            }
+        validate_namespace(namespace)?;
+        let (version, value, metadata, raw) = self
+            .state
+            .project(self.provider.as_ref(), namespace, |state| {
+                let entry = public_entry(state, namespace)?;
+                Ok((
+                    entry.version(),
+                    entry.resolved.clone(),
+                    Arc::clone(&entry.spec.metadata),
+                    state.raw.get(namespace).cloned(),
+                ))
+            })
+            .await?;
+        let mut overridden = Vec::new();
+        if let Some(properties) = metadata.schema.get("properties").and_then(Value::as_object)
+            && let Some(user) = raw.as_deref().and_then(Value::as_object)
+        {
+            overridden.extend(
+                properties
+                    .keys()
+                    .filter(|key| user.contains_key(*key))
+                    .cloned(),
+            );
+            overridden.sort_unstable();
+        }
+        Ok(SettingsDescription {
+            overridden,
+            namespace: namespace.into(),
+            version,
+            value,
+            metadata,
+            writable: self.provider.writable(),
         })
-        .await
     }
     async fn read(&self, namespace: &str) -> Result<SettingsSnapshot> {
-        self.project(namespace, |_, entry| entry.snapshot()).await
+        validate_namespace(namespace)?;
+        self.state
+            .project(self.provider.as_ref(), namespace, |inner| {
+                Ok(public_entry(inner, namespace)?.snapshot())
+            })
+            .await
     }
     async fn replace(
         &self,
@@ -330,8 +355,18 @@ impl SettingsAccess for Service {
         scope.replace(expected.revision, value).await
     }
     async fn observe(&self, namespace: &str) -> Result<rsi_settings_protocol::SettingsObservation> {
-        let scope = self.resolve_scope(namespace, None, false)?;
-        reconcile_pending(&self.state, self.provider.as_ref(), namespace).await?;
+        validate_namespace(namespace)?;
+        let (scope, pending) = {
+            let state = self.state.lock();
+            (
+                self.bind_scope(&state, namespace, None, false)?,
+                state.pending.contains_key(namespace),
+            )
+        };
+        if pending {
+            let _write = observe!(Locking, self.state.write_lock.lock().await);
+            reconcile(&self.state, self.provider.as_ref(), namespace).await?;
+        }
         Ok(Box::pin(futures_util::stream::try_unfold(
             (scope, None),
             |(scope, after)| async move {
@@ -415,26 +450,6 @@ impl SettingsAccess for Service {
 }
 
 impl Service {
-    async fn project<T>(
-        &self,
-        namespace: &str,
-        project: impl Fn(&ServiceInner, &NamespaceState) -> T,
-    ) -> Result<T> {
-        validate_namespace(namespace)?;
-        let snapshot = || {
-            let inner = self.state.lock();
-            let entry = public_entry(&inner, namespace)?;
-            Ok(project(&inner, entry))
-        };
-        match snapshot() {
-            Err(SettingsError::RecoveryRequired(_)) => {
-                let _write = observe!(Locking, self.state.write_lock.lock().await);
-                reconcile(&self.state, self.provider.as_ref(), namespace).await?;
-                snapshot()
-            }
-            result => result,
-        }
-    }
     fn resolve_scope(
         &self,
         namespace: &str,
@@ -442,7 +457,15 @@ impl Service {
         allow_private: bool,
     ) -> Result<Scope> {
         validate_namespace(namespace)?;
-        let state = self.state.lock();
+        self.bind_scope(&self.state.lock(), namespace, expected, allow_private)
+    }
+    fn bind_scope(
+        &self,
+        state: &ServiceInner,
+        namespace: &str,
+        expected: Option<&SettingsVersion>,
+        allow_private: bool,
+    ) -> Result<Scope> {
         observe!(Verification);
         let entry = state
             .namespaces
@@ -637,39 +660,22 @@ impl SettingsScope for Scope {
             .state
             .upgrade()
             .ok_or_else(|| SettingsError::StaleRegistration(self.namespace.clone()))?;
-        reconcile_pending(&state, self.provider.as_ref(), &self.namespace).await?;
-        let inner = state.lock();
-        let entry = active_entry(&inner, &self.namespace, self.registration)?;
-        let section = inner.raw.get(&self.namespace).map(|section| &**section);
+        let (version, raw) = state
+            .project(self.provider.as_ref(), &self.namespace, |inner| {
+                let entry = active_entry(inner, &self.namespace, self.registration)?;
+                Ok((entry.version(), inner.raw.get(&self.namespace).cloned()))
+            })
+            .await?;
         let value = match field {
-            Some(key) => section.and_then(|value| value.get(key)),
-            None => section,
+            Some(key) => raw.as_deref().and_then(|value| value.get(key)).cloned(),
+            None => raw.map(SettingsSection::into_value),
         };
-        Ok((
-            SettingsVersion {
-                scope_id: entry.scope_id.clone(),
-                revision: entry.revision,
-            },
-            value.cloned(),
-        ))
+        Ok((version, value))
     }
 
     async fn clear(&self, expected_revision: u64) -> Result<SettingsSnapshot> {
         self.update(expected_revision, |_| Ok(None)).await
     }
-}
-
-async fn reconcile_pending(
-    state: &ServiceState,
-    provider: &dyn SettingsProvider,
-    namespace: &str,
-) -> Result<()> {
-    let pending = state.lock().pending.contains_key(namespace);
-    if pending {
-        let _write = observe!(Locking, state.write_lock.lock().await);
-        reconcile(state, provider, namespace).await?;
-    }
-    Ok(())
 }
 
 impl Scope {
@@ -816,7 +822,7 @@ impl PluginFactory for SettingsFactory {
                     raw,
                     pending: HashMap::new(),
                     next_registration: 0,
-                    namespaces: HashMap::new(),
+                    namespaces: BTreeMap::new(),
                 }),
                 write_lock: Arc::new(AsyncMutex::new(())),
             }),

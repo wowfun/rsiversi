@@ -51,7 +51,7 @@ fn service() -> (Service, Arc<Provider>) {
                 raw: SettingsDocument::new(),
                 pending: HashMap::new(),
                 next_registration: 0,
-                namespaces: HashMap::new(),
+                namespaces: BTreeMap::new(),
             }),
             write_lock: Arc::new(AsyncMutex::new(())),
         }),

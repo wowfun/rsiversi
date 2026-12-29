@@ -22,13 +22,14 @@ already passed the section limit. Registration rechecks namespace availability
 and its raw snapshot. A raw
 value changed by a concurrent namespace generation returns `StaleRegistration`.
 Revision exhaustion is rejected before durable write admission.
-An asynchronous namespace read takes its registered identity, revision and
-resolved section together from the registry. Local descriptions share the
-validated metadata from that registration across edits.
+A read captures the registration identity and revision with its immutable
+resolved or raw section under one registry lock. Copying caller-owned JSON
+and computing presentation fields happen after unlocking. Only a pending
+publication requires write ownership and a provider read. Local descriptions
+share validated metadata across edits.
 Reads, observers and commit
 receipts share the immutable registration identity and resolved section, so producing a snapshot under the lock
-does not copy its contents. Only a pending publication needs
-write ownership and a provider read.
+does not copy its contents.
 
 Validation and definite prepublication failures leave the value and revision
 unchanged. An uncertain publication returns `OutcomeUnknown` and marks only its
@@ -69,10 +70,12 @@ through validation and durable commit. Re-registration and service restart
 cannot reuse an earlier client's revision-zero authority.
 
 The namespace owner supplies validated descriptive metadata at registration.
-Discovery omits retiring entries, private registrations and unregistered provider sections. Listing
-retains only the requested page plus one lookahead name; describing one namespace
-captures its version, shared resolved section, declared overrides, metadata
-and provider writability under the same registry lock. It neither acquires a registration lease nor changes a revision.
+Discovery omits retiring entries, private registrations and unregistered
+provider sections. A lexical page stops after one visible lookahead name.
+Descriptions capture the version, resolved value, raw section and metadata
+together. Provider writability is advisory and queried outside the registry
+lock. Every edit checks it independently. Discovery neither acquires a
+registration lease nor changes a revision.
 
 Registration reads the existing section without writing it. If validation fails,
 the namespace stays unpublished and the raw section remains untouched. Only
