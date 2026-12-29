@@ -1355,6 +1355,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recent_pages_decode_only_headers_selected_after_merging_blanks() {
+        let root = private_tempdir();
+        let (_, records) = MemoryBlankUnit::new();
+        let store = SqliteStore::open_with_blanks(root.path(), MemoryBlankUnit::open_from(records))
+            .unwrap();
+        crate::tests::seed_session(&store, "a").await;
+        let blank = test_header("b");
+        store.save_blank(blank.clone(), None).await.unwrap();
+        Connection::open(root.path().join("sessions.sqlite3"))
+            .unwrap()
+            .execute("UPDATE sessions SET header_json = '{}'", [])
+            .unwrap();
+
+        let locations = ExecutionLocations::all();
+        let first = store
+            .list_recent_sessions(&locations, None, 1, None)
+            .await
+            .unwrap();
+        assert_eq!(first.sessions[0].header, blank);
+        assert!(first.has_more);
+        let cursor = first.sessions[0].cursor();
+        assert!(matches!(
+            store
+                .list_recent_sessions(&locations, Some(&cursor), 1, None)
+                .await,
+            Err(StoreError::Corrupt(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn mixed_pages_break_timestamp_ties_across_compact_and_catalog_rows() {
         let root = private_tempdir();
         let (_, records) = MemoryBlankUnit::new();

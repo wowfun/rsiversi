@@ -2265,46 +2265,49 @@ impl SessionStore for SqliteStore {
                     .map(|cursor| (cursor.created_at_ms, &cursor.session_id)),
                 limit + 1,
             )?;
+            let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
+            rsi_counters::observe!(Budgets);
+            let mut rows = statement
+                .query(rusqlite::params_from_iter(parameters))
+                .map_err(sql_error)?;
+            let view = edited_domain.is_none().then(|| owner.blanks.view());
+            let mut row = rows.next().map_err(sql_error)?;
+            let mut blanks = view
+                .map(|view| view.matching_recent_sessions(&locations, after.as_ref(), limit + 1))
+                .unwrap_or_default()
+                .into_iter()
+                .peekable();
             let mut sessions = Vec::with_capacity(limit);
-            let mut sql_has_more = false;
+            'catalog: while sessions.len() < limit
+                && let Some(current) = row
             {
-                let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
-                rsi_counters::observe!(Budgets);
-                let mut rows = statement
-                    .query(rusqlite::params_from_iter(parameters))
-                    .map_err(sql_error)?;
-                let view = edited_domain.is_none().then(|| owner.blanks.view());
-                let mut row = rows.next().map_err(sql_error)?;
-                let blanks = view
-                    .map(|view| {
-                        view.matching_recent_sessions(&locations, after.as_ref(), limit + 1)
-                    })
-                    .unwrap_or_default();
-                while let Some(current) = row {
-                    if sessions.len() == limit {
-                        sql_has_more = true;
-                        break;
+                let key = session_key_from_row(current)?;
+                if blanks.peek().is_some() {
+                    let created = decode_u64(
+                        "session creation timestamp",
+                        current.get(1).map_err(sql_error)?,
+                    )?;
+                    while let Some(blank) = blanks.next_if(|blank| {
+                        (
+                            blank.header.created_at_ms(),
+                            blank.header.session_id().as_str().as_bytes(),
+                        ) > (created, key)
+                    }) {
+                        sessions.push(blank);
+                        if sessions.len() == limit {
+                            break 'catalog;
+                        }
                     }
-                    sessions.push(HeaderReader::ONE.project(
-                        session_key_from_row(current)?,
-                        crate::validation::read_header_projection(current, 1).map_err(sql_error)?,
-                        HeaderFields::Summary,
-                    )?);
-                    row = rows.next().map_err(sql_error)?;
                 }
-                if !blanks.is_empty() {
-                    sessions.extend(blanks);
-                    sessions.sort_unstable_by(|left, right| {
-                        right
-                            .header
-                            .created_at_ms()
-                            .cmp(&left.header.created_at_ms())
-                            .then_with(|| right.header.session_id().cmp(left.header.session_id()))
-                    });
-                }
+                sessions.push(HeaderReader::ONE.project(
+                    key,
+                    crate::validation::read_header_projection(current, 1).map_err(sql_error)?,
+                    HeaderFields::Summary,
+                )?);
+                row = rows.next().map_err(sql_error)?;
             }
-            let has_more = sql_has_more || sessions.len() > limit;
-            sessions.truncate(limit);
+            sessions.extend(blanks.by_ref().take(limit - sessions.len()));
+            let has_more = row.is_some() || blanks.peek().is_some();
             Ok(StoreRecentSessionPage { sessions, has_more })
         })
         .await

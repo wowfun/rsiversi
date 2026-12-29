@@ -136,7 +136,10 @@ Session IDs and creation times before reading the selected Headers.
 Activity and manual-order reads scoped to an exact workspace use its
 coordinates directly after SQLite matches the indexed key.
 Recent-session and activity pages capture the compact blank view at
-the first SQLite step. Activity continuation keeps its head row open
+the first SQLite step. They merge both sources by timestamp and Session
+ID before decoding catalog Headers or metadata. A damaged Header or title
+outside the returned page cannot block it.
+Activity continuation keeps its head row open
 until the page query starts in that snapshot. An empty head rules out
 all matching catalog rows. Ordered Fact, control
 and Domain state pages borrow the checked Session row until the read
