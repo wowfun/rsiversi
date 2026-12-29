@@ -226,7 +226,7 @@ const READINESS_DEADLINE: Duration = Duration::from_secs(30);
 pub async fn request(
     owner: &rsi_service_host::HostOwnerMetadata,
     command: Command,
-) -> Result<(Box<dyn rsi_service_host::LocalStream>, Reply), String> {
+) -> Result<(rsi_service_host::LocalClientStream, Reply), String> {
     tokio::time::timeout(READINESS_DEADLINE, async {
         let mut stream = rsi_service_host::connect_local_service(owner, "web")
             .await

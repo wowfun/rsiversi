@@ -28,6 +28,10 @@ keeps that trust boundary explicit:
   verifies the effective owner and directory type when binding. Create
   missing directories privately and repair mode 0700 only where needed.
   An explicit runtime root keeps the caller's permissions.
+  Lifecycle v1 and named plugin listeners share the same owner lease,
+  sibling publication and same-user admission. The listener owns its
+  endpoint name and keeps the lease through cleanup. A connection hands
+  the protocol its native client or server stream directly.
 - **Typed Lifecycle v1 control handshake**: `LifecycleOperation::{Status, Stop}`
   over the 16 KiB length-prefixed JSON peer-authenticated control stream,
   `stop_gracefully`, `force_stop`, `SERVICE_HOST_DRAIN_TIMEOUT`, and

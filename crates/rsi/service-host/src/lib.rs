@@ -42,6 +42,6 @@ pub use rsi_service_lifecycle::{
 #[cfg(any(unix, windows))]
 pub use rsi_service_lifecycle::{
     LifecycleControl, LifecycleIdentity, LifecycleOperation, LifecycleOwner, LifecycleStatus,
-    LocalServiceListener, LocalStream, connect_local_service, request_lifecycle,
-    request_lifecycle_identity,
+    LocalClientStream, LocalServerStream, LocalServiceListener, connect_local_service,
+    request_lifecycle, request_lifecycle_identity,
 };

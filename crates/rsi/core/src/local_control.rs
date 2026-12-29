@@ -3,7 +3,7 @@ use rsi_host_control::{Command, ReloadResult, Reply, Request, decode_frame, enco
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_meta_profile::{ProfileControlContract, ReloadOutcome, SourceWatchPolicy};
 use rsi_service_host::{
-    HostOwnerMetadata, LocalServiceListener, LocalStream, ServiceOwnerContract,
+    HostOwnerMetadata, LocalClientStream, LocalServiceListener, ServiceOwnerContract,
 };
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
@@ -193,7 +193,7 @@ impl PluginFactory for Factory {
 /// Retains a source package build; dropping it closes the native ownership stream.
 #[derive(Debug)]
 pub struct SourceBuildLease {
-    stream: Box<dyn LocalStream>,
+    stream: LocalClientStream,
     initial: Option<rsi_host_control::BuildUpdate>,
 }
 impl SourceBuildLease {
@@ -254,7 +254,7 @@ fn active_owner(paths: &rsi_host::HostPaths) -> crate::Result<HostOwnerMetadata>
 async fn request(
     owner: &HostOwnerMetadata,
     command: Command,
-) -> crate::Result<(Box<dyn LocalStream>, Reply)> {
+) -> crate::Result<(LocalClientStream, Reply)> {
     let mut stream = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             match rsi_service_host::connect_local_service(owner, "manage").await {
@@ -277,7 +277,7 @@ async fn request(
 }
 
 async fn exchange(
-    stream: &mut Box<dyn LocalStream>,
+    stream: &mut LocalClientStream,
     owner: &HostOwnerMetadata,
     command: Command,
 ) -> crate::Result<Reply> {
@@ -315,7 +315,7 @@ pub async fn active_work_summary(owner: &HostOwnerMetadata) -> crate::Result<(us
 }
 /// A client-owned configuration observation lease; Drop closes its native stream.
 #[derive(Debug)]
-pub struct ConfigurationWatch(Box<dyn LocalStream>);
+pub struct ConfigurationWatch(LocalClientStream);
 impl ConfigurationWatch {
     /// Waits for Host loss without releasing the observation lease beforehand.
     pub async fn disconnected(&mut self) {

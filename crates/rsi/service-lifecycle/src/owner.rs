@@ -511,20 +511,6 @@ impl ServiceHostPaths {
         &self.socket
     }
 
-    /// Derives the sibling Lifecycle v1 endpoint paths for this Host.
-    #[must_use]
-    pub fn lifecycle(&self) -> Self {
-        let mut paths = self.clone();
-        paths.socket = lifecycle_endpoint(&self.socket);
-        paths
-    }
-
-    pub(crate) fn sibling(&self, name: &str) -> Result<Self, ServiceHostError> {
-        let mut paths = self.clone();
-        paths.socket = sibling_endpoint(&self.socket, name)?;
-        Ok(paths)
-    }
-
     /// Validates that this process's preferred endpoint can be bound.
     ///
     /// Metadata readers do not need this check because a live daemon's recorded

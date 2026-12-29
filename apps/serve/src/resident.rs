@@ -11,7 +11,7 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, Context, FiberHandle, FiberState, MetaError, PluginFactory,
     PreparedActivation, ResolvedFactory, UpdateMode,
 };
-use rsi_service_host::{LocalServiceListener, LocalStream, ServiceOwnerContract};
+use rsi_service_host::{LocalServerStream, LocalServiceListener, ServiceOwnerContract};
 use rsi_web_assets::{SharedAssetPool, SharedAssetPoolContract, WebAssetControlContract};
 use rsi_web_control::{Assets, Command, Reply, Request, decode_frame, encode_frame};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -253,7 +253,7 @@ impl Listener {
                 .and_then(|assets| assets.control.desktop_bridge().ok().flatten()),
         }
     }
-    async fn wait_for_peer(&self, stream: &mut dyn LocalStream) {
+    async fn wait_for_peer(&self, stream: &mut LocalServerStream) {
         let mut byte = [0];
         let Some(window) = &self.desktop else {
             let _ = stream.read(&mut byte).await;
@@ -735,7 +735,7 @@ impl Manager {
         Ok((Some(listener), reply))
     }
 
-    async fn serve(&self, mut stream: Box<dyn LocalStream>, stop: CancellationToken) {
+    async fn serve(&self, mut stream: LocalServerStream, stop: CancellationToken) {
         let request = tokio::select! {
             () = stop.cancelled() => return,
             result = tokio::time::timeout(Duration::from_secs(3), decode_frame::<Request>(&mut stream)) => result,
@@ -824,7 +824,7 @@ impl Manager {
             if matches!(sent, Ok(Ok(()))) && matches!(reply, Reply::Ready { .. }) {
                 tokio::select! {
                     () = stop.cancelled() => {},
-                    () = listener.wait_for_peer(&mut *stream) => {},
+                    () = listener.wait_for_peer(&mut stream) => {},
                     _ = listener.http.stopped() => {},
                 }
             }

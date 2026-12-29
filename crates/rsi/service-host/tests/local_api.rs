@@ -155,6 +155,31 @@ async fn connect_stream(paths: &ServiceHostPaths) -> rsi_api_local_transport::Lo
 }
 
 #[tokio::test]
+async fn lifecycle_and_plugin_listeners_hold_the_owner_until_the_last_endpoint_closes() {
+    use rsi_service_host::{LocalServiceListener, ServiceOwnerContract};
+
+    let (_directory, runtime, paths) = fixture().await;
+    let owner = runtime
+        .root()
+        .lookup_local::<ServiceOwnerContract>()
+        .unwrap();
+    assert!(matches!(
+        LocalServiceListener::bind(owner.clone(), "control"),
+        Err(ServiceHostError::Invalid(_))
+    ));
+    let control = LocalServiceListener::bind_lifecycle(owner.clone()).unwrap();
+    let web = LocalServiceListener::bind(owner, "web").unwrap();
+    assert!(runtime.shutdown().await.is_clean());
+    drop(web);
+    assert!(matches!(
+        HostOwnerLease::check_available(&paths),
+        Err(ServiceHostError::OwnerActive)
+    ));
+    drop(control);
+    HostOwnerLease::check_available(&paths).unwrap();
+}
+
+#[tokio::test]
 async fn listener_plugin_owns_publication_and_disposes_without_retiring_the_api_registry() {
     let (_directory, runtime, paths) = fixture().await;
     let plugin = apply(

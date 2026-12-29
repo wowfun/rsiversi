@@ -20,16 +20,22 @@ pub struct PublishedSocket {
 impl PublishedSocket {
     /// Stages and hard-links the private owner-only Unix socket into place.
     pub fn bind(paths: &ServiceHostPaths) -> Result<(UnixListener, Self), ServiceHostError> {
-        create_private_runtime_directory(paths.runtime_directory())?;
-        remove_stale_socket_after_failed_probe(paths.socket())?;
+        Self::bind_endpoint(paths.socket().to_owned())
+    }
+
+    pub(crate) fn bind_endpoint(path: PathBuf) -> Result<(UnixListener, Self), ServiceHostError> {
+        let runtime = path
+            .parent()
+            .expect("Host endpoints are children of the runtime directory");
+        create_private_runtime_directory(runtime)?;
+        remove_stale_socket_after_failed_probe(&path)?;
         // Keep this name shorter than `host.sock`: a public path at the Unix
         // sockaddr limit must remain publishable. The owner lease serializes
         // publishers; any crash-left socket is still probed before removal.
         let mut entropy = [0; 3];
         getrandom::fill(&mut entropy).map_err(|error| ServiceHostError::Io(error.to_string()))?;
-        let staging = paths
-            .runtime_directory()
-            .join(format!(".s{}", hex::encode(entropy)));
+        let [a, b, c] = entropy;
+        let staging = runtime.join(format!(".s{a:02x}{b:02x}{c:02x}"));
         remove_stale_socket_after_failed_probe(&staging)?;
         let listener = UnixListener::bind(&staging).map_err(io_error)?;
         let staged_metadata = fs::symlink_metadata(&staging).map_err(io_error)?;
@@ -40,11 +46,11 @@ impl PublishedSocket {
             ));
         }
         fs::set_permissions(&staging, fs::Permissions::from_mode(0o600)).map_err(io_error)?;
-        if let Err(error) = fs::hard_link(&staging, paths.socket()) {
+        if let Err(error) = fs::hard_link(&staging, &path) {
             let _ = fs::remove_file(&staging);
             return Err(io_error(error));
         }
-        let published = fs::symlink_metadata(paths.socket()).map_err(io_error)?;
+        let published = fs::symlink_metadata(&path).map_err(io_error)?;
         let _ = fs::remove_file(&staging);
         if !published.file_type().is_socket()
             || published.dev() != staged_metadata.dev()
@@ -57,7 +63,7 @@ impl PublishedSocket {
         Ok((
             listener,
             Self {
-                path: paths.socket().to_owned(),
+                path,
                 device: published.dev(),
                 inode: published.ino(),
             },

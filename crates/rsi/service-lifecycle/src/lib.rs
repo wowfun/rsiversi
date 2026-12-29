@@ -20,7 +20,9 @@ pub use lifecycle::{
 #[cfg(any(unix, windows))]
 mod local_stream;
 #[cfg(any(unix, windows))]
-pub use local_stream::{LocalServiceListener, LocalStream, connect_local_service};
+pub use local_stream::{
+    LocalClientStream, LocalServerStream, LocalServiceListener, connect_local_service,
+};
 mod owner;
 pub use owner::{
     HostOwnerLease, HostOwnerMetadata, HostOwnerMode, HostSignal, HostStartupLease,

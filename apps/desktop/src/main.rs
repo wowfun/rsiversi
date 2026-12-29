@@ -16,6 +16,7 @@ mod webkit;
 mod webview_browser;
 
 use native_bridge::Bridge;
+use rsi_service_host::LocalClientStream;
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -138,9 +139,11 @@ fn run() -> Result<i32, String> {
     Ok(status)
 }
 
-type Listener = Box<dyn rsi_service_host::LocalStream>;
-
-async fn supervise(owner: Arc<Bridge>, app: tauri::AppHandle, listener: Option<Listener>) {
+async fn supervise(
+    owner: Arc<Bridge>,
+    app: tauri::AppHandle,
+    listener: Option<LocalClientStream>,
+) {
     let disconnected = async {
         if let Some(mut stream) = listener {
             tokio::select! { biased;
@@ -168,7 +171,7 @@ async fn supervise(owner: Arc<Bridge>, app: tauri::AppHandle, listener: Option<L
 fn prepare_launch(
     options: &options::Options,
     runtime: &tokio::runtime::Runtime,
-) -> Result<Option<(Option<Listener>, tauri::Url)>, String> {
+) -> Result<Option<(Option<LocalClientStream>, tauri::Url)>, String> {
     if options.frontend {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let input = std::thread::spawn(move || {

@@ -1,10 +1,10 @@
 use crate::{HostOwnerLease, HostOwnerMetadata, HostOwnerMode, ServiceHostError, owner::io_error};
-use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncWrite};
+use std::{path::PathBuf, sync::Arc};
 
-/// Authenticated byte stream; the consuming plugin owns its wire protocol.
-pub trait LocalStream: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug> LocalStream for T {}
+#[cfg(windows)]
+pub use rsi_api_local_transport::{LocalClientStream, LocalServerStream};
+#[cfg(unix)]
+pub use tokio::net::{UnixStream as LocalClientStream, UnixStream as LocalServerStream};
 
 /// Native listener retaining the three-home authority for its entire publication.
 #[derive(Debug)]
@@ -18,14 +18,24 @@ pub struct LocalServiceListener {
     _owner: Arc<HostOwnerLease>,
 }
 impl LocalServiceListener {
-    /// Binds a named sibling after the product has acquired both homes.
+    /// Binds a named sibling under the three-home owner lease.
     pub fn bind(owner: Arc<HostOwnerLease>, name: &str) -> Result<Self, ServiceHostError> {
-        let paths = owner.paths().sibling(name)?;
+        let endpoint = crate::owner::sibling_endpoint(owner.paths().socket(), name)?;
+        Self::publish(owner, endpoint)
+    }
+
+    /// Publishes the reserved Lifecycle v1 endpoint for this Host.
+    pub fn bind_lifecycle(owner: Arc<HostOwnerLease>) -> Result<Self, ServiceHostError> {
+        let endpoint = crate::owner::lifecycle_endpoint(owner.paths().socket());
+        Self::publish(owner, endpoint)
+    }
+
+    fn publish(owner: Arc<HostOwnerLease>, endpoint: PathBuf) -> Result<Self, ServiceHostError> {
         #[cfg(unix)]
-        let (listener, publication) = crate::socket::PublishedSocket::bind(&paths)?;
+        let (listener, publication) = crate::socket::PublishedSocket::bind_endpoint(endpoint)?;
         #[cfg(windows)]
         let listener = rsi_api_local_transport::PipeListener::bind(
-            rsi_api_local_transport::PipeName::new(paths.socket()).map_err(io_error)?,
+            rsi_api_local_transport::PipeName::new(&endpoint).map_err(io_error)?,
         )
         .map_err(io_error)?;
         Ok(Self {
@@ -35,8 +45,9 @@ impl LocalServiceListener {
             _owner: owner,
         })
     }
+
     /// Accepts an authenticated same-user peer; errors confer no stream authority.
-    pub async fn accept(&self) -> Result<Box<dyn LocalStream>, ServiceHostError> {
+    pub async fn accept(&self) -> Result<LocalServerStream, ServiceHostError> {
         #[cfg(unix)]
         let stream = {
             let (stream, _) = self.listener.accept().await.map_err(io_error)?;
@@ -47,7 +58,7 @@ impl LocalServiceListener {
         };
         #[cfg(windows)]
         let stream = self.listener.accept().await.map_err(io_error)?;
-        Ok(Box::new(stream))
+        Ok(stream)
     }
 }
 
@@ -55,7 +66,7 @@ impl LocalServiceListener {
 pub async fn connect_local_service(
     owner: &HostOwnerMetadata,
     name: &str,
-) -> Result<Box<dyn LocalStream>, ServiceHostError> {
+) -> Result<LocalClientStream, ServiceHostError> {
     owner.validate()?;
     if owner.mode != HostOwnerMode::Daemon || !crate::owner_process_is_current(owner)? {
         return Err(ServiceHostError::Invalid(
@@ -95,5 +106,5 @@ pub async fn connect_local_service(
         .await
         .map_err(io_error)?
     };
-    Ok(Box::new(stream))
+    Ok(stream)
 }

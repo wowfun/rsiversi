@@ -4,11 +4,9 @@ use rsi_api_protocol::HostGenerationContract;
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
-#[cfg(unix)]
-use rsi_service_lifecycle::PublishedSocket;
 use rsi_service_lifecycle::{
-    LIFECYCLE_EXCHANGE_TIMEOUT, LifecycleControl, LifecycleIdentity, current_process_start_token,
-    serve_lifecycle_connection,
+    LIFECYCLE_EXCHANGE_TIMEOUT, LifecycleControl, LifecycleIdentity, LocalServiceListener,
+    current_process_start_token, serve_lifecycle_connection,
 };
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -47,14 +45,7 @@ impl PluginFactory for LifecycleFactory {
             home_authority: Some(owner.home_authority().to_owned()),
             socket_path: Some(owner.paths().socket().into()),
         };
-        let paths = owner.paths().lifecycle();
-        #[cfg(unix)]
-        let (listener, publication) = PublishedSocket::bind(&paths).map_err(activation)?;
-        #[cfg(windows)]
-        let listener = rsi_api_local_transport::PipeListener::bind(
-            rsi_api_local_transport::PipeName::new(paths.socket()).map_err(activation)?,
-        )
-        .map_err(activation)?;
+        let listener = LocalServiceListener::bind_lifecycle(owner).map_err(activation)?;
         let control = Arc::new(LifecycleControl::new());
         let observed = control.clone();
         let stop = CancellationToken::new();
@@ -67,8 +58,6 @@ impl PluginFactory for LifecycleFactory {
                     _ = tasks.join_next(), if !tasks.is_empty() => continue,
                     accepted = listener.accept() => accepted,
                 };
-                #[cfg(unix)]
-                let accepted = accepted.map(|(stream, _)| stream);
                 let Ok(stream) = accepted else {
                     tokio::select! {
                         () = stop.cancelled() => break,
@@ -76,13 +65,6 @@ impl PluginFactory for LifecycleFactory {
                     }
                     continue;
                 };
-                #[cfg(unix)]
-                if !stream
-                    .peer_cred()
-                    .is_ok_and(|peer| peer.uid() == rustix::process::geteuid().as_raw())
-                {
-                    continue;
-                }
                 if tasks.len() == 32 {
                     continue;
                 }
@@ -98,10 +80,6 @@ impl PluginFactory for LifecycleFactory {
             }
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
-            drop(listener);
-            #[cfg(unix)]
-            drop(publication);
-            drop(owner);
         });
         plan.defer(
             "stop lifecycle listener",
