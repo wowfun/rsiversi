@@ -26678,6 +26678,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       };
       window.replayWorkspaceCatalog=()=>window.catalogWrites(".rsi-schedules",{childList:true,characterData:true},
         ()=>source.handlers.onItem(task ? [structuredClone(task)] : []));
+      window.dropWorkspaceTask=()=>{
+        task=undefined;
+        source.handlers.onItem([]);
+      };
       window.archiveDestination=archived=>{
         task={...task,archived};
         source.handlers.onItem([task]);
@@ -27232,6 +27236,28 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       assert.equal(await field(change).inputValue(),patch.title??patch.prompt);
       assert(await action("save-reminder").isDisabled());
     }
+    await field("task").fill("Unsaved notes");
+    const sent=await page.evaluate(()=>window.workspaceChanges.length);
+    await field("task").evaluate(input=>{
+      input.setSelectionRange(2,7);
+      window.dropWorkspaceTask();
+    });
+    assert(await savedRow.isHidden());
+    assert(await editor.isVisible(),"a removed task keeps its open draft available to copy");
+    await inBothLanguages(async code=>{
+      assert.match(await status.innerText(),code==="en"?/removed.*[Cc]opy/:/已删除.*复制/);
+      assert.deepEqual(await field("task").evaluate(el=>[el.value,el.readOnly,el===document.activeElement,el.selectionStart,el.selectionEnd]),
+        ["Unsaved notes",true,true,2,7]);
+      assert(await field("title").evaluate(input=>input.readOnly));
+      assert(await field("frequency").isDisabled());
+      assert(await page.locator("#rsi-task-records-tab").isDisabled());
+      for (const name of ["reminder-actions","toggle-reminder","save-reminder"]) assert(await command(name).isHidden());
+    });
+    await editor.evaluate(form=>form.requestSubmit());
+    await action("discard-reminder").click();
+    assert(await editor.isHidden());
+    assert(await query.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.evaluate(()=>window.workspaceChanges.length),sent);
     const prior=await page.evaluate(async()=>{
       const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
       window.lostCreation=new MuxCallError("outcome_unknown","Create acknowledgement missing");
@@ -27284,6 +27310,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await field("title").inputValue(),"Private unsaved name");
     assert(await action("review-reminder-changes").isDisabled(),"ended tasks keep text for copying only");
     assert.match(await status.innerText(),locale==="en"?/task ended/:/任务已结束/);
+    await page.locator("#rsi-task-records-tab").click();
+    await page.evaluate(()=>window.dropWorkspaceTask());
+    assert.equal(await field("title").inputValue(),"Private unsaved name");
+    assert(await field("title").evaluate(el=>el===document.activeElement),"losing Records focuses the copyable title");
     await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,canArchive:false})));
     assert(await page.locator('[data-task-id="task-5"]').isHidden());
     assert(await editor.isHidden(),"losing owner access closes Workspace task details");

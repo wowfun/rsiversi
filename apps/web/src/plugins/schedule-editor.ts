@@ -130,7 +130,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   form.id="rsi-task-editor";
   form.className="rsi-schedule-editor";
   const fields=doc.createElement("fieldset");
-  const rows=doc.createElement("div");
+  const rows=doc.createElement("fieldset");
   rows.className="rsi-rule-rows";
 
   function field<K extends "textarea"|"input"|"select">(tag:K,name:string,copy=name,body:HTMLElement=rows) {
@@ -262,6 +262,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
     return {
       folder, row:host.parentElement!,
       refresh(){loadWorkspaces(folder.value);},
+      close(){picker?.close();},
       dispose(){release();picker?.close();},
     };
   }
@@ -366,7 +367,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   actions.append(discard,save);
   form.append(fields,notice);
   let draft=source.draft;
-  let availability:"ready"|"blocked"|"deleting"="ready";
+  let availability:"ready"|"blocked"|"deleting"|"removed"="ready";
   let check:HTMLButtonElement|undefined;
   if (draft?.failure==="schedule.createUncertain") {
     notice.tabIndex=-1;
@@ -412,6 +413,17 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
     refresh();
   }
   function refresh(current=edited) {
+    if (availability==="removed") {
+      workspaceField?.close();
+      rows.querySelector<HTMLElement>(":popover-open")?.hidePopover();
+      fields.disabled=false;
+      title.readOnly=prompt.readOnly=rows.disabled=true;
+      save.hidden=save.disabled=true;
+      discard.disabled=false;
+      actions.prepend(notice);
+      notice.textContent=t("schedule.removedWhileEditing");
+      return;
+    }
     const available=availability==="ready";
     const busy=!!draft?.saving;
     const retry=draft?.retry;
@@ -529,10 +541,11 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   return {form,actions,observe,adopt,
     contains(node:Element|null){return form.contains(node) || actions.contains(node);},
     focus(){
+      if (availability==="removed") return title.focus();
       const target=check?.disabled ? notice : check ?? (draft?.retry ? save : title);
       target.focus();
     },
-    refreshWorkspaces(){if (workspaceField) {workspaceField.refresh();refresh();}},
+    refreshWorkspaces(){if (workspaceField && availability!=="removed") {workspaceField.refresh();refresh();}},
     refreshConversations(){
       if (!destination || destination.disabled) return;
       loadConversations(destination);

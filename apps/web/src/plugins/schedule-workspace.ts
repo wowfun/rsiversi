@@ -194,7 +194,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const detailBack = button("close-reminder", () => {
     const opener = selected?.row;
     select(null);
-    if (opener) opener.focus(); else search.focus();
+    if (opener?.isConnected) opener.focus(); else search.focus();
   }, "rsi-btn-ghost");
   detailBack.append(icon(doc, "close"));
   const name = doc.createElement("h2");
@@ -320,6 +320,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function rowKey(id:string,session="") {return session+"\0"+id;}
   let editor:ReturnType<typeof scheduleEditor>|undefined;
   let creating=false;
+  let removed=false;
   function rebuildEditor() {
     const active=doc.activeElement;
     const focused=editor?.contains(active);
@@ -352,7 +353,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       },
       replaceDraft(draft){
         if(draft) drafts.set(key,draft);else drafts.delete(key);
-        if(creating) {detailBack.click();return;}
+        if(creating || removed) {detailBack.click();return;}
         rebuildEditor();
         syncActions();
       },
@@ -362,7 +363,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         search.focus();
       },
       settled(draft,id){
-        if(disposed || drafts.get(key)!==draft) return;
+        if(disposed || drafts.get(key)!==draft || removed && selected?.key===key) return;
         const saved=draft.failure===undefined;
         if(saved) {
           if(catalogStillAtBase(draft)) draft.saving="catalog";
@@ -463,6 +464,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const created=creating && !!reveal && view?.entry.workspace?.reminder.id===reveal.id;
     reveal=undefined;
     if (view === selected && !creating) return false;
+    if (removed && selected) {
+      drafts.delete(selected.key);
+      removed=false;
+    }
     selected?.row.removeAttribute("aria-current");
     selected = view;
     creating=false;
@@ -512,6 +517,20 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function syncActions(opening=false) {
     const ready = catalog === "ready";
     clear.toggleAttribute("disabled",!ready || clearing || !canClear);
+    if (removed) {
+      const hadFocus=detail.contains(doc.activeElement);
+      if (!recordsTab.disabled) {
+        actionsMenu.popover.hidePopover();
+        if (!history.hidden) setDetailTab(false);
+        resetHistory();
+        recordsTab.disabled=info.hidden=session.hidden=true;
+        toggle.hidden=actionsMenu.trigger.hidden=true;
+        feedback.textContent="";
+      }
+      editor?.setAvailability("removed");
+      if (hadFocus && (doc.activeElement===doc.body || doc.activeElement?.closest("[hidden], :disabled"))) editor?.focus();
+      return;
+    }
     actionsMenu.trigger.toggleAttribute("hidden",!selected || !confirming.hidden);
     if(!selected) {
       toggle.toggleAttribute("hidden",true);
@@ -641,7 +660,13 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       cursor.remove();
       cursor = next;
     }
-    if (selected && !selected.li.isConnected) updateDetail(null);
+    if (selected && !selected.li.isConnected && !removed) {
+      // Only a catalog removal leaves the draft without a way to reopen it.
+      const {key,entry:{rule,group}}=selected;
+      removed=drafts.has(key) && !entries.some(entry=>entry.rule.id===rule.id &&
+        entry.group?.position.session_id===group?.position.session_id);
+      if (!removed) updateDetail(null);
+    }
     const message = catalog === "offline" ? t("schedule.disconnected")
       : catalog === "failed" ? t("schedule.loadFailed")
       : list.childElementCount ? "" : catalog === "loading" ? t("files.loading")
@@ -840,7 +865,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     } catch { failed(); }
   }
   async function mutate(action: TaskAction) {
-    if (!selected || catalog !== "ready" || pending.has(selected.key)) return;
+    if (!selected || removed || catalog !== "ready" || pending.has(selected.key)) return;
     const {key, entry} = selected;
     pending.set(key,action);
     syncActions();
@@ -957,7 +982,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (sessions !== state.sessions) {
       sessions = state.sessions;
       editor?.refreshConversations();
-      if (selected) showSession(selected.entry);
+      if (selected && !removed) showSession(selected.entry);
     }
     if(workspaces!==state.workspaces) {
       workspaces=state.workspaces;

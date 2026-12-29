@@ -1440,6 +1440,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.clearEndedConfirm": "Clear tasks",
     "schedule.discard": "Discard",
     "schedule.endedWhileEditing": "This task ended. Copy any edits you want to keep.",
+    "schedule.removedWhileEditing": "This task was removed. Copy your edits before leaving.",
     "schedule.taskChanged": "Task changed. Review your edits on the latest version.",
     "schedule.reviewChanges": "Review my changes",
     "schedule.saveChanges": "Save changes",

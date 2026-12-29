@@ -2553,12 +2553,20 @@ editor explains the change beside the review action in its footer. Review
 carries forward only the edited fields, keeping the timing rule together.
 It sends nothing. Saving requires a separate action against the new
 version. If the task has ended, the draft remains available to copy.
+If another view removes a task while its draft is open, keep the fields
+read-only and explain how to copy the changes. Hide stale actions and
+disable Records. Keep text selections. If a control loses focus when
+disabled or hidden, focus the draft title. Discard or Close releases
+the draft and focuses Search.
+Opening a different task also releases the removed task's draft.
+Loss of owner access still clears private Workspace details immediately.
 Undoing the last local change or discarding restores the latest
 rule. A pending request or exact retry stays bound to its submitted
 version. Reselecting the current filter leaves the selection intact.
 Searching or changing status
 keeps an open editor or Records tab while its task still matches. A task
-that leaves the results closes its detail and retains its unsaved draft.
+that leaves the results because of a filter closes its detail and retains
+its unsaved draft.
 An unchanged Workspace list,
 including confirmation of an already applied deletion, leaves both the
 task panel and the sidebar untouched. Refreshing the Workspace catalog

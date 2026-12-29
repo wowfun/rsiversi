@@ -12036,7 +12036,9 @@ button.rsi-history-notice { cursor: pointer; }
   resize: vertical;
 }
 .rsi-rule-rows {
-  margin-top: 16px;
+  margin: 16px 0 0;
+  padding: 0;
+  min-width: 0;
   border: 0.5px solid var(--rsi-border-l3);
   border-radius: var(--rsi-radius-lg);
   background: var(--rsi-surface);
@@ -12116,7 +12118,7 @@ button.rsi-history-notice { cursor: pointer; }
   white-space: nowrap;
 }
 .rsi-schedule-editor { min-width: 0; }
-.rsi-schedule-editor fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.rsi-schedule-editor > fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .rsi-schedule-editor .rsi-rule-field { display: grid; gap: 6px; margin-bottom: 14px; }
 .rsi-schedule-editor .rsi-rule-field label { font-size: 13px; font-weight: 500; }
 .rsi-schedule-editor :is(input,select,textarea) { min-width: 0; width: 100%; }

@@ -1435,6 +1435,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.clearEndedConfirm": "确认清除",
     "schedule.discard": "放弃",
     "schedule.endedWhileEditing": "任务已结束。请复制需要保留的修改。",
+    "schedule.removedWhileEditing": "任务已删除。离开前请复制需要保留的修改。",
     "schedule.taskChanged": "任务已更新。请在最新版本上核对修改。",
     "schedule.reviewChanges": "核对我的修改",
     "schedule.saveChanges": "保存修改",
