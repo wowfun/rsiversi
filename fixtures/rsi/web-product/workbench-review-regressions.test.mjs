@@ -21868,6 +21868,9 @@ async function checkPlugins(page, locale, compact) {
     assert(await openDiagnostics.evaluate(el => el === document.activeElement));
     assert.equal(await filter.inputValue(), 'diagnostics');
     await filter.press('Tab');
+    const clearSearch = main.getByRole('button', {name: locale === 'en' ? 'Clear search' : '清除搜索', exact:true});
+    assert(await clearSearch.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
     assert(await openDiagnostics.evaluate(el => el === document.activeElement));
     assert(await openDiagnostics.locator('small').evaluate(hint =>
       hint.getBoundingClientRect().height >= parseFloat(getComputedStyle(hint).lineHeight) &&

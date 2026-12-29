@@ -43,6 +43,13 @@ async function exercise(locale) {
   const button = name => detail.getByRole('button',{name,exact:true});
   const input = name => detail.locator('[name="' + name + '"]');
   const focused = locator => locator.evaluate(el => document.activeElement === el);
+  async function checkActionTarget(button) {
+    assert(await button.evaluate(el=>{
+      const {left,top,right,bottom,width,height}=el.getBoundingClientRect();
+      return width>=44 && height>=44 && [left+2,right-2].every(x=>
+        [top+2,bottom-2].every(y=>el.contains(document.elementFromPoint(x,y))));
+    }), 'The compact button must own its whole touch target');
+  }
   const submit = () => detail.locator('button[type=submit]').click();
   async function capture(name) {
     const section = page.locator('[id^=rsi-plugins-][role=tabpanel]:visible');
@@ -123,6 +130,52 @@ async function exercise(locale) {
   assert.match(await experimentalMore.innerText(),/3/);
   const search = shortcuts.getByRole('searchbox');
   await page.setViewportSize(phone);
+  phase = locale + ' Add plugin menu navigation';
+  const addOptions = page.locator('[data-action=add-plugin-options]');
+  const addMenu = page.locator('.rsi-plugins-add-menu');
+  const choices = addMenu.getByRole('button');
+  await addOptions.tap();
+  await addMenu.waitFor();
+  assert(await focused(choices.first()));
+  await page.keyboard.press('ArrowDown');
+  assert(await focused(choices.nth(1)));
+  await page.keyboard.press('Escape');
+  await addMenu.waitFor({state:'hidden'});
+  assert(await shortcuts.isVisible() && await focused(addOptions));
+  await page.setViewportSize(desktop);
+  await addOptions.press('ArrowDown');
+  assert(await focused(choices.first()));
+  await page.setViewportSize({width:320,height:160});
+  assert(await choices.first().evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  }), 'The focused Add action must stay in view after resizing');
+  await page.keyboard.press('End');
+  assert(await focused(choices.last()));
+  await page.keyboard.press('Escape');
+  await addMenu.waitFor({state:'hidden'});
+  await page.setViewportSize(phone);
+  phase = locale + ' clear a plugin search by touch or keyboard';
+  const clearSearch = shortcuts.getByRole('button', {name:locale==='en'?'Clear search':'清除搜索',exact:true});
+  assert(await clearSearch.isHidden());
+  await search.fill('no such plugin');
+  assert(await clearSearch.isVisible());
+  for(const name of ["refresh-plugins","add-plugin","add-plugin-options"]) {
+    await checkActionTarget(page.locator('[data-action="'+name+'"]'));
+  }
+  await checkActionTarget(clearSearch);
+  const clearBox = await clearSearch.boundingBox();
+  await page.touchscreen.tap(clearBox.x+2,clearBox.y+2);
+  assert.equal(await search.inputValue(),'');
+  assert(await search.evaluate(input=>input===document.activeElement));
+  assert(await clearSearch.isHidden());
+  await search.fill('shell');
+  await search.press('Tab');
+  assert(await clearSearch.evaluate(button=>button===document.activeElement));
+  await page.keyboard.press('Enter');
+  assert.equal(await search.inputValue(),'');
+  assert(await search.evaluate(input=>input===document.activeElement));
+  assert(await experimentalMore.isVisible());
   const connector = await shortcuts.locator('[data-mine-group=connectors]').isHidden()
     ? '[data-settings-page=mcp]' : '[data-action=add-mcp-server]';
   assert(await shortcuts.locator(connector).evaluate(row => {
@@ -240,6 +293,7 @@ async function exercise(locale) {
   await listSize.press('End');
   await page.setViewportSize(phone);
   assert(await listSize.isHidden());
+  await checkActionTarget(detail.locator('button[type=submit]'));
   assert.equal(await input('timeout_ms').inputValue(),'3271');
   await page.setViewportSize(desktop);
   assert.equal(await listSize.getAttribute('aria-valuenow'),'320');

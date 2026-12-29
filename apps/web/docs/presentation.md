@@ -3648,15 +3648,22 @@ and Discover tabs. The selection underline appears only when another tab is
 available. Refresh and Add plugin share the right side on My plugins
 with a 12px gap between their visible edges. The split menu trigger is
 32px wide and the desktop controls share a 32px height.
-Add plugin has a
-`320px` split menu with two-line actions and a `plugins.add.actions` slot.
+Add plugin has a `320px` split menu for plugin indexes and MCP servers.
+Opening it by touch, click or Down on the split trigger focuses its first action.
+Up, Down, Home and End move among available actions. Escape closes the
+menu and restores its opener. Keep the focused action in view through
+window resizes. Align to Add where supported and center the menu within
+the viewport otherwise.
 Back stays visible without hovering and returns to the conversation.
 Arrow keys move focus across the top tabs. Enter or Space selects a tab.
 On compact screens the navigation toggle and Back share a separate 48px
 row above the plugin panel. Closing the drawer restores focus to its toggle.
 Tabs wrap before they can push actions offscreen. The compact split
-button keeps its 32px appearance. Touch controls in the header provide
-44 CSS pixels in each dimension, with separate targets for the two actions.
+button keeps its 32px appearance. Refresh and Add use the same 12px
+outer corners as the search field. On touch screens the header controls, Clear
+search and Save each provide at least 44 × 44 CSS pixels of touch area.
+Refresh, both Add actions, Clear search and Save keep their rounded
+appearance inside separate rectangular targets. Save keeps its 31px face.
 
 My plugins (`#rsi-plugins-installed`) presents a two-column split workspace
 (`grid-template-columns: var(--mine-sidebar-width, 228px) minmax(0, 1fr)`,
@@ -3671,9 +3678,11 @@ Experimental includes the Auto review, Timeline reports and Translation
 model selectors. Keep the Connectors shortcut visible in the initial phone
 view of a clean profile. Use the sparkle icon for official enhancements.
 Filtering inside the left rail matches names, summaries, package IDs, and English setting keys locally without
-fetching Host data. The padded search label focuses the field. On touch devices
-the search label and the Add MCP server action each provide at least 44 × 44
-CSS pixels of hit area. On phones the chevron belongs to the row button,
+fetching Host data. The padded search label focuses the field. A nonempty
+query puts Clear search next in the tab order. Clearing restores the
+groups and returns focus to the input. On touch devices the label and
+Add MCP server each provide at least 44 × 44 CSS pixels of hit area.
+On phones the chevron belongs to the row button,
 so tapping the arrow opens the same detail as tapping the label. Keep the
 server switch a separate target. A rail button identifies the current detail
 with `aria-current="page"`, including a custom server opened from the server

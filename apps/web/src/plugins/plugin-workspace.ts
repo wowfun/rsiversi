@@ -1,6 +1,7 @@
 import type { PluginDestination } from "../kernel/module-loader.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import { tabList } from "../primitives/tab-list.ts";
+import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { mountPluginEnhancements } from "./plugin-enhancements.ts";
 import { focusPluginDetail, mountPluginConfig, mountPluginDetail } from "./plugin-detail.ts";
@@ -186,8 +187,15 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   addMenu.popover = "auto";
   addBtn.addEventListener("click",()=>void openDiscover(),{signal});
   addCaret.popoverTargetElement = addMenu;
+  addCaret.addEventListener("keydown", event => {
+    if (event.key !== "ArrowDown") return;
+    event.preventDefault();
+    addMenu.showPopover();
+  }, {signal});
+  addMenu.addEventListener("keydown", moveMenuFocus, {signal});
   const installThirdPartyBtn = doc.createElement("button");
   installThirdPartyBtn.type = "button";
+  installThirdPartyBtn.autofocus = true;
   installThirdPartyBtn.className = "rsi-plugins-add-item";
   const installThirdPartyTitle = doc.createElement("strong");
   const installThirdPartyDesc = doc.createElement("small");
@@ -196,16 +204,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     addMenu.hidePopover();
     void openDiscover(true);
   }, {signal});
-  const addMenuExtra = doc.createElement("div");
   const addConnector = button("",()=>{addMenu.hidePopover();void openNewServer();},"rsi-plugins-add-item");
-  addMenu.append(installThirdPartyBtn, addConnector, addMenuExtra);
-  addMenu.addEventListener("beforetoggle", event => {
-    if (event.newState === "open") {
-      const rect = addGroup.getBoundingClientRect();
-      addMenu.style.top = Math.min(rect.bottom + 4, (doc.defaultView?.innerHeight ?? 900) - 180) + "px";
-      addMenu.style.left = Math.max(8, rect.right - 320) + "px";
-    }
-  }, {signal});
+  addMenu.append(installThirdPartyBtn, addConnector);
   addGroup.append(addBtn, addCaret, addMenu);
 
   const back = doc.createElement("button");
@@ -239,11 +239,15 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   let customIndexesEnabled = controller.preferences.store.getSnapshot().custom_plugin_indexes === true;
 
   const rail = element("nav", "", "rsi-mine-rail");
-  const searchWrap = element("label", "", "rsi-mine-search-wrap");
-  const field = element("span", "", "rsi-mine-search");
+  const searchWrap = element("div", "", "rsi-mine-search-wrap");
+  const field = element("div", "", "rsi-list-search rsi-mine-search");
+  const searchLabel = element("label");
   const filter = element("input");
   filter.type = "search";
-  field.append(icon(doc, "search-sm"), filter);
+  const clearSearch = button("", () => { clearFilter(); filter.focus(); }, "rsi-btn-ghost");
+  clearSearch.append(icon(doc, "close"));
+  searchLabel.append(icon(doc, "search-sm"), filter);
+  field.append(searchLabel, clearSearch);
   searchWrap.append(field);
 
   const groupsScroll = element("div", "", "rsi-mine-groups");
@@ -442,7 +446,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       if (addSource) await controller.preferences.setOption("custom_plugin_indexes",true);
       else {
         addMenu.showPopover();
-        installThirdPartyBtn.focus();
         return;
       }
     }
@@ -897,13 +900,17 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   function clearUnmatchedFilter(entry: HTMLButtonElement) {
-    if (!filter.value || !entry.closest("[hidden]")) return;
+    if (filter.value && entry.closest("[hidden]")) clearFilter();
+  }
+
+  function clearFilter() {
     filter.value = "";
     filterSettings();
   }
 
   function filterSettings() {
     const query = filter.value.trim().toLowerCase();
+    setHidden(clearSearch, !filter.value);
     let found = false;
     for (const {group, list, more} of groups) {
       if (group === connectorsGroup && !connectorsEnabled) {
@@ -936,8 +943,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     } else if (event.key === "Escape" && filter.value) {
       event.preventDefault();
       event.stopPropagation();
-      filter.value = "";
-      filterSettings();
+      clearFilter();
     }
   }, {signal});
 
@@ -1230,6 +1236,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     experimentalTitle.textContent = t("plugins.experimentalGroup");
     filter.placeholder = t("plugins.mineSearchNames");
     filter.setAttribute("aria-label", filter.placeholder);
+    clearSearch.title = t("nav.searchClear");
+    clearSearch.setAttribute("aria-label", clearSearch.title);
     empty.textContent = t("plugins.mineSearchEmpty");
     emptyTitle.textContent = t("plugins.mineSelectTitle");
     emptyHint.textContent = t("plugins.mineSelectHint");
