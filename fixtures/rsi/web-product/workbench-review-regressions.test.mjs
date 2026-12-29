@@ -8614,16 +8614,20 @@ async function checkWorkspaceActions(context, origin, locale) {
     assert(await header.evaluate(el => el.getBoundingClientRect().right <=
       document.querySelector('.rsi-session-scroll').getBoundingClientRect().right));
     const background = () => options.evaluate(button => getComputedStyle(button).backgroundColor);
-    const closed = await background();
-    await options.press('Enter');
-    assert.notEqual(await background(), closed);
-    await page.keyboard.press('Escape');
     for (const scheme of ['dark', 'light']) {
       await emulateTheme(page, scheme);
       const colors = await header.getByRole('heading').evaluate(el => [
         getComputedStyle(el).color, getComputedStyle(el.closest('#rsi-navigation')).backgroundColor,
       ]);
-      assert(colorContrast(...colors) >= 3.5, colors.join(' on '));
+      assert(colorContrast(...colors) >= 4.5, colors.join(' on '));
+      const closed = await background();
+      await options.press('Enter');
+      assert.notEqual(await background(), closed);
+      const labels = await header.locator('.rsi-directory-options-heading').evaluateAll(rows =>
+        rows.map(row => getComputedStyle(row).color));
+      assert.deepEqual(labels, [colors[0],colors[0],colors[0]]);
+      await page.keyboard.press('Escape');
+      assert(await options.evaluate(button => button === document.activeElement));
     }
     const add = header.locator('[data-action="add-workspace"]');
     if (await page.evaluate(() => navigator.platform.startsWith('Linux'))) {

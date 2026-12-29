@@ -4259,7 +4259,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   font-size: 14px;
   line-height: 20px;
   font-weight: 400;
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-hint);
 }
 .rsi-workspace-actions:has([data-slot="sidebar.workspaces.header.action"] button) {
   flex-wrap: wrap;
@@ -10570,7 +10570,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-size: 11px;
   line-height: 15px;
   font-weight: 400;
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-hint);
   user-select: none;
 }
 .rsi-directory-options hr {

@@ -12,7 +12,7 @@ export function entryMenu(browse: () => void, start: (prompt: string) => void) {
       onSelect: browse,
     },
     {
-      id: "draft-plugin", icon: "add",
+      id: "draft-plugin", icon: "plus-sm",
       get label() { return t("nav.createPlugin"); },
       onSelect: () => start(t(region === "sidebar" ? "nav.pluginPrompt" : region === "guide" ? "nav.guidePrompt" : "nav.viewPrompt")),
     },

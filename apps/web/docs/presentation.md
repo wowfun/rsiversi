@@ -60,8 +60,8 @@ commands and the `@` file and Session picker. A Session contribution can
 replace the hint while the editor is empty.
 Use #64686f or #b1b6bc for tertiary text on ordinary and selected surfaces.
 Keep the paler caption color for decorative marks.
-The workspace section heading uses the muted text color with at least 4.5 to 1
-contrast against the sidebar in both built-in themes. Workbench modules
+The Workspace heading and the View options group labels use the hint color.
+Keep at least 4.5 to 1 contrast against the sidebar in both built-in themes. Workbench modules
 ship their icons inline as regular and medium SVGs. The document bundle
 contains no separate icon sprite. File rows and cards render the 48
 embedded `CodeFileType` glyphs plus 11 traditional
@@ -691,7 +691,9 @@ where the viewport allows. When contributed actions exceed the available height,
 the menu scrolls within the viewport, including after a resize. A non-focusable
 separator divides hidden launchers from plugin actions visually and in the
 accessibility tree. It remains visible at 1× and disappears when no launcher
-is hidden. Use the menu tint over a 40px blurred backdrop. Use an opaque
+is hidden. The plugin creation command uses the plugin manager's compact
+plus in More, Start and the conversation menu. Use the menu tint over a
+40px blurred backdrop. Use an opaque
 surface when transparency is reduced, contrast is increased or backdrop
 filtering is unavailable.
 
