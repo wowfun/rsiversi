@@ -103,13 +103,22 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
     let fresh = root.apply_prepared(prepared).await.unwrap();
     let counts = rsi_counters::snapshot(true);
     let fresh_locks = counts[Category::Locking as usize];
-    assert_eq!(fresh.snapshot().state, FiberState::Active);
+    let initial = fresh.snapshot();
+    let mut changes = fresh.subscribe();
+    assert_eq!(initial.state, FiberState::Active);
+    assert_eq!(*changes.borrow_and_update(), initial);
     rsi_counters::snapshot(true);
     let replacement = fresh.reconfigure(Value::Null).await.unwrap();
     let replacement_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
     assert_eq!(replacement.state, FiberState::Active);
     assert_eq!(replacement, fresh.snapshot());
+    assert_ne!(replacement.generation, initial.generation);
+    assert_eq!(*changes.borrow_and_update(), replacement);
     assert!(fresh.dispose().await.is_clean());
+    let disposed = fresh.snapshot();
+    assert_eq!(disposed.state, FiberState::Disposed);
+    assert_eq!(*changes.borrow(), disposed);
+    assert_eq!(*fresh.subscribe().borrow(), disposed);
     let prepared = runtime
         .prepare(
             resolver::resolved(Arc::new(Empty::default())),

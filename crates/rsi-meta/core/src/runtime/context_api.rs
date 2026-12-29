@@ -547,15 +547,11 @@ impl FiberHandle {
     /// Owned work uses the Runtime's explicit execution dependency.
     pub async fn wait_settled(&self) -> FiberSnapshot {
         let mut receiver = self.subscribe();
-        loop {
-            let snapshot = receiver.borrow().clone();
-            if !snapshot.state.is_transitioning() {
-                return snapshot;
-            }
-            if receiver.changed().await.is_err() {
-                return self.snapshot();
-            }
-        }
+        receiver
+            .wait_for(|snapshot| !snapshot.state.is_transitioning())
+            .await
+            .expect("the Fiber handle retains its snapshot sender")
+            .clone()
     }
 
     /// Waits for an active generation, terminal Fiber state, or cancellation.
@@ -564,24 +560,22 @@ impl FiberHandle {
     pub async fn wait_active(&self, cancellation: &CancellationToken) -> Result<FiberSnapshot> {
         let mut receiver = self.subscribe();
         loop {
-            let snapshot = receiver.borrow().clone();
-            match &snapshot.state {
-                FiberState::Active => return Ok(snapshot),
-                FiberState::Failed(error) => {
-                    return Err(MetaError::Activation(error.clone()));
+            {
+                let snapshot = receiver.borrow_and_update();
+                match &snapshot.state {
+                    FiberState::Active => return Ok(snapshot.clone()),
+                    FiberState::Failed(error) => {
+                        return Err(MetaError::Activation(error.clone()));
+                    }
+                    FiberState::Disposed => {
+                        return Err(MetaError::FiberDisposed { fiber: self.id() });
+                    }
+                    FiberState::Pending(_) | FiberState::Loading | FiberState::Unloading => {}
                 }
-                FiberState::Disposed => {
-                    return Err(MetaError::FiberDisposed { fiber: self.id() });
-                }
-                FiberState::Pending(_) | FiberState::Loading | FiberState::Unloading => {}
             }
             tokio::select! {
                 () = cancellation.cancelled() => return Err(MetaError::Cancelled),
-                changed = receiver.changed() => {
-                    if changed.is_err() {
-                        return Err(MetaError::FiberDisposed { fiber: self.id() });
-                    }
-                }
+                changed = receiver.changed() => changed.expect("the Fiber handle retains its snapshot sender"),
             }
         }
     }
@@ -767,7 +761,12 @@ impl Fiber {
     }
 
     pub(super) fn publish_snapshot(&self, data: &FiberData) {
-        self.watch.send_replace(data.snapshot(self.id));
+        // Clone and retire diagnostics outside the watch's write guard.
+        let mut state = data.state.clone();
+        self.watch.send_modify(|snapshot| {
+            snapshot.generation = data.generation;
+            std::mem::swap(&mut snapshot.state, &mut state);
+        });
         if let Some(runtime) = self.runtime.upgrade() {
             runtime
                 .revision

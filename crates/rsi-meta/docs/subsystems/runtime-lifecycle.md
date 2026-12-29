@@ -326,9 +326,14 @@ Runtime closes the watch; receivers do not retain Runtime ownership.
 `RuntimeChanges` exposes copied revisions and asynchronous change notification;
 it never exposes a borrowed watch guard that could invert Runtime lock order.
 
+`FiberHandle::subscribe` starts with the current snapshot. The Fiber ID,
+factory identity and update mode stay fixed through disposal. A publication
+updates the generation and state together. Waiters borrow intermediate
+states only until they decide whether the current value satisfies the wait.
+
 A composing owner can attach a shared wakeup to the specific prepared
-plugins whose lifecycle it observes. Each such Fiber signals after replacing
-its published snapshot, through shutdown. The wakeup carries no ownership,
+plugins whose lifecycle it observes. Each such Fiber signals after publishing
+its snapshot, through shutdown. The wakeup carries no ownership,
 event count or payload. Reads use the Fiber watches. Supplies, siblings and
 descendants do not inherit the wakeup.
 
