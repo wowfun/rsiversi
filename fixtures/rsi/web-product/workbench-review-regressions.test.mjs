@@ -1680,10 +1680,7 @@ async function checkPreviewRace(browser, origin, locale) {
     await page.evaluate(() => {
       const env = window.__E2E__;
       env.nextPreview = () => ({version:"first",body:"const answer = 42;"});
-      for (const path of ["612e7473","622e7473"]) {
-        const name = path.startsWith("61") ? "a.ts" : "b.ts";
-        env.app.dock.openDocument({type:"file",id:"file-"+path,path,name,textPath:name},{split:name === "b.ts"});
-      }
+      env.app.dock.openDocument({type:"file",id:"file-612e7473",path:"612e7473",name:"a.ts",textPath:"a.ts"});
     });
     const primary = page.locator("#rsi-inspector-content");
     const secondary = page.locator("#rsi-inspector-secondary");
@@ -1697,6 +1694,9 @@ async function checkPreviewRace(browser, origin, locale) {
         return box.left >= area.left-1 && box.right <= area.right+1;
       });
     });
+    assert.deepEqual(await tabs(),[true,true],"short touch labels leave both complete tabs visible");
+    await page.evaluate(() => window.__E2E__.app.dock.openDocument(
+      {type:"file",id:"file-622e7473",path:"622e7473",name:"b.ts",textPath:"b.ts"},{split:true}));
     assert.deepEqual(await tabs(),[true,true],"show both touch tabs before wrapping split controls");
     await touchTargets(splitStrip.locator(".rsi-dock-tab-close"),2);
     await splitHandle.press("Home");
@@ -13512,6 +13512,9 @@ async function checkTouchChatTabs(context, origin) {
     assert.equal(await tabs.first().getAttribute("aria-selected"),"true");
     await tabs.nth(1).locator(".rsi-dock-tab-close").tap();
     assert.equal(await tabs.count(),1);
+    await page.setViewportSize({width:196,height:744});
+    assert(await tabs.first().evaluate(tab => tab.offsetWidth <= tab.parentElement.clientWidth),
+      "a single tab fits beside both drawer controls in a narrow viewport");
   } finally { await page.close(); }
 }
 

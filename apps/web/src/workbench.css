@@ -1608,7 +1608,8 @@ button.rsi-float-title:hover {
   }
   .rsi-dock-tablist .rsi-dock-tab:has(> .rsi-dock-tab-close) {
     flex-shrink: 1;
-    min-width: min(111px, 100%);
+    /* Size against the pane, leaving room for the drawer's two touch controls. */
+    min-width: min(111px, 100cqw, 100vw - 2 * 44px);
     padding-inline: 2px 44px;
   }
   .rsi-dock-tab-close {

@@ -121,8 +121,9 @@ icon controls). Coarse pointers use a 44-pixel strip with non-overlapping
 hover and press. Keep touch close controls visible, leaving the centre of
 each tab available for selection. Give text-only titles a six-pixel
 leading inset so the keyboard focus ring clears the first letter.
-Two tabs fit side by side on phones from
-320 pixels wide. Truncate long labels at the end so the beginning of both
+Size the strip for each complete tab target before leaving unused space
+in the header. Two tabs fit side by side on phones from 320 pixels wide.
+Truncate long labels at the end so the beginning of both
 names stays visible. Additional tabs can scroll without shrinking the close
 controls or overlapping the titles. A replacement for the whole inspector
 fills the space below its header and keeps Collapse available. Returning from
