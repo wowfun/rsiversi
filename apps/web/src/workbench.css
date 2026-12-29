@@ -14623,6 +14623,11 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-job-status-dot [data-activity-icon="attention"] { color: var(--rsi-danger); }
 .rsi-shared-tasks button > .rsi-icon:last-child { grid-area: 1 / 3; width: 12px; height: 12px; }
 .rsi-shared-tasks [aria-expanded="true"] .rsi-icon:last-child { transform: rotate(180deg); }
+.rsi-shared-tasks [aria-expanded="false"] .rsi-team-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .rsi-shared-tasks small { grid-area: 2 / 2; color: var(--rsi-text-muted); font-size: 12px; }
 .rsi-shared-tasks [aria-expanded="true"] small span { display: none; }
 .rsi-shared-tasks [aria-expanded="false"] small {

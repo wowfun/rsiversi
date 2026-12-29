@@ -25118,7 +25118,7 @@ async function checkTeamBoard(context, origin, locale) {
         ? {...ws,extraPaths:["/tmp/design","/tmp/screenshots"]} : ws)}));
       const stream = [...streams.values()].find(s => s.path.endsWith('/session/surface-observe/10/stream') && s.req.input.records);
       const tasks = [
-        {id:2,revision:3,subject:"Review the layout",owner:stream.req.target,status:"in_progress"},
+        {id:2,revision:3,subject:"Review the layout of the release notes on desktop and mobile",owner:stream.req.target,status:"in_progress"},
         {id:3,revision:1,subject:"Check typography",blocked:true,status:"pending"},
         {id:4,revision:9,subject:"Publish the guide",status:"pending"},
         {id:5,revision:4,subject:"Collect screenshots",status:"completed"},
@@ -25196,6 +25196,10 @@ async function checkTeamBoard(context, origin, locale) {
       path.endsWith("/session/team-tasks/2/read")).length);
     assert.equal(await countReads(),0);
     const row = rows.first().locator(":scope > button");
+    const subject = row.getByText("Review the layout", {exact:false});
+    assert(await subject.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis"),
+      "a long subject fits in one collapsed row");
+    assert.equal(await rows.first().getByRole("button", {name:/desktop and mobile/}).count(),1);
     await row.hover();
     await page.locator("#rsi-team-hover").getByText("Read proposal 2/3").waitFor();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({
@@ -25203,6 +25207,8 @@ async function checkTeamBoard(context, origin, locale) {
     });
     await row.click();
     await rows.first().getByText("Read proposal 2/3").waitFor();
+    assert(await subject.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight > parseFloat(getComputedStyle(el).lineHeight)),
+      "expanding a task reveals its complete subject");
     assert.equal(await countReads(),1);
     await row.press("Enter");
     const next = rows.nth(1).locator(":scope > button");

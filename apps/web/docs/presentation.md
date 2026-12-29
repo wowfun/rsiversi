@@ -2681,8 +2681,9 @@ and reflects the saved projection. It never clears tasks or interrupts Agents.
 Session activity shows Shared tasks with a task-count pill below Subagents when
 the board is enabled and nonempty. Tasks identify state in text, including
 pending work blocked by dependencies. Each row toggles its description and owner
-attribution by pointer, Enter or Space. A collapsed task announces its state
-and owner. When expanded, it shows the state beside the task and names its
+attribution by pointer, Enter or Space. A collapsed task fits its subject on
+one line and announces the full subject, state and owner. When expanded, it
+wraps the full subject, shows the state and names its
 owner once in the detail. A roster change refreshes that name or link without
 rereading the description. Fetch requested task descriptions
 together at the displayed revisions and discard stale replies. When the owner is a live subagent, its

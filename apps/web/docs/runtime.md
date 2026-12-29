@@ -987,7 +987,10 @@ refuses embedding through its framing policy. Closing the panel,
 changing workspaces or leaving the document releases native guests.
 Address checkpoints grant no access to the previous workspace's data.
 
-The activity panel requests [descriptions](../../../crates/rsi/session-api/README.md)
+The Team switch follows the current command revision. An unrelated command
+leaves the Shared tasks panel in place when the totals and ordered
+[task revisions and dependency flags](../../../crates/rsi-agent/team/README.md)
+are unchanged. The activity panel requests [descriptions](../../../crates/rsi/session-api/README.md)
 only for inspected Shared tasks. It batches up to 16 task revisions per
 `session/team-tasks/2` request and fetches any suffix omitted from a bounded
 page. Each answer belongs to the attached Session, task ID and revision.

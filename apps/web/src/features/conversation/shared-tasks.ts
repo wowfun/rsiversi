@@ -143,6 +143,7 @@ export function createSharedTasks(
     button.type = "button";
     button.setAttribute("aria-expanded", "false");
     const subject = doc.createElement("span");
+    subject.className = "rsi-team-subject";
     const info = doc.createElement("small");
     const owner = doc.createElement("span");
     button.append(subject, info, icon(doc, "chevron-down"));

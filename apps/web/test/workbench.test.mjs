@@ -321,15 +321,24 @@ test("Team mode follows the shared projection stream, ignores fact-only updates 
     cursor:{kind:"durable",control_seq,fact_seq},
     entries:[{producer:"rsi.team.view",content:{kind:"value",value}}],
   }});
-  const value = {enabled:true,total:1,completed:0,tasks:[{id:1,subject:"Ship",status:"pending"}]};
+  const value = {enabled:true,total:1,completed:0,tasks:[{id:1,revision:1,subject:"Ship",status:"pending"}]};
   emit(8, 8, value);
   const initial = observed.team.getSnapshot();
   assert.deepEqual(initial,{revision:{kind:"durable",control_seq:8},value});
   emit(8, 9, structuredClone(value));
   assert.equal(observed.team.getSnapshot(),initial);
-  emit(9, 9, null);
+  emit(9, 9, structuredClone(value));
+  assert.equal(observed.team.getSnapshot().revision.control_seq,9);
+  assert.equal(observed.team.getSnapshot().value,value, "an unrelated command keeps the displayed board");
+  const blocked = {...value,tasks:[{...value.tasks[0],blocked:true}]};
+  emit(10, 9, blocked);
+  assert.equal(observed.team.getSnapshot().value,blocked, "a dependency can change without a new task revision");
+  const edited = {...blocked,tasks:[{...blocked.tasks[0],revision:2}]};
+  emit(11, 9, edited);
+  assert.equal(observed.team.getSnapshot().value,edited);
+  emit(12, 9, null);
   assert.equal(observed.team.getSnapshot(),null);
-  emit(10, 10, value);
+  emit(13, 10, value);
   stream.onItem({target:"root",source:"projections",stopped:true});
   assert.equal(observed.team.getSnapshot(),null);
   assert.equal(subscriptions,1);

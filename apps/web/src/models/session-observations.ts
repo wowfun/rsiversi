@@ -78,6 +78,14 @@ export interface TeamSummary {
 }
 export interface ProjectedTeam {value: TeamSummary; revision: CommandRevisionWire}
 
+function sameBoard(a: TeamSummary, b: TeamSummary) {
+  return a.enabled === b.enabled && a.total === b.total && a.completed === b.completed &&
+    a.tasks.length === b.tasks.length && a.tasks.every((task, index) => {
+      const next = b.tasks[index]!;
+      return task.id === next.id && task.revision === next.revision && task.blocked === next.blocked;
+    });
+}
+
 type SessionPermission = PermissionPolicy & {auto_review?:boolean; rules?: PermissionRule[]};
 export interface ProjectedPermission {value: SessionPermission; revision: CommandRevisionWire}
 
@@ -184,9 +192,11 @@ export function observeSession(controller: WorkbenchController, target: string) 
               else if (tasks.length !== previous?.length || tasks.some((task, i) =>
                 task.status !== previous[i]!.status || task.content !== previous[i]!.content)) todos.setState(tasks);
               const board = entries.find(item => item.producer === "rsi.team.view")?.content;
+              const currentTeam = team.getSnapshot();
               if (board?.kind !== "value" || !board.value) team.setState(null);
-              else if (!sameCommandRevision(team.getSnapshot()?.revision ?? null, revision)) {
-                team.setState({value:board.value, revision});
+              else if (!sameCommandRevision(currentTeam?.revision ?? null, revision)) {
+                const value = currentTeam && sameBoard(currentTeam.value, board.value) ? currentTeam.value : board.value;
+                team.setState({value, revision});
               }
               const goalEntry = entries.find(item => item.producer === "rsi.goal.view");
               const value = goalEntry?.content.kind === "value" ? goalEntry.content.value?.goal : null;
