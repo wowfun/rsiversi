@@ -1308,6 +1308,8 @@ The resizable inspector opens one selected record at a time. Its separator
 reports the displayed height as a percentage of the viewport. Up and Down
 resize by 24 CSS pixels from the actual edge, including fractional positions.
 Dragging uses one pointer. Enter or double-click restores automatic height.
+Resizing and resetting leave the inspector text unselected. The text itself
+remains available for copying.
 A prepared prompt uses the same source name for the preview and search.
 Its presence in a page cannot establish whether the prompt is the first or
 has changed. For requests the inspector can compare two consecutive loaded

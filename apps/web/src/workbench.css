@@ -4268,6 +4268,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   margin-bottom: -6px;
   cursor: ns-resize;
   touch-action: none;
+  user-select: none;
 }
 .rsi-record-resize::before {
   content: "";

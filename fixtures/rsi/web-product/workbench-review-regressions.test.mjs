@@ -24848,6 +24848,8 @@ async function checkTrajectoryRequests(context, origin, locale) {
     await resize.press("ArrowDown");
     await resize.dblclick();
     assert.equal(await detail.evaluate(el=>el.style.height),"");
+    assert(await page.evaluate(() => getSelection().isCollapsed),
+      "resetting detail height cannot select the request text");
     const timeline = page.locator(".rsi-timeline canvas");
     const reset = page.locator(".rsi-timeline button");
     await timeline.press("=");
