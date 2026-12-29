@@ -1,7 +1,6 @@
 use super::{Cleanup, ConfigValue, PreparedState};
-use crate::runtime::LocalBinding;
+use crate::runtime::LocalBindings;
 use crate::{Capability, Context, LocalContract, MetaError, Result, ServiceKey};
-use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -12,7 +11,7 @@ pub struct ActivationPlan {
     context: Context,
     config: Arc<ConfigValue>,
     inject: BTreeMap<ServiceKey, Capability>,
-    local_inject: BTreeMap<TypeId, Arc<LocalBinding>>,
+    local_inject: LocalBindings,
     state: Option<PreparedState>,
 }
 
@@ -23,10 +22,7 @@ impl fmt::Debug for ActivationPlan {
             .field("owner", &self.context.owner())
             .field("lineage_call_id", &self.lineage_call_id())
             .field("inject", &self.inject.keys().collect::<Vec<_>>())
-            .field(
-                "local_inject",
-                &self.local_inject.keys().collect::<Vec<_>>(),
-            )
+            .field("local_inject", &self.local_inject)
             .field("state", &self.state.as_ref().map(|_| "<redacted>"))
             .finish_non_exhaustive()
     }
@@ -37,7 +33,7 @@ impl ActivationPlan {
         context: Context,
         config: Arc<ConfigValue>,
         inject: BTreeMap<ServiceKey, Capability>,
-        local_inject: BTreeMap<TypeId, Arc<LocalBinding>>,
+        local_inject: LocalBindings,
         state: Option<PreparedState>,
     ) -> Self {
         debug_assert!(context.activation_lineage().is_some());
@@ -76,8 +72,7 @@ impl ActivationPlan {
     /// Clones the exact safe-Rust Local object selected for this activation.
     pub fn local<C: LocalContract>(&self) -> Result<Arc<C::Service>> {
         self.local_inject
-            .get(&TypeId::of::<C>())
-            .map(|binding| binding.service::<C>())
+            .service::<C>()
             .ok_or_else(|| MetaError::LocalUnavailable {
                 contract: C::KEY.into(),
             })

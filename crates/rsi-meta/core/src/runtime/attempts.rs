@@ -194,28 +194,29 @@ impl Runtime {
             }
             bindings.insert(slot.key, Arc::clone(binding));
         }
-        let mut local_bindings = BTreeMap::new();
-        for requirement in &attempt.local_requirements {
-            let slot = fiber.base_context.local_slot(requirement.contract);
-            let Some(entry) = state
-                .local_providers
-                .get(&slot)
-                .filter(|entry| entry.visibility == SupplyVisibility::Active)
-            else {
-                pending.push_with(1, requirement.key.as_str().len(), || {
-                    PendingReason::MissingLocal {
-                        contract: requirement.key.clone(),
+        let local_bindings = {
+            let mut selected = smallvec::SmallVec::<[&Arc<LocalBinding>; 4]>::new();
+            for requirement in &attempt.local_requirements {
+                let slot = fiber.base_context.local_slot(requirement.contract);
+                let Some(entry) = state
+                    .local_providers
+                    .get(&slot)
+                    .filter(|entry| entry.visibility == SupplyVisibility::Active)
+                else {
+                    pending.push_with(1, requirement.key.len(), || PendingReason::MissingLocal {
+                        contract: requirement.key.into(),
                         isolation: slot.isolation,
-                    }
-                });
-                continue;
-            };
-            local_bindings.insert(requirement.contract, Arc::clone(&entry.binding));
-        }
-        if pending.total_reasons() != 0 {
-            fiber.set_state_locked(&mut data, FiberState::Pending(pending.finish()));
-            return Reconcile::Done;
-        }
+                    });
+                    continue;
+                };
+                selected.push(&entry.binding);
+            }
+            if pending.total_reasons() != 0 {
+                fiber.set_state_locked(&mut data, FiberState::Pending(pending.finish()));
+                return Reconcile::Done;
+            }
+            LocalBindings::selected(&mut selected)
+        };
         Reconcile::Activate(self.install_loading(fiber, state, data, bindings, local_bindings))
     }
 

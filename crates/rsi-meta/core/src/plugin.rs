@@ -160,7 +160,7 @@ mod tests {
             context,
             Arc::new(Value::Null),
             BTreeMap::new(),
-            BTreeMap::new(),
+            crate::runtime::LocalBindings::default(),
             Some(state),
         );
         assert_eq!(plan.lineage_call_id(), CallId(1));

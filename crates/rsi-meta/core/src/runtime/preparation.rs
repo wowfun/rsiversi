@@ -417,7 +417,7 @@ fn validate_requirements(
     }
     let mut contracts = BTreeSet::new();
     for requirement in local {
-        let key = requirement.key.as_str();
+        let key = requirement.key;
         if rsi_counters::observe!(Budgets, key.len() > maximum) {
             return Err(MetaError::InvalidInput(
                 "prepared Local contract identifier exceeds the configured byte limit".to_owned(),

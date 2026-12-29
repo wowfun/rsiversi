@@ -1,4 +1,4 @@
-use super::{ConfigValue, LocalContract, LocalContractKey, Requirement};
+use super::{ConfigValue, LocalContract, Requirement};
 use crate::{MetaError, Result};
 use std::any::{Any, TypeId, type_name};
 use std::fmt;
@@ -73,7 +73,7 @@ pub struct PreparedActivation {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct LocalRequirement {
     pub(crate) contract: TypeId,
-    pub(crate) key: LocalContractKey,
+    pub(crate) key: &'static str,
 }
 
 impl fmt::Debug for PreparedActivation {
@@ -151,7 +151,7 @@ impl PreparedActivation {
     pub fn requiring_local<C: LocalContract>(mut self) -> Self {
         self.local_requirements.push(LocalRequirement {
             contract: TypeId::of::<C>(),
-            key: LocalContractKey::new(C::KEY),
+            key: C::KEY,
         });
         self
     }

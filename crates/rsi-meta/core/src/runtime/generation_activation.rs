@@ -11,7 +11,7 @@ pub(super) struct Loading {
     prepared_state: Option<crate::plugin::PreparedState>,
     issuer: Arc<AdmissionLease>,
     bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
-    local_bindings: BTreeMap<TypeId, Arc<LocalBinding>>,
+    local_bindings: LocalBindings,
     transaction: EffectTxn,
 }
 
@@ -23,7 +23,7 @@ impl Runtime {
         state: MutexGuard<'_, RuntimeState>,
         mut data: MutexGuard<'_, FiberData>,
         bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
-        local_bindings: BTreeMap<TypeId, Arc<LocalBinding>>,
+        local_bindings: LocalBindings,
     ) -> Result<Loading> {
         let owner = Owner {
             fiber: fiber.id,
@@ -286,7 +286,7 @@ impl Runtime {
         state: &RuntimeState,
         fiber: &Fiber,
         bindings: &BTreeMap<ServiceKey, Arc<ProviderBinding>>,
-        local_bindings: &BTreeMap<TypeId, Arc<LocalBinding>>,
+        local_bindings: &LocalBindings,
     ) -> bool {
         let portable = bindings.iter().all(|(key, binding)| {
             let slot = fiber.base_context.service_slot(key);
@@ -294,13 +294,6 @@ impl Runtime {
                 entry.visibility == SupplyVisibility::Active && Arc::ptr_eq(&entry.binding, binding)
             })
         });
-        portable
-            && local_bindings.iter().all(|(contract, binding)| {
-                let slot = fiber.base_context.local_slot(*contract);
-                state.local_providers.get(&slot).is_some_and(|entry| {
-                    entry.visibility == SupplyVisibility::Active
-                        && Arc::ptr_eq(&entry.binding, binding)
-                })
-            })
+        portable && local_bindings.remain_active(state)
     }
 }

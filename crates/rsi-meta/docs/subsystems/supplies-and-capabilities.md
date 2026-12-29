@@ -14,6 +14,22 @@ allocate a new supply token, fence stale removal, and replay exact hard
 consumers. Escaped `Arc` values remain ordinary caller-owned Rust objects and
 are not revoked or drained by Runtime.
 
+A Local contract already has a static key. A prepared requirement, its
+binding and `LocalSupplyHandle::key()` borrow that same string. Key length
+still counts toward the declared requirement metadata limit. Errors, Pending
+reports and inspection results own their exported keys. The shared binding
+alone owns the type-erased service holder. Supplying or looking up the
+service preserves the original object's `Arc` identity, including for
+unsized services.
+
+A Local binding keeps the exact slot selected at registration. The
+registration, setup undo, generation retirement and final publication check
+use that same slot. The supply identity names its owner and generation.
+A generation and its activation plan share one immutable selection of Local
+providers, indexed by marker type. Inspection and missing-provider reports
+follow declaration order. A captured selection keeps the original objects
+through teardown and cannot redirect a consumer to a replacement service.
+
 Portable `Context::provide` remains the authority for a serialized endpoint.
 It claims one isolated slot and returns a `SupplyId`-fenced disposer.
 `Context::provide_and_capture` additionally returns the provider generation's

@@ -38,7 +38,7 @@ pub(super) enum SupplyEffect {
 
 #[derive(Clone)]
 pub(super) enum Supplied {
-    Local(LocalSlot, Arc<LocalBinding>),
+    Local(Arc<LocalBinding>),
     Portable(ServiceSlot, Arc<ProviderBinding>),
 }
 
@@ -83,10 +83,10 @@ impl fmt::Debug for SupplyHandle {
 impl Supplied {
     fn owner(&self) -> Owner {
         match self {
-            Self::Local(_, b) => Owner {
-                fiber: b.provider,
-                generation: b.generation,
-            },
+            Self::Local(binding) => {
+                let (fiber, generation) = binding.supply.owner();
+                Owner { fiber, generation }
+            }
             Self::Portable(_, b) => Owner {
                 fiber: b.provider,
                 generation: b.generation,
@@ -129,15 +129,15 @@ impl Supplied {
             Ok::<_, MetaError>((reservation, undo))
         };
         let undo = match self {
-            Self::Local(slot, binding) => {
-                let Entry::Vacant(entry) = state.local_providers.entry(*slot) else {
+            Self::Local(binding) => {
+                let Entry::Vacant(entry) = state.local_providers.entry(binding.slot) else {
                     return Err(MetaError::DuplicateLocalProvider {
-                        contract: binding.key.clone(),
+                        contract: binding.key.into(),
                     });
                 };
                 let (reservation, undo) = admit(active)?;
                 active.local_services.insert(
-                    *slot,
+                    binding.slot,
                     StagedLocalService {
                         binding: Arc::clone(binding),
                         _reservation: reservation,
@@ -176,9 +176,12 @@ impl Supplied {
             SchedulerAction::None
         } else {
             match self {
-                Self::Local(slot, _) => {
-                    Runtime::request_appearances_locked(state, [], [slot], Some(owner.fiber))
-                }
+                Self::Local(binding) => Runtime::request_appearances_locked(
+                    state,
+                    [],
+                    [&binding.slot],
+                    Some(owner.fiber),
+                ),
                 Self::Portable(slot, _) => {
                     Runtime::request_appearances_locked(state, [slot], [], Some(owner.fiber))
                 }
@@ -246,14 +249,10 @@ impl Supplied {
 
     async fn withdraw(&self, runtime: &Runtime) -> std::result::Result<(), String> {
         let outcome = match self {
-            Self::Local(slot, binding) => {
-                std::panic::AssertUnwindSafe(runtime.withdraw_local_supply(
-                    self.owner(),
-                    *slot,
-                    binding,
-                ))
-                .catch_unwind()
-                .await
+            Self::Local(binding) => {
+                std::panic::AssertUnwindSafe(runtime.withdraw_local_supply(self.owner(), binding))
+                    .catch_unwind()
+                    .await
             }
             Self::Portable(slot, binding) => {
                 std::panic::AssertUnwindSafe(runtime.withdraw_supply(self.owner(), slot, binding))

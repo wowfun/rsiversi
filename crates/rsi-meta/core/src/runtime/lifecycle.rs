@@ -59,8 +59,8 @@ impl Runtime {
                     .collect::<Vec<_>>(),
                 local_services: active
                     .local_services
-                    .iter()
-                    .map(|(slot, service)| (*slot, Arc::clone(&service.binding)))
+                    .values()
+                    .map(|service| Arc::clone(&service.binding))
                     .collect::<Vec<_>>(),
                 has_listeners: !active.local_listeners.is_empty(),
                 lease: Arc::clone(&active.lease),
@@ -188,7 +188,7 @@ impl Runtime {
     fn withdraw_generation_services(
         &self,
         services: &[(ServiceSlot, Arc<ProviderBinding>)],
-        locals: &[(LocalSlot, Arc<LocalBinding>)],
+        locals: &[Arc<LocalBinding>],
         except: Option<FiberId>,
     ) -> Vec<ReconciliationTicket> {
         if services.is_empty() && locals.is_empty() {
@@ -211,9 +211,9 @@ impl Runtime {
                     }
                 }
             }
-            for (slot, binding) in locals {
+            for binding in locals {
                 if let std::collections::hash_map::Entry::Occupied(entry) =
-                    state.local_providers.entry(*slot)
+                    state.local_providers.entry(binding.slot)
                     && Arc::ptr_eq(&entry.get().binding, binding)
                 {
                     let (slot, service) = entry.remove_entry();

@@ -3,10 +3,10 @@ use crate::service::{AdmissionLease, BufferedMessageAdmission, ProviderBinding};
 use crate::{
     ActivationPlan, CallId, Capability, CapabilityCall, Cleanup, CleanupPhase, CleanupReport,
     ConfigValue, ContractId, ContractVersion, EventListenerId, FactoryIdentity, FiberGeneration,
-    FiberId, InvocationContext, IsolationId, LocalContract, LocalContractKey, LocalEvent,
-    LocalEventMode, LocalEventOptions, LocalIsolationId, LocalSupplyId, MetaError, PluginFactory,
-    ResolvedFactory, Result, ServiceEndpoint, ServiceKey, ShutdownOutcome, SupplyId,
-    UnresolvedCleanup, UnresolvedCleanupReport, UpdateMode,
+    FiberId, InvocationContext, IsolationId, LocalContract, LocalEvent, LocalEventMode,
+    LocalEventOptions, LocalIsolationId, LocalSupplyId, MetaError, PluginFactory, ResolvedFactory,
+    Result, ServiceEndpoint, ServiceKey, ShutdownOutcome, SupplyId, UnresolvedCleanup,
+    UnresolvedCleanupReport, UpdateMode,
 };
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
@@ -72,9 +72,9 @@ pub(crate) use limits::{ResourceLedger, ResourceReservation};
 use limits::{RuntimeResources, ValidatedRuntimeLimits};
 pub use local_event_registry::LocalEventHandle;
 use local_event_registry::{LocalEventListeners, LocalEventSlot, LocalListener};
-pub(crate) use local_services::LocalBinding;
+pub(crate) use local_services::LocalBindings;
 pub use local_services::LocalSupplyHandle;
-use local_services::{LocalSlot, LocalSupplyEntry};
+use local_services::{LocalBinding, LocalSlot, LocalSupplyEntry};
 pub(crate) use ownership::RegistrationOwnership;
 pub(crate) use panic_containment::{contain_panic_result, drop_catching_unwind};
 use pending_report::PendingReportBuilder;
@@ -224,7 +224,7 @@ impl RetainedConfig {
 struct GenerationData {
     attempt_id: u64,
     bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
-    local_bindings: BTreeMap<TypeId, Arc<LocalBinding>>,
+    local_bindings: LocalBindings,
     activation_cancellation: CancellationToken,
     retirement: Option<CancellationToken>,
     effects: BTreeMap<u64, Arc<EffectRecord>>,
@@ -254,7 +254,7 @@ struct StagedLocalService {
 struct ClaimedCleanup {
     retirement: Option<CancellationToken>,
     services: Vec<(ServiceSlot, Arc<ProviderBinding>)>,
-    local_services: Vec<(LocalSlot, Arc<LocalBinding>)>,
+    local_services: Vec<Arc<LocalBinding>>,
     has_listeners: bool,
     lease: Arc<AdmissionLease>,
     children: Vec<Arc<Fiber>>,

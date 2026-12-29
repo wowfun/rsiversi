@@ -419,20 +419,20 @@ fn dependencies(
         .iter()
         .map(|requirement| InspectedDependency {
             service: InspectedService::Local {
-                key: requirement.key.clone(),
+                key: requirement.key.into(),
                 isolation: fiber
                     .base_context
                     .local_slot(requirement.contract)
                     .isolation,
             },
             provider: active
-                .and_then(|active| active.local_bindings.get(&requirement.contract))
-                .map(|binding| InspectedProvider {
-                    owner: InspectedOwner {
-                        fiber: binding.provider,
-                        generation: binding.generation,
-                    },
-                    supply_token: binding.supply.token(),
+                .and_then(|active| active.local_bindings.get(requirement.contract))
+                .map(|binding| {
+                    let (fiber, generation) = binding.supply.owner();
+                    InspectedProvider {
+                        owner: InspectedOwner { fiber, generation },
+                        supply_token: binding.supply.token(),
+                    }
                 }),
         });
     InspectedCollection {
@@ -469,7 +469,7 @@ fn supplies(
         .iter()
         .map(|(slot, supply)| InspectedSupply {
             service: InspectedService::Local {
-                key: supply.binding.key.clone(),
+                key: supply.binding.key.into(),
                 isolation: slot.isolation,
             },
             supply_token: supply.binding.supply.token(),

@@ -9,36 +9,80 @@ pub(super) struct LocalSlot {
     pub(super) isolation: LocalIsolationId,
 }
 
-pub(crate) struct LocalBinding {
+pub(super) struct LocalBinding {
     pub(super) supply: LocalSupplyId,
-    pub(super) key: LocalContractKey,
-    pub(super) provider: FiberId,
-    pub(super) generation: FiberGeneration,
-    value: Arc<dyn Any + Send + Sync>,
+    pub(super) key: &'static str,
+    pub(super) slot: LocalSlot,
+    value: Box<dyn Any + Send + Sync>,
 }
 
 impl LocalBinding {
     fn new<C: LocalContract>(
         supply: LocalSupplyId,
-        provider: FiberId,
-        generation: FiberGeneration,
+        scope: &ContextScope,
         service: Arc<C::Service>,
     ) -> Self {
         Self {
             supply,
-            key: LocalContractKey::new(C::KEY),
-            provider,
-            generation,
-            value: Arc::new(service),
+            key: C::KEY,
+            slot: scope.local_slot(TypeId::of::<C>()),
+            value: Box::new(service),
         }
     }
 
-    pub(crate) fn service<C: LocalContract>(&self) -> Arc<C::Service> {
+    fn service<C: LocalContract>(&self) -> Arc<C::Service> {
         Arc::clone(
             self.value
                 .downcast_ref::<Arc<C::Service>>()
                 .expect("a Local binding is retrieved only by its nominal marker TypeId"),
         )
+    }
+}
+
+/// Sorted by the nominal marker for lookup from the plan and inspection.
+#[derive(Clone, Default)]
+pub(crate) struct LocalBindings(Arc<[Arc<LocalBinding>]>);
+
+impl LocalBindings {
+    pub(super) fn selected(bindings: &mut [&Arc<LocalBinding>]) -> Self {
+        if bindings.is_empty() {
+            return Self::default();
+        }
+        bindings.sort_unstable_by_key(|binding| binding.slot.contract);
+        Self(bindings.iter().copied().cloned().collect())
+    }
+
+    pub(super) fn get(&self, contract: TypeId) -> Option<&LocalBinding> {
+        let index = self
+            .0
+            .binary_search_by_key(&contract, |b| b.slot.contract)
+            .ok()?;
+        Some(&self.0[index])
+    }
+
+    pub(crate) fn service<C: LocalContract>(&self) -> Option<Arc<C::Service>> {
+        self.get(TypeId::of::<C>()).map(LocalBinding::service::<C>)
+    }
+
+    pub(super) fn remain_active(&self, state: &RuntimeState) -> bool {
+        self.0.iter().all(|binding| {
+            state
+                .local_providers
+                .get(&binding.slot)
+                .is_some_and(|entry| {
+                    entry.visibility == SupplyVisibility::Active
+                        && Arc::ptr_eq(&entry.binding, binding)
+                })
+        })
+    }
+}
+
+impl fmt::Debug for LocalBindings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_list()
+            .entries(self.0.iter().map(|b| b.slot.contract))
+            .finish()
     }
 }
 
@@ -51,7 +95,7 @@ pub(super) struct LocalSupplyEntry {
 #[derive(Clone)]
 pub struct LocalSupplyHandle {
     id: LocalSupplyId,
-    key: LocalContractKey,
+    key: &'static str,
     effect: SupplyEffect,
 }
 
@@ -62,8 +106,8 @@ impl LocalSupplyHandle {
     }
 
     /// Returns the stable Host/Profile key of the supplied Local contract.
-    pub fn key(&self) -> &LocalContractKey {
-        &self.key
+    pub fn key(&self) -> &'static str {
+        self.key
     }
 
     /// Withdraws this exact supply and joins hard-dependent convergence.
@@ -106,17 +150,11 @@ impl Runtime {
             })?
             + 1;
         let id = LocalSupplyId::new(owner.fiber, owner.generation, token);
-        let slot = context.scope.local_slot(TypeId::of::<C>());
-        let binding = Arc::new(LocalBinding::new::<C>(
-            id,
-            owner.fiber,
-            owner.generation,
-            service,
-        ));
-        let effect = Supplied::Local(slot, binding).publish(context)?;
+        let binding = Arc::new(LocalBinding::new::<C>(id, &context.scope, service));
+        let effect = Supplied::Local(binding).publish(context)?;
         Ok(LocalSupplyHandle {
             id,
-            key: LocalContractKey::new(C::KEY),
+            key: C::KEY,
             effect,
         })
     }
@@ -133,8 +171,7 @@ impl Runtime {
         let entry = state.local_providers.get(&slot)?;
         let visible = entry.visibility == SupplyVisibility::Active
             || context.owner.is_some_and(|owner| {
-                owner.fiber == entry.binding.provider
-                    && owner.generation == entry.binding.generation
+                (owner.fiber, owner.generation) == entry.binding.supply.owner()
             });
         visible.then(|| entry.binding.service::<C>())
     }
@@ -142,9 +179,9 @@ impl Runtime {
     pub(super) async fn withdraw_local_supply(
         &self,
         owner: Owner,
-        slot: LocalSlot,
         binding: &Arc<LocalBinding>,
     ) -> std::result::Result<(), String> {
+        let slot = binding.slot;
         let (tickets, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             if let Some(fiber) = state.fibers.get(&owner.fiber) {

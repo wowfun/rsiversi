@@ -135,7 +135,7 @@ mod tests {
             context,
             Arc::new(ConfigValue::Null),
             BTreeMap::new(),
-            BTreeMap::new(),
+            LocalBindings::default(),
             Some(crate::plugin::PreparedState::new_for_test(CountState(
                 Arc::clone(&drops),
             ))),

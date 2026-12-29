@@ -563,3 +563,87 @@ async fn local_isolation_is_nominal_and_context_scoped() {
     assert!(public_consumer.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_complete());
 }
+
+#[tokio::test]
+async fn injected_slices_keep_their_nominal_identity_and_declaration_order() {
+    struct Slice<const N: usize>;
+    impl<const N: usize> LocalContract for Slice<N> {
+        const KEY: &'static str = "test.slice";
+        type Service = [u8];
+    }
+
+    #[derive(Debug, Default)]
+    struct Read(Mutex<Option<ActivationPlan>>);
+    #[async_trait]
+    impl PluginFactory for Read {
+        fn prepare(&self, _: &Value) -> Result<PreparedActivation> {
+            Ok(PreparedActivation::unchanged()
+                .requiring_local::<Slice<2>>()
+                .requiring_local::<Slice<1>>())
+        }
+
+        async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+            *self.0.lock().unwrap() = Some(plan);
+            Ok(())
+        }
+    }
+
+    let runtime = Runtime::default();
+    let context = Arc::new(Mutex::new(None));
+    let owner = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(DynamicOwner {
+                context: Arc::clone(&context),
+            })),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let context = context.lock().unwrap().take().unwrap();
+    let read = Arc::new(Read::default());
+    let value1: Arc<[u8]> = Arc::from([1]);
+    let value2: Arc<[u8]> = Arc::from([2, 3]);
+    let first = context
+        .provide_local::<Slice<1>>(Arc::clone(&value1))
+        .unwrap();
+    let second = context
+        .provide_local::<Slice<2>>(Arc::clone(&value2))
+        .unwrap();
+    let consumer = runtime
+        .root()
+        .apply(resolved(Arc::clone(&read)), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(consumer.snapshot().state, FiberState::Active);
+    let inspection = runtime
+        .inspect(rsi_meta::InspectionRequest::default())
+        .unwrap();
+    let row = inspection
+        .fibers
+        .iter()
+        .find(|fiber| fiber.id == consumer.id())
+        .unwrap();
+    let tokens = row
+        .dependencies
+        .items
+        .iter()
+        .map(|dep| dep.provider.as_ref().unwrap().supply_token)
+        .collect::<Vec<_>>();
+    assert_eq!(tokens, [second.id().token(), first.id().token()]);
+
+    let plan = read.0.lock().unwrap().take().unwrap();
+    assert!(Arc::ptr_eq(&value1, &plan.local::<Slice<1>>().unwrap()));
+    assert!(matches!(
+        plan.local::<Slice<3>>(),
+        Err(rsi_meta::MetaError::LocalUnavailable { .. })
+    ));
+    let key: &'static str = second.clone().key();
+    assert!(second.dispose().await.is_clean());
+    assert_eq!(key, Slice::<2>::KEY);
+    assert!(Arc::ptr_eq(&value2, &plan.local::<Slice<2>>().unwrap()));
+    drop(plan);
+    assert!(matches!(consumer.snapshot().state, FiberState::Pending(_)));
+    assert!(owner.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
