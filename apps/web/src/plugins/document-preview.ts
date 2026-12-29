@@ -167,7 +167,12 @@ export function packDocument(doc:Document, kind:"markdown"|"html", base:string|n
     },signal);
     return {markdown:{source,prepare}};
   }
-  if (!/<(?:link|script)\b/i.test(source) || !/(?:src|href)\s*=/i.test(source)) return {};
+  const start = source.search(/<(?:link|script)\b/i);
+  if (start < 0) return {};
+  const candidates = source.slice(start);
+  const mayLink = (/<script\b/i.test(candidates) && /\bsrc\s*=/i.test(candidates)) ||
+    (/<link\b/i.test(candidates) && /\bhref\s*=/i.test(candidates));
+  if (!mayLink) return {};
   // Only the owner's immutable source can supply paths, even after byte transfer.
   const {port1,port2} = new MessageChannel();
   const close = () => port1.close();
