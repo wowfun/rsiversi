@@ -16,8 +16,8 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
             click('#rsi-inspector .rsi-inspector-start [data-guide="terminal"]')
         else:
             click('#rsi-inspector [data-terminal-tab]')
-        until(lambda: script('return !!document.querySelector("[data-terminal-tab].is-active")'))
-        return script('return document.querySelector("[data-terminal-tab].is-active").dataset.terminalTab')
+        until(lambda: script('return !!document.querySelector("[data-terminal-tab][aria-selected=true]")'))
+        return script('return document.querySelector("[data-terminal-tab][aria-selected=true]").dataset.terminalTab')
 
     def screen_contains(marker):
         return script('return document.querySelector(".rsi-terminal-view")?.textContent.includes(arguments[0])',
@@ -32,12 +32,12 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
     click('.rsi-terminal-view')
     enter('.rsi-terminal-view', 'part=kept; echo start > native-terminal.txt\ue007')
     until(lambda: file_has_bytes(output, b'start\n'))
-    click('[data-terminal-tab].is-active')
+    click('[data-terminal-tab][aria-selected=true]')
     chord('\ue008', '\ue03a')
     click('[data-menu-action="rename-terminal"]')
     chord('\ue009', 'a')
     enter('.rsi-terminal-rename-input', 'Shell probe\ue007')
-    until(lambda: script('return document.querySelector("[data-terminal-tab].is-active .rsi-dock-tab-label")?.textContent === "Shell probe"'))
+    until(lambda: script('return document.querySelector("[data-terminal-tab][aria-selected=true] .rsi-dock-tab-label")?.textContent === "Shell probe"'))
     if resize_window:
         from workbench_geometry import verify as verify_geometry
         verify_layout(script, click, chord, until, screenshot, report)
@@ -57,7 +57,7 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
                          [session_id]))
     assert open_terminal() == key, 'returning to the Session created another shell'
     until(lambda: authority() == 'Read-only')
-    assert script('return document.querySelector("[data-terminal-tab].is-active .rsi-dock-tab-label").textContent') == 'Shell probe'
+    assert script('return document.querySelector("[data-terminal-tab][aria-selected=true] .rsi-dock-tab-label").textContent') == 'Shell probe'
     until(lambda: screen_contains('screen-kept'))
     screenshot('terminal-read-only.png')
     click('[data-action="takeover-terminal"]')

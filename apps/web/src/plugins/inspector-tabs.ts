@@ -101,8 +101,6 @@ type TabRow = {
   titleEl: HTMLSpanElement;
   close?: HTMLButtonElement;
   current?: boolean;
-  quiet?: boolean;
-  closable?: boolean;
   titleText?: string;
   badge?: string;
   titleSlot?: SlotOutletController;
@@ -380,7 +378,6 @@ export function createInspectorTabs(
   const strip = tabList(doc, "manual");
   strip.className = "rsi-dock-tablist";
   strip.setAttribute("aria-label", t("dock.tabs"));
-  strip.dataset.dockTablist = "true";
 
   const selectedEl = () => strip.querySelector<HTMLElement>('[aria-selected="true"]');
   function setTabStop(tab: HTMLElement | null) {
@@ -613,34 +610,26 @@ export function createInspectorTabs(
       const title = (unchanged ? row.titleText : terminal?.title) ?? inspectorTabTitle(tab, state, plugins);
       const current = rightDockTabEquals(state.rightTab, tab);
       const closable = isTabClosable(state, tab);
-      const quiet = !closable && state.openTabs.length === 1;
-
+      const closeChanged = !!row.close !== closable;
       const titleChanged = row.titleText !== title || row.badge !== terminal?.badge;
       const currentChanged = row.current !== current;
-      if (titleChanged || currentChanged || row.quiet !== quiet) {
+      if (titleChanged || currentChanged || closeChanged) {
         if (menu?.opener === row.chip) {
           menu.close();
           row.chip.focus();
         }
         if (currentChanged) {
-          row.current = current;
           row.chip.setAttribute("aria-selected", String(current));
-          row.chip.classList.toggle("is-active", current);
           if (current) {
             setTabStop(row.chip);
             row.chip.id = actions.secondary ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected";
             row.chip.setAttribute("aria-controls", actions.secondary ? "rsi-inspector-secondary" : "rsi-inspector-content");
           } else {
-            row.chip.tabIndex = -1;
+            if (row.current === undefined) row.chip.tabIndex = -1;
             row.chip.removeAttribute("id");
             row.chip.removeAttribute("aria-controls");
           }
-        }
-        if (row.quiet !== quiet) {
-          row.quiet = quiet;
-          row.chip.classList.toggle("is-quiet", quiet);
-          if (quiet) row.chip.dataset.dockTabQuiet = "true";
-          else delete row.chip.dataset.dockTabQuiet;
+          row.current = current;
         }
         if (titleChanged) {
           row.titleText = title;
@@ -651,10 +640,7 @@ export function createInspectorTabs(
         } else if (currentChanged && titles && slots.contributionsFor(titles.name).some(item => item.key === inspectorKey(tab))) {
           row.titleSlot?.update();
         }
-      }
-      if (titleChanged || row.closable !== closable) {
-        row.closable = closable;
-        ensureCloseButton(row, title, closable);
+        if (titleChanged || closeChanged) ensureCloseButton(row, title, closable);
       }
 
       chips.add(row.chip);

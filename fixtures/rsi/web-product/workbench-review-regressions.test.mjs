@@ -12615,6 +12615,9 @@ async function checkInspectorGuide(context, origin, locale) {
     const files=start.locator('[data-guide="files"]');
     await opener.click();
     await files.waitFor();
+    const guide=inspector.locator('[data-dock-strip-tab="guide"][aria-selected="true"]');
+    assert(await guide.evaluate(tab=>!tab.querySelector(".rsi-dock-tab-close") &&
+      getComputedStyle(tab).backgroundColor==="rgba(0, 0, 0, 0)"),"the lone Start tab has no close action or fill");
     for (const width of [320,336]) {
       await page.setViewportSize({width,height:688});
       const [browserBox,otherBox]=await Promise.all(["browser","more"].map(id=>start.locator('[data-guide="'+id+'"]').boundingBox()));

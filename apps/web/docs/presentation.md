@@ -127,12 +127,13 @@ badge. Reserve the close target separately, keeping the entire chip
 within its strip. Keep the full name as text and let the available
 width determine ellipsis, including for names with combining characters.
 A ten-pixel gap separates adjacent tabs, with a hairline only between
-two inactive tabs. Selection immediately updates the tab fill and text.
+two inactive tabs. The tab's `aria-selected` state drives its fill and
+text immediately. A tab without a close action keeps its quiet appearance.
 The close button becomes visible and clickable together on selection,
 hover or keyboard focus. A hidden close button cannot intercept selection.
 Only overflowing labels show an ellipsis. The New tab (`+`) control appears while the pane
-holds no Start tab, beside Split, Fullscreen and Collapse. When Start is the sole
-docked tab, it sits quiet with no close control. Closing the sole non-Start
+holds no Start tab, beside Split, Fullscreen and Collapse. Only a lone
+Start tab has no close control. Closing the sole non-Start
 tab closes it and collapses the dock so the next expansion opens freshly on
 Start. Left, Right, Home and End move focus between tabs. Enter or Space
 selects the focused tab so browsing the strip cannot start a terminal or load

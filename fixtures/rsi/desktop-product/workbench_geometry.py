@@ -54,7 +54,7 @@ def verify(script, click, chord, until, screenshot, report, resize, key):
                     return r.left < -1 || r.top < -1 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1;
                 }).map(el => el.className);
                 const strip = panel.querySelector('.rsi-dock-tablist').getBoundingClientRect();
-                const visibleTabs = [...header.querySelectorAll('[data-terminal-tab].is-active')].filter(el => {
+                const visibleTabs = [...header.querySelectorAll('[data-terminal-tab][aria-selected=true]')].filter(el => {
                     const r = el.getBoundingClientRect();
                     return r.left >= strip.left - 1 && r.right <= strip.right + 1;
                 }).length;
@@ -93,6 +93,6 @@ def verify(script, click, chord, until, screenshot, report, resize, key):
             assert terminal['layout'] == layout, view
             assert terminal['actions'] == len(layout) + 2 and terminal['target'] >= (44 if terminal['coarse'] else 24), view
             assert terminal['overflow'] <= 1 and not terminal['clipped'] and terminal['noNotice'], view
-        assert script('return document.querySelector("[data-terminal-tab].is-active").dataset.terminalTab') == key
+        assert script('return document.querySelector("[data-terminal-tab][aria-selected=true]").dataset.terminalTab') == key
     resize(*original)
     (report / 'workbench-geometry.json').write_text(json.dumps(views, indent=2))

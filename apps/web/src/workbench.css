@@ -1470,11 +1470,11 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   white-space: nowrap;
   user-select: none;
 }
-.rsi-dock-tab:has(.rsi-dock-tab-close) {
+.rsi-dock-tab:has(> .rsi-dock-tab-close) {
   padding-inline-end: 26px;
 }
 .rsi-dock-tab:hover,
-.rsi-dock-tab[aria-selected="true"]:not(.is-quiet) {
+.rsi-dock-tab[aria-selected="true"]:has(> .rsi-dock-tab-close) {
   background: light-dark(#f1f3f5, #2c2c2e);
   color: var(--rsi-text);
 }
@@ -1579,7 +1579,7 @@ button.rsi-float-title:hover {
     border-block: 8px solid transparent;
     background-clip: padding-box;
   }
-  .rsi-dock-tablist .rsi-dock-tab:has(.rsi-dock-tab-close) {
+  .rsi-dock-tablist .rsi-dock-tab:has(> .rsi-dock-tab-close) {
     flex-shrink: 1;
     min-width: min(111px, 100%);
     padding-inline: 2px 44px;
