@@ -4783,7 +4783,7 @@ Object.assign(window.__E2E__, {
       await editor.locator('[name="zone"]').fill('Asia/Shanghai');
       await page.evaluate(() => { window.__E2E__.unknownReminder = true; });
       await action('save-reminder').click();
-      await editor.getByText('Reminder receipt unavailable').waitFor();
+      await reminderDetail.getByRole('status').filter({hasText:'Reminder receipt unavailable'}).waitFor();
       assert(await task.isDisabled());
       const heldDestination = editor.locator('[name="destination"]');
       assert.equal(await heldDestination.inputValue(), 'sess_b');
@@ -28007,10 +28007,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.waitForFunction(()=>!!window.releaseWorkspaceSave);
     await other.click();
     await page.evaluate(()=>window.releaseWorkspaceSave("Edit needs review"));
-    assert(await editor.getByText("Edit needs review").isHidden());
+    assert(await status.filter({hasText:"Edit needs review"}).isHidden());
     assert(await action("toggle-reminder").isEnabled());
     await row.click();
-    await editor.getByText("Edit needs review").waitFor();
+    await status.filter({hasText:"Edit needs review"}).waitFor();
     assert.match(await field("rrule").inputValue(),/BYDAY=1MO/);
     await action("save-reminder").click();
     await page.waitForFunction(()=>window.workspaceChanges.length===4);
@@ -28276,19 +28276,37 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await editor.isHidden());
     assert(await query.evaluate(el=>el===document.activeElement));
     assert.equal(await page.evaluate(()=>window.workspaceChanges.length),sent);
-    const prior=await page.evaluate(async()=>{
-      const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
-      window.lostCreation=new MuxCallError("outcome_unknown","Create acknowledgement missing");
+    await page.evaluate(()=>{
       window.deferWorkspaceCatalog=false;
-      return window.workspaceChanges.length;
+      window.holdWorkspaceSave=true;
     });
     await action("filter-paused").click();
     await query.fill("No match");
-    await page.setViewportSize({width:390,height:510});
+    await page.setViewportSize({width:320,height:510});
     await action("reminder-options").click();
     await action("manual-reminder").click();
     await field("title").fill("Check the build");
     await field("task").fill("Review the build report");
+    const submittedField=await field("task").elementHandle();
+    await action("save-reminder").click();
+    const prior=await page.evaluate(async()=>{
+      const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
+      window.lostCreation=new MuxCallError("outcome_unknown","Create acknowledgement missing");
+      window.releaseWorkspaceSave(new MuxCallError("api","API failure: invalid",{code:"invalid"}));
+      return window.workspaceChanges.length;
+    });
+    assert(await submittedField.evaluate(el=>el.isConnected),"rejection must preserve the field and its edit history");
+    await inBothLanguages(async code=>{
+      assert.match(await status.innerText(),code==="en"?/Check the timing/:/核对时间/);
+      assert(await status.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return el===document.activeElement && [r.top+2,r.bottom-2].every(y=>
+          el.contains(document.elementFromPoint(r.x+r.width/2,y)));
+      }),"focus the visible save refusal on a small screen");
+    });
+    assert.equal(await field("task").inputValue(),"Review the build report");
+    await shot("save-refused");
+    await page.setViewportSize({width:390,height:510});
     await action("save-reminder").click();
     const check=action("check-created-reminder");
     await check.waitFor();

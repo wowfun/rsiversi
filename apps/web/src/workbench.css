@@ -12121,6 +12121,7 @@ button.rsi-history-notice { cursor: pointer; }
 }
 .rsi-schedule-detail-footer > p {
   flex-basis: 100%;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--rsi-text);
   margin: 0;
@@ -12223,7 +12224,7 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-schedule-column [data-action="create-reminder"]:hover { background: var(--rsi-hover-bg); }
 .rsi-schedule-presets { container-type: inline-size; margin-top: 8px; }
 .rsi-schedule-detail-body > p:empty,
-.rsi-schedule-editor p:empty { display: none; }
+.rsi-schedule-detail-footer > p:empty { display: none; }
 .rsi-schedule-detail-body > p { font-size: 13px; color: var(--rsi-text-muted); }
 .rsi-schedule-detail-body > section > p { margin-block: 8px; color: var(--rsi-text-muted); font-size: 13px; }
 .rsi-schedule-detail-body [data-action="open-reminder-session"] {
@@ -12245,7 +12246,6 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-schedule-editor .rsi-rule-row > select { flex: 1 1 content; }
 .rsi-schedule-editor .rsi-rule-row :is(input,select,textarea) { background-color: transparent; }
 .rsi-schedule-editor .rsi-rule-row input[type="number"] { width: 8em; }
-.rsi-schedule-editor p { font-size: 13px; color: var(--rsi-danger-ink); }
 .rsi-schedule-destination, .rsi-schedule-picker { display: flex; align-items: center; justify-content: end; gap: 6px; }
 .rsi-schedule-destination select:empty { display: none; }
 .rsi-schedule-destination button, .rsi-schedule-picker > button { display: grid; place-items: center; min-width: 32px; height: 32px; padding: 0 6px; }

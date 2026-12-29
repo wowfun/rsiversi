@@ -1,8 +1,7 @@
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import { MuxCallError } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
+import { scheduleEditor, reminderCommand, taskRejection, workspaceSchedule, type Draft } from "./schedule-editor.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { orderedTasks, reflectCatalog, sameTaskVersion, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
 import { scheduleWeekdays } from "./schedule-pickers.ts";
@@ -395,7 +394,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           if(restoreFocus) (selected||creating?name:search).focus();
         } else {
           if(draft.saving!=="catalog") {
-            mountEditor();
+            if (saved) mountEditor();
+            else {
+              editor?.refreshConversations();
+              editor?.observe(selected?.entry);
+            }
             syncActions();
           }
           if(restoreFocus) (saved?name:editor)?.focus();
@@ -928,8 +931,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       }
     } catch (error) {
       if (selected?.key === key) {
-        const rejected = action === "delete" && error instanceof MuxCallError &&
-          (error.kind === "api" || error.kind === "domain") && (error.detail as {code?:string})?.code === "invalid";
+        const rejected = action === "delete" && taskRejection(error);
         feedback.textContent = rejected ? t("schedule.deleteRejected") : error instanceof Error ? error.message : String(error);
       }
     } finally {

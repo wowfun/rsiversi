@@ -1,6 +1,6 @@
 import { sameTaskVersion, type Reminder, type TaskEntry, type Timing, type ScheduleGroup } from "../models/schedule.ts";
 import { t } from "../kernel/i18n.ts";
-import { randomHex } from "../kernel/mux-client.ts";
+import { MuxCallError, randomHex } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { SCHEDULE_API } from "../kernel/wire-contracts.ts";
 import { conversationTitle, workspaceLabels } from "../models/navigation.ts";
@@ -9,6 +9,11 @@ import { icon } from "../primitives/icon.ts";
 import { schedulePicker, scheduleWeekdays, localParts } from "./schedule-pickers.ts";
 
 export const workspaceSchedule = `/api/v2/${SCHEDULE_API}/schedule/`;
+
+export function taskRejection(error:unknown) {
+  return error instanceof MuxCallError && (error.kind==="api" || error.kind==="domain") &&
+    (error.detail as {code?:string})?.code==="invalid" ? error.kind : undefined;
+}
 
 type Edit = {title?:string; prompt?:string; rule?:Timing; active?:boolean; new_session_interval_secs?:number|null};
 type Change = {action:"create";title?:string;prompt:string;rule:Timing;new_session_interval_secs?:number}
@@ -27,7 +32,7 @@ export type Draft = {
   entry?:TaskEntry;
   retry?:{target:string; input: CommandInput};
   saving?:"request"|"catalog";
-  failure?:"schedule.createUncertain"|"schedule.noWeekdays"|{message:string};
+  failure?:"schedule.createUncertain"|"schedule.noWeekdays"|"schedule.saveRejected"|{message:string};
 };
 
 function defaults(controller: WorkbenchController, entry?:TaskEntry) {
@@ -358,26 +363,20 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   const notice=doc.createElement("p");
   notice.setAttribute("role","status");
   notice.id="rsi-task-save-status";
+  notice.tabIndex=-1;
   const actions=doc.createElement("footer");
   actions.className="rsi-schedule-detail-footer";
   const discard=button("discard-reminder",t(entry?"schedule.discard":"common.cancel"));
   const save=button("save-reminder",t("schedule.save"));
   save.type="submit";
+  save.classList.add("rsi-btn-primary");
   save.setAttribute("form",form.id);
-  actions.append(discard,save);
-  form.append(fields,notice);
+  save.setAttribute("aria-describedby",notice.id);
+  actions.append(notice,discard,save);
+  form.append(fields);
   let draft=source.draft;
   let availability:"ready"|"blocked"|"deleting"|"removed"="ready";
   let check:HTMLButtonElement|undefined;
-  if (draft?.failure==="schedule.createUncertain") {
-    notice.tabIndex=-1;
-    check=button("check-created-reminder",t("schedule.checkTasks"));
-    check.setAttribute("aria-describedby",notice.id);
-    check.onclick=source.checkTasks;
-    actions.prepend(notice);
-    actions.append(check);
-  }
-  (check ?? save).classList.add("rsi-btn-primary");
 
   let newer:TaskEntry|undefined;
   function review() {
@@ -402,13 +401,6 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
       save.dataset.action=newer?"review-reminder-changes":"save-reminder";
       save.type=newer?"button":"submit";
       save.onclick=newer?review:null;
-      if (newer) {
-        actions.prepend(notice);
-        save.setAttribute("aria-describedby",notice.id);
-      } else {
-        form.append(notice);
-        save.removeAttribute("aria-describedby");
-      }
     }
     refresh();
   }
@@ -420,7 +412,6 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
       title.readOnly=prompt.readOnly=rows.disabled=true;
       save.hidden=save.disabled=true;
       discard.disabled=false;
-      actions.prepend(notice);
       notice.textContent=t("schedule.removedWhileEditing");
       return;
     }
@@ -435,16 +426,21 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
       : typeof failure==="string" ? t(failure) : failure?.message ?? (current.workspace && needsDestination
       ? t("schedule.chooseAvailableWorkspace") : "");
     if (notice.textContent!==message) notice.textContent=message;
-    if (check) {
-      if (failure==="schedule.createUncertain") {
-        check.disabled = !available;
-        if (available && doc.activeElement === notice) check.focus();
-      } else {
-        form.append(notice);
-        check.remove();
-        check=undefined;
-        save.classList.add("rsi-btn-primary");
+    if (failure==="schedule.createUncertain") {
+      if (!check) {
+        check=button("check-created-reminder",t("schedule.checkTasks"));
+        check.classList.add("rsi-btn-primary");
+        check.setAttribute("aria-describedby",notice.id);
+        check.onclick=source.checkTasks;
+        actions.append(check);
+        save.classList.remove("rsi-btn-primary");
       }
+      check.disabled = !available;
+      if (available && doc.activeElement === notice) check.focus();
+    } else if (check) {
+      check.remove();
+      check=undefined;
+      save.classList.add("rsi-btn-primary");
     }
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
       (current.target==="linked" ? !current.session : !linked && !current.workspace || !!needsDestination);
@@ -505,6 +501,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
       if(!unknown) submitted.retry=undefined;
       submitted.failure=unknown && !entry && current.target!=="linked"
         ? "schedule.createUncertain"
+        : taskRejection(error)==="api" ? "schedule.saveRejected"
         : {message:error instanceof Error?error.message:String(error)};
     }
     source.settled(submitted,id);
@@ -542,8 +539,8 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
     contains(node:Element|null){return form.contains(node) || actions.contains(node);},
     focus(){
       if (availability==="removed") return title.focus();
-      const target=check?.disabled ? notice : check ?? (draft?.retry ? save : title);
-      target.focus();
+      if (check) return (check.disabled ? notice : check).focus();
+      (draft?.retry ? save : draft?.failure ? notice : title).focus();
     },
     refreshWorkspaces(){if (workspaceField && availability!=="removed") {workspaceField.refresh();refresh();}},
     refreshConversations(){

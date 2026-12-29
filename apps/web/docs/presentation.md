@@ -2773,11 +2773,15 @@ and retention help follow their trigger where CSS anchor positioning is
 available. If neither side fits or anchors are unavailable, center them
 in the remaining viewport. Keep them reachable after a resize.
 A text-only edit preserves the existing schedule.
-Keep the Rules actions outside the scrolling fields so keyboard focus
-cannot fall under them. The save button submits the selected form.
-Hide the actions while Records is open.
-The empty weekday warning and the lost creation warning follow the
-current language. Preserve error details supplied by the Host verbatim.
+Keep the Rules actions and their status outside the scrolling fields so
+keyboard focus cannot fall under them. The save button submits the
+selected form. Hide the actions while Records is open.
+On a rejected save, keep the editable fields mounted so the user can
+undo typing. If the editor held focus, focus the visible status.
+Preserve specific error details from the Host.
+For a generic invalid request, prompt the operator to check the timing,
+task and destination. Like the empty weekday and lost creation warnings,
+that prompt follows the current language.
 Returning to a pending edit shows the submitted values. If a Workspace
 edit receipt arrives before its catalog update, keep those values in
 view and the task's mutations disabled until the catalog replaces the

@@ -1444,6 +1444,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.resume": "恢复",
     "schedule.save": "保存任务",
     "schedule.createUncertain": "任务可能已创建。再次保存前，请先核对任务列表。",
+    "schedule.saveRejected": "未能保存。请核对时间、任务内容和发送目标。",
     "schedule.checkTasks": "查看全部任务",
     "schedule.closeDetails": "关闭任务详情",
     "schedule.title": "任务标题",

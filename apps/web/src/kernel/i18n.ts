@@ -1449,6 +1449,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.resume": "Resume",
     "schedule.save": "Save task",
     "schedule.createUncertain": "The task may already exist. Check the list before saving again.",
+    "schedule.saveRejected": "Couldn’t save. Check the timing, task and destination.",
     "schedule.checkTasks": "Check all tasks",
     "schedule.closeDetails": "Close task details",
     "schedule.title": "Task title",
