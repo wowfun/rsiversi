@@ -809,40 +809,9 @@ fn active_entry_mut<'a>(
 }
 
 fn resolve(spec: &Declaration, user: Option<&SettingsSection>) -> Result<SettingsSection> {
-    let mut shared = &spec.defaults;
-    let mut merged: Option<Value> = None;
-    for layer in spec.base.iter().chain(user) {
-        let current = merged.as_ref().unwrap_or(shared);
-        if !layer.is_object() || current.as_object().is_none_or(serde_json::Map::is_empty) {
-            shared = layer;
-            merged = None;
-        } else if !layer.as_object().is_some_and(serde_json::Map::is_empty) {
-            merge(merged.get_or_insert_with(|| (**shared).clone()), layer);
-        }
-    }
-    let resolved = match merged {
-        Some(value) => SettingsSection::try_from(value)?,
-        None => shared.clone(),
-    };
+    let resolved = spec.defaults.overlay(spec.base.as_ref(), user)?;
     spec.validator.validate(&resolved)?;
     Ok(resolved)
-}
-
-fn merge(target: &mut Value, overlay: &Value) {
-    match (target, overlay) {
-        (Value::Object(target), Value::Object(overlay)) => {
-            for (key, value) in overlay {
-                if let Some(existing) = target.get_mut(key) {
-                    merge(existing, value);
-                } else {
-                    target.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        (target, overlay) => {
-            *target = overlay.clone();
-        }
-    }
 }
 
 /// Ordinary plugin factory for one Settings registry generation.

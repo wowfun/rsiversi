@@ -13,7 +13,13 @@ the returned revision. A consumer that needs mutable JSON takes an owned copy
 without changing other snapshots or the registry.
 
 A `SettingsSection` owns one immutable JSON value. Construction and decoding
-admit its encoded size once. Documents and provider CAS share these sections
+admit its encoded size once. A recursive object overlay can reuse the sum of
+its inputs’ encoded sizes as an upper bound. Replacements and duplicate
+keys can make the final object smaller. The overlay keeps first-seen key
+order and copies only the winning value of each replaced field. When the
+sum exceeds the section limit, the fully merged value decides admission.
+The size bound is private to the shared value and participates in neither
+equality nor serialization. Documents and provider CAS share these sections
 across task boundaries, with structural JSON equality for conflict checks.
 The durable representation is still the value itself. Providers validate
 namespace keys on admission. A provider which opens its document on activation

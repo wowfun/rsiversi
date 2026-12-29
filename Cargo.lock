@@ -8285,6 +8285,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "rsi-api-protocol",
+ "rsi-counters",
  "rsi-meta-contract",
  "serde",
  "serde_json",

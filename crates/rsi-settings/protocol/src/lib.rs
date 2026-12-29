@@ -27,13 +27,59 @@ pub const MAXIMUM_SETTINGS_SECTION_BYTES: usize = 4 * 1024 * 1024;
 /// Immutable JSON admitted under the per-section byte limit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Value")]
-pub struct SettingsSection(Arc<Value>);
+pub struct SettingsSection(Arc<Admitted>);
+
+#[derive(Clone, Debug, Eq, Serialize)]
+#[serde(transparent)]
+struct Admitted {
+    value: Value,
+    #[serde(skip)]
+    maximum_bytes: usize,
+}
+
+impl PartialEq for Admitted {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
 
 impl SettingsSection {
     /// Takes the JSON value, copying only if other readers still hold it.
     #[must_use]
     pub fn into_value(self) -> Value {
-        Arc::unwrap_or_clone(self.0)
+        Arc::unwrap_or_clone(self.0).value
+    }
+
+    /// Overlays the composition base and user section, admitting only the final result.
+    /// Objects merge recursively. Other JSON values replace the inherited value.
+    pub fn overlay(&self, base: Option<&Self>, user: Option<&Self>) -> Result<Self> {
+        let mut inherited = self;
+        let mut layers = [None; 3];
+        let mut maximum_bytes = self.0.maximum_bytes;
+        for (i, layer) in [base, user].into_iter().enumerate() {
+            let Some(layer) = layer else { continue };
+            if !layer.is_object() || inherited.as_object().is_none_or(serde_json::Map::is_empty) {
+                inherited = layer;
+                layers = [None; 3];
+                maximum_bytes = layer.0.maximum_bytes;
+            } else if !layer.as_object().is_some_and(serde_json::Map::is_empty) {
+                layers[i + 1] = Some(&**layer);
+                // Each new separator costs less than the brace pair removed in a union.
+                maximum_bytes += layer.0.maximum_bytes;
+            }
+        }
+        if layers[1].is_none() && layers[2].is_none() {
+            return Ok(inherited.clone());
+        }
+        layers[0] = Some(&**inherited);
+        let value = merge(layers);
+        if rsi_counters::observe!(Budgets, maximum_bytes > MAXIMUM_SETTINGS_SECTION_BYTES) {
+            return Self::try_from(value);
+        }
+        Ok(Self(Arc::new(Admitted {
+            value,
+            maximum_bytes,
+        })))
     }
 }
 
@@ -41,8 +87,11 @@ impl TryFrom<Value> for SettingsSection {
     type Error = SettingsError;
 
     fn try_from(value: Value) -> Result<Self> {
-        validate_section(&value)?;
-        Ok(Self(Arc::new(value)))
+        let maximum_bytes = validate_section(&value)?;
+        Ok(Self(Arc::new(Admitted {
+            value,
+            maximum_bytes,
+        })))
     }
 }
 
@@ -50,8 +99,33 @@ impl std::ops::Deref for SettingsSection {
     type Target = Value;
 
     fn deref(&self) -> &Value {
-        &self.0
+        &self.0.value
     }
+}
+
+fn merge(values: [Option<&Value>; 3]) -> Value {
+    let mut present = values.into_iter().rev().flatten();
+    let top = present.next().expect("a key comes from at least one layer");
+    if !top.is_object() || !present.next().is_some_and(Value::is_object) {
+        return top.clone();
+    }
+
+    // The two highest values are objects. A third contributes only if it too is an object.
+    let mut maps = values.map(|value| value.and_then(Value::as_object));
+    let mut result =
+        serde_json::Map::with_capacity(maps.iter().flatten().map(|m| m.len()).max().unwrap());
+    // Take each layer before reading its keys so we only look up the same key in later layers.
+    for i in 0..maps.len() {
+        let Some(map) = maps[i].take() else { continue };
+        for (key, value) in map {
+            if i == 0 || !result.contains_key(key) {
+                let mut fields = maps.map(|m| m?.get(key));
+                fields[i] = Some(value);
+                result.insert(key.clone(), merge(fields));
+            }
+        }
+    }
+    Value::Object(result)
 }
 
 /// Complete raw user document indexed by namespace.

@@ -10,10 +10,10 @@ An empty object base over object defaults contributes no fields. Its
 exact shape establishes its two-byte bound, so the declaration can omit it.
 An empty object over scalar or array defaults still replaces them.
 The resolved value shares a single admitted section when upper layers replace
-all inherited content or add no object properties. Only a distinct final
-merge needs its own byte check. The namespace validator still runs on the
-resolved value, including for field assignments
-and [field resets](../protocol/README.md). A reset removes all named
+all inherited content or add no object properties. Distinct merges use the
+[section size bound](../protocol/README.md) after applying both layers.
+The namespace validator still runs on the resolved value, including for
+field assignments and [field resets](../protocol/README.md). A reset removes all named
 properties in the same user section transaction.
 Registration runs the namespace validator once per proposed value, outside the
 registry mutex. Writes and recovered publications use the immutable declaration

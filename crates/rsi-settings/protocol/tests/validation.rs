@@ -52,6 +52,37 @@ fn shared_sections_preserve_json_identity_and_cannot_bypass_the_limit() {
 }
 
 #[test]
+fn overlay_size_evidence_never_changes_json_or_section_equality() {
+    use rsi_settings_protocol::SettingsSection;
+    let section = |v| SettingsSection::try_from(v).unwrap();
+    let defaults = section(json!({"outer":{"a":1,"b":2},"list":[1,2]}));
+    let base = section(json!({"outer":{"a":null},"list":[3]}));
+    let user = section(json!({"outer":{"b":"界","c":"\n"}}));
+    let merged = defaults.overlay(Some(&base), Some(&user)).unwrap();
+    let expected = json!({"outer":{"a":null,"b":"界","c":"\n"},"list":[3]});
+    assert_eq!(
+        serde_json::to_vec(&merged).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    assert_eq!(merged, section(expected));
+    assert_eq!(merged, defaults.overlay(Some(&merged), None).unwrap());
+    assert_eq!(defaults["outer"]["a"], 1);
+}
+
+#[test]
+fn replacing_an_object_hides_earlier_keys_even_if_the_user_supplies_an_object() {
+    use rsi_settings_protocol::SettingsSection;
+    let defaults = SettingsSection::try_from(json!({"style":{"old":1},"theme":"light"})).unwrap();
+    let base = SettingsSection::try_from(json!({"style":[]})).unwrap();
+    let user = SettingsSection::try_from(json!({"style":{"new":2}})).unwrap();
+    let merged = defaults.overlay(Some(&base), Some(&user)).unwrap();
+    assert_eq!(
+        merged.into_value(),
+        json!({"style":{"new":2},"theme":"light"})
+    );
+}
+
+#[test]
 fn projected_versions_validate_identity_and_preserve_exact_revision_numbers() {
     use rsi_settings_protocol::{SettingsScopeId, SettingsVersion};
     for value in [
