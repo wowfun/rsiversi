@@ -3878,8 +3878,9 @@ metadata/facts rail on wide containers) while keeping the left rail visible on
 desktop. Use the full artwork canvas for plugin illustrations, including
 Shell. Plain action glyphs use a smaller canvas to keep their visible
 size consistent with the illustrations. Back remains visible in the top
-margin without covering the detail header. Below 768px it stays at the top
-of the scrolling detail pane. Reselecting the current row focuses the detail
+margin without covering the detail header. Its entire keyboard focus ring
+stays inside the scrolling pane, including on touch displays. Below 768px
+Back stays at the top of the pane. Reselecting the current row focuses the detail
 heading without discarding edits. Host plugin status
 is an on-demand disclosure, visible without hover when no detail is selected.
 Below 768px the list and disclosure scroll together under the search field.

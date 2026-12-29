@@ -67,6 +67,22 @@ async function exercise(locale) {
     await page.keyboard.press('Enter');
     await detail.locator('h2:focus').waitFor();
   }
+  async function checkBackFocus() {
+    const back = detail.locator('.rsi-plugin-back');
+    await back.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    assert(await back.evaluate(el => {
+      const pane = el.closest('.rsi-mine-detail-pane');
+      const box = pane.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const width = parseFloat(style.outlineWidth);
+      const edge = Math.max(0, width + parseFloat(style.outlineOffset));
+      return el.matches(':focus-visible') && width > 0 && style.outlineColor !== 'rgba(0, 0, 0, 0)'
+        && r.top - edge >= box.top && r.bottom + edge <= box.bottom
+        && r.left - edge >= box.left && r.right + edge <= box.left + pane.clientWidth;
+    }), 'Show the entire Back focus ring inside the detail pane at ' + page.viewportSize().width);
+  }
   async function back() {
     const id = await detail.getAttribute('data-plugin-settings');
     await button(zh ? '返回插件列表':'Back to plugins').click();
@@ -335,6 +351,7 @@ async function exercise(locale) {
   assert(await focused(detail.locator('.rsi-plugin-back')), 'A completed save should respect a later focus change');
   assert(await shellSave.isDisabled());
   assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:outputBytes});
+  await checkBackFocus();
   await capture('shell');
   await back();
   await open('diagnostics');
@@ -431,6 +448,7 @@ async function exercise(locale) {
   }
   await help.click();
   await page.setViewportSize(phone);
+  await checkBackFocus();
   await capture('subagent-phone');
   await back();
   await open('search');

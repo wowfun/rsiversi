@@ -149,6 +149,8 @@ itself negotiates the service connection.
   on a phone before scrolling. Tap the Session titles chevron on a phone,
   check the detail and return to its row. Opening Enhancements on a phone
   must preserve the width of the Installed list and its other detail pages.
+  Verify that the focused Back control shows its whole outline at desktop
+  and phone widths.
   Check the separate Experimental disclosure, including its count,
   search, focus on return and current item after collapsing. A direct
   navigation request can reach Timeline reports with the group collapsed.

@@ -13019,6 +13019,7 @@ button.rsi-history-notice { cursor: pointer; }
   color: var(--rsi-text-tertiary);
   font-size: 12px;
 }
+.rsi-plugin-back:focus-visible { outline-offset: -2px; }
 .rsi-plugin-back .rsi-icon {
   width: 14px;
   height: 14px;
