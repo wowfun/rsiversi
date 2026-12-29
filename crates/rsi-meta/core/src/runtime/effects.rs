@@ -232,30 +232,32 @@ impl EffectRecord {
         false
     }
 
-    pub(super) fn try_claim(&self) -> bool {
-        let mut state = self.state.lock().expect("effect record poisoned");
-        !std::mem::replace(&mut state.claimed, true)
+    pub(super) fn claim_setup(&self) {
+        // Only an open setup can race its owner's commit after retirement takes the table.
+        if self.is_open() {
+            self.state.lock().expect("effect record poisoned").claimed = true;
+        }
     }
 
     pub(super) async fn retire(self: &Arc<Self>, runtime: &Runtime) -> CleanupReport {
         if self.run.try_start() {
-            self.drive(runtime, true).await;
+            self.drive(runtime, None).await;
         }
         self.run.join().await
     }
 
-    async fn drive(self: &Arc<Self>, runtime: &Runtime, retiring: bool) {
-        let outcome = std::panic::AssertUnwindSafe(self.run_driver(runtime, retiring))
+    async fn drive(&self, runtime: &Runtime, owner: Option<&Fiber>) {
+        let outcome = std::panic::AssertUnwindSafe(self.run_driver(runtime, owner))
             .catch_unwind()
             .await;
         if let Err(payload) = outcome {
             let payload_drop_panicked = drop_catching_unwind(payload);
             runtime.mark_terminal_owned("runtime effect cleanup driver panicked");
-            self.finish_after_driver_panic(runtime, payload_drop_panicked);
+            self.finish_after_driver_panic(runtime, owner, payload_drop_panicked);
         }
     }
 
-    async fn run_driver(self: &Arc<Self>, runtime: &Runtime, retiring: bool) {
+    async fn run_driver(&self, runtime: &Runtime, owner: Option<&Fiber>) {
         let (mut effects, transaction_reservation) = loop {
             let closed = self.closed.notified();
             {
@@ -296,15 +298,17 @@ impl EffectRecord {
                 }
             }
         }
-        // Retirement already owns the table and collects this report directly.
-        if !retiring {
-            runtime.finish_effect_disposal(self, &report);
-        }
+        runtime.finish_effect_disposal(owner, self.id, &report);
         drop(transaction_reservation);
         self.run.finish(report);
     }
 
-    fn finish_after_driver_panic(self: &Arc<Self>, runtime: &Runtime, payload_drop_panicked: bool) {
+    fn finish_after_driver_panic(
+        &self,
+        runtime: &Runtime,
+        owner: Option<&Fiber>,
+        payload_drop_panicked: bool,
+    ) {
         let (effects, transaction_reservation) = {
             let mut state = self.state.lock().expect("effect record poisoned");
             (
@@ -323,7 +327,7 @@ impl EffectRecord {
             runtime.inner.limits.payloads.maximum_diagnostic_entries,
             runtime.inner.limits.payloads.maximum_diagnostic_bytes,
         );
-        runtime.finish_effect_disposal(self, &report);
+        runtime.finish_effect_disposal(owner, self.id, &report);
         drop(effects);
         drop(transaction_reservation);
         self.run.finish(report);
@@ -659,46 +663,37 @@ impl Runtime {
         let Ok(fiber) = self.owner_fiber(owner) else {
             return false;
         };
-        let data = fiber.data.lock().expect("fiber state poisoned");
-        let present = data.generation == owner.generation
-            && data.active.as_ref().is_some_and(|active| {
-                active
-                    .effects
-                    .get(&record.id)
-                    .is_some_and(|current| Arc::ptr_eq(current, record))
-            });
-        if !present || !record.try_claim() {
+        let Ok(data) = owner.generation_on(&fiber) else {
+            return false;
+        };
+        // Only closed records reach this path. Claim the shared run before
+        // retirement can take the effect table, then release the owner guard.
+        if !data
+            .active
+            .as_ref()
+            .is_some_and(|active| active.effects.contains_key(&record.id))
+            || !record.run.try_start()
+        {
             return false;
         }
         drop(data);
-        if record.run.try_start() {
-            let record = Arc::clone(record);
-            let runtime = self.clone();
-            self.execution().spawn_detached(async move {
-                record.drive(&runtime, false).await;
-            });
-        }
+        let record = Arc::clone(record);
+        let runtime = self.clone();
+        self.execution().spawn_detached(async move {
+            record.drive(&runtime, Some(&fiber)).await;
+        });
         true
     }
 
-    fn finish_effect_disposal(&self, record: &Arc<EffectRecord>, report: &CleanupReport) {
-        let owner = record.owner;
-        let Ok(fiber) = self.owner_fiber(owner) else {
-            return;
-        };
+    fn finish_effect_disposal(&self, owner: Option<&Fiber>, id: u64, report: &CleanupReport) {
+        // IDs are unique to the Runtime. If retirement took the record,
+        // it joins the same run and adds this report itself.
+        let Some(fiber) = owner else { return };
         let mut data = fiber.data.lock().expect("fiber state poisoned");
-        if data.generation != owner.generation {
-            return;
-        }
         let Some(active) = data.active.as_mut() else {
             return;
         };
-        if active
-            .effects
-            .get(&record.id)
-            .is_some_and(|current| Arc::ptr_eq(current, record))
-        {
-            active.effects.remove(&record.id);
+        if active.effects.remove(&id).is_some() && !report.is_clean() {
             active.retired_owned_report.extend_bounded(
                 report.clone(),
                 self.inner.limits.payloads.maximum_diagnostic_entries,

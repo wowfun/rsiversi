@@ -524,6 +524,41 @@ async fn a_committed_effect_handle_disposes_once_and_all_callers_join_its_report
 }
 
 #[tokio::test]
+async fn retirement_joins_an_explicit_driver_and_records_its_failure_once() {
+    let runtime = Runtime::default();
+    let (fiber, context) = active_context(&runtime, "joined-effect").await;
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let mut txn = context.begin_effect("blocked").unwrap();
+    txn.defer(
+        "cleanup",
+        Box::new(move || {
+            async move {
+                wait.await.unwrap();
+                Err("failed during retirement".to_owned())
+            }
+            .boxed()
+        }),
+    )
+    .unwrap();
+    let handle = txn.commit().unwrap();
+    let mut explicit = std::pin::pin!(handle.dispose());
+    assert!(futures_util::poll!(&mut explicit).is_pending());
+    let mut states = fiber.subscribe();
+    let (retirement, ()) = tokio::join!(fiber.dispose(), async {
+        states
+            .wait_for(|snapshot| snapshot.state == FiberState::Unloading)
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    });
+    for report in [explicit.await, retirement] {
+        assert_eq!(report.total_failures(), 1);
+        assert_eq!(report.failures()[0].error, "failed during retirement");
+    }
+    assert!(runtime.shutdown().await.is_complete());
+}
+
+#[tokio::test]
 async fn refused_single_cleanup_releases_its_wrapper_before_returning() {
     let runtime = Runtime::new(RuntimeLimits {
         topology: TopologyLimits {

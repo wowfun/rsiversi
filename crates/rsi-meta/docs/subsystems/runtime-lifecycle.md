@@ -220,8 +220,11 @@ Explicit setup transactions remain open across caller work.
 Generation retirement takes the effect table and fences any still-open
 setup before releasing the owner. Its driver drains closed records directly,
 retains their reports in the retirement result and joins any explicit or
-abort driver already running. Only an independent driver removes its record
-from the live generation.
+abort driver already running. An independent disposer starts a closed record's
+shared run while its owner still holds the record. It retains that Fiber for
+the duration of cleanup. On completion it removes the exact transaction
+from the live generation and records any failures. If retirement took
+the record first it collects the report itself.
 
 An open transaction that errors, panics, is dropped, or races unload is aborted
 by Runtime-owned work. Unload joins setup and rollback rather than skipping an
