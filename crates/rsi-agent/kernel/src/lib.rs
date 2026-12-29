@@ -57,10 +57,9 @@ use thiserror::Error;
 use tokio::sync::{
     Mutex as AsyncMutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, watch,
 };
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 
 pub use rsi_agent_session_protocol::MAXIMUM_LIVE_TURNS;
 /// Maximum sessions with live or speculative state retained by one Kernel.
@@ -1206,7 +1205,6 @@ impl PluginFactory for KernelFactory {
         .requiring_local::<AgentCompositionContract>())
     }
 
-    #[allow(clippy::too_many_lines)] // The generation publishes its related services with one fail-closed worker shutdown path.
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let limits = plan.take_state::<ValidatedKernelLimits>()?;
         let plugin_receipts = plan
@@ -1223,131 +1221,27 @@ impl PluginFactory for KernelFactory {
         .await
         .map_err(|error| MetaError::Activation(error.to_string()))?;
         lock_state(&kernel.inner).finalizers.runtime = Some(plan.context().runtime_identity());
+        let kernel = Arc::new(kernel);
+        let context = plan.context();
+        context.provide_local::<TurnServiceContract>(kernel.clone())?;
+        context.provide_local::<TurnExecutionContract>(kernel.clone())?;
+        context.provide_local::<TurnFinalizationContract>(kernel.clone())?;
+        context
+            .provide_local::<rsi_agent_turn_protocol::SessionCommandsContract>(kernel.clone())?;
+        context
+            .provide_local::<rsi_agent_turn_protocol::SessionProjectionsContract>(kernel.clone())?;
+        context.provide_local::<rsi_agent_turn_protocol::SessionContinuationsContract>(
+            kernel.clone(),
+        )?;
+        context.provide_local::<rsi_agent_turn_protocol::TurnJobsContract>(kernel.clone())?;
+        context
+            .provide_local::<rsi_agent_turn_protocol::SessionResourcesContract>(kernel.clone())?;
+
         let worker = kernel.start_workers();
-        let turns: Arc<dyn TurnService> = Arc::new(kernel.clone());
-        let execution: Arc<dyn TurnExecution> = Arc::new(kernel.clone());
-        let finalization: Arc<dyn TurnFinalization> = Arc::new(kernel.clone());
-        let turns_supply = match plan.context().provide_local::<TurnServiceContract>(turns) {
-            Ok(supply) => supply,
-            Err(error) => {
-                let _ignored = kernel.shutdown(worker).await;
-                return Err(error);
-            }
-        };
-        let execution_supply = match plan
-            .context()
-            .provide_local::<TurnExecutionContract>(execution)
-        {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(turns_supply);
-                let _ignored = kernel.shutdown(worker).await;
-                return Err(error);
-            }
-        };
-        let finalization_supply = match plan
-            .context()
-            .provide_local::<TurnFinalizationContract>(finalization)
-        {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(execution_supply);
-                drop(turns_supply);
-                let _ignored = kernel.shutdown(worker).await;
-                return Err(error);
-            }
-        };
-        let commands_supply = match plan
-            .context()
-            .provide_local::<rsi_agent_turn_protocol::SessionCommandsContract>(Arc::new(
-                kernel.clone(),
-            )) {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(finalization_supply);
-                drop(execution_supply);
-                drop(turns_supply);
-                let _ignored = kernel.shutdown(worker).await;
-                return Err(error);
-            }
-        };
-        let projections_supply = match plan
-            .context()
-            .provide_local::<rsi_agent_turn_protocol::SessionProjectionsContract>(
-            Arc::new(kernel.clone()),
-        ) {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(commands_supply);
-                drop(finalization_supply);
-                drop(execution_supply);
-                drop(turns_supply);
-                let _ignored = kernel.shutdown(worker).await;
-                return Err(error);
-            }
-        };
-        let continuations_supply = match plan
-            .context()
-            .provide_local::<rsi_agent_turn_protocol::SessionContinuationsContract>(
-            Arc::new(kernel.clone()),
-        ) {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(projections_supply);
-                drop(commands_supply);
-                drop(finalization_supply);
-                drop(execution_supply);
-                drop(turns_supply);
-                let _ignored = kernel.shutdown(worker).await;
-                return Err(error);
-            }
-        };
-        let jobs_supply = match plan
-            .context()
-            .provide_local::<rsi_agent_turn_protocol::TurnJobsContract>(Arc::new(kernel.clone()))
-        {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(continuations_supply);
-                drop(projections_supply);
-                drop(commands_supply);
-                drop(finalization_supply);
-                drop(execution_supply);
-                drop(turns_supply);
-                let _ignored = kernel.shutdown(worker).await;
-                return Err(error);
-            }
-        };
-        let resources_supply = match plan
-            .context()
-            .provide_local::<rsi_agent_turn_protocol::SessionResourcesContract>(Arc::new(
-                kernel.clone(),
-            )) {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(jobs_supply);
-                drop(continuations_supply);
-                drop(projections_supply);
-                drop(commands_supply);
-                drop(finalization_supply);
-                drop(execution_supply);
-                drop(turns_supply);
-                let _ignored = kernel.shutdown(worker).await;
-                return Err(error);
-            }
-        };
         plan.defer(
             "shutdown Agent Kernel",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(resources_supply);
-                    drop(jobs_supply);
-                    drop(continuations_supply);
-                    drop(projections_supply);
-                    drop(commands_supply);
-                    drop(finalization_supply);
-                    drop(execution_supply);
-                    drop(turns_supply);
                     kernel
                         .shutdown(worker)
                         .await
@@ -1363,11 +1257,12 @@ mod tests;
 
 mod mutation;
 
-/// Owned handles for the independent flush and settlement workers.
+/// Owned flush and settlement tasks. Dropping their handles aborts both workers.
+#[must_use = "transfer these workers to shutdown for an orderly drain"]
 #[derive(Debug)]
 pub struct KernelWorkers {
-    flush: JoinHandle<()>,
-    settlement: JoinHandle<()>,
+    flush: AbortOnDropHandle<()>,
+    settlement: AbortOnDropHandle<()>,
 }
 
 impl KernelWorkers {

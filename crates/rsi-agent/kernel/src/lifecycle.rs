@@ -256,8 +256,12 @@ impl AgentKernel {
         let settlement_kernel = self.clone();
         let first_tick = Instant::now() + WRITE_BEHIND_INTERVAL;
         KernelWorkers {
-            flush: tokio::spawn(async move { flush_kernel.flush_loop(first_tick).await }),
-            settlement: tokio::spawn(async move { settlement_kernel.settlement_loop().await }),
+            flush: AbortOnDropHandle::new(tokio::spawn(async move {
+                flush_kernel.flush_loop(first_tick).await;
+            })),
+            settlement: AbortOnDropHandle::new(tokio::spawn(async move {
+                settlement_kernel.settlement_loop().await;
+            })),
         }
     }
 

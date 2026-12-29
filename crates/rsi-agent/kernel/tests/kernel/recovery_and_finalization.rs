@@ -748,6 +748,62 @@ async fn recovery_preserves_a_durable_max_tokens_terminal() {
 }
 
 #[tokio::test]
+async fn rejected_kernel_shutdown_registration_releases_the_store() {
+    let store = Arc::new(MemoryStore::new());
+    let retained = Arc::downgrade(&store);
+    let mut limits = rsi_meta::RuntimeLimits::default();
+    // Admit the eight Local supplies but reject the final shutdown callback.
+    limits.topology.maximum_effects_per_fiber = 8;
+    let runtime = Runtime::new(limits).unwrap();
+    let root = runtime.root();
+    for factory in [
+        ResolvedFactory::linked(
+            "fixture.store",
+            "store",
+            UpdateMode::Replayable,
+            Arc::new(MemoryStoreFactory::new(store)),
+        ),
+        ResolvedFactory::linked(
+            "fixture.composition",
+            "composition",
+            UpdateMode::Replayable,
+            Arc::new(TestCompositionFactory),
+        ),
+    ] {
+        root.apply(factory, Value::Null).await.unwrap();
+    }
+    let kernel = root
+        .apply(
+            ResolvedFactory::linked(
+                "fixture.kernel",
+                "kernel",
+                UpdateMode::Replayable,
+                Arc::new(KernelFactory),
+            ),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let status = kernel.wait_settled().await;
+    assert!(
+        matches!(status.state, rsi_meta::FiberState::Failed(_)),
+        "{status:?}"
+    );
+    assert!(
+        root.lookup_local::<rsi_agent_turn_protocol::TurnServiceContract>()
+            .is_none()
+    );
+    assert!(runtime.shutdown().await.is_clean());
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while retained.upgrade().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("a failed Kernel activation must not leave workers holding the Store");
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // The plugin lifecycle regression keeps its complete dependency activation and withdrawal visible.
 async fn ordinary_factory_waits_for_store_and_withdraws_all_turn_contracts() {
     let runtime = Runtime::default();

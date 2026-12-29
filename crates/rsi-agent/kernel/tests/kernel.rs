@@ -1715,18 +1715,9 @@ impl PluginFactory for TestCompositionFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
+        plan.context()
             .provide_local::<AgentCompositionContract>(composition())?;
-        plan.defer(
-            "withdraw test Agent composition",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        Ok(())
     }
 }
 
