@@ -86,8 +86,14 @@ a successful install atomically replaces the desired value, pending attempt, and
 watchers.
 
 Every Loading attempt owns an `EffectTxn` whose wrapper is registered before
-plugin code. `defer` appends one labeled asynchronous undo, `commit` retains
-the resulting LIFO effect group, and `abort` joins rollback. Dropping an open
+plugin code. This is the generation's sole transaction during setup. The
+transaction and its first cleanup each fill the first slot of a nonzero
+generation limit. Every transaction and cleanup still competes for Runtime
+capacity. Later setup entries and all Active work also compete for the
+remaining generation slots, including slots held by detached cleanups.
+
+`defer` appends one labeled asynchronous undo, `commit` retains the resulting
+LIFO effect group, and `abort` joins rollback. Dropping an open
 transaction transfers abort to Runtime-owned work. Once unload begins, a new
 transaction and commit fail. The setup owner of an already-open transaction
 may still defer the exact undo it just acquired before abort, Drop, or the

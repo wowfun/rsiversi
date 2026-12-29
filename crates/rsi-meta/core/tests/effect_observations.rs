@@ -52,7 +52,13 @@ impl PluginFactory for Plugin {
                 })
             }),
         )?;
-        let setup = locks();
+        let first = rsi_counters::snapshot(true);
+        assert_eq!(
+            first[rsi_counters::Category::Budgets as usize],
+            2,
+            "only the label and Runtime entry limit can reject the first setup cleanup"
+        );
+        let setup = first[rsi_counters::Category::Locking as usize];
         let tick = context.on_emit::<Tick, _>(Arc::new(Tick), LocalEventOptions::default())?;
         let listener = locks();
         assert!(tick.dispose().await.is_clean());
@@ -89,7 +95,13 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
     let (context, setup, listener, loading) = plugin.observed.get().unwrap();
     locks();
     let mut effect = context.begin_effect("active").unwrap();
-    let active = locks();
+    let opened = rsi_counters::snapshot(true);
+    let active = opened[rsi_counters::Category::Locking as usize];
+    assert_eq!(
+        opened[rsi_counters::Category::Budgets as usize],
+        3,
+        "a dynamic transaction checks the label and both limits"
+    );
     let log = Arc::clone(&plugin.log);
     effect
         .defer(
@@ -102,6 +114,11 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
             }),
         )
         .unwrap();
+    assert_eq!(
+        rsi_counters::snapshot(true)[rsi_counters::Category::Budgets as usize],
+        3,
+        "a dynamic transaction's first cleanup checks the label and both limits"
+    );
     effect.commit().unwrap();
     let handle = context.begin_effect("explicit").unwrap().commit().unwrap();
     locks();

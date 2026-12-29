@@ -35,7 +35,11 @@ impl<const TRANSACTION: bool> EffectReservation<TRANSACTION> {
         }
     }
 
-    fn reserve(generation: &Arc<GenerationEffects>, runtime: &Runtime) -> Result<Self> {
+    fn reserve(
+        generation: &Arc<GenerationEffects>,
+        runtime: &Runtime,
+        first: bool,
+    ) -> Result<Self> {
         let topology = &runtime.inner.limits.topology;
         let (limit, resource) = if TRANSACTION {
             (
@@ -46,15 +50,22 @@ impl<const TRANSACTION: bool> EffectReservation<TRANSACTION> {
             (topology.maximum_effects_per_fiber, "effects")
         };
         let (current, ledger) = Self::counters(generation);
-        rsi_counters::observe!(Budgets);
-        current
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < limit).then(|| count + 1)
-            })
-            .map_err(|_| {
-                ledger.record_rejection();
-                MetaError::CapacityExhausted { resource }
-            })?;
+        if first {
+            // Runtime construction requires nonzero limits. Only the private
+            // activation transaction and its first serialized append start empty.
+            debug_assert_eq!(current.load(Ordering::Relaxed), 0);
+            current.store(1, Ordering::Release);
+        } else {
+            rsi_counters::observe!(Budgets);
+            current
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < limit).then(|| count + 1)
+                })
+                .map_err(|_| {
+                    ledger.record_rejection();
+                    MetaError::CapacityExhausted { resource }
+                })?;
+        }
         if !ledger.try_charge(1) {
             current.fetch_sub(1, Ordering::AcqRel);
             return Err(MetaError::CapacityExhausted { resource });
@@ -85,6 +96,7 @@ type EffectEntries = Vec<(u64, Option<EffectEntry>)>;
 
 struct EffectRecordState {
     claimed: bool,
+    activation: bool,
     transaction_reservation: Option<TransactionReservation>,
     next_entry: u64,
     effects: EffectEntries,
@@ -146,6 +158,7 @@ impl EffectRecord {
         owner: Owner,
         label: Cow<'static, str>,
         transaction_reservation: TransactionReservation,
+        activation: bool,
     ) -> Self {
         Self {
             id,
@@ -155,6 +168,7 @@ impl EffectRecord {
             open: AtomicBool::new(true),
             state: Mutex::new(EffectRecordState {
                 claimed: false,
+                activation,
                 transaction_reservation: Some(transaction_reservation),
                 next_entry: 0,
                 effects: Vec::new(),
@@ -204,7 +218,10 @@ impl EffectRecord {
             .transaction_reservation
             .as_ref()
             .expect("open transaction owns its reservation");
-        let reservation = EntryReservation::reserve(&transaction.generation, runtime)?;
+        // This record is the sole transaction until publication. Under its
+        // lock, ID 1 proves no previous cleanup could still hold an entry.
+        let first = id == 1 && state.activation;
+        let reservation = EntryReservation::reserve(&transaction.generation, runtime, first)?;
         let effect = EffectEntry {
             label: Some(label),
             cleanup,
@@ -642,7 +659,8 @@ impl Runtime {
         label: Cow<'static, str>,
         active: &GenerationData,
     ) -> Result<EffectRecord> {
-        let reservation = TransactionReservation::reserve(&active.effect_budget, self)?;
+        let activation = !active.published;
+        let reservation = TransactionReservation::reserve(&active.effect_budget, self, activation)?;
         let id = self
             .inner
             .next_effect
@@ -653,7 +671,7 @@ impl Runtime {
                 resource: "effect identities",
             })?
             + 1;
-        Ok(EffectRecord::new(id, owner, label, reservation))
+        Ok(EffectRecord::new(id, owner, label, reservation, activation))
     }
 
     // The outer operation owns Runtime admission.
@@ -677,7 +695,7 @@ impl Runtime {
         cleanup: Cleanup,
     ) -> Result<EffectHandle> {
         let record = self.prepare_effect(owner, label, active)?;
-        let entry = EntryReservation::reserve(&active.effect_budget, self)?;
+        let entry = EntryReservation::reserve(&active.effect_budget, self, false)?;
         Ok(EffectHandle {
             runtime: self.clone(),
             record: record.install_single(active, entry, cleanup),
@@ -824,7 +842,7 @@ impl Context {
 
             let active = data.active.as_mut().expect("active Fiber has a generation");
             let record = self.runtime.prepare_effect(owner, label, active)?;
-            let entry = EntryReservation::reserve(&active.effect_budget, &self.runtime)?;
+            let entry = EntryReservation::reserve(&active.effect_budget, &self.runtime, false)?;
             if cancellation.is_cancelled() {
                 return Err(stale());
             }

@@ -642,6 +642,75 @@ async fn refused_single_cleanup_releases_its_wrapper_before_returning() {
 }
 
 #[tokio::test]
+async fn competing_first_setup_entries_share_one_slot_until_retirement() {
+    #[derive(Debug, Default)]
+    struct Setup(std::sync::OnceLock<Context>);
+
+    #[async_trait]
+    impl PluginFactory for Setup {
+        fn prepare(&self, _: &ConfigValue) -> Result<PreparedActivation> {
+            Ok(PreparedActivation::unchanged())
+        }
+
+        async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+            let context = plan.context();
+            self.0.set(context.clone()).unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            let append = || {
+                barrier.wait();
+                context.defer("setup", Box::new(|| async { Ok(()) }.boxed()))
+            };
+            std::thread::scope(|scope| {
+                let peer = scope.spawn(append);
+                let attempts = [append(), peer.join().unwrap()];
+                assert_eq!(attempts.iter().filter(|result| result.is_ok()).count(), 1);
+                assert!(matches!(
+                    attempts.into_iter().find_map(Result::err),
+                    Some(MetaError::CapacityExhausted {
+                        resource: "effects"
+                    })
+                ));
+            });
+            Ok(())
+        }
+    }
+
+    let runtime = Runtime::new(RuntimeLimits {
+        topology: TopologyLimits {
+            maximum_effects_per_fiber: 1,
+            maximum_effect_transactions_per_fiber: 1,
+            ..TopologyLimits::default()
+        },
+        ..RuntimeLimits::default()
+    })
+    .unwrap();
+    let plugin = Arc::new(Setup::default());
+    let fiber = runtime
+        .root()
+        .apply(resolved(plugin.clone()), Value::Null)
+        .await
+        .unwrap();
+    support::wait_active(&fiber).await;
+    let context = plugin.0.get().unwrap();
+    assert!(matches!(
+        context.begin_effect("dynamic"),
+        Err(MetaError::CapacityExhausted {
+            resource: "effect transactions"
+        })
+    ));
+    let usage = runtime.resource_snapshot();
+    for used in [usage.effects, usage.effect_transactions] {
+        assert_eq!(
+            (used.current, used.high_watermark, used.rejected),
+            (1, 1, 1)
+        );
+    }
+    assert!(fiber.dispose().await.is_clean());
+    wait_effect_resources_zero(&runtime).await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn global_entry_refusal_returns_the_losing_generation_its_slot() {
     let runtime = Runtime::new(RuntimeLimits {
         topology: TopologyLimits {
@@ -707,8 +776,20 @@ async fn transaction_capacity_is_generation_and_runtime_bounded_then_reusable() 
             resource: "effect transactions"
         })
     ));
+    let blocked = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(support::PassiveFactory::new(
+                FactoryIdentity::linked("blocked", "1"),
+            ))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(blocked.snapshot().state, FiberState::Failed(_)));
+    assert!(blocked.dispose().await.is_clean());
     assert_eq!(runtime.resource_snapshot().effect_transactions.current, 1);
-    assert_eq!(runtime.resource_snapshot().effect_transactions.rejected, 2);
+    assert_eq!(runtime.resource_snapshot().effect_transactions.rejected, 3);
 
     assert!(first.abort().await.is_clean());
     let replacement = second_context.begin_effect("reused capacity").unwrap();
