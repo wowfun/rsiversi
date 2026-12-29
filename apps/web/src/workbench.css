@@ -1469,25 +1469,12 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
-  transition: background-color var(--rsi-transition-fast) ease, color var(--rsi-transition-fast) ease;
 }
 .rsi-dock-tab:has(.rsi-dock-tab-close) {
   padding-inline-end: 26px;
 }
-.rsi-dock-tab:is(:hover, [aria-selected="true"]) {
-  background: light-dark(#f1f3f5, #2c2c2e);
-  color: var(--rsi-text);
-}
-.rsi-dock-tab[aria-selected="true"] {
-  font-weight: 400;
-}
-.rsi-dock-tab.is-quiet,
-.rsi-dock-tab.is-quiet[aria-selected="true"] {
-  background: transparent;
-  color: var(--rsi-text-muted);
-  font-weight: 400;
-}
-.rsi-dock-tab.is-quiet:hover {
+.rsi-dock-tab:hover,
+.rsi-dock-tab[aria-selected="true"]:not(.is-quiet) {
   background: light-dark(#f1f3f5, #2c2c2e);
   color: var(--rsi-text);
 }
@@ -1530,7 +1517,6 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--rsi-transition-fast) ease, background-color var(--rsi-transition-fast) ease, color var(--rsi-transition-fast) ease;
 }
 .rsi-dock-tab:is(:focus-within, [aria-selected="true"]) .rsi-dock-tab-close {
   opacity: 1;

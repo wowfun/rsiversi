@@ -127,9 +127,10 @@ badge. Reserve the close target separately, keeping the entire chip
 within its strip. Keep the full name as text and let the available
 width determine ellipsis, including for names with combining characters.
 A ten-pixel gap separates adjacent tabs, with a hairline only between
-two inactive tabs. A hidden close button cannot intercept selection.
-Hovering or moving keyboard focus onto the tab reveals an actionable
-close button. Only overflowing labels show an ellipsis. The New tab (`+`) control appears while the pane
+two inactive tabs. Selection immediately updates the tab fill and text.
+The close button becomes visible and clickable together on selection,
+hover or keyboard focus. A hidden close button cannot intercept selection.
+Only overflowing labels show an ellipsis. The New tab (`+`) control appears while the pane
 holds no Start tab, beside Split, Fullscreen and Collapse. When Start is the sole
 docked tab, it sits quiet with no close control. Closing the sole non-Start
 tab closes it and collapses the dock so the next expansion opens freshly on

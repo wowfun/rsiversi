@@ -12869,21 +12869,23 @@ async function checkTabMenu(context, origin, locale) {
       tabs.slice(1).map((tab,index) => Math.round(tab.getBoundingClientRect().left - tabs[index].getBoundingClientRect().right)));
     assert(gaps.length >= 3 && gaps.every(gap => gap === 10), JSON.stringify(gaps));
     await terminal.scrollIntoViewIfNeeded();
-    const closeHit = () => terminal.locator("[data-action=close-terminal]").evaluate(button => {
+    const closeState = () => terminal.locator("[data-action=close-terminal]").evaluate(button => {
       const rect = button.getBoundingClientRect();
-      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      const hit = button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      return {hit, opacity:getComputedStyle(button).opacity};
     });
+    const visible = {hit:true, opacity:"1"}, hidden = {hit:false, opacity:"0"};
     const touch = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
     if (touch) {
-      assert(await closeHit());
+      assert.deepEqual(await closeState(),visible);
     } else {
-      assert(!await closeHit(), "an inactive tab can be selected at its trailing edge");
+      assert.deepEqual(await closeState(),hidden, "an inactive tab can be selected at its trailing edge");
       await terminal.hover();
-      assert(await closeHit(), "hover reveals a working close control");
+      assert.deepEqual(await closeState(),visible, "hover reveals a working close control");
       await page.mouse.move(5, 180);
-      assert(!await closeHit());
+      assert.deepEqual(await closeState(),hidden);
       await terminal.focus();
-      assert(await closeHit(), "keyboard focus reveals a working close control");
+      assert.deepEqual(await closeState(),visible, "keyboard focus reveals a working close control");
     }
     await terminal.press("Shift+F10");
     await menu.waitFor();
