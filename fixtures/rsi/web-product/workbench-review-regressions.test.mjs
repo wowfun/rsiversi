@@ -13371,6 +13371,10 @@ async function checkInspectorGuide(context, origin, locale) {
     await choice(".entry").focus();
     await page.evaluate(()=>window.__E2E__.removeEntry());
     assert(await page.locator('[data-dock-action="dock"]').evaluate(el=>el===document.activeElement));
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('[data-dock-action="dock"]').waitFor({state:"detached"});
+    assert(await page.locator("#rsi-inspector-selected").evaluate(el =>
+      el.dataset.dockStripTab==="guide" && el===document.activeElement),"focus follows Start from its floating header");
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     assert.equal(await page.evaluate(()=>window.__E2E__.guide.filter(ctx=>ctx.isActionValid()).length),0);
     console.info("inspector guide",JSON.stringify({hidden,height,choices:identifiers.length}));
@@ -26248,6 +26252,11 @@ async function checkSideFeedback(context, origin) {
     assert.equal(await dialog.count(),1,"a pending answer cannot open another form over the current review");
     assert.equal(await note.inputValue(),"Keep my review");
     assert.equal(await page.evaluate(() => window.__E2E__.feedbackReads),2);
+    await page.setViewportSize({width:390,height:844});
+    await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    assert(await dialog.isVisible(),"a compact drawer cannot hide its active modal");
+    assert(await note.evaluate(el => el === document.activeElement));
+    assert.equal(await note.inputValue(),"Keep my review");
     await page.keyboard.press("Escape");
     await dialog.waitFor({state:"detached"});
     assert(await first.evaluate(el => document.activeElement === el));

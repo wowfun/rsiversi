@@ -689,7 +689,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       change(s => removeTabs(s,tab => tab.kind === "plugin" && !keys.has(tab.key))),
     closeCompactDrawers:() => store.setState(s => s.isCompactViewport && (s.rightOpen || (s.sidebarMode === "drawer" && s.leftOpen))
       ? dismissInspector(s,false) : s),
-    syncViewportWidth:(w:number,h = 900) => {
+    syncViewportWidth:(w:number,h = 900,focusedPanel?:() => RightDockTab | undefined) => {
       width = w;
       height = h;
       store.setState(s => {
@@ -697,7 +697,9 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         const sidebarMode = modeFor(width);
         const sameLayout = compact === s.isCompactViewport && sidebarMode === s.sidebarMode;
         let floating = s.floating;
+        let rightTab = s.rightTab;
         if (compact && !s.isCompactViewport) {
+          if (s.secondaryTab || floating.length) rightTab = focusedPanel?.() ?? rightTab;
           past.length = future.length = 0;
           floating = [];
         } else if (s.floating.length) {
@@ -705,9 +707,11 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
           if (updated.some((item,i) => !sameRect(item.rect,s.floating[i]!.rect))) floating = updated;
         }
         if (sameLayout) return s.floating === floating ? s : {...s,floating};
-        return {...s,isCompactViewport:compact,sidebarMode,floating,
+        const rightOpen = s.rightOpen || rightTab !== s.rightTab;
+        return {...s,isCompactViewport:compact,sidebarMode,floating,rightTab,rightOpen,
+          rightAutoOpenedByPlugin:s.rightAutoOpenedByPlugin && rightTab === s.rightTab,
           secondaryTab:compact ? null : s.secondaryTab,
-          leftOpen:sidebarMode === "wide" ? wideLeftPref : sidebarMode === s.sidebarMode && s.leftOpen && !s.rightOpen};
+          leftOpen:sidebarMode === "wide" ? wideLeftPref : sidebarMode === s.sidebarMode && s.leftOpen && !rightOpen};
       });
     },
   };

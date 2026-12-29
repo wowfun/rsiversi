@@ -263,6 +263,10 @@ Drag a tab along the strip to reorder it. Dropping between two tabs
 inserts it at the marked gap. Drop into the trailing pane zone to split
 or outside the inspector to float just that tab. Each floating tab can
 move or return independently. Compact drawers collect the floating tabs.
+When the display narrows to one pane, keep the focused panel in view,
+including a secondary or floating editor and its open dialog. If the
+panel's focused header disappears, move focus to its selected tab.
+If no panel has focus, keep the primary selection and inspector visibility.
 Dragging a local Session row reveals a drop zone at the right edge even
 with the inspector collapsed. Undo and redo in the dock affect only
 geometry and order. Closing or losing access to a target prevents its

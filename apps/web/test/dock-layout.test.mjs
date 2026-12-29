@@ -296,6 +296,31 @@ test("restore keeps the remaining split selection without reopening a transient 
   assert.equal(read().rightOpen,false);
 });
 
+test("entering a compact drawer keeps the focused split or floating panel in one layout change", () => {
+  for (const floating of [false,true]) {
+    const dock = createDockStore();
+    dock.selectRightTab(review);
+    dock.openInSplit(files);
+    const target = dock.store.getSnapshot().secondaryTab;
+    if (floating) {
+      dock.floatTab(target);
+      dock.toggleRight();
+      assert.equal(dock.store.getSnapshot().rightOpen,false);
+    }
+    const tabs = dock.store.getSnapshot().openTabs;
+    let changes = 0;
+    dock.store.subscribe(() => changes++);
+    dock.syncViewportWidth(390,844,() => target);
+    const state = dock.store.getSnapshot();
+    assert.equal(changes,1);
+    assert.equal(state.rightTab,target);
+    assert.equal(state.rightOpen,true);
+    assert.equal(state.openTabs,tabs);
+    assert.equal(state.secondaryTab,null);
+    assert.deepEqual(state.floating,[]);
+  }
+});
+
 test("floating-only checkpoints keep their rectangles behind a collapsed Start tab", t => {
   storage(t);
   const dock = createDockStore();

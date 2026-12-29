@@ -5962,17 +5962,21 @@ export function mountWorkbenchApp(
       "web:macos": webCombo,
       "web:windows": webCombo,
     });
+    function focusedPanel(target:Element | null) {
+      if (!target || target === doc.body) return;
+      if (secondaryHeader?.header.contains(target)) return dock.store.getSnapshot().secondaryTab ?? undefined;
+      for (const [tab,host] of tabHosts.entries()) {
+        if (!host.element.hidden && host.element.contains(target)) return tab;
+      }
+    }
     if (bridge.isDesktop) {
       if (shortcuts.platform !== "macos") {
         function activePage() {
           if (!panelArea.hidden) return;
           const {rightOpen, rightTab, secondaryTab, floating} = dock.store.getSnapshot();
           if (secondaryTab || floating.length) {
-            const focused = doc.activeElement;
-            for (const [tab,host] of tabHosts.entries()) {
-              if (host.element.hidden || (tab.kind !== "browser" && tab.kind !== "document")) continue;
-              if (host.element.contains(focused) || (tab === secondaryTab && secondaryHeader?.header.contains(focused))) return tab;
-            }
+            const tab = focusedPanel(doc.activeElement);
+            if (tab?.kind === "browser" || tab?.kind === "document") return tab;
           }
           if (rightOpen) return rightTab;
         }
@@ -6262,13 +6266,20 @@ export function mountWorkbenchApp(
         else sessionPanel.dismissOverlay();
       },
     });
+    const compactPanel = () => {
+      // Disabling the focused Submit button can leave the modal open with focus on body.
+      const target = doc.activeElement;
+      return focusedPanel(target === doc.body ? rightAside.querySelector("dialog:modal") : target);
+    };
     const onResize = () => {
       const previous = dock.store.getSnapshot();
       if (leftAside.dataset.animating) finishNavigation();
-      dock.syncViewportWidth(window.innerWidth, window.innerHeight);
-      if (dock.store.getSnapshot() === previous) syncColumns();
+      dock.syncViewportWidth(window.innerWidth, window.innerHeight, compactPanel);
+      const current = dock.store.getSnapshot();
+      if (current === previous) syncColumns();
       const focused = doc.activeElement;
-      if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
+      if (focused === doc.body && current.rightTab !== previous.rightTab) selectedTab()?.focus();
+      else if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
     };
     const resetKeys = () => {
       firstEscape = undefined;
