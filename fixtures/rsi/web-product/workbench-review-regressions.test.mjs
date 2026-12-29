@@ -20574,6 +20574,24 @@ async function checkConversationScroll(context, origin, locale) {
         };
       });
       assert(Math.abs(status.remaining) <= 1 && status.clearance >= 0, JSON.stringify({length, status}));
+      const placeholder = await reader.evaluate(async el => {
+        const {store} = window.__E2E__.controller;
+        const publish = text => store.setState(s => ({...s,liveEntries:[
+          {id:"waiting",role:"assistant",turnId:"next",text,streaming:true},
+        ]}));
+        const paint = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const before = el.scrollHeight;
+        publish("");
+        await paint();
+        const row = el.querySelector('[data-entry-id="waiting"]');
+        const added = el.scrollHeight - before;
+        publish("Reading the request");
+        const visible = row?.isConnected && row.getBoundingClientRect().height > 0;
+        publish("");
+        await paint();
+        return {added, visible, cleared:el.scrollHeight-before};
+      });
+      assert.deepEqual(placeholder,{added:0,visible:true,cleared:0},"only visible output moves the running indicator");
       const burst = await reader.evaluate(async el => {
         const store = window.__E2E__.controller.store;
         // Several chunks can arrive together before the next paint.

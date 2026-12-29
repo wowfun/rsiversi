@@ -542,8 +542,11 @@ even if their answers are identical. A settled answer can extend its
 visible tail only when its text contains the exact rendered prefix. Otherwise reparse
 from the beginning. Reference definitions can invalidate even earlier
 blocks. Cursors never cross the wire.
-The first observation establishes a running reply immediately. The first
-visible text or reasoning, new tool rows and removals are immediate too.
+The first observation establishes a running reply immediately. Keep
+its row mounted for lookup and contributions. While it has no content,
+it adds no space between the transcript and the running indicator.
+The first visible text or reasoning, new tool rows and removals are
+immediate too.
 Publish subsequent cumulative text at most once per animation frame.
 While a side pane is hidden, keep decoding but defer further growth of
 an existing reply. Cancel any queued paint and publish the latest content

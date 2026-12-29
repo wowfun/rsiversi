@@ -4918,6 +4918,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   html[lang^="en"] & .rsi-turn-trigger + .rsi-entry-assistant > .rsi-turn-outcome { margin-block-end: 21px; }
   & .rsi-entry-assistant { padding-block-end: 4px; }
   & .rsi-entry-assistant[data-empty-reply] { padding-block: 0; }
+  & .rsi-entry-assistant[data-empty-reply]:has(> .rsi-entry-body:only-child:empty) { display: none; }
   & .rsi-entry-assistant[data-empty-reply] > :is(.rsi-entry-body:empty, .rsi-entry-actions),
   & .rsi-entry-assistant[data-intermediate-reply] > .rsi-entry-actions { display: none; }
   & .rsi-entry-assistant:not([data-reasoning],[data-empty-reply]) { padding-block-start: 8px; }

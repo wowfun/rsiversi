@@ -585,6 +585,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       offset = 0;
       before = undefined;
       retained = 0;
+      if (!markdown) return;
     }
     renderTail();
   };
