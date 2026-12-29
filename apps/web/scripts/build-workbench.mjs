@@ -119,7 +119,7 @@ async function buildWithNativeStrip(srcRoot) {
     absWorkingDir:webDir, outdir:"assets", chunkNames:"vendor/chunk-[hash]",
     bundle:true, splitting:true, format:"esm", write:false,
     define: { "__RSI_PREVIEW_FRAME__": "false" },
-    external:["*.woff2"],
+    external:["*.woff2", "/logo.svg"],
     entryPoints: [
       { in: "src/workbench.css", out: "workbench" },
       ...dependencies.map(name => ({ in: fileURLToPath(import.meta.resolve(name)), out: "vendor/" + name })),
@@ -300,7 +300,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       metafile: true,
       define: { "__RSI_RELEASE_BUNDLE__": "true", "__RSI_PREVIEW_FRAME__": "false" },
       sourcemap: "external",
-      external: ["*.woff2"],
+      external: ["*.woff2", "/logo.svg"],
       write: false,
     });
     entryRelPath = "assets/workbench.js";

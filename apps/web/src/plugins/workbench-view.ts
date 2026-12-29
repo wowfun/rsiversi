@@ -1369,16 +1369,14 @@ export function mountWorkbenchApp(
   const emptyPlaceholderEl = doc.createElement("div");
   emptyPlaceholderEl.className = "rsi-empty-state";
   const emptyHeading = doc.createElement("h2");
-  const logo = (width: number, height: number) => {
-    const image = doc.createElement("img");
-    image.src = "/logo.svg";
-    image.alt = "";
-    image.width = width;
-    image.height = height;
-    return image;
+  const logo = () => {
+    const mark = doc.createElement("span");
+    mark.className = "rsi-default-logo";
+    mark.ariaHidden = "true";
+    return mark;
   };
-  const heroMark = singleRootSlot(composition.handles, "conversation.hero.brand.mark", doc.createElement("span"), logo(34, 25), {size:34});
-  const sidebarMark = singleRootSlot(composition.handles, "sidebar.brand.mark", doc.createElement("span"), logo(24, 24), {size:24});
+  const heroMark = singleRootSlot(composition.handles, "conversation.hero.brand.mark", doc.createElement("span"), logo(), {size:34});
+  const sidebarMark = singleRootSlot(composition.handles, "sidebar.brand.mark", doc.createElement("span"), logo(), {size:24});
   const sidebarName = singleRootSlot(composition.handles, "sidebar.brand.name", doc.createElement("strong"), doc.createTextNode(t("app.title")));
   const heroTitle = doc.createElement("span");
   const headline = doc.createElement("span");

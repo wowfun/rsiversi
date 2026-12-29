@@ -642,6 +642,21 @@ pre,
   align-items: center;
 }
 [data-slot="sidebar.brand.mark"] img, [data-slot="conversation.hero.brand.mark"] img { display: block; }
+.rsi-default-logo {
+  width: 24px;
+  height: 24px;
+  /* The launcher's shared image wins in the shell. Direct documents supply their own. */
+  mask: center / contain no-repeat url("/logo.svg");
+  background-color: currentColor;
+  @media (forced-colors: active) {
+    background-color: CanvasText;
+    forced-color-adjust: none;
+  }
+}
+[data-slot="conversation.hero.brand.mark"] .rsi-default-logo {
+  width: 34px;
+  height: 25px;
+}
 .is-rail [data-action="toggle-navigation"] {
   position: relative;
   flex: none;

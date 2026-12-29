@@ -17558,6 +17558,16 @@ async function checkBrandSlots(context, origin, locale) {
     const name = locale === 'en' ? 'Notebook' : '笔记本';
     await checkSettingsSections(page, name);
     const sidebar = page.locator('.rsi-pane-left');
+    const checkDefaultMark = async (slot, width, height) => {
+      const mark = page.locator(`[data-slot="${slot}.brand.mark"] > :only-child`);
+      assert.deepEqual(await mark.evaluate(el => {
+        const {width, height} = el.getBoundingClientRect();
+        const {color, backgroundColor, maskImage} = getComputedStyle(el);
+        return [el.ariaHidden, maskImage, color === backgroundColor, width, height];
+      }), ['true', `url("${origin}/logo.svg")`, true, width, height]);
+    };
+    await checkDefaultMark('sidebar', 24, 24);
+    await checkDefaultMark('conversation.hero', 34, 25);
     assert.equal(await sidebar.locator('[data-slot="sidebar.brand.name"]').innerText(), 'RSIversi');
     const bottom = page.locator('[data-slot="shell.bottom"]');
     await page.evaluate(() => {
@@ -17735,7 +17745,7 @@ async function checkBrandSlots(context, origin, locale) {
     assert.equal(await page.evaluate(() => window.__brandMounts.get('bottom').isActionValid()), false);
     assert.equal(await overlayInput.evaluate(el => el.isConnected), false);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('overlay').isActionValid()), false);
-    assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');
+    await checkDefaultMark('conversation.hero', 34, 25);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('conversation.hero.brand.mark').isActionValid()), false);
     await page.locator('main:visible [data-action="toggle-navigation"]').click();
     const fallback = sidebar.locator('[data-action="open-settings"]');

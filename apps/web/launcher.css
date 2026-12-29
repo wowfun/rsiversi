@@ -38,7 +38,16 @@ body[data-rsi-launcher] #root:empty {
   margin-bottom: 16px;
 }
 
-#launcher-shell header img {
+.rsi-default-logo {
+  mask: center / contain no-repeat url("/logo.svg");
+  background-color: currentColor;
+  @media (forced-colors: active) {
+    background-color: CanvasText;
+    forced-color-adjust: none;
+  }
+}
+
+#launcher-shell header .rsi-default-logo {
   width: 32px;
   height: 32px;
 }

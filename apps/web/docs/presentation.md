@@ -1,7 +1,11 @@
 # Presentation design
 
-`public/logo.svg` is the authoritative graphical brand source embedded into both
-the launcher bundle (`/logo.svg`) and the `/document/` workbench bundle.
+`public/logo.svg` supplies the launcher and default workbench marks. They
+share the silhouette from `/logo.svg` in the launcher's stylesheet. Fill the
+whole silhouette with the text color so both loops of the collapsed rail's
+Expand control remain visible in light, dark and forced colors.
+The standalone `/document/` stylesheet provides the same fallback when
+loaded directly. A mark beside the wordmark or title has no accessible name.
 The workbench sidebar displays the winning `sidebar.brand.mark` and
 `sidebar.brand.name` contributions. Its collapsed rail shows the mark on the
 expand button. The blank conversation displays `conversation.hero.brand.mark`.
