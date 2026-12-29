@@ -28,9 +28,10 @@ the file preview, and reports visible settlement and durable history.
 The last launch reopens the original conversation with the complete turn.
 A missing durable terminal, repeated prompt or changed session fails the
 scenario. It uses the local provider only. For this timing comparison the
-Linux driver fills each search or message field in a single browser edit,
-matching Playwright's `fill` in Electron. It checks that WebKit delivered
-one trusted input event with the requested text. This applies to the real
+Linux driver selects the full text range of the search input or message
+editor before inserting text in a single browser edit, matching Playwright's
+`fill` in Electron. It checks that WebKit delivered one trusted input
+event with the requested text. This applies to the real
 window and the blank page. Separate keyboard and IME scenarios exercise
 per-key input.
 After the last shutdown, the window driver repeats the interaction sequence

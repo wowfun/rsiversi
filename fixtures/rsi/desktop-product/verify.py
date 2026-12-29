@@ -475,7 +475,7 @@ try:
                 assert script("""
                     const field = document.querySelector(arguments[0]);
                     field.focus();
-                    field.select();
+                    field.setSelectionRange(0, field.value.length);
                     const events = [];
                     const record = event => events.push(event.isTrusted);
                     field.addEventListener('input', record, true);
