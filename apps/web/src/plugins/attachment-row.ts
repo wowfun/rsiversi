@@ -90,6 +90,35 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     return true;
   }
 
+  function showFileLabel(card: HTMLElement, file: DraftFile, progress?: HTMLProgressElement | null) {
+    const text = doc.createElement("span");
+    const name = doc.createElement("bdi");
+    name.textContent = name.title = file.name;
+    const info = doc.createElement("small");
+    info.textContent = `(${formatSize(file.bytes)})`;
+    text.append(name, " ", info);
+    if (progress) text.append(progress);
+    card.prepend(icon(doc, "file"), text);
+    return info;
+  }
+
+  function releasePreviews() {
+    deferred?.disconnect();
+    const active = doc.activeElement;
+    let fallback: HTMLButtonElement | null = null;
+    for (const [index, file] of listed.entries()) {
+      const card = strip.children[index] as HTMLElement;
+      if (!card.classList.contains("rsi-thumb-card")) continue;
+      const thumb = card.firstElementChild!;
+      if (thumb === active) fallback = card.querySelector(".rsi-chip-remove");
+      thumb.remove();
+      card.classList.remove("rsi-thumb-card");
+      showFileLabel(card, file, card.querySelector("progress"));
+    }
+    if (fallback) fallback.focus();
+    else if (active && strip.contains(active)) active.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
+
   function fileCard(file: DraftFile, batch: boolean) {
     const card = doc.createElement("div");
     card.className = "rsi-file-card";
@@ -104,7 +133,6 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       progress.setAttribute("aria-label", t("composer.progress", {name:file.name}));
     }
     const url = controller.draftImageUrl(file, batch ? "defer" : "if-room");
-    const size = formatSize(file.bytes);
     if (url !== null) {
       const thumb = attachmentThumbnail(doc, url, file.name);
       card.classList.add("rsi-thumb-card");
@@ -115,20 +143,12 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
         deferred.observe(card);
       }
       thumb.addEventListener("click", openThumbnail);
-      thumb.title = `${file.name} (${size})`;
+      thumb.title = `${file.name} (${formatSize(file.bytes)})`;
       card.append(thumb);
       if (progress) card.append(progress);
     } else {
-      const text = doc.createElement("span");
-      const name = doc.createElement("bdi");
-      name.textContent = name.title = file.name;
-      const info = doc.createElement("small");
-      info.textContent = `(${size})`;
-      text.append(name, " ", info);
-      card.append(icon(doc, "file"), text);
-      if (progress) {
-        text.append(progress);
-      } else if (!published) {
+      const info = showFileLabel(card, file, progress);
+      if (!published && !progress) {
         card.dataset.failed = "";
         info.setAttribute("role", "alert");
         info.textContent = card.title = file.error!;
@@ -245,7 +265,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     for (const file of listed) if (!isPublished(file)) file.report = undefined;
     listed = [];
   }
-  return {element, localize, update, dispose};
+  return {element, localize, update, releasePreviews, dispose};
 }
 
 export function installFilePaste(input: HTMLElement, controller: WorkbenchController, available: () => boolean,

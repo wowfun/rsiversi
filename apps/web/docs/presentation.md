@@ -2306,9 +2306,13 @@ Send in view. In both composers each card fits above the horizontal scrollbar.
 A vertical mouse wheel pans the row until it reaches an edge, then scrolls
 the enclosing view. Horizontal gestures and browser zoom stay native.
 Appending a file reveals it unless a file control has focus.
-Pending images use local 64 by 64 pixel previews from selection onward.
+Visible pending images use local 64 by 64 pixel previews from selection onward.
 Show progress on the thumbnail and keep the preview and its separate
 Remove button in place through publication, including their keyboard focus.
+When disconnection [releases local previews](persistence.md), show the
+filename and size in the main draft. Keep progress and Remove in place.
+Move focus from a retired preview to its own Remove button. Keep the
+focused file control visible as the cards resize.
 The preview and remove controls both name the file for assistive
 technology. Files, quotes and tokens use the same close icon. Hovering
 over an image preview also shows its name and size. Files

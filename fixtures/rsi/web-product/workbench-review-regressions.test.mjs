@@ -18753,6 +18753,21 @@ async function checkDraftPreviews(context, origin) {
       }),svg,"an evicted draft image opens from its source file");
       await page.keyboard.press("Escape");
       assert(await thumbs.first().evaluate(el => document.activeElement === el));
+      const disconnected = await thumbs.last().evaluate(button => {
+        button.focus();
+        const card = button.parentElement;
+        const progress = card.querySelector("progress");
+        const remove = card.querySelector(".rsi-chip-remove");
+        const {mux} = window.__E2E__.controller;
+        mux.connected = false;
+        mux.status(false);
+        const {left,top,width,height} = remove.getBoundingClientRect();
+        const visible = remove.contains(document.elementFromPoint(left + width / 2,top + height / 2));
+        return [document.activeElement === remove, visible, progress.isConnected,
+          card.querySelector("bdi")?.textContent, document.querySelectorAll(".rsi-attachment-thumb").length];
+      });
+      assert.deepEqual(disconnected,[true,true,true,"64.svg",0],
+        "released previews fall back to filenames without losing focus or upload progress");
     } finally {
       await page.evaluate(() => {
         const {controller} = window.__E2E__;

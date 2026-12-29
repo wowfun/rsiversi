@@ -5564,6 +5564,7 @@ export function mountWorkbenchApp(
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {
+      if (!next.connected) attachments.releasePreviews();
       syncPermissionLock();
       syncModelLock();
       if (!activityHost.hidden) {
