@@ -1493,7 +1493,11 @@ test("discarding an old preview URL leaves the published attachment ready to sub
     bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),onStatusChange() {},close() {},
   });
   const files = controller.store.getSnapshot().draft.media;
-  for (let i = 0; i < 65; i++) await controller.attachFile(new File(["one"],"sample.png"));
+  for (let i = 0; i < 64; i++) await controller.attachFile(new File(["one"],"sample.png"));
+  const last = await controller.attachFile(new File(["one"],"sample.png"));
+  assert.equal(controller.draftImageUrl(last,"defer"), undefined);
+  assert.equal(created,64);
+  assert.equal(controller.draftImageUrl(last), "blob:draft/65");
   assert.deepEqual(revoked, ["blob:draft/1"]);
   assert.equal(files.getSnapshot().files.length,65);
   const oldest = files.getSnapshot().files[0];

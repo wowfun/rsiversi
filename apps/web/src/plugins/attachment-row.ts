@@ -5,7 +5,7 @@ import { isPublished, type DraftFile, type WorkbenchController, type SessionView
 import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 
-export function attachmentThumbnail(doc: Document, url: string, name: string) {
+export function attachmentThumbnail(doc: Document, url: string | undefined, name: string) {
   const button = imageThumbnail(doc, url, name, "rsi-attachment-thumb");
   button.dataset.action = "open-lightbox";
   return button;
@@ -30,10 +30,28 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     return bytes < 1024 ? `${bytes} B` : `${Math.ceil(bytes / 1024)} KiB`;
   }
 
+  let deferred: IntersectionObserver | undefined;
+  function fileFor(card: Element) {
+    return card.parentElement === strip ? listed[Array.prototype.indexOf.call(strip.children, card)] : undefined;
+  }
+
+  function refreshImage(card: Element) {
+    deferred?.unobserve(card);
+    const file = fileFor(card);
+    if (!file) return;
+    const url = controller.draftImageUrl(file);
+    const image = card.querySelector("img")!;
+    if (url && image.src !== url) image.src = url;
+  }
+
+  function openThumbnail(this: HTMLButtonElement) {
+    refreshImage(this.parentElement!);
+  }
+
   function removeCard(this: HTMLButtonElement) {
-    const card = this.parentElement;
-    if (card?.parentElement !== strip) return;
-    const file = listed[Array.prototype.indexOf.call(strip.children, card)]!;
+    const card = this.parentElement!;
+    const file = fileFor(card);
+    if (!file) return;
     if (doc.activeElement === this) {
       const neighbor = card.nextElementSibling ?? card.previousElementSibling;
       (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
@@ -48,9 +66,9 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
 
   function upgradePendingCard(card: HTMLElement, file: PublishedFileRef, renamed: boolean) {
     const image = card.querySelector("img");
-    const url = controller.draftImageUrl(file);
-    if (image && url) {
-      if (image.src !== url) image.src = url;
+    const url = controller.draftImageUrl(file, "defer");
+    if (image && url !== null) {
+      if (url && image.src !== url) image.src = url;
       if (renamed) {
         image.parentElement!.title = `${file.name} (${formatSize(file.bytes)})`;
         image.alt = file.name;
@@ -75,11 +93,18 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       file.report = bytes => { progress.value = bytes; };
       progress.setAttribute("aria-label", t("composer.progress", {name:file.name}));
     }
-    const url = controller.draftImageUrl(file);
+    const url = controller.draftImageUrl(file, "defer");
     const size = formatSize(file.bytes);
-    if (url) {
+    if (url !== null) {
       const thumb = attachmentThumbnail(doc, url, file.name);
       card.classList.add("rsi-thumb-card");
+      if (!url) {
+        deferred ??= new IntersectionObserver(entries => {
+          for (const entry of entries) if (entry.isIntersecting) refreshImage(entry.target);
+        }, {root:strip});
+        deferred.observe(card);
+      }
+      thumb.addEventListener("click", openThumbnail);
       thumb.title = `${file.name} (${size})`;
       card.append(thumb);
       if (progress) card.append(progress);
@@ -150,6 +175,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       if (!isPublished(file)) file.report = undefined;
       const card = strip.children[i]!;
       if (card.contains(doc.activeElement)) focusIndex = i;
+      deferred?.unobserve(card);
       card.remove();
     }
     const next = strip.children.item(start);
@@ -203,10 +229,12 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     if (extension.contains(doc.activeElement)) promptInput.focus();
     outlet?.update();
   }
-  function releaseProgress() {
+  function dispose() {
+    deferred?.disconnect();
     for (const file of listed) if (!isPublished(file)) file.report = undefined;
+    listed = [];
   }
-  return {element, strip, localize, update, releaseProgress};
+  return {element, strip, localize, update, dispose};
 }
 
 export function installFileDrop(shell: HTMLElement, available: () => boolean,

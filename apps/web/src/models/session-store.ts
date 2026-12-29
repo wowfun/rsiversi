@@ -1881,8 +1881,8 @@ export class SessionViewController {
     this.#owner.removePendingAttachment(file,this.store.getSnapshot().draft);
   }
 
-  draftImageUrl(file: DraftFile) {
-    return this.#owner.draftImageUrl(file);
+  draftImageUrl(file: DraftFile, atCapacity?: "defer" | "evict") {
+    return this.#owner.draftImageUrl(file, atCapacity);
   }
 
   async send() {
@@ -3906,7 +3906,7 @@ export class WorkbenchController {
         previews!.set(receipt.id, local);
         return;
       } else if (this.store.getSnapshot().draft === draft) {
-        this.draftImageUrl(receipt);
+        this.draftImageUrl(receipt, "defer");
       }
     }
     if (local) URL.revokeObjectURL(local.url);
@@ -3946,7 +3946,8 @@ export class WorkbenchController {
     return this.#attachmentPreviews?.get(fileId)?.url ?? null;
   }
 
-  draftImageUrl(file: DraftFile): string | null {
+  /** null for no local image, undefined for a thumbnail waiting for visibility. */
+  draftImageUrl(file: DraftFile, atCapacity: "defer" | "evict" = "evict"): string | null | undefined {
     const published = isPublished(file);
     const key = published ? file.id : file;
     const preview = this.#attachmentPreviews?.get(key);
@@ -3958,6 +3959,7 @@ export class WorkbenchController {
     if (!source) return null;
     const previews = this.#attachmentPreviews ??= new Map();
     if (previews.size >= 64) {
+      if (atCapacity === "defer") return undefined;
       const [id, oldest] = previews.entries().next().value!;
       previews.delete(id);
       URL.revokeObjectURL(oldest.url);

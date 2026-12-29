@@ -18476,6 +18476,32 @@ async function checkDraftPreviews(context, origin) {
     assert(await side.locator(".rsi-send").isEnabled());
     await side.locator(".rsi-chip-remove").press("Enter");
     assert(await side.locator("textarea").evaluate(el => document.activeElement === el));
+
+    const uploads = Promise.withResolvers();
+    await page.route('**/api/v2/media/publish-file', async route => {
+      await uploads.promise;
+      await route.abort();
+    });
+    try {
+      await page.evaluate(svg => window.__E2E__.controller.attachFiles(
+        Array.from({length:65},(_,i) => new File([svg],i + ".svg",{type:"image/svg+xml"}))),svg);
+      const thumbs = page.locator(".rsi-attachments .rsi-attachment-thumb");
+      await thumbs.last().scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => document.querySelector('.rsi-attachments img[alt="64.svg"]')?.naturalWidth > 0);
+      await thumbs.first().press("Enter");
+      assert.equal(await page.locator(".rsi-lightbox-image").evaluate(async image => {
+        await image.decode();
+        return (await fetch(image.src)).text();
+      }),svg,"an evicted draft image opens from its source file");
+      await page.keyboard.press("Escape");
+      assert(await thumbs.first().evaluate(el => document.activeElement === el));
+    } finally {
+      await page.evaluate(() => {
+        const {controller} = window.__E2E__;
+        for (const file of controller.store.getSnapshot().draft.media.getSnapshot().files) controller.removePendingAttachment(file);
+      });
+      uploads.resolve();
+    }
   } finally { await page.close(); }
 }
 

@@ -253,7 +253,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     reading?.abort();
     statistics.release(form);
     unwatchMedia();
-    attachments.releaseProgress();
+    attachments.dispose();
     if (picker) menu.hidePopover();
     if (form.hidden) cancel.remove();
     form.remove();

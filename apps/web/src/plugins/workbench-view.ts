@@ -6457,7 +6457,7 @@ export function mountWorkbenchApp(
       stopOwner();
       unsubMedia();
       composition.dispose();
-      attachments.releaseProgress();
+      attachments.dispose();
       controller.dispose();
     },
   };
