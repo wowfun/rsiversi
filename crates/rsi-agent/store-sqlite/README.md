@@ -804,6 +804,10 @@ transaction before creating the checkpoint file.
 The collection preview seeks the existing deletion index by object hash for
 each unreferenced candidate. A pending unlink excludes the hash. A completed
 deletion of an older generation leaves a republished object eligible.
+Readers and publishers of one hash share a lease until its last holder exits.
+A collector needs the hash exclusively. The Store tracks up to 1,024 live
+hashes, reclaiming expired weak entries before adding a lease. Dispatched work
+retains its lease if its caller disappears.
 A collector checks the operation receipt in its writer transaction. A competing
 hash lease still permits replay of a completed receipt for the same target.
 GC authenticates the durable object generation and absence of references before

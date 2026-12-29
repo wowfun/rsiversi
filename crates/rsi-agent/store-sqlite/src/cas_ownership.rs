@@ -2,64 +2,35 @@
 use super::{Arc, BTreeMap, Connection, Mutex, Result, StoreError, sql_error};
 use std::sync::Weak;
 #[derive(Default)]
-pub(super) struct Ownership(Mutex<BTreeMap<String, Weak<Mutex<State>>>>);
-#[derive(Default)]
-struct State {
-    users: usize,
-    deleting: bool,
-}
+pub(super) struct Ownership(Mutex<BTreeMap<String, Weak<Lease>>>);
+
 pub(super) struct Lease {
-    state: Arc<Mutex<State>>,
     exclusive: bool,
 }
-impl Drop for Lease {
-    fn drop(&mut self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.exclusive {
-            state.deleting = false;
-        } else {
-            state.users -= 1;
-        }
-    }
-}
+
 impl Ownership {
     pub(super) fn acquire(&self, hash: &str, exclusive: bool) -> Result<Arc<Lease>> {
         let mut entries = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let gate = if let Some(gate) = entries.get(hash).and_then(Weak::upgrade) {
-            gate
-        } else {
-            entries.retain(|_, entry| entry.strong_count() != 0);
-            if entries.len() >= 1024 {
-                return Err(StoreError::ReadCapacity);
-            }
-            let gate = Arc::new(Mutex::new(State::default()));
-            entries.insert(hash.into(), Arc::downgrade(&gate));
-            gate
-        };
-        let mut state = gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.deleting || (exclusive && state.users != 0) {
+        if let Some(lease) = entries.get(hash).and_then(Weak::upgrade) {
+            return if exclusive || lease.exclusive {
+                Err(StoreError::ReadCapacity)
+            } else {
+                Ok(lease)
+            };
+        }
+        entries.retain(|_, lease| lease.strong_count() != 0);
+        if entries.len() == 1024 {
             return Err(StoreError::ReadCapacity);
         }
-        if exclusive {
-            state.deleting = true;
-        } else {
-            state.users = state.users.checked_add(1).ok_or(StoreError::ReadCapacity)?;
-        }
-        drop(state);
-        Ok(Arc::new(Lease {
-            state: gate,
-            exclusive,
-        }))
+        let lease = Arc::new(Lease { exclusive });
+        entries.insert(hash.into(), Arc::downgrade(&lease));
+        Ok(lease)
     }
 }
+
 pub(super) fn available(connection: &Connection, hash: &str) -> Result<()> {
     let deleting = connection
         .query_row(
@@ -72,4 +43,42 @@ pub(super) fn available(connection: &Connection, hash: &str) -> Result<()> {
         return Err(StoreError::ReadCapacity);
     }
     Ok(())
+}
+
+#[test]
+fn shared_lease_blocks_collection_until_its_last_holder_exits() {
+    let owners = Ownership::default();
+    let a = owners.acquire("a", false).unwrap();
+    let b = owners.acquire("a", false).unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+    drop(a);
+    assert!(matches!(
+        owners.acquire("a", true),
+        Err(StoreError::ReadCapacity)
+    ));
+    drop(b);
+    let deleting = owners.acquire("a", true).unwrap();
+    for exclusive in [false, true] {
+        assert!(matches!(
+            owners.acquire("a", exclusive),
+            Err(StoreError::ReadCapacity)
+        ));
+    }
+    drop(deleting);
+    owners.acquire("a", false).unwrap();
+}
+
+#[test]
+fn full_lease_table_admits_readers_and_reclaims_expired_hashes() {
+    let owners = Ownership::default();
+    let mut active: Vec<_> = (0..1024)
+        .map(|id| owners.acquire(&id.to_string(), false).unwrap())
+        .collect();
+    assert!(matches!(
+        owners.acquire("next", false),
+        Err(StoreError::ReadCapacity)
+    ));
+    owners.acquire("0", false).unwrap();
+    active.pop();
+    owners.acquire("next", true).unwrap();
 }
