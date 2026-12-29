@@ -44,6 +44,45 @@ function setup(call) {
   return {controller,stream,listeners,requests,signals};
 }
 
+test("a side reply settles in the reopened editor or releases the inactive draft", async t => {
+  for (const outcome of ["accepted","failed","closed"]) {
+    const pending = Promise.withResolvers();
+    const {controller,requests} = setup(op => op === "submit" ? pending.promise : undefined);
+    t.after(() => controller.dispose());
+    const open = async () => {
+      const view = controller.openSessionView("parent",child("childA"));
+      await flush();
+      return view;
+    };
+    const first = await open();
+    const {draft} = first.store.getSnapshot();
+    draft.messageModel = {deployment:"lab",model:"reasoner"};
+    first.dispose();
+    assert.equal(controller.hasUnsentDrafts(),false);
+    const sending = await open();
+    assert.ok(sending.store.getSnapshot().draft === draft);
+    draft.text = "Check the notes";
+    const result = sending.send();
+    sending.dispose();
+    assert.equal(controller.hasUnsentDrafts(),true);
+    const current = outcome === "closed" ? null : await open();
+    if (outcome === "accepted") current.setError(new Error("Newer error"));
+    const changes = [];
+    current?.store.subscribe(() => {
+      const {draft,lastError} = current.store.getSnapshot();
+      changes.push([draft.submitting,draft.text,draft.messageModel?.model,lastError]);
+    });
+    if (outcome === "failed") pending.reject(new Error("Rejected"));
+    else pending.resolve({});
+    assert.equal(await result,outcome !== "failed");
+    assert.equal(requests.filter(call => call.op === "submit").length,1);
+    if (outcome === "closed") assert.ok((await open()).store.getSnapshot().draft !== draft);
+    else assert.deepEqual(changes,outcome === "failed"
+      ? [[0,"Check the notes","reasoner","Rejected"]] : [[0,"",undefined,"Newer error"]]);
+    assert.equal(controller.hasUnsentDrafts(),outcome === "failed");
+  }
+});
+
 test("independent side views keep both cursors, live replies, approvals and uploads across main selection", async t => {
   const response = Promise.withResolvers();
   const decision = Promise.withResolvers();

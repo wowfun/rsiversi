@@ -2766,7 +2766,11 @@ form, acknowledgement and restored focus belong to that pane.
 An activation-owned subagent or a root opened beside another conversation
 supports follow-up messages. Name an independent root as a side
 conversation in the region label, prompt and model controls. Reserve
-agent wording for delegated children. The side composer offers file attachments and a
+agent wording for delegated children. A reopened side editor reflects its
+pending submission. On acceptance clear and unlock the editor. On failure
+show the error and unlock the original reply for correction or retry.
+Neither outcome waits for a transcript update. Transcript changes leave
+the draft and model controls alone. The side composer offers file attachments and a
 model override for one message. The override uses the main composer's
 grouped model list, search threshold, selected checkmark and keyboard
 navigation. It opens in a bounded popover so the message, send button and

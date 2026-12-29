@@ -9,8 +9,10 @@ The document keeps custom shortcuts in one origin-private file. It creates zero
 IndexedDB draft journals and retains no API credentials or full exported Session
 transcripts in client state. Unsent side replies belong to the target Session
 in memory, including a pending submission's retry identity. They survive
-parent and sibling switches without sharing the primary draft. Sending releases the
-reply and its model override.
+parent and sibling switches without sharing the primary draft. A one-message
+model choice stays with its side conversation even before typing. It alone
+does not trigger an unsent-work warning. Acceptance releases the reply and
+its model override, including when the pane has closed.
 
 The browser tab stores only edited answers to still-open ordinary questions
 in `sessionStorage["rsi.questions.v1/<session>"]` to survive reload. A draft

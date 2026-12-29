@@ -1874,9 +1874,7 @@ export class SessionViewController {
     const {draft} = this.store.getSnapshot();
     if (!this.writable || draft.submitting) return false;
     const {restoreText} = await this.#owner.submitPrompt(draft.text,"next_turn",this);
-    if (restoreText !== undefined) return false;
-    draft.text = "";
-    return true;
+    return restoreText === undefined;
   }
 
   setError(error:unknown) {
@@ -1972,8 +1970,8 @@ export class WorkbenchController {
   #selectionSeq = 0;
   #primary?: SessionViewController;
   #pendingStreamAttach?: { run: () => void; cancel: () => void };
-  readonly #sideViews = new Set<SessionViewController>();
-  readonly #sideDrafts = new Map<string, ComposerDraft>();
+  readonly #sideViews = new Map<string, SessionViewController>();
+  readonly #inactiveSideDrafts = new Map<string, ComposerDraft>();
   #workspacePluginRead?: AbortController;
   #workspacePluginWatch?: () => void;
   #prefillSeq = 0;
@@ -2066,7 +2064,7 @@ export class WorkbenchController {
       mountedWorkspacePlugins: connected ? s.mountedWorkspacePlugins : [],
     }));
     if (!connected) {
-      for (const side of this.#sideViews) side.disconnect();
+      for (const side of this.#sideViews.values()) side.disconnect();
       this.#recentRead?.abort();
       this.#ownerRead?.abort();
       this.#ownerRead = undefined;
@@ -2086,7 +2084,7 @@ export class WorkbenchController {
       this.#watchWorkspacePlugins();
       if (reconnect) {
         void this.#loadCatalogs();
-        for (const side of this.#sideViews) void side.refresh();
+        for (const side of this.#sideViews.values()) void side.refresh();
       }
       if (reconnect && activeSessionId) {
         void this.#attachSession(activeSessionId);
@@ -2708,7 +2706,8 @@ export class WorkbenchController {
 
   hasUnsentDrafts(): boolean {
     if (this.store.getSnapshot().draft.hasUnsentWork) return true;
-    for (const draft of this.#sideDrafts.values()) if (draft.hasUnsentWork) return true;
+    for (const view of this.#sideViews.values()) if (view.store.getSnapshot().draft.hasUnsentWork) return true;
+    for (const draft of this.#inactiveSideDrafts.values()) if (draft.hasUnsentWork) return true;
     for (const draft of this.#inactiveComposers.values()) if (draft.hasUnsentWork) return true;
     return false;
   }
@@ -2849,7 +2848,7 @@ export class WorkbenchController {
         }
         if (this.#sideViews.size) {
           missing ??= new Set();
-          for (const view of this.#sideViews) missing.add(view.archiveRoot);
+          for (const view of this.#sideViews.values()) missing.add(view.archiveRoot);
           for (const entry of entries) missing.delete(entry.session);
         }
         if (missing?.size) {
@@ -2897,7 +2896,7 @@ export class WorkbenchController {
         lastError: unavailable ? t("nav.conversationUnavailable") : s.lastError,
         activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ??
           offPage?.get(s.activeSessionId) ?? s.activeSummary : undefined}));
-      for (const view of this.#sideViews) {
+      for (const view of this.#sideViews.values()) {
         const id = view.archiveRoot;
         view.updateArchive(rows.get(id) ?? offPage?.get(id));
       }
@@ -3606,6 +3605,14 @@ export class WorkbenchController {
       return {restoreText:text};
     } finally {
       draft.submitting--;
+      if (side) {
+        // The pane can be closed and reopened while the Host processes this reply.
+        const current = this.#sideViews.get(side.targetSessionId);
+        if (current) current.store.setState(s => ({
+          ...s, lastError:draft.error ?? (s.lastError === snap.lastError ? null : s.lastError),
+        }));
+        else if (!draft.retained) this.#inactiveSideDrafts.delete(side.targetSessionId);
+      }
     }
   }
 
@@ -3708,6 +3715,7 @@ export class WorkbenchController {
       if (attachments.length) this.#retainSubmittedPreviews(attachments);
       draft.messageModel = null;
       if (side) {
+        draft.text = "";
         if (reload && selected()) await side.refresh();
         return true;
       }
@@ -3735,8 +3743,8 @@ export class WorkbenchController {
 
   openSessionView(parentSessionId: string | undefined, target: string | Subagent, onUnavailable?: (id:string) => void) {
     const id = typeof target === "string" ? target : target.sessionId;
-    const draft = this.#sideDrafts.get(id) ?? new ComposerDraft();
-    this.#sideDrafts.set(id, draft);
+    const draft = this.#inactiveSideDrafts.get(id) ?? new ComposerDraft();
+    this.#inactiveSideDrafts.delete(id);
     const store = createStore<SessionViewState>({
       activeSessionId:id, draft, queue:emptyQueue, historyLoaded:false,
       entries:[], modelRequests:[], inheritedEntries:[], earlierHistoryBefore:null, loadingEarlierHistory:false,
@@ -3744,12 +3752,12 @@ export class WorkbenchController {
     });
     const view = new SessionViewController(this, id, store, new TurnUsageWindow(), parentSessionId);
     view.onUnavailable = onUnavailable;
-    this.#sideViews.add(view);
+    this.#sideViews.set(id,view);
     const state = this.store.getSnapshot();
     if (state.activeSummary?.sessionId === view.archiveRoot) view.updateArchive(state.activeSummary);
     view.onDispose = () => {
-      this.#sideViews.delete(view);
-      if (!draft.retained) this.#sideDrafts.delete(id);
+      this.#sideViews.delete(id);
+      if (draft.retained || draft.messageModel) this.#inactiveSideDrafts.set(id,draft);
     };
     void view.refresh(typeof target === "string" ? undefined : target);
     return view;
@@ -5395,8 +5403,8 @@ export class WorkbenchController {
     this.#clearAttachmentPreviews();
     this.#stopWorkspacePlugins();
     this.#disposeSessionStreams();
-    for (const side of this.#sideViews) side.dispose();
-    this.#sideDrafts.clear();
+    for (const side of this.#sideViews.values()) side.dispose();
+    this.#inactiveSideDrafts.clear();
     this.mux.close();
   }
 }

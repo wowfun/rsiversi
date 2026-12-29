@@ -25087,17 +25087,42 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await trigger.click();
     assert.equal(await editor.getByRole("option",{selected:true}).count(),0);
     await options.last().click();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const mux = env.controller.mux;
+      const call = mux.call.bind(mux);
+      mux.call = async (path,req,...args) => {
+        if (path.includes("/session/submit/")) {
+          mux.call = call;
+          await new Promise(resolve => { env.acceptReply = resolve; });
+        }
+        return call(path,req,...args);
+      };
+    });
     await input.press("Enter");
+    await switchTo(pane,"second");
+    await switchTo(pane,"sess_child_1");
+    assert(await input.evaluate(node => node.readOnly));
+    assert.equal(await input.inputValue(),"Review the changes");
+    await page.evaluate(() => window.__E2E__.acceptReply());
+    await editor.locator("textarea:read-write").waitFor();
+    assert.equal(await input.inputValue(),"");
     const lastCall = name => page.evaluate(name=>window.__E2E__.rpcLog.findLast(c=>c.path.includes("/session/"+name+"/")).req, name);
     const submission = await lastCall("submit");
     assert.equal(submission.target, "sess_child_1");
     assert.deepEqual(submission.input.model, {deployment:"lab",model:"reasoner"});
     assert.deepEqual(submission.input.content, [{kind:"text",text:"Review the changes"}]);
-    await page.evaluate(input => {
+    const writes = await page.evaluate(input => {
       const live = [...window.__E2E__.streams.values()].find(s=>s.path.endsWith("/session/surface-observe/10/stream") && s.req.input.chat && s.req.target==="sess_child_1");
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.querySelector(".rsi-child-model-trigger"),{childList:true,subtree:true,attributes:true});
       live.handlers.onItem({source:"history",target:live.req.target,body:{kind:"fact",fact:{seq:3,body:{type:"input_message_claimed",
         turn_id:"current",source:{type:"human",message_id:input.message_id},content:input.content}}}});
+      const count = observer.takeRecords().length;
+      observer.disconnect();
+      return count;
     },submission.input);
+    assert.equal(writes,0,"a transcript update leaves the model control alone");
     await pane.getByText("Review the changes",{exact:true}).waitFor();
     assert.equal(await input.inputValue(), "");
     const stop=editor.getByRole("button",{name:locale==="en"?"Stop":"停止",exact:true});

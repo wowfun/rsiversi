@@ -137,7 +137,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   function updateSubmit() {
     const {files, uploading} = draft.media.getSnapshot();
     submit.disabled = !!view.store.getSnapshot().archivedBy || !!draft.submitting || !!uploading || !files.every(isPublished) ||
-      (!files.length && !draft.text.trim());
+      (!files.length && !/\S/.test(draft.text));
   }
   function showModel() {
     const choice = draft.messageModel ?? meter?.model;
@@ -160,8 +160,12 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
         if (picker.container.hidden) reset.focus();
       }
     }
-    cancel.hidden = !view.runningTurn;
     updateSubmit();
+  }
+  function syncCommand() {
+    if (input.readOnly !== !!draft.submitting) render();
+    const stopped = !view.runningTurn;
+    if (cancel.hidden !== stopped) cancel.hidden = stopped;
   }
   cancel.onclick = async () => {
     if (cancel.ariaDisabled === "true") return;
@@ -223,8 +227,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     event.preventDefault();
     if (submit.disabled || !form.isConnected) return;
     input.focus();
-    void view.send().finally(render);
-    render();
+    void view.send();
   };
   function takeOver(active:boolean, header:HTMLElement) {
     if (form.hidden === active) return;
@@ -240,7 +243,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   showReadings();
   syncStop();
   render();
-  return {form, input, takeOver, render, syncStop, syncArchive, refreshMeter, showReadings, pause, dispose() {
+  return {form, input, takeOver, syncCommand, syncStop, syncArchive, refreshMeter, showReadings, pause, dispose() {
     reading?.abort();
     statistics.release(form);
     unwatchMedia();
@@ -484,7 +487,8 @@ function mountHistory(
     const questionsChanged = snap.questions !== previous?.questions;
     const answering = questionsChanged && composer?.form.hidden && interactions.contains(doc.activeElement);
     if (snap.approvals !== previous?.approvals || questionsChanged) cards.render();
-    if (changed || lastError !== previous?.lastError || loadingEarlierHistory !== previous?.loadingEarlierHistory) {
+    if (historyLoaded !== previous?.historyLoaded || snap.earlierHistoryBefore !== previous?.earlierHistoryBefore ||
+        lastError !== previous?.lastError || loadingEarlierHistory !== previous?.loadingEarlierHistory) {
       earlier.hidden = snap.earlierHistoryBefore === null;
       earlier.disabled = loadingEarlierHistory;
       refresh.disabled = !historyLoaded && !lastError;
@@ -494,12 +498,13 @@ function mountHistory(
         if (!composer) {
           composer = mountComposer(doc, controller, view, thumbnail, statistics, bindArchive);
           region.append(composer.form);
-        } else composer.render();
+        }
       } else {
         composer?.dispose();
         composer = undefined;
       }
     }
+    composer?.syncCommand();
     if (composer && (snap.archivedBy !== previous?.archivedBy || historyLoaded !== previous?.historyLoaded)) {
       composer.syncArchive();
     }
