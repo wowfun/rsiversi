@@ -182,6 +182,8 @@ function options(
       input.setAttribute("aria-describedby", hint.id);
       const field = element("span", "", "rsi-plugin-control");
       field.append(input, icon(doc, "chevron-down"));
+      head.hidden = field.hidden = true;
+      section.hidden = kind === "fetch";
       box.append(field, hint);
       section.append(head, box);
       controls.append(section);
@@ -193,6 +195,7 @@ function options(
         return key === label ? fallback : label;
       }
       function write(value: string) {
+        section.hidden = head.hidden = field.hidden = false;
         const choice = choices?.find(item => item.id === value);
         missing?.remove();
         missing = undefined;
@@ -219,13 +222,13 @@ function options(
       }
       function show(list: RetrievalProviderInfo[]) {
         choices = list;
-        const current = input.value || off.value;
+        const current = input.value;
         input.replaceChildren(off, ...list.map(info => {
           const item = element("option", labelFor(info.id, info.title));
           item.value = info.id;
           return item;
         }));
-        write(current);
+        if (!field.hidden) write(current);
       }
       input.addEventListener("change", () => write(input.value));
       return {box, input, show, write};
@@ -253,7 +256,8 @@ function options(
         const row = element("div", "", "rsi-inline-row rsi-plugin-provider-error");
         row.setAttribute("role", "alert");
         const retry = button(t("pluginSettings.subagent.catalogRetry"), () => {
-          search.input.focus();
+          if (search.input.disabled) (reload.hidden ? notice : reload).focus();
+          else search.input.focus();
           void discover();
         }, "rsi-btn-ghost");
         retry.dataset.action = "retry-retrieval-providers";
@@ -323,8 +327,7 @@ function options(
 
   // Subagent child model selection section (default_model & allowed_models)
   let catalog: {groups: Map<string, ModelRefWire[]>; keys: Set<string>} | undefined;
-  let unavailableDefault: HTMLOptGroupElement | undefined;
-  let catalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
+  let savedGroup: HTMLOptGroupElement | undefined;
   let draftDefaultModel: ModelRefWire | undefined;
   let draftAllowPolicy: AllowPolicy = "inherit";
   const draftAllowedSet = new Map<string, ModelRefWire>();
@@ -427,7 +430,8 @@ function options(
   discard.dataset.action = "discard-plugin-settings";
   discard.hidden = true;
   actions.append(save, discard, reload);
-  form.append(controls, actions, notice);
+  if (isRetrieval) form.append(notice, actions, controls);
+  else form.append(controls, actions, notice);
   panel.append(form);
 
   let accepted: Configuration<Fields> | undefined;
@@ -437,41 +441,18 @@ function options(
 
   function renderDefaultModel() {
     if (!defaultModelSelect) return;
-    const selected = draftDefaultModel ? modelRouteKey(draftDefaultModel) : "";
-    unavailableDefault?.remove();
-    unavailableDefault = undefined;
-    if (draftDefaultModel && !catalog?.keys.has(selected)) {
-      unavailableDefault = doc.createElement("optgroup");
-      unavailableDefault.label = t("pluginSettings.subagent.unavailableGroup");
-      const opt = modelOption(doc, draftDefaultModel);
-      opt.textContent = `${selected} (${t("pluginSettings.unavailableBadge")})`;
-      unavailableDefault.append(opt);
-      defaultModelSelect.append(unavailableDefault);
+    const saved = savedDefault();
+    savedGroup?.remove();
+    savedGroup = undefined;
+    if (saved && !catalog?.keys.has(modelRouteKey(saved))) {
+      savedGroup = doc.createElement("optgroup");
+      savedGroup.label = t("pluginSettings.subagent.savedGroup");
+      const opt = modelOption(doc, saved);
+      if (catalog) opt.textContent = `${opt.value} (${t("pluginSettings.unavailableBadge")})`;
+      savedGroup.append(opt);
+      defaultModelSelect.append(savedGroup);
     }
-    defaultModelSelect.value = selected;
-  }
-
-  function renderCatalog() {
-    if (!catalogFeedback) return;
-    renderDefaultModel();
-    renderAllowlist();
-    catalogFeedback.replaceChildren();
-    if (catalogStatus === "loading") {
-      const msg = element("p", t("pluginSettings.subagent.catalogLoading"), "rsi-muted-note");
-      msg.setAttribute("role", "status");
-      catalogFeedback.append(msg);
-    } else if (catalogStatus === "error") {
-      const row = element("div", "", "rsi-inline-row");
-      row.setAttribute("role", "alert");
-      const msg = element("span", t("pluginSettings.subagent.catalogFailed"), "rsi-muted-note");
-      const retryBtn = button(t("pluginSettings.subagent.catalogRetry"), () => {
-        defaultModelSelect?.focus();
-        void loadSubagentCatalog();
-      }, "rsi-btn-ghost");
-      retryBtn.dataset.action = "retry-subagent-models";
-      row.append(msg, retryBtn);
-      catalogFeedback.append(row);
-    }
+    defaultModelSelect.value = draftDefaultModel ? modelRouteKey(draftDefaultModel) : "";
   }
 
   function renderAllowlist() {
@@ -486,12 +467,11 @@ function options(
     allowlistBox.hidden = !showList;
     if (showList) {
       allowlistBox.replaceChildren(element("legend", t("pluginSettings.subagent.allowedModels")));
-      const unavailable: ModelRefWire[] = [];
-      for (const [key, route] of draftAllowedSet) {
-        if (!catalog?.keys.has(key)) unavailable.push(route);
-      }
-      if (!catalog?.groups.size && unavailable.length === 0) {
-        if (catalogStatus === "ready") {
+      const unlisted = Array.isArray(saved)
+        ? saved.filter((route): route is ModelRefWire => isModelRef(route) && !catalog?.keys.has(modelRouteKey(route)))
+        : [];
+      if (!catalog?.groups.size && unlisted.length === 0) {
+        if (catalog) {
           allowlistBox.append(element("p", t("pluginSettings.subagent.catalogEmpty"), "rsi-muted-note"));
         }
       } else {
@@ -515,7 +495,7 @@ function options(
           allowlistBox!.append(groupEl);
         };
         for (const [deployment, routes] of catalog?.groups ?? []) addGroup(deployment, routes, false);
-        if (unavailable.length > 0) addGroup(t("pluginSettings.subagent.unavailableGroup"), unavailable, true);
+        if (unlisted.length > 0) addGroup(t("pluginSettings.subagent.savedGroup"), unlisted, !!catalog);
       }
     } else {
       allowlistBox.replaceChildren();
@@ -523,9 +503,10 @@ function options(
   }
 
   async function loadSubagentCatalog() {
-    if (!defaultModelSelect) return;
-    catalogStatus = "loading";
-    renderCatalog();
+    if (!defaultModelSelect || !catalogFeedback) return;
+    const loading = element("p", t("pluginSettings.subagent.catalogLoading"), "rsi-muted-note");
+    loading.setAttribute("role", "status");
+    catalogFeedback.replaceChildren(loading);
     try {
       await setup.ensureConfiguredModels(signal);
       if (signal.aborted) return;
@@ -547,12 +528,25 @@ function options(
         defaultModelSelect.append(group);
       }
       catalog = {groups, keys};
-      catalogStatus = "ready";
     } catch {
       if (signal.aborted) return;
-      catalogStatus = "error";
+      const row = element("div", "", "rsi-inline-row");
+      row.setAttribute("role", "alert");
+      const msg = element("span", t("pluginSettings.subagent.catalogFailed"), "rsi-muted-note");
+      const retryBtn = button(t("pluginSettings.subagent.catalogRetry"), () => {
+        defaultModelSelect?.focus();
+        void loadSubagentCatalog();
+      }, "rsi-btn-ghost");
+      retryBtn.dataset.action = "retry-subagent-models";
+      row.append(msg, retryBtn);
+      catalogFeedback.replaceChildren(row);
+      return;
     }
-    renderCatalog();
+    catalogFeedback.replaceChildren();
+    if (accepted) {
+      renderDefaultModel();
+      renderAllowlist();
+    }
   }
 
   function savedDefault() {
@@ -643,6 +637,7 @@ function options(
   }
 
   function show(snapshot: Configuration<Fields>) {
+    if (!accepted && isRetrieval) form.append(actions, notice);
     accepted = snapshot;
     for (const input of inputs) {
       writeScalar(input, snapshot.value[input.name]);

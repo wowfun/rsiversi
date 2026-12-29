@@ -3860,8 +3860,12 @@ choice, including unavailable routes. Editing a numeric limit leaves the
 model list alone. Saving the limits or default model keeps the existing
 checkboxes when the Host returns the same choices. Changing the policy or saving
 keeps the loaded default model options in place. Retired checkboxes cannot change the
-current selection. Retrying a failed catalog read returns focus to the default
-model selector and keeps unsaved choices. Selected requires a nonempty list.
+current selection. While discovery is pending or failed, identify saved
+routes without declaring them unavailable. Only a successful catalog can
+establish that a route is missing. Retrying discovery returns focus to the
+default model selector and keeps unsaved choices. Until Save, the user can
+reselect a saved default or unchecked route even after a retry or switching
+away from Selected and back. Selected requires a nonempty list.
 If the Host declares
 a maximum, exceeding it keeps the choices visible and explains how many may
 be saved. Clearing either choice resets its field so unused optional keys
@@ -3871,7 +3875,12 @@ Web search and fetch presents two provider sections (`Web search provider` and
 (`web_search` and `web_fetch`) and read `retrieval/providers/2` dynamically
 (with an explicit Retry control on failure) to display the Host's active Search
 and Fetch provider descriptions. The available choices follow the
-[retrieval owner](../../../crates/rsi-retrieval/README.md). Each capability
+[retrieval owner](../../../crates/rsi-retrieval/README.md).
+Show the settings read status and any Reload action before the key
+controls until settings arrive. Keep key management available independently.
+Display provider selections and their hints only after the Host supplies
+the settings. A provider list alone cannot establish that a tool is off.
+Each capability
 selects one of its published providers or Disabled. Publish both lists
 together after checking bounded labels and distinct provider IDs within
 each list. An invalid list leaves both selections intact and offers Retry.

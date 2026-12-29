@@ -755,7 +755,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "pluginSettings.subagent.allowedModels": "Models agents may choose",
     "pluginSettings.subagent.allowlistRequired": "Select at least one model before saving.",
     "pluginSettings.subagent.allowlistLimit": "Choose fewer models. This host allows up to {limit}.",
-    "pluginSettings.subagent.unavailableGroup": "Saved but currently unavailable",
+    "pluginSettings.subagent.savedGroup": "Saved models",
     "pluginSettings.unavailableBadge": "Currently unavailable",
     "pluginSettings.subagent.catalogLoading": "Loading models…",
     "pluginSettings.subagent.catalogFailed": "Models could not be loaded.",

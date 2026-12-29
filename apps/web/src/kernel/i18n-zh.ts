@@ -750,7 +750,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "pluginSettings.subagent.allowedModels": "Agent 可选择的模型",
     "pluginSettings.subagent.allowlistRequired": "保存前请至少选择一个模型。",
     "pluginSettings.subagent.allowlistLimit": "最多可选择 {limit} 个模型。请减少选择后再保存。",
-    "pluginSettings.subagent.unavailableGroup": "已保存但当前不可用",
+    "pluginSettings.subagent.savedGroup": "已保存的模型",
     "pluginSettings.unavailableBadge": "当前不可用",
     "pluginSettings.subagent.catalogLoading": "正在加载模型…",
     "pluginSettings.subagent.catalogFailed": "无法加载模型。",

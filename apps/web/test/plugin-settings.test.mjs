@@ -558,7 +558,7 @@ test("Subagent shares startup reads and only cancels a first catalog it started"
   }
 });
 
-test("unavailable Subagent routes stay distinct on catalog failure and reconcile on retry", async () => {
+test("Subagent keeps saved routes reversible while a missing catalog is retried", async () => {
   setLocale("en");
   const doc = makeDoc();
   const saved = {deployment:"lab/vendor", model:"chat"};
@@ -581,7 +581,17 @@ test("unavailable Subagent routes stay distinct on catalog failure and reconcile
   await flush();
   const select = host.find(el => el.name === "default_model");
   assert.equal(select.value,"lab/vendor / chat");
-  assert.match(select.selectedOptions[0].textContent,/lab\/vendor \/ chat \(Currently unavailable\)/);
+  assert.equal(select.selectedOptions[0].textContent,"lab/vendor / chat");
+  assert(!host.find(el => el.textContent.includes("Currently unavailable")));
+  const otherRoute = () => host.find(el => el.dataset.subagentModel === "lab / vendor/chat");
+  otherRoute().checked = false;
+  otherRoute().dispatchEvent({type:"change"});
+  const policy = host.find(el => el.name === "allowed_models_mode");
+  for (const mode of ["inherit","allowlist"]) {
+    policy.value = mode;
+    policy.dispatchEvent({type:"change"});
+  }
+  assert.equal(otherRoute().checked,false);
   const retry = host.find(el => el.dataset.action === "retry-subagent-models");
   retry.focus();
   retry.click();
@@ -592,8 +602,43 @@ test("unavailable Subagent routes stay distinct on catalog failure and reconcile
   assert.equal(select.selectedOptions.length,1);
   assert.equal(select.selectedOptions[0].textContent,"lab/vendor / chat");
   assert.equal(host.find(el => el.dataset.subagentModel === "lab/vendor / chat").checked,false);
-  assert.equal(host.find(el => el.dataset.subagentModel === "lab / vendor/chat").checked,true);
+  assert.equal(otherRoute().checked,false);
+  assert(host.find(el => el.textContent === "Currently unavailable"));
+  otherRoute().checked = true;
+  otherRoute().dispatchEvent({type:"change"});
   assert.equal(host.find(el => el.type === "submit").disabled,true);
+  view.dispose();
+});
+
+test("web provider discovery does not imply Off while the settings read fails", async () => {
+  setLocale("en");
+  const host = makeDoc().body;
+  let reads = 0;
+  const mux = {async call(path) {
+    if (path.endsWith("/retrieval/providers/2/read")) return {
+      search:[{id:"exa",title:"Exa",description:"Search",credential:"exa"}],fetch:[],
+    };
+    if (path.endsWith("/settings/describe/3/read")) {
+      if (!reads++) throw Error("offline");
+      return {namespace:"rsi.retrieval",version:{scope_id:"s",revision:1},writable:true,
+        value:{web_search:"exa",web_fetch:"disabled"},overridden:[]};
+    }
+    throw Error(path);
+  }};
+  const view = mountPluginSettings(host,"search",{mux},new SlotRegistry());
+  await flush();
+  const key = host.find(el => el.tagName === "SUMMARY");
+  const search = host.find(el => el.name === "web_search");
+  const hint = host.find(el => el.id === search.getAttribute("aria-describedby"));
+  assert(key && search.disabled);
+  assert.equal(hint.textContent,"");
+  const reload = host.find(el => el.textContent === "Reload");
+  reload.focus();
+  reload.click();
+  await flush();
+  assert.equal(search.value,"exa");
+  assert.match(hint.textContent,/send queries to Exa/);
+  assert(key.isConnected && host.ownerDocument.activeElement === search);
   view.dispose();
 });
 
