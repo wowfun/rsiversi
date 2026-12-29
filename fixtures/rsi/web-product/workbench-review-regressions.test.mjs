@@ -13309,7 +13309,7 @@ async function checkInspectorGuide(context, origin, locale) {
           host.append(b);
         }
       });
-      env.install(".entry","files",locale==="en"?"Browse workspace files":"浏览工作区文件");
+      env.removeEntry=env.install(".entry","files",locale==="en"?"Browse workspace files":"浏览工作区文件");
       env.install(".actions",undefined,locale==="en"?"Dismiss":"收起");
     },locale);
     const choice=part=>start.locator('[data-guide="'+part+'"]');
@@ -13354,8 +13354,21 @@ async function checkInspectorGuide(context, origin, locale) {
     await inspector.locator('[data-close-dock-tab="tasks"]').click();
     await inspector.waitFor({state:"hidden"});
     await opener.click();
+    await page.setViewportSize({width:1440,height:900});
+    await page.waitForFunction(()=>!window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    await page.evaluate(()=>{
+      const {dock}=window.__E2E__.app;
+      dock.selectRightTab({kind:"builtin",tab:"tasks"});
+      dock.openInSplit({kind:"builtin",tab:"guide"});
+    });
+    await choice("main").focus();
     await page.evaluate(()=>window.__E2E__.remove());
     await choice(".entry").waitFor();
+    assert(await page.locator("#rsi-inspector-secondary-selected").evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>window.__E2E__.app.dock.floatTab({kind:"builtin",tab:"guide"}));
+    await choice(".entry").focus();
+    await page.evaluate(()=>window.__E2E__.removeEntry());
+    assert(await page.locator('[data-dock-action="dock"]').evaluate(el=>el===document.activeElement));
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     assert.equal(await page.evaluate(()=>window.__E2E__.guide.filter(ctx=>ctx.isActionValid()).length),0);
     console.info("inspector guide",JSON.stringify({hidden,height,choices:identifiers.length}));
@@ -13427,6 +13440,7 @@ async function checkDraftShellChooser(context, origin, locale) {
     await page.waitForFunction(() => window.__E2E__.controller.activeTerminalKey);
     assert.deepEqual(await counts(), ["Pick up here",1,1,["zsh"]]);
     await page.locator('[data-dock-action="add-tab"]').click();
+    assert(await page.locator("#rsi-inspector-selected").evaluate(el=>el===document.activeElement));
     await picker.click();
     assert.equal(await current.textContent(),"Zsh");
     assert.deepEqual(await counts(), ["Pick up here",1,1,["zsh"]]);
@@ -14209,6 +14223,16 @@ async function checkInspectorBodies(context, origin, locale) {
     assert(await editor.evaluate(el=>el.isConnected && el.checkVisibility()));
     assert(await peer.getByRole("button",{name:"notes.txt",exact:true}).evaluate(el=>document.activeElement===el));
     await editor.dispose();
+
+    await page.evaluate(()=>{
+      const env=window.__E2E__, {dock}=env.app;
+      env.renderTab("guide");
+      dock.openInSplit({kind:"builtin",tab:"guide"});
+      dock.floatTab({kind:"builtin",tab:"guide"});
+    });
+    await page.locator('.is-floating [data-native-tab="guide"]').press("Enter");
+    await page.locator(".is-floating .rsi-inspector-start").waitFor();
+    assert(await page.locator('[data-dock-action="dock"]').evaluate(el=>el===document.activeElement));
   } finally { await page.close(); }
 }
 
@@ -14395,6 +14419,7 @@ async function checkInspectorPeers(context, origin, locale) {
     const add=page.locator(".rsi-dock-secondary-header [data-dock-action=add-tab]");
     const start=page.locator("#rsi-inspector-secondary.rsi-inspector-start");
     await add.press("Enter");
+    assert(await page.locator("#rsi-inspector-secondary-selected").evaluate(el=>el===document.activeElement));
     await start.locator("[data-guide=browser]").press("Enter");
     const address=page.locator("#rsi-inspector-secondary .rsi-browser-address");
     await address.waitFor();

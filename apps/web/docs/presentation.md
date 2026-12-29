@@ -138,9 +138,9 @@ two inactive tabs. The tab's `aria-selected` state drives its fill and
 text immediately. A tab without a close action keeps its quiet appearance.
 The close button becomes visible and clickable together on selection,
 hover or keyboard focus. A hidden close button cannot intercept selection.
-Only overflowing labels show an ellipsis. The New tab (`+`) control appears while the pane
-holds no Start tab, beside Split, Fullscreen and Collapse. Start has no
-Close or Float action when it is the only docked tab. Count both panes
+Only overflowing labels show an ellipsis. When the dock has no Start tab,
+each pane offers New tab (`+`). Activating it opens and focuses Start in
+that pane. Start has no Close or Float action when it is the only docked tab. Count both panes
 and exclude floating panels. Closing the sole non-Start
 tab closes it and collapses the dock so the next expansion opens freshly on
 Start. Left, Right, Home and End move focus between tabs. Enter or Space
@@ -208,7 +208,8 @@ pane and its directory observation stay in place. A custom tab label
 retains the complete accessible name and tooltip. Navigating a Browser tab
 keeps focus and labels on other tabs intact. A custom body can hand
 control back to the selected tab's native view. If replacement removes
-the focused control, focus returns to the selected tab. Standard action
+the focused control in a panel or its Start page, return focus to the tab
+in that pane. In a floating panel, focus its Dock button. Standard action
 buttons in the replacement have a 44 pixel minimum on touch devices.
 
 Dock tabs keep the selected title visible through resize, reordering, undo

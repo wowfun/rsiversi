@@ -109,6 +109,7 @@ type TabRow = {
 export interface InspectorStartOptions {
   readonly entryMenu?: EntryMenu;
   readonly host: HTMLElement;
+  readonly focusOnRemoval: () => void;
   readonly plugins: ReadonlyMap<string, RegisteredSlotContribution>;
   readonly handles?: InstalledWorkbenchComposition["handles"];
   readonly select: (tab: RightDockTab) => void;
@@ -327,9 +328,7 @@ export function mountInspectorStart(options: InspectorStartOptions) {
       if (valid()) dismiss?.();
     },
   });
-  const focusOnRemoval = () => {
-    doc.getElementById("rsi-inspector-selected")?.focus();
-  };
+  const {focusOnRemoval} = options;
   const wrapper = doc.createElement("div");
   wrapper.className = "rsi-guide-slot-host";
   host.append(wrapper);

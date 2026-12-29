@@ -4346,9 +4346,13 @@ export function mountWorkbenchApp(
     dockTabs = undefined;
   }
 
+  function selectedTab(split = false) {
+    return doc.getElementById(split ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected");
+  }
+
   function revealSelectedTab() {
     if (dock.store.getSnapshot().openTabs.length < 2) return;
-    const selected = doc.getElementById("rsi-inspector-selected");
+    const selected = selectedTab();
     if (selected?.tabIndex === 0) selected.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
@@ -4364,8 +4368,8 @@ export function mountWorkbenchApp(
     const reviewStarted = !(peer && isGuideTab(peer)) && prepareReviewOpen(tab, true);
     dock.selectRightTab(tab, options);
     const {rightTab,secondaryTab} = dock.store.getSnapshot();
-    const inSplit = secondaryTab && rightDockTabEquals(secondaryTab,tab);
-    if (keyboard) doc.getElementById(inSplit ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected")?.focus();
+    const inSplit = !!secondaryTab && rightDockTabEquals(secondaryTab,tab);
+    if (keyboard) selectedTab(inSplit)?.focus();
     if (!reviewStarted && !inSplit) activateInspectorTab(rightTab, true);
   }
 
@@ -4537,8 +4541,9 @@ export function mountWorkbenchApp(
       pinGuide: dock.pinGuide, splitWith:dock.openInSplit, drag:dragDockTab,
     });
     const addTabBtn = iconButton("add", t("dock.addTab"), () => {
-      if (secondary) dock.openInSplit({kind:"builtin",tab:"guide"});
-      else selectInspectorTab({kind:"builtin",tab:"guide"},false);
+      const open = secondary ? dock.openInSplit : dock.selectRightTab;
+      open({kind:"builtin",tab:"guide"});
+      selectedTab(secondary)?.focus();
     });
     addTabBtn.className = "rsi-dock-add";
     addTabBtn.dataset.dockAction = "add-tab";
@@ -4697,7 +4702,6 @@ export function mountWorkbenchApp(
     const name = path.slice(path.lastIndexOf("/") + 1);
     const current = () => session === controller.store.getSnapshot().activeSessionId;
     const inSplit = () => !!content.closest(".rsi-dock-secondary");
-    const selectedTab = (split: boolean) => doc.getElementById(split ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected");
     function preview() {
       if (!actions.isConnected || !current()) return;
       const split = inSplit();
@@ -5066,6 +5070,12 @@ export function mountWorkbenchApp(
     dispose():void;
   }
 
+  function focusInspectorHeader(host:InspectorHost) {
+    const label = host.content?.getAttribute("aria-labelledby");
+    const control = label ? doc.getElementById(label) : host.floating?.querySelector<HTMLElement>('[data-dock-action="dock"]');
+    control?.focus();
+  }
+
   function createInspectorHost(tab:RightDockTab):InspectorHost {
     const element = doc.createElement("div");
     element.className = "rsi-dock-host";
@@ -5108,7 +5118,7 @@ export function mountWorkbenchApp(
         host.setVisible(!element.hidden);
         if (!layer && !element.hidden) activateInspectorTab(tab,false);
       }
-      if (restore) doc.getElementById(layout.secondaryTab === tab ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected")?.focus();
+      if (restore) focusInspectorHeader(host);
     }
     if (!owner || nativeRequest) present(null);
     else {
@@ -5326,6 +5336,7 @@ export function mountWorkbenchApp(
         ...mountInspectorStart({
           entryMenu: pluginMenu,
           host: content,
+          focusOnRemoval: () => focusInspectorHeader(entryHost),
           plugins: pluginTabs,
           handles: state.activeSessionId ? composition.handles : undefined,
           select: tab => selectInspectorTab(tab, true, { replaceGuide: true }),
@@ -5980,7 +5991,7 @@ export function mountWorkbenchApp(
             }
             dock.closeTab(tab);
             if (doc.activeElement === doc.body) {
-              if (dock.store.getSnapshot().rightOpen) doc.getElementById("rsi-inspector-selected")?.focus();
+              if (dock.store.getSnapshot().rightOpen) selectedTab()?.focus();
               else focusInspectorOpener();
             }
           },
