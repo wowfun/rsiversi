@@ -25090,6 +25090,52 @@ async function checkNarrowSideSplit(page, primary, locale) {
     source.closest(".rsi-child-history").scrollWidth <= source.closest(".rsi-child-history").clientWidth+1),
     "side notice labels fit without clipping their source");
   if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-start-"+locale+".png")});
+  const controlErrors = target => target.evaluate(pane => {
+    const {left,right} = pane.getBoundingClientRect();
+    const min = matchMedia("(pointer:coarse)").matches ? 44 : 24;
+    const errors = [];
+    const nodes = pane.querySelectorAll(".rsi-child-plus,.rsi-child-model-trigger,.rsi-send,[data-composer-stat] button,.rsi-file-card button");
+    if(nodes.length < 4) errors.push("missing composer controls");
+    for (const node of nodes) {
+      const r = node.getBoundingClientRect();
+      if(r.left < left || r.right > right || r.width < min || r.height < min ||
+          ![r.left+2,r.left+r.width/2,r.right-2].every(x => node.contains(document.elementFromPoint(x,r.top+r.height/2)))) {
+        errors.push([node.className,r.toJSON()]);
+      }
+    }
+    return errors;
+  });
+  const release = Promise.withResolvers();
+  await page.route("**/api/v2/media/publish-file",async route => {
+    await release.promise;
+    await route.fulfill({status:503});
+  },{times:1});
+  const card = primary.locator(".rsi-file-card");
+  const model = primary.locator(".rsi-child-model-trigger");
+  assert(await model.locator('[data-icon="models"]').isVisible());
+  assert(await primary.getByRole("button",{name:await model.textContent(),exact:true}).isVisible());
+  try {
+    await primary.locator('.rsi-child-composer input[type="file"]').setInputFiles({
+      name:"map.svg",mimeType:"image/svg+xml",buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+    });
+    await card.locator("progress").waitFor();
+    assert.equal(await width(card.locator(".rsi-attachment-thumb")),64);
+    assert.deepEqual(await controlErrors(primary),[], "minimum split keeps preview and Remove reachable");
+    await page.setViewportSize({width:1440,height:320});
+    const send = primary.locator(".rsi-send");
+    await send.scrollIntoViewIfNeeded();
+    assert(await send.evaluate(button => {
+      const pane = button.closest(".rsi-child-chat");
+      const {left,top,width,height} = button.getBoundingClientRect();
+      return (pane.scrollHeight <= pane.clientHeight || getComputedStyle(pane).overflowY === "auto") &&
+        button.contains(document.elementFromPoint(left+width/2,top+height/2));
+    }),"a short split scrolls to the side composer actions");
+    await page.setViewportSize({width:1440,height:900});
+  } finally { release.resolve(); }
+  await card.locator(".rsi-upload-retry").waitFor();
+  assert(await width(card.locator("bdi")) > 40);
+  assert.deepEqual(await controlErrors(primary),[], "minimum split keeps Retry and Remove reachable");
+  await card.locator(".rsi-chip-remove").press("Enter");
   await handle.click();
   assert.equal(await preferred(),.2,"pressing the handle without moving preserves its preferred split");
   await handle.press("ArrowRight");
@@ -25105,22 +25151,7 @@ async function checkNarrowSideSplit(page, primary, locale) {
   await stats.waitFor();
   assert.equal(await stats.evaluate(el => getComputedStyle(el).fontSize), "17px",
     "readings follow the chosen conversation text size");
-  const controls = await secondary.evaluate(pane => {
-    const {left,right} = pane.getBoundingClientRect();
-    const min = matchMedia("(pointer:coarse)").matches ? 44 : 24;
-    const errors = [];
-    const nodes = pane.querySelectorAll(".rsi-child-plus,.rsi-child-model-trigger,.rsi-send,[data-composer-stat] button");
-    if(nodes.length < 4) errors.push("missing composer controls");
-    for (const node of nodes) {
-      const r = node.getBoundingClientRect();
-      if(r.left < left || r.right > right || r.width < min || r.height < min ||
-          ![r.left+2,r.left+r.width/2,r.right-2].every(x => node.contains(document.elementFromPoint(x,r.top+r.height/2)))) {
-        errors.push([node.className,r.toJSON()]);
-      }
-    }
-    return errors;
-  });
-  assert.deepEqual(controls,[]);
+  assert.deepEqual(await controlErrors(secondary),[]);
   if(await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) {
     const reply = secondary.locator(".rsi-entry-assistant").last();
     await reply.locator(".rsi-entry-actions").scrollIntoViewIfNeeded();

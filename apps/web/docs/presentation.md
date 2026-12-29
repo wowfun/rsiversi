@@ -2266,10 +2266,14 @@ Pending files share a single horizontally scrollable row in pick order,
 including when uploads finish out of order. Selecting a file creates its
 card immediately. During upload a progress bar shows bytes transferred when
 available. The upload status sits beside the row, clear of the model and
-permission controls. Send waits for every receipt. A failed upload stays in place
-with Retry and Remove. A refused file explains the reason and can be removed.
-Removing a pending occurrence cancels that transfer. The row cannot push
-the prompt and Send out of view. A vertical mouse wheel also moves through
+permission controls. In a narrow side chat, keep progress visible and
+announce the status to assistive technology. Keep the thumbnail and Remove
+clear of the split separator. When space runs short, put Remove below the
+image and Retry and Remove below an upload error. Send waits for every
+receipt. A failed upload stays in place with Retry and Remove. A refused
+file explains the reason and can be removed. Removing a pending occurrence
+cancels that transfer. In the main composer the row keeps the prompt and
+Send in view. A vertical mouse wheel also moves through
 overflowing files. Appending a file reveals it unless a file control has focus.
 Pending images use local 64 by 64 pixel previews from selection onward.
 Show progress on the thumbnail and keep the preview and its separate
@@ -2915,7 +2919,9 @@ navigation. It opens in a bounded popover so the message, send button and
 conversation stay in place. A pending override remains visible and clearable
 even if the catalog becomes empty. Without an override the button shows
 the side Session’s current model when available, and otherwise identifies
-whose model will be used. Its footer offers the same activity,
+whose model will be used. In a narrow split, the Models icon replaces a
+label that cannot fit. The accessible name still identifies the model
+and the tooltip keeps the complete route or default. The footer offers the same activity,
 usage and context breakdowns when the Host supplies complete readings.
 Each pane owns its controls and dismissal focus. Hiding it closes both
 Session and Turn breakdowns. A delayed footer reading leaves an open Turn
@@ -2932,7 +2938,8 @@ Narrow split panes give up empty transcript gutters before wrapping
 messages, notifications and actions. In a narrow side conversation
 the source of a context record can continue below its label. Keep
 both readable. Wrap the side composer controls and footer readings
-as needed to keep every action reachable.
+as needed to keep every action reachable. If their minimum heights and
+the draft exceed the available space, the side chat scrolls vertically.
 Interaction cards belong to their displayed
 conversation. Show timing and token counts only when supplied by the Host.
 In Detailed mode the final reply of a complete side Turn opens the same token

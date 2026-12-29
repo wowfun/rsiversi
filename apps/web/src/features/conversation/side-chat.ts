@@ -75,7 +75,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   const model = action(doc, "");
   model.classList.add("rsi-child-model-trigger");
   const modelText = doc.createElement("span");
-  model.append(modelText, icon(doc, "chevron-down"));
+  model.append(icon(doc, "models"), modelText, icon(doc, "chevron-down"));
   model.setAttribute("aria-expanded", "false");
   const menu = doc.createElement("div");
   menu.className = "rsi-model-menu rsi-child-model-menu";

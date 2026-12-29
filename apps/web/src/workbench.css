@@ -3177,6 +3177,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   height: 100%;
   min-height: 0;
   padding: 0;
+  overflow-y: auto;
   overflow-wrap: anywhere;
 }
 .rsi-child-chat > .rsi-child-history {
@@ -3238,7 +3239,8 @@ small.rsi-turn-trigger-head { cursor: default; }
 .rsi-child-live { white-space: pre-wrap; }
 .rsi-child-composer-card:focus-within { --rsi-elevation-stroke-color: var(--rsi-border-l4); }
 .rsi-child-composer-card:has(textarea:focus-visible:not([data-rsi-pointer-focus])) { outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring); }
-.rsi-child-composer-card .rsi-attachments { padding-inline: 12px; }
+/* Reserve 64px for the thumbnail and 44px for Remove before adding gutters. */
+.rsi-child-composer-card .rsi-attachments { padding-inline: clamp(0px, 50% - 54px, 12px); }
 .rsi-child-composer textarea:is(:focus, :focus-visible) { outline: none; }
 .rsi-child-composer textarea {
   display: block;
@@ -3286,6 +3288,7 @@ small.rsi-turn-trigger-head { cursor: default; }
 }
 .rsi-child-model-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsi-child-model-trigger .rsi-icon { flex: none; width: 12px; height: 12px; color: var(--rsi-text-tertiary); }
+.rsi-child-model-trigger [data-icon="models"] { display: none; width: 16px; height: 16px; }
 .rsi-child-composer .rsi-send {
   width: 32px;
   height: 32px;
@@ -3347,7 +3350,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-composer-card:has(+ .rsi-stat-dock:not([hidden])) {
     padding-top: 0;
     gap: 0;
-    & .rsi-attachments { padding-top: 8px; }
+    & .rsi-attachments { margin-top: 8px; }
     @container reply (width >= 30ch) {
       & textarea { padding-block: 14px 6px; }
     }
@@ -3394,7 +3397,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-history .rsi-turn-trigger > .rsi-notice-source { margin-inline: 8px; }
   .rsi-child-history .rsi-child-fold-item .rsi-turn-fold > .rsi-turn-fold-toggle { height: auto; }
   .rsi-child-history .rsi-turn-fold-label { white-space: normal; }
-  .rsi-child-composer { padding-inline: 8px; }
+  .rsi-child-composer { padding-inline: clamp(4px, 50% - 54px, 8px); }
   .rsi-child-composer-bar { gap: 4px; }
 }
 @container reply (width < 30ch) {
@@ -3412,7 +3415,9 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-history .rsi-turn-trigger > .rsi-turn-trigger-head { padding-inline: 4px; gap: 4px; }
   .rsi-child-composer-card { border-radius: 16px; gap: 4px; }
   .rsi-child-composer-bar { flex-wrap: wrap; padding-inline: 4px; }
-  .rsi-child-composer-bar .rsi-child-model-trigger { flex: 1 1 52px; padding-inline: 4px; }
+  .rsi-child-composer-bar .rsi-child-model-trigger { flex: 1 1 44px; padding-inline: 4px; justify-content: center; }
+  .rsi-child-model-trigger [data-icon="models"] { display: block; }
+  .rsi-child-model-trigger > span { position: absolute; width: 1px; clip-path: inset(50%); }
   .rsi-child-composer .rsi-stat { justify-content: center; }
 }
 .rsi-child-chat ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
@@ -6330,6 +6335,23 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-file-card[data-failed] small { color: var(--rsi-danger-ink); }
 .rsi-file-card .rsi-upload-retry { color: var(--rsi-accent); }
 .rsi-file-card :is(.rsi-upload-retry, .rsi-chip-remove):hover { background: var(--rsi-surface-layer-2); }
+@container reply (width < 280px) {
+  .rsi-upload-status { position: absolute; clip-path: inset(50%); }
+}
+@container reply (width < 200px) {
+  .rsi-attachments:not(:empty) { height: auto; contain: layout style; }
+  .rsi-file-card { gap: 0; padding-inline: 6px 0; }
+  .rsi-file-card > .rsi-icon { display: none; }
+  .rsi-file-card[data-failed] { height: auto; flex-wrap: wrap; justify-content: space-around; padding: 4px; }
+  .rsi-file-card[data-failed] > span { flex-basis: 100%; }
+  .rsi-file-card[data-failed] small { white-space: normal; max-height: 3lh; }
+}
+@media (pointer: coarse) {
+  @container reply (width < 108px) {
+    .rsi-thumb-card { flex-direction: column; height: auto; margin-inline: auto; }
+    .rsi-thumb-card progress { inset-block-end: calc(44px + 5px); }
+  }
+}
 .rsi-drop-overlay {
   pointer-events: none;
   position: fixed;
