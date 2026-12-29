@@ -1924,7 +1924,8 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
 
 function triggerInput(doc) {
   const field = doc.createElement("div");
-  field.decorate = field.syncReferenceIcons = () => {};
+  field.readEdit = () => ({text:field.value});
+  field.syncReferenceIcons = () => {};
   field.selection = () => ({start:field.selectionStart,end:field.selectionEnd});
   return field;
 }
@@ -1949,10 +1950,15 @@ test("composer completes quoted directories, preserving the open quote only whil
     onEdited() {},
   });
   const key = key => composer.keyDown({ key, target: input, preventDefault() {} });
+  assert.equal(composer.refresh({text:"Read "}),undefined,"plain input does not start a suggestion task");
   for (const drill of [false, true]) {
     input.value = 'Read @"my';
     input.selectionStart = input.selectionEnd = 9;
-    await composer.refresh();
+    const edit = {text:input.value, caret:input.selection()};
+    const selection = input.selection;
+    input.selection = () => assert.fail("a committed edit already supplied the caret");
+    await composer.refresh(edit);
+    input.selection = selection;
     if (drill) {
       key("Tab");
       assert.equal(input.value, 'Read @"my docs/');

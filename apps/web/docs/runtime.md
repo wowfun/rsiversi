@@ -436,7 +436,10 @@ detail. A Session change or a different record invalidates a pending read.
 
 The editable composer projects DOM text and atomic path and skill spans
 onto draft offsets in UTF-16 code units. The original spelling supplies the
-offsets and clipboard text. A command, staged session or selected quote
+offsets and clipboard text. A committed edit shares one projection of text
+and caret across the draft, chip decorations and suggestions. Only text
+containing mention markers needs decoration. Plain edits without an active
+trigger need no suggestion task. A command, staged session or selected quote
 adds no characters to the editable body. The editor adds no durable state.
 
 While the slash or unquoted mention menu is open, the composer reads

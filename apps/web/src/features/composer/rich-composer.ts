@@ -1,4 +1,4 @@
-import {referenceIcon, type DraftInput} from "./draft-editor.ts";
+import {referenceIcon, type DraftEdit, type DraftInput} from "./draft-editor.ts";
 import {formatMention, mentionPath} from "./mentions.ts";
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
@@ -127,12 +127,12 @@ export function detectComposerTrigger(
 export interface RichComposerController {
   readonly tokenBar: HTMLElement;
   isActive(): boolean;
-  refresh(text?: string): Promise<void>;
+  refresh(edit?: DraftEdit): void | Promise<void>;
   close(): void;
   keyDown(event: KeyboardEvent): boolean;
   getCommandClaim(): CommandClaim | null;
   clearCommandClaim(): void;
-  syncTokens(value?: string): void;
+  syncTokens(): void;
   refreshLabels(): void;
   dispose(): void;
 }
@@ -153,7 +153,7 @@ export interface RichComposerOptions {
   canOpenPicker: (name: "permission" | "model") => boolean;
   onExecuteBuiltinCommand: (builtin: Builtin) => void;
   onExecuteBareCommand: (cmd: SessionCommandDescriptor, revision: CommandRevisionWire | null) => void;
-  onEdited: () => void;
+  onEdited: (edit?: DraftEdit) => void;
 }
 
 export function createRichComposer(options: RichComposerOptions): RichComposerController {
@@ -281,8 +281,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (scroll) btn.scrollIntoView({ block: "nearest" });
   }
 
-  function syncTokens(value?: string): void {
-    if (value !== undefined) input.decorate(value,true);
+  function syncTokens(): void {
     updateReferences?.();
     const staged = options.getStagedReferences();
     if (!commandClaim && !staged.length && tokenBar.hidden) return;
@@ -365,10 +364,9 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         return;
       }
       replaceRange(option.mention + (trigger.end === input.value.length ? " " : ""), trigger);
-      options.onEdited();
+      options.onEdited(input.readEdit(true));
       input.focus();
       close();
-      input.decorate(input.value,true);
       return;
     }
 
@@ -385,8 +383,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       const trailing = trigger.end === input.value.length ? " " : "";
       replaceRange(option.replacement + trailing, trigger);
       close();
-      options.onEdited();
-      input.decorate(input.value,true);
+      options.onEdited(input.readEdit(true));
       input.focus();
       return;
     }
@@ -430,9 +427,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
   function enterFolder(mention: string, trigger: DetectedTrigger) {
     replaceRange(mention, trigger);
-    options.onEdited();
+    const edit = input.readEdit();
+    options.onEdited(edit);
     input.focus();
-    void refresh(input.value, true);
+    void refresh(edit, true);
   }
 
   function menuButton() {
@@ -544,8 +542,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
   }
 
-  async function refresh(text = input.value, drilled = false): Promise<void> {
-    const caret = input.decorate(text);
+  function refresh({text,caret} = input.readEdit(), drilled = false) {
     if (!activeTrigger && !text.includes("@") && !text.includes("/")) {
       dismissedHit = null;
       return;
@@ -568,7 +565,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     } else {
       close();
     }
-    await show(detected, drilled, pos);
+    return show(detected, drilled, pos);
   }
 
   function toggleCommands() {

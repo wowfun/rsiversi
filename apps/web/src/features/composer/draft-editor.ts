@@ -5,15 +5,22 @@ import {inlineMentions,mentionDeletion} from "./mentions.ts";
 
 type Point = { node: Node; offset: number };
 type Span = { node: Node; start: number; end: number; index: number };
+type MentionText = {node:Text; start:number};
+
+function hasMarker(value:string) {
+  return value.includes("@") || value.includes("$");
+}
 
 /** Positions in the draft count its original UTF-16 text, never a chip's buttons or decoration. */
-function project(root: HTMLElement, selection?: Selection | null, spans?: Span[]) {
+function project(root: HTMLElement, selection?: Selection | null, collect?: {spans?:Span[]; mentions?:MentionText[]}) {
   let text = "";
+  const anchorNode = selection?.anchorNode;
+  const focusNode = selection?.focusNode;
   let anchor: number | undefined;
   let focus: number | undefined;
   function point(node:Node, offset:number) {
-    if (node === selection?.anchorNode && offset === selection.anchorOffset) anchor = text.length;
-    if (node === selection?.focusNode && offset === selection.focusOffset) focus = text.length;
+    if (node === anchorNode && offset === selection!.anchorOffset) anchor = text.length;
+    if (node === focusNode && offset === selection!.focusOffset) focus = text.length;
   }
   function visit(parent: Node) {
     let index = 0;
@@ -32,13 +39,15 @@ function project(root: HTMLElement, selection?: Selection | null, spans?: Span[]
       }
       const start = text.length;
       if (!el) {
-        if (node === selection?.anchorNode) anchor = start + selection.anchorOffset;
-        if (node === selection?.focusNode) focus = start + selection.focusOffset;
-        text += node.nodeValue ?? "";
+        if (node === anchorNode) anchor = start + selection!.anchorOffset;
+        if (node === focusNode) focus = start + selection!.focusOffset;
+        const value = node.nodeValue ?? "";
+        text += value;
+        if (collect?.mentions && node.nodeType === 3 && hasMarker(value)) collect.mentions.push({node:node as Text,start});
       } else if (raw !== undefined) text += raw;
       // A final BR is the browser's empty-line caret stop.
       else if (node.nextSibling) text += "\n";
-      spans?.push({node,start,end:text.length,index});
+      collect?.spans?.push({node,start,end:text.length,index});
     }
     point(parent,index);
   }
@@ -57,13 +66,15 @@ function locate(root: HTMLElement, spans:Span[], offset:number):Point {
   return {node:root,offset:root.childNodes.length};
 }
 
+export type DraftEdit = {text:string; caret?:{start:number;end:number}};
+
 export type DraftInput = HTMLDivElement & {
   value:string;
   selection():{start:number;end:number};
   setSelectionRange(start:number,end:number):void;
   select():void;
   setRangeText(text:string,start:number,end:number):void;
-  decorate(text:string,complete?:boolean):{start:number;end:number} | undefined;
+  readEdit(complete?:boolean):DraftEdit;
   syncReferenceIcons():void;
   setPrefix(...items:HTMLElement[]):void;
   dispose():void;
@@ -101,13 +112,9 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
     const {start,end} = project(input,doc.getSelection());
     return {start,end};
   };
-  function read() {
-    const spans: Span[] = [];
-    return {...project(input,doc.getSelection(),spans), spans};
-  }
   function select(start:number, end:number) {
     const spans:Span[] = [];
-    project(input,null,spans);
+    project(input,null,{spans});
     const a = locate(input,spans,start);
     const b = end === start ? a : locate(input,spans,end);
     const selection = doc.getSelection();
@@ -164,12 +171,12 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
     releaseIcons();
     if (doc.activeElement === input) select(value.length,value.length);
   }
-  Object.defineProperty(input,"value",{get() {
+  function plainText() {
     const first = input.firstChild === prefix ? prefix.nextSibling : input.firstChild;
     if (!first) return "";
-    if (first.nodeType === 3 && !first.nextSibling) return first.nodeValue;
-    return project(input).text;
-  },set:setText});
+    if (first.nodeType === 3 && !first.nextSibling) return first.nodeValue!;
+  }
+  Object.defineProperty(input,"value",{get:() => plainText() ?? project(input).text, set:setText});
   input.setSelectionRange = select;
   input.select = () => select(0,input.value.length);
   input.setPrefix = (...items) => {
@@ -201,7 +208,8 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
     remove.setAttribute("aria-label", t("composer.removeToken",{label}));
     remove.append(icon(doc,"close"));
     remove.onclick = () => {
-      const {text,spans} = read();
+      const spans:Span[] = [];
+      const {text} = project(input,null,{spans});
       const hit = spans.find(span=>span.node === pill);
       if (!hit) return;
       const {start,end} = mentionDeletion(text,hit);
@@ -213,16 +221,17 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
     return pill;
   }
 
-  input.decorate = (text,complete=false) => {
-    if (composing) return;
+  input.readEdit = (complete=false) => {
+    if (composing) return {text:input.value};
     if (input.firstChild !== prefix) input.prepend(prefix);
     releaseIcons();
-    if (!text.includes("@") && !text.includes("$")) return;
-    const {spans,start,end} = read();
+    const plain = plainText();
+    if (plain !== undefined && !hasMarker(plain)) return {text:plain};
+    const mentions:MentionText[] = [];
+    const {text,start,end} = project(input,doc.getSelection(),{mentions});
     let changed = false;
-    for (const span of spans) {
-      if (span.node.nodeType !== 3) continue;
-      let node = span.node as Text;
+    for (const span of mentions) {
+      let node = span.node;
       let consumed = 0;
       for (const token of inlineMentions(node.data)) {
         if (!complete && start > span.start + token.start && start <= span.start + token.end) continue;
@@ -237,7 +246,7 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
       input.syncReferenceIcons();
       if (doc.activeElement === input) select(start,end);
     }
-    return {start,end};
+    return {text,caret:{start,end}};
   };
   input.addEventListener("beforeinput", event => {
     if (event.inputType === "insertLineBreak" && !composing) {

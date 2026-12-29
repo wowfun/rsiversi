@@ -884,13 +884,12 @@ export function mountWorkbenchApp(
       }
     });
   }
-  function edited() {
+  function edited(edit = promptInput.readEdit()) {
     recalledSeq = undefined;
     const state = controller.store.getSnapshot();
-    const text = promptInput.value;
-    state.draft.text = text;
+    state.draft.text = edit.text;
     updateComposer(state);
-    return text;
+    return edit;
   }
   function attachFiles(files: Iterable<File>) {
     for (const file of files) void controller.attachFile(file);
@@ -1184,7 +1183,8 @@ export function mountWorkbenchApp(
   const setDraft = (value: string) => {
     suggestions.close();
     promptInput.value = value;
-    suggestions.syncTokens(edited());
+    edited(promptInput.readEdit(true));
+    suggestions.syncTokens();
   };
   const appendMentionPaths = (paths: readonly string[]) => {
     const {activeWorkspace} = controller.store.getSnapshot();
@@ -1289,17 +1289,16 @@ export function mountWorkbenchApp(
   promptInput.addEventListener("input", event => {
     const {inputType, isComposing, data} = event as InputEvent;
     if (isComposing || compositionTarget === promptInput || (inputType === "insertCompositionText" && data === "")) return;
-    const text = edited();
     if (replacingPrompt || inputType === "historyUndo" || inputType === "historyRedo") {
+      edited(promptInput.readEdit(true));
       suggestions.close();
-      promptInput.decorate(text,true);
     } else {
-      void suggestions.refresh(text);
+      void suggestions.refresh(edited());
     }
   });
   promptInput.addEventListener("compositionend", event => {
-    const text = edited();
-    if (event.data && doc.activeElement === promptInput) void suggestions.refresh(text);
+    const edit = edited();
+    if (event.data && doc.activeElement === promptInput) void suggestions.refresh(edit);
   });
   function recallPrompt(older: boolean): boolean {
     const {activeSessionId, draft, entries} = controller.store.getSnapshot();
