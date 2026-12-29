@@ -69,6 +69,11 @@ try {
   await help.scrollIntoViewIfNeeded();
   const box = await help.boundingBox();
   assert(box.width >= 44 && box.height >= 44);
+  const keyLabel = await editor.locator('label[for="rsi-prov-secret"]').boundingBox();
+  assert(box.x >= keyLabel.x + keyLabel.width && box.x - keyLabel.x - keyLabel.width <= 16,
+    'authentication help is next to its label');
+  assert(Math.abs(box.y + box.height/2 - keyLabel.y - keyLabel.height/2) <= 1,
+    'the key label and help target share a line');
   await page.touchscreen.tap(box.x + box.width/2, box.y + box.height - 2);
   const tip = editor.getByRole('tooltip');
   assert(await tip.isVisible(), 'the entire authentication help target is clear of the key field');

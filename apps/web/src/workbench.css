@@ -9561,9 +9561,11 @@ select.rsi-models-input {
     padding-top: 8px;
   }
 
-  .rsi-models-setup-card .rsi-models-editor-header { padding-inline-end: 44px; }
+  .rsi-models-setup-card { padding-top: 6px; }
+  .rsi-models-setup-card .rsi-models-editor-title { line-height: 18px; }
+  .rsi-models-setup-card .rsi-models-editor-header { align-items: center; margin-bottom: -14px; }
   .rsi-models-setup-card .rsi-models-field-label .rsi-models-help-btn {
-    margin: -26px 0 0 auto;
+    margin: 0;
     padding: 0;
   }
 
