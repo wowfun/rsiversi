@@ -72,7 +72,8 @@ export function messageFeedbackActions(
       if (!current()) return;
       const head = editor.current();
       if (head?.rating !== rating) {
-        if (pending && (!button.checkVisibility() || button.ownerDocument.querySelector("dialog:modal"))) return;
+        if (pending && (button.closest("[inert]") || !button.checkVisibility() ||
+            button.ownerDocument.querySelector("dialog:modal"))) return;
         openFeedback(root,controller,button,{editor,paint,rating});
         return;
       }

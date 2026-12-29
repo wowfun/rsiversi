@@ -22311,6 +22311,19 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   assert.equal(await rating.getAttribute('aria-pressed'), 'false');
   const reads = () => page.evaluate(() => window.__E2E__.feedbackReads ?? 0);
   const before = await reads();
+  if (await page.evaluate(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport)) {
+    await page.evaluate(() => { window.__E2E__.pauseRating = true; });
+    await rating.press('Enter');
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.app.dock.toggleLeft();
+      env.pauseRating = false;
+      env.finishRating();
+    });
+    await last.locator('[data-message-action][aria-busy]').waitFor({state:'detached'});
+    assert.equal(await page.locator('dialog.rsi-feedback').count(), 0, 'a covered answer cannot open over navigation');
+    await page.evaluate(() => window.__E2E__.app.dock.toggleLeft());
+  }
   await rating.focus();
   await rating.click();
   assert.equal(await reads(), before + 1);
