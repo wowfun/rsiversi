@@ -56,7 +56,10 @@ impl FrontendRuntime {
                 .command
                 .iter()
                 .any(|v| v.len() > 16 * 1024 || v.contains('\0'))
-            || rsi::scrub_child_environment(recipe.environment.clone()) != recipe.environment
+            || !recipe.environment.is_sorted_by(|a, b| a.0 <= b.0)
+            || !rsi::child_environment_is_scrubbed(
+                recipe.environment.iter().map(|(name, value)| (name, value)),
+            )
         {
             return Err(error("invalid frozen frontend recipe"));
         }

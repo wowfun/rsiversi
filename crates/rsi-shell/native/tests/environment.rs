@@ -1,4 +1,4 @@
-use rsi_shell_native::scrub_child_environment;
+use rsi_shell_native::{child_environment_is_scrubbed, scrub_child_environment};
 use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt as _;
@@ -38,6 +38,9 @@ fn child_environment_scrub_is_case_insensitive_and_preserves_ordinary_raw_values
             OsString::from("bad-name"),
         ),
     ]);
+    assert!(child_environment_is_scrubbed(
+        scrubbed.iter().map(|(k, v)| (k, v))
+    ));
     let get = |name: &str| {
         scrubbed
             .iter()
@@ -59,6 +62,39 @@ fn child_environment_scrub_is_case_insensitive_and_preserves_ordinary_raw_values
     assert_eq!(
         get("RAW_VALUE"),
         Some(&OsString::from_vec(vec![0xff, b'x']))
+    );
+}
+
+#[test]
+fn frozen_entries_follow_the_same_policy_as_child_capture() {
+    let input = [
+        ("HOME", "/home/example"),
+        ("Path", "/usr/bin"),
+        ("RSI_CONFIG_HOME", "/private"),
+        ("lowercase_token", "redacted"),
+        ("sHeLlOpTs", "ignoreeof"),
+        ("HTTPS_PROXY", "https://user@proxy.invalid"),
+        ("HTTP_PROXY", "http://proxy.invalid/p?q=@"),
+        ("bad=name", "invalid"),
+        ("LD_PRELOAD", "untrusted"),
+        ("Bash_FUNC_shell", "untrusted"),
+        ("api_Key", "untrusted"),
+    ];
+    for (name, value) in input {
+        let entry = (OsString::from(name), OsString::from(value));
+        assert_eq!(
+            child_environment_is_scrubbed(std::iter::once((&entry.0, &entry.1))),
+            !scrub_child_environment([entry]).is_empty(),
+            "{name}"
+        );
+    }
+    let aliases = std::collections::BTreeMap::<String, String>::from([
+        ("PATH".into(), "first".into()),
+        ("Path".into(), "second".into()),
+    ]);
+    assert_eq!(
+        child_environment_is_scrubbed(aliases.iter()),
+        !cfg!(windows)
     );
 }
 
@@ -93,8 +129,9 @@ fn windows_child_environment_coalesces_case_aliases_first_wins_and_admits_shell_
             (OsString::from("Ä_VAR"), OsString::from("first-unicode")),
         ]
     );
-    // Idempotence required by frozen recipe admission (e.g. FrontendRuntime::prepare).
-    assert_eq!(scrub_child_environment(scrubbed.clone()), scrubbed);
+    assert!(child_environment_is_scrubbed(
+        scrubbed.iter().map(|(k, v)| (k, v))
+    ));
     // Admitted cleanly by ShellToolFactory::new -> rsi_process::validate_environment.
     let factory = ShellToolFactory::new(
         ShellKind::PowerShell,

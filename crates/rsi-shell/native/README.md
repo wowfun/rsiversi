@@ -34,7 +34,9 @@ names and proxy values are dropped; ordinary values remain byte-exact. Windows
 drive-directory entries such as `=D:` are excluded, and Windows case-insensitive
 aliases inherited from POSIX-style shells (such as `PATH` and `Path` under
 MSYS2/Git Bash) are coalesced first-wins using the Windows process API's ordinal
-name identity before sorting.
+name identity before sorting. Source builds and local frontend launchers
+check their frozen entries in place using this same policy. A forbidden entry
+rejects the recipe without constructing another environment.
 
 Bash receives `--noprofile --norc -c <command>`. PowerShell receives
 `-NoLogo -NoProfile -NonInteractive -Command <command>` with an explicit UTF-8 output

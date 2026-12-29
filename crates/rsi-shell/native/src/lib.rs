@@ -28,7 +28,7 @@ pub const SHELL_TERMINATION_GRACE_MS: u64 = 3_000;
 pub const SHELL_TOOL_TIMEOUT_MS: u64 = 600_000;
 
 mod environment;
-pub use environment::scrub_child_environment;
+pub use environment::{child_environment_is_scrubbed, scrub_child_environment};
 mod dialect;
 pub use dialect::ShellKind;
 

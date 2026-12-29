@@ -1,6 +1,4 @@
-#[cfg(any(windows, test))]
-use std::ffi::OsStr;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 pub(crate) fn prepare(
     variables: Vec<(OsString, OsString)>,
@@ -38,23 +36,44 @@ pub fn scrub_child_environment<I>(variables: I) -> Vec<(OsString, OsString)>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
-    let mut retained = Vec::new();
+    let mut allows = child_filter();
+    let mut retained: Vec<_> = variables
+        .into_iter()
+        .filter(|(name, value)| allows(name, value))
+        .collect();
+    retained.sort_by(|left, right| left.0.cmp(&right.0));
+    retained
+}
+
+/// Whether every frozen child entry would survive the scrub, in iteration order.
+/// The caller owns structural limits and any required ordering of the entries.
+pub fn child_environment_is_scrubbed<S: AsRef<OsStr>>(
+    mut entries: impl Iterator<Item = (S, S)>,
+) -> bool {
+    let mut allows = child_filter();
+    entries.all(|(name, value)| allows(name.as_ref(), value.as_ref()))
+}
+
+fn child_filter() -> impl FnMut(&OsStr, &OsStr) -> bool {
     #[cfg(windows)]
     let mut seen = WindowsNameSet::default();
-    for (name, value) in variables {
+    let mut folded = String::new();
+    move |name, value| {
         let Some(name_text) = name.to_str() else {
-            continue;
+            return false;
         };
         if name_text.contains('=') {
-            continue;
+            return false;
         }
-        let uppercase = name_text.to_ascii_uppercase();
+        name_text.clone_into(&mut folded);
+        folded.make_ascii_uppercase();
+        let uppercase = folded.as_str();
         if uppercase.starts_with("RSI_")
             || uppercase.starts_with("LD_")
             || uppercase.starts_with("DYLD_")
             || uppercase.starts_with("BASH_FUNC_")
             || matches!(
-                uppercase.as_str(),
+                uppercase,
                 "BASH_ENV"
                     | "ENV"
                     | "SHELLOPTS"
@@ -68,27 +87,22 @@ where
                 .iter()
                 .any(|needle| uppercase.contains(needle))
         {
-            continue;
+            return false;
         }
-        if matches!(
-            uppercase.as_str(),
-            "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY"
-        ) {
+        if matches!(uppercase, "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY") {
             let Some(proxy) = value.to_str() else {
-                continue;
+                return false;
             };
             if proxy_has_userinfo(proxy) {
-                continue;
+                return false;
             }
         }
         #[cfg(windows)]
-        if !seen.insert(&name) {
-            continue;
+        if !seen.insert(name) {
+            return false;
         }
-        retained.push((name, value));
+        true
     }
-    retained.sort_by(|left, right| left.0.cmp(&right.0));
-    retained
 }
 
 /// Tracks seen environment names using `std::process::Command`'s native name

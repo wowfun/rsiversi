@@ -169,7 +169,7 @@ pub use profiles::{HostLeafEdit, ProfileEdit, ProfileEditError, ProfileEditRecei
 pub use rsi_agent_presets::{AgentPresetSource, AgentPresetTrust};
 pub use rsi_apply_patch::maybe_run_apply_patch_helper;
 pub use rsi_session_protocol;
-pub use rsi_shell_native::scrub_child_environment;
+pub use rsi_shell_native::{child_environment_is_scrubbed, scrub_child_environment};
 
 use profile_owner::ProfileOwner;
 use rsi_host::HostPaths;

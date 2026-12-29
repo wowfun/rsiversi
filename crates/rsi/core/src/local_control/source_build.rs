@@ -56,18 +56,7 @@ impl Captured {
         {
             return Err("invalid source recipe");
         }
-        let scrubbed: BTreeMap<String, String> = crate::scrub_child_environment(
-            recipe.environment.iter().map(|(k, v)| (k.into(), v.into())),
-        )
-        .into_iter()
-        .map(|(k, v)| {
-            (
-                k.into_string().expect("UTF-8 input"),
-                v.into_string().expect("UTF-8 input"),
-            )
-        })
-        .collect();
-        if scrubbed != recipe.environment {
+        if !rsi_shell_native::child_environment_is_scrubbed(recipe.environment.iter()) {
             return Err("source environment contains forbidden inputs");
         }
         crate::source_inputs::layout(&recipe.output, &recipe.inputs)
