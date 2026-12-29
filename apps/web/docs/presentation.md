@@ -878,13 +878,17 @@ view retires its actions. No choice follows an unrelated Session.
 After a message is queued, the main composer offers the same picker while
 the [published preset remains selectable](../../../crates/rsi/session-api/README.md).
 Only a Host owner with configuration access can change it. A live revision
-updates the button. The first recorded Fact retires the action, including
-an open menu. A one-time tip compares Standard and Chat when both are
-available. It shares the composer's space so the queued preview and its
-edit action stay visible. Choosing a preset or closing the tip dismisses
-it on this device. Typing or clicking the tip's text hides it just for
-this conversation until reload. Editing,
-switching Sessions and retiring the control never submit queued text.
+updates the button and retires the previous menu choices. The first
+recorded Fact retires the control. Where there is room, the queued
+picker opens above the composer. A one-time tip compares Standard
+and Chat when both are available. It steps aside while the menu is
+open. Opening the menu during the tip's catalog read shares that
+request. Later openings read the current catalog. The tip shares the
+composer's space so the queued preview and its edit action stay
+visible. Choosing a preset or closing the tip saves a single dismissal
+on this device. Typing or clicking the tip's text hides it just for
+this conversation until reload. Editing, switching Sessions and
+retiring the control never submit queued text.
 
 Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, selection and revision

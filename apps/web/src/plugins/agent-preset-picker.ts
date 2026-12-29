@@ -2,7 +2,7 @@ import { icon } from "../primitives/icon.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { localeStore, presetName, t } from "../kernel/i18n.ts";
 import type { ReadableStore } from "../kernel/store.ts";
-import type { SessionPreset, WorkbenchController } from "../models/session-store.ts";
+import { sameCommandRevision, type SessionPreset, type WorkbenchController } from "../models/session-store.ts";
 import { isPreviewPreset, requiresCodingTools, type AgentPresetRow } from "../models/setup-store.ts";
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 
@@ -55,6 +55,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   let visible = false;
   let projected: {target:string; view:SessionPreset} | undefined;
   let tip: HTMLElement | undefined;
+  let tipRead: ReturnType<typeof controller.setup.readAgentPresets> | undefined;
   let dismissed = false;
   const yielded = new Set<string>();
   const tipKey = "rsi.composer.preset.dismissed";
@@ -82,52 +83,60 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
 
   function project(target?: string, view?: SessionPreset | null) {
     if (!view?.revision && !projected) return;
+    if (projected && projected.target === target && projected.view.preset_id === view?.preset_id &&
+        sameCommandRevision(projected.view.revision, view.revision)) return;
     projected = target && view?.revision ? {target,view} : undefined;
     sync();
   }
 
+  function yieldTip() { closeTip(false); }
+
   function closeTip(permanent: boolean) {
+    if (dismissed) return;
     if (permanent) {
       dismissed = true;
+      yielded.clear();
+      editor.removeEventListener("input", yieldTip);
       try { globalThis.localStorage?.setItem(tipKey,"1"); } catch { /* This window still remembers. */ }
     } else if (projected) yielded.add(projected.target);
     tip?.remove();
     tip = undefined;
   }
 
-  function offerTip(target:string, signal:AbortSignal) {
+  async function offerTip(target:string, signal:AbortSignal) {
     if (dismissed || yielded.has(target) || editor.value) return;
     try { dismissed = globalThis.localStorage?.getItem(tipKey) === "1"; } catch { /* Use memory. */ }
     if (dismissed) return;
-    const yieldTip = () => { if (!dismissed) closeTip(false); };
     editor.addEventListener("input", yieldTip, {once:true,signal});
-    controller.setup.readAgentPresets(signal).then(({presets}) => {
-      if (signal.aborted || dismissed || yielded.has(target) || editor.value ||
-          !["standard","chat"].every(id => presets.some(row => row.id === id && !row.broken))) return;
-      const notice = doc.createElement("div");
-      notice.className = "rsi-preset-notice";
-      notice.setAttribute("role","note");
-      const title = doc.createElement("strong");
-      title.textContent = t("preset.tip");
-      const body = doc.createElement("span");
-      body.textContent = t("preset.tipBody");
-      const close = doc.createElement("button");
-      close.type = "button";
-      close.className = "rsi-btn-ghost";
-      close.setAttribute("aria-label",t("settings.close"));
-      close.append(icon(doc,"close"));
-      close.onclick = event => { event.stopPropagation(); closeTip(true); button.focus(); };
-      notice.onclick = () => { yieldTip(); editor.focus(); };
-      notice.onkeydown = event => {
-        if (event.key !== "Escape") return;
-        event.stopPropagation();
-        event.preventDefault();
-        close.click();
-      };
-      notice.append(title,body,close);
-      tip = notice;
-      card.prepend(notice);
-    }, () => {}); // The menu reports catalog errors when opened.
+    tipRead = controller.setup.readAgentPresets(signal);
+    const roster = await tipRead.catch(() => null); // Only the menu reports catalog errors.
+    if (signal.aborted) return;
+    tipRead = undefined;
+    if (!roster || dismissed || yielded.has(target) || editor.value ||
+        !["standard","chat"].every(id => roster.presets.some(row => row.id === id && !row.broken))) return;
+    const notice = doc.createElement("div");
+    notice.className = "rsi-preset-notice";
+    notice.setAttribute("role","note");
+    const title = doc.createElement("strong");
+    title.textContent = t("preset.tip");
+    const body = doc.createElement("span");
+    body.textContent = t("preset.tipBody");
+    const close = doc.createElement("button");
+    close.type = "button";
+    close.className = "rsi-btn-ghost";
+    close.setAttribute("aria-label",t("settings.close"));
+    close.append(icon(doc,"close"));
+    close.onclick = event => { event.stopPropagation(); closeTip(true); button.focus(); };
+    notice.onclick = () => { yieldTip(); editor.focus(); };
+    notice.onkeydown = event => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      event.preventDefault();
+      close.click();
+    };
+    notice.append(title,body,close);
+    tip = notice;
+    card.prepend(notice);
   }
 
   function sync(show = visible) {
@@ -138,6 +147,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     if (!show && !visible && !queued && composer.hidden) return;
     if (queued && !composer.hidden && binding?.target === queued.target) {
       if (binding.view !== queued.view) {
+        menu.hidePopover();
         binding = {...queued,read:binding.read};
         button.disabled = false;
       }
@@ -149,6 +159,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       if (composer.contains(doc.activeElement)) editor.focus();
       tip?.remove();
       tip = undefined;
+      tipRead = undefined;
       composer.hidden = true;
       if (outlet) picker.remove(); else element.append(picker);
       bind(false);
@@ -164,7 +175,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       binding = {...queued,read};
       composer.append(picker);
       composer.hidden = false;
-      offerTip(queued.target,read.signal);
+      void offerTip(queued.target,read.signal);
       button.disabled = false;
       label();
     } else bind(visible && picker.parentElement === element);
@@ -280,7 +291,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     status.textContent = t("preset.loading");
     menu.append(status);
     try {
-      const { presets, default: current } = await controller.setup.readAgentPresets(request.signal);
+      const { presets, default: current } = await (tipRead ?? controller.setup.readAgentPresets(request.signal));
       if (request.signal.aborted) return;
       let selected: HTMLButtonElement | undefined;
       const coding = controller.preferences.store.getSnapshot().coding_tools !== false;

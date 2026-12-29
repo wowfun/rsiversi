@@ -4707,6 +4707,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) {
   line-height: 20px;
   overflow-wrap: anywhere;
 }
+.rsi-composer:has(.rsi-preset-menu:popover-open) > .rsi-preset-notice { display: none; }
 .rsi-preset-notice strong { display: block; margin-block-end: 4px; font-weight: 550; }
 .rsi-preset-notice span { color: var(--rsi-text-muted); }
 .rsi-preset-notice button {
@@ -5850,7 +5851,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
       align-self: safe end;
       max-height: calc(100% - var(--menu-top) - 6px);
     }
-    .rsi-model-menu, .rsi-permission-menu {
+    .rsi-model-menu, .rsi-permission-menu, .rsi-composer-preset .rsi-preset-menu {
       inset: auto;
       align-self: safe end;
       max-height: min(var(--menu-limit, 360px), 100% - var(--menu-top) - 8px);
@@ -5881,6 +5882,10 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
       max-height: min(360px, 100% - 16px);
     }
     .rsi-preset-menu { position-anchor: --agent-preset; }
+    .rsi-composer-preset .rsi-preset-menu {
+      position-area: top span-all;
+      margin: var(--menu-top) 12px 8px;
+    }
     .rsi-workspace-menu { position-anchor: --workspace-chip; }
   }
 }

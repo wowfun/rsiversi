@@ -2834,6 +2834,7 @@ const mockMux = {
       return { allowed: !window.__E2E__.providerAccessDenied };
     }
     if (path.includes("agent-presets/list/2")) {
+      if (window.__E2E__.presetRoster) await window.__E2E__.presetRoster.promise;
       const {scope_id, revision, value} = settings["rsi.agent-presets"];
       return {default:value.default, version:{scope_id, revision},presets:[
         {id:"standard",name:"Standard",description:null,source:"system",broken:null},
@@ -16935,6 +16936,7 @@ async function checkQueuedPreset(context, origin, locale) {
     await page.evaluate(async () => {
       const f = window.__E2E__;
       localStorage.removeItem("rsi.composer.preset.dismissed");
+      f.presetRoster = Promise.withResolvers();
       f.extraPresets = [{id:"chat",name:"Chat",description:null,source:"system",broken:null}];
       f.controller.selectWorkspace(f.wsA,"blank");
       f.controller.mux.queueFirst = true;
@@ -16949,7 +16951,29 @@ async function checkQueuedPreset(context, origin, locale) {
       {control_seq,fact_seq,selected_preset});
     const button = page.locator('.rsi-composer-preset button[data-action="choose-agent-preset"]');
     const tip = page.locator(".rsi-preset-notice");
-    await emit(6,0,"standard");
+    const menu = page.locator(".rsi-preset-menu:popover-open");
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes("/agent-presets/list/")).length);
+    const initial = await reads();
+    await emit(5,0,"standard");
+    await button.click();
+    await menu.locator('[role="status"]').waitFor();
+    await page.evaluate(() => window.__E2E__.presetRoster.resolve());
+    const stale = await menu.locator('[data-preset="notes"]').elementHandle();
+    assert.equal(await reads(),initial+1,"opening during the tip read shares the roster");
+    assert(await tip.isHidden());
+    const checkChoices = async () => assert(await menu.evaluate(el => [...el.querySelectorAll("button")].every(item => {
+      const r = item.getBoundingClientRect();
+      return item.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    })), "the menu has room for the four choices beside the composer");
+    await checkChoices();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"queued-menu-"+locale+".png")});
+    await emit(5,0,"standard");
+    assert(await menu.isVisible());
+    await emit(6,0,"chat");
+    await stale.evaluate(el => el.click());
+    assert(await menu.isHidden());
+    assert(await button.evaluate(el => document.activeElement === el));
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.some(c => c.path.includes("/session/select-published-preset/"))),false);
     await tip.waitFor();
     const shot = async key => {
       const queued = page.locator(".rsi-input-queue [data-queue-slot] span").first();
@@ -16975,13 +16999,18 @@ async function checkQueuedPreset(context, origin, locale) {
     assert.equal(await page.evaluate(() => localStorage.getItem("rsi.composer.preset.dismissed")),null);
     await emit(7,0,"standard");
     await button.click();
-    await page.locator('.rsi-preset-menu [data-preset="chat"]').click();
+    await menu.locator('[data-preset="chat"]').waitFor();
+    await checkChoices();
+    assert.equal(await reads(),initial+2,"reopening reads the current roster");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"queued-menu-phone-"+locale+".png")});
+    await menu.locator('[data-preset="chat"]').click();
     await page.waitForFunction(() => localStorage.getItem("rsi.composer.preset.dismissed") === "1");
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
       c.path.includes("/session/select-published-preset/")).req.input),{preset_id:"chat",control_seq:7});
-    await emit(8,0,"chat");
     await button.click();
-    const choice = await page.locator('.rsi-preset-menu [data-preset="notes"]').elementHandle();
+    const choice = await menu.locator('[data-preset="notes"]').elementHandle();
+    await emit(8,0,"chat");
+    assert(await menu.isVisible(),"the projection confirming this choice keeps the next menu open");
     await emit(9,1,"chat");
     await button.waitFor({state:"hidden"});
     await choice.evaluate(el => el.click());
