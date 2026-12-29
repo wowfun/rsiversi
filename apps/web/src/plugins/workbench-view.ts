@@ -44,7 +44,7 @@ import {
 } from "../features/conversation/process-folding.ts";
 import { syncTurnOutcome, workDisclosures } from "../features/conversation/work-disclosure.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
-import { createImageLightbox, imageThumbnail } from "../features/conversation/image-lightbox.ts";
+import { createImageLightbox } from "../features/conversation/image-lightbox.ts";
 import { createRichComposer, type CommandClaim } from "../features/composer/rich-composer.ts";
 import { formatMention, mentionPath } from "../features/composer/mentions.ts";
 import {
@@ -630,14 +630,6 @@ export function mountWorkbenchApp(
     transcript.focus({preventScroll:true});
   };
 
-  function attachmentThumbnail(file: PublishedFileRef, className: string) {
-    const url = controller.draftImageUrl(file);
-    if (!url) return;
-    const button = imageThumbnail(doc, url, file.name, className);
-    button.dataset.action = "open-lightbox";
-    return button;
-  }
-
   const imageLightbox = createImageLightbox(doc);
   shell.addEventListener("click", event => {
     const trigger = event.target instanceof Element
@@ -677,7 +669,7 @@ export function mountWorkbenchApp(
         quotePreview.addQuote(text);
         if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
         promptInput.focus();
-      }, attachmentThumbnail, bindArchiveComposer, clocks.append,
+      }, bindArchiveComposer, clocks.append,
     );
   }
   const sideChat = {
@@ -1020,8 +1012,7 @@ export function mountWorkbenchApp(
   const planSlot = composition.handles["conversation.input.plan"]?.mountOutlet(planOutlet, {fallback:planStrip});
   if (planSlot) planSlot.show(false);
   else { planOutlet.append(planStrip); planOutlet.hidden = true; }
-  const attachments = createAttachmentRow(controller, promptInput, composition.handles["conversation.input.attachments"],
-    attachmentThumbnail, attachFiles);
+  const attachments = createAttachmentRow(controller, promptInput, composition.handles["conversation.input.attachments"], attachFiles);
   promptInput.setPrefix(suggestions.tokenBar,quotePreview.quoteStrip);
   {
     const row = attachments.strip;

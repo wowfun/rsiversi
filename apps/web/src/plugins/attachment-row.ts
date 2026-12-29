@@ -1,12 +1,18 @@
+import { imageThumbnail } from "../features/conversation/image-lightbox.ts";
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { isPublished, type DraftFile, type WorkbenchController, type SessionViewController } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 
+export function attachmentThumbnail(doc: Document, url: string, name: string) {
+  const button = imageThumbnail(doc, url, name, "rsi-attachment-thumb");
+  button.dataset.action = "open-lightbox";
+  return button;
+}
+
 export function createAttachmentRow(controller: WorkbenchController | SessionViewController, promptInput: HTMLElement,
-    owner: SlotAuthorityHandle | undefined, attachmentThumbnail: (file: PublishedFileRef, className: string) => HTMLButtonElement | undefined,
-    attachFiles: (files: Iterable<File>) => void) {
+    owner: SlotAuthorityHandle | undefined, attachFiles: (files: Iterable<File>) => void) {
   const doc = promptInput.ownerDocument;
   const element = doc.createElement("div");
   element.className = "rsi-input-attachments";
@@ -35,34 +41,48 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     controller.removePendingAttachment(file);
   }
 
-  function upgradePendingCard(card: HTMLElement, file: PublishedFileRef) {
-    const remove = card.lastElementChild!;
-    const thumb = attachmentThumbnail(file, "rsi-attachment-thumb");
-    if (thumb) {
-      thumb.title = `${file.name} (${formatSize(file.bytes)})`;
-      while (card.firstChild && card.firstChild !== remove) card.firstChild.remove();
-      card.insertBefore(thumb, remove);
-      card.classList.add("rsi-thumb-card");
-    } else {
-      card.querySelector("progress")!.remove();
-    }
+  function markPublished(card: HTMLElement, file: PublishedFileRef) {
     card.classList.add("rsi-chip");
     card.dataset.fileId = file.id;
+  }
+
+  function upgradePendingCard(card: HTMLElement, file: PublishedFileRef, renamed: boolean) {
+    const image = card.querySelector("img");
+    const url = controller.draftImageUrl(file);
+    if (image && url) {
+      if (image.src !== url) image.src = url;
+      if (renamed) {
+        image.parentElement!.title = `${file.name} (${formatSize(file.bytes)})`;
+        image.alt = file.name;
+        labelCard(card, file.name);
+      }
+    } else if (image || url || renamed) return false;
+    card.querySelector("progress")!.remove();
+    markPublished(card, file);
+    return true;
   }
 
   function fileCard(file: DraftFile) {
     const card = doc.createElement("div");
     card.className = "rsi-file-card";
-    if (isPublished(file)) {
-      card.classList.add("rsi-chip");
-      card.dataset.fileId = file.id;
+    const published = isPublished(file);
+    const progress = !published && file.abort ? doc.createElement("progress") : undefined;
+    if (published) {
+      markPublished(card, file);
+    } else if (progress) {
+      progress.max = file.bytes || 1;
+      if (file.loaded !== undefined) progress.value = file.loaded;
+      file.report = bytes => { progress.value = bytes; };
+      progress.setAttribute("aria-label", t("composer.progress", {name:file.name}));
     }
-    const thumb = isPublished(file) && attachmentThumbnail(file, "rsi-attachment-thumb");
+    const url = controller.draftImageUrl(file);
     const size = formatSize(file.bytes);
-    if (thumb) {
+    if (url) {
+      const thumb = attachmentThumbnail(doc, url, file.name);
       card.classList.add("rsi-thumb-card");
       thumb.title = `${file.name} (${size})`;
       card.append(thumb);
+      if (progress) card.append(progress);
     } else {
       const text = doc.createElement("span");
       const name = doc.createElement("bdi");
@@ -71,29 +91,22 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       info.textContent = `(${size})`;
       text.append(name, " ", info);
       card.append(icon(doc, "file"), text);
-      if (!isPublished(file)) {
-        if (file.abort) {
-          const progress = doc.createElement("progress");
-          progress.max = file.bytes || 1;
-          if (file.loaded !== undefined) progress.value = file.loaded;
-          file.report = bytes => { progress.value = bytes; };
-          progress.setAttribute("aria-label", t("composer.progress", {name:file.name}));
-          text.append(progress);
-        } else {
-          card.dataset.failed = "";
-          info.setAttribute("role", "alert");
-          info.textContent = card.title = file.error!;
-          const source = file.source;
-          if (source) {
-            const retry = doc.createElement("button");
-            retry.type = "button";
-            retry.className = "rsi-upload-retry";
-            retry.title = t("composer.uploadRetry", {name:file.name});
-            retry.setAttribute("aria-label", retry.title);
-            retry.append(icon(doc, "refresh-sm"));
-            retry.addEventListener("click", () => void controller.attachFile(source, file));
-            card.append(retry);
-          }
+      if (progress) {
+        text.append(progress);
+      } else if (!published) {
+        card.dataset.failed = "";
+        info.setAttribute("role", "alert");
+        info.textContent = card.title = file.error!;
+        const source = file.source;
+        if (source) {
+          const retry = doc.createElement("button");
+          retry.type = "button";
+          retry.className = "rsi-upload-retry";
+          retry.title = t("composer.uploadRetry", {name:file.name});
+          retry.setAttribute("aria-label", retry.title);
+          retry.append(icon(doc, "refresh-sm"));
+          retry.addEventListener("click", () => void controller.attachFile(source, file));
+          card.append(retry);
         }
       }
     }
@@ -124,9 +137,9 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     if (oldEnd - start === 1 && newEnd - start === 1) {
       const prev = listed[start]!;
       const file = files[start]!;
-      if (!isPublished(prev) && prev.abort && isPublished(file) && prev.name === file.name && prev.bytes === file.bytes) {
+      if (!isPublished(prev) && prev.abort && isPublished(file) && prev.bytes === file.bytes &&
+          upgradePendingCard(strip.children[start] as HTMLElement, file, prev.name !== file.name)) {
         prev.report = undefined;
-        upgradePendingCard(strip.children[start] as HTMLElement, file);
         listed = files;
         return;
       }
@@ -151,16 +164,16 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     listed = files;
   }
 
+  function labelCard(card: Element, name: string) {
+    card.querySelector(".rsi-chip-remove")!.setAttribute("aria-label", t("composer.removeAttachment", {name}));
+    card.querySelector(".rsi-attachment-thumb")?.setAttribute("aria-label", `${t("lightbox.open")}: ${name}`);
+    card.querySelector("progress")?.setAttribute("aria-label", t("composer.progress", {name}));
+    const retry = card.querySelector<HTMLButtonElement>(".rsi-upload-retry");
+    if (retry) retry.setAttribute("aria-label", retry.title = t("composer.uploadRetry", {name}));
+  }
+
   function localize() {
-    for (const [index, file] of listed.entries()) {
-      const card = strip.children[index]!;
-      const name = file.name;
-      card.querySelector(".rsi-chip-remove")!.setAttribute("aria-label", t("composer.removeAttachment", {name}));
-      card.querySelector(".rsi-attachment-thumb")?.setAttribute("aria-label", `${t("lightbox.open")}: ${name}`);
-      card.querySelector("progress")?.setAttribute("aria-label", t("composer.progress", {name}));
-      const retry = card.querySelector<HTMLButtonElement>(".rsi-upload-retry");
-      if (retry) retry.setAttribute("aria-label", retry.title = t("composer.uploadRetry", {name}));
-    }
+    for (const [index, file] of listed.entries()) labelCard(strip.children[index]!, file.name);
     if (status.textContent) status.textContent = t("composer.uploading");
   }
 

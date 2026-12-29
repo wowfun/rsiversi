@@ -82,10 +82,15 @@ on submission, removal, disconnection or disposal. A rejected file keeps its
 name, size and reason without file contents.
 Removing an attachment from a draft removes the selected occurrence. Other
 attachments with the same bytes or filename remain available to send.
-Image previews use document-local object URLs keyed by the published content ID.
+Image previews use document-local object URLs. A visible upload owns its
+temporary URL by draft occurrence. Its receipt transfers the preview to the
+published content ID or reuses that ID's existing preview. Cancellation and
+failure release the temporary URL. Both stages share the same cache bound.
 Before submission, removing the last draft occurrence releases its URL.
 Drafts sharing the same content share the preview. A successful message or
 command transfers it to the document cache until eviction or teardown.
+Rendering history in either chat reads an existing preview without claiming
+draft ownership, even if a previous message used the same bytes.
 A late receipt cannot retain or revoke another upload generation's URL.
 Removing a discarded occurrence makes no draft change.
 The composer, submitted message, claimed input and conversation page each supply

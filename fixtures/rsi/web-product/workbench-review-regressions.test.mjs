@@ -18385,31 +18385,72 @@ async function checkAttachmentOutlet(context, origin, locale) {
 async function checkDraftPreviews(context, origin) {
   const page = await context.newPage();
   try {
+    await page.setViewportSize({width:1440,height:900});
     await page.route('**/api/v2/media/publish-file', async route => {
       const name = decodeURIComponent(route.request().headers()['x-rsi-upload-name']);
       await route.fulfill({json:{id:'a'.repeat(64),name,bytes:route.request().postDataBuffer().length}});
     });
     await openWorkbench(page, origin);
-    const states = await page.evaluate(async () => {
-      const {controller} = window.__E2E__;
-      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>';
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>';
+    const states = await page.evaluate(async svg => {
+      const {controller, app} = window.__E2E__;
       const upload = name => controller.attachFile(new File([svg],name,{type:"image/svg+xml"}));
-      await upload("one.svg");
-      await upload("copy.svg");
-      const images = document.querySelectorAll(".rsi-attachment-thumb img");
-      const url = images[0].src;
+      const pending = upload("one?.svg");
+      const thumb = document.querySelector(".rsi-attachment-thumb");
+      const image = thumb.querySelector("img");
+      const progress = thumb.parentElement.querySelector("progress");
+      const status = document.querySelector(".rsi-upload-status").getBoundingClientRect();
+      const row = document.querySelector(".rsi-attachments").getBoundingClientRect();
+      const box = thumb.getBoundingClientRect();
+      const visible = box.width === 64 && box.height === 64 &&
+        status.top >= row.top && status.bottom <= row.bottom && status.left >= row.right &&
+        progress.getAttribute("aria-label").includes("one?.svg");
+      const local = image.src;
+      thumb.focus();
+      await pending;
+      const settled = thumb.getBoundingClientRect();
+      const retained = box.x === settled.x && box.y === settled.y &&
+        thumb === document.activeElement && image === thumb.querySelector("img") &&
+        image.src === local && !progress.isConnected && image.alt === "one_.svg" &&
+        thumb.title.startsWith("one_.svg") && thumb.getAttribute("aria-label").includes("one_.svg") &&
+        thumb.parentElement.querySelector(".rsi-chip-remove").getAttribute("aria-label").includes("one_.svg");
+      const copy = await upload("copy.svg");
+      const shared = local === document.querySelectorAll(".rsi-attachment-thumb img")[1].src;
+      const {mux} = controller;
+      const call = mux.call.bind(mux);
+      mux.call = async (path,req,signal) => {
+        const response = await call(path,req,signal);
+        if (req.target === "usage-fixture" && path.endsWith("/session/conversation-history/15/read")) {
+          response.body.entries[0].files = [{...copy,name:"earlier.svg"}];
+        }
+        return response;
+      };
+      app.dock.openChatTab({id:"usage-fixture",title:"Review"});
+      return {visible,retained,shared};
+    },svg);
+    assert.deepEqual(states,{visible:true,retained:true,shared:true});
+    const previous = page.locator('[data-sidebar-chat="usage-fixture"] img[alt="earlier.svg"]');
+    await previous.waitFor();
+    const readable = await previous.evaluate(async (image,svg) => {
+      const url = image.src;
       const readable = async () => {
         try { return await (await fetch(url)).text() === svg; }
         catch { return false; }
       };
-      const both = url === images[1].src && await readable();
-      const remove = () => document.querySelector(".rsi-chip-remove").click();
+      const both = await readable();
+      const remove = () => document.querySelector(".rsi-file-card .rsi-chip-remove").click();
       remove();
       const one = await readable();
       remove();
       return [both,one,await readable()];
-    });
-    assert.deepEqual(states,[true,true,false]);
+    },svg);
+    assert.deepEqual(readable,[true,true,false],"Side Chat history never claims a draft preview");
+    const side = page.locator('[data-sidebar-chat="usage-fixture"] .rsi-child-composer');
+    await side.locator('input[type="file"]').setInputFiles({name:"side.svg",mimeType:"image/svg+xml",buffer:Buffer.from(svg)});
+    await side.locator(".rsi-file-card.rsi-chip img[alt='side.svg']").waitFor();
+    assert(await side.locator(".rsi-send").isEnabled());
+    await side.locator(".rsi-chip-remove").press("Enter");
+    assert(await side.locator("textarea").evaluate(el => document.activeElement === el));
   } finally { await page.close(); }
 }
 

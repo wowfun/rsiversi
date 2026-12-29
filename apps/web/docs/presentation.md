@@ -2256,13 +2256,16 @@ the next file, the previous file at the end, or the prompt when none remain.
 Pending files share a single horizontally scrollable row in pick order,
 including when uploads finish out of order. Selecting a file creates its
 card immediately. During upload a progress bar shows bytes transferred when
-available. Send waits for every receipt. A failed upload stays in place
+available. The upload status sits beside the row, clear of the model and
+permission controls. Send waits for every receipt. A failed upload stays in place
 with Retry and Remove. A refused file explains the reason and can be removed.
 Removing a pending occurrence cancels that transfer. The row cannot push
 the prompt and Send out of view. A vertical mouse wheel also moves through
 overflowing files. Appending a file reveals it unless a file control has focus.
-Pending images use 64 by 64 pixel previews with a separate, always visible
-remove button. The preview and remove controls both name the file for assistive
+Pending images use local 64 by 64 pixel previews from selection onward.
+Show progress on the thumbnail and keep the preview and its separate
+Remove button in place through publication, including their keyboard focus.
+The preview and remove controls both name the file for assistive
 technology. Files, quotes and tokens use the same close icon. Hovering
 over an image preview also shows its name and size. Files
 without previews display their name and size in the row. Changing the right

@@ -6,7 +6,7 @@ import { isPublished, type ConversationEntry, type SessionViewController, type W
 import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../../models/setup-store.ts";
 import { createSearchableModelPicker } from "../composer/model-selection.ts";
 import { icon } from "../../primitives/icon.ts";
-import { createAttachmentRow } from "../../plugins/attachment-row.ts";
+import { attachmentThumbnail, createAttachmentRow } from "../../plugins/attachment-row.ts";
 import { createInteractionCards, questionTakesComposer } from "../../plugins/interaction-cards.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import type { AppendClock } from "../../plugins/message-clock.ts";
@@ -25,7 +25,6 @@ import type { createArchiveAction } from "../../plugins/archive-session.ts";
 type ArchiveComposer = ReturnType<typeof createArchiveAction>["bindArchiveComposer"];
 
 type Readings = ReturnType<typeof createUsageControls>;
-type Thumbnail = Parameters<typeof createAttachmentRow>[3];
 
 function liveCursor(entries?: readonly ConversationEntry[]) {
   if (entries?.length !== 1) return;
@@ -45,7 +44,7 @@ function action(doc: Document, label: string, glyph?: Parameters<typeof icon>[1]
 }
 
 function mountComposer(doc: Document, controller: WorkbenchController, view: SessionViewController,
-  thumbnail: Thumbnail, statistics:Readings, bindArchive: ArchiveComposer) {
+  statistics:Readings, bindArchive: ArchiveComposer) {
   const {draft} = view.store.getSnapshot();
   const form = doc.createElement("form");
   form.className = "rsi-child-composer";
@@ -64,7 +63,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   function attach(files: Iterable<File>) {
     for (const file of files) void view.attachFile(file);
   }
-  const attachments = createAttachmentRow(view, input, undefined, thumbnail, attach);
+  const attachments = createAttachmentRow(view, input, undefined, attach);
   const plus = action(doc, t("composer.command.file"), "add");
   plus.className = "rsi-composer-icon rsi-child-plus";
   plus.onclick = () => pickerInput.click();
@@ -271,7 +270,7 @@ function openChatIds(tabs:readonly ChatDockTab[]) {
 
 function mountHistory(
   host: HTMLElement, controller: WorkbenchController, view: SessionViewController, slots: SlotRegistry,
-  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
+  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void,
   dock: ReturnType<typeof createDockStore>, bindArchive: ArchiveComposer, appendClock: AppendClock,
   close: () => void, switchTo: (location:AgentLocation, next:Subagent) => void,
 ) {
@@ -380,7 +379,8 @@ function mountHistory(
       else renderSafeMarkdown(content, entry.text);
       row.append(content);
       for (const file of entry.files ?? []) {
-        row.append(thumbnail(file, "rsi-attachment-thumb") ?? file.name);
+        const url = controller.getAttachmentPreviewUrl(file.id);
+        row.append(url ? attachmentThumbnail(doc, url, file.name) : file.name);
       }
       if (!entry.text) return row;
       const actions = doc.createElement("div");
@@ -554,7 +554,7 @@ function mountHistory(
     if (modeChanged) {
       readOnly.hidden = !historyLoaded || writable;
       if (writable) {
-        composer = mountComposer(doc, controller, view, thumbnail, statistics, bindArchive);
+        composer = mountComposer(doc, controller, view, statistics, bindArchive);
         region.append(composer.form);
       } else {
         composer?.dispose();
@@ -626,7 +626,7 @@ function mountHistory(
 
 export function createSideChat(
   controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>,
-  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
+  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void,
   bindArchive: ArchiveComposer, appendClock: AppendClock,
 ) {
   const records = new Map<string, {
@@ -678,7 +678,7 @@ export function createSideChat(
     }
     const record = records.get(id)!;
     const {view} = record;
-    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, bindArchive, appendClock,
+    const history = mountHistory(host, controller, view, slots, owner, quote, dock, bindArchive, appendClock,
       () => close(id), ({root,tree}, sibling) =>
         open(root, sibling, sibling.taskName || sibling.sessionId, tree, {replace:id}));
     record.focus = history.focus;

@@ -1112,7 +1112,9 @@ export function serializePromptWithQuotes(quotes: readonly string[], text: strin
 }
 
 type UploadSource = Blob & {name?:string};
-export type DraftFile = PublishedFileRef | {
+export type DraftFile = PublishedFileRef | DraftUpload;
+
+interface DraftUpload {
   name: string;
   bytes: number;
   source?: UploadSource;
@@ -1120,7 +1122,7 @@ export type DraftFile = PublishedFileRef | {
   abort?: AbortController;
   loaded?: number;
   report?: (bytes: number) => void;
-};
+}
 
 export function isPublished(item: DraftFile): item is PublishedFileRef {
   return "id" in item;
@@ -1872,6 +1874,10 @@ export class SessionViewController {
     this.#owner.removePendingAttachment(file,this.store.getSnapshot().draft);
   }
 
+  draftImageUrl(file: DraftFile) {
+    return this.#owner.draftImageUrl(file);
+  }
+
   async send() {
     const {draft} = this.store.getSnapshot();
     if (!this.writable || draft.submitting) return false;
@@ -2038,8 +2044,8 @@ export class WorkbenchController {
   #disposed = false;
   readonly #clientMessageTag = randomHex(8);
   #nextMessageSeq = 0;
-  #attachmentPreviews?: Map<string, AttachmentPreview>;
-  #draftImages?: WeakMap<PublishedFileRef, Blob>;
+  #attachmentPreviews?: Map<string | DraftUpload, AttachmentPreview>;
+  #draftImages?: WeakMap<DraftFile, Blob>;
 
   constructor(mux: MuxClient = new MuxClient(), bootPreferences?: ClientPreferenceSnapshot) {
     this.mux = mux;
@@ -3802,7 +3808,7 @@ export class WorkbenchController {
       return null;
     }
     const abort = new AbortController();
-    const pending: Exclude<DraftFile, PublishedFileRef> = {name, bytes:file.size, abort};
+    const pending: DraftUpload = {name, bytes:file.size, abort};
     const onProgress = (bytes: number) => {
       pending.loaded = bytes;
       pending.report?.(bytes);
@@ -3811,13 +3817,15 @@ export class WorkbenchController {
     const eagerUpload = syncIdentity
       ? publishFileAttachment(file, syncIdentity, activeSessionId, abort.signal, onProgress)
       : undefined;
+    if (file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(pending.name)) {
+      (this.#draftImages ??= new WeakMap()).set(pending, file);
+    }
     media.setState({files:state.files.toSpliced(index, retry ? 1 : 0, pending), uploading:state.uploading + 1});
-    const images = file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(pending.name)
-      ? this.#draftImages ??= new WeakMap<PublishedFileRef, Blob>() : undefined;
-    function finish(result: DraftFile) {
+    const finish = (result: DraftFile) => {
+      this.#settleUploadPreview(pending, draft, isPublished(result) ? result : undefined);
       const {files, uploading} = media.getSnapshot();
       media.setState({files:files.with(files.indexOf(pending), result), uploading:uploading - 1});
-    }
+    };
     try {
       const uploaded = eagerUpload
         ? await eagerUpload
@@ -3829,10 +3837,6 @@ export class WorkbenchController {
             onProgress,
           );
       if (abort.signal.aborted) return null;
-      if (images && images === this.#draftImages) {
-        images.set(uploaded, file);
-        if (this.store.getSnapshot().draft === draft) this.draftImageUrl(uploaded);
-      }
       finish(uploaded);
       return uploaded;
     } catch (err) {
@@ -3844,6 +3848,31 @@ export class WorkbenchController {
     }
   }
 
+  #settleUploadPreview(pending: DraftUpload, draft: ComposerDraft, receipt?: PublishedFileRef) {
+    const images = this.#draftImages;
+    if (!images) return;
+    const source = images.get(pending);
+    if (!source) return;
+    images.delete(pending);
+    const previews = this.#attachmentPreviews;
+    const local = previews?.get(pending);
+    if (local) previews!.delete(pending);
+    if (receipt) {
+      images.set(receipt, source);
+      const shared = previews?.get(receipt.id);
+      if (shared) {
+        shared.drafts?.add(receipt);
+      } else if (local) {
+        local.drafts = new Set([receipt]);
+        previews!.set(receipt.id, local);
+        return;
+      } else if (this.store.getSnapshot().draft === draft) {
+        this.draftImageUrl(receipt);
+      }
+    }
+    if (local) URL.revokeObjectURL(local.url);
+  }
+
   removePendingAttachment(file: DraftFile, draft = this.store.getSnapshot().draft): void {
     const {media} = draft;
     const state = media.getSnapshot();
@@ -3851,6 +3880,7 @@ export class WorkbenchController {
     if (index < 0) return;
     if (!isPublished(file)) {
       file.abort?.abort();
+      this.#settleUploadPreview(file, draft);
       media.setState({files:state.files.toSpliced(index, 1), uploading:state.uploading - Number(!!file.abort)});
       return;
     }
@@ -3875,22 +3905,24 @@ export class WorkbenchController {
     return this.#attachmentPreviews?.get(fileId)?.url ?? null;
   }
 
-  draftImageUrl(file: PublishedFileRef): string | null {
-    const preview = this.#attachmentPreviews?.get(file.id);
+  draftImageUrl(file: DraftFile): string | null {
+    const published = isPublished(file);
+    const key = published ? file.id : file;
+    const preview = this.#attachmentPreviews?.get(key);
     if (preview) {
-      preview.drafts?.add(file);
+      if (published) preview.drafts?.add(file);
       return preview.url;
     }
     const source = this.#draftImages?.get(file);
     if (!source) return null;
-    const previews = this.#attachmentPreviews ??= new Map<string, AttachmentPreview>();
+    const previews = this.#attachmentPreviews ??= new Map();
     if (previews.size >= 64) {
       const [id, oldest] = previews.entries().next().value!;
       previews.delete(id);
       URL.revokeObjectURL(oldest.url);
     }
     const url = URL.createObjectURL(source);
-    previews.set(file.id, {url, drafts:new Set([file])});
+    previews.set(key, {url, drafts:published ? new Set([file]) : undefined});
     return url;
   }
 
@@ -3900,7 +3932,7 @@ export class WorkbenchController {
     if (!previews) return;
     const files = keep?.media.getSnapshot().files;
     for (const [id, preview] of previews) {
-      if (files?.some(file => isPublished(file) && file.id === id)) continue;
+      if (files?.some(file => (isPublished(file) ? file.id : file) === id)) continue;
       previews.delete(id);
       URL.revokeObjectURL(preview.url);
     }

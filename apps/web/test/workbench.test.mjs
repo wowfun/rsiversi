@@ -58,13 +58,51 @@ test("upload completion cannot recreate released image previews", async t => {
   await controller.attachFile(new File(["one"], first.name));
   assert.equal(controller.getAttachmentPreviewUrl(first.id), "blob:local/0");
   const late = controller.attachFile(new File(["two"], second.name));
+  assert.equal(controller.draftImageUrl(draft.media.getSnapshot().files[1]), "blob:local/1");
   controller.dispose();
   pending.resolve(Response.json(second));
   assert.deepEqual(await late, second);
   assert.deepEqual(draft.media.getSnapshot().files, [first,second]);
-  assert.deepEqual(revoked, ["blob:local/0"]);
+  assert.deepEqual(revoked, ["blob:local/0", "blob:local/1"]);
   assert.deepEqual(urls, revoked);
   assert.equal(controller.getAttachmentPreviewUrl(second.id), null);
+});
+
+test("visible image uploads hand off their preview or release it on cancellation and failure", async t => {
+  const revoked = [];
+  let created = 0;
+  t.mock.method(URL, "createObjectURL", () => "blob:local/" + ++created);
+  t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
+  const receipt = {id:"a".repeat(64),name:"same.png",bytes:3};
+  mockUpload(t, async (_, {body}) => body.name === "error.png" ? Response.json({}, {status:500}) : Response.json(receipt));
+  const controller = new WorkbenchController({
+    bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}), onStatusChange() {}, close() {},
+  });
+  const media = controller.store.getSnapshot().draft.media;
+  function pick(name, expectedUrl) {
+    const upload = controller.attachFile(new File(["one"],name));
+    const pending = media.getSnapshot().files.at(-1);
+    assert.equal(controller.draftImageUrl(pending),expectedUrl);
+    return {upload,pending};
+  }
+  const first = pick(receipt.name, "blob:local/1");
+  assert.equal(controller.getAttachmentPreviewUrl(receipt.id),null);
+  const published = await first.upload;
+  assert.equal(controller.draftImageUrl(published),"blob:local/1");
+  assert.equal(controller.draftImageUrl(first.pending),null);
+  const duplicate = await pick(receipt.name,"blob:local/2").upload;
+  controller.removePendingAttachment(published);
+  assert.equal(controller.draftImageUrl(duplicate),"blob:local/1");
+  assert.deepEqual(revoked,["blob:local/2"]);
+  const cancel = pick(receipt.name,"blob:local/3");
+  controller.removePendingAttachment(cancel.pending);
+  assert.equal(await cancel.upload,null);
+  assert.equal(controller.draftImageUrl(cancel.pending),null);
+  const failed = pick("error.png","blob:local/4");
+  assert.equal(await failed.upload,null);
+  assert.equal(controller.draftImageUrl(failed.pending),null);
+  assert.deepEqual(revoked,["blob:local/2","blob:local/3","blob:local/4"]);
+  controller.dispose();
 });
 
 test("draft images share one preview until the last removal or a successful submission", async t => {
