@@ -120,6 +120,9 @@ import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController } from "../kernel/slots.ts";
 import { openWorkspacePicker, workspaceHeaderActions } from "./workspace-picker.ts";
+import { openEditWorkspace, openDeleteWorkspace } from "./workspace-dialogs.ts";
+import { openRenameSession } from "./rename-session.ts";
+import { openServiceExtensions } from "./service-extensions.ts";
 
 let filesModule: typeof import("./workspace-files.ts") | undefined;
 
@@ -143,19 +146,6 @@ function loadTrajectoryViewModule() {
     trajectoryModCache = mod;
     return mod;
   }));
-}
-
-let sessionSurfacesModCache: typeof import("./session-surfaces-view.ts") | undefined;
-let sessionSurfacesModPromise: Promise<typeof import("./session-surfaces-view.ts")> | undefined;
-function loadSessionSurfacesModule() {
-  return (sessionSurfacesModPromise ??= import("./session-surfaces-view.ts").then(mod => {
-    sessionSurfacesModCache = mod;
-    return mod;
-  }));
-}
-
-if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/workbench-view.js")) {
-  void loadSessionSurfacesModule();
 }
 
 function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
@@ -192,12 +182,14 @@ import { reasoningBlock } from "./reasoning-body.ts";
 import { needsSettledMarkdown, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { messageFeedbackActions, openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
-import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
+import type { SessionSurfacesCoordinator } from "./session-surfaces-view.ts";
+import { renderHistoricalSurfaceEntry } from "./standard-view.ts";
 import { serviceIndicators } from "./service-status.ts";
 import { createSettingsDialogController, lazySection } from "./settings-view.ts";
 import { lazyView } from "./lazy-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
+const openSessionSurfaces = lazyView(() => import("./session-surfaces-view.ts"));
 const openPluginWorkspace = lazyView(() => import("./plugin-workspace.ts"));
 const openScheduleWorkspace = lazyView(() => import("./schedule-workspace.ts"));
 const openShortcutEditor = lazyView(() => import("./keyboard-shortcuts.ts"));
@@ -363,13 +355,16 @@ export function mountWorkbenchApp(
     return state.sessions.find(item => item.sessionId === state.activeSessionId) ??
       (state.activeSummary?.sessionId === state.activeSessionId ? state.activeSummary : undefined);
   }
+  function renameSession(id: string) {
+    openRenameSession(shell, controller, id, isCompositionKey);
+  }
   function renameActiveSession() {
     const {activeSessionId} = controller.store.getSnapshot();
     if (!activeSessionId || activeSummary()?.draftKind || !panelArea.hidden) {
       controller.store.setState(s => ({...s, lastError: t("rename.unavailable")}));
       return;
     }
-    void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, activeSessionId, isCompositionKey));
+    renameSession(activeSessionId);
   }
 
   let agentLocation: AgentLocation | undefined;
@@ -1200,46 +1195,30 @@ export function mountWorkbenchApp(
     syncStagePanels();
   }
 
-  let realSessionSurfaces: ReturnType<typeof createSessionSurfacesCoordinator> | undefined;
-  let creatingSessionSurfaces = false;
-  const ensureSessionSurfaces = () => {
-    if (realSessionSurfaces) return realSessionSurfaces;
-    if (sessionSurfacesModCache) {
-      realSessionSurfaces = sessionSurfacesModCache.createSessionSurfacesCoordinator({
-        doc,
-        win: options?.sandboxWin,
-        stripRoot: surfaceStrip,
-        controller,
-        slots,
-        dock,
-        bridge,
-        sandboxPool: options?.sandboxPool,
-        sandboxInitTimeoutMs: options?.sandboxInitTimeoutMs,
+  let sessionSurfaces: SessionSurfacesCoordinator | undefined;
+  let loadingSurfaces = false;
+  function hasLiveSurfaces() {
+    const {liveSurfaces, mountedWorkspacePlugins} = controller.store.getSnapshot();
+    return liveSurfaces.length > 0 || mountedWorkspacePlugins.length > 0;
+  }
+  function syncSessionSurfaces() {
+    if (sessionSurfaces) return sessionSurfaces.sync();
+    if (loadingSurfaces || !hasLiveSurfaces()) return;
+    loadingSurfaces = true;
+    openSessionSurfaces(({createSessionSurfacesCoordinator}) => {
+      loadingSurfaces = false;
+      if (workbenchDisposed || !hasLiveSurfaces()) return;
+      sessionSurfaces = createSessionSurfacesCoordinator({
+        doc, win: options?.sandboxWin, stripRoot: surfaceStrip, controller, slots, dock, bridge,
+        sandboxPool: options?.sandboxPool, sandboxInitTimeoutMs: options?.sandboxInitTimeoutMs,
       });
-      return realSessionSurfaces;
-    }
-    if (!creatingSessionSurfaces) {
-      creatingSessionSurfaces = true;
-      void loadSessionSurfacesModule().then(() => {
-        creatingSessionSurfaces = false;
-        if (workbenchDisposed) return;
-        ensureSessionSurfaces()?.sync();
-      });
-    }
-    return undefined;
-  };
-  const sessionSurfacesView = {
-    sync() {
-      const snap = controller.store.getSnapshot();
-      if (!realSessionSurfaces && !options?.sandboxPool && !snap.liveSurfaces.length && !snap.mountedWorkspacePlugins.length) {
-        return;
-      }
-      ensureSessionSurfaces()?.sync();
-    },
-    dispose() {
-      realSessionSurfaces?.dispose();
-    },
-  };
+      sessionSurfaces.sync();
+    }, () => {
+      loadingSurfaces = false;
+      if (workbenchDisposed || !hasLiveSurfaces()) return;
+      controller.store.setState(s => ({...s, lastError:t("nav.panelLoadFailed", {name:t("nav.plugins")})}));
+    });
+  }
 
   const setDraft = (value: string) => {
     suggestions.close();
@@ -1526,13 +1505,13 @@ export function mountWorkbenchApp(
       ? revealFolder : undefined;
   }
   function editWorkspace(ws: WorkspaceItem) {
-    void import("./workspace-dialogs.ts").then(m => m.openEditWorkspace(shell, controller, ws, isCompositionKey,
+    openEditWorkspace(shell, controller, ws, isCompositionKey,
       pickFolder => openWorkspacePicker(shell, controller, {location:ws.location, sshName:ws.sshName, pickFolder}, bridge, slots,
-        composition.handles["workspace.picker.directoryFlow"], t("workspace.addFolder"))));
+        composition.handles["workspace.picker.directoryFlow"], t("workspace.addFolder")));
   }
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
     () => Boolean(panelArea.hidden), slots, composition.handles,
-    id => { void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, id, isCompositionKey)); },
+    renameSession,
     {
       fileTransfers,
       openIn: async path => {
@@ -1540,7 +1519,7 @@ export function mountWorkbenchApp(
         return openInCommands(path);
       },
       editWorkspace,
-      deleteWorkspace: (ws, displayTitle) => { void import("./workspace-dialogs.ts").then(m => m.openDeleteWorkspace(shell, controller, ws, displayTitle)); },
+      deleteWorkspace: (ws, displayTitle) => openDeleteWorkspace(shell, controller, ws, displayTitle),
       archiveWorkspace,
       resolveFolderReveal,
     });
@@ -2631,7 +2610,7 @@ export function mountWorkbenchApp(
     return { button, label: fmt === "markdown" ? "MD" : "JSON" };
   });
 
-  let extensions: { close(): void } | undefined;
+  let extensions: HTMLDialogElement | undefined;
   const identity = doc.createElement("div");
   identity.className = "rsi-conversation-identity";
   const focusHeaderFallback = () =>
@@ -2805,24 +2784,12 @@ export function mountWorkbenchApp(
     services.onclick = () => {
       dockToggles.hidePopover();
       extensions?.close();
-      let cancelled = false;
-      let dialog: HTMLDialogElement | undefined;
-      const handle = {
-        close() {
-          cancelled = true;
-          dialog?.close();
-        },
-      };
-      extensions = handle;
-      void import("./service-extensions.ts").then(({ openServiceExtensions }) => {
-        if (cancelled || extensions !== handle) return;
-        dialog = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
-          if (extensions === handle) extensions = undefined;
-          if (controller.store.getSnapshot().activeSessionId === activeSessionId) {
-            tools.focus();
-          }
-        });
+      const dialog = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
+        if (extensions !== dialog) return;
+        extensions = undefined;
+        if (controller.store.getSnapshot().activeSessionId === activeSessionId) tools.focus();
       });
+      extensions = dialog;
     };
     dockToggles.append(sep2, feedback, services);
 
@@ -3369,18 +3336,7 @@ export function mountWorkbenchApp(
       article.append(note);
     }
     if (entry.role === "tool" && entry.historicalSurface) {
-      const hs = entry.historicalSurface;
-      if (sessionSurfacesModCache) {
-        article.appendChild(sessionSurfacesModCache.renderHistoricalSurfaceEntry(doc, hs));
-      } else {
-        const holder = doc.createElement("div");
-        article.appendChild(holder);
-        void loadSessionSurfacesModule().then(mod => {
-          if (!workbenchDisposed && holder.isConnected) {
-            holder.replaceWith(mod.renderHistoricalSurfaceEntry(doc, hs));
-          }
-        });
-      }
+      article.appendChild(renderHistoricalSurfaceEntry(doc, entry.historicalSurface));
     }
 
     if (entry.role === "assistant" && !entry.streaming && !(entry.imported && entry.isError)) {
@@ -5802,7 +5758,7 @@ export function mountWorkbenchApp(
       next.liveSurfaces !== prevModel.liveSurfaces ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins
     ) {
-      sessionSurfacesView.sync();
+      syncSessionSurfaces();
     }
     if (next.composerPrefill !== prevModel.composerPrefill && next.composerPrefill) {
       setDraft(next.composerPrefill.text);
@@ -5870,7 +5826,7 @@ export function mountWorkbenchApp(
       quota.refresh(nextSetup.allowed);
       syncPresetSettings();
       preset.sync();
-      sessionSurfacesView.sync();
+      syncSessionSurfaces();
     }
     if (
       nextSetup.allowed !== prevSetup.allowed ||
@@ -5988,7 +5944,7 @@ export function mountWorkbenchApp(
     renderModelOptions();
     renderErrorBanner();
     renderTranscript();
-    sessionSurfacesView.sync();
+    syncSessionSurfaces();
     interactions.render(true);
     if (customBar && !observedModel.activeWorkspaceId && isBlank(observedModel)) barOutlet?.update();
     renderRightDock();
@@ -5999,7 +5955,7 @@ export function mountWorkbenchApp(
 
   const unsubTheme = bindSystemThemeListener(doc, controller.preferences.store, colorChanged => {
     for (const [,host] of tabHosts.entries()) host.controls?.syncPreviewTheme?.(colorChanged);
-    if (colorChanged) sessionSurfacesView.sync();
+    if (colorChanged) syncSessionSurfaces();
   });
 
   readPluginTabs();
@@ -6437,7 +6393,7 @@ export function mountWorkbenchApp(
   renderErrorBanner();
   syncStagePanels();
   renderTranscript("controls");
-  sessionSurfacesView.sync();
+  syncSessionSurfaces();
   renderRightDock();
 
   return {
@@ -6532,7 +6488,7 @@ export function mountWorkbenchApp(
       rightAside.removeEventListener("focusout", onRightbarFocusOut);
       fileTransfers.cancel();
       unsubInspectorSlots();
-      sessionSurfacesView.dispose();
+      sessionSurfaces?.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);
       switcher.sync(false);

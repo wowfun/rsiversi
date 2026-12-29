@@ -53,8 +53,8 @@ async function checkImageTransfer(page, menu) {
   assert.deepEqual(await page.evaluate(() => window.__E2E__.result),['image/png',3,2]);
 }
 
-async function openWorkbench(page, origin) {
-  await page.goto(origin + "/workbench");
+async function openWorkbench(page, origin, options) {
+  await page.goto(origin + "/workbench", options);
   // Join the module script's top-level await, including the initial Session selection.
   await page.evaluate(async () => { await import("/e2e-workbench.js"); });
 }
@@ -3453,6 +3453,7 @@ Object.assign(window.__E2E__, {
     await checkGeneralChoices(context, serverOrigin, locale);
     await checkDesktopUpdates(context, serverOrigin, locale);
     await checkSettingsLoading(context, serverOrigin, locale);
+    await checkSurfaceLoading(context, serverOrigin, locale);
     await checkPanelLoading(context, serverOrigin, locale);
     await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
@@ -7859,6 +7860,12 @@ async function checkInlineRename(context, origin) {
     await page.setViewportSize({width:1440, height:900});
     await openWorkbench(page, origin);
     await page.locator('.rsi-session-item[data-session-id="sess_a"]').waitFor();
+    const dialog = page.locator('dialog.rsi-rename-session[open]');
+    await page.locator(".rsi-session-rename").dblclick();
+    await dialog.first().waitFor();
+    assert.equal(await dialog.count(), 1, "a double-click opens a single rename prompt");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"detached"});
     const title = page.locator('[data-session-id="sess_a"] .rsi-session-title');
     const editor = page.locator(".rsi-title-editor");
     const renames = () => page.evaluate(() => window.__E2E__.renames);
@@ -11396,6 +11403,36 @@ async function checkSettingsLoading(context, origin, locale) {
     assert.deepEqual(errors, []);
   } finally {
     loading.resolve();
+    await page.close();
+  }
+}
+
+async function checkSurfaceLoading(context, origin, locale) {
+  const page = await context.newPage();
+  const pending = Promise.withResolvers();
+  try {
+    const surfaces = "**/plugins/session-surfaces-view.js";
+    await page.route(surfaces, async route => {
+      await pending.promise;
+      await route.abort();
+    });
+    const [request] = await Promise.all([page.waitForRequest(surfaces),
+      openWorkbench(page, origin, {waitUntil:"domcontentloaded"})]);
+    const plugins = await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      const {mountedWorkspacePlugins} = store.getSnapshot();
+      store.setState(s => ({...s,mountedWorkspacePlugins:[]}));
+      return mountedWorkspacePlugins;
+    });
+    pending.resolve();
+    await page.evaluate(url => import(url).catch(() => {}), request.url());
+    const error = page.locator(".rsi-error-banner");
+    assert(await error.isHidden(), "a withdrawn surface cannot report a late load failure");
+    await page.evaluate(mountedWorkspacePlugins =>
+      window.__E2E__.controller.store.setState(s => ({...s,mountedWorkspacePlugins})), plugins);
+    await error.filter({hasText:locale === "en" ? /reload/ : /重新加载/}).waitFor();
+  } finally {
+    pending.resolve();
     await page.close();
   }
 }

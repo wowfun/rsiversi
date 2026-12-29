@@ -47,7 +47,7 @@ test('Real Browser opaque-origin /plugin-sandbox.html positive + negative isolat
 
   const testHarnessJs = Buffer.from(
     `import { SandboxFramePool, mountSandboxEsmSurface } from "/document/assets/kernel/plugin-sandbox-host.js";
-import { renderHistoricalSurfaceEntry } from "/document/assets/plugins/session-surfaces-view.js";
+import { renderHistoricalSurfaceEntry } from "/document/assets/plugins/standard-view.js";
 
 window.__RSI_E2E__ = {
   pool: new SandboxFramePool(4),

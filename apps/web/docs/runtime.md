@@ -34,6 +34,9 @@ If a main panel fails to load, restore the conversation and its opener
 before reporting the error.
 Chat actions and Desktop updates use the same small confirmation dialog
 without opening or downloading either view.
+Session rename, workspace edit and removal, and Service extensions open a
+modal during the triggering action. A repeated click cannot queue a second
+prompt. The dialog owns subsequent Host reads and releases them on close.
 The Files navigator and diff renderer load on first use. The tab host owns
 pending focus and line requests during the import. Closing or replacing
 a tab discards its pending mount before it can start a watch or move focus.
@@ -322,6 +325,13 @@ or fold boundary. Never reuse counts across usage revisions.
 Live terminal Facts
 supply the same fields as historical Turn evidence. The Chat model discards
 diagnostic messages and partial output bodies when recording a failure.
+Service extensions and historical cards share the standard view renderer.
+Reading a historical card cannot start live plugin code. The workbench
+loads the surface coordinator and executable sandbox on demand for the
+first live surface or mounted workspace plugin. A delayed import uses only
+the current snapshot. If the need disappears, it cannot mount controls
+or report an obsolete failure.
+
 The workbench consumes [live surface](../../../crates/rsi/session-surfaces-api/README.md)
 and [workspace plugin](../../../crates/rsi/workspace-plugins-api/README.md)
 snapshots directly. Only the current attachment or workspace can publish its
