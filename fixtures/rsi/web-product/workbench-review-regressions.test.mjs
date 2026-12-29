@@ -1922,7 +1922,12 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await openWorkbench(page, origin);
     await open();
     assert.equal(await address.evaluate(el => el === document.activeElement), true);
-    await page.evaluate(() => window.__E2E__.app.dock.openInSplit({kind:"builtin",tab:"guide"}));
+    await page.evaluate(() => {
+      const {dock} = window.__E2E__.app;
+      dock.openInSplit({kind:"builtin",tab:"guide"});
+      const width = document.getElementById("rsi-inspector").clientWidth;
+      dock.setSplitRatio(1 - 294 / width);
+    });
     const peer = page.locator(".rsi-dock-secondary-header");
     assert.equal((await peer.boundingBox()).height,44,"Start and its touch controls fit in a single row");
     await peer.locator('[data-close-dock-tab="guide"]').tap();
@@ -13028,10 +13033,11 @@ async function checkTouchChatTabs(context, origin) {
           const close = tab.querySelector(".rsi-dock-tab-close").getBoundingClientRect();
           const label = tab.querySelector(".rsi-dock-tab-label").getBoundingClientRect();
           return box.left >= strip.left - 1 && box.right <= strip.right + 1 &&
-            close.width >= 44 && close.height >= 44 && label.width >= 44 && label.right <= close.left;
+            close.width >= 44 && close.height >= 44 && label.width >= 44 &&
+            label.left - box.left >= 6 && label.right <= close.left;
         });
       });
-      assert.deepEqual(fit,[true,true], "both tab names and close buttons fit at " + width);
+      assert.deepEqual(fit,[true,true], "both tab names clear the focus ring and close target at " + width);
     }
     await tabs.first().tap();
     assert.equal(await tabs.first().getAttribute("aria-selected"),"true");

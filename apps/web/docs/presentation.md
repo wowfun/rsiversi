@@ -114,7 +114,9 @@ panel automatically, its removal closes the panel. The right dock has one 38-pix
 header (10 pixels of top inset over a 28-pixel row of `R8` tab chips and 28-pixel
 icon controls). Coarse pointers use a 44-pixel strip with non-overlapping
 44-pixel targets. Keep touch close controls visible, leaving the centre of
-each tab available for selection. Two tabs fit side by side on phones from
+each tab available for selection. Give text-only titles a six-pixel
+leading inset so the keyboard focus ring clears the first letter.
+Two tabs fit side by side on phones from
 320 pixels wide. Truncate long labels at the end so the beginning of both
 names stays visible. Additional tabs can scroll without shrinking the close
 controls or overlapping the titles. A replacement for the whole inspector
@@ -215,8 +217,9 @@ row drops onto the dock can also place any `RightDockTab` into the secondary
 split pane with its own tab strip header. Split styling belongs to those
 headers so moving focus inside a pane does not restyle its neighbors.
 Split headers wrap their controls when the tab and actions cannot share
-one row. On touch screens, size a single tab to its title and keep the
-selection and Close targets separate. Wrap the actions before clipping
+one row. On touch screens, reserve space for the divider's hit area only
+along the adjacent edge of side-by-side headers. Size a single tab to its
+title and keep the selection and Close targets separate. Wrap the actions before clipping
 the first of two tabs. Below 560 pixels of
 inspector width the headers stack above the two panes. As the separator
 moves, the pane widths follow it and the selected tab, its close button

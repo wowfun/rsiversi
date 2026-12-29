@@ -1570,6 +1570,7 @@ button.rsi-float-title:hover {
 @media (pointer: coarse) {
   .rsi-dock-header { height: 44px; padding: 0; gap: 0; }
   .rsi-dock-tablist .rsi-dock-tab-title { gap: 3px; }
+  .rsi-dock-tab-title:has(> .rsi-dock-tab-label:only-child) { margin-inline-start: 4px; }
   .rsi-dock-header .rsi-dock-tab {
     height: 44px;
     border-radius: var(--rsi-radius-sm) / calc(var(--rsi-radius-sm) + 8px);
@@ -1649,8 +1650,11 @@ button.rsi-float-title:hover {
   & [data-dock-action="split"], & .rsi-dock-chrome { margin-inline-start: auto; }
   & .rsi-dock-chrome { max-width: 100%; flex-wrap: wrap; }
   @media (pointer: coarse) {
-    /* Clear the divider's 4px hit area, including fractional scroll positions. */
-    padding-inline: 5px;
+    @container inspector (width >= 560px) {
+      /* Clear the divider's 4px hit area, including fractional scroll positions. */
+      padding-inline-end: 5px;
+      &.rsi-dock-secondary-header { padding-inline: 5px 0; }
+    }
     & .rsi-dock-tablist { flex-basis: auto; min-width: min(111px, 100%); }
     & .rsi-dock-tablist:has(> .rsi-dock-tab + .rsi-dock-tab) { flex-basis: 232px; }
     & .rsi-dock-chrome { gap: 0; }
