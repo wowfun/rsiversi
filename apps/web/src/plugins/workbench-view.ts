@@ -2337,9 +2337,11 @@ export function mountWorkbenchApp(
     if (rightOpen) {
       rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
       if (!reviewStarted) activateInspectorTab(rightTab, tab !== undefined);
-    } else {
-      (inspectorOpener.isConnected ? inspectorOpener : tools).focus();
-    }
+    } else focusInspectorOpener();
+  }
+
+  function focusInspectorOpener() {
+    (inspectorOpener.isConnected ? inspectorOpener : tools).focus();
   }
 
   function closeDrawer() {
@@ -5929,19 +5931,36 @@ export function mountWorkbenchApp(
     });
     if (bridge.isDesktop) {
       if (shortcuts.platform !== "macos") {
+        function activePage() {
+          if (!panelArea.hidden) return;
+          const {rightOpen, rightTab, secondaryTab, floating} = dock.store.getSnapshot();
+          if (secondaryTab || floating.length) {
+            const focused = doc.activeElement;
+            for (const [tab,host] of tabHosts.entries()) {
+              if (host.element.hidden || (tab.kind !== "browser" && tab.kind !== "document")) continue;
+              if (host.element.contains(focused) || (tab === secondaryTab && secondaryHeader?.header.contains(focused))) return tab;
+            }
+          }
+          if (rightOpen) return rightTab;
+        }
         const activeBrowser = () => {
-          const {rightOpen, rightTab} = dock.store.getSnapshot();
-          if (rightOpen && panelArea.hidden && rightTab.kind === "browser") return tabHosts.get(rightTab)?.controls;
+          const tab = activePage();
+          if (tab?.kind === "browser") return tabHosts.get(tab)?.controls;
         };
         shortcuts.register({
           id:"close-page", label:() => t("shortcuts.close-page"), combo:"Mod+KeyW", allowInInput:true,
           handler:() => {
-            const {rightOpen, rightTab} = dock.store.getSnapshot();
-            if (rightOpen && panelArea.hidden) {
-              if (rightTab.kind === "terminal") return closeInspectorTab(rightTab);
-              if (rightTab.kind === "browser" || rightTab.kind === "document") return dock.closeTab(rightTab);
+            const tab = activePage();
+            if (tab?.kind === "terminal") return closeInspectorTab(tab);
+            if (tab?.kind !== "browser" && tab?.kind !== "document") {
+              void bridge.invoke({kind:"close_window"});
+              return;
             }
-            void bridge.invoke({kind:"close_window"});
+            dock.closeTab(tab);
+            if (doc.activeElement === doc.body) {
+              if (dock.store.getSnapshot().rightOpen) doc.getElementById("rsi-inspector-selected")?.focus();
+              else focusInspectorOpener();
+            }
           },
         });
         for (const [id, combo, method] of [

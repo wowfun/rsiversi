@@ -1250,7 +1250,7 @@ async function checkImageViewer(context, origin, locale) {
   } finally { await page.close(); }
 }
 
-async function checkSourceShortcut(browser, origin, locale) {
+async function checkDesktopPaneShortcuts(browser, origin, locale) {
   const page = await browser.newPage({locale});
   try {
     await page.goto(origin + "/preview-local.html");
@@ -1272,6 +1272,53 @@ async function checkSourceShortcut(browser, origin, locale) {
     await source.press("Control+f");
     await page.locator("search.rsi-history-search").waitFor();
     assert.equal(await page.locator(".source-find").count(),0,"the saved command owns this shortcut");
+    await page.keyboard.press("Escape");
+
+    await page.evaluate(() => {
+      const {app,bridge} = window.__E2E__;
+      window.pageCommands = [];
+      bridge.invoke = async ({kind,action}) => {
+        if (kind === "close_window") window.pageCommands.push(kind);
+        if (kind === "browser" && action.kind !== "layout") window.pageCommands.push(action.kind);
+        return {};
+      };
+      app.dock.openBrowserTab({split:true});
+    });
+    const address = page.locator("#rsi-inspector-secondary .rsi-browser-address");
+    const url = "https://one.example/notes?tab=2#top";
+    await address.fill(url);
+    await address.press("Enter");
+    await address.fill("draft");
+    await address.press("Control+l");
+    assert(await address.evaluate(el => el === document.activeElement && el.selectionStart === 0 && el.selectionEnd === el.value.length));
+    await page.keyboard.press("Control+r");
+    assert.equal(await address.inputValue(),url);
+    await page.keyboard.press("Control+w");
+    assert.deepEqual(await page.evaluate(() => window.pageCommands), ["open","reload","close"]);
+    assert(await page.locator("#rsi-inspector-selected").evaluate(el => document.activeElement === el));
+    assert(await source.isVisible());
+
+    await page.evaluate(() => {
+      const {dock} = window.__E2E__.app;
+      dock.openBrowserTab();
+      const id = dock.openBrowserTab({split:true});
+      dock.floatTab({kind:"browser",id});
+    });
+    const floating = page.locator(".is-floating .rsi-browser-address");
+    await floating.fill(url);
+    await floating.press("Enter");
+    await floating.press("Control+w");
+    assert.equal(await floating.count(),0);
+    const peer = page.locator("#rsi-inspector-content .rsi-browser-address");
+    assert(await peer.isVisible());
+    assert(await page.locator("#rsi-inspector-selected").evaluate(el => document.activeElement === el));
+    await page.evaluate(() => {
+      const {dock} = window.__E2E__.app;
+      dock.openDocument({id:"draft",type:"pending_plan",text:"Draft"},{split:true});
+    });
+    await page.locator("#rsi-inspector-secondary-selected").press("Control+w");
+    assert.equal(await page.locator("#rsi-inspector-secondary").count(),0);
+    assert(await peer.isVisible());
   } finally { await page.close(); }
 }
 
@@ -3439,7 +3486,7 @@ Object.assign(window.__E2E__, {
       await owner.close();
     }
     await checkSidebarWidth(browser,serverOrigin, locale, webWinUa);
-    await checkSourceShortcut(browser,serverOrigin,locale);
+    await checkDesktopPaneShortcuts(browser,serverOrigin,locale);
     await checkPreviewRace(browser,serverOrigin,locale);
     await checkLinkedPreview(browser,serverOrigin,locale);
     for (const stall of ['watch','frame','renderer','changed','module','sheet']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);

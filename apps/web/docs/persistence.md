@@ -38,9 +38,14 @@ input, held keys and the Escape sequence stay in memory. The
 [Desktop guest](../../../crates/rsi/desktop-bridge/README.md) receives
 only the UI-safe subset of application bindings, scoped to the open view.
 Recording suppresses forwarding. The guest writes no copy.
-On Linux and Windows, Ctrl+L focuses a browser address and Ctrl+R reloads
-its page. Ctrl+W closes the active browser or document tab, falling back
-to the window's close action when neither is open.
+On Linux and Windows Desktop, Ctrl+L selects a Browser address and
+Ctrl+R reloads its page. Ctrl+W closes the active Browser or document
+tab. These workbench commands follow keyboard focus into a split or
+floating page, even with the inspector collapsed. Otherwise they use
+the primary tab. Closing a page returns lost keyboard focus to the
+selected tab or the inspector opener. Ctrl+W on the primary terminal
+requests its normal close. Without an active page or terminal, Ctrl+W
+uses the window's close action.
 
 Web defers the first lookup to browser idle with a short deadline, or to
 the next frame where idle delivery is unavailable. Desktop starts the same
