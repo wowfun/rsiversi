@@ -424,7 +424,8 @@ pub(super) struct RuntimeResources {
     pub(super) pending_message_sends: Arc<ResourceLedger>,
     pub(super) reconciliations: ExecutionSlots,
     pub(super) scheduler_running: AtomicBool,
-    pub(super) cleanup_runs: Arc<ResourceLedger>,
+    cleanup_runs: AtomicUsize,
+    cleanup_peak: AtomicUsize,
 }
 
 impl RuntimeResources {
@@ -463,11 +464,21 @@ impl RuntimeResources {
                 limits.execution.maximum_concurrent_reconciliations,
             ),
             scheduler_running: AtomicBool::new(false),
-            cleanup_runs: Arc::new(ResourceLedger::new(limits.topology.maximum_fibers)),
+            cleanup_runs: AtomicUsize::new(0),
+            cleanup_peak: AtomicUsize::new(0),
         }
     }
 
+    // The scheduler serializes cleanup per registered Fiber and joins each
+    // run. These two values are only observations, never admission or drain.
+    pub(super) fn begin_cleanup(&self) -> CleanupRun<'_> {
+        let current = self.cleanup_runs.fetch_add(1, Ordering::Relaxed) + 1;
+        observe_peak(&self.cleanup_peak, current);
+        CleanupRun(&self.cleanup_runs)
+    }
+
     pub(super) fn snapshot(&self) -> RuntimeResourceSnapshot {
+        let cleanup_runs = self.cleanup_runs.load(Ordering::Relaxed);
         let running = self.scheduler_running.load(Ordering::Acquire);
         let reconciliations = self.reconciliations.snapshot();
         RuntimeResourceSnapshot {
@@ -492,7 +503,12 @@ impl RuntimeResources {
                 rejected: 0,
             },
             reconciliations,
-            cleanup_runs: self.cleanup_runs.snapshot(),
+            cleanup_runs: ResourceUsageSnapshot {
+                current: cleanup_runs,
+                limit: self.fibers.limit,
+                high_watermark: self.cleanup_peak.load(Ordering::Relaxed).max(cleanup_runs),
+                rejected: 0,
+            },
         }
     }
 
@@ -511,7 +527,6 @@ impl RuntimeResources {
             &self.service_calls,
             &self.buffered_message_bytes,
             &self.pending_message_sends,
-            &self.cleanup_runs,
         ] {
             while ledger.current.load(Ordering::Acquire) != 0 {
                 ledger.zero.notified().await;
@@ -526,13 +541,21 @@ struct ResourceHistory {
     rejected: AtomicU64,
 }
 
-impl ResourceHistory {
-    fn observe(&self, current: usize) {
-        if current > self.high_watermark.load(Ordering::Relaxed) {
-            self.high_watermark.fetch_max(current, Ordering::Relaxed);
-        }
-    }
+pub(super) struct CleanupRun<'a>(&'a AtomicUsize);
 
+impl Drop for CleanupRun<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn observe_peak(peak: &AtomicUsize, current: usize) {
+    if current > peak.load(Ordering::Relaxed) {
+        peak.fetch_max(current, Ordering::Relaxed);
+    }
+}
+
+impl ResourceHistory {
     fn reject(&self) {
         let _ = self
             .rejected
@@ -577,7 +600,7 @@ impl ExecutionSlots {
     pub(super) fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
         rsi_counters::observe!(Budgets);
         if let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() {
-            self.history.observe(self.current());
+            observe_peak(&self.history.high_watermark, self.current());
             Some(permit)
         } else {
             self.history.reject();
@@ -591,7 +614,7 @@ impl ExecutionSlots {
             .acquire_owned()
             .await
             .expect("Runtime execution slots are never closed");
-        self.history.observe(self.current());
+        observe_peak(&self.history.high_watermark, self.current());
         permit
     }
 
@@ -641,7 +664,7 @@ impl ResourceLedger {
                 Ordering::Acquire,
             ) {
                 Ok(_) => {
-                    self.history.observe(next);
+                    observe_peak(&self.history.high_watermark, next);
                     return true;
                 }
                 Err(observed) => current = observed,

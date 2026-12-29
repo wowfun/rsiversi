@@ -15,8 +15,13 @@ serves as an identity.
 `Runtime::new` validates one policy grouped into topology, payload, execution,
 and deadline limits. Accepted values are safe for every downstream channel,
 semaphore, counter, JSON traversal, and deadline. `resource_snapshot` reports
-logical retained ownership, high-water marks, and rejected reservations rather
-than allocator RSS.
+logical retained ownership, high-water marks, and rejected reservations.
+It excludes allocator overhead and process RSS.
+
+Each registered Fiber has at most one cleanup in progress. Cleanup usage
+reports the current and peak runs against the Fiber limit, with zero
+independent rejections. The scheduler joins these runs before shutdown
+can complete.
 
 `Runtime::with_execution` receives the execution dependency before any Fiber is
 created. Every transition, deadline, rollback, cleanup and empty-Runtime shutdown

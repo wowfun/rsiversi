@@ -79,12 +79,7 @@ impl Runtime {
             fiber.publish_snapshot(&data);
             claimed
         };
-        let _usage = self
-            .inner
-            .resources
-            .cleanup_runs
-            .try_reserve(1)
-            .expect("one cleanup run per registered Fiber fits the Fiber limit");
+        let _usage = self.inner.resources.begin_cleanup();
         let result = contain_panic_result(
             std::panic::AssertUnwindSafe(self.run_claimed_cleanup(fiber, claimed))
                 .catch_unwind()

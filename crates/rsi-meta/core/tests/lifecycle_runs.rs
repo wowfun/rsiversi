@@ -763,8 +763,21 @@ async fn shutdown_reports_the_replacement_child_as_scheduled_until_its_turn() {
     let ShutdownOutcome::TimedOut { unresolved, .. } = shutdown else {
         panic!("the second child still owns cleanup");
     };
+    // Parent and second child are both cleaning up. The first is still queued.
+    let active = runtime.resource_snapshot();
+    let runs = active.cleanup_runs;
+    assert_eq!(runs.limit, active.fibers.limit);
+    assert_eq!(
+        (runs.current, runs.high_watermark, runs.rejected),
+        (2, 2, 0)
+    );
     release.notify_one();
     assert!(runtime.shutdown().await.is_complete());
+    let runs = runtime.resource_snapshot().cleanup_runs;
+    assert_eq!(
+        (runs.current, runs.high_watermark, runs.rejected),
+        (0, 2, 0)
+    );
 
     let sample = |handle: &rsi_meta::FiberHandle| {
         unresolved
