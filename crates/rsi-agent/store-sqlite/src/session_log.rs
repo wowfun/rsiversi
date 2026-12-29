@@ -2511,7 +2511,7 @@ pub(super) fn with_live_log<T>(
     id: &SessionId,
     read: impl FnOnce(&mut FactReader<'_>, LogView<'_>) -> Result<T>,
 ) -> Result<T> {
-    WindowReader::new(root, connection, 1)?.with_live(id, read)
+    WindowReader::new(root, connection, 1)?.with_live(id, || {}, read)
 }
 
 impl<'a> WindowReader<'a> {
@@ -2529,9 +2529,11 @@ impl<'a> WindowReader<'a> {
     pub(super) fn with_live<T>(
         &mut self,
         id: &SessionId,
+        on_snapshot: impl FnOnce(),
         read: impl FnOnce(&mut FactReader<'a>, LogView<'_>) -> Result<T>,
     ) -> Result<T> {
         with_state_row(&mut self.statement, id, |row| {
+            on_snapshot();
             let meta = super::catalog_records::ActivityMeta::from_row(row)?;
             let access = match &mut self.facts.scan {
                 Some(scan) => IndexAccess::Scan(scan),

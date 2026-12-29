@@ -201,8 +201,10 @@ impl SqliteStore {
             let mut results = Vec::with_capacity(requests.len());
             let mut remaining = maximum_bytes;
             let mut admitted = Vec::new();
+            let mut reader =
+                session_log::WindowReader::new(&owner.root, &transaction, requests.len())?;
             // A deferred transaction gets its snapshot on the first catalog read.
-            // Capture membership once and release the view before Fact I/O.
+            // Capture membership once and release the view before decoding the row.
             let blanks = owner.blanks.view();
             let mut compact = [false; rsi_agent_store_protocol::MAXIMUM_ACCESS_SESSIONS];
             if !blanks.is_empty() {
@@ -211,32 +213,33 @@ impl SqliteStore {
                 }
             }
             let mut view = Some(blanks);
-            let mut reader =
-                session_log::WindowReader::new(&owner.root, &transaction, requests.len())?;
             for ((session_id, after_seq), blank) in requests.into_iter().zip(&compact) {
                 if *blank {
                     results.push(blank_window(after_seq).map(Into::into));
                     continue;
                 }
                 let blanks = view.take();
-                let entry = reader.with_live(&session_id, |reader, state| {
-                    drop(blanks);
-                    fact_window_in_tx(
-                        reader,
-                        &session_id,
-                        &WindowRequest {
-                            after_seq,
-                            facts: limit,
-                            original_bytes: maximum_bytes,
-                            available_bytes: remaining,
-                        },
-                        &mut admitted,
-                        session_log::FactReadMode::HistoryReferenceOnly,
-                        state,
-                        #[cfg(any(test, feature = "test-support"))]
-                        owner.fact_materializations.as_ref(),
-                    )
-                });
+                let entry = reader.with_live(
+                    &session_id,
+                    || drop(blanks),
+                    |reader, state| {
+                        fact_window_in_tx(
+                            reader,
+                            &session_id,
+                            &WindowRequest {
+                                after_seq,
+                                facts: limit,
+                                original_bytes: maximum_bytes,
+                                available_bytes: remaining,
+                            },
+                            &mut admitted,
+                            session_log::FactReadMode::HistoryReferenceOnly,
+                            state,
+                            #[cfg(any(test, feature = "test-support"))]
+                            owner.fact_materializations.as_ref(),
+                        )
+                    },
+                );
                 if let Ok(window) = &entry {
                     if window.through_seq == after_seq && after_seq < window.durable_seq {
                         break;

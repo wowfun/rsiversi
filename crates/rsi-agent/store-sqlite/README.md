@@ -63,6 +63,10 @@ anchors. When both streams start in the open tail, the reader resolves
 claims in that tail without planning cross-frame lookups. The admitted
 extent bounds both the indexed and stored control lengths. A claim still
 requires an indexed sequence and an acceptance at that sequence in the frame.
+Mixed History batches capture compact Session membership through the first
+catalog step. They release the compact read lock before decoding row
+metadata or the Session index. The SQLite read transaction preserves the
+same snapshot through the rest of the batch.
 The ordered index walk passes each contiguous frame slice and its location
 directly to the window. A fitting slice consumes its logical bytes
 together. At a byte boundary the reader admits individual records, omits

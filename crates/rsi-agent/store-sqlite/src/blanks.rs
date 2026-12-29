@@ -1117,6 +1117,57 @@ mod tests {
         check_blank_without_catalog_reader(&store, &header).await;
     }
 
+    #[tokio::test]
+    async fn history_pins_the_catalog_before_releasing_compact_membership_and_decoding() {
+        let root = private_tempdir();
+        let (_, records) = MemoryBlankUnit::new();
+        let store = SqliteStore::open_with_blanks(root.path(), MemoryBlankUnit::open_from(records))
+            .unwrap();
+        let blank = test_header("draft");
+        let draft = blank.session_id().clone();
+        store.save_blank(blank, None).await.unwrap();
+        let live = test_header("live");
+        store
+            .append(AppendBatch {
+                session_id: live.session_id().clone(),
+                expected_seq: 0,
+                header: Some(live.clone()),
+                facts: vec![test_fact(1).into()],
+            })
+            .await
+            .unwrap();
+
+        let database = root.path().join("sessions.sqlite3");
+        let mut writer = Connection::open(&database).unwrap();
+        writer
+            .execute(r#"UPDATE sessions SET meta_json = '{"fs":"bad"}'"#, [])
+            .unwrap();
+        let mut reader = Connection::open(&database).unwrap();
+        let snapshot = crate::read_snapshot(&mut reader).unwrap();
+        let mut windows = crate::session_log::WindowReader::new(root.path(), &snapshot, 2).unwrap();
+        let blanks = &store.inner.blanks;
+        let promotion = crate::begin_write(&mut writer).unwrap();
+        let promoted = blanks.promote(&promotion, [&draft]).unwrap();
+        let view = blanks.view();
+        assert!(view.contains(&draft));
+        let first: Result<()> = windows.with_live(
+            live.session_id(),
+            || {
+                drop(view);
+                blanks.commit(promotion, &promoted).unwrap();
+            },
+            |_, _| panic!("malformed metadata reached Fact decoding"),
+        );
+        assert!(matches!(first, Err(StoreError::Corrupt(_))));
+        let visible = |db: &Connection| {
+            db.query_row(IN_CATALOG, [draft.as_str()], |row| row.get::<_, bool>(0))
+                .unwrap()
+        };
+        assert!(!visible(&snapshot));
+        assert!(visible(&writer));
+        assert!(!blanks.contains(&draft));
+    }
+
     async fn check_mixed_reads(reopened: &SqliteStore, promoted: &SessionId, blank: &SessionId) {
         assert_eq!(
             reopened
