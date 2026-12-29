@@ -284,9 +284,12 @@ The same conversation hosts a manually configured reminder. Both native
 drivers link an hourly reminder to that session, leave its title and
 destination intact when editing the prompt, and pause it. With
 `--restart` the new window must find that same reminder paused with its
-scheduled time on the borrowed Host. Resume it and delete it with confirmation. Check the
-original conversation target and capture the editor and the resulting
-state. `tasks.json` records the Goal, file and job results.
+scheduled time on the borrowed Host. In both windows find the paused task by
+the original Session ID. The saved editor shows a conversation link in
+place of the creation picker. Follow that link before restart and check
+the selected Session. After restart, clear the search, resume and delete
+the task with confirmation and check the unfiltered empty state. Capture
+the editor and the resulting state. `tasks.json` records the Goal, file and job results.
 This scenario runs separately from the opt-in live smoke.
 
 `performance.py --browser /absolute/MiniBrowser --driver DRIVER --documents DOCUMENTS --report REPORT` compares ten runs of 16/64/128-block scenes, including a near-1-MiB text scene, with actual WebDriver

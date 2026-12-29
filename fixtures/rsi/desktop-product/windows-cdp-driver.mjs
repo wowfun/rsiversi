@@ -298,8 +298,9 @@ async function verifySession(page) {
       await form.waitFor();
       assert.deepEqual(await form.evaluate(el => {
         const {title,task,delivery,destination,frequency,minutes} = el.elements;
-        return [title.value,task.value,delivery.value,destination.value,frequency.value,minutes.valueAsNumber];
-      }), [title, task, 'linked', sessionId, 'interval', 60]);
+        return [title.value,task.value,delivery.value,!!destination,frequency.value,minutes.valueAsNumber];
+      }), [title, task, 'linked', false, 'interval', 60]);
+      await action('open-reminder-session').waitFor();
     };
     await action('open-schedules').click();
     if (!reopened) {
@@ -319,10 +320,12 @@ async function verifySession(page) {
       await toggle();
     }
     await action('filter-paused').click();
+    await page.locator('.rsi-schedule-search-tools input').fill(sessionId);
     await select(after);
     await row.getByText(/Scheduled for |原定 /).waitFor();
     await page.screenshot({path:join(reportDir, reopened ? 'reminder-reopened.png' : 'reminder-paused.png')});
     if (reopened) {
+      await action('clear-reminder-search').click();
       await toggle();
       await action('filter-active').click();
       await select(after);
@@ -330,8 +333,11 @@ async function verifySession(page) {
       await action('delete-reminder').click();
       await action('confirm-delete-reminder').click();
       await action('create-reminder').waitFor();
-    } else await action('close-reminder').click();
-    await action('close-schedules').click();
+      await action('close-schedules').click();
+    } else {
+      await action('open-reminder-session').click();
+      await page.locator('.rsi-session-item[aria-current=page][data-session-id="'+sessionId+'"]').waitFor();
+    }
   }
 
   async function inspectTasks() {

@@ -206,9 +206,10 @@ def check_reminder(script, click, enter, until, screenshot, session_id, *, reope
         assert script("""
             const form = document.querySelector(arguments[0]).elements;
             return form.title.value === arguments[1] && form.task.value === arguments[2] &&
-                form.delivery.value === 'linked' && form.destination.value === arguments[3] &&
+                form.delivery.value === 'linked' && !form.destination &&
                 form.frequency.value === 'interval' && form.minutes.valueAsNumber === 60;
-        """, [form, title, prompt, session_id])
+        """, [form, title, prompt])
+        assert visible(action('open-reminder-session'))
 
     def toggle():
         click(action('toggle-reminder'))
@@ -221,6 +222,7 @@ def check_reminder(script, click, enter, until, screenshot, session_id, *, reope
         enter(form + '[name=title]', title)
         enter(task, before)
         click(form + '[name=delivery] option[value=linked]')
+        click(form + '[name=destination] option[value="' + session_id + '"]')
         click(form + '[name=frequency] option[value=interval]')
         screenshot('reminder-editor.png')
         click(action('save-reminder'))
@@ -232,10 +234,12 @@ def check_reminder(script, click, enter, until, screenshot, session_id, *, reope
             document.querySelector(arguments[0])?.value === arguments[1]""", [task, after]))
         toggle()
     click(action('filter-paused'))
+    enter('.rsi-schedule-search-tools input', session_id)
     select(after)
     assert script("return /Scheduled for |原定 /.test(document.querySelector('[data-action=select-reminder] small').textContent)")
     screenshot('reminder-reopened.png' if reopened else 'reminder-paused.png')
     if reopened:
+        click(action('clear-reminder-search'))
         toggle()
         click(action('filter-active'))
         select(after)
@@ -243,6 +247,7 @@ def check_reminder(script, click, enter, until, screenshot, session_id, *, reope
         click(action('delete-reminder'))
         click(action('confirm-delete-reminder'))
         until(lambda: visible(action('create-reminder')))
+        click(action('close-schedules'))
     else:
-        click(action('close-reminder'))
-    click(action('close-schedules'))
+        click(action('open-reminder-session'))
+        until(lambda: visible('.rsi-session-item[aria-current=page][data-session-id="' + session_id + '"]'))
