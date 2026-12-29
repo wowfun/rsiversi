@@ -235,9 +235,7 @@ impl PluginFactory for Provider {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
-        plan.context()
-            .provide_local::<CounterContract>(Arc::clone(&self.service))?;
-        Ok(())
+        plan.provide_local::<CounterContract>(Arc::clone(&self.service))
     }
 }
 
@@ -768,6 +766,9 @@ async fn injected_slices_keep_their_nominal_identity_and_declaration_order() {
         plan.local::<Slice<3>>(),
         Err(rsi_meta::MetaError::LocalUnavailable { .. })
     ));
+    // Keeping the injections cannot extend the generation's setup transaction.
+    assert!(plan.provide_local::<Slice<3>>(Arc::from([3])).is_err());
+    assert!(runtime.root().lookup_local::<Slice<3>>().is_none());
     let key: &'static str = second.clone().key();
     assert!(second.dispose().await.is_clean());
     assert_eq!(key, Slice::<2>::KEY);
@@ -817,4 +818,59 @@ async fn explicit_withdrawal_contains_a_local_service_destructor_panic() {
         .unwrap();
     assert_eq!(owner.dispose().await, report);
     assert!(runtime.shutdown().await.is_complete());
+}
+
+#[tokio::test]
+async fn generation_service_is_released_at_its_setup_position() {
+    #[derive(Debug)]
+    struct Trace(Arc<Mutex<Vec<&'static str>>>);
+    impl LocalContract for Trace {
+        const KEY: &'static str = "test.trace";
+        type Service = Self;
+    }
+    impl Drop for Trace {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push("service");
+        }
+    }
+
+    #[derive(Debug)]
+    struct Install(Arc<Mutex<Vec<&'static str>>>);
+    #[async_trait]
+    impl PluginFactory for Install {
+        fn prepare(&self, _: &Value) -> Result<PreparedActivation> {
+            Ok(PreparedActivation::unchanged())
+        }
+
+        async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+            let register = |name| {
+                let log = Arc::clone(&self.0);
+                plan.defer(
+                    name,
+                    Box::new(move || {
+                        Box::pin(async move {
+                            log.lock().unwrap().push(name);
+                            Ok(())
+                        })
+                    }),
+                )
+            };
+            register("first")?;
+            plan.provide_local::<Trace>(Arc::new(Trace(Arc::clone(&self.0))))?;
+            register("last")
+        }
+    }
+
+    let runtime = Runtime::default();
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let fiber = runtime
+        .root()
+        .apply(resolved(Arc::new(Install(Arc::clone(&trace)))), Value::Null)
+        .await
+        .unwrap();
+    assert!(runtime.root().lookup_local::<Trace>().is_some());
+    assert!(fiber.dispose().await.is_clean());
+    assert!(runtime.root().lookup_local::<Trace>().is_none());
+    assert_eq!(*trace.lock().unwrap(), ["last", "service", "first"]);
+    assert!(runtime.shutdown().await.is_clean());
 }

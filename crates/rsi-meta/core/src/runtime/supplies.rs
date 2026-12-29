@@ -102,7 +102,7 @@ impl Supplied {
         }
     }
 
-    fn register<T>(
+    pub(super) fn register<T>(
         &self,
         runtime: &Runtime,
         install: impl FnOnce(Owner, &mut GenerationData) -> Result<T>,

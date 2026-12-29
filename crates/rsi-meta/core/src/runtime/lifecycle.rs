@@ -127,6 +127,8 @@ impl Runtime {
             }
             let reconciliation =
                 self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
+            // Leave each Local binding with its effect for reverse-order release.
+            drop(local_services);
             if has_listeners {
                 // Final handler destructors can block on dependents. The worker
                 // must remain able to poll them during withdrawal.

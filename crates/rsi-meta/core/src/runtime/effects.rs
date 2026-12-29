@@ -93,6 +93,7 @@ pub(super) enum EffectCleanup {
     // A single active undo uses its transaction label.
     Callback(Option<Cow<'static, str>>, Cleanup),
     Registration(Arc<ownership::RegistrationRemoval>),
+    LocalSupply(Arc<LocalBinding>),
     SetupSupply(&'static str, Arc<supplies::SetupSupply>),
     ActiveSupply(Box<supplies::Supplied>),
 }
@@ -225,7 +226,7 @@ impl EffectRecord {
         })
     }
 
-    fn append(&self, runtime: &Runtime, cleanup: EffectCleanup) -> Result<u64> {
+    pub(super) fn append(&self, runtime: &Runtime, cleanup: EffectCleanup) -> Result<u64> {
         let mut state = self.state.lock().expect("effect record poisoned");
         if !self.is_open() {
             return Err(MetaError::InvalidInput(
@@ -368,6 +369,12 @@ impl EffectRecord {
                 EffectCleanup::Registration(removal) => cleanup_error(removal.cleanup())
                     .await
                     .map(|error| (Some(removal.cleanup_label.clone()), error)),
+                EffectCleanup::LocalSupply(binding) => cleanup_error(async move {
+                    drop(binding);
+                    Ok(())
+                })
+                .await
+                .map(|error| (Some(Cow::Borrowed("withdraw Local service")), error)),
                 EffectCleanup::SetupSupply(label, service) => {
                     cleanup_error(service.run_from_effect())
                         .await

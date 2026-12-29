@@ -124,13 +124,38 @@ impl fmt::Debug for LocalSupplyHandle {
     }
 }
 
+impl ActivationPlan {
+    /// Installs a Local service for this generation during setup.
+    /// Use [`Context::provide_local`] to retain a handle for early withdrawal.
+    pub fn provide_local<C: LocalContract>(&self, service: Arc<C::Service>) -> Result<()> {
+        let context = self.context();
+        let runtime = &context.runtime;
+        let (_admission, binding) = runtime.admit_local::<C>(context, service)?;
+        let setup = context
+            .setup_effect
+            .as_ref()
+            .expect("activation owns setup");
+        Supplied::Local(Arc::clone(&binding)).register(runtime, |_, _| {
+            setup.append(runtime, effects::EffectCleanup::LocalSupply(binding))?;
+            Ok(())
+        })
+    }
+}
+
 impl Runtime {
-    pub(super) fn provide_local<C: LocalContract>(
+    fn admit_local<C: LocalContract>(
         &self,
         context: &Context,
         service: Arc<C::Service>,
-    ) -> Result<LocalSupplyHandle> {
-        let _runtime_admission = self.begin_admission()?;
+    ) -> Result<(
+        crate::service::LeaseGuard<&AdmissionLease>,
+        Arc<LocalBinding>,
+    )> {
+        self.inner
+            .limits
+            .payloads
+            .check_identifier("Local contract", C::KEY.len())?;
+        let admission = self.begin_admission()?;
         let owner = context.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot provide a Local service".to_owned())
         })?;
@@ -146,6 +171,16 @@ impl Runtime {
             + 1;
         let id = LocalSupplyId::new(owner.fiber, owner.generation, token);
         let binding = Arc::new(LocalBinding::new::<C>(id, &context.scope, service));
+        Ok((admission, binding))
+    }
+
+    pub(super) fn provide_local<C: LocalContract>(
+        &self,
+        context: &Context,
+        service: Arc<C::Service>,
+    ) -> Result<LocalSupplyHandle> {
+        let (_admission, binding) = self.admit_local::<C>(context, service)?;
+        let id = binding.supply;
         let effect = Supplied::Local(binding).publish(context)?;
         Ok(LocalSupplyHandle {
             id,

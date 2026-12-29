@@ -5,8 +5,12 @@
 The two contract lanes share Fiber effect ownership and dependency convergence,
 but not their call interfaces.
 
-`Context::provide_local<C>` registers one safe-Rust object in the exact
-`(TypeId, LocalIsolationId)` slot and returns a `LocalSupplyId`-fenced disposer.
+A Local supply registers one safe-Rust object in the exact
+`(TypeId, LocalIsolationId)` slot. For a service that lasts the generation,
+`ActivationPlan::provide_local<C>` retains the binding in setup cleanup. It
+requires the setup transaction to be open. Use `Context::provide_local<C>`
+for an explicit `LocalSupplyId`-fenced disposer or after setup. Both paths
+reserve one slot and one undo entry before insertion.
 `PreparedActivation::requiring_local<C>` creates a hard managed edge;
 A point-in-time `Context::lookup_local<C>` creates no edge. The registry
 selects the visible provider. A missing slot requires no owner lookup.

@@ -67,11 +67,6 @@ impl Context {
         &self,
         service: Arc<C::Service>,
     ) -> Result<LocalSupplyHandle> {
-        self.runtime
-            .inner
-            .limits
-            .payloads
-            .check_identifier("Local contract", C::KEY.len())?;
         self.runtime.provide_local::<C>(self, service)
     }
 
