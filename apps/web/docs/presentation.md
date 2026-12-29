@@ -2769,10 +2769,9 @@ from primary navigation can open its conversation beside the parent as an
 independent side-chat tab, including two side-chat tabs split side by side. The
 right pane shows the child's own recorded messages—waking non-human turn
 triggers (`[data-turn-trigger]`), turn-process summaries, masked user text,
-disclosed tool results, and assistant replies with message actions. Preserve
-a selection in a streaming reply while the same text block grows. Model input
-sources such as system prompts stay in the full conversation's work details
-and Trajectory. The side pane offers earlier messages and an explicit refresh
+disclosures for context, system prompts and tool results, and assistant
+replies with message actions. Preserve a selection in a streaming reply
+while the same text block grows. The side pane offers earlier messages and an explicit refresh
 when paginated, after an error or when using the lineage tree. If refresh
 cannot reopen the child,
 the pane clears its previous rows and cursor. An ordinary question in a
@@ -2785,7 +2784,10 @@ pages. If the outgoing presentation had focus, it returns
 to Refresh when available and otherwise to the history. On touch screens
 the actions within this pane have a 44 pixel minimum target. Keep paging
 and refresh beside the lineage controls on phones. The concise paging label
-retains the full accessible name. On a short screen the history scrolls so
+retains the full accessible name. Even in the narrowest split, show the
+beginning of the agent name beside Parent. Wrap the reply hint inside
+the field and align it with the first character typed.
+On a short screen the history scrolls so
 the reply field and Send stay reachable even with a multiline draft.
 If attachments or an outstanding review leave too little height for the
 controls, the entire pane can scroll. An accessible

@@ -3355,7 +3355,9 @@ small.rsi-turn-trigger-head { cursor: default; }
     padding-top: 0;
     gap: 0;
     & .rsi-attachments { padding-top: 8px; }
-    & textarea { padding-block: 14px 6px; }
+    @container side-chat (width >= 260px) {
+      & textarea { padding-block: 14px 6px; }
+    }
     & .rsi-child-composer-bar { padding-bottom: 0; }
   }
   .rsi-child-composer-bar { padding-block-start: 0; padding-inline: 2px; }
@@ -3379,6 +3381,13 @@ small.rsi-turn-trigger-head { cursor: default; }
 @container side-chat (width < 330px) {
   .rsi-child-history .rsi-turn-trigger-head { padding-inline: 10px; gap: 6px; }
 }
+@container side-chat (width < 280px) {
+  .rsi-child-history-actions { padding: 4px; gap: 2px; justify-content: space-evenly; }
+  .rsi-child-history-actions > .rsi-btn { padding-inline: 4px; }
+  .rsi-agent-path { gap: 0; }
+  .rsi-agent-path > button, .rsi-agent-sep { padding-inline: 0; }
+  .rsi-agent-path > .rsi-agent-switcher { min-width: 44px; gap: 2px; }
+}
 @container side-chat (width < 260px) {
   .rsi-child-history .rsi-turn-trigger > .rsi-turn-trigger-head {
     display: grid;
@@ -3393,13 +3402,19 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-history .rsi-turn-fold-label { white-space: normal; }
   .rsi-child-composer { padding-inline: 8px; }
   .rsi-child-composer-bar { gap: 4px; }
-  .rsi-child-composer textarea:placeholder-shown { white-space: pre-wrap; padding-inline: 8px; }
+  .rsi-child-composer textarea {
+    margin-block-start: 8px;
+    padding: 0 8px;
+    &:placeholder-shown { white-space: pre-wrap; }
+  }
   .rsi-child-composer > .rsi-stat-dock { gap: 2px; }
   .rsi-child-composer .rsi-stat { padding-inline: 4px; }
 }
 @container side-chat (width < 180px) {
+  .rsi-agent-path > button { font-size: inherit; }
+  .rsi-child-chat > .rsi-child-history { padding-inline: 8px; }
+  .rsi-child-history .rsi-entry-assistant > .rsi-entry-actions { margin-inline: 0; }
   .rsi-child-history .rsi-turn-trigger-icon { display: none; }
-  .rsi-child-history .rsi-history-notice { margin-inline: -8px; max-width: calc(100% + 16px); }
   .rsi-child-history .rsi-turn-trigger-title { grid-column: 1 / 3; }
   .rsi-child-history .rsi-turn-trigger > .rsi-turn-trigger-head { padding-inline: 4px; gap: 4px; }
   .rsi-child-composer-card { border-radius: 16px; gap: 4px; }

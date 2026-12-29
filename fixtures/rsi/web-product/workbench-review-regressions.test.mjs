@@ -24762,6 +24762,24 @@ async function checkNarrowSideSplit(page, primary, locale) {
       const {x,y,width,height} = button.getBoundingClientRect();
       return width >= 44 && height >= 44 && button.contains(document.elementFromPoint(x + width/2,y + height/2));
     })), "all Start actions fit and remain usable at the narrowest split");
+
+  await page.evaluate(() => {
+    const env = window.__E2E__;
+    env.childPaneProbe = env.continuations = true;
+    env.app.dock.openChatTab({id:"sess_child_1",parentId:"sess_a",title:"Review"},{split:true});
+  });
+  const child = page.locator('[data-sidebar-chat="sess_child_1"]');
+  assert(await child.locator(".rsi-agent-switcher").evaluate(button => {
+    const {x,y,width,height} = button.getBoundingClientRect();
+    return width >= 44 && button.querySelector("span").clientWidth > 0 &&
+      button.contains(document.elementFromPoint(x + width/2,y + height/2));
+  }), "switching agents keeps a visible name and a usable target");
+  const reply = child.locator("textarea");
+  assert(await reply.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+  const inset = () => reply.evaluate(el => getComputedStyle(el).paddingInlineStart);
+  const hint = await inset();
+  await reply.fill("A");
+  assert.equal(await inset(),hint,"typing starts at the same inset as the hint");
 }
 
 async function checkSideMeterVisibility(context, origin) {
