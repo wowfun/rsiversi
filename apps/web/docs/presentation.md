@@ -542,8 +542,10 @@ stopped Turn retains its explicit status. The buttons wrap at narrow widths.
 Unknown sources stay generic. Message text never
 determines the source, success or failure. Retry rows show their recorded
 attempt and delay. The active tail shows elapsed work, a live retry countdown
-or compaction, and pauses while an interaction is waiting. Settled and hidden
-transcripts keep no running timer. Standalone Turn-fold headers use a 0.5px
+or compaction, and pauses while an interaction is waiting. Keep the status
+announcement separate from the elapsed time. Leave the clock text in place
+until its displayed value changes. Settled and hidden transcripts keep no
+running timer. Standalone Turn-fold headers use a 0.5px
 bottom hairline and a 14px SVG chevron. Consecutive process rows sit 4px apart
 while user bubbles and assistant replies retain clean vertical separation.
 Settled Markdown numbers footnote references in reading order. Repeated

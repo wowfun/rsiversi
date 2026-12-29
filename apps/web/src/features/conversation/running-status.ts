@@ -33,9 +33,10 @@ export function runningStatus(doc:Document, retryLabel:(id:string) => HTMLElemen
   element.hidden = true;
   const status = doc.createElement("span");
   status.setAttribute("role","status");
-  const elapsed = doc.createElement("span");
-  elapsed.setAttribute("aria-hidden","true");
-  element.append(icon(doc,"role-sparkle"),status,elapsed);
+  const clock = doc.createElement("span");
+  clock.setAttribute("aria-hidden","true");
+  const elapsed = clock.appendChild(doc.createTextNode(""));
+  element.append(icon(doc,"role-sparkle"),status,clock);
 
   let timer:ReturnType<typeof setInterval> | undefined;
   let started:number | undefined;
@@ -43,7 +44,10 @@ export function runningStatus(doc:Document, retryLabel:(id:string) => HTMLElemen
 
   function tick() {
     const now = Date.now();
-    if (started !== undefined) elapsed.textContent = durationLabel(Math.max(1,Math.floor((now-started)/1000)));
+    if (started !== undefined) {
+      const label = durationLabel(Math.max(1,Math.floor((now-started)/1000)));
+      if (elapsed.data !== label) elapsed.data = label;
+    }
     if (current) {
       const {title,deadline,retry,waiting} = current;
       const seconds = Math.ceil((deadline-now)/1000);
@@ -69,7 +73,7 @@ export function runningStatus(doc:Document, retryLabel:(id:string) => HTMLElemen
   function hide() {
     stopTimer();
     stopRetry();
-    element.hidden = true;
+    if (!element.hidden) element.hidden = true;
   }
 
   function sync(state:WorkbenchModelState, admitted?:number) {
@@ -81,7 +85,7 @@ export function runningStatus(doc:Document, retryLabel:(id:string) => HTMLElemen
     const label = t(compacting ? "history.compacting" : "fold.working");
     if (status.textContent !== label) status.textContent = label;
     started = admitted ?? (compacting ? request.timestamp_ms : undefined);
-    if (started === undefined) elapsed.textContent = "";
+    if (started === undefined && elapsed.data) elapsed.data = "";
 
     const active = liveRetry(state.modelRequests);
     const entry = active && state.entries.at(-1);

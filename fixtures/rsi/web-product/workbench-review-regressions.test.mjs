@@ -24898,6 +24898,22 @@ async function checkHistoryDocuments(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
       activeSessionRunning:false,modelRequests:[{seq:9,effect_id:"manual",purpose:"context_compaction",timestamp_ms:Date.now()}]})));
     assert.match(await running.innerText(),/Compacting context|正在压缩上下文/);
+    const clock = await running.evaluate(el => {
+      const {store} = window.__E2E__.controller;
+      const now = Date.now();
+      const sync = timestamp_ms => store.setState(s => ({...s,modelRequests:[{...s.modelRequests[0],timestamp_ms}]}));
+      const elapsed = el.querySelector('[aria-hidden="true"]:last-child');
+      sync(now);
+      const observer = new MutationObserver(() => {});
+      const first = elapsed.textContent;
+      observer.observe(elapsed,{subtree:true,characterData:true,childList:true});
+      sync(now);
+      const kept = !observer.takeRecords().length;
+      observer.disconnect();
+      sync(now - 10_000);
+      return {kept, changed: first !== elapsed.textContent};
+    });
+    assert.deepEqual(clock,{kept:true,changed:true},"only a changed duration updates the running clock");
     assert.match(await retry.textContent(),/3\.1/);
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
       modelRequests:[{...s.modelRequests[0],settled_seq:10}]})));
