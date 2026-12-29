@@ -18699,7 +18699,12 @@ async function checkDraftPreviews(context, origin) {
     await page.locator(".rsi-file-card[data-file-id]").nth(12).waitFor();
     const alias = attachment.nth(1);
     assert.equal(await alias.locator("img").getAttribute("src"),null);
+    const reachable = target => target.evaluate(button => {
+      const {left,top,width,height} = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(left + width / 2,top + height / 2));
+    });
     await attachment.first().locator("img").dispatchEvent("error");
+    assert(await reachable(attachment.last().locator(".rsi-chip-remove")),"expanding a file keeps the last Remove visible");
     const fastOpen = await attachment.nth(2).evaluate(card => {
       const button = card.querySelector(".rsi-attachment-thumb");
       button.focus();
@@ -18710,6 +18715,20 @@ async function checkDraftPreviews(context, origin) {
     await alias.scrollIntoViewIfNeeded();
     await alias.locator("bdi").waitFor();
     assert.equal(await alias.locator("bdi").textContent(),"0.svg","an offscreen copy loses the failed preview");
+    assert(await attachment.last().locator(".rsi-chip-remove").evaluate(async (button,svg) => {
+      button.focus();
+      const pending = window.__E2E__.controller.attachFile(new File([svg],"extra.svg",{type:"image/svg+xml"}));
+      const right = button.closest(".rsi-attachments").getBoundingClientRect().right;
+      const visible = button.getBoundingClientRect().right <= right;
+      await pending;
+      return visible && document.activeElement === button;
+    },svg),"the upload status leaves the focused Remove visible");
+    await page.setViewportSize({width:390,height:844});
+    const firstRemove = attachment.first().locator(".rsi-chip-remove");
+    await firstRemove.press("Enter");
+    assert(await firstRemove.evaluate(el => el === document.activeElement) && await reachable(firstRemove),
+      "removing a file keeps the next Remove visible and focused");
+    await page.setViewportSize({width:1440,height:900});
     await page.evaluate(() => {
       const {controller} = window.__E2E__;
       for (const file of controller.store.getSnapshot().draft.media.getSnapshot().files) controller.removePendingAttachment(file);
@@ -18828,7 +18847,12 @@ async function checkDraftPreviews(context, origin) {
     }), 'Side Chat pans files with a vertical wheel and leaves edge, zoom and horizontal gestures native');
 
     const uploads = Promise.withResolvers();
+    const failFirst = Promise.withResolvers();
     await page.route('**/api/v2/media/publish-file', async route => {
+      if (route.request().headers()["x-rsi-upload-name"] === "0.svg") {
+        await failFirst.promise;
+        return route.fulfill({status:503});
+      }
       await uploads.promise;
       await route.abort();
     });
@@ -18855,8 +18879,11 @@ async function checkDraftPreviews(context, origin) {
       }),svg,"an evicted draft image opens from its source file");
       await page.keyboard.press("Escape");
       assert(await thumbs.first().evaluate(el => document.activeElement === el));
+      await thumbs.last().focus();
+      failFirst.resolve();
+      await page.locator(".rsi-upload-retry").waitFor();
+      assert(await reachable(thumbs.last()),"an earlier transfer failure keeps the focused file visible");
       const disconnected = await thumbs.last().evaluate(button => {
-        button.focus();
         const card = button.parentElement;
         const progress = card.querySelector("progress");
         const remove = card.querySelector(".rsi-chip-remove");
@@ -18871,6 +18898,7 @@ async function checkDraftPreviews(context, origin) {
       assert.deepEqual(disconnected,[true,true,true,"64.svg",0],
         "released previews fall back to filenames without losing focus or upload progress");
     } finally {
+      failFirst.resolve();
       await page.evaluate(() => {
         const {controller} = window.__E2E__;
         for (const file of controller.store.getSnapshot().draft.media.getSnapshot().files) controller.removePendingAttachment(file);

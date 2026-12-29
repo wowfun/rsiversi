@@ -56,7 +56,8 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     const url = controller.draftImageUrl(file, failed ? "defer" : "visible");
     if (url === null) {
       const active = doc.activeElement;
-      keepFileFocus(active, replaceThumbnail(card, file, active));
+      const end = atEnd(active);
+      keepPosition(active, end, replaceThumbnail(card, file, active));
     } else if (url && image.src !== url) image.src = url;
     return url;
   }
@@ -66,14 +67,8 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
   }
 
   function removeCard(this: HTMLButtonElement) {
-    const card = this.parentElement!;
-    const file = fileFor(card);
-    if (!file) return;
-    if (doc.activeElement === this) {
-      const neighbor = card.nextElementSibling ?? card.previousElementSibling;
-      (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
-    }
-    controller.removePendingAttachment(file);
+    const file = fileFor(this.parentElement!);
+    if (file) controller.removePendingAttachment(file);
   }
 
   function markPublished(card: HTMLElement, file: PublishedFileRef) {
@@ -117,8 +112,14 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     return thumb === active ? card.querySelector<HTMLButtonElement>(".rsi-chip-remove") : null;
   }
 
-  function keepFileFocus(active: Element | null, fallback: HTMLButtonElement | null) {
+  function atEnd(active: Element | null) {
+    return strip.childElementCount > 1 && !strip.contains(active) &&
+      strip.scrollLeft >= strip.scrollWidth - strip.clientWidth - 1;
+  }
+
+  function keepPosition(active: Element | null, end: boolean, fallback?: HTMLButtonElement | null) {
     if (fallback) fallback.focus();
+    else if (end) strip.scrollLeft = strip.scrollWidth;
     else if (active && strip.contains(active)) active.scrollIntoView({block:"nearest",inline:"nearest"});
   }
 
@@ -131,13 +132,15 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
   function releasePreviews() {
     deferred?.disconnect();
     const active = doc.activeElement;
+    let end: boolean | undefined;
     let fallback: HTMLButtonElement | null = null;
     for (const [index, file] of listed.entries()) {
       const card = strip.children[index] as HTMLElement;
       if (!card.classList.contains("rsi-thumb-card")) continue;
+      end ??= atEnd(active);
       fallback = replaceThumbnail(card, file, active) ?? fallback;
     }
-    keepFileFocus(active, fallback);
+    if (end !== undefined) keepPosition(active, end, fallback);
   }
 
   function fileCard(file: DraftFile, batch: boolean) {
@@ -211,7 +214,8 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       oldEnd--;
       newEnd--;
     }
-    if (oldEnd - start === 1 && newEnd - start === 1) {
+    const replacing = oldEnd - start === 1 && newEnd - start === 1;
+    if (replacing) {
       const prev = listed[start]!;
       const file = files[start]!;
       if (!isPublished(prev) && prev.abort && isPublished(file) && prev.bytes === file.bytes &&
@@ -221,12 +225,16 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
         return;
       }
     }
+    const active = doc.activeElement;
+    const appended = files.length > 1 && files.length > listed.length;
+    const end = appended ? !strip.contains(active)
+      : replacing && strip.children[start]!.classList.contains("rsi-thumb-card") && atEnd(active);
     let focusIndex = -1;
     for (let i = oldEnd - 1; i >= start; i--) {
       const file = listed[i]!;
       if (!isPublished(file)) file.report = undefined;
       const card = strip.children[i]!;
-      if (card.contains(doc.activeElement)) focusIndex = i;
+      if (card.contains(active)) focusIndex = i;
       deferred?.unobserve(card);
       card.remove();
     }
@@ -235,9 +243,10 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       strip.insertBefore(fileCard(files[i]!, newEnd - start > 1), next);
     }
     if (focusIndex !== -1) {
-      (strip.children[focusIndex]?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
-    } else if (files.length > 1 && files.length > listed.length && !strip.contains(doc.activeElement)) {
-      strip.scrollLeft = strip.scrollWidth;
+      const neighbor = strip.children[focusIndex] ?? strip.lastElementChild;
+      (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
+    } else {
+      keepPosition(active, end);
     }
     listed = files;
   }
