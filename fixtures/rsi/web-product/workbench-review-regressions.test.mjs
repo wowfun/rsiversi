@@ -26161,6 +26161,20 @@ async function checkSideMeterVisibility(context, origin) {
     await history.waitFor();
     await page.setViewportSize({width:1440,height:720});
     assert.equal(await settledTop(),320,"a reader away from the end keeps their position");
+
+    await history.evaluate(el => { el.scrollTop = 0; });
+    assert.equal(await settledTop(),0);
+    const first = history.locator(".rsi-entry-user").first();
+    const before = (await first.boundingBox()).y;
+    const earlier = page.locator('[data-sidebar-chat="paged-fixture"] .rsi-child-history-actions .rsi-btn').first();
+    await earlier.press("Enter");
+    await history.getByText("Message 1",{exact:true}).waitFor({state:"attached"});
+    const top = await settledTop();
+    const current = history.locator(".rsi-entry-user").filter({hasText:"The release checklist"});
+    assert(Math.abs((await current.boundingBox()).y - before) <= 1, "loading earlier messages keeps the current row in place");
+    assert(await history.evaluate(el => el === document.activeElement), "Earlier moves focus to the history");
+    await page.keyboard.press("PageUp");
+    await page.waitForFunction(y => document.activeElement.scrollTop < y, top);
   } finally { await page.close(); }
 }
 

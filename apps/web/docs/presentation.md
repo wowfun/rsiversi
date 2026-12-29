@@ -3080,8 +3080,11 @@ history loaded in a background tab. While reading at the end, changes
 to content or pane size keep the latest line in view. This includes
 reflow from a split pane to the phone overlay. Let the browser anchor
 the reading position only after the reader scrolls away or requests
-earlier messages. Preserve that position across tab switches until
-the reader returns to the end.
+earlier messages. Earlier keeps the current messages in place as the
+preceding page arrives, even if new messages also arrived while the
+tab was hidden. Move focus from that control to the history
+so the reader can use Page Up immediately. Preserve the reading position
+across tab switches until the reader returns to the end.
 A side follow-up keeps its target-specific model choice and quote action.
 Stop addresses the displayed running Turn, keeping queued inputs intact.
 One-shot and plugin records and children with unknown ownership omit

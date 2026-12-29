@@ -279,7 +279,11 @@ function mountHistory(
   const earlier = action(doc, t("childChat.earlier"));
   earlier.setAttribute("aria-label", earlier.title = t("history.earlier"));
   earlier.className = "rsi-btn";
-  earlier.onclick = () => { setFollow(undefined); void view.loadEarlierHistory(); };
+  earlier.onclick = () => {
+    setFollow(undefined);
+    if (doc.activeElement === earlier) body.focus({preventScroll:true});
+    void view.loadEarlierHistory();
+  };
   const refresh = action(doc, t("tasks.refresh"), "refresh-sm");
   refresh.onclick = () => void view.refresh();
   const header = doc.createElement("div");
@@ -557,6 +561,10 @@ function mountHistory(
     const {historyLoaded, loadingEarlierHistory, entries, liveEntries, lastError} = snap;
     const changed = entries !== previous?.entries || snap.inheritedEntries !== previous.inheritedEntries ||
       snap.activeSessionRunning !== previous.activeSessionRunning;
+    // A hidden pane can receive both earlier and later messages before reveal.
+    const anchor = previous?.loadingEarlierHistory && previous.earlierHistoryBefore !== snap.earlierHistoryBefore &&
+      followOffset === undefined ? scroll.firstElementChild : null;
+    const top = anchor?.getBoundingClientRect().top ?? 0;
     if (changed || displayChanged) renderHistory();
     if (displayChanged) composer?.showReadings();
     if (liveEntries !== previous?.liveEntries) {
@@ -615,6 +623,7 @@ function mountHistory(
       notice.textContent = message;
       notice.hidden = !message;
     }
+    if (anchor?.isConnected) body.scrollTop += anchor.getBoundingClientRect().top - top;
     previous = snap;
   }
   const unsubscribe = view.store.subscribe(render);
