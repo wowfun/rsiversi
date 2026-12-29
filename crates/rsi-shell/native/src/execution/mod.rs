@@ -27,10 +27,9 @@ pub(super) fn activate_producer(plan: &ActivationPlan, kind: ShellKind) -> rsi_m
 }
 
 pub(super) fn activate_tool(
-    mut plan: ActivationPlan,
+    plan: &ActivationPlan,
     factory: &ShellToolFactory,
 ) -> rsi_meta::Result<()> {
-    let (): () = plan.take_state()?;
     let registrar = plan.local::<ToolRegistrarContract>()?;
     let jobs = plan.local::<JobsContract>()?;
     let process = plan.local::<ProcessContract>()?;

@@ -60,11 +60,8 @@ impl ShellToolFactory {
         environment: Vec<(OsString, OsString)>,
     ) -> rsi_tools_protocol::Result<Self> {
         let program = program.into();
-        if !program.is_absolute() {
-            return Err(ToolError::InvalidInput(
-                "shell program must be absolute".into(),
-            ));
-        }
+        rsi_process::validate_program_path(&program)
+            .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         let environment = environment::prepare(environment)?;
         Ok(Self {
             kind,
@@ -83,15 +80,6 @@ impl ShellToolFactory {
     /// The frozen, scrubbed environment with noninteractive defaults.
     pub fn environment(&self) -> &[(OsString, OsString)] {
         &self.environment
-    }
-
-    fn retained_bytes(&self) -> rsi_meta::Result<usize> {
-        self.environment
-            .iter()
-            .try_fold(self.program.as_os_str().len(), |bytes, (name, value)| {
-                bytes.checked_add(name.len())?.checked_add(value.len())
-            })
-            .ok_or_else(|| MetaError::InvalidInput("shell tool retained bytes overflow".into()))
     }
 }
 
@@ -121,16 +109,14 @@ impl PluginFactory for ShellToolFactory {
                 "shell tool configuration must be null".into(),
             ));
         }
-        Ok(
-            PreparedActivation::unchanged_with_state((), self.retained_bytes()?)
-                .requiring_local::<ToolRegistrarContract>()
-                .requiring_local::<JobsContract>()
-                .requiring_local::<ProcessContract>(),
-        )
+        Ok(PreparedActivation::unchanged()
+            .requiring_local::<ToolRegistrarContract>()
+            .requiring_local::<JobsContract>()
+            .requiring_local::<ProcessContract>())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        activate_tool(plan, self)
+        activate_tool(&plan, self)
     }
 }
 
@@ -145,9 +131,7 @@ fn activate_producer(_: &ActivationPlan, _: ShellKind) -> rsi_meta::Result<()> {
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn activate_tool(mut plan: ActivationPlan, factory: &ShellToolFactory) -> rsi_meta::Result<()> {
-    let (): () = plan.take_state()?;
-    let _ = factory;
+fn activate_tool(_: &ActivationPlan, _: &ShellToolFactory) -> rsi_meta::Result<()> {
     Err(MetaError::Activation(
         "the shell tool requires native Linux or Windows process settlement".into(),
     ))

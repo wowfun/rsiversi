@@ -7,7 +7,11 @@ has an absolute executable path and a complete child environment. Missing
 selectors fail closed. Distinct selectors may resolve to the same executable with
 different environments; the opaque resolved program keeps that selection intact. No ambient PATH, HOME or environment lookup occurs.
 The provider checks all invocation paths and environment bounds synchronously
-without filesystem I/O or rewriting the executable spelling. It shares the
+without filesystem I/O or rewriting the executable spelling. The catalog
+holds at most 128 selectors. Its 1 MiB limit counts the names and values
+reported by [Process](../../rsi-process/core/README.md) for each program.
+Launch framing counts only toward the individual environment limit.
+It shares the
 immutable catalog with the caller. Resolution copies only the selected program
 and its child environment for launch-specific preparation. Sandbox owns
 file admission when preparing the actual process; missing, directory or

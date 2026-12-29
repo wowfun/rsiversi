@@ -47,26 +47,7 @@ pub fn provider(
     capabilities: NativeCapabilities,
     programs: Arc<BTreeMap<String, ResolvedProgram>>,
 ) -> Result<ExecutionProvider> {
-    if programs.len() > 128 {
-        return Err(ProcessError::Capacity);
-    }
-    let mut environment_bytes = 0usize;
-    for (selector, program) in programs.iter() {
-        if selector.is_empty() || selector.len() > 128 || selector.chars().any(char::is_control) {
-            return Err(ProcessError::InvalidInput(
-                "invalid native program selector or path".into(),
-            ));
-        }
-        validate_program(program)?;
-        for (name, value) in &program.environment {
-            environment_bytes = environment_bytes
-                .saturating_add(name.len())
-                .saturating_add(value.len());
-        }
-        if environment_bytes > rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_BYTES {
-            return Err(ProcessError::Capacity);
-        }
-    }
+    validate_catalog(&programs)?;
     ExecutionProvider::new(
         host_epoch,
         ExecutionLocation::Local,
@@ -79,15 +60,27 @@ pub fn provider(
     )
 }
 
-fn validate_program(program: &ResolvedProgram) -> Result<()> {
-    if !program.program.is_absolute()
-        || program.program.as_os_str().len() > rsi_sandbox::MAXIMUM_SANDBOX_PLAN_BYTES
-        || program.program.as_os_str().as_encoded_bytes().contains(&0)
-    {
-        return Err(ProcessError::InvalidInput(
-            "native program path must be bounded, absolute and NUL-free".into(),
-        ));
+fn validate_catalog(programs: &BTreeMap<String, ResolvedProgram>) -> Result<()> {
+    if programs.len() > 128 {
+        return Err(ProcessError::Capacity);
     }
+    let mut environment_bytes = 0usize;
+    for (selector, program) in programs {
+        if selector.is_empty() || selector.len() > 128 || selector.chars().any(char::is_control) {
+            return Err(ProcessError::InvalidInput(
+                "invalid native program selector or path".into(),
+            ));
+        }
+        environment_bytes += validate_program(program)?;
+        if environment_bytes > rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_BYTES {
+            return Err(ProcessError::Capacity);
+        }
+    }
+    Ok(())
+}
+
+fn validate_program(program: &ResolvedProgram) -> Result<usize> {
+    rsi_process::validate_program_path(&program.program)?;
     rsi_process::validate_environment(&program.environment)
 }
 
@@ -235,7 +228,7 @@ mod preparation_errors {
             },
             environment: vec![("KEPT".into(), "value".into())],
         };
-        validate_program(&program).unwrap();
+        assert_eq!(validate_program(&program), Ok(9));
         let original = program.program.clone();
         for invalid in [
             "relative".into(),
@@ -255,6 +248,29 @@ mod preparation_errors {
             .environment
             .push(("BAD=NAME".into(), "value".into()));
         assert!(validate_program(&program).is_err());
+    }
+
+    #[test]
+    fn catalog_limit_counts_retained_bytes_without_per_launch_framing() {
+        let mut catalog = ["one", "two"]
+            .map(|selector| {
+                (
+                    selector.to_owned(),
+                    ResolvedProgram {
+                        program: std::env::current_exe().unwrap(),
+                        environment: vec![(
+                            "X".into(),
+                            "x".repeat(rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_BYTES / 2 - 1)
+                                .into(),
+                        )],
+                    },
+                )
+            })
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        validate_catalog(&catalog).unwrap();
+        catalog.get_mut("two").unwrap().environment[0].1.push("x");
+        assert_eq!(validate_catalog(&catalog), Err(ProcessError::Capacity));
     }
 
     #[test]

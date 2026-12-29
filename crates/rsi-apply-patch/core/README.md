@@ -1,7 +1,9 @@
 # rsi-apply-patch
 
 This package is the ordinary Linux apply-patch plugin. `ApplyPatchToolFactory`
-requires an explicit canonical helper executable and registers only the
+owns the canonical helper executable path. Preparation requires only the
+Tool registrar and Process, with no per-attempt state for that path.
+The factory registers only the
 `apply_patch` definition through `ToolRegistrarContract`. Tool execution
 preflights the bounded patch before confinement, invokes the helper through
 Process with the exact sole marker `--rsi-run-as-apply-patch`, joins it even

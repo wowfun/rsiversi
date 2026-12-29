@@ -27,6 +27,8 @@ pub const MAXIMUM_PROCESS_STDIN_BYTES: usize = 4 * 1024 * 1024;
 pub const MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES: usize = 4_096;
 /// Maximum aggregate encoded bytes retained by one explicit child environment.
 pub const MAXIMUM_PROCESS_ENVIRONMENT_BYTES: usize = 1024 * 1024;
+// '=' after the name and NUL after the value.
+const ENVIRONMENT_FRAMING_BYTES: usize = 2;
 /// Maximum provider-wide simultaneous live processes.
 pub const MAXIMUM_ACTIVE_PROCESSES: usize = 256;
 /// Maximum provider-wide capture reservation.
@@ -162,10 +164,24 @@ fn validate_process_plan(process: &ConfinedProcess) -> Result<()> {
     Ok(())
 }
 
-/// Validates a complete explicit child environment without reading ambient values.
-pub fn validate_environment(environment: &[(OsString, OsString)]) -> Result<()> {
+/// Checks a native invocation spelling without resolving the executable.
+pub fn validate_program_path(program: &std::path::Path) -> Result<()> {
+    if !program.is_absolute()
+        || program.as_os_str().len() > MAXIMUM_SANDBOX_PLAN_BYTES
+        || program.as_os_str().as_encoded_bytes().contains(&0)
+    {
+        return Err(ProcessError::InvalidInput(
+            "native program path must be bounded, absolute and NUL-free".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a complete explicit child environment and returns the retained
+/// name and value bytes, excluding the two framing bytes per entry.
+pub fn validate_environment(environment: &[(OsString, OsString)]) -> Result<usize> {
     validate_environment_pairs(environment.iter().map(|(name, value)| (name, value)))
-        .map(|_| ())
+        .map(|bytes| bytes - ENVIRONMENT_FRAMING_BYTES * environment.len())
         .map_err(|error| match error {
             ProcessError::Capacity if environment.len() > MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES => {
                 ProcessError::InvalidInput(format!(
@@ -214,7 +230,7 @@ pub fn validate_environment_pairs<'a, S: AsRef<OsStr> + 'a>(
         environment_bytes = environment_bytes
             .saturating_add(name.len())
             .saturating_add(value.len())
-            .saturating_add(2);
+            .saturating_add(ENVIRONMENT_FRAMING_BYTES);
         if environment_bytes > MAXIMUM_PROCESS_ENVIRONMENT_BYTES {
             return Err(ProcessError::Capacity);
         }
@@ -541,12 +557,12 @@ mod tests {
             validate_environment(&[("same".into(), "one".into()), ("same".into(), "two".into())])
                 .is_err()
         );
-        assert!(
+        assert_eq!(
             validate_environment(&[
                 ("one".into(), "value".into()),
                 ("two".into(), "value".into())
-            ])
-            .is_ok()
+            ]),
+            Ok(16)
         );
     }
 

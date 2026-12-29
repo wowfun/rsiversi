@@ -199,10 +199,6 @@ impl ApplyPatchToolFactory {
     pub fn executable(&self) -> &Path {
         &self.helper
     }
-
-    fn retained_bytes(&self) -> usize {
-        self.helper.as_os_str().len()
-    }
 }
 
 fn canonical_executable(kind: &str, path: &Path) -> rsi_tools_protocol::Result<PathBuf> {
@@ -241,30 +237,21 @@ impl PluginFactory for ApplyPatchToolFactory {
                 "apply-patch tool configuration must be null".into(),
             ));
         }
-        Ok(
-            PreparedActivation::unchanged_with_state((), self.retained_bytes())
-                .requiring_local::<ToolRegistrarContract>()
-                .requiring_local::<ProcessContract>(),
-        )
+        Ok(PreparedActivation::unchanged()
+            .requiring_local::<ToolRegistrarContract>()
+            .requiring_local::<ProcessContract>())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        activate_tool(plan, self)
+        activate_tool(&plan, self)
     }
 }
 
 #[cfg(target_os = "linux")]
-fn activate_tool(plan: ActivationPlan, factory: &ApplyPatchToolFactory) -> rsi_meta::Result<()> {
-    linux::activate_tool(plan, factory)
-}
+use linux::activate_tool;
 
 #[cfg(not(target_os = "linux"))]
-fn activate_tool(
-    mut plan: ActivationPlan,
-    factory: &ApplyPatchToolFactory,
-) -> rsi_meta::Result<()> {
-    let (): () = plan.take_state()?;
-    let _ = factory;
+fn activate_tool(_: &ActivationPlan, _: &ApplyPatchToolFactory) -> rsi_meta::Result<()> {
     Err(MetaError::Activation(
         "apply-patch requires Linux descriptor-relative filesystem semantics".into(),
     ))
@@ -287,10 +274,9 @@ mod linux {
     use std::sync::Arc;
 
     pub(super) fn activate_tool(
-        mut plan: ActivationPlan,
+        plan: &ActivationPlan,
         factory: &ApplyPatchToolFactory,
     ) -> rsi_meta::Result<()> {
-        let (): () = plan.take_state()?;
         let registrar = plan.local::<ToolRegistrarContract>()?;
         let process = plan.local::<ProcessContract>()?;
         let registration =

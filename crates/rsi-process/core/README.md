@@ -15,7 +15,9 @@ and termination grace. Spawn either fails before publishing a process identity
 or returns one `ManagedProcess` that owns its process-group lifecycle and two
 raw byte readers.
 
-The confined executable, working directory, and argv are revalidated at this
+A native program kept for later launches must have a bounded, absolute,
+NUL-free invocation path. This check does not resolve files or rewrite
+the invocation. The confined executable, working directory, and argv are revalidated at this
 boundary against process-API NUL restrictions and the shared 4,096-item and
 1 MiB sandbox-plan ceilings, including platform-native encoded path and
 argument bytes. The complete environment accepts platform-native names and values, but names
@@ -28,6 +30,8 @@ names remain case-sensitive. Pipe, duplex and PTY requests share this rule.
 Process checks borrowed name and value pairs before native conversion and at
 spawn admission. The same pass measures the encoded bytes, including two
 framing bytes per entry, for callers with an aggregate command limit.
+For a native environment, validation also supplies the retained size of
+the names and values alone, excluding that launch framing.
 
 This is a trusted in-process Local capability. A `ConfinedProcess` is a typed
 plan, not an unforgeable authorization token: its holder must forward the exact

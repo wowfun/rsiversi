@@ -128,8 +128,32 @@ async fn foreground_preview_reads_bounded_native_output_before_completion_withou
     fixture.shutdown().await;
 }
 
+#[tokio::test]
+async fn frozen_shell_environment_needs_no_per_attempt_state() {
+    let environment = (0..3)
+        .map(|i| (format!("INPUT_{i}").into(), "x".repeat(96 * 1024).into()))
+        .collect();
+    let factory = ShellToolFactory::new(ShellKind::Bash, "/bin/bash", environment).unwrap();
+    let runtime = rsi_meta::Runtime::default();
+    let shell = rsi_meta::ResolvedFactory::linked(
+        "bash",
+        "test",
+        rsi_meta::UpdateMode::Replayable,
+        Arc::new(factory),
+    );
+    runtime.prepare(shell, serde_json::Value::Null).unwrap();
+    assert!(runtime.shutdown().await.is_complete());
+}
+
 #[test]
 fn shell_factory_defers_file_admission_and_rejects_duplicate_retained_names() {
+    for invalid in [
+        "relative".to_owned(),
+        "/bin/bash\0suffix".to_owned(),
+        format!("/{}", "x".repeat(rsi_sandbox::MAXIMUM_SANDBOX_PLAN_BYTES)),
+    ] {
+        assert!(ShellToolFactory::new(ShellKind::Bash, invalid, Vec::new()).is_err());
+    }
     assert!(
         ShellToolFactory::new(
             ShellKind::Bash,

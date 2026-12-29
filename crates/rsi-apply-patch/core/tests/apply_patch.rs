@@ -440,6 +440,18 @@ async fn settle_blocked_call(
     }
 }
 
+#[tokio::test]
+async fn frozen_helper_path_needs_no_per_attempt_state() {
+    let factory = ApplyPatchToolFactory::new(std::env::current_exe().unwrap()).unwrap();
+    let mut limits = rsi_meta::RuntimeLimits::default();
+    limits.payloads.maximum_prepared_state_bytes = 1;
+    let runtime = Runtime::new(limits).unwrap();
+    runtime
+        .prepare(linked("patch", Arc::new(factory)), Value::Null)
+        .unwrap();
+    assert!(runtime.shutdown().await.is_complete());
+}
+
 #[test]
 fn helper_dispatch_and_factory_provenance_fail_closed() {
     assert_eq!(maybe_run_apply_patch_helper(Vec::<OsString>::new()), None);

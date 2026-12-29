@@ -21,7 +21,10 @@ does not retire already-owned Jobs. Both kinds share preparation, approval,
 foreground/background dispatch, timeout, cancellation, capture and settlement.
 The dialect owns command arguments, encoding and model instructions.
 
-Construction receives an explicit absolute invocation path and environment.
+The factory owns the invocation path and environment. Construction applies
+the [Process bounds](../../rsi-process/core/README.md) to the path and
+the resulting child environment. Plugin preparation declares dependencies
+without allocating per-attempt state or charging the frozen inputs again.
 No factory discovers executables or captures ambient environment at activation.
 Sandbox admits the actual executable at preparation, preserving multicall
 argv[0] and Windows application execution aliases. The environment is scrubbed
