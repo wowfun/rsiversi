@@ -332,6 +332,17 @@ test("the first Models editor shares the pending page status read and leaves fai
   }}}));
   assert.match(panel.querySelector("#rsi-prov-key-hint").textContent,/HOST_KEY/);
   assert.match(panel.querySelector("#rsi-prov-secret").placeholder,/HOST_KEY/);
+  const keyInput = panel.querySelector("#rsi-prov-secret");
+  const hint = panel.querySelector("#rsi-prov-key-hint");
+  keyInput.value = "draft-key";
+  keyInput.dispatchEvent({type:"input"});
+  assert.ok(hint.hidden);
+  assert.ok(!keyInput.hasAttribute("aria-describedby"));
+  keyInput.value = "";
+  keyInput.dispatchEvent({type:"input"});
+  assert.equal(hint.hidden,false);
+  assert.match(hint.textContent,/HOST_KEY/);
+  assert.equal(keyInput.getAttribute("aria-describedby"),hint.id);
   const changeSlot = value => {
     const slot = panel.querySelector("#rsi-prov-slot");
     slot.value = value;
@@ -435,15 +446,17 @@ test("Models retires replaced reasoning controls and moves focus with live proto
   dispose(true);
 });
 
-test("finding #27: refused provider save re-enables Models editor and resets Applying label", async () => {
+test("Models skips unchanged Apply and retries refused writes for keys and unapplied routes", async () => {
   setLocale("en");
   const { doc, root } = createTestDom();
   const panel = doc.createElement("div");
   const dialogHost = doc.createElement("div");
   root.append(panel, dialogHost);
 
+  const writes = [];
   const setup = new SetupController({
     async call(path) {
+      if (path.endsWith("/mutation")) writes.push(path);
       if (path.includes("providers/replace/1/mutation")) {
         throw new MuxCallError("domain", "Provider endpoint rejected", { code: "invalid" });
       }
@@ -496,20 +509,34 @@ test("finding #27: refused provider save re-enables Models editor and resets App
   });
   rerender();
 
-  // Open Edit on deepseek, then click Apply — host refuses.
-  const editBtn = panel.querySelector('[data-action="edit-provider-deepseek"]');
-  assert.ok(editBtn);
-  editBtn.click();
+  const edit = () => panel.querySelector('[data-action="edit-provider-deepseek"]');
+  const save = () => panel.querySelector('[data-action="save-provider"]').click();
+  edit().click();
+  save();
+  await new Promise(setImmediate);
+  assert.deepEqual(writes, []);
+  assert.equal(doc.activeElement, edit());
+  assert.equal(setup.store.getSnapshot().receipts.length,0);
 
-  const saveBtn = panel.querySelector('[data-action="save-provider"]');
-  assert.ok(saveBtn);
-  saveBtn.click();
-  await new Promise(r => setTimeout(r, 15));
+  edit().click();
+  const input = panel.querySelector("#rsi-prov-secret");
+  input.value = "typed-key";
+  input.dispatchEvent({type:"input"});
+  save();
+  await new Promise(setImmediate);
+  assert.equal(writes.length,1);
+  assert.match(writes[0],/providers\/replace/);
 
   const saveBtnAfter = panel.querySelector('[data-action="save-provider"]');
   assert.ok(saveBtnAfter, "editor must stay open after refused save");
   assert.equal(saveBtnAfter.disabled, false, "Apply button must be re-enabled after refused save");
   assert.equal(saveBtnAfter.textContent, "Apply", "label must return from Applying… to Apply");
+  setup.store.setState(s => ({...s, providersSnapshot:{
+    ...s.providersSnapshot, applied_revision:"0", diagnostic:"retry",
+  }}));
+  save();
+  await new Promise(setImmediate);
+  assert.deepEqual(writes,[writes[0],writes[0]]);
   disposeRender?.(true);
 });
 

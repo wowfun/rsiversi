@@ -106,7 +106,7 @@ export async function discoverModels(
 }
 
 // JSON object order may change on the Host. Array positions and literal keys must still match.
-function sameProviderValue(expected: unknown, actual: unknown): boolean {
+export function sameProviderValue(expected: unknown, actual: unknown): boolean {
   if (expected === actual) return true;
   if (!expected || !actual || typeof expected !== "object" || typeof actual !== "object" ||
       Array.isArray(expected) !== Array.isArray(actual)) return false;

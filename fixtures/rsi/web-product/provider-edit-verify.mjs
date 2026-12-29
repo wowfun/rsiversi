@@ -72,6 +72,13 @@ try {
   assert(await first.getByRole('combobox',{name:'Wire protocol · /responses',exact:true}).isVisible());
   await protocol.selectOption('chat-completions');
   assert(await first.getByRole('combobox',{name:'Wire protocol · /chat/completions',exact:true}).isVisible());
+  await first.locator('[data-action="save-provider"]').click();
+  await first.locator('[data-section="provider-editor"]').waitFor({state:'hidden'});
+  assert.deepEqual((await read()).body, seeded.body, 'reverting the draft must not republish the provider');
+  const edit = first.locator('[data-action="edit-provider-collaboration"]');
+  assert(await edit.evaluate(button => button.matches(':focus')));
+  await edit.click();
+  await openAdvanced(first);
   const name = first.getByRole('textbox',{name:'Key name',exact:true});
   const secret = first.locator('#rsi-prov-secret');
   const clear = first.locator('[data-action="unset-credential"]');

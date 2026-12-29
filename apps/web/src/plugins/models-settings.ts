@@ -5,7 +5,7 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { mountAuxiliaryModels } from "./auxiliary-models.ts";
 import { modelOption, preserveModelFocus, selectedModel, selectSavedValue } from "./model-option.ts";
 import {
-  discoverModels, readProviderQuota, removeProviderDeployment, saveCredential,
+  discoverModels, readProviderQuota, removeProviderDeployment, sameProviderValue, saveCredential,
   saveProviderDeployment, unsetCredential,
 } from "../models/provider-actions.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
@@ -885,6 +885,7 @@ export function createModelsSettingsController(
         let hintText = "";
         let hintClass = "rsi-models-hint";
         const invalid = secretInput.hasAttribute("aria-invalid");
+        let hasDraftKey = Boolean(secretInput.value.trim());
         const wantDisplay = stored && !d.pendingKeyRemoval && d.keyEditMode !== "editing";
         if (invalid) {
           hintText = t("settings.models.keyInvalid");
@@ -895,15 +896,15 @@ export function createModelsSettingsController(
         } else if (readOnlyKey) {
           hintText = t("settings.models.keyReadOnly");
           hintClass = "rsi-models-notice";
-        } else if (stored && secretInput.value) {
+        } else if (stored && hasDraftKey) {
           hintText = t("settings.models.keyReplacementPending");
-        } else if (environment) {
+        } else if (environment && !hasDraftKey) {
           hintText = t("settings.models.keyFallbackDetected", { hint: environment });
           hintClass = "rsi-models-saved-notice";
         } else if (available?.kind === "unavailable") {
           hintText = t("settings.models.keyUnavailable");
           hintClass = "rsi-models-notice";
-        } else if (available?.kind === "missing" && !secretInput.value.trim()) {
+        } else if (available?.kind === "missing" && !hasDraftKey) {
           if (d.slot === "default") {
             hintText = t("settings.models.keyFallbackMissingEnv", { hint: DEFAULT_KEY[d.provider] });
             hintClass = "rsi-models-notice";
@@ -997,6 +998,8 @@ export function createModelsSettingsController(
         const syncSecretVisual = () => {
           const revealAvailable = canReveal();
           if (!revealAvailable) d.keyRevealed = false;
+          const nextEyeIcon = d.keyRevealed ? "eye-off" : "eye";
+          if (renderedEyeIcon === nextEyeIcon && toggleBtn.hidden === !revealAvailable) return;
           secretInput.type = d.keyRevealed ? "text" : "password";
           secretInput.className = revealAvailable
             ? "rsi-models-input is-key-filled"
@@ -1004,7 +1007,6 @@ export function createModelsSettingsController(
           toggleBtn.hidden = !revealAvailable;
           toggleBtn.setAttribute("aria-label", t(d.keyRevealed ? "settings.models.keyHide" : "settings.models.keyReveal"));
           toggleBtn.setAttribute("aria-pressed", String(d.keyRevealed));
-          const nextEyeIcon = d.keyRevealed ? "eye-off" : "eye";
           if (renderedEyeIcon !== nextEyeIcon) {
             renderedEyeIcon = nextEyeIcon;
             toggleBtn.replaceChildren(icon(doc, nextEyeIcon));
@@ -1025,7 +1027,6 @@ export function createModelsSettingsController(
           syncSecretVisual();
         }, kListeners);
 
-        let hasDraftKey = Boolean(secretInput.value.trim());
         secretInput.addEventListener("input", () => {
           abortDiscovery();
           d.keyRevealed = false;
@@ -1550,9 +1551,9 @@ export function createModelsSettingsController(
         void (async () => {
           localValidationError = null;
           savedDeployment = null;
-          const currentRevision = controller.setup.store.getSnapshot().providersSnapshot?.desired_revision;
+          const providers = controller.setup.store.getSnapshot().providersSnapshot;
           const built =
-            currentRevision === d.openedAt
+            providers?.desired_revision === d.openedAt
               ? buildValidatedProviderDefinition(d)
               : { error: t("settings.models.conflict") };
           if ("error" in built) {
@@ -1572,6 +1573,12 @@ export function createModelsSettingsController(
             return;
           }
 
+          if (!key && !d.pendingKeyRemoval && !d.setAsDefault &&
+              providers?.applied_revision === d.openedAt && !providers.applying && !providers.diagnostic &&
+              sameProviderValue(d.baseDefinition, built.definition)) {
+            config.onCancel();
+            return;
+          }
           abortDiscovery();
           savingDraft = d;
           const shouldClearKey = d.pendingKeyRemoval && !key;

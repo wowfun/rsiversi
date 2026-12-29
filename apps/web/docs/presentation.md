@@ -3201,7 +3201,8 @@ show a field error before any discovery or write, including a deployment write.
 Padded keys such as `ABCD==` remain valid. An environment
 fallback identifies the variable and cannot be cleared here. The empty
 editable field and status name the same Host-reported variable, including for
-named slots. Only offer that fallback when the Host detected it. When the
+named slots. Only offer that fallback when the Host detected it. Hide the
+fallback hint while a typed key takes precedence. When the
 default slot is missing a key, the warning explains how to set the family's
 conventional variable. Keep its name readable on a phone. A removal receipt
 distinguishes an already absent key from a deletion.
@@ -3284,7 +3285,10 @@ language. Setup confirmations announce the completed action in that language.
 A provider form saves against the revision the operator opened from a sticky
 footer with Cancel and Save/Create actions. Refreshing the list keeps the draft
 at that revision. A conflicting save preserves the draft and the other editor's
-configuration. A refused form save unfolds any closed section containing an
+configuration. When the normalized definition still matches the fully applied
+revision shown in Settings and no key or default change was requested,
+Apply closes the editor and returns focus to Edit without contacting the Host
+or announcing a save. A refused form save unfolds any closed section containing an
 invalid field and focuses the explanation beside the footer actions. Creating a
 deployment requires an unused
 [managed deployment name](../../../crates/rsi/managed-providers/README.md).
