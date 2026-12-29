@@ -4,14 +4,15 @@ use rsi_approval_protocol::{
     ApprovalAnswerer, ApprovalDecision, ApprovalError, ApprovalOutcome, ApprovalRequest,
 };
 use rsi_counters::Mutex;
-use rsi_session_protocol::{Result as SessionResult, SessionApprovalControl, SessionError};
+use rsi_session_protocol::{
+    MAXIMUM_PENDING_APPROVAL_BYTES, MAXIMUM_PENDING_APPROVALS, Result as SessionResult,
+    SessionApprovalControl, SessionError,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-const MAXIMUM_PENDING_APPROVALS: usize = 1024;
-const MAXIMUM_PENDING_APPROVAL_BYTES: usize = 16 * 1024 * 1024;
 const MAXIMUM_SETTLED_APPROVALS: usize = 1024;
 
 /// Native host lifecycle access to its one plugin-owned broker.
@@ -114,7 +115,6 @@ struct Inner {
 #[derive(Debug)]
 struct Pending {
     deadline: crate::deadline::Deadline,
-    encoded_len: usize,
     request: ApprovalRequest,
     answer: oneshot::Sender<ApprovalOutcome>,
 }
@@ -144,7 +144,7 @@ impl Drop for PendingRegistration<'_> {
                 .pending
                 .remove(&self.key)
                 .expect("live sender belongs to pending approval");
-            inner.pending_bytes -= pending.encoded_len;
+            inner.pending_bytes -= pending.request.encoded_len();
             self.broker.changes.notify(&self.key.0);
         }
     }
@@ -186,12 +186,14 @@ impl ApprovalAnswerer for ApprovalBroker {
         request: ApprovalRequest,
         cancellation: CancellationToken,
     ) -> rsi_approval_protocol::Result<Option<ApprovalOutcome>> {
-        request.validate()?;
-        let encoded_len = request.encoded_len()?;
+        let encoded_len = request.encoded_len();
         if self.stopped.is_cancelled() {
             return Err(ApprovalError::Cancelled);
         }
-        let key = (request.subject.session_id().to_owned(), request.id.clone());
+        let key = (
+            request.subject().session_id().to_owned(),
+            request.id().to_owned(),
+        );
         let (receiver, deadline) = {
             let mut inner = self
                 .inner
@@ -219,7 +221,6 @@ impl ApprovalAnswerer for ApprovalBroker {
                 key.clone(),
                 Pending {
                     deadline,
-                    encoded_len,
                     request,
                     answer: sender,
                 },
@@ -286,7 +287,7 @@ impl SessionApprovalControl for ApprovalBroker {
             state.pending.iter().map(|((session, id), pending)| {
                 (
                     session.as_str(),
-                    pending.request.subject.turn_id(),
+                    pending.request.subject().turn_id(),
                     id.as_str(),
                 )
             }),
@@ -362,7 +363,7 @@ impl SessionApprovalControl for ApprovalBroker {
             return Ok(false);
         }
         let (key, pending) = entry.remove_entry();
-        inner.pending_bytes -= pending.encoded_len;
+        inner.pending_bytes -= pending.request.encoded_len();
         self.changes.notify(&key.0);
         let outcome = ApprovalOutcome {
             decision,
@@ -390,13 +391,14 @@ mod tests {
     use rsi_approval_protocol::ApprovalSubject;
 
     fn request(id: String) -> ApprovalRequest {
-        ApprovalRequest {
-            subject: ApprovalSubject::new("session", "turn", "effect").unwrap(),
+        ApprovalRequest::new(
+            ApprovalSubject::new("session", "turn", "effect").unwrap(),
             id,
-            action: "test".into(),
-            reason: "continue?".into(),
-            review: None,
-        }
+            "test".into(),
+            "continue?".into(),
+            None,
+        )
+        .unwrap()
     }
 
     #[tokio::test]
@@ -449,7 +451,7 @@ mod tests {
         let expected = request("reused".into());
         assert_eq!(
             broker.inner.lock().unwrap().pending_bytes,
-            expected.encoded_len().unwrap()
+            expected.encoded_len()
         );
         assert_eq!(
             broker.pending_for_sessions(&[owner]).await.unwrap()[0].request,
@@ -475,13 +477,14 @@ mod tests {
         );
 
         let last_member = members_257[256].clone();
-        let req = ApprovalRequest {
-            subject: ApprovalSubject::new(last_member.as_str(), "turn-257", "eff-257").unwrap(),
-            id: "appr-257".into(),
-            action: "run_command".into(),
-            reason: "confirm command on 257th descendant".into(),
-            review: None,
-        };
+        let req = ApprovalRequest::new(
+            ApprovalSubject::new(last_member.as_str(), "turn-257", "eff-257").unwrap(),
+            "appr-257".into(),
+            "run_command".into(),
+            "confirm command on 257th descendant".into(),
+            None,
+        )
+        .unwrap();
         let broker_task = {
             let b = broker.clone();
             let r = req.clone();
@@ -514,7 +517,7 @@ mod tests {
         );
         let listed = broker.pending_for_sessions(&members_257).await.unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].request.id, "appr-257");
+        assert_eq!(listed[0].request.id(), "appr-257");
         assert!(
             SessionApprovalControl::answer(
                 &broker,

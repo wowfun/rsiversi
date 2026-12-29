@@ -5,13 +5,21 @@ use rsi_session_protocol::SessionApprovalControl;
 use tokio_util::sync::CancellationToken;
 
 fn request(id: &str) -> ApprovalRequest {
-    ApprovalRequest {
-        review: None,
-        subject: ApprovalSubject::new("session-1", "turn-1", "effect-1").unwrap(),
-        id: id.into(),
-        action: "write file".into(),
-        reason: "mutation requested".into(),
-    }
+    reviewed_request(id, None)
+}
+
+fn reviewed_request(
+    id: &str,
+    review: Option<rsi_approval_protocol::ApprovalReview>,
+) -> ApprovalRequest {
+    ApprovalRequest::new(
+        ApprovalSubject::new("session-1", "turn-1", "effect-1").unwrap(),
+        id.into(),
+        "write file".into(),
+        "mutation requested".into(),
+        review,
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -19,16 +27,17 @@ async fn pending_reviews_share_a_byte_budget_released_by_answer_and_drop() {
     let broker = ApprovalBroker::new();
     let session = SessionId::new("session-1").unwrap();
     let large = |index| {
-        let mut request = request(&format!("large-{index}"));
-        request.review = Some(rsi_approval_protocol::ApprovalReview {
-            can_remember: false,
-            execution: None,
-            arguments: serde_json::json!({"text": "x".repeat(4 * 1024 * 1024 - 64)}),
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-            sandbox: "read-only".into(),
-            request_sha256: "a".repeat(64),
-        });
-        request
+        reviewed_request(
+            &format!("large-{index}"),
+            Some(rsi_approval_protocol::ApprovalReview {
+                can_remember: false,
+                execution: None,
+                arguments: serde_json::json!({"text": "x".repeat(4 * 1024 * 1024 - 64)}),
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                sandbox: "read-only".into(),
+                request_sha256: "a".repeat(64),
+            }),
+        )
     };
     let mut waits = Vec::new();
     for index in 0..3 {

@@ -488,13 +488,16 @@ async fn activity_distinguishes_current_owner_from_durable_open_turn_and_bounds_
     approvals.pending.lock().await.insert(
         id.clone(),
         (0..33)
-            .map(|index| ApprovalRequest {
-                review: None,
-                subject: ApprovalSubject::new(id.as_str(), "exact-turn", format!("effect-{index}"))
-                    .unwrap(),
-                id: format!("approval-{index}"),
-                action: "write".into(),
-                reason: "bounded attention".into(),
+            .map(|index| {
+                ApprovalRequest::new(
+                    ApprovalSubject::new(id.as_str(), "exact-turn", format!("effect-{index}"))
+                        .unwrap(),
+                    format!("approval-{index}"),
+                    "write".into(),
+                    "bounded attention".into(),
+                    None,
+                )
+                .unwrap()
             })
             .collect(),
     );

@@ -991,7 +991,7 @@ impl SessionApprovalControl for TreeApprovals {
             .lock()
             .await
             .get(owner)
-            .is_some_and(|items| items.iter().any(|r| r.id == id)))
+            .is_some_and(|items| items.iter().any(|r| r.id() == id)))
     }
     async fn pending_for_sessions(
         &self,
@@ -1044,9 +1044,9 @@ impl SessionApprovalControl for TreeApprovals {
             .filter(|(id, _)| sessions.contains(&id.as_str()))
             .flat_map(|(_, requests)| requests.iter())
             .map(|r| rsi_user_questions_protocol::PendingIdentity {
-                session_index: sessions.binary_search(&r.subject.session_id()).unwrap(),
-                turn_id: r.subject.turn_id().to_owned(),
-                id: r.id.clone(),
+                session_index: sessions.binary_search(&r.subject().session_id()).unwrap(),
+                turn_id: r.subject().turn_id().to_owned(),
+                id: r.id().to_owned(),
             })
             .collect())
     }
@@ -1062,7 +1062,7 @@ impl SessionApprovalControl for TreeApprovals {
         };
         let Some(index) = requests
             .iter()
-            .position(|request| request.id == approval_id)
+            .position(|request| request.id() == approval_id)
         else {
             return Ok(false);
         };
@@ -2120,13 +2120,14 @@ async fn approval_tree(
 }
 
 fn child_approval(child: &SessionId) -> ApprovalRequest {
-    ApprovalRequest {
-        review: None,
-        subject: ApprovalSubject::new(child.as_str(), "turn-child", "effect-child").unwrap(),
-        id: "approval-child".into(),
-        action: "write child file".into(),
-        reason: "child mutation".into(),
-    }
+    ApprovalRequest::new(
+        ApprovalSubject::new(child.as_str(), "turn-child", "effect-child").unwrap(),
+        "approval-child".into(),
+        "write child file".into(),
+        "child mutation".into(),
+        None,
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -2173,7 +2174,7 @@ async fn root_session_lists_and_answers_a_descendant_approval_by_exact_subject()
     );
     let hold = |owner| rsi_session_protocol::HoldInteraction::Approval {
         owner,
-        id: request.id.clone(),
+        id: request.id().to_owned(),
     };
     assert!(handle.hold_interaction(hold(child.clone())).await.unwrap());
     assert!(matches!(
@@ -2182,9 +2183,14 @@ async fn root_session_lists_and_answers_a_descendant_approval_by_exact_subject()
             .await,
         Err(SessionError::Invalid(_))
     ));
-    let mut same_id_at_root = request;
-    same_id_at_root.subject =
-        ApprovalSubject::new(root.as_str(), "turn-root", "effect-root").unwrap();
+    let same_id_at_root = ApprovalRequest::new(
+        ApprovalSubject::new(root.as_str(), "turn-root", "effect-root").unwrap(),
+        request.id().to_owned(),
+        request.action().to_owned(),
+        request.reason().to_owned(),
+        None,
+    )
+    .unwrap();
     approvals
         .pending
         .lock()
@@ -2476,13 +2482,14 @@ async fn fresh_interactions_release_composition_pin_and_follow_tree_publication_
             .is_err()
     );
     assert_eq!(tree.reads.load(Ordering::SeqCst), 2);
-    let request = ApprovalRequest {
-        review: None,
-        id: "child-request".into(),
-        subject: ApprovalSubject::new(child.as_str(), "turn", "effect").unwrap(),
-        action: "write".into(),
-        reason: "test".into(),
-    };
+    let request = ApprovalRequest::new(
+        ApprovalSubject::new(child.as_str(), "turn", "effect").unwrap(),
+        "child-request".into(),
+        "write".into(),
+        "test".into(),
+        None,
+    )
+    .unwrap();
     approvals
         .pending
         .lock()

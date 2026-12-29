@@ -1733,8 +1733,8 @@ impl Client {
                                     (
                                         format!(
                                             "{} · {}",
-                                            request.action,
-                                            approval::friendly_reason(&request.reason)
+                                            request.action(),
+                                            approval::friendly_reason(request.reason())
                                         ),
                                         Action::Approval(request.clone()),
                                     )
@@ -2098,7 +2098,7 @@ async fn run_inner(
                 let (position,target)=external.focus.take().expect("selected attention");
                 if let Some(target)=target {
                     let action=client.interactions.as_ref().and_then(|snapshot|match target {
-                        rsi_session_protocol::ActivityRequest::Approval {turn,request} => snapshot.approvals().iter().map(|item| &item.request).find(|p|p.id==request && p.subject.turn_id()==turn.as_str() && p.subject.session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Approval),
+                        rsi_session_protocol::ActivityRequest::Approval {turn,request} => snapshot.approvals().iter().map(|item| &item.request).find(|p|p.id()==request && p.subject().turn_id()==turn.as_str() && p.subject().session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Approval),
                         rsi_session_protocol::ActivityRequest::Question {turn,request} => snapshot.questions().iter().map(|item| &item.request).find(|p|p.id()==request && p.turn_id()==turn.as_str() && p.session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Question),
                     });
                     if let Some(action)=action {client.action(action);}else {client.state.notice("Request is no longer pending");}

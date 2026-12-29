@@ -828,18 +828,19 @@ fn descendant_approvals_fixture(
         .iter()
         .map(|child| rsi_session_protocol::PendingApproval {
             deadline_ms: None,
-            request: rsi_approval_protocol::ApprovalRequest {
-                review: None,
-                id: "approval".into(),
-                subject: rsi_approval_protocol::ApprovalSubject::new(
+            request: rsi_approval_protocol::ApprovalRequest::new(
+                rsi_approval_protocol::ApprovalSubject::new(
                     child.status.session_id.as_str(),
                     "turn",
                     "effect",
                 )
                 .unwrap(),
-                action: "write".into(),
-                reason: "verify membership".into(),
-            },
+                "approval".into(),
+                "write".into(),
+                "verify membership".into(),
+                None,
+            )
+            .unwrap(),
         })
         .collect::<Vec<_>>();
     let tree = StoreAgentSubtreeSnapshot {

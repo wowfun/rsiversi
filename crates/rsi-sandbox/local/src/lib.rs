@@ -534,7 +534,7 @@ impl Service {
                 }
                 let mut arguments: Vec<OsString> = vec![
                     "--mode".into(),
-                    mode_name(request.mode).into(),
+                    request.mode.as_str().into(),
                     "--workspace".into(),
                     target_workspace,
                     "--cwd".into(),
@@ -1155,14 +1155,6 @@ fn stamp(
     };
     debug_assert!(stamp.validate().is_ok());
     stamp
-}
-
-const fn mode_name(mode: SandboxMode) -> &'static str {
-    match mode {
-        SandboxMode::ReadOnly => "read-only",
-        SandboxMode::WorkspaceWrite => "workspace-write",
-        SandboxMode::DangerFullAccess => "danger-full-access",
-    }
 }
 
 #[cfg(test)]

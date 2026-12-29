@@ -140,7 +140,6 @@ impl Approval for Service {
         request: ApprovalRequest,
         cancellation: CancellationToken,
     ) -> Result<ApprovalOutcome> {
-        request.validate()?;
         let answerers = self
             .state
             .inner

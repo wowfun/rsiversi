@@ -110,14 +110,18 @@ async fn partial_metrics_wait_for_the_next_refresh_without_spawning_a_retry() {
 #[tokio::test]
 async fn approval_review_reads_authority_and_uncertain_decisions_require_explicit_refresh() {
     let (mut client, handle, runtime, surface) = client().await;
-    let request: rsi_approval_protocol::ApprovalRequest =
-        serde_json::from_value(serde_json::json!({
-            "subject":{"session_id":"s","turn_id":"t","effect_id":"e"},
-            "id":"approval","action":"Run command","reason":"old cached reason","review":null
-        }))
-        .unwrap();
-    let mut fresh = request.clone();
-    fresh.reason = "fresh owner evidence".into();
+    let approval = |reason: &str| {
+        rsi_approval_protocol::ApprovalRequest::new(
+            rsi_approval_protocol::ApprovalSubject::new("s", "t", "e").unwrap(),
+            "approval".into(),
+            "Run command".into(),
+            reason.into(),
+            None,
+        )
+        .unwrap()
+    };
+    let request = approval("old cached reason");
+    let fresh = approval("fresh owner evidence");
     *handle.approvals.lock().unwrap() = vec![fresh.clone()];
     client.action(Action::Approval(request.clone()));
     let Update::Approval(current) = client.tasks.next().await.unwrap().result.unwrap() else {

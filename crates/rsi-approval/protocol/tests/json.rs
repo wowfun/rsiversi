@@ -46,20 +46,61 @@ fn approval_deserialization_revalidates_request_and_outcome_bounds() {
     }
 }
 
-#[test]
-fn prepared_review_rejects_relative_cwd_and_unknown_sandbox_policy() {
-    let mut review = rsi_approval_protocol::ApprovalReview {
+fn request_with(
+    review: rsi_approval_protocol::ApprovalReview,
+) -> rsi_approval_protocol::Result<ApprovalRequest> {
+    ApprovalRequest::new(
+        rsi_approval_protocol::ApprovalSubject::new("session", "turn", "effect")?,
+        "call".into(),
+        "write".into(),
+        "Review the prepared change".into(),
+        Some(review),
+    )
+}
+
+fn review() -> rsi_approval_protocol::ApprovalReview {
+    rsi_approval_protocol::ApprovalReview {
         can_remember: false,
         execution: None,
-        arguments: serde_json::json!({}),
+        arguments: json!({}),
         cwd: std::env::temp_dir().display().to_string(),
         sandbox: "workspace-write".into(),
         request_sha256: "a".repeat(64),
-    };
-    review.validate().unwrap();
-    review.sandbox = "maybe-confined".into();
-    assert!(review.validate().is_err());
-    review.sandbox = "read-only".into();
-    review.cwd = "relative".into();
-    assert!(review.validate().is_err());
+    }
+}
+
+#[test]
+fn prepared_review_rejects_relative_cwd_and_unknown_sandbox_policy() {
+    let mut fields = review();
+    fields.sandbox = "maybe-confined".into();
+    assert!(request_with(fields).is_err());
+    let mut fields = review();
+    fields.cwd = "relative".into();
+    assert!(request_with(fields).is_err());
+}
+
+#[test]
+fn admission_charges_the_exact_shared_request_at_the_argument_boundary() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut fields = review();
+    fields.arguments = json!("x".repeat(LIMIT - 2));
+    let request = request_with(fields).unwrap();
+    let copy = request.clone();
+    assert!(std::ptr::eq(
+        request.review().unwrap(),
+        copy.review().unwrap()
+    ));
+    let bytes = serde_json::to_vec(&request).unwrap();
+    assert!(bytes.len() > LIMIT);
+    assert_eq!(copy.encoded_len(), bytes.len());
+    let decoded: ApprovalRequest = serde_json::from_slice(&bytes).unwrap();
+    assert!(decoded == request, "the complete review must round-trip");
+    assert_eq!(decoded.encoded_len(), bytes.len());
+
+    let mut fields = review();
+    fields.arguments = json!("x".repeat(LIMIT - 1));
+    assert!(request_with(fields).is_err());
+    let mut wire = serde_json::to_value(request).unwrap();
+    wire["review"]["arguments"] = json!("\\n".repeat(LIMIT / 2));
+    assert!(serde_json::from_value::<ApprovalRequest>(wire).is_err());
 }

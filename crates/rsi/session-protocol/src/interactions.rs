@@ -5,7 +5,10 @@ use tokio::sync::{Mutex, MutexGuard};
 
 const MAXIMUM_BYTES: usize = 64 * 1024 * 1024;
 const COLLECTION_BYTES: usize = 32 * 1024 * 1024 + 64 * 1024;
-const MAXIMUM_APPROVALS: usize = 1024;
+/// Maximum live approvals in a Host or Session projection.
+pub const MAXIMUM_PENDING_APPROVALS: usize = 1024;
+/// Aggregate compact request bytes, excluding the deadlines and array framing.
+pub const MAXIMUM_PENDING_APPROVAL_BYTES: usize = 16 * 1024 * 1024;
 const MAXIMUM_QUESTIONS: usize = 256;
 
 /// Live snapshots whose payload reservation follows the final retained clone.
@@ -148,39 +151,41 @@ impl SnapshotData {
     }
 }
 
-fn validate_snapshot(data: &SnapshotData) -> Result<usize> {
-    if data.approvals.len() > MAXIMUM_APPROVALS || data.questions.len() > MAXIMUM_QUESTIONS {
+/// Checks routing uniqueness and aggregate limits for a pending approval list.
+/// Returns its compact JSON size, including the array and waiting metadata.
+pub fn pending_approval_bytes(approvals: &[PendingApproval]) -> Result<usize> {
+    if approvals.len() > MAXIMUM_PENDING_APPROVALS {
         return Err(SessionError::Invalid(
-            "interaction count exceeds its independent bound".into(),
+            "approval count exceeds its bound".into(),
         ));
     }
-    let mut approval_bytes = 0_usize;
+    let mut bytes = 0_usize;
+    let mut framing = 2 + approvals.len().saturating_sub(1);
     let mut identities = std::collections::BTreeSet::new();
-    let mut framing = 0;
-    for item in &data.approvals {
+    for item in approvals {
         let request = &item.request;
         framing += item.framing_bytes();
-        request
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        approval_bytes = approval_bytes
-            .checked_add(
-                request
-                    .encoded_len()
-                    .map_err(|error| SessionError::Invalid(error.to_string()))?,
-            )
-            .filter(|bytes| *bytes <= 16 * 1024 * 1024)
+        bytes = bytes
+            .checked_add(request.encoded_len())
+            .filter(|total| *total <= MAXIMUM_PENDING_APPROVAL_BYTES)
             .ok_or_else(|| SessionError::Invalid("approval snapshot exceeds byte bound".into()))?;
-        if !identities.insert((request.subject.session_id(), request.id.as_str())) {
+        if !identities.insert((request.subject().session_id(), request.id())) {
             return Err(SessionError::Invalid("duplicate approval tuple".into()));
         }
     }
-    identities.clear();
+    Ok(bytes + framing)
+}
+
+fn validate_snapshot(data: &SnapshotData) -> Result<usize> {
+    if data.questions.len() > MAXIMUM_QUESTIONS {
+        return Err(SessionError::Invalid(
+            "question count exceeds its bound".into(),
+        ));
+    }
+    let mut identities = std::collections::BTreeSet::new();
     // At most 16 MiB of each request type, plus object and array framing.
-    let mut bytes = approval_bytes
-        + framing
-        + br#"{"approvals":[],"questions":[]}"#.len()
-        + data.approvals.len().saturating_sub(1)
+    let mut bytes = pending_approval_bytes(&data.approvals)?
+        + br#"{"approvals":,"questions":[]}"#.len()
         + data.questions.len().saturating_sub(1);
     for item in &data.questions {
         let request = &item.request;
@@ -242,15 +247,19 @@ mod tests {
     use rsi_user_questions_protocol::QuestionRequest;
 
     fn approval(index: usize) -> PendingApproval {
+        approval_with_reason(index, "test".into())
+    }
+    fn approval_with_reason(index: usize, reason: String) -> PendingApproval {
         PendingApproval {
             deadline_ms: Some(u64::MAX),
-            request: ApprovalRequest {
-                review: None,
-                subject: ApprovalSubject::new("session", "turn", "effect").unwrap(),
-                id: format!("approval-{index}"),
-                action: "write".into(),
-                reason: "test".into(),
-            },
+            request: ApprovalRequest::new(
+                ApprovalSubject::new("session", "turn", "effect").unwrap(),
+                format!("approval-{index}"),
+                "write".into(),
+                reason,
+                None,
+            )
+            .unwrap(),
         }
     }
     fn question(index: usize, bytes: usize) -> PendingQuestion {
@@ -308,11 +317,7 @@ mod tests {
             for q in [0, 1, 3] {
                 let data = super::SnapshotData {
                     approvals: (0..a)
-                        .map(|i| {
-                            let mut item = approval(i);
-                            item.request.reason.push_str("确认？\n\"");
-                            item
-                        })
+                        .map(|i| approval_with_reason(i, "test确认？\n\"".into()))
                         .collect(),
                     questions: (0..q).map(|i| question(i, 4)).collect(),
                 };
@@ -328,12 +333,14 @@ mod tests {
     fn maximum_valid_snapshot_fits_the_collection_reservation() {
         let approvals = (0..1024)
             .map(|index| {
-                let mut value = approval(index);
-                let padding = 16 * 1024 - value.request.encoded_len().unwrap();
-                value.request.reason.push_str(&"\0".repeat(padding / 6));
-                value.request.reason.push_str(&"x".repeat(padding % 6));
-                value.request.validate().unwrap();
-                assert_eq!(value.request.encoded_len().unwrap(), 16 * 1024);
+                let padding = 16 * 1024 - approval(index).request.encoded_len();
+                let reason = format!(
+                    "test{}{}",
+                    "\0".repeat(padding / 6),
+                    "x".repeat(padding % 6)
+                );
+                let value = approval_with_reason(index, reason);
+                assert_eq!(value.request.encoded_len(), 16 * 1024);
                 value
             })
             .collect();

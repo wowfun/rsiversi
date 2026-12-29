@@ -159,7 +159,7 @@ pub(super) async fn review(
                 LanguageCallOrigin {
                     tool_replay: None,
                     active_session: true,
-                    session_id: Some(request.subject.session_id().to_owned()),
+                    session_id: Some(request.subject().session_id().to_owned()),
                     purpose: Some("auto-review".into()),
                 },
             )

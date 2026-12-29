@@ -69,6 +69,7 @@ mod projections;
 mod resources;
 pub use interactions::{
     InteractionCollection, InteractionRetention, InteractionSnapshot, InteractionStream,
+    MAXIMUM_PENDING_APPROVAL_BYTES, MAXIMUM_PENDING_APPROVALS, pending_approval_bytes,
 };
 pub use projections::{
     ProjectionCollection, ProjectionRetention, ProjectionSnapshot, ProjectionStream,

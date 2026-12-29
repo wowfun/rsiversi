@@ -56,24 +56,10 @@ impl ApprovalSubject {
             turn_id: turn_id.into(),
             effect_id: effect_id.into(),
         };
-        subject.validate()?;
+        validate_field("approval session identity", &subject.session_id)?;
+        validate_field("approval turn identity", &subject.turn_id)?;
+        validate_field("approval effect identity", &subject.effect_id)?;
         Ok(subject)
-    }
-
-    /// Revalidates every exact routing identity.
-    pub fn validate(&self) -> Result<()> {
-        for (kind, value) in [
-            ("approval session identity", self.session_id.as_str()),
-            ("approval turn identity", self.turn_id.as_str()),
-            ("approval effect identity", self.effect_id.as_str()),
-        ] {
-            if value.is_empty() || value.len() > MAXIMUM_APPROVAL_FIELD_BYTES {
-                return Err(ApprovalError::InvalidInput(format!(
-                    "{kind} must be within 1..={MAXIMUM_APPROVAL_FIELD_BYTES} bytes"
-                )));
-            }
-        }
-        Ok(())
     }
 
     /// Returns the exact session identity.
@@ -112,8 +98,7 @@ pub struct ApprovalReview {
 }
 
 impl ApprovalReview {
-    /// Bounds the review before admission or after external decoding.
-    pub fn validate(&self) -> Result<()> {
+    fn validate_fields(&self) -> Result<()> {
         if !rsi_workspace_path::is_absolute(&self.cwd)
             || self.cwd.len() > MAXIMUM_APPROVAL_FIELD_BYTES
             || self.cwd.chars().any(char::is_control)
@@ -126,7 +111,6 @@ impl ApprovalReview {
                 .request_sha256
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            || encoded_json_len(&self.arguments)? > 4 * 1024 * 1024
         {
             return Err(ApprovalError::InvalidInput(
                 "prepared effect review exceeds its bounds".into(),
@@ -136,97 +120,121 @@ impl ApprovalReview {
     }
 }
 
-/// Minimal live approval request.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+/// Admitted live request. Clones share the prepared review and its exact byte charge.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(try_from = "RequestFields")]
 pub struct ApprovalRequest {
-    /// Exact Session, Turn, and effect routing subject.
-    pub subject: ApprovalSubject,
-    /// Exact request/call identity.
-    pub id: String,
-    /// Short effect action.
-    pub action: String,
-    /// Human-facing reason.
-    pub reason: String,
-    /// Exact prepared effect, when this request protects a Tool call.
-    pub review: Option<ApprovalReview>,
+    data: Arc<RequestFields>,
+    encoded_len: usize,
 }
 
-impl<'de> Deserialize<'de> for ApprovalRequest {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireRequest {
-            subject: ApprovalSubject,
-            id: String,
-            action: String,
-            reason: String,
-            review: Option<ApprovalReview>,
-        }
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestFields {
+    subject: ApprovalSubject,
+    id: String,
+    action: String,
+    reason: String,
+    review: Option<ApprovalReview>,
+}
 
-        let wire = WireRequest::deserialize(deserializer)?;
-        let request = Self {
-            subject: wire.subject,
-            id: wire.id,
-            action: wire.action,
-            reason: wire.reason,
-            review: wire.review,
-        };
-        request
-            .validate()
-            .map(|()| request)
-            .map_err(serde::de::Error::custom)
+impl Serialize for ApprovalRequest {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.data.serialize(serializer)
     }
 }
 
 impl ApprovalRequest {
-    /// Measures canonical JSON bytes without allocating an encoded copy.
-    pub fn encoded_len(&self) -> Result<usize> {
-        encoded_json_len(self)
+    /// Admits a complete live request before dispatch.
+    pub fn new(
+        subject: ApprovalSubject,
+        id: String,
+        action: String,
+        reason: String,
+        review: Option<ApprovalReview>,
+    ) -> Result<Self> {
+        Self::try_from(RequestFields {
+            subject,
+            id,
+            action,
+            reason,
+            review,
+        })
     }
 
-    /// Validates closed current request bounds.
-    pub fn validate(&self) -> Result<()> {
-        self.subject.validate()?;
-        if let Some(review) = &self.review {
-            review.validate()?;
-        }
-        for (kind, value) in [
-            ("approval id", self.id.as_str()),
-            ("approval action", self.action.as_str()),
-            ("approval reason", self.reason.as_str()),
-        ] {
-            if value.is_empty() || value.len() > MAXIMUM_APPROVAL_FIELD_BYTES {
-                return Err(ApprovalError::InvalidInput(format!(
-                    "{kind} must be within 1..={MAXIMUM_APPROVAL_FIELD_BYTES} bytes"
-                )));
-            }
-        }
-        Ok(())
+    /// Exact Session, Turn and effect routing subject.
+    pub fn subject(&self) -> &ApprovalSubject {
+        &self.data.subject
+    }
+
+    /// Exact request identity.
+    pub fn id(&self) -> &str {
+        &self.data.id
+    }
+
+    /// Short effect action.
+    pub fn action(&self) -> &str {
+        &self.data.action
+    }
+
+    /// Human-facing reason.
+    pub fn reason(&self) -> &str {
+        &self.data.reason
+    }
+
+    /// Prepared effect, when this request protects a Tool call.
+    pub fn review(&self) -> Option<&ApprovalReview> {
+        self.data.review.as_ref()
+    }
+
+    /// Exact compact JSON byte length.
+    pub const fn encoded_len(&self) -> usize {
+        self.encoded_len
     }
 }
 
-fn encoded_json_len(value: &impl Serialize) -> Result<usize> {
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_add(bytes.len())
-                .ok_or_else(|| std::io::Error::other("approval byte length overflowed"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+impl TryFrom<RequestFields> for ApprovalRequest {
+    type Error = ApprovalError;
+
+    fn try_from(mut data: RequestFields) -> Result<Self> {
+        const ARGUMENT_BYTES: usize = 4 * 1024 * 1024;
+        validate_field("approval id", &data.id)?;
+        validate_field("approval action", &data.action)?;
+        validate_field("approval reason", &data.reason)?;
+        let encoded_len = if let Some(review) = &mut data.review {
+            review.validate_fields()?;
+            // Charge arguments separately so an over-limit value stops early.
+            // Measure the rest once with null in its place.
+            let arguments = review.arguments.take();
+            let argument_len = encoded_json_len(&arguments, ARGUMENT_BYTES)?;
+            let envelope_len = encoded_json_len(&data, usize::MAX)? - b"null".len();
+            data.review.as_mut().expect("review is present").arguments = arguments;
+            envelope_len + argument_len
+        } else {
+            encoded_json_len(&data, usize::MAX)?
+        };
+        Ok(Self {
+            data: Arc::new(data),
+            encoded_len,
+        })
     }
-    let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, value)
-        .map_err(|error| ApprovalError::InvalidInput(error.to_string()))?;
-    Ok(counter.0)
+}
+
+fn validate_field(kind: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.len() > MAXIMUM_APPROVAL_FIELD_BYTES {
+        return Err(ApprovalError::InvalidInput(format!(
+            "{kind} must be within 1..={MAXIMUM_APPROVAL_FIELD_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn encoded_json_len(value: &impl Serialize, maximum: usize) -> Result<usize> {
+    rsi_meta_contract::write_bounded_compact_json(std::io::sink(), value, maximum)
+        .map_err(|error| ApprovalError::InvalidInput(error.to_string()))
 }
 
 /// Closed approval choice.

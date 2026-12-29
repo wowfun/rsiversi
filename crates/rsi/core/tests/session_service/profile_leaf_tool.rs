@@ -243,8 +243,9 @@ async fn run_approved(
     assert!(
         handle
             .answer_approval(
-                &rsi_agent_session_protocol::SessionId::new(approval.subject.session_id()).unwrap(),
-                &approval.id,
+                &rsi_agent_session_protocol::SessionId::new(approval.subject().session_id())
+                    .unwrap(),
+                approval.id(),
                 decision,
             )
             .await

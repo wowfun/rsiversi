@@ -620,7 +620,7 @@ impl BoundSession {
     ) -> rsi_session_protocol::Result<()> {
         if requests
             .iter()
-            .any(|request| !verified.contains(request.request.subject.session_id()))
+            .any(|request| !verified.contains(request.request.subject().session_id()))
         {
             let tree = self.agent_subtree().await?;
             verified.insert(tree.session.session_id.to_string());
@@ -632,7 +632,7 @@ impl BoundSession {
             if verified.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
                 || requests
                     .iter()
-                    .any(|request| !verified.contains(request.request.subject.session_id()))
+                    .any(|request| !verified.contains(request.request.subject().session_id()))
             {
                 return Err(malformed(Operation::Approvals));
             }
@@ -1418,7 +1418,8 @@ impl SessionHandle for Handle {
     async fn pending_approvals(&self) -> rsi_session_protocol::Result<Vec<PendingApproval>> {
         let session = &self.session;
         let requests: Vec<PendingApproval> = session.call(Operation::Approvals, &()).await?;
-        validate_approvals(&requests)?;
+        rsi_session_protocol::pending_approval_bytes(&requests)
+            .map_err(|_| malformed(Operation::Approvals))?;
         session
             .verify_owners(
                 &requests,
@@ -1467,32 +1468,6 @@ impl Handle {
         Ok(receipt)
     }
 }
-pub(super) fn validate_approvals(requests: &[PendingApproval]) -> rsi_session_protocol::Result<()> {
-    if requests.len() > 1024 {
-        return Err(malformed(Operation::Approvals));
-    }
-    let mut ids = BTreeSet::new();
-    let mut bytes = 0usize;
-    for item in requests {
-        let request = &item.request;
-        request
-            .validate()
-            .map_err(|_| malformed(Operation::Approvals))?;
-        if !ids.insert((request.subject.session_id(), &request.id)) {
-            return Err(malformed(Operation::Approvals));
-        }
-        bytes = bytes
-            .checked_add(
-                request
-                    .encoded_len()
-                    .map_err(|_| malformed(Operation::Approvals))?,
-            )
-            .filter(|bytes| *bytes <= 16 * 1024 * 1024)
-            .ok_or_else(|| malformed(Operation::Approvals))?;
-    }
-    Ok(())
-}
-
 fn validate_purge_preview(
     operation: Operation,
     request: &rsi_agent_store_protocol::PurgeRequest,

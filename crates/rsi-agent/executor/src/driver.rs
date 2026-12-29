@@ -1470,32 +1470,30 @@ impl Driver {
             ) {
                 crate::approval::Resolution::Answer(outcome) => Some(outcome),
                 crate::approval::Resolution::Ask(reviewer) => {
-                    let request = ApprovalRequest {
-                        subject: ApprovalSubject::new(
+                    let request = ApprovalRequest::new(
+                        ApprovalSubject::new(
                             claim.session_id().as_str(),
                             claim.turn_id().as_str(),
                             effect_id.as_str(),
                         )
                         .map_err(|error| failed("approval.invalid_subject", error.to_string()))?,
-                        id: format!("{}:{}", claim.turn_id().as_str(), effect_id.as_str()),
-                        action: format!("run tool {name}"),
+                        format!("{}:{}", claim.turn_id().as_str(), effect_id.as_str()),
+                        format!("run tool {name}"),
                         reason,
-                        review: Some(
-                            tool_approval_review(
-                                claim,
-                                &arguments,
-                                digest,
-                                limits,
-                                execution_mode,
-                                within_ceiling
-                                    && composition.domains().contains(
-                                        rsi_agent_session_protocol::SessionPermission::DOMAIN,
-                                    ),
-                                execution_review,
-                            )
-                            .map_err(fatal)?,
-                        ),
-                    };
+                        Some(tool_approval_review(
+                            claim,
+                            &arguments,
+                            digest,
+                            limits,
+                            execution_mode,
+                            within_ceiling
+                                && composition.domains().contains(
+                                    rsi_agent_session_protocol::SessionPermission::DOMAIN,
+                                ),
+                            execution_review,
+                        )),
+                    )
+                    .map_err(|error| failed("approval.failed", error.to_string()))?;
                     self.request_tool_approval(
                         claim,
                         request,
@@ -2796,13 +2794,13 @@ fn tool_approval_review(
     execution_mode: SandboxMode,
     remember: bool,
     execution: Option<rsi_execution::ExecutionReview>,
-) -> serde_json::Result<rsi_approval_protocol::ApprovalReview> {
+) -> rsi_approval_protocol::ApprovalReview {
     let mut arguments = arguments.clone();
     if let Some(limits) = limits {
         arguments["foreground_wait_ms"] = limits.foreground_wait_ms.into();
         arguments["hard_execution_limit_ms"] = limits.hard_execution_limit_ms.into();
     }
-    Ok(rsi_approval_protocol::ApprovalReview {
+    rsi_approval_protocol::ApprovalReview {
         can_remember: remember
             && (execution.is_some()
                 || matches!(
@@ -2812,12 +2810,9 @@ fn tool_approval_review(
         execution,
         arguments,
         cwd: claim.working_coordinates().path().to_owned(),
-        sandbox: serde_json::to_value(execution_mode)?
-            .as_str()
-            .expect("sandbox enum is a string")
-            .to_owned(),
+        sandbox: execution_mode.as_str().to_owned(),
         request_sha256: digest.to_owned(),
-    })
+    }
 }
 
 async fn read_model_attempt(

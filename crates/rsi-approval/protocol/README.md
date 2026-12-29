@@ -4,8 +4,13 @@ Prepared-review working directories use the
 [host-path grammar](../../rsi-workspace/path/README.md), independently of the
 reviewer's platform. Reviewing a path grants no filesystem authority.
 
-`ApprovalRequest::encoded_len` measures its canonical JSON bytes without allocating
-another payload buffer; live owners use that size for aggregate admission.
+`ApprovalRequest` admits its fields at construction or deserialization. The
+bounded JSON writer measures the arguments and the surrounding request
+separately so neither needs to be encoded twice, even at the argument limit.
+Clones share the immutable request, including
+prepared arguments. Answerers and live observers borrow those fields.
+`ApprovalRequest::encoded_len` gives the same exact byte count to each aggregate
+admission without encoding another payload.
 
 This package owns minimal approval requests, their typed Session/Turn/effect
 subject, decisions, non-secret provenance, answerer registration, and resolver
@@ -15,12 +20,11 @@ registration credential; they do not borrow Portable invocation authority.
 The protocol-owned `MAXIMUM_APPROVAL_ANSWERERS` bounds live registrations. The subject lets a product-level live broker
 route one request without making the Approval family own Agent durability.
 
-Requests and outcomes revalidate their field bounds during deserialization, so
-an external or durable decoder cannot bypass the same typed contract enforced
-by the live service.
+Requests and outcomes enforce field bounds during deserialization. A live
+answerer can return an outcome directly, so the resolver checks it before use.
 
-An optional bounded review describes the exact prepared effect: canonical Tool
-arguments, absolute working directory, one of the requested modes `read-only`,
+An optional review describes the exact prepared effect with at most 4 MiB
+of compact JSON Tool arguments, absolute working directory, one of the requested modes `read-only`,
 `workspace-write`, or `danger-full-access`, and canonical request SHA-256. The consumer freezes preparation before asking and executes that same
 prepared call after permission. The review is evidence of requested policy;
 actual enforcement remains part of the Tool result.

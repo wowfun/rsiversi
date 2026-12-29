@@ -63,13 +63,12 @@ pub async fn run_probe() -> Result<String, JsValue> {
         let decoded = serde_json::from_value::<rsi_agent_session_protocol::SessionHeader>(value)
             .map_err(|error| JsValue::from_str(&format!("foreign header path {path}: {error}")))?;
         assert_eq!(decoded.canonical_cwd(), path);
-        let request = rsi_approval_protocol::ApprovalRequest {
-            subject: rsi_approval_protocol::ApprovalSubject::new("session", "turn", "effect")
-                .unwrap(),
-            id: "review".into(),
-            action: "Run a command".into(),
-            reason: "Prepared fixture".into(),
-            review: Some(rsi_approval_protocol::ApprovalReview {
+        let request = rsi_approval_protocol::ApprovalRequest::new(
+            rsi_approval_protocol::ApprovalSubject::new("session", "turn", "effect").unwrap(),
+            "review".into(),
+            "Run a command".into(),
+            "Prepared fixture".into(),
+            Some(rsi_approval_protocol::ApprovalReview {
                 can_remember: false,
                 execution: None,
                 arguments: serde_json::json!({"command":"printf fixture"}),
@@ -77,7 +76,8 @@ pub async fn run_probe() -> Result<String, JsValue> {
                 sandbox: "workspace-write".into(),
                 request_sha256: "0".repeat(64),
             }),
-        };
+        )
+        .unwrap();
         serde_json::from_slice::<rsi_approval_protocol::ApprovalRequest>(
             &serde_json::to_vec(&request).unwrap(),
         )

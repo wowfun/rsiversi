@@ -50,12 +50,13 @@ async fn permissions(session: &Attached, peer: &PeerHandle) -> Result<(), Failur
                 .map_err(|_| Failure::Backend)?
                 .iter()
                 .any(|current| {
-                    current.request.id == approval.id && current.request.subject == approval.subject
+                    current.request.id() == approval.id()
+                        && current.request.subject() == approval.subject()
                 })
             {
                 continue;
             }
-            let params = json!({"sessionId":session.id.as_str(),"toolCall":{"toolCallId":approval.subject.effect_id(),"title":approval.action,"kind":"other","status":"pending","rawInput":approval.review.as_ref().map(|review| &review.arguments)},"options":[{"optionId":"allow-once","name":"Allow once","kind":"allow_once"},{"optionId":"reject-once","name":"Reject once","kind":"reject_once"}]});
+            let params = json!({"sessionId":session.id.as_str(),"toolCall":{"toolCallId":approval.subject().effect_id(),"title":approval.action(),"kind":"other","status":"pending","rawInput":approval.review().map(|review| &review.arguments)},"options":[{"optionId":"allow-once","name":"Allow once","kind":"allow_once"},{"optionId":"reject-once","name":"Reject once","kind":"reject_once"}]});
             let response = peer
                 .request_permission(&params)
                 .await
@@ -73,10 +74,10 @@ async fn permissions(session: &Attached, peer: &PeerHandle) -> Result<(), Failur
                 _ => return Err(Failure::Parameters),
             };
             let owner =
-                SessionId::new(approval.subject.session_id()).map_err(|_| Failure::Backend)?;
+                SessionId::new(approval.subject().session_id()).map_err(|_| Failure::Backend)?;
             session
                 .handle
-                .answer_approval(&owner, &approval.id, decision)
+                .answer_approval(&owner, approval.id(), decision)
                 .await
                 .map_err(|_| Failure::Backend)?;
         }

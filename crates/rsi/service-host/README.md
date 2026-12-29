@@ -210,11 +210,10 @@ to the same Session may observe them; the first valid answer wins, later answers
 observe settlement, and cancellation, Host shutdown, or dropping the waiting
 answer future removes the request.
 The broker admits at most 1,024 requests and 16 MiB of aggregate encoded request
-bytes per Host generation. It measures each request without a temporary JSON
-buffer, retains that charge with the pending entry, and releases it on answer,
-waiter drop, or stop. This is an encoded-data capacity policy, not an exact heap
-measurement. Large prepared reviews therefore cannot multiply the per-item
-4 MiB bound by the count limit.
+bytes per Host generation. The broker charges the [admitted request length](../../rsi-approval/protocol/README.md)
+on registration and releases that charge on answer, waiter drop, or stop.
+This bounds aggregate compact JSON even when several clients share the same
+prepared review. Heap usage depends on the in-memory representation.
 Settled answers retain a bounded Host-generation receipt: an identical retry
 succeeds, a different decision conflicts, and an evicted or cancelled request
 is unavailable. Receipts are live transport evidence, not durable approval

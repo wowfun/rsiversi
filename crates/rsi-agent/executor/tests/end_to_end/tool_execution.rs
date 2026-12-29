@@ -143,8 +143,8 @@ impl Approval for Review {
         request: ApprovalRequest,
         stop: CancellationToken,
     ) -> rsi_approval_protocol::Result<ApprovalOutcome> {
-        assert_eq!(request.reason, "Review native echo");
-        assert_eq!(request.review.unwrap().arguments, json!({"value":42}));
+        assert_eq!(request.reason(), "Review native echo");
+        assert_eq!(request.review().unwrap().arguments, json!({"value":42}));
         self.cards.fetch_add(1, Ordering::SeqCst);
         if let Some(decision) = self.decision {
             return Ok(ApprovalOutcome {
@@ -1486,7 +1486,7 @@ impl Approval for SecondApproval {
         stop: CancellationToken,
     ) -> rsi_approval_protocol::Result<ApprovalOutcome> {
         let index = self.asked.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(request.review.unwrap().arguments["index"], json!(index));
+        assert_eq!(request.review().unwrap().arguments["index"], json!(index));
         let decision = if index == 1 {
             self.pending.notify_one();
             tokio::select! {

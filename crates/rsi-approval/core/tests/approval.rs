@@ -42,13 +42,14 @@ impl ApprovalAnswerer for Allow {
 }
 
 fn request() -> ApprovalRequest {
-    ApprovalRequest {
-        review: None,
-        subject: ApprovalSubject::new("session-1", "turn-1", "effect-1").unwrap(),
-        id: "approval-1".into(),
-        action: "write file".into(),
-        reason: "tool requested a workspace mutation".into(),
-    }
+    ApprovalRequest::new(
+        ApprovalSubject::new("session-1", "turn-1", "effect-1").unwrap(),
+        "approval-1".into(),
+        "write file".into(),
+        "tool requested a workspace mutation".into(),
+        None,
+    )
+    .unwrap()
 }
 
 #[tokio::test]

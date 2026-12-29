@@ -249,14 +249,14 @@ async fn approve_job(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) -> s
     assert!(
         handle
             .answer_approval(
-                &SessionId::new(approval.subject.session_id()).unwrap(),
-                &approval.id,
+                &SessionId::new(approval.subject().session_id()).unwrap(),
+                approval.id(),
                 rsi_approval_protocol::ApprovalDecision::AllowOnce
             )
             .await
             .unwrap()
     );
-    approval.review.unwrap().arguments
+    approval.review().unwrap().arguments.clone()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

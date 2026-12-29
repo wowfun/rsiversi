@@ -102,8 +102,8 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     .unwrap();
     handle
         .answer_approval(
-            &SessionId::new(approval.subject.session_id()).unwrap(),
-            &approval.id,
+            &SessionId::new(approval.subject().session_id()).unwrap(),
+            approval.id(),
             rsi_approval_protocol::ApprovalDecision::AllowOnce,
         )
         .await

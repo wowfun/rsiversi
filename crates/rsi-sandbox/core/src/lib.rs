@@ -35,6 +35,17 @@ pub enum SandboxMode {
     DangerFullAccess,
 }
 
+impl SandboxMode {
+    /// Requested policy name used by review and runner protocols.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+            Self::DangerFullAccess => "danger-full-access",
+        }
+    }
+}
+
 /// Process-local I/O intent; never an enforcement stamp or durable field.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ProcessStdio {
@@ -598,6 +609,17 @@ impl LocalContract for SandboxContract {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requested_policy_names_are_the_exact_wire_values() {
+        for mode in [
+            SandboxMode::ReadOnly,
+            SandboxMode::WorkspaceWrite,
+            SandboxMode::DangerFullAccess,
+        ] {
+            assert_eq!(serde_json::to_value(mode).unwrap(), mode.as_str());
+        }
+    }
 
     fn stamp(
         requested: SandboxMode,

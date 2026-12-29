@@ -16,7 +16,9 @@ impl Client {
                 requests
                     .into_iter()
                     .map(|item| item.request)
-                    .find(|current| current.id == request.id && current.subject == request.subject),
+                    .find(|current| {
+                        current.id() == request.id() && current.subject() == request.subject()
+                    }),
             ))
         });
     }
@@ -29,7 +31,7 @@ impl Client {
         self.state.open_detail(review(&request));
         self.state.reviewed_approval = Some(request.clone());
         self.state.detail_actions = Some(Menu {
-            title: request.action.clone(),
+            title: request.action().to_owned(),
             selected: 0,
             items: vec![
                 (
@@ -60,9 +62,9 @@ impl Client {
         }
         let handle = self.handle.clone();
         if self.spawn_as(WorkKind::Read, async move {
-            let owner = rsi_agent_session_protocol::SessionId::new(request.subject.session_id())
+            let owner = rsi_agent_session_protocol::SessionId::new(request.subject().session_id())
                 .map_err(error)?;
-            let result = handle.answer_approval(&owner, &request.id, decision).await;
+            let result = handle.answer_approval(&owner, request.id(), decision).await;
             Ok(Update::ApprovalDecided(request, result))
         }) {
             self.approval_busy = true;
@@ -109,10 +111,10 @@ impl Client {
 pub(super) fn review(request: &ApprovalRequest) -> String {
     let mut text = format!(
         "{}\n\n{}\n",
-        request.action,
-        friendly_reason(&request.reason)
+        request.action(),
+        friendly_reason(request.reason())
     );
-    if let Some(review) = &request.review {
+    if let Some(review) = request.review() {
         let location = review.execution.as_ref().map_or_else(
             || "Not supplied".into(),
             |execution| match execution.binding().location() {
