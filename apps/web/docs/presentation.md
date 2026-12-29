@@ -483,8 +483,10 @@ An unfinished table delimiter can turn back into paragraph text, preserving
 the original line spacing. The final text updates the same
 body, with message actions added after it. A replacement snapshot or
 settlement may revise earlier text. While Markdown support loads, replies
-show the latest source. Finishing a reply or replacing it during that load
-takes precedence over an earlier streaming update.
+show the latest source. Appends preserve selections in that source, including
+a plain-text prefix that remains in the same paragraph when formatting
+appears. Finishing a reply or replacing it during that load takes precedence
+over an earlier streaming update.
 Chat and Trajectory offer a separate disclosure for nonblank reasoning
 provided with a message. It starts closed in every Work details mode and uses
 a compact 24px header with a leading think glyph (swapping to a down chevron on

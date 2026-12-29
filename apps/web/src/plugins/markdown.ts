@@ -539,34 +539,28 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       renderSafeMarkdown(container, markdown, copy, files, "settle");
       return;
     }
-    if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
-      previous = markdown;
-      prior = cursor;
-      if (!fallback) {
-        fallback = container.childNodes.length === 1 && container.firstChild?.nodeName === "P"
-          ? container.firstChild as HTMLElement : container.ownerDocument.createElement("p");
-        if (fallback !== container.firstChild) container.replaceChildren(fallback);
-        void loadMarkdownGrammar().then(() => {
-          if (!fallback || container.firstChild !== fallback) return;
-          fallback = undefined;
-          const latestMarkdown = previous;
-          const latestCursor = prior;
-          previous = "";
-          prior = undefined;
-          offset = 0;
-          before = undefined;
-          retained = 0;
-          stream(latestMarkdown, latestCursor);
-        });
-      }
-      fallback.textContent = markdown;
-      return;
-    }
-    fallback = undefined;
     const append = prior !== undefined && cursor === prior && markdown.length > previous.length;
     const from = previous.length;
     prior = cursor;
     previous = markdown;
+    if (!grammarModCache && ((append && fallback) || !isPlainSingleLineProse(markdown))) {
+      if (!fallback) {
+        // Without the grammar, even a previously rendered answer is a single paragraph.
+        fallback = append && from ? container.firstChild as HTMLElement : container.ownerDocument.createElement("p");
+        if (fallback !== container.firstChild) container.replaceChildren(fallback);
+        before = undefined;
+        retained = 1;
+        void loadMarkdownGrammar().then(() => {
+          if (!fallback || container.firstChild !== fallback) return;
+          fallback = undefined;
+          renderTail();
+        });
+      }
+      if (append && from) (fallback.firstChild as Text).appendData(markdown.slice(from));
+      else fallback.textContent = markdown;
+      return;
+    }
+    fallback = undefined;
     if (append && stream.open && !/[`~\r]/.test(markdown.charAt(from - 1))) {
       const delta = markdown.slice(from);
       if (!/[`~\r]/.test(delta)) {
@@ -585,7 +579,11 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       before = undefined;
       retained = 0;
     }
-    const source = markdown.slice(offset);
+    renderTail();
+  };
+
+  function renderTail() {
+    const source = previous.slice(offset);
     const tokens = parse(source, true);
     content(container, tokens, {stream, copy, files}, before, false, container.childNodes.length - retained);
     // A bare # can become a heading or continue the preceding table or list.
@@ -611,6 +609,6 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       for (let i = 0; i < start; i++) if (source[i] === "\r" && source[i + 1] === "\n") start++;
     }
     offset += start;
-  };
+  }
   return stream;
 }

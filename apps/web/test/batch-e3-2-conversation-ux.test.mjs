@@ -3486,6 +3486,29 @@ test("link definitions leave completed paragraphs mounted and resolve across blo
   assert.deepEqual(host.querySelectorAll("p").slice(2).map(p => p.textContent), ["Notes", "A", "B", "C end"]);
 });
 
+test("the first Markdown load preserves the selected text through appends and parsing", async () => {
+  const {doc} = createFakeDoc();
+  const cold = await import("../src/plugins/markdown.ts?selected-prefix");
+  const host = doc.createElement("div");
+  const stream = cold.streamMarkdown(host);
+  const cursor = {blockId: 0};
+  stream("Read this", cursor);
+  const selected = host.firstChild.firstChild;
+  stream("Read this **report", cursor);
+  assert(host.firstChild.firstChild === selected);
+  const source = "Read this **report**\n\nSecond paragraph &amp; details";
+  stream(source, cursor);
+  assert(host.firstChild.firstChild === selected);
+  assert.equal(selected.data, source);
+  await cold.loadMarkdownGrammar();
+  assert(host.firstChild.firstChild === selected);
+  assert.equal(selected.data, "Read this ");
+  assert.equal(host.querySelector("strong").textContent, "report");
+  stream(source + " continued.", cursor);
+  assert.deepEqual(host.querySelectorAll("p").map(p => p.textContent),
+    ["Read this report", "Second paragraph & details continued."]);
+});
+
 test("the first Markdown load honors replacement, settlement and the latest streaming text", async () => {
   const {doc} = createFakeDoc();
   const cold = await import("../src/plugins/markdown.ts?first-reply");
