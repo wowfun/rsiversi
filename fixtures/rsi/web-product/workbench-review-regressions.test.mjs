@@ -14186,10 +14186,17 @@ async function checkInspectorPeers(context, origin, locale) {
 async function checkCommandResult(context, origin, locale) {
   const page=await context.newPage();
   try {
-    await page.setViewportSize({width:390,height:844});
+    await page.setViewportSize({width:320,height:844});
     await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
+      const catalog=env.controller.listSessionCommands.bind(env.controller);
+      env.controller.listSessionCommands=async (...args)=>{
+        const result=await catalog(...args);
+        result.commands.unshift({id:"extension.preview",name:"preview",description:"Preview planned files",
+          draftSafe:true,inputKind:"text",inputHint:"",acceptsAttachments:false});
+        return result;
+      };
       env.results=[];
       env.rejectCommand=true;
       env.slots.forGeneration("result@1","result").register({
@@ -14205,9 +14212,25 @@ async function checkCommandResult(context, origin, locale) {
       });
     },locale);
     const prompt=page.locator("[data-composer-input]");
+    const label=locale==="en"?"Enter or leave plan mode":"进入或退出计划模式";
+    await page.getByRole("button",{name:locale==="en"?"Add files or run commands":"添加文件或调用指令"}).click();
+    await page.getByRole("option",{name:label+" /plan",exact:true}).waitFor();
+    await prompt.press("Escape");
+    await prompt.fill("/file");
+    const file=page.getByRole("option",{name:/^\/file\b/});
+    await file.waitFor();
+    assert.equal(await file.getAttribute("aria-selected"),"true");
+    const plan=page.getByRole("option",{name:/^\/plan\b/});
+    await prompt.fill(locale==="en"?"/mode":"/计划");
+    await plan.waitFor();
+    const description=plan.locator(".rsi-trigger-item-meta");
+    assert.equal(await description.textContent(),label);
+    assert(await description.evaluate(el=>el.scrollWidth<=el.clientWidth), "a short name leaves room for its description");
     const selectPlan=async()=>{
       await prompt.fill("/plan");
-      await page.getByRole("option",{name:/\/plan\b/}).click();
+      await page.getByRole("option",{name:"/preview Preview planned files",exact:true}).waitFor();
+      assert.equal(await plan.getAttribute("aria-selected"),"true");
+      await prompt.press("Enter");
       await page.locator('[data-command-pill="plan"]').waitFor();
       await prompt.fill("Review only");
     };

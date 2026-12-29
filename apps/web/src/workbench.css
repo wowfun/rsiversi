@@ -6432,7 +6432,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   cursor: pointer;
 }
 .rsi-autocomplete-item {
-  justify-content: space-between;
   gap: 8px;
 }
 .rsi-autocomplete button:enabled:hover { background: var(--rsi-hover-bg); }
@@ -6445,7 +6444,11 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rsi-trigger-item-main { flex: 1 0 50%; }
+.rsi-trigger-item-main {
+  flex: 1 0 50%;
+  max-width: max-content;
+  margin-inline-end: auto;
+}
 .rsi-trigger-item-meta {
   font-size: 12px;
   color: var(--rsi-text-muted);

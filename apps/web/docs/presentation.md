@@ -1190,9 +1190,13 @@ Edits to the same `/` or `$` query filter one catalog locally, even while
 the read is pending or when no rows match. Only the latest query populates
 the list. Dismissing the picker, leaving the query or replacing the draft
 or Session discards the catalog. File suggestions query the Host by path.
-Typing a slash puts the command names first. The workbench localizes
-its actions, including Goal and permission selection. Other Session commands
-keep their supplied descriptions. Opening a list leaves the controls in place.
+Typing a slash puts the command names first. When the query names a command
+exactly, that command comes before partial name and description matches.
+Enter accepts the highlighted row. Add and slash completion share the
+localized actions for Goal, Plan and permission selection. Identify them by
+their registered contributions. Other Session commands keep their supplied
+descriptions. Short names leave room for the description, with longer labels
+and paths retaining priority. Opening a list leaves the controls in place.
 Pointer hover stays distinct from the option selected by the keyboard.
 When the two groups
 would overlap, the trailing controls wrap together and remain aligned to

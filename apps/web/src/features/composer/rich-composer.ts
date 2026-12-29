@@ -580,6 +580,11 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     });
   }
 
+  function addCommand(option: TriggerOption, exact: boolean) {
+    if (exact) activeOptions.unshift(option);
+    else activeOptions.push(option);
+  }
+
   function builtin(name: Builtin) {
     return {
       kind: "command", name, description: t("composer.command." + name),
@@ -733,23 +738,25 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         const permission = cmd.id === "rsi.permission.select";
         if (permission && !options.canOpenPicker("permission")) continue;
         if (cmd.inputKind === "text" && (!detected.leading || commandClaim)) continue;
-        const name = cmd.name.toLowerCase();
+        const {name} = cmd;
         seen.add(name);
         if (detected.launched && name === "file") continue;
         const description = permission ? t("composer.command.permission")
-          : cmd.id === "rsi.goal.command" ? t("composer.command.goal") : cmd.description;
+          : cmd.id === "rsi.goal.command" ? t("composer.command.goal")
+          : cmd.id === "rsi.plan-policy.command" ? t("composer.command.plan")
+          : cmd.description;
         if (lowerQuery && !name.includes(lowerQuery) && !description.toLowerCase().includes(lowerQuery)) continue;
-        activeOptions.push({
+        addCommand({
           kind: "command",
           id: cmd.id,
-          name: cmd.name,
+          name,
           description,
           builtin: permission ? "permission" : undefined,
           inputKind: cmd.inputKind,
           inputHint: cmd.inputHint,
           acceptsAttachments: cmd.acceptsAttachments,
           revision: hostResult.revision,
-        });
+        }, name === lowerQuery);
       }
       for (const name of ["file", "model", "feedback", "compact", "clear"] as const) {
         if (seen.has(name) || (name === "file" && detected.launched)) continue;
@@ -758,7 +765,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         seen.add(name);
         const option = builtin(name);
         if (lowerQuery && !name.includes(lowerQuery) && !option.description.toLowerCase().includes(lowerQuery)) continue;
-        activeOptions.push(option);
+        addCommand(option, name === lowerQuery);
       }
       if (activeOptions.length > optionButtons.length) {
         appendSectionHeader(t("composer.section.commands"));
