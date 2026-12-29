@@ -263,7 +263,7 @@ struct PendingApplyOwnership {
 struct SharedRun<T> {
     started: AtomicBool,
     result: std::sync::OnceLock<T>,
-    complete: Notify,
+    changed: Notify,
 }
 
 impl<T> Default for SharedRun<T> {
@@ -271,7 +271,7 @@ impl<T> Default for SharedRun<T> {
         Self {
             started: AtomicBool::new(false),
             result: std::sync::OnceLock::new(),
-            complete: Notify::new(),
+            changed: Notify::new(),
         }
     }
 }

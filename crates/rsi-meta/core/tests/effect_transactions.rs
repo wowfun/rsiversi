@@ -529,6 +529,46 @@ async fn a_committed_effect_handle_disposes_once_and_all_callers_join_its_report
 }
 
 #[tokio::test]
+async fn closing_a_claimed_setup_wakes_retirement_but_abort_waits_for_the_undo() {
+    let runtime = Runtime::default();
+    let (fiber, context) = active_context(&runtime, "claimed-setup").await;
+    let mut transaction = context.begin_effect("open").unwrap();
+    let mut states = fiber.subscribe();
+    let (retired, aborted) = tokio::join!(fiber.dispose(), async {
+        states
+            .wait_for(|snapshot| snapshot.state == FiberState::Unloading)
+            .await
+            .unwrap();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        transaction
+            .defer(
+                "undo",
+                Box::new(move || {
+                    async move {
+                        entered.send(()).unwrap();
+                        wait.await.unwrap();
+                        Err("failed after close".to_owned())
+                    }
+                    .boxed()
+                }),
+            )
+            .unwrap();
+        let mut abort = std::pin::pin!(transaction.abort());
+        assert!(futures_util::poll!(&mut abort).is_pending());
+        started.await.unwrap();
+        assert!(futures_util::poll!(&mut abort).is_pending());
+        release.send(()).unwrap();
+        abort.await
+    });
+    for report in [retired, aborted] {
+        assert_eq!(report.total_failures(), 1);
+        assert_eq!(report.failures()[0].error, "failed after close");
+    }
+    assert!(runtime.shutdown().await.is_complete());
+}
+
+#[tokio::test]
 async fn retirement_joins_an_explicit_driver_and_records_its_failure_once() {
     let runtime = Runtime::default();
     let (fiber, context) = active_context(&runtime, "joined-effect").await;

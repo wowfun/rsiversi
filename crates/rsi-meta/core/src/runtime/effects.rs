@@ -154,7 +154,6 @@ pub(super) struct EffectRecord {
     run: SharedRun<CleanupReport>,
     open: AtomicBool,
     state: Mutex<EffectRecordState>,
-    closed: Notify,
 }
 
 impl EffectRecord {
@@ -200,7 +199,6 @@ impl EffectRecord {
                 effects: Vec::new(),
                 queued: 0,
             }),
-            closed: Notify::new(),
         }
     }
 
@@ -301,7 +299,7 @@ impl EffectRecord {
         self.open.store(false, Ordering::Release);
         if state.claimed {
             drop(state);
-            self.closed.notify_waiters();
+            self.run.changed.notify_waiters();
             return true;
         }
         if let Some(generation) = setup {
@@ -345,13 +343,14 @@ impl EffectRecord {
 
     async fn run_driver(&self, runtime: &Runtime, owner: Option<&Fiber>) {
         let (mut effects, transaction_reservation) = loop {
-            let closed = self.closed.notified();
-            {
+            let closed = {
                 let mut state = self.state.lock().expect("effect record poisoned");
                 if !self.is_open() {
                     break state.drain();
                 }
-            }
+                // Close takes this guard. Arm its wake before releasing it.
+                self.run.changed.notified()
+            };
             closed.await;
         };
         let maximum_entries = runtime.inner.limits.payloads.maximum_diagnostic_entries;

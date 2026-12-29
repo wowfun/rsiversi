@@ -10,7 +10,7 @@ impl<T: Clone> SharedRun<T> {
 
     pub(super) fn finish(&self, result: T) {
         if self.result.set(result).is_ok() {
-            self.complete.notify_waiters();
+            self.changed.notify_waiters();
         }
     }
 
@@ -18,7 +18,7 @@ impl<T: Clone> SharedRun<T> {
         loop {
             // notify_waiters covers every Notified created before publication,
             // including a future that has yet to be polled.
-            let notified = self.complete.notified();
+            let notified = self.changed.notified();
             if let Some(result) = self.result.get() {
                 return result.clone();
             }
@@ -630,7 +630,7 @@ mod tests {
     async fn a_partial_shutdown_report_does_not_signal_completion() {
         let runtime = Runtime::default();
         let shutdown = &runtime.inner.shutdown;
-        let mut signal = std::pin::pin!(shutdown.complete.notified());
+        let mut signal = std::pin::pin!(shutdown.changed.notified());
         let mut report = CleanupReport::default();
         report.push_bounded("root".into(), "failed", 1, 64);
         runtime.record_shutdown_report(report);

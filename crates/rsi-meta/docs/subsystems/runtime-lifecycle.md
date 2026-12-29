@@ -241,7 +241,10 @@ Failure to reserve either the wrapper or its entry releases both charges
 before returning and leaves no empty transaction for a driver to abort.
 Explicit setup transactions remain open across caller work.
 Generation retirement takes both the root and table and fences any still-open
-setup before releasing the owner. Its driver drains closed records directly,
+setup before releasing the owner. A driver that meets an open setup waits
+for its close on the same signal that later announces the cleanup result.
+Only publication of the result completes a join.
+The driver drains closed records directly,
 retains their reports in the retirement result and joins any explicit or
 abort driver already running. An independent disposer starts a closed record's
 shared run while its owner still holds the record. It retains that Fiber for
