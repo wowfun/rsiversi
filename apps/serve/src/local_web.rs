@@ -28,7 +28,7 @@ pub trait BrowserOpener: std::fmt::Debug + Send + Sync {
 #[derive(Clone, Debug, Default)]
 pub struct WebLaunchEnvironment {
     /// Frozen caller-owned source frontend, active only under ordinary `--watch`.
-    pub frontend: Option<crate::FrontendRecipe>,
+    pub frontend: Option<Arc<crate::FrontendRecipe>>,
     /// Default absolute bundle path captured beside the actual executable.
     pub assets: Option<PathBuf>,
     /// Whether launch occurred through SSH.

@@ -136,7 +136,7 @@ impl PluginFactory for RemoteFactory {
             && let Some(recipe) = &web.environment.frontend
         {
             Some(
-                crate::FrontendRuntime::prepare(plan.context(), recipe.clone())
+                crate::FrontendRuntime::prepare(plan.context(), Arc::clone(recipe))
                     .await
                     .map_err(|error| web.failure(error))?,
             )

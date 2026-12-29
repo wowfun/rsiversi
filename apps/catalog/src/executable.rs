@@ -15,7 +15,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub(super) struct Factory {
     pub paths: rsi_host::HostPaths,
     pub arguments: Vec<OsString>,
-    pub frontend: Option<rsi_serve::FrontendRecipe>,
+    pub frontend: Option<Arc<rsi_serve::FrontendRecipe>>,
 }
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +56,7 @@ impl PluginFactory for Factory {
             .map_err(invalid)?;
         let frontend = match &self.frontend {
             Some(recipe) if lease.manifest().name == "desktop" => {
-                Some(rsi_serve::FrontendRuntime::prepare(plan.context(), recipe.clone()).await?)
+                Some(rsi_serve::FrontendRuntime::prepare(plan.context(), Arc::clone(recipe)).await?)
             }
             _ => None,
         };

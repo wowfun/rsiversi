@@ -17,14 +17,14 @@ async fn ordinary_product_watched_smoke() {
     .unwrap();
     std::fs::write(
         root.join("build.mjs"),
-        "if(process.env.DEEPSEEK_API_KEY)process.exit(8);",
+        "if(process.env.DEEPSEEK_API_KEY || process.env.CALLER_MARK !== '桌面 1')process.exit(8);",
     )
     .unwrap();
     std::fs::write(root.join("frontend.mjs"), r"
 import http from 'node:http';
 import readline from 'node:readline';
 import fs from 'node:fs';
-if(process.env.DEEPSEEK_API_KEY)process.exit(8);
+if(process.env.DEEPSEEK_API_KEY || process.env.CALLER_MARK !== '桌面 1')process.exit(8);
 const desktopBridge=JSON.parse(fs.readFileSync('bridge.json','utf8'));
 let id, upstream, protocol, stage=0, noisy=false;
 const server=http.createServer((request,response)=>{
@@ -76,6 +76,7 @@ lines.on('close',()=>{server.close();clearInterval(timer);});
         .tokio_command()
         .args(["--watch", "web", "--no-open"])
         .env("DEEPSEEK_API_KEY", "fixture-never-forward")
+        .env("CALLER_MARK", "桌面 1")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true)

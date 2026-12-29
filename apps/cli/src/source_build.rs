@@ -6,17 +6,20 @@ use rsi::{BuildRecipe, BuildUpdate, LocalHostLauncher as _};
 use std::os::windows::process::CommandExt as _;
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub(super) async fn watch_sources(
     paths: &rsi_host::HostPaths,
     configuration: &rsi::LaunchConfiguration,
     enabled: bool,
-) -> rsi::Result<impl Stream<Item = rsi::Result<String>> + Unpin + use<>> {
+) -> rsi::Result<(
+    impl Stream<Item = rsi::Result<String>> + Unpin + use<>,
+    Option<Arc<rsi_serve::FrontendRecipe>>,
+)> {
     if !enabled || configuration.sources.is_empty() {
-        return Ok(stream::pending().left_stream());
+        return Ok((stream::pending().left_stream(), None));
     }
     if configuration.sources.len() > 8 {
         return Err(boot(
@@ -27,17 +30,7 @@ pub(super) async fn watch_sources(
         .ensure_started(paths)
         .await?
         .into_owner();
-    let environment = rsi::scrub_child_environment(std::env::vars_os())
-        .into_iter()
-        .map(|(k, v)| {
-            Ok((
-                k.into_string()
-                    .map_err(|_| boot("source environment key is not UTF-8"))?,
-                v.into_string()
-                    .map_err(|_| boot("source environment value is not UTF-8"))?,
-            ))
-        })
-        .collect::<rsi::Result<BTreeMap<_, _>>>()?;
+    let environment = source_environment()?;
     let mut pending = Vec::with_capacity(configuration.sources.len());
     for (name, source) in &configuration.sources {
         let directory = rsi::normalize_launch_path(&source.directory, paths.config())?;
@@ -101,7 +94,39 @@ pub(super) async fn watch_sources(
             },
         )));
     }
-    Ok(updates.right_stream())
+    let frontend = if let Some(source) = configuration.sources.get("web")
+        && let Some(frontend) = &source.frontend
+    {
+        // The initial build can produce the executable. Resolve it after publication.
+        let directory = rsi::normalize_launch_path(&source.directory, paths.config())?;
+        let command = resolve_command(&frontend.command, &directory, &environment)?;
+        let recipe = rsi_serve::FrontendRecipe::new(
+            directory,
+            command,
+            environment,
+            paths.data().join("packages"),
+            frontend.port,
+        )
+        .map_err(boot)?;
+        Some(Arc::new(recipe))
+    } else {
+        None
+    };
+    Ok((updates.right_stream(), frontend))
+}
+
+fn source_environment() -> rsi::Result<BTreeMap<String, String>> {
+    rsi::scrub_child_environment(std::env::vars_os())
+        .into_iter()
+        .map(|(k, v)| {
+            Ok((
+                k.into_string()
+                    .map_err(|_| boot("source environment key is not UTF-8"))?,
+                v.into_string()
+                    .map_err(|_| boot("source environment value is not UTF-8"))?,
+            ))
+        })
+        .collect()
 }
 
 fn report(name: &str, update: &BuildUpdate) {
@@ -130,37 +155,35 @@ fn resolve_command(
         .first()
         .ok_or_else(|| boot("source command is empty"))?;
     let path = Path::new(name);
-    let candidates = if path.is_absolute() {
-        vec![path.to_owned()]
-    } else if rsi_counters::observe!(Counting, path.components().count()) > 1 {
-        vec![directory.join(path)]
+    let find = |candidate: PathBuf| {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        if path.extension().is_none() {
+            for extension in [".exe", ".com", ".cmd", ".bat"] {
+                let mut path = candidate.clone().into_os_string();
+                path.push(extension);
+                let path = PathBuf::from(path);
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    };
+    let executable = if path.is_absolute() || path.components().nth(1).is_some() {
+        find(directory.join(path))
     } else {
-        let selected = environment
+        let (_, search) = environment
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-            .map(|(_, v)| v);
-        std::env::split_paths(&OsString::from(
-            selected.ok_or_else(|| boot("source command requires caller PATH"))?,
-        ))
-        .filter(|p| p.is_absolute())
-        .map(|root| root.join(path))
-        .collect()
-    };
-    let mut extensions = vec![String::new()];
-    if cfg!(windows) && path.extension().is_none() {
-        extensions.extend([".exe", ".com", ".cmd", ".bat"].map(str::to_owned));
+            .ok_or_else(|| boot("source command requires caller PATH"))?;
+        std::env::split_paths(search)
+            .filter(|p| p.is_absolute())
+            .find_map(|root| find(root.join(path)))
     }
-    let executable = candidates
-        .into_iter()
-        .flat_map(|candidate| {
-            extensions.iter().map(move |extension| {
-                let mut value = candidate.as_os_str().to_os_string();
-                value.push(extension);
-                PathBuf::from(value)
-            })
-        })
-        .find(|path| path.is_file())
-        .ok_or_else(|| boot("source executable is not available in the caller PATH"))?;
+    .ok_or_else(|| boot("source executable is not available in the caller PATH"))?;
     // Invocation spelling is part of the tool contract (cargo/rustup and
     // BusyBox dispatch on argv[0]); canonicalizing a symlink changes the tool.
     let executable = rsi::normalize_launch_path(&executable, directory)?;
@@ -181,47 +204,14 @@ fn resolve_command(
     }
     result.push(
         executable
-            .to_str()
-            .ok_or_else(|| boot("source executable is not UTF-8"))?
-            .into(),
+            .into_os_string()
+            .into_string()
+            .map_err(|_| boot("source executable is not UTF-8"))?,
     );
     result.extend_from_slice(&command[1..]);
     Ok(result)
 }
-pub(super) fn frontend(
-    paths: &rsi_host::HostPaths,
-    configuration: &rsi::LaunchConfiguration,
-) -> rsi::Result<Option<rsi_serve::FrontendRecipe>> {
-    let Some(source) = configuration.sources.get("web") else {
-        return Ok(None);
-    };
-    let Some(frontend) = &source.frontend else {
-        return Ok(None);
-    };
-    let directory = rsi::normalize_launch_path(&source.directory, paths.config())?;
-    let environment = rsi::scrub_child_environment(std::env::vars_os());
-    let utf8 = environment
-        .iter()
-        .map(|(k, v)| {
-            Ok((
-                k.to_str()
-                    .ok_or_else(|| boot("frontend environment key is not UTF-8"))?
-                    .to_owned(),
-                v.to_str()
-                    .ok_or_else(|| boot("frontend environment value is not UTF-8"))?
-                    .to_owned(),
-            ))
-        })
-        .collect::<rsi::Result<BTreeMap<_, _>>>()?;
-    let command = resolve_command(&frontend.command, &directory, &utf8)?;
-    Ok(Some(rsi_serve::FrontendRecipe {
-        directory,
-        command,
-        environment,
-        packages: paths.data().join("packages"),
-        port: frontend.port,
-    }))
-}
+
 #[cfg(windows)]
 pub(super) fn run_batch_helper() -> Option<u8> {
     let mut arguments = std::env::args_os().skip(1);
@@ -251,6 +241,28 @@ pub(super) fn run_batch_helper() -> Option<u8> {
             .and_then(|code| u8::try_from(code).ok())
             .unwrap_or(1),
     )
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn first_absolute_path_match_preserves_the_invoked_symlink() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let driver = root.path().join("driver");
+    std::fs::write(&driver, "").unwrap();
+    std::os::unix::fs::symlink(&driver, bin.join("tool")).unwrap();
+    std::fs::write(root.path().join("tool"), "").unwrap();
+    let paths = std::env::join_paths([Path::new("relative"), &bin, root.path()]).unwrap();
+    let environment = BTreeMap::from([("PATH".into(), paths.into_string().unwrap())]);
+    let command = resolve_command(
+        &["tool".into(), "two words".into()],
+        root.path(),
+        &environment,
+    )
+    .unwrap();
+    assert_eq!(Path::new(&command[0]), bin.join("tool"));
+    assert_eq!(&command[1..], ["two words"]);
 }
 
 #[cfg(all(test, windows))]

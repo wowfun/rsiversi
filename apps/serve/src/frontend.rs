@@ -3,21 +3,45 @@ use rsi_dev_control::{Frame, MAXIMUM_FRAME_BYTES, Message};
 use rsi_meta::{Context, MetaError, PluginFactory};
 use rsi_process::{DuplexProcess, DuplexProcessContract, ManagedDuplexProcess};
 use rsi_sandbox::{Sandbox, SandboxContract};
-use std::{ffi::OsString, io::Read as _, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io::Read as _, path::PathBuf, sync::Arc, time::Duration};
 
 /// Frozen trusted frontend inputs; Debug excludes arguments and environment.
-#[derive(Clone)]
 pub struct FrontendRecipe {
-    /// Absolute invoking directory.
-    pub directory: PathBuf,
-    /// Resolved executable followed by literal arguments.
-    pub command: Vec<String>,
-    /// Complete scrubbed caller environment.
-    pub environment: Vec<(OsString, OsString)>,
-    /// Ordinary installed package store.
-    pub packages: PathBuf,
-    /// Requested loopback port; zero selects a free port.
-    pub port: u16,
+    directory: PathBuf,
+    command: Vec<String>,
+    environment: BTreeMap<String, String>,
+    packages: PathBuf,
+    port: u16,
+}
+
+impl FrontendRecipe {
+    /// Freezes the resolved frontend and the invoking build's child environment.
+    pub fn new(
+        directory: PathBuf,
+        command: Vec<String>,
+        environment: BTreeMap<String, String>,
+        packages: PathBuf,
+        port: u16,
+    ) -> rsi_meta::Result<Self> {
+        if !directory.is_absolute()
+            || command.is_empty()
+            || command.len() > 128
+            || !std::path::Path::new(&command[0]).is_absolute()
+            || command
+                .iter()
+                .any(|v| v.len() > 16 * 1024 || v.contains('\0'))
+            || !rsi::child_environment_is_scrubbed(environment.iter())
+        {
+            return Err(error("invalid frozen frontend recipe"));
+        }
+        Ok(Self {
+            directory,
+            command,
+            environment,
+            packages,
+            port,
+        })
+    }
 }
 impl std::fmt::Debug for FrontendRecipe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -41,28 +65,13 @@ pub fn register_frontend_contracts(
 /// Ordinary provider capabilities retained in the invoking Application scope.
 #[derive(Debug)]
 pub struct FrontendRuntime {
-    recipe: FrontendRecipe,
+    recipe: Arc<FrontendRecipe>,
     process: Arc<dyn DuplexProcess>,
     sandbox: Arc<dyn Sandbox>,
 }
 impl FrontendRuntime {
     /// Activates isolated ordinary Process and Sandbox children, without another Runtime.
-    pub async fn prepare(context: &Context, recipe: FrontendRecipe) -> rsi_meta::Result<Self> {
-        if !recipe.directory.is_absolute()
-            || recipe.command.is_empty()
-            || recipe.command.len() > 128
-            || !std::path::Path::new(&recipe.command[0]).is_absolute()
-            || recipe
-                .command
-                .iter()
-                .any(|v| v.len() > 16 * 1024 || v.contains('\0'))
-            || !recipe.environment.is_sorted_by(|a, b| a.0 <= b.0)
-            || !rsi::child_environment_is_scrubbed(
-                recipe.environment.iter().map(|(name, value)| (name, value)),
-            )
-        {
-            return Err(error("invalid frozen frontend recipe"));
-        }
+    pub async fn prepare(context: &Context, recipe: Arc<FrontendRecipe>) -> rsi_meta::Result<Self> {
         let context = context
             .clone()
             .isolate_local_fresh::<rsi_process::ProcessContract>()?
@@ -144,7 +153,12 @@ impl FrontendRuntime {
             .spawn(rsi_process::DuplexProcessSpec {
                 process: rsi_process::NativeLaunch {
                     plan: confined,
-                    environment: self.recipe.environment.clone(),
+                    environment: self
+                        .recipe
+                        .environment
+                        .iter()
+                        .map(|(name, value)| (name.into(), value.into()))
+                        .collect(),
                 },
                 stdout_buffer_bytes: 64 * 1024,
                 stderr_max_bytes: 64 * 1024,

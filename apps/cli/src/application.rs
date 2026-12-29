@@ -63,7 +63,8 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
         },
     };
     #[cfg(any(target_os = "linux", windows))]
-    let mut sources = super::source_build::watch_sources(paths, &configuration, watch).await?;
+    let (mut sources, mut frontend) =
+        super::source_build::watch_sources(paths, &configuration, watch).await?;
     let result = loop {
         let profile = {
             let configuration = Arc::clone(&configuration);
@@ -103,12 +104,9 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
         }
         let web = web_environment()?;
         #[cfg(any(target_os = "linux", windows))]
-        let web = {
-            let mut web = web;
-            if watch {
-                web.frontend = super::source_build::frontend(paths, &configuration)?;
-            }
-            web
+        let web = rsi_serve::WebLaunchEnvironment {
+            frontend: frontend.clone(),
+            ..web
         };
         let application = rsi::ApplicationComposition::new(
             composition,
@@ -206,7 +204,8 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
             #[cfg(any(target_os = "linux", windows))]
             if next.sources != configuration.sources {
                 drop(sources);
-                sources = super::source_build::watch_sources(paths, &next, watch).await?;
+                (sources, frontend) =
+                    super::source_build::watch_sources(paths, &next, watch).await?;
             }
             configuration = Arc::new(next);
         }

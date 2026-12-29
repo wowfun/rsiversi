@@ -171,8 +171,11 @@ the same operation ID cannot replace that local operation or erase unrelated
 discovery entries.
 
 A watch invocation with an explicit source frontend recipe creates an independent
-connection-owned listener. Its exact frontend Origin is validated before HTTP
-activation; forwarded headers never select that authority.
+connection-owned listener. The source launcher resolves both commands against
+one scrubbed caller environment per set of source leases. It shares the frozen
+frontend recipe across application restarts until those leases change. Each
+spawn receives its own child environment. The listener validates the exact
+frontend Origin before HTTP activation. Forwarded headers never select it.
 
 Each live listener applies a [plugin browser policy](../../crates/rsi/plugin-host/README.md)
 change immediately. It refreshes its module graph against the current
