@@ -200,6 +200,11 @@ Fiber handle; a late successful activation is still disposed when its result is 
 Each generation owns one shared pair of effect counts. Entry and transaction
 limits apply independently. A charge lasts through cleanup, even after the
 generation has transferred its effect table to the retirement driver.
+Caller-provided effect labels are bounded before registration. `defer` and
+`begin_effect` retain a static string slice or take ownership of a dynamic
+string. Activation, service withdrawal and listener removal borrow static
+labels. A failure report materializes these Runtime labels under the
+diagnostic byte limit, including the truncation marker.
 
 Every activation attempt begins with an `EffectTxn` record already installed
 in the Fiber's cleanup ownership. Plugin code never runs in the gap before the

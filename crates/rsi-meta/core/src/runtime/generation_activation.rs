@@ -58,10 +58,7 @@ impl Runtime {
             target_revision,
         };
         let issuer = Arc::clone(&active.lease);
-        let label = diagnostics::bound_owned(
-            "plugin activation root".to_owned(),
-            self.inner.limits.payloads.maximum_diagnostic_bytes,
-        );
+        let label = Cow::Borrowed("plugin activation root");
         let transaction = self
             .begin_admission()
             .and_then(|_admission| self.install_effect(owner, label, &mut active));

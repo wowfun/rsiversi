@@ -71,7 +71,7 @@ impl<const TRANSACTION: bool> Drop for EffectReservation<TRANSACTION> {
 
 struct EffectEntry {
     // A single active undo uses its transaction label.
-    label: Option<String>,
+    label: Option<Cow<'static, str>>,
     cleanup: Cleanup,
     _reservation: EntryReservation,
 }
@@ -108,7 +108,7 @@ impl EffectRecordState {
 pub(super) struct EffectRecord {
     id: u64,
     owner: Owner,
-    label: String,
+    label: Cow<'static, str>,
     run: SharedRun<CleanupReport>,
     open: AtomicBool,
     state: Mutex<EffectRecordState>,
@@ -139,7 +139,7 @@ impl EffectRecord {
     fn new(
         id: u64,
         owner: Owner,
-        label: String,
+        label: Cow<'static, str>,
         transaction_reservation: TransactionReservation,
     ) -> Self {
         Self {
@@ -159,16 +159,20 @@ impl EffectRecord {
         }
     }
 
-    pub(super) fn defer(&self, runtime: &Runtime, label: String, cleanup: Cleanup) -> Result<()> {
+    pub(super) fn defer(
+        &self,
+        runtime: &Runtime,
+        label: Cow<'static, str>,
+        cleanup: Cleanup,
+    ) -> Result<()> {
         runtime.validate_effect_label(&label)?;
         self.append(runtime, label, cleanup).map(|_| ())
     }
 
-    // Registration and supply owners pass their already bounded cleanup label.
     pub(super) fn defer_owned(
         self: &Arc<Self>,
         runtime: &Runtime,
-        label: String,
+        label: Cow<'static, str>,
         cleanup: Cleanup,
     ) -> Result<OwnedEffect> {
         let id = self.append(runtime, label, cleanup)?;
@@ -178,7 +182,7 @@ impl EffectRecord {
         })
     }
 
-    fn append(&self, runtime: &Runtime, label: String, cleanup: Cleanup) -> Result<u64> {
+    fn append(&self, runtime: &Runtime, label: Cow<'static, str>, cleanup: Cleanup) -> Result<u64> {
         let mut state = self.state.lock().expect("effect record poisoned");
         if !self.is_open() {
             return Err(MetaError::InvalidInput(
@@ -305,24 +309,25 @@ impl EffectRecord {
                 cleanup,
                 _reservation,
             } = effect;
-            let label = || label.unwrap_or_else(|| self.label.clone());
-            match std::panic::AssertUnwindSafe(async move { cleanup().await })
+            let error = match std::panic::AssertUnwindSafe(async move { cleanup().await })
                 .catch_unwind()
                 .await
             {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    report.push_bounded(label(), error, maximum_entries, maximum_bytes);
-                }
-                Err(payload) => {
-                    let error = if drop_catching_unwind(payload) {
-                        "cleanup and panic payload destruction panicked"
-                    } else {
-                        "cleanup panicked"
-                    };
-                    report.push_bounded(label(), error, maximum_entries, maximum_bytes);
-                }
-            }
+                Ok(Ok(())) => continue,
+                Ok(Err(error)) => Cow::Owned(error),
+                Err(payload) => Cow::Borrowed(if drop_catching_unwind(payload) {
+                    "cleanup and panic payload destruction panicked"
+                } else {
+                    "cleanup panicked"
+                }),
+            };
+            let label = label.unwrap_or_else(|| self.label.clone()).into_owned();
+            report.push_bounded(
+                diagnostics::bound_owned(label, maximum_bytes),
+                error,
+                maximum_entries,
+                maximum_bytes,
+            );
         }
         runtime.finish_effect_disposal(owner, self.id, &report);
         drop(transaction_reservation);
@@ -341,7 +346,10 @@ impl EffectRecord {
         };
         let mut report = CleanupReport::default();
         report.push_bounded(
-            self.label.clone(),
+            diagnostics::bound_owned(
+                self.label.to_string(),
+                runtime.inner.limits.payloads.maximum_diagnostic_bytes,
+            ),
             if payload_drop_panicked {
                 "effect cleanup driver and panic payload destruction panicked"
             } else {
@@ -424,7 +432,7 @@ impl CallerEffect {
     ///
     /// Loading callers append to their existing activation transaction. Active
     /// callers retain one immediately committed generation-owned effect.
-    pub fn defer(&self, label: impl Into<String>, cleanup: Cleanup) -> Result<()> {
+    pub fn defer(&self, label: impl Into<Cow<'static, str>>, cleanup: Cleanup) -> Result<()> {
         self.context.defer_callback_effect(
             &self.cancellation,
             &self.callback,
@@ -481,7 +489,7 @@ impl EffectTxn {
     /// Cleanups execute in reverse registration order. A transaction already
     /// claimed by Fiber retirement remains open to its original setup owner so
     /// that an in-flight setup can still install the exact undo before closing.
-    pub fn defer(&mut self, label: impl Into<String>, cleanup: Cleanup) -> Result<()> {
+    pub fn defer(&mut self, label: impl Into<Cow<'static, str>>, cleanup: Cleanup) -> Result<()> {
         self.record.defer(&self.runtime, label.into(), cleanup)
     }
 
@@ -596,7 +604,7 @@ impl fmt::Debug for EffectHandle {
 }
 
 impl Runtime {
-    pub(super) fn begin_effect(&self, owner: Owner, label: String) -> Result<EffectTxn> {
+    pub(super) fn begin_effect(&self, owner: Owner, label: Cow<'static, str>) -> Result<EffectTxn> {
         let _runtime_admission = self.begin_admission()?;
         let state = self.inner.state.lock().expect("runtime state poisoned");
         let mut data = owner.active_in(&state.fibers)?;
@@ -610,7 +618,7 @@ impl Runtime {
     pub(super) fn install_effect(
         &self,
         owner: Owner,
-        label: String,
+        label: Cow<'static, str>,
         active: &mut GenerationData,
     ) -> Result<EffectTxn> {
         let record = Arc::new(self.prepare_effect(owner, label, active)?);
@@ -626,7 +634,7 @@ impl Runtime {
     fn prepare_effect(
         &self,
         owner: Owner,
-        label: String,
+        label: Cow<'static, str>,
         active: &GenerationData,
     ) -> Result<EffectRecord> {
         let reservation = TransactionReservation::reserve(&active.effect_budget, self)?;
@@ -643,11 +651,11 @@ impl Runtime {
         Ok(EffectRecord::new(id, owner, label, reservation))
     }
 
-    // The outer operation owns Runtime admission and the bounded label.
+    // The outer operation owns Runtime admission.
     pub(super) fn defer_active(
         &self,
         owner: Owner,
-        label: String,
+        label: Cow<'static, str>,
         cleanup: Cleanup,
     ) -> Result<EffectHandle> {
         let state = self.inner.state.lock().expect("runtime state poisoned");
@@ -660,7 +668,7 @@ impl Runtime {
         &self,
         owner: Owner,
         active: &mut GenerationData,
-        label: String,
+        label: Cow<'static, str>,
         cleanup: Cleanup,
     ) -> Result<EffectHandle> {
         let record = self.prepare_effect(owner, label, active)?;
@@ -772,7 +780,7 @@ impl Context {
         &self,
         cancellation: &CancellationToken,
         callback: &CallbackLease,
-        label: String,
+        label: Cow<'static, str>,
         cleanup: Cleanup,
     ) -> Result<()> {
         let owner = self

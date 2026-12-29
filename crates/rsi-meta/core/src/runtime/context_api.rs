@@ -390,7 +390,7 @@ impl Context {
     /// The wrapper is owned by the generation before this method returns.
     /// Fiber retirement waits for an open transaction to commit, abort, or be
     /// dropped before it runs the transaction's reverse-ordered cleanups.
-    pub fn begin_effect(&self, label: impl Into<String>) -> Result<EffectTxn> {
+    pub fn begin_effect(&self, label: impl Into<Cow<'static, str>>) -> Result<EffectTxn> {
         let owner = self.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot own an effect".to_owned())
         })?;
@@ -413,7 +413,7 @@ impl Context {
     /// Setup appends to the activation transaction. An Active owner installs
     /// the committed cleanup directly. Use [`Self::begin_effect`] for setup
     /// that can fail or yield.
-    pub fn defer(&self, label: impl Into<String>, cleanup: Cleanup) -> Result<()> {
+    pub fn defer(&self, label: impl Into<Cow<'static, str>>, cleanup: Cleanup) -> Result<()> {
         let label = label.into();
         if let Some(setup) = &self.setup_effect
             && setup.is_open()

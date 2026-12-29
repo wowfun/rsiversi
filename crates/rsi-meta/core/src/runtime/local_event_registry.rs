@@ -187,10 +187,7 @@ impl Runtime {
                 })?
                 + 1,
         );
-        let cleanup_label = diagnostics::bound_owned(
-            "remove Local event listener".to_owned(),
-            self.inner.limits.payloads.maximum_diagnostic_bytes,
-        );
+        let cleanup_label = Cow::Borrowed("remove Local event listener");
         let removal = RegistrationRemoval::new(
             self,
             owner,

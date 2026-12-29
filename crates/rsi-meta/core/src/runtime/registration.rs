@@ -118,7 +118,7 @@ impl RegistrationContext {
                 resource: "registration identities",
             })?
             + 1;
-        let label = label.into();
+        let label = std::borrow::Cow::Owned(label.into());
         runtime.validate_effect_label(&label)?;
         let removal = RegistrationRemoval::new(
             &runtime,

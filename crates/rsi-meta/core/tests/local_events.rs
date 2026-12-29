@@ -967,28 +967,41 @@ impl Drop for PanickingDrop {
 
 #[tokio::test]
 async fn listener_destructor_panic_releases_membership_reports_and_terminalizes() {
-    let runtime = Runtime::default();
-    let capture = Arc::new(Mutex::new(None));
-    let owner = runtime
-        .root()
-        .apply(
-            crate::resolved(Arc::new(CaptureContext(Arc::clone(&capture)))),
-            Value::Null,
-        )
-        .await
+    for (maximum_diagnostic_bytes, expected_label) in [
+        (4096, "remove Local event listener"),
+        (16, "remo [truncated]"),
+        (4, " [tr"),
+    ] {
+        let runtime = Runtime::new(RuntimeLimits {
+            payloads: rsi_meta::PayloadLimits {
+                maximum_diagnostic_bytes,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
         .unwrap();
-    let context = capture.lock().unwrap().clone().unwrap();
-    let listener = context
-        .on_emit::<Emitted, _>(Arc::new(PanickingDrop), LocalEventOptions::default())
-        .unwrap();
+        let capture = Arc::new(Mutex::new(None));
+        let owner = runtime
+            .root()
+            .apply(
+                crate::resolved(Arc::new(CaptureContext(Arc::clone(&capture)))),
+                Value::Null,
+            )
+            .await
+            .unwrap();
+        let context = capture.lock().unwrap().clone().unwrap();
+        let listener = context
+            .on_emit::<Emitted, _>(Arc::new(PanickingDrop), LocalEventOptions::default())
+            .unwrap();
 
-    let report = listener.dispose().await;
-    assert!(!report.is_clean());
-    assert_eq!(runtime.resource_snapshot().listeners.current, 0);
-    assert!(runtime.snapshot().terminal.is_some());
-    let retirement = owner.dispose().await;
-    assert!(!retirement.is_clean());
-    assert!(runtime.shutdown().await.is_complete());
+        let report = listener.dispose().await;
+        assert_eq!(report.failures()[0].label, expected_label);
+        assert_eq!(runtime.resource_snapshot().listeners.current, 0);
+        assert!(runtime.snapshot().terminal.is_some());
+        let retirement = owner.dispose().await;
+        assert_eq!(retirement.failures()[0].label, expected_label);
+        assert!(runtime.shutdown().await.is_complete());
+    }
 }
 
 #[tokio::test]

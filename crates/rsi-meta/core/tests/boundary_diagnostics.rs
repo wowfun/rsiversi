@@ -136,10 +136,17 @@ async fn retained_effect_and_activation_diagnostics_obey_the_byte_bound() {
     let context = captured_context(&runtime).await;
 
     let effects_before_rejection = runtime.resource_snapshot().effects;
+    let static_failure = context
+        .defer("界界界界界界", Box::new(|| async { Ok(()) }.boxed()))
+        .unwrap_err();
     assert_eq!(
         context
             .defer("界".repeat(6), Box::new(|| async { Ok(()) }.boxed()))
             .unwrap_err(),
+        static_failure,
+    );
+    assert_eq!(
+        static_failure,
         MetaError::InvalidInput(
             "effect label exceeds the configured diagnostic byte limit".to_owned(),
         )

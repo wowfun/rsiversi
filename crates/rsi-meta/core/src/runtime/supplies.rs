@@ -195,10 +195,7 @@ impl Supplied {
     pub(super) fn publish(self, context: &Context) -> Result<SupplyEffect> {
         let runtime = &context.runtime;
         let limits = &runtime.inner.limits.payloads;
-        let label = diagnostics::bound_owned(
-            self.cleanup_label().to_owned(),
-            limits.maximum_diagnostic_bytes,
-        );
+        let label = Cow::Borrowed(self.cleanup_label());
         let weak = Arc::downgrade(&runtime.inner);
         if let Some(setup) = context
             .setup_effect

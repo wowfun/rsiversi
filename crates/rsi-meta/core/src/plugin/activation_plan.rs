@@ -1,6 +1,7 @@
 use super::{Cleanup, ConfigValue, PreparedState};
 use crate::runtime::LocalBindings;
 use crate::{Capability, Context, LocalContract, MetaError, Result, ServiceKey};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -100,7 +101,7 @@ impl ActivationPlan {
     }
 
     /// Registers one setup undo in this attempt's Runtime-owned root transaction.
-    pub fn defer(&self, label: impl Into<String>, cleanup: Cleanup) -> Result<()> {
+    pub fn defer(&self, label: impl Into<Cow<'static, str>>, cleanup: Cleanup) -> Result<()> {
         self.context.defer(label, cleanup)
     }
 }

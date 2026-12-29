@@ -1,9 +1,10 @@
 use super::super::{
     Cleanup, CleanupReport, EventListenerId, OwnedEffect, Owner, Result, Runtime, RuntimeInner,
-    SharedRun, drop_catching_unwind,
+    SharedRun, diagnostics, drop_catching_unwind,
 };
 use futures_util::FutureExt as _;
 use rsi_counters::Mutex;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -20,7 +21,7 @@ pub(crate) struct RegistrationRemoval {
     runtime: Weak<RuntimeInner>,
     owner: Owner,
     run: SharedRun<RemovalResult>,
-    cleanup_label: String,
+    cleanup_label: Cow<'static, str>,
     maximum_diagnostic_entries: usize,
     maximum_diagnostic_bytes: usize,
     action: RemovalAction,
@@ -31,7 +32,7 @@ impl RegistrationRemoval {
         runtime: &Runtime,
         owner: Owner,
         action: RemovalAction,
-        cleanup_label: String,
+        cleanup_label: Cow<'static, str>,
     ) -> Arc<Self> {
         Arc::new(Self {
             runtime: Arc::downgrade(&runtime.inner),
@@ -138,9 +139,7 @@ impl RegistrationRemoval {
                 }
             })
             .and_then(std::convert::identity)
-            .map_err(|error| {
-                crate::runtime::diagnostics::bound_owned(error, self.maximum_diagnostic_bytes)
-            });
+            .map_err(|error| diagnostics::bound_owned(error, self.maximum_diagnostic_bytes));
         let removed = match &result {
             Ok(removed) => setup.is_none_or(|effect| effect.detach().is_some()) && *removed,
             Err(error) => {
@@ -161,14 +160,21 @@ impl RegistrationRemoval {
     pub(super) async fn report(&self) -> CleanupReport {
         let mut report = CleanupReport::default();
         if let Err(error) = self.run.join().await {
-            report.push_bounded(
-                self.cleanup_label.clone(),
-                error,
-                self.maximum_diagnostic_entries,
-                self.maximum_diagnostic_bytes,
-            );
+            self.push_failure(&mut report, &error);
         }
         report
+    }
+
+    fn push_failure(&self, report: &mut CleanupReport, error: &str) {
+        report.push_bounded(
+            diagnostics::bound_owned(
+                self.cleanup_label.to_string(),
+                self.maximum_diagnostic_bytes,
+            ),
+            error,
+            self.maximum_diagnostic_entries,
+            self.maximum_diagnostic_bytes,
+        );
     }
 
     fn detach_failed_setup(&self, runtime: &Runtime, effect: &OwnedEffect, error: &str) {
@@ -184,12 +190,7 @@ impl RegistrationRemoval {
             return;
         };
         let active = data.active.as_mut().expect("live Fiber has a generation");
-        active.retired_owned_report.push_bounded(
-            self.cleanup_label.clone(),
-            error,
-            self.maximum_diagnostic_entries,
-            self.maximum_diagnostic_bytes,
-        );
+        self.push_failure(&mut active.retired_owned_report, error);
     }
 
     pub(in crate::runtime) fn cleanup(self: &Arc<Self>) -> Cleanup {
