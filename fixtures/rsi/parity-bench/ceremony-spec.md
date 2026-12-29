@@ -59,6 +59,11 @@ Reading a frame length, looking up a stream or decoding JSON alone does
 not establish any of these operations. Missing owner coverage invalidates
 the affected category even when no frames arrive in the interval.
 
+In browser documents, frames and workers, count each native
+`Response.json()` attempt once as JSON decoding, including invalid bodies.
+A replacement implemented with `JSON.parse` counts once through that
+primitive. No separate text operation is implied by a body decoder.
+
 ## Coverage
 
 Measure the active document, additional documents, frames and workers,

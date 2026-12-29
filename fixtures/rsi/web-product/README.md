@@ -335,6 +335,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
 - **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:
   The browser API helper uses the same [connection and retry rules](../../../apps/web/docs/runtime.md)
   as the workbench. Explicit epoch overrides are sent once.
+  Each request uses one same-origin fetch in the authenticated browser.
+  The driver encodes its JSON payload and decodes the returned text
+  outside the measured document. It retains the original response text,
+  returns null for an empty body and preserves non-JSON responses as text.
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
   successful and failed image loads without referrers, a read-only sandbox

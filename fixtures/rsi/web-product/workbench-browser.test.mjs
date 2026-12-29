@@ -26,6 +26,8 @@ test('single-browser launch rejects an unknown engine before starting Playwright
   await assert.rejects(launchWorkbenchBrowser(), /Unsupported RSI_WEB_BROWSER/);
 });
 
+const jsonResponse = (status, body) => ({status, rawText:JSON.stringify(body)});
+
 test('the browser helper retries only stale epochs and keeps the accepted caller generation', async () => {
   const deviceId = '1'.repeat(32);
   const stale = 'a'.repeat(32);
@@ -35,14 +37,14 @@ test('the browser helper retries only stale epochs and keeps the accepted caller
   const page = {async evaluate(_, {targetPath, headers}) {
     if (targetPath.includes('describe')) {
       calls.push('describe');
-      return {status:200,body:{wire_version:2, host_epoch:epoch, endpoint_id:deviceId}};
+      return jsonResponse(200, {wire_version:2, host_epoch:epoch, endpoint_id:deviceId});
     }
     const sent = headers['x-rsi-host-epoch'];
     calls.push(sent);
     epoch = current;
-    if (sent !== current) return {status:409,body:{code:'epoch_stale'}};
-    if (targetPath.includes('caller')) return {status:200,body:{kind:'device',device_id:deviceId}};
-    return {status:409,body:{code:'conflict'}};
+    if (sent !== current) return jsonResponse(409, {code:'epoch_stale'});
+    if (targetPath.includes('caller')) return jsonResponse(200, {kind:'device',device_id:deviceId});
+    return jsonResponse(409, {code:'conflict'});
   }};
   assert.deepEqual(await readCallerIdentity(page), {deviceId,host_epoch:current});
   assert.deepEqual(calls.splice(0), ['describe', stale, 'describe', current]);
@@ -57,9 +59,9 @@ test('registration returns the canonical record and cannot hide a failed mutatio
   const record = {id:'one', coordinates:{path:'/canonical'}};
   let writes = 0;
   const page = {async evaluate(_, {targetPath}) {
-    if (targetPath.includes('describe')) return {status:200, body:{wire_version:2, host_epoch:'a'.repeat(32)}};
-    if (targetPath.endsWith('/workspace/register/7/mutation') && ++writes === 2) return {status:503};
-    return {status:200, body:record};
+    if (targetPath.includes('describe')) return jsonResponse(200, {wire_version:2, host_epoch:'a'.repeat(32)});
+    if (targetPath.endsWith('/workspace/register/7/mutation') && ++writes === 2) return {status:503, rawText:''};
+    return jsonResponse(200, record);
   }};
   const registered = await registerWorkspace(page, '/alias');
   await assert.rejects(registerWorkspace(page, '/alias'), /workspace register failed/);

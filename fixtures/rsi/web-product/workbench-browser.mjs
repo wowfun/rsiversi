@@ -368,8 +368,8 @@ export async function verifySignOut(page, retryScreenshot) {
 }
 
 async function rawFetchJson(page, path, payload, extraHeaders = {}) {
-  return page.evaluate(
-    async ({ targetPath, requestPayload, headers }) => {
+  const {status, rawText} = await page.evaluate(
+    async ({ targetPath, body, headers }) => {
       const response = await fetch(targetPath, {
         method: 'POST',
         credentials: 'same-origin',
@@ -379,25 +379,18 @@ async function rawFetchJson(page, path, payload, extraHeaders = {}) {
           'x-rsi-csrf': '1',
           ...headers,
         },
-        body: JSON.stringify(requestPayload),
-      });
-      const rawText = await response.text();
-      let body = null;
-      if (rawText.length > 0) {
-        try {
-          body = JSON.parse(rawText);
-        } catch {
-          body = rawText;
-        }
-      }
-      return {
-        status: response.status,
-        rawText,
         body,
-      };
+      });
+      return {status:response.status, rawText:await response.text()};
     },
-    { targetPath: path, requestPayload: payload, headers: extraHeaders },
+    { targetPath: path, body: JSON.stringify(payload), headers: extraHeaders },
   );
+  let body = null;
+  if (rawText) {
+    try { body = JSON.parse(rawText); }
+    catch { body = rawText; }
+  }
+  return {status, rawText, body};
 }
 
 export async function ensureHostEpoch(page) {

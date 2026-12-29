@@ -3,7 +3,7 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {createRequire} from 'node:module';
 import test from 'node:test';
-import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
+import {launchBrowserOptions, protocols, rsiApi} from '../web-product/workbench-browser.mjs';
 import {totals} from './ceremony-collector.mjs';
 import {referenceGateway} from './shell-process.mjs';
 import {observeBrowserOperations, readBrowserCalls} from './browser-operations.mjs';
@@ -35,6 +35,23 @@ test('browser intervals isolate document, child frame and dedicated worker calls
   assert.equal(initial.document['TextEncoder.encode'], 0);
   assert.equal(initial.workers[0]['Storage.setItem'], null);
   assert.equal(initial.workers[0]["JSON.parse"], 1);
+
+  for (const realm of [page, page.frames()[1], worker]) {
+    assert.deepEqual(await realm.evaluate(async () => {
+      const valid = await new Response('42').json();
+      const invalid = await new Response('!').json().catch(error => error.name);
+      const decode = Response.prototype.json;
+      Response.prototype.json = function () { return this.text().then(JSON.parse); };
+      try { return [valid, invalid, await new Response('true').json()]; }
+      finally { Response.prototype.json = decode; }
+    }), [42,'SyntaxError',true]);
+  }
+  const bodyReads = await readBrowserCalls(page);
+  for (const calls of [bodyReads.document, ...bodyReads.frames, ...bodyReads.workers]) {
+    assert.equal(calls['Response.json'], 2);
+    assert.equal(calls['JSON.parse'], 1);
+  }
+  assert.equal(totals([{browser:[bodyReads], hosts:{}}]).serialization.count, 9);
 
   assert.equal(await page.evaluate(() => JSON.parse(JSON.stringify('界'))), '界');
   assert.equal(await page.frames()[1].evaluate(() => atob(btoa('roundtrip'))), 'roundtrip');
@@ -227,4 +244,31 @@ test('browser frame admission includes rejects and counts only executed stream c
   await changed.close();
   const duplicate = await open('native', mux + 'function other(t){t.deliveredSinceReplenish+=1,t.deliveredSinceReplenish>=2}');
   assert.deepEqual(await counts(duplicate), [0,NaN]);
+});
+
+test('fixture requests preserve exact wire bytes without charging the document for driver JSON', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await observeBrowserOperations(page);
+  const requests = [];
+  const payload = {text:'line\n界🦀"\\', empty:null, items:[1,false]};
+  const responses = [' { "result": "界🦀" }\n', 'not JSON', ''];
+  await page.route('https://fixture.invalid/**', async route => {
+    const request = route.request();
+    if (request.resourceType() === 'document') return route.fulfill({contentType:'text/html', body:'<title>Fixture</title>'});
+    requests.push(request.postDataBuffer());
+    await route.fulfill({contentType:'application/json', body:responses[requests.length - 1]});
+  });
+  await page.goto('https://fixture.invalid/');
+  const expected = [{result:'界🦀'}, 'not JSON', null];
+  for (const [index, rawText] of responses.entries()) {
+    const result = await rsiApi(page, protocols.api, 'connection', 'describe', 1, 'read', payload);
+    assert.deepEqual(result, {status:200, rawText, body:expected[index]});
+  }
+  assert.deepEqual(requests, responses.map(() => Buffer.from(JSON.stringify(payload))));
+  const {document} = await readBrowserCalls(page);
+  assert.equal(document.fetch, responses.length);
+  assert.equal(document['JSON.stringify'], 0);
+  assert.equal(document['JSON.parse'], 0);
 });

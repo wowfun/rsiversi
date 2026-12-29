@@ -99,7 +99,7 @@ function browserCounts(calls) {
     sum('LockManager.request','LockManager.acquired','IDBDatabase.transaction'),
     sum('Application.fingerprint'),
     sum('SubtleCrypto.digest'),
-    sum('JSON.parse','JSON.stringify'),
+    sum('JSON.parse','JSON.stringify','Response.json'),
     sum('TextEncoder.encode','TextEncoder.encodeInto','TextDecoder.decode','atob','btoa',
         'encodeURI','decodeURI','encodeURIComponent','decodeURIComponent'),
     sum('SubtleCrypto.verify','Application.verify'),

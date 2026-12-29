@@ -63,6 +63,7 @@ function instrumentBrowserOperations() {
     calls[name] = 0;
   }
 
+  count(globalThis.Response?.prototype, 'json', 'Response.json');
   const subtle = globalThis.SubtleCrypto?.prototype;
   count(subtle, 'digest', 'SubtleCrypto.digest', ([, input]) => {
     calls['SubtleCrypto.digestBytes'] += input?.byteLength ?? 0;
