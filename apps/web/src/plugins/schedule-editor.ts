@@ -27,7 +27,7 @@ export type Draft = {
   entry?:TaskEntry;
   retry?:{target:string; input: CommandInput};
   saving?:"request"|"catalog";
-  failure?:{message:string; checkTasks?:boolean};
+  failure?:"schedule.createUncertain"|"schedule.noWeekdays"|{message:string};
 };
 
 function defaults(controller: WorkbenchController, entry?:TaskEntry) {
@@ -127,6 +127,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   const linked=entry?.group?.position.session_id;
   let workspace=entry?.workspace;
   const form=doc.createElement("form");
+  form.id="rsi-task-editor";
   form.className="rsi-schedule-editor";
   const fields=doc.createElement("fieldset");
   const rows=doc.createElement("div");
@@ -357,20 +358,22 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   actions.className="rsi-schedule-detail-footer";
   const discard=button("discard-reminder",t(entry?"schedule.discard":"common.cancel"));
   const save=button("save-reminder",t("schedule.save"));
-  save.classList.add("rsi-btn-primary");
   save.type="submit";
+  save.setAttribute("form",form.id);
   actions.append(discard,save);
-  form.append(fields,notice,actions);
+  form.append(fields,notice);
   let draft=source.draft;
   let availability:"ready"|"blocked"|"deleting"="ready";
   let check:HTMLButtonElement|undefined;
-  if (draft?.failure?.checkTasks) {
+  if (draft?.failure==="schedule.createUncertain") {
     notice.tabIndex=-1;
     check=button("check-created-reminder",t("schedule.checkTasks"));
     check.setAttribute("aria-describedby",notice.id);
     check.onclick=source.checkTasks;
-    notice.after(check);
+    actions.prepend(notice);
+    actions.append(check);
   }
+  (check ?? save).classList.add("rsi-btn-primary");
 
   let newer:TaskEntry|undefined;
   function review() {
@@ -399,7 +402,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
         actions.prepend(notice);
         save.setAttribute("aria-describedby",notice.id);
       } else {
-        actions.before(notice);
+        form.append(notice);
         save.removeAttribute("aria-describedby");
       }
     }
@@ -412,17 +415,20 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
     const unavailable=draft && !busy && current.target!=="linked" && workspaceField?.folder.selectedOptions[0]?.disabled;
     const needsDestination=unavailable && (!workspace || current.workspace!==original.workspace ||
       changes(original,{...current,title:original.title}));
+    const failure=draft?.failure;
     const message=newer ? t(newer.rule.consumed ? "schedule.endedWhileEditing" : "schedule.taskChanged")
-      : draft?.failure?.message ?? (current.workspace && needsDestination
+      : typeof failure==="string" ? t(failure) : failure?.message ?? (current.workspace && needsDestination
       ? t("schedule.chooseAvailableWorkspace") : "");
     if (notice.textContent!==message) notice.textContent=message;
     if (check) {
-      if (draft?.failure?.checkTasks) {
+      if (failure==="schedule.createUncertain") {
         check.disabled = !available;
         if (available && doc.activeElement === notice) check.focus();
       } else {
+        form.append(notice);
         check.remove();
         check=undefined;
+        save.classList.add("rsi-btn-primary");
       }
     }
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
@@ -454,7 +460,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
     const submitted=draft;
     const current=submitted.values;
     if(current.frequency==="weekly" && !current.mask) {
-      submitted.failure={message:t("schedule.noWeekdays")};
+      submitted.failure="schedule.noWeekdays";
       refresh(current);
       return;
     }
@@ -483,7 +489,7 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
       const unknown=uncertainCommandOutcome(error);
       if(!unknown) submitted.retry=undefined;
       submitted.failure=unknown && !entry && current.target!=="linked"
-        ? {message:t("schedule.createUncertain"),checkTasks:true}
+        ? "schedule.createUncertain"
         : {message:error instanceof Error?error.message:String(error)};
     }
     source.settled(submitted,id);
@@ -514,7 +520,9 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
   mountTiming();
   readFields();
   observe(source.entry);
-  return {form,observe,adopt,focus(){
+  return {form,actions,observe,adopt,
+    contains(node:Element|null){return form.contains(node) || actions.contains(node);},
+    focus(){
       const target=check?.disabled ? notice : check ?? (draft?.retry ? save : title);
       target.focus();
     },
@@ -528,5 +536,5 @@ function mountForm(doc:Document,controller:WorkbenchController,source:EditorSour
       refresh();
     },
     setAvailability(next:typeof availability){if (next!==availability) {availability=next;refresh();}},
-    dispose(){workspaceField?.dispose();form.remove();}};
+    dispose(){workspaceField?.dispose();form.remove();actions.remove();}};
 }

@@ -12000,19 +12000,17 @@ button.rsi-history-notice { cursor: pointer; }
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 0;
+  padding: 20px 24px 18px;
 }
-.rsi-schedule-editor .rsi-schedule-detail-footer > p {
+.rsi-schedule-detail-footer > p {
   flex-basis: 100%;
+  font-size: 13px;
   color: var(--rsi-text);
   margin: 0;
 }
 .rsi-schedule-detail-footer {
   flex-wrap: wrap;
-  position: sticky;
-  z-index: 1;
-  bottom: 0;
-  margin-top: 18px;
+  margin-inline: 24px;
   flex: none;
   display: flex;
   align-items: center;
@@ -12236,6 +12234,7 @@ button.rsi-history-notice { cursor: pointer; }
 }
 @container (max-width: 350px) {
   .rsi-schedule-detail-body { padding-inline: 12px; }
+  .rsi-schedule-detail-footer { margin-inline: 12px; }
 }
 @media (pointer: coarse) {
   .rsi-schedules :is(.rsi-schedule-detail, .rsi-schedule-options, .rsi-schedule-editor) button { min-height: 44px; }

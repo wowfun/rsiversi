@@ -2655,6 +2655,11 @@ available. If neither side fits or anchors are unavailable, center them
 in the remaining viewport. Keep them reachable after a resize.
 A text-only edit preserves the existing schedule. A task keeps its
 unsaved changes, pending save and failure message when switching rows.
+Keep the Rules actions outside the scrolling fields so keyboard focus
+cannot fall under them. The save button submits the selected form.
+Hide the actions while Records is open.
+The empty weekday warning and the lost creation warning follow the
+current language. Preserve error details supplied by the Host verbatim.
 Returning to a pending edit shows the submitted values. If a Workspace
 edit receipt arrives before its catalog update, keep those values in
 view and the task's mutations disabled until the catalog replaces the
@@ -2667,7 +2672,9 @@ The saved heading receives focus if the user is still in the editor.
 Finishing the save leaves focus on Search if the user has moved there.
 Updates to the linked Session catalog cannot dismiss a saved Workspace task.
 If a Workspace create acknowledgement is lost, the editor warns that the
-task may already exist and offers Check all tasks. If the editor held
+task may already exist. Put the warning beside the save actions and make
+Check all tasks the primary action until the operator edits or submits
+again. Keep it visible after a language change. If the editor held
 focus, focus the warning while reconnecting and then the action once
 available, unless the user moved focus. That action clears the query,
 selects All and focuses Search. Reopening manual setup restores the

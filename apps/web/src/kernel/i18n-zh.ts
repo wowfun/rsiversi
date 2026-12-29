@@ -1469,7 +1469,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.nextMonth": "下个月",
     "schedule.hour": "小时",
     "schedule.minute": "分钟",
-    "schedule.noWeekdays": "请至少选择一个星期。",
+    "schedule.noWeekdays": "请至少选择一天。",
     "schedule.noRecords": "此任务还没有发送记录。",
     "schedule.savedPrompt": "已保存的指令",
     "schedule.retention": "记录保留",

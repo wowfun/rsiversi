@@ -283,6 +283,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       tab.setAttribute("aria-selected",String(visible));
       tab.tabIndex=visible?0:-1;
     }
+    if (editor) editor.actions.hidden=showRecords;
     if (showRecords) void loadHistory();
   }
   detailBody.append(confirming,feedback,name,info,rulesView,history);
@@ -320,7 +321,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   let creating=false;
   function rebuildEditor() {
     const active=doc.activeElement;
-    const focused=editor?.form.contains(active);
+    const focused=editor?.contains(active);
     const field=active?.getAttribute("name");
     const text=active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
     mountEditor();
@@ -368,7 +369,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         }
         if(key!==(creating?"new":selected?.key)) return;
         // Disabling the submitting control can return focus to the document.
-        const restoreFocus=doc.activeElement===doc.body || editor?.form.contains(doc.activeElement);
+        const restoreFocus=doc.activeElement===doc.body || editor?.contains(doc.activeElement);
         if(creating && saved) {
           const view=id ? rows.get(rowKey(id)) : undefined;
           if(id) reveal={id};
@@ -387,7 +388,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         }
       },
     },editor);
-    if (!editor.form.parentNode) editorHost.append(editor.form);
+    if (!editor.form.parentNode) {
+      editorHost.append(editor.form);
+      editor.actions.hidden=rulesView.hidden;
+      detail.append(editor.actions);
+    }
   }
   function showTasks(target: Filter) {
     if (filter === target && !search.value) return;

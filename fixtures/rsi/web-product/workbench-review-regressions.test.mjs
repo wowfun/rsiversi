@@ -3863,7 +3863,7 @@ Object.assign(window.__E2E__, {
       }
       await touchPage.setViewportSize({width:767, height:844});
       await touchTargets(touchPage.locator('[data-action=close-schedules], [data-action=close-reminder]'), 2);
-      await touchTargets(rules.locator('.rsi-schedule-detail-footer button'), 2);
+      await touchTargets(touchPage.locator('.rsi-schedule-detail-footer button'), 2);
       await touchPage.locator('[data-action=close-reminder]').tap();
       await touchPage.setViewportSize({width:390, height:844});
       await touchPage.evaluate(() => {
@@ -26638,7 +26638,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     const workspaceHint=locale==="en"
       ? "Choose an available workspace to save these changes."
       : "请选择可用的工作区以保存这些修改。";
-    const status=editor.locator('p[role="status"]');
+    const status=page.locator('#rsi-task-save-status[role="status"]');
     await setWorkspaceVisible(false);
     assert.equal(await field("workspace").locator("option:checked").textContent(),unavailable);
     assert(await action("save-reminder").isDisabled());
@@ -26668,18 +26668,23 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await changeTarget({title:"Renamed destination"});
     assert.equal(await field("destination").locator("option:checked").innerText(),"Renamed destination");
     assert(await field("destination").evaluate(el=>el===document.activeElement));
+    async function inBothLanguages(check) {
+      for(const code of [locale==="en"?"zh-CN":"en",locale]) {
+        await page.evaluate(async code=>{
+          const {ensureLocaleLoaded,setLocale}=await import('/document/assets/kernel/i18n.js');
+          await ensureLocaleLoaded(code);
+          setLocale(code);
+        },code);
+        await check(code);
+      }
+    }
     await field("task").evaluate(el=>{el.focus();el.setSelectionRange(1,5);});
-    for(const code of [locale==="en"?"zh-CN":"en",locale]) {
-      await page.evaluate(async code=>{
-        const {ensureLocaleLoaded,setLocale}=await import('/document/assets/kernel/i18n.js');
-        await ensureLocaleLoaded(code);
-        setLocale(code);
-      },code);
+    await inBothLanguages(async code=>{
       assert.equal(await action("save-reminder").innerText(),code==="en"?"Save task":"保存任务");
       assert.equal(await field("destination").inputValue(),"old-destination");
       assert.deepEqual(await field("task").evaluate(el=>[el.value,el===document.activeElement,el.selectionStart,el.selectionEnd]),
         ["Send status",true,1,5]);
-    }
+    });
     await changeTarget({archived:true});
     assert.equal(await field("destination").inputValue(),"");
     assert(await action("save-reminder").isDisabled());
@@ -26755,6 +26760,14 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await field("zone").inputValue(),"America/New_York");
     await field("frequency").selectOption("weekly");
     assert.deepEqual(await editor.locator(".rsi-rule-week button").allTextContents(),weekdayLabels);
+    const selectedDay=editor.locator('.rsi-rule-week button[aria-pressed="true"]');
+    const selectedName=await selectedDay.innerText();
+    await selectedDay.click();
+    await action("save-reminder").click();
+    await inBothLanguages(async code=>{
+      assert.equal(await status.innerText(),code==="en"?"Select at least one weekday.":"请至少选择一天。");
+    });
+    await editor.getByRole("button",{name:selectedName,exact:true}).click();
     await editor.locator(".rsi-rule-week button").last().click();
     await shot("weekly");
     await page.evaluate(()=>{window.holdWorkspaceSave=true;});
@@ -26862,6 +26875,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.doesNotMatch(await row.innerText(),/Next |下次/);
     assert.equal(await taskStatus.getAttribute("role"),"status");
     await page.locator("#rsi-task-records-tab").click();
+    assert(await action("save-reminder").isHidden());
     assert(await taskStatus.isVisible());
     assert(await command("toggle-reminder").isDisabled());
     await action("reminder-actions").click();
@@ -26870,6 +26884,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.doesNotMatch(await page.locator(".rsi-schedule-detail").innerText(),/Queued in|已加入关联对话/);
     assert.match(await taskStatus.innerText(),/Next |下次/);
     await page.locator("#rsi-task-rules-tab").click();
+    assert(await action("save-reminder").isVisible());
     await query.fill("SESS_B");
     assert(await row.isVisible(),"a reused destination is searchable after delivery");
     await query.fill("");
@@ -27067,12 +27082,20 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("save-reminder").click();
     const check=action("check-created-reminder");
     await check.waitFor();
+    await inBothLanguages(async code=>{
+      assert.match(await status.innerText(),code==="en"?/may already exist/:/可能已创建/);
+      assert.equal(await check.innerText(),code==="en"?"Check all tasks":"查看全部任务");
+    });
+    assert(await field("zone").evaluate(input=>{
+      const footer=input.closest("aside").querySelector("footer");
+      const scroller=input.closest(".rsi-schedule-detail-body");
+      return footer.getBoundingClientRect().top>=scroller.getBoundingClientRect().bottom;
+    }),"the footer must not cover focused fields");
     assert(await check.evaluate(el=>{
       const rect=el.getBoundingClientRect();
-      return el===document.activeElement &&
-        el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
-    }),"the recovery action must stay above the sticky save footer");
-    assert.match(await editor.getByRole("status").innerText(),locale==="en"?/may already exist/:/可能已创建/);
+      return el===document.activeElement && el.classList.contains("rsi-btn-primary") &&
+        [rect.top+2,rect.bottom-2].every(y=>el.contains(document.elementFromPoint(rect.x+rect.width/2,y)));
+    }),"the recovery action stays focused and unobscured after a language change");
     await shot("check-creation");
     await page.keyboard.press("Enter");
     assert.equal(await query.inputValue(),"");
@@ -27082,6 +27105,9 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("reminder-options").click();
     await action("manual-reminder").click();
     assert.equal(await field("task").inputValue(),"Review the build report");
+    await field("title").fill("Review on Tuesday");
+    assert(await check.isHidden());
+    assert(await action("save-reminder").evaluate(el=>el.classList.contains("rsi-btn-primary")));
     await action("discard-reminder").click();
     assert.equal(await page.evaluate(()=>window.workspaceChanges.length),prior+1,
       "checking the catalog and reopening the draft must not replay a Workspace create");
@@ -27091,7 +27117,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.evaluate(()=>window.refreshWorkspaceTask(false,true));
     assert.equal(await field("title").inputValue(),"Private unsaved name");
     assert(await action("review-reminder-changes").isDisabled(),"ended tasks keep text for copying only");
-    assert.match(await editor.getByRole("status").innerText(),locale==="en"?/task ended/:/任务已结束/);
+    assert.match(await status.innerText(),locale==="en"?/task ended/:/任务已结束/);
     await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,canArchive:false})));
     assert(await page.locator('[data-task-id="task-5"]').isHidden());
     assert(await editor.isHidden(),"losing owner access closes Workspace task details");
@@ -27123,7 +27149,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await editor.isVisible(),"a transport gap must preserve a submitted Workspace draft");
     assert.equal(await field("task").inputValue(),"Check the saved catalog first");
     assert(await check.isDisabled(),"do not reconcile against the previous catalog");
-    assert(await editor.getByRole("status").evaluate(el => el === document.activeElement),
+    assert(await status.evaluate(el => el === document.activeElement),
       "lost-receipt guidance retains keyboard focus until recovery");
     assert(await action("save-reminder").isDisabled());
     await page.evaluate(()=>{
