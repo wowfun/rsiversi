@@ -2077,6 +2077,30 @@ async function checkSidebarBrowser(browser, origin, locale) {
       await address.blur();
       assert(await changed.isVisible());
     }
+    await address.fill("https://three.example/draft");
+    const language = await address.evaluate(async input => {
+      const {localeStore, setLocale, ensureLocaleLoaded} = await import("/document/assets/kernel/i18n.js");
+      const original = localeStore.getSnapshot();
+      const next = original === "en" ? "zh-CN" : "en";
+      await ensureLocaleLoaded(next);
+      const pane = input.closest(".rsi-browser-pane");
+      const frame = pane.querySelector("iframe");
+      const hint = pane.querySelector(".rsi-browser-guidance");
+      const prior = hint.textContent;
+      try {
+        setLocale(next);
+        return {
+          preserved: input.isConnected && frame.isConnected, address: input.value,
+          go: pane.querySelector('[data-browser-action="go"]').textContent,
+          translated: !!hint.textContent && hint.textContent !== prior,
+        };
+      } finally { setLocale(original); }
+    });
+    assert.deepEqual(language, {
+      preserved:true, address:"https://three.example/draft",
+      go:locale === "en" ? "前往" : "Go", translated:true,
+    });
+    assert(await action("external").isDisabled());
     assert.deepEqual(await writes(),[]);
     await page.evaluate(() => {
       window.__E2E__.app.dock.store.setState(s => ({

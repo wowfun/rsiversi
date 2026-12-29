@@ -986,6 +986,11 @@ during loading. Finishing the load cannot take focus from a newer
 selection or send it to a hidden tab. Closing, replacing, or unmounting
 the tab cancels delivery to that pane. If the view cannot
 load, the tab shows localized reload guidance.
+A language change updates a mounted Browser’s controls, warnings and
+restore prompt in place. Keep its guest, unsent address, page history
+and sandbox choice. A language change neither navigates nor writes an
+address checkpoint. Once a page opens, the tab releases the start or
+restore prompt.
 A Web tab keeps its bounded address history in memory. Completed navigations
 reuse the frame. Replacing a pending request or changing the sandbox creates
 a new frame so events from the old page cannot settle the new load. A URL

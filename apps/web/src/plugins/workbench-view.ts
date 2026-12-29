@@ -4333,6 +4333,7 @@ export function mountWorkbenchApp(
     focusAddress?: () => void;
     loadAddress?: (address:BrowserAddressResult) => void;
     reload?: () => void;
+    localize?: () => void;
     syncPreviewTheme?: (colorChanged: boolean) => void;
     syncFiles?: () => void;
     findSource?: (target: Element) => boolean;
@@ -4342,9 +4343,20 @@ export function mountWorkbenchApp(
   const primaryHost = () => tabHosts.get(dock.store.getSnapshot().rightTab);
 
   let dockTabs: ReturnType<typeof buildDockHeader> | undefined;
-  function releaseDockViews() {
+  function resetDockViews(languageChanged = false) {
     inspectorDrag.cancel();
-    tabHosts.clear();
+    if (languageChanged) {
+      for (const [tab, host] of tabHosts.entries()) {
+        if (host.controls?.tab !== "browser") {
+          tabHosts.release(tab);
+          continue;
+        }
+        // Replacing an iframe loses unsaved page state. Pending panes read the new locale on mount.
+        host.controls.localize?.();
+        host.floating?.remove();
+        host.floating = undefined;
+      }
+    } else tabHosts.clear();
     secondaryHeader?.dispose();
     secondaryHeader = undefined;
     splitSize.divider.remove();
@@ -4980,7 +4992,7 @@ export function mountWorkbenchApp(
   function releaseRightDock() {
     rightbar?.dispose();
     rightbar = undefined;
-    releaseDockViews();
+    resetDockViews();
   }
 
   function recoverRightbarFocus() {
@@ -5015,7 +5027,7 @@ export function mountWorkbenchApp(
     const focusLostFromRightbar =
       rightAside.contains(active) ||
       (focusWasInRightbar && (!active || active === doc.body || active === doc.documentElement));
-    releaseDockViews();
+    resetDockViews();
     const state = dock.store.getSnapshot();
     presentInspector(state);
     if (focusLostFromRightbar) {
@@ -5027,12 +5039,17 @@ export function mountWorkbenchApp(
     }
   }
 
-  function renderRightDock() {
+  function renderRightDock(reason?: "locale") {
     const dockState = dock.store.getSnapshot();
     rightAside.hidden = !panelArea.hidden || (!dockState.rightOpen && !dockState.floating.length && !dockState.eagerTab);
     inspectorSize.divider.setAttribute("aria-label", t("dock.resize"));
     layoutInspector(dockState);
     renderDrawerScrim();
+    if (reason === "locale" && dockTabs) {
+      resetDockViews(true);
+      presentInspector(dockState);
+      return;
+    }
     releaseRightDock();
     if (rightAside.hidden) {
       rightAside.replaceChildren();
@@ -5908,7 +5925,7 @@ export function mountWorkbenchApp(
     syncSessionSurfaces();
     interactions.render(true);
     if (customBar && !observedModel.activeWorkspaceId && isBlank(observedModel)) barOutlet?.update();
-    renderRightDock();
+    renderRightDock("locale");
     syncStagePanels();
     syncStatistics();
     settingsDialog.rerender();

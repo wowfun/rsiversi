@@ -30,6 +30,7 @@ export interface SidebarBrowserPaneOptions {
 export interface SidebarBrowserPaneHandle {
   loadAddress: (address: BrowserAddressResult) => void;
   focusAddress: () => void;
+  localize: () => void;
   reload: () => void;
   dispose: () => void;
 }
@@ -63,20 +64,18 @@ export function mountSidebarBrowserPane(
   const toolbar = doc.createElement("form");
   toolbar.className = "rsi-browser-toolbar";
 
-  const makeToolBtn = (label: string, glyph: WorkbenchIcon, action: string) => {
+  const makeToolBtn = (glyph: WorkbenchIcon, action: string) => {
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "rsi-btn-ghost rsi-browser-tool";
     btn.dataset.browserAction = action;
     btn.append(icon(doc, glyph));
-    btn.title = label;
-    btn.setAttribute("aria-label", label);
     return btn;
   };
 
-  const backBtn = makeToolBtn(t("browser.back"), "back", "back");
-  const forwardBtn = makeToolBtn(t("browser.forward"), "back", "forward");
-  const reloadBtn = makeToolBtn(t("browser.reload"), "refresh-sm", "reload");
+  const backBtn = makeToolBtn("back", "back");
+  const forwardBtn = makeToolBtn("back", "forward");
+  const reloadBtn = makeToolBtn("refresh-sm", "reload");
 
   const addressBox = doc.createElement("div");
   addressBox.className = "rsi-browser-address-box";
@@ -86,18 +85,15 @@ export function mountSidebarBrowserPane(
   addressInput.className = "rsi-input rsi-browser-address";
   addressInput.spellcheck = false;
   addressInput.autocomplete = "off";
-  addressInput.placeholder = t("browser.addressPlaceholder");
-  addressInput.setAttribute("aria-label", t("browser.addressPlaceholder"));
   if (restoreTarget) addressInput.value = restoreTarget.url;
 
   const go = doc.createElement("button");
   go.type = "submit";
   go.className = "rsi-btn-ghost rsi-browser-tool";
   go.dataset.browserAction = "go";
-  go.textContent = t("browser.go");
   addressBox.append(addressInput, go);
 
-  const externalBtn = makeToolBtn(t("browser.openExternal"), "open-external", "external");
+  const externalBtn = makeToolBtn("open-external", "external");
   toolbar.append(backBtn, forwardBtn, reloadBtn, addressBox, externalBtn);
 
   const failureBanner = doc.createElement("div");
@@ -111,9 +107,8 @@ export function mountSidebarBrowserPane(
   const viewport = doc.createElement("div");
   viewport.className = "rsi-browser-viewport";
   viewport.tabIndex = -1;
-  viewport.setAttribute("aria-label", t("dock.browser"));
 
-  const overlay = doc.createElement("div");
+  let overlay: HTMLDivElement | undefined = doc.createElement("div");
   overlay.className = "rsi-browser-overlay";
 
   content.append(viewport, overlay);
@@ -122,6 +117,11 @@ export function mountSidebarBrowserPane(
   container.replaceChildren(root);
 
   function showAddress(target: BrowserTarget) {
+    if (overlay) {
+      overlay.remove();
+      overlay = undefined;
+      restoreTarget = undefined;
+    }
     addressFailure = undefined;
     if (addressInput.value === target.url) return;
     addressInput.value = target.url;
@@ -144,11 +144,21 @@ export function mountSidebarBrowserPane(
     loadFailed = true;
     syncUi();
   }, options.onOpenTab, options.onRelease);
-  let iframeUi: { changedBadge: HTMLSpanElement; guidanceBar: HTMLDivElement } | undefined;
+  function labelTool(button: HTMLButtonElement, key: string) {
+    button.setAttribute("aria-label", button.title = t(key));
+  }
+  function labelSandbox(button: HTMLButtonElement) {
+    labelTool(button, sandboxed ? "browser.sandboxDisable" : "browser.sandboxEnable");
+  }
+  let iframeUi: {
+    changedBadge: HTMLSpanElement;
+    guidanceBar: HTMLDivElement;
+    warning: HTMLDivElement;
+    button: HTMLButtonElement;
+  } | undefined;
   if (!native) {
     const changedBadge = doc.createElement("span");
     changedBadge.className = "rsi-browser-changed";
-    changedBadge.textContent = t("browser.addressChanged");
     changedBadge.hidden = true;
     addressInput.after(changedBadge);
 
@@ -157,23 +167,20 @@ export function mountSidebarBrowserPane(
     guidanceBar.className = "rsi-browser-guidance";
     guidanceBar.hidden = true;
     root.append(guidanceBar);
-    iframeUi = { changedBadge, guidanceBar };
 
     const warning = doc.createElement("div");
     warning.className = "rsi-browser-warning";
     warning.setAttribute("role", "status");
-    warning.textContent = t("browser.sandboxWarning");
     warning.hidden = true;
     toolbar.after(warning);
 
-    const button = makeToolBtn(t("browser.sandboxDisable"), "shield", "sandbox");
+    const button = makeToolBtn("shield", "sandbox");
+    iframeUi = {changedBadge, guidanceBar, warning, button};
     button.setAttribute("aria-pressed", "false");
     button.addEventListener("click", () => {
       sandboxed = !sandboxed;
-      const label = t(sandboxed ? "browser.sandboxDisable" : "browser.sandboxEnable");
       button.setAttribute("aria-pressed", String(!sandboxed));
-      button.title = label;
-      button.setAttribute("aria-label", label);
+      labelSandbox(button);
       button.classList.toggle("is-sandbox-off", !sandboxed);
       warning.hidden = sandboxed;
       if (nav.current) executeRequest(nav.reload());
@@ -185,7 +192,6 @@ export function mountSidebarBrowserPane(
     const card = doc.createElement("section");
     card.className = "rsi-browser-restore";
     const heading = doc.createElement("strong");
-    heading.textContent = t("browser.restorePrevious");
     const url = doc.createElement("p");
     url.className = "rsi-browser-restore-url";
     url.textContent = restoreTarget.url;
@@ -193,12 +199,9 @@ export function mountSidebarBrowserPane(
     restoreBtn.type = "button";
     restoreBtn.className = "rsi-btn rsi-btn-primary";
     restoreBtn.dataset.browserAction = "restore";
-    restoreBtn.textContent = t("browser.restoreAction");
     restoreBtn.addEventListener("click", () => history("reload"));
     card.append(heading, url, restoreBtn);
     overlay.append(card);
-  } else {
-    overlay.textContent = t("browser.startPrompt");
   }
 
   let currentFrame: HTMLIFrameElement | undefined;
@@ -278,8 +281,6 @@ export function mountSidebarBrowserPane(
 
   function executeRequest(request: ReturnType<BrowserNavigation["navigate"]> | undefined) {
     if (!request) return;
-    if (overlay.parentNode) overlay.remove();
-    restoreTarget = undefined;
     loadFailed = false;
     showAddress(request.target);
     mountFrame(request.target, request.replaceFrame);
@@ -298,8 +299,6 @@ export function mountSidebarBrowserPane(
 
   function navigate(target: BrowserTarget) {
     if (!native) return executeRequest(nav.navigate(target));
-    overlay.remove();
-    restoreTarget = undefined;
     loadFailed = false;
     busy = true;
     page = target;
@@ -334,10 +333,29 @@ export function mountSidebarBrowserPane(
     if (native && target) return native.external(target.url);
     if (target) doc.defaultView?.open(target.url, "_blank", "noopener,noreferrer");
   });
-  syncUi();
+  function localize() {
+    labelTool(backBtn, "browser.back");
+    labelTool(forwardBtn, "browser.forward");
+    labelTool(reloadBtn, "browser.reload");
+    labelTool(externalBtn, "browser.openExternal");
+    go.textContent = t("browser.go");
+    addressInput.setAttribute("aria-label", addressInput.placeholder = t("browser.addressPlaceholder"));
+    viewport.setAttribute("aria-label", t("dock.browser"));
+    if (iframeUi) {
+      labelSandbox(iframeUi.button);
+      iframeUi.changedBadge.textContent = t("browser.addressChanged");
+      iframeUi.warning.textContent = t("browser.sandboxWarning");
+    }
+    if (overlay && restoreTarget) {
+      overlay.querySelector("strong")!.textContent = t("browser.restorePrevious");
+      overlay.querySelector("button")!.textContent = t("browser.restoreAction");
+    } else if (overlay) overlay.textContent = t("browser.startPrompt");
+    syncUi();
+  }
+  localize();
 
   return {
-    loadAddress,
+    loadAddress, localize,
     reload() { if (!reloadBtn.disabled) history("reload"); },
     focusAddress() {
       addressInput.focus();
