@@ -45,19 +45,48 @@ function mark(host: HTMLElement | DocumentFragment, text: string, ranges: readon
   if (cursor < text.length) host.append(text.slice(cursor));
 }
 
-function markTitle(button: HTMLButtonElement, title: string, terms: readonly string[] | null) {
+function titleHighlights(title: string, terms: readonly string[]) {
+  const text = title.toLowerCase();
+  let original: Highlight[] | undefined;
+  if (text.length !== title.length) {
+    // A hit in any part of a lowercase expansion marks the whole character.
+    original = [];
+    let start = 0;
+    for (const ch of title) {
+      const span = { start, end: start + ch.length };
+      for (let i = ch.toLowerCase().length; i; i--) original.push(span);
+      start = span.end;
+    }
+  }
   let ranges: Highlight[] | undefined;
-  if (terms) {
-    const folded = title.toLowerCase();
-    // Case conversion can expand a character and shift subsequent offsets.
-    const text = folded.length === title.length ? folded : title;
-    for (const term of terms) {
-      for (let at = text.indexOf(term); at >= 0; at = text.indexOf(term, at + 1)) {
-        (ranges ??= []).push({ start: at, end: at + term.length });
+  for (const term of terms) {
+    let run: Highlight | undefined;
+    for (let at = text.indexOf(term); at >= 0; at = text.indexOf(term, at + 1)) {
+      const start = original ? original[at]!.start : at;
+      const end = original ? original[at + term.length - 1]!.end : at + term.length;
+      if (run && start <= run.end) run.end = end;
+      else {
+        run = { start, end };
+        (ranges ??= []).push(run);
       }
     }
-    if (terms.length > 1) ranges?.sort((a, b) => a.start - b.start || b.end - a.end);
   }
+  if (ranges && terms.length > 1) {
+    ranges.sort((a, b) => a.start - b.start);
+    let index = 0;
+    for (let i = 1; i < ranges.length; ++i) {
+      const range = ranges[i]!;
+      const last = ranges[index]!;
+      if (range.start <= last.end) last.end = Math.max(last.end, range.end);
+      else ranges[++index] = range;
+    }
+    ranges.length = index + 1;
+  }
+  return ranges;
+}
+
+function markTitle(button: HTMLButtonElement, title: string, terms: readonly string[] | null) {
+  const ranges = terms && titleHighlights(title, terms);
   if (!ranges) {
     button.textContent = title;
     return;
@@ -364,7 +393,8 @@ export function createHistorySearch(
     publication = controller.directorySnapshot;
     currentQuery = input.value.trim();
     const query = currentQuery.toLowerCase();
-    const terms = query.match(/[^"\s]+/gu);
+    const words = query.match(/[^"\s]+/gu);
+    const terms = words && words.length > 1 ? [...new Set(words)] : words;
     clearResults();
     const snapshot = controller.store.getSnapshot();
     canRestore = snapshot.canArchive;

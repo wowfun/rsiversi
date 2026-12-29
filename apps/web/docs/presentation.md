@@ -2050,8 +2050,11 @@ its message results available below the new titles. The whole message
 row opens the match, except when selecting text
 or operating its disclosure and credential controls. The last term supports
 prefix matches.
-Highlight each literal query term wherever it occurs in a title. Quotation
-marks and whitespace separate terms. A fuzzy match alone adds no highlight.
+Highlight each literal query term wherever it occurs in a title, ignoring
+case. Join overlapping or adjacent hits into one mark. Preserve whole
+source characters when lowercasing changes their length. Quotation marks
+and whitespace separate terms. Scan a repeated term once per title and
+keep the original query for History. A fuzzy match alone adds no highlight.
 Use the Host's UTF-16 spans for message excerpts. In the two visible lines,
 favor the longest group of matches separated by at most three punctuation
 or whitespace characters. Keep up to 16 UTF-16 units before that phrase,

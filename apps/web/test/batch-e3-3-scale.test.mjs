@@ -1738,6 +1738,36 @@ test("history uses the first distinct excerpt and keeps title repeats in the mat
   }
 });
 
+test("history joins title hits and projects lowercase matches onto whole characters", () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const title = "İİ 🦊 BaNaNaNa İ 🦊 BLUEblue";
+  const search = createHistorySearch(doc, {
+    store: createStore({sessions:[{sessionId:"one",title,cwd:"/repo"}]}),
+  }, () => {}, historyDirectory());
+  try {
+    const input = search.element.querySelector("input[role='searchbox']");
+    const highlights = query => {
+      input.value = query;
+      input.dispatchEvent({type:"input"});
+      const row = search.element.querySelector("[data-session-id='one']");
+      assert.equal(row.textContent, title);
+      return Array.from(row.querySelectorAll("mark"), mark => mark.textContent);
+    };
+    assert.deepEqual(highlights("i"), ["İİ","İ"]);
+    assert.deepEqual(highlights("i i"), ["İİ","İ"]);
+    assert.deepEqual(highlights("İ"), ["İİ","İ"]);
+    assert.deepEqual(highlights("🦊"), ["🦊","🦊"]);
+    assert.deepEqual(highlights("ana"), ["aNaNaNa"]);
+    assert.deepEqual(highlights("blue"), ["BLUEblue"]);
+    assert.deepEqual(highlights("bnn"), []);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
 test("history keeps the strongest phrase in view and scans secrets before shortening a preview", () => {
   const {doc, win} = createFakeEnv();
   const previous = globalThis.window;
@@ -1754,25 +1784,26 @@ test("history keeps the strongest phrase in view and scans secrets before shorte
   const search = createHistorySearch(doc, {
     store: createStore({sessions: []}),
     searchConversations: async () => ({entries:[],next:null}),
-    mux: { subscribe(_path, _input, handlers) {
+    mux: { subscribe(_path, input, handlers) {
+      assert.equal(input.query, '"blu" lue sky SKY');
       handlers.onItem({type:"matches", matches, labels:{
-        0:{title:"Blue sky over BLUE",archived:false}, 1:{title:"İ blue sky",archived:false},
+        0:{title:"Blue sky over BLUEblue",archived:false}, 1:{title:"İ 🦊 Blue SKY",archived:false},
       }});
       handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
       return () => {};
     }},
   }, () => {}, historyDirectory());
   try {
-    search.element.querySelector("input[role='searchbox']").value = '"blue" sky';
+    search.element.querySelector("input[role='searchbox']").value = '"blu" lue sky SKY';
     search.element.querySelector("form").dispatchEvent({type:"submit"});
     const [plain, masked] = search.element.querySelector("[data-history='messages']").children;
     const marks = el => Array.from(el.querySelectorAll("mark"), m => m.textContent);
     const excerpt = plain.querySelector("p");
     assert.equal(excerpt.textContent, "…" + context + "blue - sky in view");
     assert.deepEqual(marks(excerpt), ["blue","sky"]);
-    assert.deepEqual(marks(plain.querySelector("button")), ["Blue","sky","BLUE"]);
-    assert.equal(masked.querySelector("button").textContent, "İ blue sky");
-    assert.deepEqual(marks(masked.querySelector("button")), ["blue","sky"]);
+    assert.deepEqual(marks(plain.querySelector("button")), ["Blue","sky","BLUEblue"]);
+    assert.equal(masked.querySelector("button").textContent, "İ 🦊 Blue SKY");
+    assert.deepEqual(marks(masked.querySelector("button")), ["Blue","SKY"]);
     const redacted = masked.querySelector("p");
     assert.ok(redacted.querySelector(".rsi-mask-toggle"));
     assert.ok(!redacted.textContent.includes("q".repeat(9)));
