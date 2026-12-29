@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   isSidebarBrowserEnabled,
+  MAX_BROWSER_URL_LENGTH,
   parseBrowserAddress,
   SIDEBAR_BROWSER_SHORTCUT_DEFAULTS,
   writeWebSidebarBrowserEnabled,
@@ -161,6 +162,20 @@ test("browser checkpoints retain only the latest 24 saved addresses, in tab orde
   assert.equal(writes,1);
   storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify(tabs.map(tab => tab.target.url)));
   assert.deepEqual(loadBrowserCheckpoints(undefined, storage), latest);
+});
+
+test("browser checkpoints fit every escaped address and ignore oversized records intact", () => {
+  const storage = memoryStorage();
+  const url = "https://example.com/#".padEnd(MAX_BROWSER_URL_LENGTH, "\\");
+  const {target} = parseBrowserAddress(url);
+  const tabs = Array.from({length:MAX_BROWSER_CHECKPOINTS}, (_, i) => ({id:String(i), target}));
+  saveBrowserCheckpoints([], tabs, storage);
+  assert.deepEqual(loadBrowserCheckpoints(undefined, storage), tabs.map(tab => tab.target));
+
+  const oversized = JSON.stringify(["x".repeat(100 * 1024), target.url]);
+  storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, oversized);
+  assert.deepEqual(loadBrowserCheckpoints(undefined, storage), []);
+  assert.equal(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY), oversized);
 });
 
 test("blocked Web storage leaves the optional browser usable without persistence", () => {

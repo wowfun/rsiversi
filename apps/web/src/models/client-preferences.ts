@@ -70,16 +70,13 @@ export function readWorkspaceViewOptions(doc?: Document): WorkspaceViewOptions {
   try {
     const storage = doc?.defaultView?.localStorage ?? globalThis.localStorage;
     const raw = storage?.getItem(workspaceViewKey);
-    if (!raw) return { ...defaultWorkspaceView };
-    const parsed = JSON.parse(raw) as Partial<WorkspaceViewOptions>;
-    const groupBy: WorkspaceGroupBy =
-      parsed.groupBy === "flat" || parsed.groupBy === "workspace-tree" || parsed.groupBy === "workspace"
-        ? parsed.groupBy
-        : "workspace";
-    const orderBy: WorkspaceOrderBy = parsed.orderBy === "manual" ? "manual" : "updated";
-    const archivedFilter: WorkspaceArchivedFilter =
-      parsed.archivedFilter === "show" || parsed.archivedFilter === "only" ? parsed.archivedFilter : "default";
-    return { groupBy, orderBy, archivedFilter };
+    if (!raw || raw.length > 128) return { ...defaultWorkspaceView };
+    const {groupBy, orderBy, archivedFilter} = JSON.parse(raw) as Partial<WorkspaceViewOptions>;
+    return {
+      groupBy: groupBy === "flat" || groupBy === "workspace-tree" ? groupBy : defaultWorkspaceView.groupBy,
+      orderBy: orderBy === "manual" ? orderBy : defaultWorkspaceView.orderBy,
+      archivedFilter: archivedFilter === "show" || archivedFilter === "only" ? archivedFilter : defaultWorkspaceView.archivedFilter,
+    };
   } catch {
     return { ...defaultWorkspaceView };
   }

@@ -144,13 +144,17 @@ Device layout and Files search choices live in browser-local
   via `removeItem` when restored to defaults. The [shared conversation
   order](../../../crates/rsi/navigation/README.md) stays on the Host.
   The browser saves only the view choice and discards the in-memory
-  positions when returning to Last updated.
+  positions when returning to Last updated. The three choices fit within
+  128 characters of compact JSON. A longer value uses the defaults without
+  parsing or rewriting it.
 - `rsi.web.sidebarBrowserEnabled` stores only explicit Web opt-out (`0`).
   Returning to the default removes that key. Only enabled profiles
   read `rsi.sidebarBrowser.tabs.v1`, an ordered list of up to 24 address
-  strings. Restoring checks each address against the current application
-  origin, derives its tab label from the hostname and assigns a fresh
-  window-local tab ID.
+  strings. Ignore the whole value before parsing if it exceeds the space
+  for 24 fully escaped [guest addresses](../../desktop/README.md) and
+  their JSON delimiters. Restoring checks each address against the current
+  application origin, derives its tab label from the hostname and assigns
+  a fresh window-local tab ID.
   The dock updates saved addresses once per navigation or close operation,
   including a batch that removes restored tabs before they load. Closing
   the last saved tab clears the list. Reload, explicit restore, sandbox changes,

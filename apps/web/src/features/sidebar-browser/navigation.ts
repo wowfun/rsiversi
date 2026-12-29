@@ -1,9 +1,11 @@
 /** Application-known iframe navigation state machine and restart checkpoints. */
 import type { BrowserDockTab, BrowserTarget } from "../../kernel/dockkit.ts";
-import { parseBrowserAddress } from "./url.ts";
+import { MAX_BROWSER_URL_LENGTH, parseBrowserAddress } from "./url.ts";
 
 export const MAX_BROWSER_HISTORY = 100;
 export const MAX_BROWSER_CHECKPOINTS = 24;
+// ASCII addresses can double under JSON escaping. Include quotes, commas and brackets.
+const MAX_CHECKPOINT_CHARS = MAX_BROWSER_CHECKPOINTS * (2 * MAX_BROWSER_URL_LENGTH + 3) + 1;
 export const BROWSER_CHECKPOINT_STORAGE_KEY = "rsi.sidebarBrowser.tabs.v1";
 
 export class BrowserNavigation {
@@ -58,7 +60,7 @@ export function loadBrowserCheckpoints(
   try {
     if (storage === undefined) storage = globalThis.localStorage;
     const raw = storage?.getItem(BROWSER_CHECKPOINT_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw || raw.length > MAX_CHECKPOINT_CHARS) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     const valid: BrowserTarget[] = [];

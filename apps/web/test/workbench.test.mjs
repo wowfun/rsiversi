@@ -23,7 +23,7 @@ import {
 } from "../src/kernel/mux-client.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import { defaultAppearance, fontFamilies } from "../src/kernel/theme.ts";
-import { clientPreferences } from "../src/models/client-preferences.ts";
+import { clientPreferences, readWorkspaceViewOptions, saveWorkspaceViewOptions } from "../src/models/client-preferences.ts";
 import { MAXIMUM_DIFF_LINE_BYTES, StreamingDiffParser } from "../src/models/review-diff.ts";
 import {
   SESSION_API,
@@ -343,6 +343,22 @@ test("Team mode follows the shared projection stream, ignores fact-only updates 
   assert.equal(observed.team.getSnapshot(),null);
   assert.equal(subscriptions,1);
   observed.dispose();
+});
+
+test("workspace view preserves all three choices and ignores oversized records intact", () => {
+  const storage = new Map();
+  const doc = {defaultView:{localStorage:{
+    getItem: key => storage.get(key),
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
+  }}};
+  const view = {groupBy:"workspace-tree", orderBy:"updated", archivedFilter:"default"};
+  saveWorkspaceViewOptions(doc, view);
+  assert.deepEqual(readWorkspaceViewOptions(doc), view);
+  const oversized = JSON.stringify({...view,extra:"x".repeat(128)});
+  storage.set("rsi.workspace.view", oversized);
+  assert.deepEqual(readWorkspaceViewOptions(doc), {groupBy:"workspace",orderBy:"updated",archivedFilter:"default"});
+  assert.equal(storage.get("rsi.workspace.view"), oversized);
 });
 
 test("rapid composer preference edits use the preceding accepted revision", async () => {
