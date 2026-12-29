@@ -36,20 +36,23 @@ pub struct SettingsMetadata {
 impl SettingsMetadata {
     /// Checks declaration shape and retained wire bounds before registration or client exposure.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if !self.schema.is_object() && !self.schema.is_boolean()
-            || self.description.len() > 4096
-            || self.sensitive_fields.len() > 64
+            || rsi_counters::observe!(Budgets, self.description.len() > 4096)
+            || rsi_counters::observe!(Budgets, self.sensitive_fields.len() > 64)
             || self.sensitive_fields.iter().any(|path| {
-                path.len() > 32
-                    || path
-                        .iter()
-                        .any(|part| part.len() > 256 || part.chars().any(char::is_control))
+                rsi_counters::observe!(Budgets, path.len() > 32)
+                    || path.iter().any(|part| {
+                        rsi_counters::observe!(Budgets, part.len() > 256)
+                            || part.chars().any(char::is_control)
+                    })
             })
         {
             return Err(SettingsError::InvalidInput(
                 "invalid Settings metadata".into(),
             ));
         }
+        rsi_counters::observe!(Budgets);
         rsi_api_protocol::measure_json(self, MAXIMUM_SETTINGS_METADATA_BYTES)
             .map(|_| ())
             .map_err(|_| {
@@ -71,7 +74,8 @@ impl SettingsPage {
     /// Checks response progress against the original bounded request.
     pub fn validate(&self, after: Option<&str>, limit: usize) -> Result<()> {
         validate_settings_page(after, limit)?;
-        if self.namespaces.len() > limit
+        rsi_counters::observe!(Verification);
+        if rsi_counters::observe!(Budgets, self.namespaces.len() > limit)
             || self.namespaces.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .namespaces
@@ -114,7 +118,7 @@ impl SettingsDescription {
     /// Validates an exact returned description at the client boundary.
     pub fn validate(&self, namespace: &str) -> Result<()> {
         validate_namespace(namespace)?;
-        if self.namespace != namespace {
+        if rsi_counters::observe!(Verification, self.namespace != namespace) {
             return Err(SettingsError::InvalidInput(
                 "Settings description namespace mismatch".into(),
             ));
@@ -141,7 +145,7 @@ impl SettingsDescription {
 
 /// Validates a lexical discovery request before retaining names or issuing I/O.
 pub fn validate_settings_page(after: Option<&str>, limit: usize) -> Result<()> {
-    if !(1..=MAXIMUM_SETTINGS_PAGE).contains(&limit) {
+    if rsi_counters::observe!(Budgets, !(1..=MAXIMUM_SETTINGS_PAGE).contains(&limit)) {
         return Err(SettingsError::InvalidInput(
             "invalid Settings discovery page limit".into(),
         ));

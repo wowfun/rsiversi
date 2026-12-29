@@ -5142,6 +5142,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "hex",
+ "rsi-counters",
  "rsi-meta",
  "rsi-settings-protocol",
  "serde_json",
@@ -5167,6 +5168,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "libc",
+ "rsi-counters",
  "rsi-files-native-fs",
  "rsi-meta",
  "rsi-settings-protocol",

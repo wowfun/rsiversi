@@ -5,6 +5,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 use async_trait::async_trait;
+use rsi_counters::observe;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 #[cfg(any(unix, windows))]
 use rsi_settings_protocol::SettingsFile;
@@ -49,6 +50,7 @@ impl LocalSettingsConfig {
                 "local Settings path must be absolute".into(),
             ));
         }
+        observe!(Budgets);
         if self.maximum_document_bytes == 0
             || self.maximum_document_bytes > DEFAULT_MAXIMUM_DOCUMENT_BYTES
         {
@@ -101,7 +103,7 @@ impl LocalProvider {
     }
 
     async fn read(&self, initial: bool) -> Result<SettingsDocument> {
-        let mut gate = self.gate.clone().lock_owned().await;
+        let mut gate = observe!(Locking, self.gate.clone().lock_owned().await);
         if let Some(document) = gate.initial.take()
             && initial
         {
@@ -156,7 +158,7 @@ impl SettingsProvider for LocalProvider {
         validate_namespace(namespace)?;
         let config = self.config.clone();
         let namespace = namespace.to_owned();
-        let mut gate = self.gate.clone().lock_owned().await;
+        let mut gate = observe!(Locking, self.gate.clone().lock_owned().await);
         tokio::task::spawn_blocking(move || {
             gate.initial.take();
             writer::commit(
@@ -205,6 +207,8 @@ pub struct LocalSettingsFactory;
 #[async_trait]
 impl PluginFactory for LocalSettingsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        observe!(Verification);
+        observe!(Serialization);
         let config: LocalSettingsConfig = LocalSettingsConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         config.validate().map_err(|error| match error {
@@ -255,6 +259,8 @@ fn decode_document(
         }
         Err(error) => return Err(SettingsError::Io(error.to_string())),
     };
+    observe!(Verification);
+    observe!(Serialization);
     let document: SettingsDocument = serde_json::from_slice(&bytes)
         .map_err(|error| SettingsError::Corrupt(error.to_string()))?;
     validate_document(&document)?;
@@ -297,7 +303,7 @@ fn read_file_bounded(file: File, maximum_bytes: usize) -> std::io::Result<Vec<u8
             "Settings document must be a regular file",
         ));
     }
-    if metadata.len() > maximum_bytes as u64 {
+    if observe!(Budgets, metadata.len() > maximum_bytes as u64) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("document exceeds {maximum_bytes} bytes"),
@@ -306,7 +312,7 @@ fn read_file_bounded(file: File, maximum_bytes: usize) -> std::io::Result<Vec<u8
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).expect("bounded file size"));
     file.take(maximum_bytes as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > maximum_bytes {
+    if observe!(Budgets, bytes.len() > maximum_bytes) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("document exceeds {maximum_bytes} bytes"),
@@ -321,7 +327,9 @@ fn encode_document(
     maximum: usize,
 ) -> Result<Vec<u8>> {
     bytes.clear();
+    observe!(Budgets);
     let mut output = DocumentBuffer { bytes, maximum };
+    observe!(Serialization);
     serde_json::to_writer_pretty(&mut output, document)
         .map_err(|_| SettingsError::InvalidInput(format!("document exceeds {maximum} bytes")))?;
     Ok(output.bytes)

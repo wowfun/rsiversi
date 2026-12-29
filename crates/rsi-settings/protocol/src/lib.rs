@@ -273,6 +273,7 @@ impl SettingsScopeId {
     /// Validates an external registration identity.
     pub fn parse(value: impl AsRef<str>) -> Result<Self> {
         let value = value.as_ref();
+        rsi_counters::observe!(Verification);
         if value.len() != 32
             || !value
                 .bytes()
@@ -472,8 +473,9 @@ pub fn validate_document(document: &SettingsDocument) -> Result<()> {
 
 /// Validates one exact Settings namespace.
 pub fn validate_namespace(namespace: &str) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if namespace.is_empty()
-        || namespace.len() > MAXIMUM_SETTINGS_NAMESPACE_BYTES
+        || rsi_counters::observe!(Budgets, namespace.len() > MAXIMUM_SETTINGS_NAMESPACE_BYTES)
         || !namespace
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
@@ -487,6 +489,7 @@ pub fn validate_namespace(namespace: &str) -> Result<()> {
 
 /// Validates and returns the encoded size of one raw section.
 pub fn validate_section(value: &impl Serialize) -> Result<usize> {
+    rsi_counters::observe!(Budgets);
     rsi_api_protocol::measure_json(value, MAXIMUM_SETTINGS_SECTION_BYTES).map_err(|_| {
         SettingsError::InvalidInput(format!(
             "settings section cannot encode within {MAXIMUM_SETTINGS_SECTION_BYTES} bytes"

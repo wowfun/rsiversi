@@ -10,6 +10,7 @@ mod recovery_tests;
 mod retirement_tests;
 
 use async_trait::async_trait;
+use rsi_counters::{Mutex, observe};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
     Result, Settings, SettingsAccess, SettingsAccessContract, SettingsContract,
@@ -20,7 +21,7 @@ use rsi_settings_protocol::{
 };
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use tokio::sync::Mutex as AsyncMutex;
 
 #[derive(Clone, Debug)]
@@ -135,7 +136,7 @@ async fn reconcile(
         if let Some(entry) = inner
             .namespaces
             .get_mut(namespace)
-            .filter(|entry| entry.registration == registration)
+            .filter(|entry| observe!(Verification, entry.registration == registration))
         {
             entry.resolved = resolved;
             entry.revision = revision;
@@ -156,6 +157,7 @@ fn require_reconciled(inner: &ServiceInner, namespace: &str) -> Result<()> {
 }
 
 fn public_entry<'a>(state: &'a ServiceInner, namespace: &str) -> Result<&'a NamespaceState> {
+    observe!(Verification);
     let entry = state.namespaces.get(namespace);
     if entry.is_some_and(|current| current.private) {
         return Err(SettingsError::UnknownNamespace(namespace.into()));
@@ -405,7 +407,7 @@ impl Service {
         };
         match snapshot() {
             Err(SettingsError::RecoveryRequired(_)) => {
-                let _write = self.state.write_lock.lock().await;
+                let _write = observe!(Locking, self.state.write_lock.lock().await);
                 reconcile(&self.state, self.provider.as_ref(), namespace).await?;
                 snapshot()
             }
@@ -424,12 +426,15 @@ impl Service {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        observe!(Verification);
         let entry = state
             .namespaces
             .get(namespace)
             .filter(|entry| !entry.retiring && (allow_private || !entry.private))
             .ok_or_else(|| SettingsError::UnknownNamespace(namespace.into()))?;
-        if expected.is_some_and(|version| version.scope_id != entry.scope_id) {
+        if expected
+            .is_some_and(|version| observe!(Verification, version.scope_id != entry.scope_id))
+        {
             return Err(SettingsError::StaleRegistration(namespace.into()));
         }
         Ok(Scope {
@@ -491,7 +496,7 @@ impl Service {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         check_namespace_vacant(&state, &namespace)?;
-        if state.raw.get(&namespace) != raw.as_ref() {
+        if observe!(Verification, state.raw.get(&namespace) != raw.as_ref()) {
             return Err(SettingsError::StaleRegistration(namespace));
         }
         self.publish_registration(namespace, Arc::new(spec), resolved, private, state)
@@ -514,7 +519,7 @@ impl Service {
         getrandom::fill(&mut entropy).map_err(|error| {
             SettingsError::Io(format!("settings registration entropy: {error}"))
         })?;
-        let scope_id = SettingsScopeId::parse(hex::encode(entropy))?;
+        let scope_id = SettingsScopeId::parse(observe!(Encoding, hex::encode(entropy)))?;
         state.namespaces.insert(
             namespace.clone(),
             NamespaceState {
@@ -549,7 +554,7 @@ impl Service {
                 if let Some(entry) = inner
                     .namespaces
                     .get_mut(&namespace)
-                    .filter(|entry| entry.registration == registration)
+                    .filter(|entry| observe!(Verification, entry.registration == registration))
                 {
                     if entry.writing {
                         entry.retiring = true;
@@ -570,7 +575,7 @@ impl Service {
 
 fn check_namespace_vacant(state: &ServiceInner, namespace: &str) -> Result<()> {
     require_reconciled(state, namespace)?;
-    if state.namespaces.contains_key(namespace) {
+    if observe!(Verification, state.namespaces.contains_key(namespace)) {
         Err(SettingsError::DuplicateNamespace(namespace.to_owned()))
     } else {
         Ok(())
@@ -669,7 +674,7 @@ async fn reconcile_pending(
         .pending
         .contains_key(namespace);
     if pending {
-        let _write = state.write_lock.lock().await;
+        let _write = observe!(Locking, state.write_lock.lock().await);
         reconcile(state, provider, namespace).await?;
     }
     Ok(())
@@ -688,14 +693,14 @@ impl Scope {
             .state
             .upgrade()
             .ok_or_else(|| SettingsError::StaleRegistration(self.namespace.clone()))?;
-        let write_guard = Arc::clone(&state.write_lock).lock_owned().await;
+        let write_guard = observe!(Locking, Arc::clone(&state.write_lock).lock_owned().await);
         let (raw, spec) = {
             let inner = state
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = active_entry(&inner, &self.namespace, self.registration)?;
-            if entry.revision != expected_revision {
+            if observe!(Verification, entry.revision != expected_revision) {
                 return Err(SettingsError::Conflict {
                     expected: expected_revision,
                     actual: entry.revision,
@@ -788,6 +793,7 @@ fn active_entry<'a>(
     registration: u64,
 ) -> Result<&'a NamespaceState> {
     require_reconciled(inner, namespace)?;
+    observe!(Verification);
     inner
         .namespaces
         .get(namespace)
@@ -801,6 +807,7 @@ fn active_entry_mut<'a>(
     registration: u64,
 ) -> Result<&'a mut NamespaceState> {
     require_reconciled(inner, namespace)?;
+    observe!(Verification);
     inner
         .namespaces
         .get_mut(namespace)
@@ -810,7 +817,7 @@ fn active_entry_mut<'a>(
 
 fn resolve(spec: &Declaration, user: Option<&SettingsSection>) -> Result<SettingsSection> {
     let resolved = spec.defaults.overlay(spec.base.as_ref(), user)?;
-    spec.validator.validate(&resolved)?;
+    observe!(Verification, spec.validator.validate(&resolved))?;
     Ok(resolved)
 }
 

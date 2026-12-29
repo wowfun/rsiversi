@@ -1,6 +1,7 @@
 //! Keep the writer lock, staging and publication on one retained directory.
 
 use super::{DocumentState, LocalSettingsConfig, decode_document, encode_document};
+use rsi_counters::observe;
 use rsi_files_native_fs as native;
 use rsi_settings_protocol::{Result, SettingsError, SettingsSection};
 use std::fs::File;
@@ -14,7 +15,7 @@ const LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
 static NEXT_TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn create_empty(config: &LocalSettingsConfig) -> Result<()> {
-    if config.maximum_document_bytes < 2 {
+    if observe!(Budgets, config.maximum_document_bytes < 2) {
         return Err(SettingsError::InvalidInput(
             "Settings document cannot fit an empty object".into(),
         ));
@@ -40,7 +41,7 @@ pub(super) fn commit(
     #[cfg(unix)]
     let file = super::open_document(&config.path);
     let (mut document, bytes) = decode_document(file, config.maximum_document_bytes)?;
-    if document.get(&namespace) != expected {
+    if observe!(Verification, document.get(&namespace) != expected) {
         return Err(SettingsError::ConcurrentDocumentChange);
     }
     match replacement {
@@ -90,8 +91,12 @@ impl DocumentState {
             None => false,
             Some(directory) => {
                 let opened = directory.dir_metadata().map_err(io_error)?;
-                std::fs::metadata(parent)
-                    .is_ok_and(|named| named.dev() == opened.dev() && named.ino() == opened.ino())
+                std::fs::metadata(parent).is_ok_and(|named| {
+                    observe!(
+                        Verification,
+                        named.dev() == opened.dev() && named.ino() == opened.ino()
+                    )
+                })
             }
         };
         if !retained {
@@ -163,7 +168,10 @@ impl<'a> Writer<'a> {
                 })?;
             let named = fs::symlink_metadata(parent.join(lock_name)).map_err(io_error)?;
             let opened = file.metadata().map_err(io_error)?;
-            if named.dev() != opened.dev() || named.ino() != opened.ino() {
+            if observe!(
+                Verification,
+                named.dev() != opened.dev() || named.ino() != opened.ino()
+            ) {
                 return Err(SettingsError::InvalidInput(
                     "Settings writer lock must be the named regular file".into(),
                 ));
@@ -175,7 +183,7 @@ impl<'a> Writer<'a> {
             (file, directory)
         };
         for _ in 0..LOCK_ATTEMPTS {
-            match file.try_lock() {
+            match observe!(Locking, file.try_lock()) {
                 Ok(()) => {
                     return Ok(Self {
                         file,
