@@ -46,11 +46,9 @@ pub(super) fn unwatch<S: Eq + Hash>(
 
 enum Reconcile {
     Done,
-    Activate(ResolvedBindings),
-    Pending(PendingReport),
-    Prepare,
+    Activate(Result<generation_activation::Loading>),
+    Prepare { replacing: bool },
     Promote,
-    ReplaceBindings,
     Reconfigure,
 }
 
@@ -87,21 +85,21 @@ impl Runtime {
 
     async fn reconcile_fiber_inner(&self, fiber: &Arc<Fiber>) {
         loop {
-            let operation = match self.next_reconciliation(fiber) {
+            let action = self.next_reconciliation(fiber);
+            let operation = match action {
                 Reconcile::Done => return,
-                Reconcile::Pending(reasons) => {
-                    return fiber.set_state(FiberState::Pending(reasons));
-                }
-                Reconcile::Activate(bindings) => {
-                    return self.activate_generation(fiber, bindings).await;
+                Reconcile::Activate(loading) => {
+                    let Err(error) = self.activate_generation(fiber, loading).await else {
+                        return;
+                    };
+                    return self.rollback_activation(fiber, error).await;
                 }
                 Reconcile::Promote => {
                     self.promote_replacement_attempt(fiber);
                     continue;
                 }
                 Reconcile::Reconfigure => "reconfiguration",
-                action @ (Reconcile::Prepare | Reconcile::ReplaceBindings) => {
-                    let replacing = matches!(action, Reconcile::ReplaceBindings);
+                Reconcile::Prepare { replacing } => {
                     match self.refresh_consumed_attempt(fiber).await {
                         Ok(false) => return,
                         Ok(true) if !replacing => continue,
@@ -131,7 +129,7 @@ impl Runtime {
 
     fn next_reconciliation(&self, fiber: &Fiber) -> Reconcile {
         let state = self.inner.state.lock().expect("runtime state poisoned");
-        let data = fiber.data.lock().expect("fiber state poisoned");
+        let mut data = fiber.data.lock().expect("fiber state poisoned");
         if fiber.disposal_started() {
             return Reconcile::Done;
         }
@@ -146,7 +144,7 @@ impl Runtime {
             ) {
                 Reconcile::Done
             } else {
-                Reconcile::ReplaceBindings
+                Reconcile::Prepare { replacing: true }
             };
         }
         if data.replacement.is_some() {
@@ -158,17 +156,8 @@ impl Runtime {
             .as_ref()
             .expect("registered Fiber retains its prepared attempt");
         if attempt.consumed {
-            return Reconcile::Prepare;
+            return Reconcile::Prepare { replacing: false };
         }
-        self.resolve_bindings(&state, fiber, attempt)
-    }
-
-    fn resolve_bindings(
-        &self,
-        state: &RuntimeState,
-        fiber: &Fiber,
-        attempt: &PreparedAttempt,
-    ) -> Reconcile {
         let mut pending = PendingReportBuilder::new(&self.inner.limits.payloads);
         let mut bindings = BTreeMap::new();
         for requirement in &attempt.requirements {
@@ -224,13 +213,10 @@ impl Runtime {
             local_bindings.insert(requirement.contract, Arc::clone(&entry.binding));
         }
         if pending.total_reasons() != 0 {
-            return Reconcile::Pending(pending.finish());
+            fiber.set_state_locked(&mut data, FiberState::Pending(pending.finish()));
+            return Reconcile::Done;
         }
-        Reconcile::Activate(ResolvedBindings {
-            attempt: AttemptStamp::from(attempt),
-            bindings,
-            local_bindings,
-        })
+        Reconcile::Activate(self.install_loading(fiber, state, data, bindings, local_bindings))
     }
 
     pub(super) fn replace_dependent_requirements(

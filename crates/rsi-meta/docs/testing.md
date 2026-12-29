@@ -54,10 +54,12 @@ Evidence covers:
 - activation future construction, polling, normal and cancellation-time future
   destruction, and recursive panic-payload destruction all remaining inside one
   private driver while setup authority stays live;
-- Pending on missing actual supply without calling activation;
+- Pending for the resolved attempt on missing actual supply, without
+  reopening the Fiber state or calling activation;
 - Active supply appearance causing one activation;
 - stale desired revision or changed `SupplyId` fencing a blocked Loading
-  attempt; resolve-to-Loading reconfiguration or disposal fencing installation;
+  attempt, resolution and Loading installation sharing one registry and
+  Fiber acquisition, prior reconfiguration or disposal fencing installation,
   joining rollback, rerunning preparation, and activating only the new plan;
 - preparation error or panic retaining no Context, effects, listeners, supply,
   attempt, or topology resource;

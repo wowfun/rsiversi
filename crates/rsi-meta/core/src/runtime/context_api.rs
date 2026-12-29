@@ -726,11 +726,14 @@ impl Fiber {
 
     pub(super) fn set_state(&self, state: FiberState) {
         let mut data = self.data.lock().expect("fiber state poisoned");
-        if data.state == state {
-            return;
+        self.set_state_locked(&mut data, state);
+    }
+
+    pub(super) fn set_state_locked(&self, data: &mut FiberData, state: FiberState) {
+        if data.state != state {
+            data.state = state;
+            self.publish_snapshot(data);
         }
-        data.state = state;
-        self.publish_snapshot(&data);
     }
 
     pub(super) fn publish_snapshot(&self, data: &FiberData) {

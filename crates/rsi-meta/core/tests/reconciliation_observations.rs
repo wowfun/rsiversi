@@ -17,8 +17,17 @@ struct Empty(OnceLock<Context>);
 
 #[async_trait]
 impl PluginFactory for Empty {
-    fn prepare(&self, _: &Value) -> Result<PreparedActivation> {
-        Ok(PreparedActivation::unchanged())
+    fn prepare(&self, config: &Value) -> Result<PreparedActivation> {
+        let prepared = PreparedActivation::unchanged();
+        Ok(if let Some(key) = config.as_str() {
+            prepared.requiring(rsi_meta::Requirement::new(
+                key,
+                "contract",
+                rsi_meta::ContractVersion(1),
+            ))
+        } else {
+            prepared
+        })
     }
 
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
@@ -66,6 +75,21 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         "only a pending activation needs to reacquire its slot"
     );
     assert!(deferred.dispose().await.is_clean());
+    let prepared = runtime
+        .prepare(
+            resolver::resolved(Arc::new(Empty::default())),
+            Value::from("missing"),
+        )
+        .unwrap();
+    rsi_counters::snapshot(true);
+    let waiting = root.apply_prepared(prepared).await.unwrap();
+    let waiting_locks = rsi_counters::snapshot(true)[Category::Locking as usize];
+    assert!(matches!(waiting.snapshot().state, FiberState::Pending(_)));
+    assert!(waiting.dispose().await.is_clean());
+    assert!(
+        waiting_locks <= 5,
+        "pending application took {waiting_locks} locks"
+    );
     let (root_admission, child_admission) = apply_child(&runtime).await;
     let batch = (0..COUNT)
         .map(|_| {
@@ -102,11 +126,11 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         "the parent guard replaces the root allocation guard"
     );
     assert!(
-        replacement_locks <= 27,
-        "replacement took {replacement_locks} locks"
+        replacement_locks <= 25,
+        "replacement took {replacement_locks} locks, initial application {fresh_locks}"
     );
     assert!(
-        fresh_locks <= 10,
+        fresh_locks <= 8,
         "initial application took {fresh_locks} locks"
     );
 }

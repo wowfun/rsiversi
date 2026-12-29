@@ -221,43 +221,6 @@ impl RetainedConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct AttemptStamp {
-    id: u64,
-    desired_revision: u64,
-    consumed: bool,
-}
-
-impl AttemptStamp {
-    fn permits_loading_install(
-        self,
-        current: Option<Self>,
-        target_revision: u64,
-        disposal_requested: bool,
-    ) -> bool {
-        !disposal_requested
-            && !self.consumed
-            && current == Some(self)
-            && target_revision == self.desired_revision
-    }
-}
-
-impl From<&PreparedAttempt> for AttemptStamp {
-    fn from(attempt: &PreparedAttempt) -> Self {
-        Self {
-            id: attempt.id,
-            desired_revision: attempt.desired_revision,
-            consumed: attempt.consumed,
-        }
-    }
-}
-
-struct ResolvedBindings {
-    attempt: AttemptStamp,
-    bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
-    local_bindings: BTreeMap<TypeId, Arc<LocalBinding>>,
-}
-
 struct GenerationData {
     attempt_id: u64,
     bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,

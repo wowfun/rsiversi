@@ -196,12 +196,6 @@ impl Drop for PendingApplyOwnership {
 }
 
 impl Runtime {
-    pub(super) fn retry_reconciliation(&self, id: FiberId) {
-        let mut state = self.inner.state.lock().expect("runtime state poisoned");
-        // Called by the current transition before it has installed Loading.
-        state.reconciliations.enqueue(id);
-    }
-
     pub(super) fn request_disposal(&self, fiber: &Arc<Fiber>) {
         if !fiber.disposal_started() {
             self.request_disposals(std::slice::from_ref(fiber));

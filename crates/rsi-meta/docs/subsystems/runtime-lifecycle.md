@@ -95,25 +95,25 @@ current Fiber as origin and no parent, and exposes it through
 `ActivationPlan::lineage_call_id`. Exhaustion fails closed before `activate` is
 called. A prepared activation is single-use. A desired-revision or
 binding-identity change fences a stale Loading attempt, rolls it back, and
-starts the next attempt with fresh preparation. Exact injected bindings are
-revalidated under the registry lock both when Loading ownership is installed
-and at final publication, so a withdrawal cannot fit between snapshot
-resolution and cancellation-token installation. Loading installation also
-requires the exact resolved attempt and desired revision to remain current and
-rejects a concurrently requested disposal. Reconfiguration and disposal use the
-same registry-to-Fiber lock order for replacement or cancellation, so neither
-can miss the installation boundary. Admission of disposal also ends eligibility
-for reconfiguration. A later request returns `FiberDisposed` without starting
-preparation or scheduling a worker. Dropping an unacknowledged apply requests
-the same disposal and cancels the generation's current activation. Successful activation commits
-its setup transaction and becomes `Active`; commit retains effects but is not a
-separate registry-publication operation.
+starts the next attempt with fresh preparation. Under one registry and Fiber
+guard, the Runtime resolves the current prepared attempt. Missing providers
+yield a `Pending` report for that attempt. When all providers are present,
+the Runtime consumes the attempt and installs the `Loading` generation
+and its cancellation token before releasing either guard. Plugin code runs
+outside the guards. Publication checks the attempt, revision and exact
+providers again after activation.
 
-One private generation-activation owner contains the exact resolved-attempt
-Loading install, generation-root setup transaction, rollback, and final
-registry publication as one lifecycle operation. Its reconciliation-facing
-interface accepts the Fiber plus the exact resolved binding proof; callers do
-not reproduce any publication fence. A narrower activation driver contains
+Reconfiguration and disposal use the same registry-to-Fiber lock order. A
+previously admitted disposal blocks installation and reconfiguration. A
+later request returns `FiberDisposed` without starting preparation or
+scheduling a worker. Dropping an unacknowledged apply requests the same
+disposal and cancels the generation's current activation. Successful
+activation commits its setup transaction and becomes `Active` in one
+registry publication.
+
+The generation owner installs the root setup transaction, transfers the
+activation inputs out of the registry and owns rollback and final
+publication. A narrower activation driver contains
 plugin future construction, polling, cancellation-time and normal future
 destruction, prepared-state destruction, and caught panic-payload destruction.
 The generation setup authority remains live through that teardown. No

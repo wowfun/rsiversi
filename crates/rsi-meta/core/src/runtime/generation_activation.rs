@@ -2,13 +2,100 @@
 
 use super::*;
 
+pub(super) struct Loading {
+    generation: FiberGeneration,
+    activation_lineage: CallId,
+    activation_cancellation: CancellationToken,
+    factory: RetainedFactory,
+    config: Arc<RetainedConfig>,
+    prepared_state: Option<crate::plugin::PreparedState>,
+    issuer: Arc<AdmissionLease>,
+    bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
+    local_bindings: BTreeMap<TypeId, Arc<LocalBinding>>,
+    transaction: EffectTxn,
+}
+
 impl Runtime {
-    pub(super) async fn activate_generation(&self, fiber: &Arc<Fiber>, resolved: ResolvedBindings) {
-        let maximum = self.inner.limits.payloads.maximum_diagnostic_bytes;
-        let error = match self.try_activate_generation(fiber, resolved).await {
-            Ok(()) => return,
-            Err(error) => diagnostics::bound_formatted(format_args!("{error}"), maximum),
+    // Reconciliation still holds both guards from resolving the attempt.
+    pub(super) fn install_loading(
+        &self,
+        fiber: &Fiber,
+        state: MutexGuard<'_, RuntimeState>,
+        mut data: MutexGuard<'_, FiberData>,
+        bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
+        local_bindings: BTreeMap<TypeId, Arc<LocalBinding>>,
+    ) -> Result<Loading> {
+        let owner = Owner {
+            fiber: fiber.id,
+            generation: self.next_generation_id()?,
         };
+        let activation_lineage = self.next_call_id()?;
+        let activation_cancellation = CancellationToken::new();
+        let target_revision = data.target_revision;
+        let prepared = data.attempt.as_mut().expect("resolved attempt");
+        debug_assert_eq!(prepared.desired_revision, target_revision);
+        debug_assert!(!prepared.consumed);
+        prepared.consumed = true;
+        let config = Arc::clone(&prepared.config);
+        let prepared_state = prepared.state.take();
+        let mut active = GenerationData {
+            attempt_id: prepared.id,
+            bindings,
+            local_bindings,
+            activation_cancellation: activation_cancellation.clone(),
+            retirement: None,
+            effects: BTreeMap::new(),
+            effect_budget: Arc::default(),
+            services: BTreeMap::new(),
+            local_services: BTreeMap::new(),
+            local_listeners: BTreeMap::new(),
+            children: Vec::new(),
+            retired_owned_report: CleanupReport::default(),
+            registration_closed: None,
+            cleanup_phase: None,
+            lease: Arc::new(AdmissionLease::default()),
+            published: false,
+            target_revision,
+        };
+        let issuer = Arc::clone(&active.lease);
+        let label = diagnostics::bound_owned(
+            "plugin activation root".to_owned(),
+            self.inner.limits.payloads.maximum_diagnostic_bytes,
+        );
+        let transaction = self
+            .begin_admission()
+            .and_then(|_admission| self.install_effect(owner, label, &mut active));
+        let factory = data
+            .factory
+            .as_ref()
+            .expect("registered Fiber retains its factory")
+            .clone();
+        let bindings = active.bindings.clone();
+        let local_bindings = active.local_bindings.clone();
+        data.generation = owner.generation;
+        data.state = FiberState::Loading;
+        data.active = Some(active);
+        fiber.publish_snapshot(&data);
+        // Even failed setup owns opaque state whose destructor can reenter.
+        drop(data);
+        drop(state);
+        Ok(Loading {
+            generation: owner.generation,
+            activation_lineage,
+            activation_cancellation,
+            factory,
+            config,
+            prepared_state,
+            issuer,
+            bindings,
+            local_bindings,
+            transaction: transaction?,
+        })
+    }
+
+    pub(super) async fn rollback_activation(&self, fiber: &Arc<Fiber>, error: MetaError) {
+        let maximum = self.inner.limits.payloads.maximum_diagnostic_bytes;
+        let error = diagnostics::bound_formatted(format_args!("{error}"), maximum);
         let cleanup = self.cleanup_generation(fiber).await;
         let message = if cleanup.is_clean() {
             error
@@ -24,112 +111,27 @@ impl Runtime {
         fiber.set_state(FiberState::Failed(message));
     }
 
-    #[allow(clippy::too_many_lines)] // The same attempt owns installation, callback and publication.
-    async fn try_activate_generation(
+    pub(super) async fn activate_generation(
         &self,
         fiber: &Arc<Fiber>,
-        resolved: ResolvedBindings,
+        loading: Result<Loading>,
     ) -> Result<()> {
-        let ResolvedBindings {
-            attempt: resolved_attempt,
+        let Loading {
+            generation,
+            activation_lineage,
+            activation_cancellation,
+            factory,
+            config,
+            prepared_state,
+            issuer,
             bindings,
             local_bindings,
-        } = resolved;
-        let generation = self.next_generation_id()?;
-        let activation_lineage = self.next_call_id()?;
-        let activation_cancellation = CancellationToken::new();
-        let resolved_bindings = bindings.clone();
-        let resolved_local_bindings = local_bindings.clone();
+            transaction: mut activation_transaction,
+        } = loading?;
         let owner = Owner {
             fiber: fiber.id,
             generation,
         };
-        let activation_label = diagnostics::bound_owned(
-            "plugin activation root".to_owned(),
-            self.inner.limits.payloads.maximum_diagnostic_bytes,
-        );
-        let installed = {
-            let state = self.inner.state.lock().expect("runtime state poisoned");
-            if Self::bindings_remain_active(&state, fiber, &bindings, &local_bindings) {
-                let mut data = fiber.data.lock().expect("fiber state poisoned");
-                let current_attempt = data.attempt.as_ref().map(AttemptStamp::from);
-                if resolved_attempt.permits_loading_install(
-                    current_attempt,
-                    data.target_revision,
-                    fiber.disposal_started(),
-                ) {
-                    let target_revision = data.target_revision;
-                    let prepared = data
-                        .attempt
-                        .as_mut()
-                        .expect("registered Fiber retains its prepared attempt");
-                    debug_assert_eq!(prepared.desired_revision, target_revision);
-                    debug_assert!(!prepared.consumed, "one attempt may activate only once");
-                    prepared.consumed = true;
-                    let attempt_id = prepared.id;
-                    let prepared_state = prepared.state.take();
-                    data.generation = generation;
-                    data.state = FiberState::Loading;
-                    let mut active = GenerationData {
-                        attempt_id,
-                        bindings,
-                        local_bindings,
-                        activation_cancellation: activation_cancellation.clone(),
-                        retirement: None,
-                        effects: BTreeMap::new(),
-                        effect_budget: Arc::default(),
-                        services: BTreeMap::new(),
-                        local_services: BTreeMap::new(),
-                        local_listeners: BTreeMap::new(),
-                        children: Vec::new(),
-                        retired_owned_report: CleanupReport::default(),
-                        registration_closed: None,
-                        cleanup_phase: None,
-                        lease: Arc::new(AdmissionLease::default()),
-                        published: false,
-                        target_revision,
-                    };
-                    let issuer = Arc::clone(&active.lease);
-                    let activation = self.begin_admission().and_then(|_admission| {
-                        self.install_effect(owner, activation_label, &mut active)
-                    });
-                    data.active = Some(active);
-                    fiber.publish_snapshot(&data);
-                    Some((
-                        data.factory
-                            .as_ref()
-                            .expect("registered Fiber retains its factory")
-                            .clone(),
-                        Arc::clone(
-                            &data
-                                .attempt
-                                .as_ref()
-                                .expect("registered Fiber retains its prepared attempt")
-                                .config,
-                        ),
-                        prepared_state,
-                        issuer,
-                        data.target_revision,
-                        activation,
-                    ))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        };
-        let Some((factory, config, prepared_state, issuer, target_revision, activation)) =
-            installed
-        else {
-            // A provider, attempt, desired revision, or disposal state changed
-            // after resolution but before Loading had a cancellation token to
-            // fence it. Coalesce a fresh pass explicitly; installation must
-            // never rely on notification timing alone.
-            self.retry_reconciliation(fiber.id);
-            return Ok(());
-        };
-        let mut activation_transaction = activation?;
         // This oldest record belongs to the complete generation, not to the
         // activation stack frame. If plugin code unwinds, outer generation
         // rollback must dispose children and later effects before this root.
@@ -137,7 +139,7 @@ impl Runtime {
         let mut context = fiber.context(generation);
         context.install_activation_lineage(fiber.id, activation_lineage);
         context.setup_effect = Some(activation_transaction.setup_record());
-        let inject = resolved_bindings
+        let inject = bindings
             .into_iter()
             .map(|(key, binding)| {
                 self.mint_capability(&context, owner, Arc::clone(&issuer), binding)
@@ -154,7 +156,7 @@ impl Runtime {
                     context,
                     Arc::clone(&config.value),
                     inject,
-                    resolved_local_bindings,
+                    local_bindings,
                     prepared_state,
                 );
                 let deadline = self
@@ -185,14 +187,13 @@ impl Runtime {
             activation_transaction.close_for_runtime_rollback();
             return Err(error);
         }
-        self.publish_generation(fiber, generation, target_revision, activation_transaction)
+        self.publish_generation(fiber, owner, activation_transaction)
     }
 
     fn publish_generation(
         &self,
         fiber: &Arc<Fiber>,
-        generation: FiberGeneration,
-        target_revision: u64,
+        owner: Owner,
         activation_transaction: EffectTxn,
     ) -> Result<()> {
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
@@ -200,25 +201,23 @@ impl Runtime {
             return Err(MetaError::RuntimeTerminal(reason.clone()));
         }
         let mut data = fiber.data.lock().expect("fiber state poisoned");
-        let owner = Owner {
-            fiber: fiber.id,
-            generation,
-        };
-        if fiber.disposal_started()
-            || data.generation != generation
-            || data.target_revision != target_revision
-        {
+        if fiber.disposal_started() || data.generation != owner.generation {
             return Err(owner.stale());
         }
         let FiberData {
-            active, attempt, ..
+            active,
+            attempt,
+            target_revision,
+            ..
         } = &mut *data;
         let active = active.as_mut().ok_or_else(|| owner.stale())?;
-        if !attempt.as_ref().is_some_and(|attempt| {
-            attempt.id == active.attempt_id
-                && attempt.desired_revision == target_revision
-                && attempt.consumed
-        }) {
+        if active.target_revision != *target_revision
+            || !attempt.as_ref().is_some_and(|attempt| {
+                attempt.id == active.attempt_id
+                    && attempt.desired_revision == *target_revision
+                    && attempt.consumed
+            })
+        {
             return Err(owner.stale());
         }
         if active.activation_cancellation.is_cancelled() {
@@ -303,54 +302,5 @@ impl Runtime {
                         && Arc::ptr_eq(&entry.binding, binding)
                 })
             })
-    }
-}
-
-#[cfg(test)]
-mod loading_install_tests {
-    use super::*;
-
-    #[test]
-    fn loading_install_requires_the_exact_live_resolved_attempt() {
-        let resolved = AttemptStamp {
-            id: 7,
-            desired_revision: 11,
-            consumed: false,
-        };
-        assert!(resolved.permits_loading_install(Some(resolved), 11, false));
-
-        for rejected in [
-            resolved.permits_loading_install(None, 11, false),
-            resolved.permits_loading_install(
-                Some(AttemptStamp {
-                    id: 8,
-                    desired_revision: 11,
-                    consumed: false,
-                }),
-                11,
-                false,
-            ),
-            resolved.permits_loading_install(
-                Some(AttemptStamp {
-                    id: 7,
-                    desired_revision: 12,
-                    consumed: false,
-                }),
-                11,
-                false,
-            ),
-            resolved.permits_loading_install(Some(resolved), 12, false),
-            resolved.permits_loading_install(Some(resolved), 11, true),
-            resolved.permits_loading_install(
-                Some(AttemptStamp {
-                    consumed: true,
-                    ..resolved
-                }),
-                11,
-                false,
-            ),
-        ] {
-            assert!(!rejected);
-        }
     }
 }
