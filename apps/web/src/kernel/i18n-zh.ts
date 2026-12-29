@@ -1913,6 +1913,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "settings.models.saveProvider": "保存服务商配置",
     "settings.plugins.hostInventory": "宿主插件运行状态",
     "settings.language": "语言",
+    "settings.languageUnavailable": "中文资源加载失败，已暂用英语。请重新加载以重试。",
     "settings.theme": "外观",
     "settings.theme.system": "跟随系统",
     "settings.theme.light": "浅色",

@@ -184,6 +184,12 @@ export interface MountedWorkbench {
   dispose(): void;
 }
 
+export function syncWorkbenchLocale(controller: WorkbenchController) {
+  return setLocale(controller.preferences.store.getSnapshot().locale ?? deviceLocale, () => {
+    controller.store.setState(s => ({...s, lastError:t("settings.languageUnavailable")}));
+  });
+}
+
 export function mountWorkbenchApp(
   root: HTMLElement,
   options?: {
@@ -199,8 +205,7 @@ export function mountWorkbenchApp(
   const doc = root.ownerDocument;
   const boot = doc.documentElement.dataset.rsiPreferences;
   const controller = options?.controller ?? new WorkbenchController(undefined, boot ? JSON.parse(boot) : undefined);
-  const syncLocale = () => setLocale(controller.preferences.store.getSnapshot().locale ?? deviceLocale);
-  syncLocale();
+  void syncWorkbenchLocale(controller);
   const slots = options?.slots ?? new SlotRegistry();
   const composition = installWorkbenchComposition(slots);
   function controls(name: SlotName, fallback: HTMLElement) {
@@ -2826,7 +2831,7 @@ export function mountWorkbenchApp(
         preset.sync();
       }
     }
-    syncLocale();
+    void syncWorkbenchLocale(controller);
     syncDesktop();
     renderSubmission();
   });

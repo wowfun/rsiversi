@@ -1,9 +1,8 @@
-import { deviceLocale, ensureLocaleLoaded } from "./kernel/i18n.ts";
 import { GovernedModuleLoader, readBootManifestFromDocument, type WebBootManifest, type ActivationProgress } from "./kernel/module-loader.ts";
 import { MuxClient, type MuxPreconnection } from "./kernel/mux-client.ts";
 import type { ClientPreferenceSnapshot } from "./models/client-preferences.ts";
 import { WorkbenchController } from "./models/session-store.ts";
-import { mountWorkbenchApp } from "./plugins/workbench-view.ts";
+import { mountWorkbenchApp, syncWorkbenchLocale } from "./plugins/workbench-view.ts";
 import { hostReleasePrompt } from "./plugins/service-status.ts";
 
 export interface WorkbenchBootPayload {
@@ -28,10 +27,6 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     bootstrap?.profile_preferences ??
     (rawPrefs ? (JSON.parse(rawPrefs) as ClientPreferenceSnapshot) : undefined);
 
-  if ((bootPreferences?.value?.locale ?? deviceLocale) === "zh-CN") {
-    await ensureLocaleLoaded("zh-CN");
-  }
-
   const mux = new MuxClient();
   if (bootstrap?.device_id && bootstrap?.host_epoch) {
     mux.seedIdentity({
@@ -44,6 +39,8 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
   const root = document.getElementById("root") ?? document.body;
   let mounted: ReturnType<typeof mountWorkbenchApp> | undefined;
   try {
+    const language = syncWorkbenchLocale(controller);
+    if (language) await language;
     const catalogs = controller.initialize(launcher?.preconnected);
     const app = mountWorkbenchApp(root, {controller, desktopHello:launcher?.desktopHello});
     mounted = app;

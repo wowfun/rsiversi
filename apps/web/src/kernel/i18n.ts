@@ -1918,6 +1918,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "settings.models.saveProvider": "Save Provider",
     "settings.plugins.hostInventory": "Host plugin status",
     "settings.language": "Language",
+    "settings.languageUnavailable": "Couldn’t load Chinese. Reload to try again. 已暂用英语，请重新加载以重试。",
     "settings.theme": "Appearance",
     "settings.theme.system": "System",
     "settings.theme.light": "Light",
@@ -2295,20 +2296,13 @@ export function detectInitialLocale(languages: readonly string[]): LocaleCode {
 
 export const deviceLocale = detectInitialLocale(globalThis.navigator?.languages?.length
   ? navigator.languages : [globalThis.navigator?.language ?? "en"]);
-let desiredLocale: LocaleCode = deviceLocale;
+let desiredLocale: LocaleCode | undefined;
 export const localeStore = createStore<LocaleCode>("en");
 
-let zhLoadPromise: Promise<void> | undefined;
-
-export function ensureLocaleLoaded(code: LocaleCode): Promise<void> {
-  if (code === "en" || DICTIONARIES["zh-CN"]) return Promise.resolve();
-  return (zhLoadPromise ??= import("./i18n-zh.ts").then(({ ZH_CN_DICTIONARY }) => {
-    DICTIONARIES["zh-CN"] = ZH_CN_DICTIONARY;
-    if (desiredLocale === "zh-CN" && localeStore.getSnapshot() !== "zh-CN") {
-      if (typeof document !== "undefined") document.documentElement.lang = "zh-CN";
-      localeStore.setState("zh-CN");
-    }
-  }));
+export async function ensureLocaleLoaded(code: LocaleCode): Promise<void> {
+  if (code === "zh-CN" && !DICTIONARIES[code]) {
+    DICTIONARIES[code] = (await import("./i18n-zh.ts")).ZH_CN_DICTIONARY;
+  }
 }
 
 declare const __RSI_RELEASE_BUNDLE__: boolean | undefined;
@@ -2318,8 +2312,6 @@ const isNodeRuntime =
   Boolean((globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node);
 if (!isReleaseBundle && (deviceLocale === "zh-CN" || isNodeRuntime)) {
   await ensureLocaleLoaded("zh-CN");
-} else if (deviceLocale === "zh-CN") {
-  void ensureLocaleLoaded("zh-CN");
 }
 
 export const sandboxLabels = {
@@ -2329,19 +2321,24 @@ export const sandboxLabels = {
   "danger-full-access": "composer.sandbox.dangerFullAccess",
 } as const;
 
-if (typeof document !== "undefined") {
-  document.documentElement.lang = localeStore.getSnapshot();
+function applyLocale(code: LocaleCode) {
+  if (typeof document !== "undefined" && document.documentElement.lang !== code) {
+    document.documentElement.lang = code;
+  }
+  localeStore.setState(code);
 }
 
-export function setLocale(code: LocaleCode): void {
+export function setLocale(code: LocaleCode, unavailable?: () => void): Promise<void> | void {
+  if (desiredLocale === code) return;
   desiredLocale = code;
-  if (code === "zh-CN" && !DICTIONARIES["zh-CN"]) {
-    void ensureLocaleLoaded("zh-CN");
-    return;
-  }
-  if (code === localeStore.getSnapshot()) return;
-  if (typeof document !== "undefined") document.documentElement.lang = code;
-  localeStore.setState(code);
+  if (DICTIONARIES[code]) return applyLocale(code);
+  return ensureLocaleLoaded(code).then(() => {
+    if (desiredLocale === code) applyLocale(code);
+  }, () => {
+    if (desiredLocale !== code) return;
+    applyLocale("en");
+    unavailable?.();
+  });
 }
 
 export function t(key: string, params?: Record<string, string | number>): string {

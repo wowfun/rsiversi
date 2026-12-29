@@ -3922,7 +3922,12 @@ The unauthenticated launcher shell detects `en` and `zh-CN` from browser
 language preferences.
 All connected windows adopt an accepted language, theme or typography edit.
 Until a language is selected, each window follows its browser's ordered
-languages, falling back to English. A language change updates the open General
+languages, falling back to English. The workbench loads the Chinese dictionary
+only when the active preference or Automatic selects it. Keep the launcher’s
+language until the workbench can present its selected language. If the
+dictionary fails to load, use English for this window and show a reload hint.
+Keep the saved preference. A late load cannot override a newer choice.
+A language change updates the open General
 panel in place, preserving expanded font controls, drafts, focus and selection.
 The served workbench uses the Profile color scheme before first paint and its
 font choices before mounting. Subsequent changes arrive on the same preference
