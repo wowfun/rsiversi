@@ -943,12 +943,17 @@ pub fn current_process_start_token() -> Result<String, ServiceHostError> {
 
 #[cfg(target_os = "linux")]
 fn live_process_start_token(pid: u32) -> Result<Option<String>, ServiceHostError> {
-    process_start_token_from_stat(fs::read_to_string(format!("/proc/{pid}/stat")))
+    // procfs reports length zero. Reserve for an ordinary record without
+    // requiring a fixed maximum for the kernel's remaining fields.
+    let mut stat = Vec::with_capacity(512);
+    let read =
+        File::open(format!("/proc/{pid}/stat")).and_then(|mut file| file.read_to_end(&mut stat));
+    process_start_token_from_stat(read.map(|_| stat))
 }
 
 #[cfg(target_os = "linux")]
 fn process_start_token_from_stat(
-    stat: io::Result<String>,
+    stat: io::Result<Vec<u8>>,
 ) -> Result<Option<String>, ServiceHostError> {
     let stat = match stat {
         Ok(stat) => stat,
@@ -960,10 +965,12 @@ fn process_start_token_from_stat(
         }
         Err(error) => return Err(io_error(error)),
     };
-    let end = stat.rfind(')').ok_or_else(|| {
+    let end = stat.iter().rposition(|&byte| byte == b')').ok_or_else(|| {
         ServiceHostError::Invalid("/proc/self/stat has no process-name terminator".into())
     })?;
-    let mut fields = stat[end + 1..].split_whitespace();
+    let fields = str::from_utf8(&stat[end + 1..])
+        .map_err(|_| ServiceHostError::Invalid("non-text fields in /proc process stat".into()))?;
+    let mut fields = fields.split_ascii_whitespace();
     let state = fields
         .next()
         .ok_or_else(|| ServiceHostError::Invalid("/proc process stat has no state".into()))?;
@@ -1186,6 +1193,19 @@ mod origin_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn kernel_command_bytes_do_not_participate_in_the_generation() {
+        // The task may contain both a closing parenthesis and non-UTF-8 bytes.
+        let mut stat = b"7 (x)\xff\ny) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 ".to_vec();
+        assert!(process_start_token_from_stat(Ok(stat.clone())).is_err());
+        stat.extend_from_slice(b"731 9 10\n");
+        assert_eq!(
+            process_start_token_from_stat(Ok(stat)).unwrap().as_deref(),
+            Some("731")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn owner_exiting_during_stat_read_is_no_longer_current() {
         use std::io::Read;
 
@@ -1197,8 +1217,8 @@ mod origin_tests {
         child.kill().unwrap();
         child.wait().unwrap();
         let mut stat = stat.unwrap();
-        let mut contents = String::new();
-        let result = stat.read_to_string(&mut contents).map(|_| contents);
+        let mut contents = Vec::new();
+        let result = stat.read_to_end(&mut contents).map(|_| contents);
         assert_eq!(
             result.as_ref().unwrap_err().raw_os_error(),
             Some(rustix::io::Errno::SRCH.raw_os_error())

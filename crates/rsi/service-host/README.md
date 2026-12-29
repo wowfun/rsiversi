@@ -76,8 +76,10 @@ Embedded metadata publication flushes its staged file before replacement and
 synchronizes the pinned private directory through Native Files on Windows.
 It does not use a plain file open for a Windows directory or ignore flush errors.
 
-Linux lifecycle checks require a matching process start token and exclude an
-exited, unreaped zombie. A foreground owner's caller may reap it only after
+Linux lifecycle checks compare the process start token after the kernel's
+parenthesized command name. The name can contain arbitrary bytes, including
+closing parentheses. Only the fields after it affect generation checks.
+An exited, unreaped zombie is no longer a live owner. A foreground owner's caller may reap it only after
 `host stop` returns; retaining `/proc` metadata is not evidence that the service
 is still running. A process disappearing while `/proc` is being read is also
 an exited owner; other read failures remain errors. Signals still use a pidfd
