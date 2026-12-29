@@ -88,9 +88,12 @@ on distinct non-Host ports. Popups never create engine-owned windows.
 An accepted popup can only request a new tab in the same workspace.
 The [browser presentation](../web/docs/presentation.md) belongs to the
 workbench. Dialogs and menus hide the child without navigating it.
-On Linux the guest and workbench are siblings in the window's content
-overlay. The workbench WebView must remain exactly two widget levels
-below the GTK window for Tauri's borderless pointer and touch resizing.
+On Linux each guest viewport shares the window's content overlay with
+the workbench. The page must reflow to its viewport as the pane shrinks
+or expands, including in a split. Resizing leaves the document loaded
+and a fixed floating viewport keeps its size as the window changes.
+The workbench WebView must remain exactly two widget levels below the
+GTK window for Tauri's borderless pointer and touch resizing.
 WebKitGTK reports same-document address and history changes to the
 workbench, including fragments and new history entries at an unchanged URL.
 A superseded request must not replace the new address or show an error.

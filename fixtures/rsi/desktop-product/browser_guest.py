@@ -52,6 +52,11 @@ def serve_guest(request):
     elif request.path.startswith('/guest-ready?'):
         data = PAGE.split(b'<script>')[0] + b"""<script>
         const args = new URLSearchParams(location.search);
+        if (args.has("measure")) {
+          const reportWidth = () => history.replaceState(null,"","#" + innerWidth);
+          addEventListener("load", reportWidth);
+          addEventListener("resize", reportWidth);
+        }
         if (args.has("history")) {
           addEventListener("load", () => requestAnimationFrame(() => history.replaceState(null,"","#guest")));
           addEventListener("popstate", () => {
@@ -121,6 +126,18 @@ def verify_history(script, until, click):
     click('[data-browser-action="back"]')
     settled(ready + '&history#guest')
     until(lambda: script("return document.querySelector('[data-browser-action=forward]').disabled"), 5)
+
+    # The page's layout width can exceed the visible dock even when the viewport shrinks.
+    def reported_width():
+        return script("return Number(document.querySelector('.rsi-browser-address').value.split('#')[1]) || 0")
+
+    visit(ready + '&measure')
+    full = until(reported_width, 5)
+    click('[data-dock-action="split"]')
+    until(lambda: 0 < reported_width() < full, 5)
+    click('[data-dock-action="split"]')
+    until(lambda: reported_width() == full, 5)
+
     visit(urljoin(ready, '/guest-pending'))
     until(lambda: script('return window.guestPending'), 5)
     failed = urljoin(ready, '/guest-disconnect')

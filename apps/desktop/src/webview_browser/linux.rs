@@ -49,17 +49,20 @@ pub(super) fn external(url: &Url) -> Result<(), String> {
         .map_err(error)
 }
 
-pub(super) struct View(WebView);
+pub(super) struct View {
+    viewport: gtk::Overlay,
+    guest: WebView,
+}
 
 impl Drop for View {
     fn drop(&mut self) {
-        self.0.stop_loading();
+        self.guest.stop_loading();
         if let Some(parent) = self
-            .0
+            .viewport
             .parent()
             .and_then(|p| p.downcast::<gtk::Overlay>().ok())
         {
-            parent.remove(&self.0);
+            parent.remove(&self.viewport);
         }
     }
 }
@@ -70,32 +73,32 @@ impl Drop for View {
 )]
 impl View {
     pub(super) fn layout(&self, bounds: Option<BrowserBounds>) -> Result<(), String> {
-        let view = &self.0;
+        let viewport = &self.viewport;
         let Some(bounds) = bounds else {
-            view.hide();
+            viewport.hide();
             return Ok(());
         };
-        let scale = view.scale_factor();
-        view.set_margin_start(i32::from(bounds.x) / scale);
-        view.set_margin_top(i32::from(bounds.y) / scale);
-        view.set_size_request(
+        let scale = viewport.scale_factor();
+        viewport.set_margin_start(i32::from(bounds.x) / scale);
+        viewport.set_margin_top(i32::from(bounds.y) / scale);
+        viewport.set_size_request(
             i32::from(bounds.width) / scale,
             i32::from(bounds.height) / scale,
         );
-        view.show();
+        viewport.show();
         Ok(())
     }
 
     pub(super) fn navigate(&self, url: &Url) -> Result<(), String> {
-        self.0.load_uri(url.as_str());
+        self.guest.load_uri(url.as_str());
         Ok(())
     }
 
     pub(super) fn history(&self, action: &BrowserAction) -> Result<(), String> {
         match action {
-            BrowserAction::Back {} => self.0.go_back(),
-            BrowserAction::Forward {} => self.0.go_forward(),
-            BrowserAction::Reload {} => self.0.reload(),
+            BrowserAction::Back {} => self.guest.go_back(),
+            BrowserAction::Forward {} => self.guest.go_forward(),
+            BrowserAction::Reload {} => self.guest.reload(),
             _ => return Err("Unsupported browser action".into()),
         }
         Ok(())
@@ -289,7 +292,7 @@ fn observe(view: &WebView, tab: &Rc<Tab>) {
         let current = Rc::downgrade(tab);
         history.connect_local("changed", false, move |args| {
             let tab = current.upgrade()?;
-            let view = &tab.child.get()?.0;
+            let view = &tab.child.get()?.guest;
             if !view.is_loading()
                 && let Ok(added) = args[1].get::<BackForwardListItem>()
                 && added.uri() == view.uri()
@@ -431,9 +434,17 @@ fn attach(parent: &WebView, tab: &Rc<Tab>, filter: &HostFilter) -> Result<(), St
         .build();
     secure(&view, tab);
     observe(&view, tab);
-    view.set_halign(gtk::Align::Start);
-    view.set_valign(gtk::Align::Start);
-    view.set_no_show_all(true);
-    overlay(parent)?.add_overlay(&view);
-    tab.ready(View(view))
+    // GTK size requests are minimums. WebKit can prefer its old width after
+    // a split. An overlay child fills the viewport without sizing it.
+    let viewport = gtk::Overlay::new();
+    viewport.set_halign(gtk::Align::Start);
+    viewport.set_valign(gtk::Align::Start);
+    viewport.set_no_show_all(true);
+    viewport.add_overlay(&view);
+    view.show();
+    overlay(parent)?.add_overlay(&viewport);
+    tab.ready(View {
+        viewport,
+        guest: view,
+    })
 }
