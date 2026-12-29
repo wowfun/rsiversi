@@ -2845,7 +2845,9 @@ breakdown intact. On phones the prompt and its controls retain separate
 send targets each fill the controls row. The attachment and send icons keep
 the same inset as on desktop.
 The prompt identifies the follow-up target and shares the main composer's
-hint contrast in both themes. The model uses the compact secondary text
+hint contrast in both themes. The reply field follows the conversation
+font size and line height, with the same 16px minimum text size on touch
+screens as the main editor. The model uses the compact secondary text
 style. Long labels truncate before the attachment and send controls.
 Narrow split panes give up empty transcript gutters before wrapping
 messages, notifications and actions. In a narrow side conversation

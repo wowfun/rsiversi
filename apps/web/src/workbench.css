@@ -3190,6 +3190,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   overflow: auto;
 }
 .rsi-child-composer {
+  container: reply / inline-size;
   position: relative;
   z-index: 2;
   overflow-anchor: none;
@@ -3205,7 +3206,7 @@ small.rsi-turn-trigger-head { cursor: default; }
     var(--rsi-bg) 36px
   );
   box-shadow: none;
-  font-size: 14px;
+  font-size: var(--rsi-font-size);
 }
 .rsi-child-composer:has(> .rsi-stat-dock:not([hidden])) { gap: 2px; padding-bottom: 0; }
 .rsi-child-composer > .rsi-stat-dock { width: 100%; }
@@ -3253,16 +3254,10 @@ small.rsi-turn-trigger-head { cursor: default; }
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 14px;
-  line-height: 24px;
+  line-height: calc(24px + var(--rsi-content-font-delta));
   padding: 4px 12px 0 14px;
   border: none;
   overflow: auto;
-}
-.rsi-child-composer textarea:placeholder-shown {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .rsi-child-composer-bar {
   display: flex;
@@ -3355,13 +3350,14 @@ small.rsi-turn-trigger-head { cursor: default; }
     padding-top: 0;
     gap: 0;
     & .rsi-attachments { padding-top: 8px; }
-    @container side-chat (width >= 260px) {
+    @container reply (width >= 30ch) {
       & textarea { padding-block: 14px 6px; }
     }
     & .rsi-child-composer-bar { padding-bottom: 0; }
   }
   .rsi-child-composer-bar { padding-block-start: 0; padding-inline: 2px; }
-  .rsi-child-composer textarea { font-size: 16px; min-height: 44px; }
+  .rsi-child-composer { font-size: max(16px, var(--rsi-font-size)); }
+  .rsi-child-composer textarea { min-height: 44px; }
   .rsi-child-composer :is(.rsi-send, .rsi-child-plus) {
     border: 6px solid transparent;
     border-radius: 50%;
@@ -3402,13 +3398,14 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-history .rsi-turn-fold-label { white-space: normal; }
   .rsi-child-composer { padding-inline: 8px; }
   .rsi-child-composer-bar { gap: 4px; }
+  .rsi-child-composer > .rsi-stat-dock { gap: 2px; }
+  .rsi-child-composer .rsi-stat { padding-inline: 4px; }
+}
+@container reply (width < 30ch) {
   .rsi-child-composer textarea {
     margin-block-start: 8px;
     padding: 0 8px;
-    &:placeholder-shown { white-space: pre-wrap; }
   }
-  .rsi-child-composer > .rsi-stat-dock { gap: 2px; }
-  .rsi-child-composer .rsi-stat { padding-inline: 4px; }
 }
 @container side-chat (width < 180px) {
   .rsi-agent-path > button { font-size: inherit; }

@@ -24804,6 +24804,10 @@ async function checkNarrowSideSplit(page, primary, locale) {
       button.contains(document.elementFromPoint(x + width/2,y + height/2));
   }), "switching agents keeps a visible name and a usable target");
   const reply = child.locator("textarea");
+  assert.deepEqual(await reply.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.fontSize, style.lineHeight];
+  }), ["20px","30px"], "the reply field follows the conversation font setting");
   assert(await reply.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
   const inset = () => reply.evaluate(el => getComputedStyle(el).paddingInlineStart);
   const hint = await inset();
