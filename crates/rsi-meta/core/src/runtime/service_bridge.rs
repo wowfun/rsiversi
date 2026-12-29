@@ -57,7 +57,7 @@ impl Runtime {
                 state.fibers.get(&binding.provider).cloned(),
             )
         };
-        let runtime_admission = self.begin_admission()?;
+        let runtime_admission = self.begin_owned_admission()?;
         let deadline = self
             .inner
             .execution

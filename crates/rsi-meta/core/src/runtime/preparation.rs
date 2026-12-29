@@ -160,7 +160,7 @@ impl Runtime {
     }
 
     pub(super) fn begin_preparation(&self) -> Result<PreparationAdmission> {
-        let runtime = self.begin_admission()?;
+        let runtime = self.begin_owned_admission()?;
         let permit = self
             .inner
             .resources
@@ -189,7 +189,7 @@ impl Runtime {
     pub(super) async fn wait_for_attempt_preparation(
         &self,
     ) -> Result<(PreparationAdmission, AttemptReservations)> {
-        let runtime = self.begin_admission()?;
+        let runtime = self.begin_owned_admission()?;
         let admission = PreparationAdmission {
             _permit: self.inner.resources.preparations.acquire().await,
             runtime,

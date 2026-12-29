@@ -146,7 +146,7 @@ impl Context {
         catalog_key: &str,
         isolation: Option<LocalIsolationId>,
     ) -> Result<(Self, LocalIsolationId)> {
-        let _admission = self.runtime.begin_admission()?;
+        let admission = self.runtime.begin_admission()?;
         let isolation = match isolation {
             Some(id) => id,
             None => self.runtime.next_local_isolation_id()?,
@@ -162,6 +162,7 @@ impl Context {
             catalog_key.len(),
             &self.runtime.inner.limits,
         )?;
+        drop(admission);
         Ok((self, isolation))
     }
 
@@ -283,7 +284,7 @@ impl Context {
     /// Unbranched scope chains mutate their uniquely owned map in place; a
     /// cloned sibling causes copy-on-write and remains unchanged.
     pub fn isolate(self, service: impl AsRef<str>, isolation: IsolationId) -> Result<Self> {
-        let _runtime_admission = self.runtime.begin_admission()?;
+        let _runtime_admission = self.runtime.begin_owned_admission()?;
         self.isolate_admitted(service.as_ref(), isolation)
     }
 
@@ -300,7 +301,7 @@ impl Context {
 
     /// Consumes this value and selects a newly allocated isolation identity.
     pub fn isolate_fresh(self, service: impl AsRef<str>) -> Result<(Self, IsolationId)> {
-        let _runtime_admission = self.runtime.begin_admission()?;
+        let _runtime_admission = self.runtime.begin_owned_admission()?;
         let isolation = self.runtime.next_isolation_id()?;
         Ok((
             self.isolate_admitted(service.as_ref(), isolation)?,

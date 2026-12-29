@@ -350,6 +350,9 @@ registry withdrawal is no longer provable.
 Runtime admission reads the shutdown flag and the first terminal reason
 without locking the Fiber registry. Terminal publication still shares the
 registry lock with generation publication and shutdown completion.
+A scoped lease can borrow the gate while the operation holds its Runtime.
+Preparation proofs and call drivers retain the gate independently. Both
+forms reserve one operation and release it on drop.
 
 Shutdown first closes Runtime-wide external admission, captures strong root
 Fiber ownership, cancels call and dispatch drivers, and starts every root

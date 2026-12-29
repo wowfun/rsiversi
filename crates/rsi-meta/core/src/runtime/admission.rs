@@ -5,8 +5,15 @@ use crate::service::LeaseGuard;
 
 impl Runtime {
     /// Linearizes one operation against Runtime shutdown.
-    pub(super) fn begin_admission(&self) -> Result<LeaseGuard> {
-        let admission = self.inner.runtime_admission.acquire();
+    pub(super) fn begin_admission(&self) -> Result<LeaseGuard<&AdmissionLease>> {
+        self.check_admission(self.inner.runtime_admission.acquire_borrowed())
+    }
+
+    pub(super) fn begin_owned_admission(&self) -> Result<LeaseGuard> {
+        self.check_admission(self.inner.runtime_admission.acquire())
+    }
+
+    fn check_admission<T>(&self, admission: Option<T>) -> Result<T> {
         self.ensure_admitting()?;
         admission.ok_or(MetaError::RuntimeShuttingDown)
     }

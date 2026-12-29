@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
@@ -12,16 +13,21 @@ impl AdmissionLease {
     const CLOSED: usize = 1 << (usize::BITS - 1);
     const ACTIVE: usize = Self::CLOSED - 1;
 
-    pub(crate) fn acquire(self: &Arc<Self>) -> Option<LeaseGuard> {
+    fn enter(&self) -> bool {
         self.state
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 // The count cannot carry into the high closure bit.
                 (current < Self::ACTIVE).then(|| current + 1)
             })
-            .ok()
-            .map(|_| LeaseGuard {
-                lease: Arc::clone(self),
-            })
+            .is_ok()
+    }
+
+    pub(crate) fn acquire(self: &Arc<Self>) -> Option<LeaseGuard> {
+        self.enter().then(|| LeaseGuard(Arc::clone(self)))
+    }
+
+    pub(crate) fn acquire_borrowed(&self) -> Option<LeaseGuard<&Self>> {
+        self.enter().then(|| LeaseGuard(self))
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -51,13 +57,11 @@ impl AdmissionLease {
 }
 
 #[derive(Debug)]
-pub(crate) struct LeaseGuard {
-    lease: Arc<AdmissionLease>,
-}
+pub(crate) struct LeaseGuard<L: Deref<Target = AdmissionLease> = Arc<AdmissionLease>>(L);
 
-impl Drop for LeaseGuard {
+impl<L: Deref<Target = AdmissionLease>> Drop for LeaseGuard<L> {
     fn drop(&mut self) {
-        self.lease.release();
+        self.0.release();
     }
 }
 
@@ -73,7 +77,7 @@ mod tests {
         assert!(futures_util::poll!(&mut signal).is_pending());
 
         let first = lease.acquire().unwrap();
-        let last = lease.acquire().unwrap();
+        let last = lease.acquire_borrowed().unwrap();
         lease.close();
         let mut draining = std::pin::pin!(lease.wait_drained());
         assert!(futures_util::poll!(&mut draining).is_pending());
@@ -83,6 +87,7 @@ mod tests {
         assert!(futures_util::poll!(&mut signal).is_ready());
         assert!(futures_util::poll!(&mut draining).is_ready());
         assert!(lease.acquire().is_none());
+        assert!(lease.acquire_borrowed().is_none());
         assert!(futures_util::poll!(std::pin::pin!(lease.wait_drained())).is_ready());
     }
 }
