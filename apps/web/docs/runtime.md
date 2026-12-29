@@ -1036,9 +1036,12 @@ navigation fails, withdraw the guest until navigation succeeds. The
 previous page must not remain interactive under a failed address.
 Keep Reload available with localized retry guidance. If the withdrawn
 viewport had focus, place it on Reload. Preserve focus elsewhere.
-Withdraw the guest during a dock move or while a dialog or popover is
-open. Removing the overlay directly
-reveals the guest again.
+Withdraw a guest before hiding its tab. Stop tracking its placement
+until the tab is visible again. A replacement guest waits for the
+outgoing withdrawal or close so it can use the vacated slot. The
+other visible pane keeps its guest. A dock move, dialog or popover
+also withdraws a guest temporarily. Revealing a tab or removing an
+overlay directly restores the guest if its viewport is clear.
 Ordinary disclosure toggles do not request a guest layout. At most two
 child views can remain live. Each one is bound to the current workspace. A native
 popup suggestion must still belong to a visible guest before it can open

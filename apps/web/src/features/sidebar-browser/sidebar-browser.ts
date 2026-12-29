@@ -28,6 +28,7 @@ export interface SidebarBrowserPaneOptions {
 }
 
 export interface SidebarBrowserPaneHandle {
+  setVisible?: (shown: boolean) => void;
   loadAddress: (address: BrowserAddressResult) => void;
   focusAddress: () => void;
   localize: () => void;
@@ -379,7 +380,7 @@ export function mountSidebarBrowserPane(
   localize();
 
   return {
-    loadAddress, localize,
+    loadAddress, localize, setVisible:native?.setVisible,
     reload() { if (!reloadBtn.disabled) history("reload"); },
     focusAddress() {
       addressInput.focus();

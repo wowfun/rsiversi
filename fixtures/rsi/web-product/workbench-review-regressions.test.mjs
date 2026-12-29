@@ -788,7 +788,12 @@ async function checkGuestChords(context,origin) {
       panel.append(viewport);
       document.body.append(panel);
       const frames=[], requests=[], opens=[];
-      let source;
+      let source, hiddenMeasurements=0;
+      const rect=viewport.getBoundingClientRect.bind(viewport);
+      viewport.getBoundingClientRect=()=>{
+        if (panel.hidden) hiddenMeasurements++;
+        return rect();
+      };
       const guest=nativeBrowser({async invoke({tab,action}) {
         if (action.kind === "open") opens.push([action.workspace, action.setup !== null]);
         const placement = action.kind === "open" ? action.setup : action;
@@ -833,12 +838,23 @@ async function checkGuestChords(context,origin) {
       tip.remove();
       await draw();
 
+      guest.setVisible(false);
+      panel.hidden=true;
+      await draw();
+      dispatchEvent(new Event("resize"));
+      await draw();
+      suggest("https://hidden.example/");
+      panel.hidden=false;
+      guest.setVisible(true);
+      await draw();
+
       guest.dispose();
       suggest("https://retired.example/");
-      return {frames:frames.map(x=>x===null ? x : x/devicePixelRatio),requests,opens};
+      return {frames:frames.map(x=>x===null ? x : x/devicePixelRatio),requests,opens,hiddenMeasurements};
     });
     assert.deepEqual(layouts.opens,[["workspace",true],["workspace",false]]);
-    assert.deepEqual(layouts.frames,[10,null,30,10,null,10]);
+    assert.deepEqual(layouts.frames,[10,null,30,10,null,10,null,10]);
+    assert.equal(layouts.hiddenMeasurements,0);
     assert.deepEqual(layouts.requests,[{
       ok:true, target:{kind:"https",url:"https://allowed.example/document",title:"allowed.example"},
     }]);
@@ -1319,6 +1335,40 @@ async function checkDesktopPaneShortcuts(browser, origin, locale) {
     await page.locator("#rsi-inspector-secondary-selected").press("Control+w");
     assert.equal(await page.locator("#rsi-inspector-secondary").count(),0);
     assert(await peer.isVisible());
+
+    // A third link replaces the primary guest while the secondary stays live.
+    await page.evaluate(() => {
+      const {app,bridge} = window.__E2E__;
+      window.releaseGuest = Promise.withResolvers();
+      bridge.invoke = async ({kind,tab,action}) => {
+        if (kind !== "browser") return;
+        if (action.kind === "open") {
+          window.sourceTab = tab;
+          window.pageCommands.push(action.url);
+        } else if (action.kind === "layout" && !action.bounds) {
+          window.pageCommands.push("withdrawing");
+          await window.releaseGuest.promise;
+          window.pageCommands.push("vacant");
+        }
+      };
+      app.dock.openBrowserTab({split:true});
+    });
+    await peer.fill(url);
+    await peer.press("Enter");
+    const second = "https://two.example/";
+    await address.fill(second);
+    await address.press("Enter");
+    const third = "https://three.example/page#notes";
+    await page.evaluate(url => {
+      window.pageCommands.length = 0;
+      dispatchEvent(new CustomEvent("rsi-browser-open-requested",{detail:{tab:window.sourceTab,url}}));
+    },third);
+    await page.waitForFunction(url => document.querySelector("#rsi-inspector-content .rsi-browser-address")?.value === url, third);
+    assert.deepEqual(await page.evaluate(() => window.pageCommands),["withdrawing"]);
+    await page.evaluate(() => window.releaseGuest.resolve());
+    await page.waitForFunction(url => window.pageCommands.includes(url), third);
+    assert.deepEqual(await page.evaluate(() => window.pageCommands),["withdrawing","vacant",third]);
+    assert.equal(await address.inputValue(),second);
   } finally { await page.close(); }
 }
 

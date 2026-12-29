@@ -13,6 +13,8 @@ interface GuestState {
 }
 
 let nextTab = 1;
+// The native window counts visible guests until their placement change arrives.
+let lastWithdrawal = Promise.resolve();
 
 /** Native controllers are children of the window, outside the DOM's clipping and top layer. */
 export function nativeBrowser(
@@ -22,6 +24,7 @@ export function nativeBrowser(
 ) {
   const tab = nextTab++;
   const doc = viewport.ownerDocument;
+  const panel = viewport.closest<HTMLElement>(".rsi-dock-host");
   const win = doc.defaultView!;
   let open = false;
   let stopped = false;
@@ -37,15 +40,15 @@ export function nativeBrowser(
   const covered = () => doc.querySelector("dialog[open], :popover-open, [data-dock-motion]");
   let overlay: Element | null = null;
   function bounds() {
-    if (!viewport.isConnected) return null;
-    const next = covered();
+    const hidden = !viewport.isConnected || viewport.hidden || panel?.hidden;
+    const next = hidden ? null : covered();
     if (next !== overlay) {
       // A removed popover loses its box without dispatching a closing toggle.
       if (overlay) size.unobserve(overlay);
       overlay = next;
       if (overlay) size.observe(overlay);
     }
-    if (overlay) return null;
+    if (hidden || overlay) return null;
     const rect = viewport.getBoundingClientRect();
     const dpr = win.devicePixelRatio;
     const x = Math.ceil(Math.max(0, rect.left) * dpr);
@@ -101,7 +104,36 @@ export function nativeBrowser(
     } else changed(state);
   };
 
+  function watchPlacement() {
+    size.observe(viewport);
+    position.observe(viewport);
+    placement.observe(doc.body, {attributes:true, attributeFilter:["open","data-dock-motion"], subtree:true});
+    if (panel) placement.observe(panel, {attributes:true,attributeFilter:["style"]});
+    doc.addEventListener("toggle", toggle, true);
+    win.addEventListener("resize", layout);
+  }
+  function stopPlacement() {
+    size.disconnect();
+    position.disconnect();
+    placement.disconnect();
+    doc.removeEventListener("toggle", toggle, true);
+    win.removeEventListener("resize", layout);
+    overlay = null;
+    if (frame) win.cancelAnimationFrame(frame);
+    frame = 0;
+  }
+
   return {
+    setVisible(shown:boolean) {
+      if (!open) return;
+      if (shown) return watchPlacement();
+      stopPlacement();
+      if (last) {
+        last = null;
+        send({kind:"layout",bounds:null});
+      }
+      lastWithdrawal = pending;
+    },
     open(url:string, retry = false) {
       if (!workspace) return failed();
       let setup = null;
@@ -110,15 +142,10 @@ export function nativeBrowser(
         setup = {bounds:last, shortcuts:shortcuts?.guestBindings() ?? [], recording:shortcuts?.recording ?? false};
       }
       if (!open) {
+        pending = lastWithdrawal;
         open = true;
         viewport.dataset.sidebarBrowserFrame = "native";
-        size.observe(viewport);
-        position.observe(viewport);
-        placement.observe(doc.body, {attributes:true, attributeFilter:["open","data-dock-motion"], subtree:true});
-        const panel = viewport.closest(".rsi-dock-host");
-        if (panel) placement.observe(panel, {attributes:true,attributeFilter:["style"]});
-        doc.addEventListener("toggle", toggle, true);
-        win.addEventListener("resize", layout);
+        if (!panel?.hidden) watchPlacement();
         win.addEventListener("rsi-browser", update);
         win.addEventListener("rsi-browser-shortcut", accelerator);
         win.addEventListener("rsi-browser-open-requested", popup);
@@ -130,17 +157,15 @@ export function nativeBrowser(
     external(url:string) { send({kind:"external", url}); },
     dispose() {
       stopped = true;
-      size.disconnect();
-      position.disconnect();
-      placement.disconnect();
-      doc.removeEventListener("toggle", toggle, true);
-      win.removeEventListener("resize", layout);
+      stopPlacement();
       win.removeEventListener("rsi-browser", update);
       win.removeEventListener("rsi-browser-shortcut", accelerator);
       win.removeEventListener("rsi-browser-open-requested", popup);
       unwatch?.();
-      if (frame) win.cancelAnimationFrame(frame);
-      if (open) send({kind:"close"});
+      if (open) {
+        send({kind:"close"});
+        lastWithdrawal = pending;
+      }
     },
   };
 }
