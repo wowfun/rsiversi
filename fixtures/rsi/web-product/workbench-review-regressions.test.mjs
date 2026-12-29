@@ -15872,12 +15872,20 @@ async function checkRemoteEnvironment(context, origin, locale) {
       return watcher.takeRecords().length;
     });
     assert.equal(changed,0,"Turn status must not rewrite the working folder");
+    const showPath = path => page.evaluate(cwd => window.__E2E__.controller.store.setState(s =>
+      ({...s,activeSummary:{...s.activeSummary,cwd}})), path);
+    const leaf = '开发'.repeat(30);
+    await showPath('/repo/a/' + leaf);
+    assert.equal(await folder.locator('.rsi-session-folder-name').innerText(), leaf);
+    assert(await folder.locator('.rsi-session-folder-parent').evaluate(el => {
+      const row = el.parentElement.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return el.textContent === 'SSH build' && box.bottom <= row.bottom + 1 && el.scrollWidth <= el.clientWidth;
+    }), 'a long remote folder keeps the SSH target in the row');
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await folder.click();
     assert.equal(await target.getAttribute('data-session-target'), 'local');
     assert.equal(await folder.locator('.rsi-session-folder-name').innerText(), 'a');
-    const showPath = path => page.evaluate(cwd => window.__E2E__.controller.store.setState(s =>
-      ({...s,activeSummary:{...s.activeSummary,cwd}})), path);
     for (const [path, name, parent] of [
       ['/project/', 'project', '/'], ['C:\\项目\\', '项目', 'C:\\'],
       ['C:\\', 'C:\\', ''], ['/', '/', ''], ['\\\\server\\share\\work', 'work', '\\\\server\\share'],
@@ -15899,6 +15907,15 @@ async function checkRemoteEnvironment(context, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await folder.screenshot({
       path:join(process.env.RSI_WEB_REPORT,'folder-tail-'+locale+'.png'),
     });
+    await showPath('/shared/' + leaf);
+    assert(await folder.locator('.rsi-session-folder-path').evaluate(row => {
+      const line = row.getBoundingClientRect();
+      const name = row.querySelector('.rsi-session-folder-name').getBoundingClientRect();
+      const parent = row.querySelector('.rsi-session-folder-parent').getBoundingClientRect();
+      return name.width >= line.width - 1 && parent.top >= line.bottom - 1;
+    }), 'a long folder name gets the line instead of leaving a partial parent');
+    assert((await folder.getAttribute('aria-label')).includes('/shared/' + leaf));
+    assert.equal(await panel.locator('.rsi-session-paths li').textContent(), '/shared/' + leaf);
   } finally {
     await page.close();
   }

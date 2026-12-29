@@ -14479,10 +14479,10 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-session-folder {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   width: 100%;
   min-height: 28px;
-  padding: 3px 6px;
+  padding: 3px 2px 3px 6px;
   font-size: 13px;
   line-height: 20px;
   text-align: start;
@@ -14530,32 +14530,35 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-session-folder-path {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  column-gap: 4px;
   min-width: 0;
   flex: 1;
-  overflow: hidden;
+  height: 1lh;
+  overflow: clip;
+  white-space: nowrap;
 }
+/* Wrap an unreadable parent out of view. The SSH target stays on the line. */
+.rsi-session-folder-path:not(.remote) { flex-wrap: wrap; }
 .rsi-session-folder-name {
-  flex-shrink: 0;
-  max-width: 75%;
+  min-width: 0;
   font-weight: 500;
   color: var(--rsi-text);
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .rsi-session-folder-parent {
   position: relative;
-  min-width: 0;
-  padding-left: 8px;
+  flex: 1 1 0;
+  min-width: 5em;
+  padding-left: 6px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: left;
   color: var(--rsi-text-tertiary);
   font-size: 12px;
 }
 .rsi-session-folder-parent::before {
-  content: "·";
+  content: "·" / "";
   position: absolute;
   left: 0;
 }

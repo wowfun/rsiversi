@@ -4218,7 +4218,10 @@ The built-in panel initially shows the collapsible Environment section with the
 registered workspace name and the same Edit workspace action used by navigation,
 a compact working folder row (`name · parent`), additional folders as connected
 child rows, any SSH target, current activity,
-shared tasks and background jobs. Environment stays first. Every section has a button in its heading that
+shared tasks and background jobs. Use the available line for the folder
+name. Show the separator and nearest end of the parent path together only
+when there is room to read them. Always leave room for an SSH target.
+Environment stays first. Every section has a button in its heading that
 collapses and expands the section, keeping its title and count visible.
 Subagents, Shared tasks and Jobs use the same heading treatment as Environment.
 Collapsed groups do not count toward the ten-row limit. Collapsing a group

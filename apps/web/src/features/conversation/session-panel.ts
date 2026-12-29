@@ -472,7 +472,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function folderLabel(path: string, target?: string) {
     const label = directoryLabel(path);
     const row = doc.createElement("span");
-    row.className = "rsi-session-folder-path";
+    row.className = target ? "rsi-session-folder-path remote" : "rsi-session-folder-path";
     const name = doc.createElement("bdi");
     name.className = "rsi-session-folder-name";
     name.textContent = label.name;
