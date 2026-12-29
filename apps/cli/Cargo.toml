@@ -38,6 +38,7 @@ parity-counters = [
 paired-web-tests = []
 
 [dependencies]
+futures-util.workspace = true
 rsi-counters.workspace = true
 rsi-extension = { path = "../../crates/rsi-extension/core" }
 rsi-process-local = { path = "../../crates/rsi-process/local" }
@@ -92,7 +93,6 @@ rsi-acp-protocol = { path = "../../crates/rsi-acp/protocol" }
 rsi-session-api = { path = "../../crates/rsi/session-api" }
 rsi-session-protocol = { path = "../../crates/rsi/session-protocol" }
 rsi-user-questions-protocol = { path = "../../crates/rsi-user-questions/protocol" }
-futures-util.workspace = true
 rsi-agent-session-protocol = { path = "../../crates/rsi-agent/session-protocol" }
 rsi-agent-store-protocol = { path = "../../crates/rsi-agent/store-protocol" }
 rsi-agent-turn-protocol = { path = "../../crates/rsi-agent/turn-protocol" }

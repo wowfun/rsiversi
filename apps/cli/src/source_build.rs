@@ -1,5 +1,6 @@
 //! Caller-owned source leases; both installed and debug CLI use this path.
 use super::boot;
+use futures_util::{Stream, StreamExt as _, stream};
 use rsi::{BuildRecipe, BuildUpdate, LocalHostLauncher as _};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
@@ -8,127 +9,100 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
-use tokio::sync::mpsc;
 
-pub(super) struct WatchSources {
-    tasks: tokio::task::JoinSet<()>,
-    events: mpsc::Receiver<rsi::Result<(String, BuildUpdate)>>,
-}
-impl WatchSources {
-    pub async fn open(
-        paths: &rsi_host::HostPaths,
-        configuration: &rsi::LaunchConfiguration,
-        enabled: bool,
-    ) -> rsi::Result<Self> {
-        let (events, receiver) = mpsc::channel(16);
-        let mut owner = Self {
-            tasks: tokio::task::JoinSet::new(),
-            events: receiver,
-        };
-        if !enabled || configuration.sources.is_empty() {
-            return Ok(owner);
-        }
-        if configuration.sources.len() > 8 {
-            return Err(boot(
-                "at most eight simultaneous source recipes are supported",
-            ));
-        }
-        super::host_cli::ProductHostLauncher
-            .ensure_started(paths)
-            .await?;
-        let environment = rsi::scrub_child_environment(std::env::vars_os())
-            .into_iter()
-            .map(|(k, v)| {
-                Ok((
-                    k.into_string()
-                        .map_err(|_| boot("source environment key is not UTF-8"))?,
-                    v.into_string()
-                        .map_err(|_| boot("source environment value is not UTF-8"))?,
-                ))
-            })
-            .collect::<rsi::Result<BTreeMap<_, _>>>()?;
-        let mut pending = Vec::new();
-        for (name, source) in &configuration.sources {
-            let directory = rsi::normalize_launch_path(&source.directory, paths.config())?;
-            let command = resolve_command(&source.command, &directory, &environment)?;
+pub(super) async fn watch_sources(
+    paths: &rsi_host::HostPaths,
+    configuration: &rsi::LaunchConfiguration,
+    enabled: bool,
+) -> rsi::Result<impl Stream<Item = rsi::Result<String>> + Unpin + use<>> {
+    if !enabled || configuration.sources.is_empty() {
+        return Ok(stream::pending().left_stream());
+    }
+    if configuration.sources.len() > 8 {
+        return Err(boot(
+            "at most eight simultaneous source recipes are supported",
+        ));
+    }
+    super::host_cli::ProductHostLauncher
+        .ensure_started(paths)
+        .await?;
+    let environment = rsi::scrub_child_environment(std::env::vars_os())
+        .into_iter()
+        .map(|(k, v)| {
+            Ok((
+                k.into_string()
+                    .map_err(|_| boot("source environment key is not UTF-8"))?,
+                v.into_string()
+                    .map_err(|_| boot("source environment value is not UTF-8"))?,
+            ))
+        })
+        .collect::<rsi::Result<BTreeMap<_, _>>>()?;
+    let mut pending = Vec::with_capacity(configuration.sources.len());
+    for (name, source) in &configuration.sources {
+        let directory = rsi::normalize_launch_path(&source.directory, paths.config())?;
+        let command = resolve_command(&source.command, &directory, &environment)?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let lease = loop {
             let recipe = BuildRecipe {
                 package: name.clone(),
-                directory,
-                command,
+                directory: directory.clone(),
+                command: command.clone(),
                 output: source.output.clone(),
                 inputs: source.inputs.clone(),
                 environment: environment.clone(),
             };
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-            let lease = loop {
-                match rsi::acquire_source_build(paths, recipe.clone()).await {
-                    Ok(lease) => break lease,
-                    Err(rsi::SourceBuildError::Busy) if tokio::time::Instant::now() < deadline => {
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
-                    Err(failure) => return Err(boot(failure)),
+            match rsi::acquire_source_build(paths, recipe).await {
+                Ok(lease) => break lease,
+                Err(rsi::SourceBuildError::Busy) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
-            };
-            pending.push((name.clone(), lease));
-        }
-        for (name, mut lease) in pending {
-            loop {
-                let update = tokio::select! {
-                    update = lease.next() => update?,
-                    _ = tokio::signal::ctrl_c() => return Err(boot("source startup interrupted")),
-                };
-                report(&name, &update);
-                match update {
-                    BuildUpdate::Published { .. } => break,
-                    BuildUpdate::Failed { .. } => {
-                        let store =
-                            rsi_packages::PackageStore::open(&paths.data().join("packages"))
-                                .map_err(boot)?;
-                        if store.acquire(&name).is_ok() {
-                            break;
-                        }
-                    }
-                    BuildUpdate::Building {} => {}
-                }
+                Err(failure) => return Err(boot(failure)),
             }
-            let events = events.clone();
-            owner.tasks.spawn(async move {
-                loop {
-                    let update = lease.next().await.map(|update| (name.clone(), update));
-                    let failed = update.is_err();
-                    if events.send(update).await.is_err() || failed {
+        };
+        pending.push((name.clone(), lease));
+    }
+    let mut updates = stream::SelectAll::new();
+    for (name, mut lease) in pending {
+        loop {
+            let update = tokio::select! {
+                update = lease.next() => update?,
+                _ = tokio::signal::ctrl_c() => return Err(boot("source startup interrupted")),
+            };
+            report(&name, &update);
+            match update {
+                BuildUpdate::Published { .. } => break,
+                BuildUpdate::Failed { .. } => {
+                    let store = rsi_packages::PackageStore::open(&paths.data().join("packages"))
+                        .map_err(boot)?;
+                    if store.acquire(&name).is_ok() {
                         break;
                     }
                 }
-            });
-        }
-        Ok(owner)
-    }
-    pub async fn close(&mut self) {
-        self.tasks.shutdown().await;
-    }
-    pub async fn observe(&mut self) -> rsi::Result<String> {
-        if self.tasks.is_empty() {
-            return std::future::pending().await;
-        }
-        while let Some(event) = self.events.recv().await {
-            let (name, update) = event?;
-            report(&name, &update);
-            if matches!(
-                update,
-                BuildUpdate::Published {
-                    restart_required: false,
-                    ..
-                }
-            ) {
-                return Ok(name);
+                BuildUpdate::Building {} => {}
             }
         }
-        Err(boot("source build Host disconnected"))
+        updates.push(Box::pin(stream::try_unfold(
+            (name, lease),
+            |(name, mut lease)| async move {
+                loop {
+                    let update = lease.next().await?;
+                    report(&name, &update);
+                    if matches!(
+                        update,
+                        BuildUpdate::Published {
+                            restart_required: false,
+                            ..
+                        }
+                    ) {
+                        return Ok(Some((name.clone(), (name, lease))));
+                    }
+                }
+            },
+        )));
     }
+    Ok(updates.right_stream())
 }
-// JoinSet Drop aborts only client readers. Their stream EOF releases Host leases;
-// the Host's tracked build worker owns cancellation and process-tree settlement.
+
 fn report(name: &str, update: &BuildUpdate) {
     match update {
         BuildUpdate::Building {} => eprintln!("Source {name}: building"),

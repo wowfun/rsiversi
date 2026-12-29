@@ -3,9 +3,13 @@ use sha2::{Digest as _, Sha256};
 use std::{path::Path, time::Duration};
 
 fn package(source: &Path, bytes: &[u8]) {
+    write_package(source, "fixture-build", bytes);
+}
+
+fn write_package(source: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(source.join("input"), bytes).unwrap();
     std::fs::write(source.join("manifest"),serde_json::to_vec(&serde_json::json!({
-        "format":2,"name":"fixture-build","version":"fixture","target":"portable","dependencies":[],"requires":[],
+        "format":2,"name":name,"version":"fixture","target":"portable","dependencies":[],"requires":[],
         "files":[{"path":"payload","bytes":bytes.len(),"digest":hex::encode(Sha256::digest(bytes)),"executable":false}],
         "exports":{"main":{"kind":"application_profile","path":"payload"}}
     })).unwrap()).unwrap();
@@ -86,6 +90,17 @@ async fn ordinary_watch_deduplicates_sources_preserves_good_package_and_releases
             .into(),
         },
     );
+    let peer = fixture.workspace.join("peer");
+    std::fs::create_dir_all(peer.join("out")).unwrap();
+    write_package(&peer, "fixture-peer", b"independent");
+    value.sources.insert(
+        "fixture-peer".into(),
+        rsi::LaunchSource {
+            directory: peer.clone(),
+            inputs: vec!["input".into(), "manifest".into()],
+            ..value.sources["fixture-build"].clone()
+        },
+    );
     std::fs::write(&config, toml::to_string(&value).unwrap()).unwrap();
     fixture.assert_success(&["host", "start"]);
     assert!(
@@ -113,7 +128,7 @@ async fn ordinary_watch_deduplicates_sources_preserves_good_package_and_releases
     let store =
         rsi_packages::PackageStore::open(&fixture.temporary.path().join("data/rsiversi/packages"))
             .unwrap();
-    until(|| store.acquire("fixture-build").is_ok()).await;
+    until(|| store.acquire("fixture-build").is_ok() && store.acquire("fixture-peer").is_ok()).await;
     assert!(first.try_wait().unwrap().is_none());
     let initial = store.acquire("fixture-build").unwrap().digest().to_owned();
     let conflicting = rsi::BuildRecipe {
@@ -179,6 +194,14 @@ async fn ordinary_watch_deduplicates_sources_preserves_good_package_and_releases
     std::fs::write(&config, "not valid = [").unwrap();
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(second.try_wait().unwrap().is_none());
+    let first_peer = store.acquire("fixture-peer").unwrap().digest().to_owned();
+    write_package(&peer, "fixture-peer", b"second peer publication");
+    until(|| {
+        store
+            .acquire("fixture-peer")
+            .is_ok_and(|next| next.digest() != first_peer)
+    })
+    .await;
     let before_recipe = std::fs::read(source.join("count")).unwrap();
     value
         .sources

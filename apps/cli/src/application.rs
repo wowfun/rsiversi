@@ -3,6 +3,8 @@ use super::standard_coding_tools;
 use super::{
     ApplicationInvocation, ProfileCatalog, RsiError, boot, capture_standard_environment, launch,
 };
+#[cfg(any(target_os = "linux", windows))]
+use futures_util::StreamExt as _;
 use std::sync::Arc;
 
 pub(super) fn print_help(invocation: &ApplicationInvocation) -> bool {
@@ -56,7 +58,7 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
         },
     };
     #[cfg(any(target_os = "linux", windows))]
-    let mut sources = super::source_build::WatchSources::open(paths, &configuration, watch).await?;
+    let mut sources = super::source_build::watch_sources(paths, &configuration, watch).await?;
     let result = loop {
         let profile = {
             let configuration = Arc::clone(&configuration);
@@ -148,14 +150,14 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
             result = async {
                 #[cfg(any(target_os = "linux", windows))]
                 {
-                    loop {
-                        let package = sources.observe().await?;
-                        match source_requires_restart(paths, &configuration, invocation.profile.as_str(), &package).await {
-                            Ok(true) => break Ok::<(), RsiError>(()),
+                    while let Some(publication) = sources.next().await {
+                        match source_requires_restart(paths, &configuration, &invocation.profile, &publication?).await {
+                            Ok(true) => return Ok::<(), RsiError>(()),
                             Ok(false) => {},
                             Err(error) => eprintln!("Application update rejected; current generation retained: {error}"),
                         }
                     }
+                    Err(boot("source build Host disconnected"))
                 }
                 #[cfg(not(any(target_os = "linux", windows)))]
                 { std::future::pending::<rsi::Result<()>>().await }
@@ -198,8 +200,8 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
         if let Some(next) = reconfigure {
             #[cfg(any(target_os = "linux", windows))]
             if next.sources != configuration.sources {
-                sources.close().await;
-                sources = super::source_build::WatchSources::open(paths, &next, watch).await?;
+                drop(sources);
+                sources = super::source_build::watch_sources(paths, &next, watch).await?;
             }
             configuration = Arc::new(next);
         }
@@ -264,9 +266,10 @@ async fn changed_configuration(
 async fn source_requires_restart(
     paths: &rsi_host::HostPaths,
     configuration: &rsi::LaunchConfiguration,
-    application: &str,
+    id: &rsi::ApplicationProfileId,
     package: &str,
 ) -> rsi::Result<bool> {
+    let application = id.as_str();
     if package == "web" && matches!(application, "web" | "desktop") {
         let owner = rsi_service_host::ServiceHostPaths::from_host_paths(paths)
             .and_then(|paths| paths.read_metadata())
@@ -303,10 +306,8 @@ async fn source_requires_restart(
         || matches!(configuration.applications.get(application), Some(rsi::LaunchProfile::Package { package:name,.. }) if name == package);
     if selected {
         let catalog = ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata());
-        let id = rsi::ApplicationProfileId::new(application)
-            .map_err(|e| RsiError::Run(e.to_string()))?;
         configuration
-            .application_profile(&catalog, &id)?
+            .application_profile(&catalog, id)?
             .program()
             .map_err(|e| RsiError::Run(e.to_string()))?;
     }

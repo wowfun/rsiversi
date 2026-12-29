@@ -159,8 +159,13 @@ the workspace target directory), reuse dependency artifacts across feature
 revisions, and retain a private copy of each built library before rebuilding.
 
 Debug and release use the same launch parser, final home selection and resident
-Host path. `--watch` adds connection-owned configuration/source leases; Vite and
-Desktop startup use bounded private pipes owned by ordinary Application plugins.
+Host path. With `--watch` the launcher holds configuration and source leases.
+It waits for a usable generation of each requested package, then reads
+publications directly from those connections. Partially read updates stay
+with the connection across application restarts. Replacing the recipes
+closes the old connections before requesting new leases. Ordinary launches
+open no build streams. Vite and Desktop startup use bounded private pipes
+owned by ordinary Application plugins.
 There is no debug-only launch grammar or source-tree UI selector.
 The [launch maintenance contract](../../crates/rsi/core/docs/launch.md) owns
 global config/state resets, explicit import and recoverable core replacement.
