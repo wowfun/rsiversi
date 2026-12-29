@@ -636,7 +636,10 @@ export function mountWorkbenchApp(
 
   let imageLightbox: ReturnType<typeof createImageLightbox> | undefined;
   function showImage(src: string, alt: string) {
-    (imageLightbox ??= createImageLightbox(doc)).open(src, alt);
+    const opener = doc.activeElement;
+    const fallback = opener?.closest(".rsi-file-card")?.querySelector<HTMLButtonElement>(".rsi-chip-remove")
+      ?? opener?.closest(".rsi-message-images")?.parentElement?.querySelector<HTMLButtonElement>(".rsi-copy-message");
+    (imageLightbox ??= createImageLightbox(doc)).open(src, alt, fallback);
   }
   shell.addEventListener("click", event => {
     const trigger = event.target instanceof Element

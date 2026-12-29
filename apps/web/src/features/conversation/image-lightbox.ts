@@ -77,6 +77,7 @@ export function createImageLightbox(doc: Document) {
     caption.tabIndex = caption.scrollHeight > caption.clientHeight ? 0 : -1;
   });
   let zoom = 1;
+  let fallback: HTMLElement | null = null;
 
   function showCaption(alt: string, failed: boolean): void {
     stage.hidden = zoomOutBtn.hidden = zoomResetBtn.hidden = zoomInBtn.hidden = failed;
@@ -126,6 +127,8 @@ export function createImageLightbox(doc: Document) {
     applyZoom(1);
     img.removeAttribute("src");
     dialog.remove();
+    if (doc.activeElement === doc.body) fallback?.focus();
+    fallback = null;
   });
 
   stage.addEventListener("wheel", event => {
@@ -148,13 +151,14 @@ export function createImageLightbox(doc: Document) {
   });
 
   return {
-    open(src: string, alt = "") {
+    open(src: string, alt = "", focusFallback: HTMLElement | null = null) {
       img.alt = alt;
       img.src = src;
       showCaption(alt, false);
       applyZoom(1);
       if (!dialog.isConnected) doc.body.append(dialog);
       if (!dialog.open) {
+        fallback = focusFallback;
         dialog.showModal();
         size.observe(stage);
         size.observe(img);

@@ -18630,6 +18630,16 @@ async function checkLightboxZoom(context, origin) {
     assert(landscape.y >= controls.y + controls.height && landscape.y + landscape.height <= caption.y);
     await page.keyboard.press("Escape");
     assert(await thumb.evaluate(el => document.activeElement === el));
+    await thumb.press("Enter");
+    await modal.waitFor();
+    await page.evaluate(() => {
+      const {mux} = window.__E2E__.controller;
+      mux.connected = false;
+      mux.status(false);
+    });
+    await modal.locator('[data-action="close-lightbox"]').tap();
+    await modal.waitFor({state:"detached"});
+    assert(await page.locator(".rsi-file-card .rsi-chip-remove").evaluate(el => document.activeElement === el));
   } finally { await page.close(); }
 }
 
@@ -18690,7 +18700,9 @@ async function checkDraftPreviews(context, origin) {
     await previous.waitFor();
     const gallery = page.locator('[data-entry-id="reused"] .rsi-message-images');
     await gallery.locator('img[alt="previous.svg"]').waitFor();
-    await gallery.locator("button").focus();
+    await gallery.locator("button").press("Enter");
+    const viewer = page.locator("dialog.rsi-image-lightbox");
+    await viewer.waitFor();
     const readable = await previous.evaluate(async (image,svg) => {
       const row = image.closest("li");
       const url = image.src;
@@ -18709,6 +18721,8 @@ async function checkDraftPreviews(context, origin) {
     assert.equal(await previous.count(),0,"Side Chat drops the released action");
     assert(await page.locator('[data-sidebar-chat="usage-fixture"] .rsi-child-history').evaluate(el => el.textContent.includes("earlier.svg")));
     assert.equal(await gallery.count(),0,"the main gallery drops the released action");
+    await page.keyboard.press("Escape");
+    await viewer.waitFor({state:"detached"});
     assert(await page.locator('[data-entry-id="reused"] .rsi-copy-message').evaluate(el => document.activeElement === el));
     const side = page.locator('[data-sidebar-chat="usage-fixture"] .rsi-child-composer');
     await page.evaluate(() => {
