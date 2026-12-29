@@ -2518,6 +2518,9 @@ in their tooltips. Keep native absolute target paths out of these controls
 and saved application preferences. Directory and terminal commands live
 in the workspace and Session menus.
 The controls share one catalog, application menu and pending launch.
+Use the current catalog when first showing a file's actions and honor
+later changes regardless of which request finished first. Skip launcher
+discovery for a file already known to be missing.
 A file chooser menu stays attached to its button group in the DOM and
 opens in the top layer within the viewport, including in narrow and
 floating file panes. It fits the application labels when space permits,

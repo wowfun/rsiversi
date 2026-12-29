@@ -291,18 +291,33 @@ export function mountWorkspaceFiles(
   const back = button(t("files.close"), "close");
   toggle.setAttribute("aria-controls", tree.id);
   toggle.setAttribute("aria-expanded", "false");
-  const openInApp = launcher.button({
-    path: textPath ?? null,
-    name,
-    workspace: () => controller.localSessionWorkspace,
-    onStatus: showActionStatus,
-  });
+  let openInApp: ReturnType<LocalLauncher["button"]> | undefined;
   toolbar.append(heading, toggle, back);
   preview.prepend(toolbar);
 
-  function revealActions() {
+  function revealActions(target: HTMLElement | null = toolbar) {
     if (!previewActionsBtn.parentNode) toggle.before(previewActionsBtn);
-    if (openInApp.element.parentNode !== toolbar) toggle.before(openInApp.element);
+    if (!textPath) return;
+    if (!target) {
+      openInApp?.dispose();
+      openInApp?.element.remove();
+      openInApp = undefined;
+      return;
+    }
+    const {element} = openInApp ??= launcher.button({
+      path: textPath,
+      name,
+      workspace: () => controller.localSessionWorkspace,
+      onStatus: showActionStatus,
+    });
+    if (element.parentNode === target) return;
+    if (target === toolbar) {
+      element.dataset.size = "compact";
+      toggle.before(element);
+    } else {
+      element.dataset.size = "large";
+      target.append(" ", element);
+    }
   }
 
   const viewer = doc.createElement("div");
@@ -516,7 +531,6 @@ export function mountWorkspaceFiles(
     resetActivePreview();
     previewStatus.textContent = text;
     previewStatus.hidden = false;
-    revealActions();
   }
 
   function fail(active: Reader, error: unknown) {
@@ -537,11 +551,7 @@ export function mountWorkspaceFiles(
     };
     retry.onclick = retryOpen;
     previewStatus.append(" ", retry);
-    if (missing) openInApp.element.remove();
-    else {
-      openInApp.element.dataset.size = "large";
-      previewStatus.append(" ", openInApp.element);
-    }
+    revealActions(missing ? null : previewStatus);
     documentView!.failed(retryOpen);
   }
 
@@ -562,7 +572,6 @@ export function mountWorkspaceFiles(
       () => void open(true),
       () => showNavigator().focusSelection(), () => toggle.focus({preventScroll:true}));
     controls.clearFailure();
-    openInApp.element.dataset.size = "compact";
     if (controls.covered) {
       releaseReader();
       controls.ready();
@@ -586,7 +595,9 @@ export function mountWorkspaceFiles(
     reader = active;
     const current = () => reader === active && !lifetime.signal.aborted;
     const loading = setTimeout(() => {
-      if (current()) showStatus(t("files.loading"));
+      if (!current()) return;
+      showStatus(t("files.loading"));
+      revealActions();
     }, 80);
     try {
       const entry = await task.promise;
@@ -1180,7 +1191,7 @@ export function mountWorkspaceFiles(
   function syncFiles() {
     syncNavigator();
     if (!controller.store.getSnapshot().connected) return;
-    openInApp.refresh();
+    openInApp?.refresh();
     if (!controller.localSessionWorkspace) return;
     if (!content.closest("[hidden]")) refreshUnwatched();
   }
@@ -1237,7 +1248,7 @@ export function mountWorkspaceFiles(
       disposeNavigator();
       reader = undefined;
       stopToggle();
-      openInApp.dispose();
+      openInApp?.dispose();
       teardownInlineView();
       teardownFrame();
       stopPreviewWatch();

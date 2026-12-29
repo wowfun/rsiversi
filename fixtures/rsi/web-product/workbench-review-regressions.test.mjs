@@ -13760,10 +13760,11 @@ async function checkDocumentBodies(context, origin, locale) {
 
 async function checkDocumentActions(context, origin, locale) {
   const page=await context.newPage();
-  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/read-lines/1/read")).length);
+  const requests=suffix=>page.evaluate(s=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith(s)).length,suffix);
   try {
     await page.setViewportSize({width:336,height:780});
     await openWorkbench(page, origin);
+    await page.waitForFunction(()=>window.__E2E__.controller.localSessionWorkspace);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.docHooks=[];
@@ -13782,18 +13783,22 @@ async function checkDocumentActions(context, origin, locale) {
       env.addDoc("actions",undefined,locale==="en"?"Locate":"定位");
       env.addDoc("action","image","Image");
       env.addDoc("unpreviewable",undefined,locale==="en"?"Retry preview":"重新预览");
-      env.failFileRead=true;
-      env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
+      env.failFileRead="missing";
+      const textPath="docs/notes.txt",path=new TextEncoder().encode(textPath).toHex();
+      env.app.dock.openDocument({type:"file",id:"file-"+path,path,name:"notes.txt",textPath});
     },locale);
-    const nav=page.locator("#rsi-file-navigator");
     const note=page.getByRole("button",{name:"notes.txt",exact:true});
-    await nav.locator(".rsi-file-dir-summary").click();
-    await note.click();
     const retry=page.locator('[data-doc="unpreviewable"]');
     const locate=page.locator('[data-doc="actions"]');
     const text=page.locator('[data-doc="text"]');
     const toggle=page.locator('#rsi-inspector-content button[aria-controls^="rsi-file-navigator"]');
     await retry.waitFor();
+    assert.equal(await requests("/directory/open-targets/2/read"),0,"a missing file needs no app lookup");
+    await page.evaluate(()=>{window.__E2E__.failFileRead=true;});
+    await retry.press("Enter");
+    await page.locator('.rsi-file-viewer [role="status"]').filter({hasText:"File read interrupted"}).waitFor();
+    assert(await page.locator('.rsi-file-viewer [data-action="open-in-app"]').isVisible(),
+      "a direct file link offers the current launcher beside Retry");
     assert(await locate.isVisible());
     const retryHeight=(await retry.boundingBox()).height;
     const keys=await page.evaluate(()=>{
@@ -13807,6 +13812,8 @@ async function checkDocumentActions(context, origin, locale) {
     await retry.waitFor({state:"detached"});
     const frame=page.locator(".rsi-file-viewer .rsi-inline-preview pre");
     await frame.waitFor();
+    assert(await page.locator('.rsi-file-preview > header [data-action="open-in-app"]').isVisible());
+    assert.equal(await requests("/directory/open-targets/2/read"),1);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.recovery.props.retry();
@@ -13835,8 +13842,8 @@ async function checkDocumentActions(context, origin, locale) {
       for(const ctx of docHooks) ctx.props.retry?.();
       return docHooks.filter(ctx=>ctx.isActionValid()).length;
     }),0);
-    const count=await reads();
-    assert.equal(count,2);
+    const count=await requests("/files/read-lines/1/read");
+    assert.equal(count,3);
     console.info("document actions",JSON.stringify({retryHeight,height,reads:count}));
   } finally { await page.close(); }
 }
