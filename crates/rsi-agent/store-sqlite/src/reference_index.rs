@@ -1,7 +1,7 @@
 use super::catalog_records::{
     MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES, MAXIMUM_RECORD_PAYLOAD_BYTES, PO_END, PO_PREFIX,
     PurgeOperationRecord, ST_END, ST_PREFIX, SessionTombstoneRecord, parse_ref_target,
-    ref_source_key, ref_target_cas, ref_target_session, st_key, strip_record_prefix,
+    ref_source_key, ref_target_cas, ref_target_session, strip_record_prefix,
 };
 use super::session_log;
 use super::{
@@ -13,13 +13,9 @@ use rsi_agent_session_protocol::{DurableReference, ReferenceCollector};
 use rsi_agent_store_protocol::{control_references, fact_references, header_references};
 
 pub(super) fn available(connection: &Connection, id: &SessionId) -> Result<()> {
-    let key = st_key(id.as_str());
     let retired = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key=?1)",
-            [&key],
-            |row| row.get::<_, bool>(0),
-        )
+        .prepare_cached("SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1")
+        .and_then(|mut statement| statement.exists([id.as_str()]))
         .map_err(sql_error)?;
     if retired {
         Err(StoreError::NotFound(id.to_string()))

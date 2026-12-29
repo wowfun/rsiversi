@@ -794,6 +794,8 @@ Header and model-intent reads check retirement in the same SQLite read snapshot
 as their result, so a concurrent tombstone cannot split admission from observation.
 All Session data reads enforce availability in their data snapshot. A cached
 proof of canonical integrity also requires fresh availability evidence.
+Point checks reuse the connection's prepared tombstone lookup. Each check
+binds its Session ID and queries the current snapshot.
 Ordinary warm reads do not dispatch a separate retirement query. Standalone
 validation and preparation still check availability before returning a lease.
 Indexed model-intent, creator, queue-slot and queue-count reads select the live

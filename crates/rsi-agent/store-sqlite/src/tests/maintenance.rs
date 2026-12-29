@@ -318,6 +318,7 @@ async fn cached_integrity_never_exposes_retiring_secondary_rows() {
     let request = seed(&store, "retiring-reads", 200).await;
     let id = &request.targets[0].session_id;
     let _proof = store.prepare_session(id).await.unwrap();
+    assert!(store.active_activation(id).await.unwrap().is_none());
     store.begin_purge(request.clone()).await.unwrap().unwrap();
     assert!(
         !store
