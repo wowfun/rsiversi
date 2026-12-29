@@ -3247,9 +3247,11 @@ and existing-provider cards, while custom route creation exposes Provider ID,
 API protocol and Base URL directly. Each model can inherit or declare image
 input via Text/Image checkboxes, and toggle ordered reasoning levels via a
 switch plus level/API-value rows and optional default. Text is always enabled.
-Model and connector switches show their state at rest. The 36×20px track
-and moving thumb remain distinct in forced colors. Touch targets measure
-at least 44×44px and stay inside their row.
+Model, connector and plugin switches share a 36×20px track and moving
+16px thumb. The thumb and track retain at least 3:1 contrast in each
+state. In forced colors, invert the system canvas and text colors when
+checked. Touch targets, including associated labels, measure at least
+44×44px and stay inside their row.
 Custom reasoning API values use the same 1–255 printable, non-whitespace
 ASCII characters as model IDs. The shorter [managed deployment name](../../../crates/rsi/managed-providers/README.md)
 limit applies only to deployment names.

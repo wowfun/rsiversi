@@ -133,13 +133,16 @@ export async function checkSettingsSwitch(control) {
   await control.scrollIntoViewIfNeeded();
   await page.mouse.move(0,0);
   assert(await control.evaluate(node => node.checkVisibility({opacityProperty:true})), 'switch visible without hover');
+  const colors = () => control.evaluate(node => ({
+    forced: matchMedia('(forced-colors: active)').matches,
+    track: getComputedStyle(node,'::before').backgroundColor,
+    thumb: getComputedStyle(node,'::after').backgroundColor,
+  }));
+  const normal = await colors();
+  assert(colorContrast(normal.track,normal.thumb) >= 3, 'switch thumb contrasts with its track');
   await page.emulateMedia({forcedColors:'active'});
   try {
-    const {forced,track,thumb} = await control.evaluate(node => ({
-      forced: matchMedia('(forced-colors: active)').matches,
-      track: getComputedStyle(node,'::before').backgroundColor,
-      thumb: getComputedStyle(node,'::after').backgroundColor,
-    }));
+    const {forced,track,thumb} = await colors();
     if (forced) assert(colorContrast(track,thumb) >= 3, 'switch thumb contrasts with the forced-color track');
   } finally {
     await page.emulateMedia({forcedColors:'none'});

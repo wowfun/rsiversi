@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithDeviceReceipt, openSidebarSettings, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
+import { checkSettingsSwitch, connectWithDeviceReceipt, openSidebarSettings, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report, {recursive:true});
@@ -188,8 +188,10 @@ async function exercise(locale) {
   }), 'The inherited effort must remain readable next to the Installed list');
   await page.setViewportSize(desktop);
   assert.equal(await generate.isChecked(),titles.value.generate_titles);
+  await checkSettingsSwitch(generate);
   await generate.setChecked(!titles.value.generate_titles);
   await saved();
+  await checkSettingsSwitch(generate);
   assert.equal((await read('rsi.auxiliary-models')).value.generate_titles,!titles.value.generate_titles);
   await back();
   for (const [key,field,inherit] of [['titles','session_title','auxiliary'],['auto-review','auto_review','primary'],

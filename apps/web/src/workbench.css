@@ -7585,7 +7585,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-auxiliary p { margin: 0; font-size: 12px; line-height: 18px; }
 .rsi-auxiliary [role="status"]:empty { display: none; }
 .rsi-auxiliary .rsi-btn { align-self: flex-start; }
-.rsi-auxiliary .rsi-plugin-toggle { cursor: pointer; }
 
 .rsi-models-section-header {
   display: flex;
@@ -8958,61 +8957,90 @@ select.rsi-models-input {
   opacity: 0.5;
 }
 
-/* Give the whole control a hit area without extending it into adjacent rows. */
+/* Buttons provide their own target. Native checkboxes use the full label. */
 .rsi-settings-switch {
+  width: 40px;
+  height: 28px;
+}
+
+.rsi-plugin-toggle {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 36px;
+  cursor: pointer;
+  font-size: 13.5px;
+}
+
+.rsi-plugin-toggle input[type="checkbox"] {
+  appearance: none;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+}
+
+.rsi-settings-switch,
+.rsi-plugin-toggle input[type="checkbox"] {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 40px;
-  height: 28px;
   padding: 0;
   border: 0;
   border-radius: 999px;
   background: transparent;
   cursor: pointer;
-}
 
-.rsi-settings-switch::before,
-.rsi-settings-switch::after {
-  content: "";
-  grid-area: 1 / 1;
-  box-sizing: border-box;
-  border-radius: 999px;
-  corner-shape: round;
-}
+  &::before,
+  &::after {
+    content: "";
+    grid-area: 1 / 1;
+    box-sizing: border-box;
+    border-radius: 999px;
+    corner-shape: round;
+    @media (forced-colors: active) {
+      forced-color-adjust: none;
+      --rsi-text: CanvasText;
+      --rsi-text-muted: CanvasText;
+      --rsi-text-foreground: Canvas;
+    }
+  }
 
-.rsi-settings-switch::before {
-  width: 36px;
-  height: 20px;
-  border: 1px solid var(--rsi-text-muted);
-}
+  &::before {
+    width: 36px;
+    height: 20px;
+    border: 1px solid var(--rsi-text-muted);
+    background: var(--rsi-text-foreground);
+  }
 
-.rsi-settings-switch::after {
-  width: 16px;
-  height: 16px;
-  background: var(--rsi-text-muted);
-  transform: translateX(-8px);
-  transition: transform 120ms ease;
-}
+  &::after {
+    width: 16px;
+    height: 16px;
+    background: var(--rsi-text-muted);
+    transform: translateX(-8px);
+    @media (prefers-reduced-motion: no-preference) {
+      transition: transform 120ms ease;
+    }
+  }
 
-.rsi-settings-switch[aria-checked="true"]::before {
-  background: var(--rsi-text);
-  border-color: var(--rsi-text);
-}
+  &:is(:checked, [aria-checked="true"])::before {
+    background: var(--rsi-text);
+    border-color: var(--rsi-text);
+  }
 
-.rsi-settings-switch[aria-checked="true"]::after {
-  transform: translateX(8px);
-  background: var(--rsi-text-foreground);
-}
+  &:is(:checked, [aria-checked="true"])::after {
+    transform: translateX(8px);
+    background: var(--rsi-text-foreground);
+  }
 
-.rsi-settings-switch:is(:disabled, [aria-disabled="true"]) {
-  cursor: default;
-  opacity: 0.5;
-}
+  &:is(:disabled, [aria-disabled="true"]) {
+    cursor: default;
+    opacity: 0.5;
+  }
 
-.rsi-settings-switch:focus-visible {
-  outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring);
-  outline-offset: 2px;
+  &:focus-visible {
+    outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring);
+    outline-offset: 2px;
+  }
 }
 
 /* Native sub-modals (Delete confirmation & Choose models) */
@@ -9268,7 +9296,6 @@ select.rsi-models-input {
 
 @media (prefers-reduced-motion: reduce) {
   .rsi-models-customized-summary::before,
-  .rsi-settings-switch::after,
   .rsi-segmented-indicator,
   .rsi-segmented-tab {
     transition: none;
@@ -13314,73 +13341,6 @@ button.rsi-history-notice { cursor: pointer; }
   appearance: none;
   padding-right: 32px;
 }
-.rsi-plugin-toggle {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  min-height: 36px;
-  cursor: pointer;
-  font-size: 13.5px;
-}
-.rsi-plugin-toggle input[type="checkbox"] {
-  appearance: none;
-  position: relative;
-  flex: none;
-  width: 36px;
-  height: 20px;
-  margin: 0;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--rsi-border-l3);
-  cursor: pointer;
-  transition: background var(--rsi-transition-fast) ease;
-}
-.rsi-plugin-toggle input[type="checkbox"]::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: light-dark(#fff, #cfd3d6);
-  transition: transform var(--rsi-transition-fast) ease;
-}
-.rsi-plugin-toggle input[type="checkbox"]:checked {
-  background: var(--rsi-accent);
-}
-.rsi-plugin-toggle input[type="checkbox"]:checked::after {
-  transform: translateX(16px);
-  background: #fff;
-}
-.rsi-plugin-toggle input[type="checkbox"]:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-@media (forced-colors: active) {
-  .rsi-settings-switch::before,
-  .rsi-plugin-toggle input[type="checkbox"] {
-    forced-color-adjust: none;
-    background: Canvas;
-    border: 1px solid ButtonText;
-  }
-  .rsi-settings-switch::after,
-  .rsi-plugin-toggle input[type="checkbox"]::after {
-    forced-color-adjust: none;
-    background: ButtonText;
-  }
-  .rsi-settings-switch[aria-checked="true"]::before,
-  .rsi-plugin-toggle input[type="checkbox"]:checked {
-    background: Highlight;
-    border-color: Highlight;
-  }
-  .rsi-settings-switch[aria-checked="true"]::after,
-  .rsi-plugin-toggle input[type="checkbox"]:checked::after {
-    background: HighlightText;
-  }
-}
 .rsi-mcp-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
 .rsi-mcp-dialog :is(h2, p, dl) { margin: 0; }
 .rsi-mcp-dialog .rsi-mcp-scan, .rsi-mcp-dialog dl { min-height: 5em; overflow-y: auto; }
@@ -13545,10 +13505,10 @@ button.rsi-history-notice { cursor: pointer; }
   #rsi-plugins-profile { padding-block: 8px; }
 }
 @media (pointer: coarse) {
+  .rsi-plugin-toggle,
   .rsi-plugins :is(
     button:not(.rsi-plugin-save, .rsi-plugin-help-btn, .rsi-field-reset),
     select:not(.rsi-subagent-select, .rsi-web-provider-field .rsi-select),
-    .rsi-plugin-toggle,
     summary
   ) { min-height: 44px; }
   .rsi-btn.rsi-plugin-save {
