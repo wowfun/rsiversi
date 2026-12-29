@@ -3,6 +3,7 @@ use super::{
     ChildPosition, CleanupReport, Context, EffectRecord, Fiber, FiberState, MetaError, Owner,
     RegistrationOwnership, Result, Runtime, RuntimeIdentity,
 };
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -97,7 +98,7 @@ impl RegistrationContext {
     /// Loading joins setup rollback; Active installs a dynamic effect.
     pub fn register<T>(
         &self,
-        label: impl Into<String>,
+        label: impl Into<Cow<'static, str>>,
         undo: impl FnOnce() -> std::result::Result<(), String> + Send + 'static,
         publish: impl FnOnce(RegistrationPosition) -> Result<T>,
     ) -> Result<(T, RegistrationLease)> {
@@ -118,14 +119,15 @@ impl RegistrationContext {
                 resource: "registration identities",
             })?
             + 1;
-        let label = std::borrow::Cow::Owned(label.into());
+        let label = label.into();
         runtime.validate_effect_label(&label)?;
         let removal = RegistrationRemoval::new(
             &runtime,
             owner,
             RemovalAction::Local(rsi_counters::Mutex::new(Some(Box::new(undo)))),
-            label.clone(),
+            label,
         );
+        let cleanup = super::effects::EffectCleanup::Registration(Arc::clone(&removal));
         let (position, closed, effect) = {
             let mut data = owner.live_on(&fiber)?;
             let position = data
@@ -136,13 +138,14 @@ impl RegistrationContext {
             let published = data.state == FiberState::Active;
             let active = data.active.as_mut().expect("live Fiber has a generation");
             let effect = if let Some(setup) = self.setup.upgrade().filter(|setup| setup.is_open()) {
-                RegistrationEffect::Setup(setup.defer_owned(
-                    &runtime,
-                    super::effects::EffectCleanup::Callback(Some(label), removal.cleanup()),
-                )?)
+                RegistrationEffect::Setup(setup.defer_owned(&runtime, cleanup)?)
             } else if published {
-                let effect =
-                    runtime.install_single_effect(owner, active, label, removal.cleanup())?;
+                let effect = runtime.install_single_effect(
+                    owner,
+                    active,
+                    removal.cleanup_label.clone(),
+                    cleanup,
+                )?;
                 RegistrationEffect::registry_dynamic(&runtime, effect.record)
             } else {
                 return Err(owner.stale());

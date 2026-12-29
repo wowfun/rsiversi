@@ -4,6 +4,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use rsi_counters::Mutex;
 use rsi_meta::{Context, EffectHandle, MetaError, RegistrationLease};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -389,7 +390,7 @@ impl<L: ScopeLayer> ScopedLayers<L> {
     pub async fn register<C, A, E>(
         &self,
         context: &C,
-        label: impl Into<String>,
+        label: impl Into<Cow<'static, str>>,
         action: A,
     ) -> Result<RegistrationLease, MutationError>
     where
@@ -465,7 +466,7 @@ impl<L: ScopeLayer> ScopedLayers<L> {
     pub async fn effect<C, A, E>(
         &self,
         context: &C,
-        label: impl Into<String>,
+        label: impl Into<Cow<'static, str>>,
         action: A,
     ) -> Result<EffectHandle, MutationError>
     where

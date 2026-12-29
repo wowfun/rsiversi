@@ -1,8 +1,7 @@
 use super::super::{
-    Cleanup, CleanupReport, EventListenerId, OwnedEffect, Owner, Result, Runtime, RuntimeInner,
-    SharedRun, diagnostics, drop_catching_unwind,
+    CleanupReport, EventListenerId, OwnedEffect, Owner, Result, Runtime, RuntimeInner, SharedRun,
+    diagnostics, drop_catching_unwind,
 };
-use futures_util::FutureExt as _;
 use rsi_counters::Mutex;
 use std::borrow::Cow;
 use std::fmt;
@@ -21,7 +20,7 @@ pub(crate) struct RegistrationRemoval {
     runtime: Weak<RuntimeInner>,
     owner: Owner,
     run: SharedRun<RemovalResult>,
-    cleanup_label: Cow<'static, str>,
+    pub(in crate::runtime) cleanup_label: Cow<'static, str>,
     maximum_diagnostic_entries: usize,
     maximum_diagnostic_bytes: usize,
     action: RemovalAction,
@@ -193,15 +192,12 @@ impl RegistrationRemoval {
         self.push_failure(&mut active.retired_owned_report, error);
     }
 
-    pub(in crate::runtime) fn cleanup(self: &Arc<Self>) -> Cleanup {
-        let removal = Arc::clone(self);
-        Box::new(move || {
-            async move {
-                removal.start(None);
-                removal.run.join().await
-            }
-            .boxed()
-        })
+    pub(in crate::runtime) async fn cleanup(&self) -> RemovalResult {
+        self.start(None);
+        match self.run.result.get() {
+            Some(result) => result.clone(),
+            None => Box::pin(self.run.join()).await,
+        }
     }
 }
 

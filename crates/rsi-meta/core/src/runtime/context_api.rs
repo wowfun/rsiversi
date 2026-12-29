@@ -455,7 +455,11 @@ impl Context {
         })?;
         self.runtime.validate_effect_label(&label)?;
         let _admission = self.runtime.begin_admission()?;
-        self.runtime.defer_active(owner, label, cleanup)?;
+        self.runtime.defer_active(
+            owner,
+            label,
+            effects::EffectCleanup::Callback(None, cleanup),
+        )?;
         Ok(())
     }
 

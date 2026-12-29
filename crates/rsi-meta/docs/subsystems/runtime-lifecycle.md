@@ -210,18 +210,22 @@ entry and transaction ledgers. Each charge reserves one unit against both
 limits of its kind. A Runtime refusal rolls back the generation charge.
 Accepted charges last through cleanup, even after the generation transfers
 its effect table to the retirement driver.
-Caller-provided effect labels are bounded before registration. `defer` and
-`begin_effect` retain a static string slice or take ownership of a dynamic
-string. Activation, service withdrawal and listener removal borrow static
-labels. A failure report materializes these Runtime labels under the
-diagnostic byte limit, including the truncation marker.
+Caller-provided effect labels are bounded before registration. `defer`,
+`begin_effect` and `RegistrationContext::register` retain a static string
+slice or take ownership of a dynamic string. Activation, service withdrawal
+and listener removal borrow static labels. A failure report materializes
+these Runtime labels under the diagnostic byte limit, including the
+truncation marker.
 
 Every activation attempt begins with an `EffectTxn` record already installed
 in the Fiber's cleanup ownership. Plugin code never runs in the gap before the
-wrapper exists. `defer` appends a bounded exact undo; explicit effect disposal
-and Fiber retirement claim the same idempotent record. Cleanup runs last-in,
-first-out. Early withdrawal removes just that registration, preserving
-the order and identities of the remaining entries and later appends.
+wrapper exists. `defer` appends a bounded exact undo. Explicit effect
+disposal and Fiber retirement claim the same idempotent record. Cleanup runs last-in,
+first-out. Local contribution and listener entries retain the removal itself. A
+synchronous removal returns its recorded result directly. Cleanup joins an
+in-flight owner if another caller claimed removal first. Early withdrawal
+removes just that registration, preserving the order and identities of the
+remaining entries and later appends.
 Cleanup continues after returned errors, cleanup unwinds, and caught
 panic-payload destructor unwinds while retaining bounded evidence. Cleanup
 invocation and caught payload destruction use separate unwind boundaries, so a

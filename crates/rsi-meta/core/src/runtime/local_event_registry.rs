@@ -194,17 +194,11 @@ impl Runtime {
             RemovalAction::Listener(id),
             cleanup_label.clone(),
         );
+        let cleanup = effects::EffectCleanup::Registration(Arc::clone(&removal));
         let effect = if let Some(setup) = context.setup_effect.as_ref().filter(|s| s.is_open()) {
-            RegistrationEffect::Setup(setup.defer_owned(
-                self,
-                effects::EffectCleanup::Callback(Some(cleanup_label), removal.cleanup()),
-            )?)
+            RegistrationEffect::Setup(setup.defer_owned(self, cleanup)?)
         } else {
-            RegistrationEffect::Dynamic(self.defer_active(
-                owner,
-                cleanup_label,
-                removal.cleanup(),
-            )?)
+            RegistrationEffect::Dynamic(self.defer_active(owner, cleanup_label, cleanup)?)
         };
         let ownership = RegistrationOwnership::new(Arc::clone(&removal), effect);
         // Only once listeners need a removal claim. Its weak Runtime link

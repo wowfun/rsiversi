@@ -88,14 +88,9 @@ impl<const TRANSACTION: bool> Drop for EffectReservation<TRANSACTION> {
 pub(super) enum EffectCleanup {
     // A single active undo uses its transaction label.
     Callback(Option<Cow<'static, str>>, Cleanup),
+    Registration(Arc<ownership::RegistrationRemoval>),
     SetupSupply(&'static str, Arc<supplies::SetupSupply>),
     ActiveSupply(Box<supplies::Supplied>),
-}
-
-impl From<Cleanup> for EffectCleanup {
-    fn from(callback: Cleanup) -> Self {
-        Self::Callback(None, callback)
-    }
 }
 
 struct EffectEntry {
@@ -121,6 +116,20 @@ fn pop_effect(entries: &mut EffectEntries) -> Option<EffectEntry> {
         }
     }
     None
+}
+
+async fn cleanup_error(
+    operation: impl Future<Output = std::result::Result<(), String>>,
+) -> Option<Cow<'static, str>> {
+    match std::panic::AssertUnwindSafe(operation).catch_unwind().await {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(Cow::Owned(error)),
+        Err(payload) => Some(Cow::Borrowed(if drop_catching_unwind(payload) {
+            "cleanup and panic payload destruction panicked"
+        } else {
+            "cleanup panicked"
+        })),
+    }
 }
 
 impl EffectRecordState {
@@ -253,13 +262,13 @@ impl EffectRecord {
         mut self,
         active: &mut GenerationData,
         reservation: EntryReservation,
-        cleanup: impl Into<EffectCleanup>,
+        cleanup: EffectCleanup,
     ) -> Arc<Self> {
         let state = self.state.get_mut().expect("new effect record");
         state.effects = vec![(
             1,
             Some(EffectEntry {
-                cleanup: cleanup.into(),
+                cleanup,
                 _reservation: reservation,
             }),
         )];
@@ -336,34 +345,33 @@ impl EffectRecord {
         let mut report = CleanupReport::default();
         while let Some(effect) = pop_effect(&mut effects) {
             let EffectEntry {
-                mut cleanup,
+                cleanup,
                 _reservation,
             } = effect;
-            let label = match &mut cleanup {
-                EffectCleanup::Callback(name, _) => name.take(),
-                EffectCleanup::SetupSupply(name, _) => Some(Cow::Borrowed(*name)),
-                EffectCleanup::ActiveSupply(_) => None,
-            };
-            let error = match std::panic::AssertUnwindSafe(async move {
-                match cleanup {
-                    EffectCleanup::Callback(_, run) => run().await,
-                    EffectCleanup::SetupSupply(_, service) => service.run_from_effect().await,
-                    EffectCleanup::ActiveSupply(service) if owner.is_none() => service.retire(),
-                    EffectCleanup::ActiveSupply(service) => {
+            let failure = match cleanup {
+                EffectCleanup::Callback(label, run) => cleanup_error(async move { run().await })
+                    .await
+                    .map(|error| (label, error)),
+                EffectCleanup::Registration(removal) => cleanup_error(removal.cleanup())
+                    .await
+                    .map(|error| (Some(removal.cleanup_label.clone()), error)),
+                EffectCleanup::SetupSupply(label, service) => {
+                    cleanup_error(service.run_from_effect())
+                        .await
+                        .map(|error| (Some(Cow::Borrowed(label)), error))
+                }
+                EffectCleanup::ActiveSupply(service) => cleanup_error(async move {
+                    if owner.is_none() {
+                        service.retire()
+                    } else {
                         Box::pin(service.withdraw(runtime)).await
                     }
-                }
-            })
-            .catch_unwind()
-            .await
-            {
-                Ok(Ok(())) => continue,
-                Ok(Err(error)) => Cow::Owned(error),
-                Err(payload) => Cow::Borrowed(if drop_catching_unwind(payload) {
-                    "cleanup and panic payload destruction panicked"
-                } else {
-                    "cleanup panicked"
-                }),
+                })
+                .await
+                .map(|error| (None, error)),
+            };
+            let Some((label, error)) = failure else {
+                continue;
             };
             let label = label.unwrap_or_else(|| self.label.clone()).into_owned();
             report.push_bounded(
@@ -701,7 +709,7 @@ impl Runtime {
         &self,
         owner: Owner,
         label: Cow<'static, str>,
-        cleanup: Cleanup,
+        cleanup: EffectCleanup,
     ) -> Result<EffectHandle> {
         let state = self.inner.state.lock().expect("runtime state poisoned");
         let mut data = owner.active_in(&state.fibers)?;
@@ -714,7 +722,7 @@ impl Runtime {
         owner: Owner,
         active: &mut GenerationData,
         label: Cow<'static, str>,
-        cleanup: impl Into<EffectCleanup>,
+        cleanup: EffectCleanup,
     ) -> Result<EffectHandle> {
         let record = self.prepare_effect(owner, label, active)?;
         let entry = EntryReservation::reserve(&active.effect_budget, self, false)?;
@@ -870,7 +878,7 @@ impl Context {
             if cancellation.is_cancelled() {
                 return Err(stale());
             }
-            record.install_single(active, entry, cleanup);
+            record.install_single(active, entry, EffectCleanup::Callback(None, cleanup));
             Ok(())
         })
     }

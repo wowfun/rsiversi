@@ -129,7 +129,9 @@ Scope-owned registrations use its owning Fiber effects; scope never becomes a
 generic Context extension and does not participate in Local event targeting.
 
 `ScopedLayers` owns one eager global layer and lazy exact-scope aggregate
-layers. Effective named snapshots apply global values, then ancestor overlays
+layers. `register` and `effect` forward borrowed static or owned dynamic
+labels to [Runtime cleanup](runtime-lifecycle.md#retirement-and-shutdown).
+Effective named snapshots apply global values, then ancestor overlays
 from farthest to nearest; nearest same-name values win without moving unrelated
 entries. Overlay resolution retains shared entry values and clones only the
 final visible owned snapshot. Exact `peek` validates only root identity and does not walk ancestry;

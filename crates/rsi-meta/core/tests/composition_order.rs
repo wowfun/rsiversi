@@ -441,11 +441,16 @@ async fn registration_cleanup_failure_is_bounded_retained_and_never_retried() {
         let (_, context) = owner(&runtime.root()).await;
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let undo_calls = calls.clone();
+        let label = if panic {
+            std::borrow::Cow::Borrowed("panic while removing")
+        } else {
+            std::borrow::Cow::Owned("remove contribution".to_owned())
+        };
         let ((), lease) = context
             .registration_context()
             .unwrap()
             .register(
-                "failing contribution undo",
+                label.clone(),
                 move || {
                     undo_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if panic {
@@ -459,6 +464,7 @@ async fn registration_cleanup_failure_is_bounded_retained_and_never_retried() {
         let report = lease.dispose().await;
         assert!(!report.is_clean());
         assert_eq!(report.failures().len(), 1);
+        assert_eq!(report.failures()[0].label, label);
         assert!(report.failures()[0].error.len() <= 128);
         if panic {
             assert!(
