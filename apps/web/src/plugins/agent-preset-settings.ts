@@ -239,12 +239,21 @@ export function mountPresetSettingsSection(
     view.onclick = async () => {
       if (!host.contains(view) || view.ariaBusy === "true") return;
       view.focus();
+      if (doc.activeElement !== view) return;
       view.ariaBusy = "true";
+      const request = new AbortController();
+      const signal = AbortSignal.any([pending.signal, request.signal]);
+      function finish() {
+        view.onblur = null;
+        view.removeAttribute("aria-busy");
+      }
+      view.onblur = () => { finish(); request.abort(); };
       const [editor, source] = await Promise.allSettled([
-        import("./agent-preset-editor.ts"), setup.readPresetDocument(row.id, pending.signal),
+        import("./agent-preset-editor.ts"), setup.readPresetDocument(row.id, signal),
       ]);
-      view.removeAttribute("aria-busy");
-      if (!host.contains(view) || doc.activeElement !== view) return;
+      if (signal.aborted) return;
+      finish();
+      if (!host.contains(view)) return;
       if (editor.status === "rejected") return message(t("nav.panelLoadFailed", {name}));
       if (source.status === "rejected") return message(editor.value.editFailure(source.reason));
       editor.value.openPresetEditor(presetDialog(host, name), setup, source.value, async (action, target) => {

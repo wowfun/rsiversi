@@ -2762,7 +2762,8 @@ const mockMux = {
     if (path.includes("agent-presets/document/2")) {
       if (window.__E2E__.presetAuthoring === "crlf") return {id:req.id, format:"toml", revision:"opened",
         content:"enabled = true\\r\\n# example\\r\\n", controls:[{id:"todo",plugin:"rsi.agent.todo",enabled:true}]};
-      if (window.__E2E__.presetRead) await window.__E2E__.presetRead.promise;
+      const read = window.__E2E__.presetRead;
+      if (read) { read.signal = signal; await read.promise; }
       if (window.__E2E__.presetAuthoring) return {id:req.id, format:"toml", revision:"opened", content:"enabled = true",
         controls:[{id:"todo",plugin:"rsi.agent.todo",enabled:true}]};
       return {id:req.id, format:"toml", revision:null, controls:[], content:req.id === "broken" ? "invalid = [<b>" : "# notebook <b>literal text</b>"};
@@ -17640,13 +17641,17 @@ async function checkSettingsSections(page, name) {
   await inspect.press('Enter');
   assert.equal(await calls(), beforeSource + 1, 'a repeated activation shares the pending read');
   await broken.focus();
-  await page.evaluate(() => {
-    window.__E2E__.presetRead.resolve();
-    delete window.__E2E__.presetRead;
-  });
   assert.equal(await inspect.getAttribute('aria-busy'), null);
-  assert.equal(await reader.count(), 0, 'late source cannot take focus from another card');
-  assert(await broken.evaluate(el => el === document.activeElement));
+  await inspect.focus();
+  const cancelledRead = await page.evaluate(() => {
+    const read = window.__E2E__.presetRead;
+    delete window.__E2E__.presetRead;
+    read.resolve();
+    return read.signal.aborted;
+  });
+  assert(cancelledRead);
+  assert.equal(await reader.count(), 0, 'returning focus must not revive an abandoned source request');
+  assert(await inspect.evaluate(el => el === document.activeElement));
   await inspect.press('Enter');
   await page.getByRole('dialog', {name:'Notebook · TOML',exact:true}).waitFor();
   assert.equal(await reader.locator('pre').textContent(), '# notebook <b>literal text</b>');

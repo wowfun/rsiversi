@@ -893,8 +893,9 @@ and the refusal visible. Switching views, an already queued prompt, a
 private workspace draft or an existing conversation does not trigger that
 synchronization. Viewing a card loads the editor and reads the selected
 source in parallel. The trigger indicates pending work and ignores repeat
-activation. Show the populated dialog only if the trigger still has focus
-in the active section. Read-only sources offer selectable TOML and a user copy.
+activation. Moving focus away cancels the pending source request. Returning
+focus alone never opens a reader, and a fresh activation starts a new read.
+Read-only sources offer selectable TOML and a user copy.
 The source is a keyboard-scrollable region named by the dialog heading.
 Keep the literal line breaks. When a line extends beyond the available
 width, arrow keys pan the source independently of Settings. Both axes
