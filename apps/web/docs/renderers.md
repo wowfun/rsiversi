@@ -1009,7 +1009,9 @@ and enforce the complete client composition contract:
     composition alone. File menu commands target the active source at
     invocation so an intervening watch update cannot direct them to
     discarded text. Each isolated HTML document owns its own Find key.
-    Source controls disappear when the reader changes mode.
+    Source controls disappear when the reader changes mode. Keep size
+    containment stable when Find opens or closes so the browser can reuse
+    the layout of distant lines.
     Find handles case-sensitive, whole-word and regex options. Search
     committed input once, including when an input method finishes without
     a trailing input event. Preedit and cancellation keep the current match.

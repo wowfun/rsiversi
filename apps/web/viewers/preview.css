@@ -55,15 +55,15 @@
   & .source-find button[aria-pressed=true] { background: light-dark(#dbeafe, #183860); color: light-dark(#1249a5,#add4ff); }
   & .source-find input[aria-invalid=true] { border-color: light-dark(#cf222e,#ff7b72); }
   & .source-find output { font-size: 12px; }
-  & .preview-shell:has(> .preview-bar + .source-find) { container: source-find / size; }
+  &:has(> .preview-shell > .preview-stage:not(.is-plain-text)) { container: source-find / size; }
   @container source-find (height < 13rem) {
-    & .preview-bar { display: none; }
+    & .preview-bar:has(+ .source-find) { display: none; }
   }
   @media (pointer: coarse) {
     & .source-find :is(button,input) { min-width: 44px; min-height: 44px; font-size: 16px; }
     /* Below 18rem the query needs its own row above the options. */
     @container source-find (height < 15rem) or ((width < 18rem) and (height < 18rem)) {
-      & .preview-bar { display: none; }
+      & .preview-bar:has(+ .source-find) { display: none; }
     }
   }
   & .code-line { display: block; position: relative; min-height: 1lh; }

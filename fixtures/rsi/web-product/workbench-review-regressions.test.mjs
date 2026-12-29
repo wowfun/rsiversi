@@ -351,8 +351,12 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     ]),[true,true,true]);
     const trigger = left.getByRole("button",{name:locale === "en" ? "Find in file" : "在文件中查找"});
     assert(await trigger.isVisible(), "code Find has a visible action");
+    const containment = () => left.evaluate(pane=>
+      [pane,pane.querySelector(".preview-shell")].map(el=>getComputedStyle(el).containerType));
+    const initialContainment = await containment();
     await trigger.click();
     const find = left.locator('[role="search"] input');
+    assert.deepEqual(await containment(),initialContainment,"opening Find keeps size containment stable for distant lines");
     assert.equal(await trigger.getAttribute("aria-expanded"),"true");
     assert(await find.evaluate(el=>el === document.activeElement));
     assert.equal(await right.locator(".source-find").count(),0);
