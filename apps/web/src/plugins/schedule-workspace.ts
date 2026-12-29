@@ -308,7 +308,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   let entries: Entry[] = [];
   let stop: (() => void) | undefined;
   let stopWorkspace:(()=>void)|undefined;
-  let catalog: "loading" | "ready" | "offline" | "failed" = "loading";
+  type CatalogIssue = "offline" | "failed" | "unavailable";
+  let catalog: "loading" | "ready" | CatalogIssue = "loading";
   type Row = ReturnType<typeof makeRow>;
   let selected: Row | null = null;
   type TaskAction = "delete" | "run" | "toggle";
@@ -619,7 +620,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     renderRows(relabel);
     const busy=String(catalog === "loading");
     if (list.ariaBusy!==busy) list.ariaBusy=busy;
-    retry.toggleAttribute("hidden",(catalog !== "failed" && catalog !== "offline") || controller.store.getSnapshot().signInRequired);
+    retry.toggleAttribute("hidden",catalog === "ready" || catalog === "loading" || controller.store.getSnapshot().signInRequired);
     options.toggleAttribute("hidden",!canArchive);
     setup.toggleAttribute("hidden",!canArchive);
     manual.toggleAttribute("disabled",catalog !== "ready");
@@ -690,6 +691,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       if (!removed) updateDetail(null);
     }
     const message = catalog === "offline" ? t("schedule.disconnected")
+      : catalog === "unavailable" ? t("schedule.unavailable")
       : catalog === "failed" ? t("schedule.loadFailed")
       : list.childElementCount ? "" : catalog === "loading" ? t("files.loading")
       : needle ? t("composer.noMatches") : t("schedule.empty." + filter);
@@ -816,7 +818,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     stopWorkspace?.();
     stop = stopWorkspace = undefined;
   }
-  function interrupted(reason: "failed" | "offline") {
+  function interrupted(reason: CatalogIssue) {
     if (catalog === reason) return;
     catalog = reason;
     stopCatalog();
@@ -869,7 +871,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           workspaceReady = true;
           received(previous);
         },
-        onError:failed,
+        onError(error) {
+          if (error.kind==="api" && (error.detail as {code?:string})?.code==="unknown_operation") interrupted("unavailable");
+          else failed();
+        },
         onEnd:failed,
       });
       stop = mux.subscribe<Update>(api + "scheduled-tasks-observe/6/stream", null, {

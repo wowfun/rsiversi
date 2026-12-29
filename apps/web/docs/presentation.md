@@ -2706,7 +2706,11 @@ Workspace details and drafts. A change of device closes the panel.
 Both catalogs contribute to one task list. If either stream ends, release
 the other until a fresh pair can supply current data. Pair a localized
 explanation with Retry in the visible pane and use it as the button’s
-accessible description. On touch screens Retry has a 44 px minimum
+accessible description. If the Host does not recognize the Workspace
+task subscription, point the owner to Host plugin status in Plugins.
+Leave discovery to that page and its own access check. An ordinary
+interruption or a failed Session subscription keeps the general
+refresh guidance. On touch screens Retry has a 44 px minimum
 target in the list and the editor. Keep existing rows readable during
 refresh. Retry dismisses pending delete confirmation and focuses the
 detail heading, including during creation, or Search in the list. Only current

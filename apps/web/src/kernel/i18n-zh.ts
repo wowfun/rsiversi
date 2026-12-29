@@ -1533,6 +1533,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.deleted": "任务已删除。",
     "schedule.disconnected": "任务更新已停止。",
     "schedule.loadFailed": "无法刷新任务列表。",
+    "schedule.unavailable": "任务服务不可用。请在「插件」中查看「宿主插件运行状态」。",
     "schedule.empty.active": "没有已开启的自动化任务",
     "schedule.empty.paused": "没有已暂停的自动化任务",
     "schedule.empty.ended": "没有已结束的自动化任务",

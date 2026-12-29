@@ -28476,6 +28476,21 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     });
     await shot("retry-creation");
     await retry.press("Enter");
+    assert(await check.isEnabled());
+    await page.evaluate(async()=>{
+      const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
+      const {streams}=window.__E2E__;
+      [...streams.values()].find(s=>s.path.endsWith("/schedule/observe/2/stream"))
+        .handlers.onError(new MuxCallError("api","Subscription API error",{code:"unknown_operation"}));
+    });
+    assert(await check.isDisabled());
+    await inBothLanguages(async code=>{
+      const message=code==="en" ? "Task service unavailable. Check Host plugin status in Plugins."
+        : "任务服务不可用。请在「插件」中查看「宿主插件运行状态」。";
+      assert(await page.locator("aside").getByText(message).isVisible());
+      assert(await retry.isVisible());
+    });
+    await retry.press("Enter");
     assert(await page.locator("#rsi-selected-reminder").evaluate(el=>el===document.activeElement));
     assert.equal(await field("task").inputValue(),"Check the saved catalog first");
     assert(await check.isEnabled());
