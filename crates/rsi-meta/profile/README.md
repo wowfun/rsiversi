@@ -62,8 +62,11 @@ embedders may use Meta without it.
 `ProfileCandidate::evaluated_digest` hashes the validated evaluated tree directly.
 Its identity includes order, disabled nodes, literal configuration, tree depth and
 exact isolation declarations, excluding source paths, includes, expression text
-and watchers. Hashing neither reevaluates expressions nor retains encoded private
-configuration. There is no executable-recipe serialization or restoration API.
+and watchers. It uses fixed JSON bytes for simple literals and streams
+other configuration directly into the digest. The traversal borrows
+unvisited siblings only where an ancestor has more work. It neither reevaluates
+expressions nor retains encoded private configuration. There is no
+executable-recipe serialization or restoration API.
 Append patches count group depth from the final tree root, including the target's
 ancestors. Identity hashing traverses that already-validated tree iteratively.
 Source-cache probes treat unreadable retained paths as changed; compilation then

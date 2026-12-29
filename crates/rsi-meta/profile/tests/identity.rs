@@ -228,6 +228,24 @@ fn identity_includes_disabled_nodes_group_shape_and_each_isolation_lane() {
 }
 
 #[test]
+fn evaluated_v1_restores_siblings_after_disabled_and_nested_groups() {
+    let child = ProfileNode::Plugin(ProfileEntry::new("child", "test", Value::Null));
+    let nested = ProfileNode::Group(ProfileGroup::new("nested", [child]));
+    let tail = ProfileNode::Plugin(ProfileEntry::new("tail", "test", json!("界\n\"")));
+    let root = ProfileNode::Group(ProfileGroup::new("root", [nested, tail]).enabled(false));
+    let last = ProfileNode::Plugin(ProfileEntry::new("last", "test", false.into()));
+    let profile = Profile::program([root, last].map(ProfileStep::Node));
+    let candidate = compiler(0, ProfileLimits::default())
+        .compile(&ProfileProgram::from_profile(profile))
+        .unwrap();
+    // The v1 preorder depths are 0, 1, 2, 1 and 0, including the disabled subtree.
+    assert_eq!(
+        candidate.evaluated_digest().unwrap(),
+        "fbe0db676ed6241cd1de119809f602125fc5b54b2ec4ebcb2d82f2b3825f23eb"
+    );
+}
+
+#[test]
 fn maximum_group_and_configuration_depth_hash_without_a_recipe_buffer() {
     let limits = ProfileLimits::default();
     let mut config = Value::Null;

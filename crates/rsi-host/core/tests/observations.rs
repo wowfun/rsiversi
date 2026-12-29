@@ -31,6 +31,19 @@ impl PluginFactory for Probe {
     }
 }
 
+fn evaluated_serializations(profile: &Profile) -> u64 {
+    let compiler = rsi_meta_profile::ProfileCompiler::new(
+        rsi_meta_profile::ProfileEnvironment::without_paths("worker", BTreeMap::new()).unwrap(),
+        ProfileLimits::default(),
+    );
+    let candidate = compiler
+        .compile(&ProfileProgram::from_profile(profile.clone()))
+        .unwrap();
+    rsi_counters::snapshot(true);
+    candidate.evaluated_digest().unwrap();
+    rsi_counters::snapshot(true)[rsi_counters::Category::Serialization as usize]
+}
+
 #[tokio::test]
 async fn host_and_profile_work_reaches_the_application_counters() {
     let mut builder = HostBuilder::without_paths("worker").execution(rsi_meta::Execution::native(
@@ -66,6 +79,7 @@ async fn host_and_profile_work_reaches_the_application_counters() {
         ProfileEntry::new("list", "probe", serde_json::json!([])),
         ProfileEntry::new("object", "probe", serde_json::json!({})),
     ]);
+    assert_eq!(evaluated_serializations(&fixed), 0);
     assert_eq!(preflight(fixed), (0, 0, 0, 0));
 
     let profile = Profile::new([
@@ -73,6 +87,7 @@ async fn host_and_profile_work_reaches_the_application_counters() {
         ProfileEntry::new("fixed", "probe", ConfigValue::Null),
         ProfileEntry::new("escaped", "probe", "界\n\"".into()),
     ]);
+    assert_eq!(evaluated_serializations(&profile), 2);
     assert_eq!(preflight(profile.clone()), (0, 0, 2, 2));
 
     rsi_counters::snapshot(true);
