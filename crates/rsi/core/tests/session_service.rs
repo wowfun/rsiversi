@@ -872,11 +872,11 @@ async fn resident_attachment_uses_the_daemon_that_completed_readiness() {
     struct Launcher;
     #[async_trait::async_trait]
     impl rsi::LocalHostLauncher for Launcher {
-        async fn ensure_started(&self, paths: &HostPaths) -> rsi::Result<HostOwnerMetadata> {
+        async fn ensure_started(&self, paths: &HostPaths) -> rsi::Result<rsi::ReadyServiceHost> {
             let paths = ServiceHostPaths::from_host_paths(paths).unwrap();
             let ready = paths.read_metadata().unwrap().unwrap();
-            rsi::probe_service_host(&ready).await?;
             let mut next = ready.clone();
+            let ready = rsi::probe_service_host(ready).await?;
             next.host_epoch = HostEpoch::generate().unwrap();
             std::fs::write(paths.owner_metadata(), serde_json::to_vec(&next).unwrap()).unwrap();
             Ok(ready)
@@ -886,6 +886,8 @@ async fn resident_attachment_uses_the_daemon_that_completed_readiness() {
     let fixture = fixture("http://127.0.0.1:1");
     let daemon = DaemonFixture::new(&fixture).await;
     let client = rsi_meta::Runtime::default();
+    let accepted = || daemon.diagnostics.borrow().snapshot().accepted_connections;
+    let before = accepted();
     let remote = connect_or_embed_service_host(
         &client.root(),
         composition(fixture.paths.clone()).with_host_launcher(Arc::new(Launcher)),
@@ -894,6 +896,14 @@ async fn resident_attachment_uses_the_daemon_that_completed_readiness() {
     .await
     .unwrap();
     assert_eq!(remote.mode(), ServiceHostConnectionMode::Remote);
+    assert_eq!(accepted() - before, 1, "only the readiness handshake");
+    let api = remote.api_client();
+    assert_eq!(
+        api.description(),
+        daemon.running.connection_description().unwrap().as_ref()
+    );
+    api.operations().await.unwrap();
+    assert_eq!(accepted() - before, 2, "one catalog request");
     remote.shutdown().await.unwrap();
     assert!(client.shutdown().await.is_clean());
     daemon.shutdown().await;

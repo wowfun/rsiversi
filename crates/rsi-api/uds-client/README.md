@@ -21,6 +21,12 @@ completion. It does not issue a redundant write shutdown after the peer has
 closed; that system call can report NotConnected on Unix even after a complete
 valid response. HTTP framing and body failures still fail the exchange.
 
+A launcher can perform the initial connection handshake before the local
+plugin activates. The returned factory binds that immutable description to
+the exact transport configuration it verified. Each activation owns its own
+admission and cancellation state. No socket or business catalog is retained.
+A separately configured factory negotiates with the listener on activation.
+
 The local listener closes HTTP/1 after one exchange. Pipelined extra requests
 cannot dispatch a second operation and do not roll back an admitted first
 mutation. They are no longer interpreted as private-protocol trailing frames.

@@ -77,10 +77,8 @@ impl UdsClient {
     }
     async fn open(
         execution: Execution,
-        UdsClientFactory(config): UdsClientFactory,
+        UdsClientFactory { config, negotiated }: UdsClientFactory,
     ) -> Result<Self> {
-        let expected = config.host_epoch.clone();
-        let endpoint = config.endpoint_id.clone();
         #[cfg(feature = "test-support")]
         let measurement = Arc::new(crate::measurement::Measurement::default());
         let transport = Arc::new(LocalTransport {
@@ -89,11 +87,18 @@ impl UdsClient {
             config,
             execution: execution.clone(),
         });
-        let connection = ClientConnection::connect(execution, endpoint, transport).await?;
-        if connection.description().host_epoch != expected {
-            connection.close().await;
-            return Err(ApiError::ShuttingDown);
-        }
+        let connection = if let Some(description) = negotiated {
+            ClientConnection::from_negotiated(execution, transport, description)?
+        } else {
+            let expected = transport.config.host_epoch.clone();
+            let endpoint = transport.config.endpoint_id.clone();
+            let connection = ClientConnection::connect(execution, endpoint, transport).await?;
+            if connection.description().host_epoch != expected {
+                connection.close().await;
+                return Err(ApiError::ShuttingDown);
+            }
+            connection
+        };
         Ok(Self(
             connection,
             #[cfg(feature = "test-support")]
@@ -135,14 +140,31 @@ impl ApiClient for UdsClient {
 
 /// Local API endpoint bound to one native client Profile.
 #[derive(Clone, Debug)]
-pub struct UdsClientFactory(UdsClientConfig);
+pub struct UdsClientFactory {
+    config: UdsClientConfig,
+    negotiated: Option<ConnectionDescription>,
+}
+
+impl UdsClientFactory {
+    /// Negotiates readiness once for the exact endpoint used on activation.
+    pub async fn negotiate(execution: Execution, config: UdsClientConfig) -> Result<Self> {
+        let mut factory = Self::try_from(config)?;
+        let client = UdsClient::open(execution, factory.clone()).await?;
+        factory.negotiated = Some(client.description().clone());
+        client.close().await;
+        Ok(factory)
+    }
+}
 
 impl TryFrom<UdsClientConfig> for UdsClientFactory {
     type Error = ApiError;
 
     fn try_from(config: UdsClientConfig) -> Result<Self> {
         config.validate()?;
-        Ok(Self(config))
+        Ok(Self {
+            config,
+            negotiated: None,
+        })
     }
 }
 

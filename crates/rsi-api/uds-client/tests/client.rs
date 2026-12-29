@@ -129,13 +129,16 @@ struct Harness {
 }
 impl Harness {
     fn start() -> Self {
+        Self::with_epoch(HostEpoch::from_bytes([3; 16]))
+    }
+    fn with_epoch(host_epoch: HostEpoch) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let config = UdsClientConfig {
             socket: directory
                 .path()
                 .join(std::ffi::OsStr::from_bytes(b"api-\xff.sock")),
             endpoint_id: EndpointId::from_bytes([2; 16]),
-            host_epoch: HostEpoch::from_bytes([3; 16]),
+            host_epoch,
             compatibility: LocalCompatibilityKey::from_bytes([4; 32]),
         };
         let execution = Execution::native(tokio::runtime::Handle::current());
@@ -315,6 +318,43 @@ async fn local_request_drop_cancels_reads_and_preserves_accepted_mutations_witho
         assert_eq!(harness.state.completed.load(Ordering::Acquire), completed);
     }
     client.close().await;
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn readiness_reuses_the_handshake_but_a_replacement_cannot_receive_a_mutation() {
+    let harness = Harness::start();
+    let runtime = Runtime::default();
+    let factory = UdsClientFactory::negotiate(runtime.execution().clone(), harness.config.clone())
+        .await
+        .unwrap();
+    let plugin = runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked("local", "test", UpdateMode::Replayable, Arc::new(factory)),
+            serde_json::Value::Null,
+        )
+        .await
+        .unwrap();
+    let client = runtime.root().lookup_local::<ApiClientContract>().unwrap();
+    assert_eq!(harness.state.accepted.load(Ordering::Relaxed), 1);
+
+    let replacement = Harness::with_epoch(HostEpoch::from_bytes([7; 16]));
+    std::fs::rename(&replacement.config.socket, &harness.config.socket).unwrap();
+    replacement.state.release.add_permits(1);
+    let mutate = operation("mutate");
+    assert!(
+        client
+            .call(&mutate, input(client.as_ref(), &mutate))
+            .await
+            .is_err()
+    );
+    assert_eq!(replacement.state.accepted.load(Ordering::Relaxed), 1);
+    assert!(replacement.state.entered.try_acquire().is_err());
+
+    assert!(plugin.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+    replacement.close().await;
     harness.close().await;
 }
 

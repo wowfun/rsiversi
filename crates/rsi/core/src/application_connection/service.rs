@@ -33,7 +33,8 @@ impl PluginFactory for ServiceFactory {
             let owner = launcher
                 .ensure_started(composition.paths())
                 .await
-                .map_err(|e| self.0.diagnosed(e))?;
+                .map_err(|e| self.0.diagnosed(e))?
+                .into_owner();
             let supply = plan
                 .context()
                 .provide_local::<crate::application_services::RemoteServiceContract>(Arc::new(

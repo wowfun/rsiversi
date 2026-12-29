@@ -19,8 +19,10 @@ const OWNER_DISCOVERY_INTERVAL: Duration = Duration::from_millis(50);
 #[async_trait::async_trait]
 pub trait LocalHostLauncher: std::fmt::Debug + Send + Sync {
     /// Returns the owner whose endpoint completed readiness for these homes.
-    async fn ensure_started(&self, paths: &rsi_host::HostPaths)
-    -> crate::Result<HostOwnerMetadata>;
+    async fn ensure_started(
+        &self,
+        paths: &rsi_host::HostPaths,
+    ) -> crate::Result<crate::ReadyServiceHost>;
 }
 
 /// Selected standard Service Host ownership mode.
@@ -240,16 +242,8 @@ pub(crate) async fn connect_resident_service_host(
             .host_launcher
             .as_ref()
             .ok_or_else(|| RsiError::Boot("resident connection needs a launcher".into()))?;
-        let metadata = launcher.ensure_started(composition.paths()).await?;
-        if !owner_process_is_current(&metadata).map_err(host_error)? {
-            return Err(RsiError::Boot(
-                "resident Service Host exited before attachment".into(),
-            ));
-        }
-        ServiceHostConnection::from_remote(
-            crate::client_composition::connect(&metadata, parent, &composition).await?,
-        )
-        .await
+        let ready = launcher.ensure_started(composition.paths()).await?;
+        ServiceHostConnection::from_remote(ready.attach(parent, &composition).await?).await
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {

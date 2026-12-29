@@ -4,7 +4,7 @@ pub(crate) const LOCAL_PLUGIN: &str = "rsi.connection.local";
 
 use crate::{Result, RsiError};
 #[cfg(any(target_os = "linux", windows))]
-use rsi_api_uds_client::{UdsClient, UdsClientConfig, UdsClientFactory};
+use rsi_api_uds_client::{UdsClientConfig, UdsClientFactory};
 use rsi_host::{Profile, ProfileEntry, ProfileProgram};
 use rsi_meta::{ConfigValue, PluginFactory, UpdateMode};
 #[cfg(any(target_os = "linux", windows))]
@@ -130,17 +130,45 @@ impl rsi_application::ProfileCatalogSource for ClientCatalog {
     }
 }
 
-/// Negotiates the exact current local API and retires the short-lived readiness client.
+/// A single publication and the endpoint verified during launcher readiness.
+#[derive(Debug)]
+pub struct ReadyServiceHost {
+    owner: rsi_service_host::HostOwnerMetadata,
+    #[cfg(any(target_os = "linux", windows))]
+    connection: UdsClientFactory,
+}
+
+impl ReadyServiceHost {
+    /// Returns the verified owner for an independently negotiated sibling protocol.
+    pub fn into_owner(self) -> rsi_service_host::HostOwnerMetadata {
+        self.owner
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) async fn attach(
+        self,
+        parent: &rsi_meta::Context,
+        composition: &crate::StandardComposition,
+    ) -> Result<crate::ProfileOwner> {
+        if !rsi_service_host::owner_process_is_current(&self.owner).map_err(error)? {
+            return Err(RsiError::Boot(
+                "resident Service Host exited before attachment".into(),
+            ));
+        }
+        start_client(composition, parent, LOCAL_PLUGIN, Arc::new(self.connection)).await
+    }
+}
+
+/// Negotiates the exact current local API for this attachment.
 #[cfg(any(target_os = "linux", windows))]
-pub async fn probe_service_host(owner: &HostOwnerMetadata) -> Result<()> {
-    let client = UdsClient::connect(
+pub async fn probe_service_host(owner: HostOwnerMetadata) -> Result<ReadyServiceHost> {
+    let connection = UdsClientFactory::negotiate(
         rsi_meta::Execution::native(tokio::runtime::Handle::current()),
-        configuration(owner)?,
+        configuration(&owner)?,
     )
     .await
     .map_err(error)?;
-    client.close().await;
-    Ok(())
+    Ok(ReadyServiceHost { owner, connection })
 }
 
 fn error(error: impl std::fmt::Display) -> RsiError {

@@ -97,7 +97,8 @@ pub(crate) async fn attach(
         .ok_or_else(|| failure("ACP needs a Host launcher"))?
         .ensure_started(composition.paths())
         .await
-        .map_err(failure)?;
+        .map_err(failure)?
+        .into_owner();
     let transport = tokio::time::timeout(Duration::from_secs(3), async {
         let mut stream = rsi_service_host::connect_local_service(&owner, "acp")
             .await

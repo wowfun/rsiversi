@@ -430,8 +430,10 @@ capabilities; a settled but degraded client Profile is cleaned up before another
 attempt within that same deadline. Both platforms support resident daemon endpoints.
 
 A resident launcher returns the verified owner for the requested homes with
-its readiness result. A client uses that publication for this attachment,
-including the environment comparison, Service connection or ACP greeting.
+its readiness result. The initial resident API attachment reuses that
+negotiation for the exact endpoint and generation. Each connection retains
+independent call admission and retirement. The environment comparison,
+Service connection and ACP greeting use the same owner publication.
 Discovery on a subsequent launch is independent. The peer and handshake
 checks still fence an exited or replaced process. An environment fingerprint
 and the management request carrying it must refer to the same Host epoch.

@@ -6,7 +6,7 @@ use super::{
     launch, owner_process_is_current, prepare_standard_composition, probe_service_host,
     report_error, standard_paths,
 };
-use rsi_service_host::{HostOwnerMetadata, LifecycleIdentity, LifecycleOwner};
+use rsi_service_host::{LifecycleIdentity, LifecycleOwner};
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 
@@ -14,7 +14,10 @@ use std::sync::Arc;
 pub(super) struct ProductHostLauncher;
 #[async_trait::async_trait]
 impl rsi::LocalHostLauncher for ProductHostLauncher {
-    async fn ensure_started(&self, paths: &rsi_host::HostPaths) -> rsi::Result<HostOwnerMetadata> {
+    async fn ensure_started(
+        &self,
+        paths: &rsi_host::HostPaths,
+    ) -> rsi::Result<rsi::ReadyServiceHost> {
         let selected = standard_paths()?;
         validate_launcher_homes(&selected, paths)?;
         start_host_daemon_inner(
@@ -369,7 +372,7 @@ pub(super) fn write_service_host_anomalies(
 pub(super) async fn start_host_daemon(profile_id: &HostProfileId) -> rsi::Result<()> {
     launch::maintain()?;
     let owner = start_host_daemon_inner(profile_id, &standard_paths()?, false).await?;
-    println!("started\t{}", owner.pid);
+    println!("started\t{}", owner.into_owner().pid);
     Ok(())
 }
 
@@ -377,7 +380,7 @@ async fn start_host_daemon_inner(
     profile_id: &HostProfileId,
     paths: &rsi_host::HostPaths,
     attach: bool,
-) -> rsi::Result<HostOwnerMetadata> {
+) -> rsi::Result<rsi::ReadyServiceHost> {
     let host_paths = &ServiceHostPaths::from_host_paths(paths).map_err(boot)?;
     let deadline = tokio::time::Instant::now() + DAEMON_READINESS_TIMEOUT;
     let _startup = loop {
@@ -398,10 +401,9 @@ async fn start_host_daemon_inner(
         && owner_process_is_current(&metadata).map_err(boot)?
     {
         if attach && metadata.mode == HostOwnerMode::Daemon {
-            tokio::time::timeout_at(deadline, probe_service_host(&metadata))
+            return tokio::time::timeout_at(deadline, probe_service_host(metadata))
                 .await
-                .map_err(|_| daemon_readiness_timeout_error())??;
-            return Ok(metadata);
+                .map_err(|_| daemon_readiness_timeout_error())?;
         }
         return Err(RsiError::Boot(format!(
             "Service Host owner is already active in {:?} mode",
@@ -425,11 +427,11 @@ async fn start_host_daemon_inner(
             {
                 return Ok(None);
             }
-            tokio::time::timeout_at(deadline, probe_service_host(&metadata))
+            tokio::time::timeout_at(deadline, probe_service_host(metadata))
                 .await
                 .map_err(|_| daemon_readiness_timeout_error())?
-                .map_err(|error| RsiError::Boot(format!("daemon readiness probe: {error}")))?;
-            Ok(Some(metadata))
+                .map(Some)
+                .map_err(|error| RsiError::Boot(format!("daemon readiness probe: {error}")))
         },
     )
     .await

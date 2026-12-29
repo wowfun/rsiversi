@@ -49,6 +49,7 @@ mod application_bootstrap;
 pub use application_bootstrap::start_application;
 mod api_composition;
 mod client_composition;
+pub use client_composition::ReadyServiceHost;
 mod default_workspace;
 #[cfg(any(target_os = "linux", windows))]
 pub use client_composition::probe_service_host;
