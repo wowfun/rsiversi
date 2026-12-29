@@ -19860,7 +19860,7 @@ async function checkUsageControls(context, origin, locale) {
               button.contains(document.elementFromPoint(box.x + box.width / 2,box.y + box.height / 2)),
             readable:!label || (label.clientWidth > 44 && !!extra &&
               (extra.right <= text.right + 0.5 && extra.bottom <= text.bottom + 0.5 ||
-               innerWidth === 320 && extra.top >= text.bottom - 0.5) &&
+               innerWidth === 320 && icon.dataset.icon === "tokens" && extra.top >= text.bottom - 0.5) &&
               button.getAttribute("aria-label").includes(label.textContent)),
           };
         });
@@ -20229,7 +20229,12 @@ async function checkUsageControls(context, origin, locale) {
       sample.controller.store.setState(s => ({...s, lastTerminalTurn:"6"}));
     });
     await usage.getByRole("button").filter({hasText:"99.99999999999999%"}).waitFor();
+    await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",22));
+    const fits = () => dock.evaluate(row => row.scrollWidth <= row.clientWidth &&
+      [...row.querySelectorAll(".rsi-stat")].every(stat => getComputedStyle(stat).fontSize === "19px"));
+    assert(await fits(), "large detailed readings fit a narrow phone");
     await mode("compact");
+    assert(await fits(), "large compact readings fit a narrow phone");
     for (const reading of [activity, usage]) {
       assert(await reading.locator(".rsi-stat > span").evaluate(label =>
         label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight),
@@ -24747,6 +24752,8 @@ async function checkNarrowSideSplit(page, primary, locale) {
   await checkShare();
   const stats = secondary.locator('[data-composer-stat="usage"] button');
   await stats.waitFor();
+  assert.equal(await stats.evaluate(el => getComputedStyle(el).fontSize), "17px",
+    "readings follow the chosen conversation text size");
   const controls = await secondary.evaluate(pane => {
     const {left,right} = pane.getBoundingClientRect();
     const min = matchMedia("(pointer:coarse)").matches ? 44 : 24;

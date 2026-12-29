@@ -3417,8 +3417,6 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-composer-card { border-radius: 16px; gap: 4px; }
   .rsi-child-composer-bar { flex-wrap: wrap; padding-inline: 4px; }
   .rsi-child-composer-bar .rsi-child-model-trigger { flex: 1 1 52px; padding-inline: 4px; }
-  .rsi-child-composer > .rsi-stat-dock { flex-wrap: wrap; }
-  .rsi-child-composer > .rsi-stat-dock > [data-composer-stat] { max-width: 100%; }
   .rsi-child-composer .rsi-stat { justify-content: center; }
 }
 .rsi-child-chat ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
@@ -5545,19 +5543,23 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   z-index: 2;
   width: var(--rsi-column-width);
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
-  gap: 12px;
-  min-height: 24px;
-  line-height: 20px;
+  gap: 2px 12px;
+  min-height: calc(1lh + 4px);
+  line-height: max(20px, 5em / 3);
   margin-block-end: max(4px, env(safe-area-inset-bottom));
   color: var(--rsi-text-hint);
-  font-size: 12px;
+  font-size: max(10px, var(--rsi-content-font-size-secondary) - 1px);
   font-variant-numeric: tabular-nums;
 }
 
 .rsi-composer[hidden] + .rsi-stat-dock { display: none; }
 .rsi-composer:has(+ .rsi-stat-dock:not([hidden])) { margin-block-end: 2px; }
+.rsi-stat-dock > [data-composer-stat] { flex: 1; max-width: max-content; }
+.rsi-stat-dock > [data-composer-stat]:has(> .rsi-stat) { flex-basis: min-content; }
+.rsi-stat-dock > [data-composer-stat="activity"]:has(> button.rsi-stat) { flex-grow: 2; }
 .rsi-stat-dock > [data-composer-stat="context"] { flex: none; }
 .rsi-stat-dock > [data-composer-stat],
 .rsi-stat > span {
@@ -5567,21 +5569,19 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   text-overflow: ellipsis;
 }
 /* Wrap a secondary reading as a unit, keeping only the first line visible. */
-.rsi-stat > span {
+button.rsi-stat > span {
   display: flex;
   flex-wrap: wrap;
-  line-height: inherit;
   max-height: 1lh;
 }
 .rsi-stat > span > :is(small, span) { flex: none; white-space: pre-wrap; font: inherit; }
-.rsi-stat-dock > [data-composer-stat]:has(> .rsi-stat) { min-width: min-content; }
-span.rsi-stat > span {
-  display: block;
-  white-space: normal;
-  max-height: 2lh;
-}
+span.rsi-stat > span { white-space: normal; overflow-wrap: break-word; }
 @container statistics (width < 450px) {
   .rsi-stat > span > small:not(:last-child) { display: none; }
+}
+@container statistics (width < 12em) {
+  button.rsi-stat > span { display: block; max-height: none; white-space: normal; overflow-wrap: break-word; }
+  button.rsi-stat > span > :is(small, span) { display: none; }
 }
 .rsi-stat .rsi-icon { width: 14px; height: 14px; }
 .rsi-stat {
@@ -5597,7 +5597,6 @@ span.rsi-stat > span {
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
 }
 button.rsi-stat { cursor: pointer; }
 @media (width < 420px) {
@@ -5670,8 +5669,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
     min-height: 44px;
     min-width: 44px;
   }
-  .rsi-stat-dock, .rsi-stat { min-height: 44px; }
-  .rsi-stat { min-width: 44px; }
+  .rsi-stat-dock, button.rsi-stat { min-height: 44px; }
+  button.rsi-stat { min-width: 44px; }
 }
 
 .rsi-composer-input,

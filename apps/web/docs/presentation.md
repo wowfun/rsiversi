@@ -4053,7 +4053,11 @@ readings with at least 4.5 to 1 contrast. A long replacement for Activity
 must still leave room for Usage and Context.
 Each detailed control has a full accessible label. On narrow layouts the activity
 button prioritizes turns and speed, keeping the model attempt count in
-the breakdown. On phones with visible usage controls, keep the text editor,
+the breakdown. Give speed first use of spare space before the cache hit
+rate. Let controls wrap onto additional lines if necessary to keep
+primary readings and touch targets intact, including in narrow side
+chats or with enlarged text.
+On phones with visible usage controls, keep the text editor,
 the action strip and the readings in three separate touch rows. Each needs
 44 CSS pixels at the default text size. Keep the padding inside these rows,
 leaving room below them for the device safe area. Give attachments and
@@ -4062,8 +4066,10 @@ An empty conversation has no statistics row. Its optional workspace
 cards share the centered width of the composer. Transcript cards follow
 the messages in the same scroll area. They leave the input and statistics
 controls reachable even in short windows. Chat and Trajectory reserve one compact
-row before readings arrive, keeping the docked composer in place. A 20px
-text line sits in a 24px desktop control or a 44px touch control.
+row before readings arrive, keeping the docked composer in place. Readings
+follow the secondary text size minus 1px, with a 10px minimum. At the
+default size a 20px text line sits in a 24px desktop control or a 44px
+touch control.
 For a fine pointer the docked editor leaves 12px between its 36px minimum
 line box and the action strip. The centered empty editor starts at 52px.
 The row centers in the transcript's reading column, accounting for the
