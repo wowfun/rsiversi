@@ -11,6 +11,7 @@ import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/
 import { copyButton, type CopyText } from "../primitives/copy-button.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
+import { focusFromFrame } from "../primitives/input-modality.ts";
 import { createPanelDrag, createWidthDivider } from "../primitives/inspector-divider.ts";
 import { createVirtualList } from "../primitives/virtual-list.ts";
 import {
@@ -120,7 +121,7 @@ export function mountWorkspaceFiles(
   let reader: Reader | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
   let retained: PreviewRead | Blob | undefined;
-  type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>; receive?: (event: MessageEvent) => void};
+  type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>; receive(event: MessageEvent): void};
   let viewerFrame: Frame | undefined;
   let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer; suspended?:SourcePosition} | undefined;
 
@@ -162,18 +163,26 @@ export function mountWorkspaceFiles(
     const frame = doc.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
     frame.hidden = true;
-    const view: Frame = {frame};
+    const view: Frame = {frame, receive};
     // Browsers fire load even if the renderer returned an error document.
-    view.pending = new Promise(resolve => {
-      function ready(event: MessageEvent) {
-        if (event.data !== "rsi.preview.ready" || event.origin !== "null" || event.source !== frame.contentWindow) return;
-        doc.defaultView!.removeEventListener("message", ready);
-        view.pending = view.receive = undefined;
-        resolve();
+    let ready: () => void;
+    view.pending = new Promise(resolve => { ready = resolve; });
+    function receive(event: MessageEvent) {
+      if (event.origin !== "null" || event.source !== frame.contentWindow) return;
+      if (view.pending) {
+        if (event.data !== "rsi.preview.ready") return;
+        view.pending = undefined;
+        ready();
+      } else {
+        if (event.data?.type !== "rsi.preview.reset") return;
+        const active = doc.activeElement;
+        if (event.data.focused && frame.hidden && !active?.matches(":focus")) {
+          focusFromFrame(active === toggle ? previewActionsBtn : toggle);
+        }
       }
-      view.receive = ready;
-      doc.defaultView!.addEventListener("message", ready);
-    });
+      doc.defaultView!.removeEventListener("message", receive);
+    }
+    doc.defaultView!.addEventListener("message", receive);
     frame.src = "/preview-local.html";
     viewer.append(frame);
     viewerFrame = view;
@@ -198,7 +207,7 @@ export function mountWorkspaceFiles(
   }
 
   function teardownFrame() {
-    if (viewerFrame?.receive) doc.defaultView!.removeEventListener("message", viewerFrame.receive);
+    if (viewerFrame) doc.defaultView!.removeEventListener("message", viewerFrame.receive);
     viewerFrame?.frame.remove();
     viewerFrame = undefined;
   }
@@ -212,8 +221,14 @@ export function mountWorkspaceFiles(
       inlineView.renderer.reset();
     }
     if (viewerFrame && !viewerFrame.frame.hidden) {
-      viewerFrame.frame.hidden = true;
-      viewerFrame.frame.contentWindow?.postMessage({ type: "reset" }, "*");
+      const {frame, receive} = viewerFrame;
+      const active = doc.activeElement;
+      // WebKit can report the preceding parent control as active while the frame holds focus.
+      const checkFocus = active !== frame && !active?.matches(":focus") && doc.hasFocus();
+      if (active === frame) focusFromFrame(toggle);
+      else if (checkFocus) doc.defaultView!.addEventListener("message", receive);
+      frame.hidden = true;
+      frame.contentWindow?.postMessage({ type: "reset", checkFocus }, "*");
     }
   }
 

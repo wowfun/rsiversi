@@ -49,6 +49,7 @@ if (window !== window.top) {
     if (event.source !== parent) return;
     const data = event.data ?? {};
     if (data.type === "reset") {
+      if (data.checkFocus) parent.postMessage({type:"rsi.preview.reset",focused:document.hasFocus()}, location.origin);
       renderer.reset();
       return;
     }
@@ -59,7 +60,11 @@ if (window !== window.top) {
       style.setProperty("--rsi-code-font",data.codeFont);
       style.setProperty("--rsi-code-font-size",data.codeSize);
     }
-    if (data.type !== "theme") renderer.render(data);
+    if (data.type !== "theme") {
+      const focused = document.activeElement !== document.body && document.hasFocus();
+      renderer.render(data);
+      if (focused) document.querySelector('.preview-bar button[aria-pressed="true"]')?.focus({preventScroll:true,focusVisible:true});
+    }
   });
   parent.postMessage("rsi.preview.ready", location.origin);
 }

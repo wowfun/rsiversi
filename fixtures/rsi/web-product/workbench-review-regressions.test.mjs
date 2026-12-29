@@ -1801,7 +1801,7 @@ async function checkLinkedPreview(browser, origin, locale) {
     await child.getByRole('heading',{name:'First'}).waitFor();
     const reader = page.frame({url:"**/preview-local.html"});
     assert.equal(await page.evaluate(()=>Boolean(window.__E2E__.linkedRead)),false);
-    await viewer.locator('.preview-bar button').nth(1).click();
+    await viewer.locator('.preview-bar button').nth(1).press("Enter");
     await page.waitForFunction(() => window.__E2E__.linkedRead);
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -1814,6 +1814,9 @@ async function checkLinkedPreview(browser, origin, locale) {
     });
     await child.getByRole('heading',{name:'Replacement'}).waitFor();
     assert(await page.evaluate(() => window.__E2E__.linkedRead.aborted));
+    const safe = viewer.locator('.preview-bar button').first();
+    assert(await safe.evaluate(button => button.matches(":focus-visible") && button.getAttribute("aria-pressed") === "true"),
+      "a replacement returns visible keyboard focus to Static Safe");
 
     await viewer.getByRole("button",{name:locale === "en" ? "Source" : "源码",exact:true}).click();
     assert.equal(page.frame({url:"**/preview-local.html"}),reader,"a visible refresh keeps the renderer");
@@ -1848,7 +1851,7 @@ async function checkLinkedPreview(browser, origin, locale) {
     assert.deepEqual(await reader.evaluate(() => window.appearanceEvents),Array(4).fill("theme"));
     assert.equal(await page.evaluate(() => window.__E2E__.replacementReads),before);
 
-    await viewer.locator('.preview-bar button').first().click();
+    await safe.click();
     await child.getByRole('heading',{name:'Replacement'}).waitFor();
     await page.locator('[data-dock-strip-tab="files"]').click();
     const state=()=>page.evaluate(()=>{
@@ -1886,6 +1889,20 @@ async function checkLinkedPreview(browser, origin, locale) {
     await page.evaluate(()=>window.__E2E__.removeView());
     await child.getByRole("heading",{name:"Restored"}).waitFor();
     assert.deepEqual(await state(),{reads:before+2,watched:true,frames:1});
+    await safe.press("Enter");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.failFileRead="missing";
+      [...env.fileWatches].find(item=>item.input.path==="docs/notes.html").invalidate();
+    });
+    await page.locator('.rsi-file-viewer [role="status"] button.rsi-btn').waitFor();
+    assert(await page.locator('.rsi-file-preview > header button[aria-controls]').evaluate(button => {
+      const style = getComputedStyle(button);
+      return button.matches(":focus-visible") && style.outlineStyle === "solid" && style.outlineColor !== "rgba(0, 0, 0, 0)";
+    }), "a failed revision returns visible keyboard focus to the navigator");
+    await page.keyboard.press("Tab");
+    assert(await page.locator(".rsi-file-preview > header > button:last-child").evaluate(button => button.matches(":focus-visible")),
+      "the next Tab stays in the file toolbar");
   } finally { await page.close(); }
 }
 

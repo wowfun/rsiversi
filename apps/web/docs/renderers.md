@@ -894,7 +894,13 @@ and enforce the complete client composition contract:
     `.rsi-file-viewer` host. HTML and legacy XLS use an opaque
     `sandbox="allow-scripts"` iframe, overlapping the read with loading
     `/preview-local.html`. The frame exposes render, reset, theme and line
-    reveal operations. Bundle only labels and controls used on each side.
+    reveal operations. When the browser leaves the last parent control active
+    without focus during a reset, the pane requests a focus report on
+    the existing authenticated frame channel. Only this case requires a
+    reset reply. The pane may restore toolbar focus only while that renderer
+    is hidden and no other control has taken focus. No keyboard event,
+    file reference or navigation target crosses this boundary on reset.
+    Bundle only labels and controls used on each side.
     File menu actions, saved scroll position, image gestures and Markdown
     styles belong to the inline viewer.
     The Files tab owns navigation. Each document tab owns its viewer and

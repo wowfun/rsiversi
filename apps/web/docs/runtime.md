@@ -987,7 +987,13 @@ setting and scroll offsets, clamped to the revised content. Keep that
 position only within the mounted file pane. Restore keyboard focus to
 source only if the reader held it and no other control took it during
 the refresh. A new line request takes precedence. An HTML revision
-defaults to Static Safe and never resumes script execution.
+defaults to Static Safe and never resumes script execution. If a watched
+replacement removes the focused HTML content, put focus on the active
+mode. If the frame must be hidden for loading or an error, move focus
+back to the file toolbar. Prefer the navigator toggle and use File
+actions if the browser has already selected that toggle without
+focusing it. Show a visible focus indicator at both destinations.
+Leave focus elsewhere untouched.
 Find runs directly inside the active viewer container (or inside the opaque
 sandboxed frame when previewing HTML).
 

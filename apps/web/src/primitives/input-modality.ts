@@ -1,6 +1,12 @@
 const NAVIGATION = new Set(["Tab", "Home", "End", "PageUp", "PageDown"]);
 const POINTER_FOCUS = "data-rsi-pointer-focus";
 
+// Keyboard navigation inside an opaque frame cannot clear the last pointer mark.
+export function focusFromFrame(button: HTMLButtonElement) {
+  button.focus({preventScroll:true, focusVisible:true});
+  button.removeAttribute(POINTER_FOCUS);
+}
+
 export function bindInputModality(doc: Document, signal?: AbortSignal): () => void {
   const win = doc.defaultView;
   if (!win || signal?.aborted) return () => {};
