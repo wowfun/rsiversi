@@ -16,18 +16,6 @@ pub(crate) struct Facility {
 impl DomainFacility for Facility {
     async fn open(&self, spec: DomainSpec, schema: Schema) -> Result<Domain, StorageError> {
         spec.validate()?;
-        let descriptor = UnitDescriptor::new(
-            spec.id.clone(),
-            spec.version,
-            spec.compatible_versions.clone(),
-            schema
-                .tables
-                .iter()
-                .map(|(name, codec)| (name.clone(), codec.policy))
-                .collect(),
-            schema.global.is_some(),
-            spec.layout,
-        )?;
         let authority = {
             let mut domains = self
                 .registry
@@ -38,25 +26,22 @@ impl DomainFacility for Facility {
                 return Err(closed());
             }
             if let Some(authority) = domains.get(&spec.id).and_then(Weak::upgrade) {
+                // Dropping the last owner takes the registry mutex.
+                drop(domains);
+                if authority.spec != spec || authority.schema != schema {
+                    return Err(StorageError::InvalidInput(format!(
+                        "domain `{}` is already open with a different declaration",
+                        spec.id
+                    )));
+                }
                 authority
             } else {
-                let authority = Arc::new(Authority::new(
-                    spec.clone(),
-                    schema.clone(),
-                    descriptor,
-                    Arc::downgrade(&self.registry),
-                ));
-                domains.insert(spec.id.clone(), Arc::downgrade(&authority));
+                let authority =
+                    Arc::new(Authority::new(spec, schema, Arc::downgrade(&self.registry)));
+                domains.insert(authority.spec.id.clone(), Arc::downgrade(&authority));
                 authority
             }
         };
-        // Strong authority drops happen after the registry mutex is released.
-        if authority.spec != spec || authority.schema != schema {
-            return Err(StorageError::InvalidInput(format!(
-                "domain `{}` is already open with a different declaration",
-                spec.id
-            )));
-        }
         authority
             .loaded
             .get_or_try_init(|| self.load(&authority))
@@ -72,10 +57,23 @@ impl DomainFacility for Facility {
 
 impl Facility {
     async fn load(&self, authority: &Authority) -> Result<queue::Loaded, StorageError> {
-        let backend = self.hub.resolve(&authority.spec.backend)?;
-        let capabilities = backend.capabilities(authority.spec.layout);
-        if authority
-            .schema
+        let spec = &authority.spec;
+        let schema = &authority.schema;
+        let descriptor = UnitDescriptor::new(
+            spec.id.clone(),
+            spec.version,
+            spec.compatible_versions.clone(),
+            schema
+                .tables
+                .iter()
+                .map(|(name, codec)| (name.clone(), codec.policy))
+                .collect(),
+            schema.global.is_some(),
+            spec.layout,
+        )?;
+        let backend = self.hub.resolve(&spec.backend)?;
+        let capabilities = backend.capabilities(spec.layout);
+        if schema
             .tables
             .values()
             .any(|codec| codec.policy == RecordPolicy::BackupAndSkip)
@@ -85,21 +83,20 @@ impl Facility {
                 "selected backend cannot preserve individual corrupt records".into(),
             ));
         }
-        let opened = backend.open(authority.descriptor.clone()).await?;
+        let opened = backend.open(descriptor).await?;
         let stored = opened.snapshot;
         let mut size = DomainRecordAccounting::default();
-        let mut snapshot = Snapshot::with_tables(authority.schema.tables.keys().cloned());
+        let mut snapshot = Snapshot::with_tables(schema.tables.keys().cloned());
         let mut recoveries = stored.recoveries;
         for (address, value) in stored.records {
             let projected = size
                 .with_entry(None, address.raw_entry_bytes(value.encoded_len())?)
                 .map_err(corrupt)?;
-            if projected.records() > authority.spec.maximum_records
-                || projected.bytes() > authority.spec.maximum_bytes
+            if projected.records() > spec.maximum_records || projected.bytes() > spec.maximum_bytes
             {
                 return Err(corrupt("loaded domain exceeds its record or byte bound"));
             }
-            let codec = authority.schema.codec(&address).map_err(corrupt)?;
+            let codec = schema.codec(&address).map_err(corrupt)?;
             let record = match codec.decode(value) {
                 Ok(record) => record,
                 Err(error) if codec.policy == RecordPolicy::BackupAndSkip => {

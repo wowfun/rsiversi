@@ -208,7 +208,18 @@ async fn opening_reserves_one_authority_and_cancelled_initializer_can_retry() {
 async fn completed_load_is_shared_and_historical_domain_names_are_removed() {
     let backend = Arc::new(Backend::default());
     let (_runtime, _lease, facility) = fixture(backend.clone()).await;
-    let first = facility.open(spec(), schema()).await.unwrap();
+    let mut invalid = spec();
+    invalid.version = 0;
+    assert!(matches!(
+        facility.open(invalid, schema()).await,
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert_eq!(backend.state.loads.load(Ordering::SeqCst), 0);
+    assert!(facility.registry.domains.lock().unwrap().is_empty());
+    let declaration = spec();
+    let id = declaration.id.as_ptr();
+    let first = facility.open(declaration, schema()).await.unwrap();
+    assert_eq!(first.spec().id.as_ptr(), id);
     let second = facility.open(spec(), schema()).await.unwrap();
     assert_eq!(backend.state.loads.load(Ordering::SeqCst), 1);
     assert!(Arc::ptr_eq(&first.authority, &second.authority));

@@ -227,10 +227,11 @@ impl Snapshot {
         if address.is_global() {
             self.global.as_ref()
         } else {
-            self.tables
-                .get(address.table())
-                .and_then(|table| table.get(address.key()))
+            self.table_record(address.table(), address.key())
         }
+    }
+    pub(crate) fn table_record(&self, table: &str, key: &str) -> Option<&Record> {
+        self.tables.get(table)?.get(key)
     }
     /// Shares the value at an address; absent globals do not synthesize a write.
     pub fn get<T: Send + Sync + 'static>(&self, address: &Address) -> Result<Option<Arc<T>>> {

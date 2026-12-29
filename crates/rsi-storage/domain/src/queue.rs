@@ -2,7 +2,7 @@ use crate::schema::PendingRecord;
 use crate::{
     Change, ChangeEvent, ChangeOperation, DomainSpec, Record, Schema, Snapshot, StorageError,
 };
-use rsi_storage::{Address, DomainRecordAccounting, KvBackend, KvUnit, Mutation, UnitDescriptor};
+use rsi_storage::{Address, DomainRecordAccounting, KvBackend, KvUnit, Mutation};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -60,23 +60,16 @@ pub(crate) struct Registry {
 pub(crate) struct Authority {
     pub(crate) spec: DomainSpec,
     pub(crate) schema: Schema,
-    pub(crate) descriptor: UnitDescriptor,
     pub(crate) loaded: OnceCell<Loaded>,
     pub(crate) registry: Weak<Registry>,
     recovery_required: AtomicBool,
 }
 
 impl Authority {
-    pub(crate) fn new(
-        spec: DomainSpec,
-        schema: Schema,
-        descriptor: UnitDescriptor,
-        registry: Weak<Registry>,
-    ) -> Self {
+    pub(crate) fn new(spec: DomainSpec, schema: Schema, registry: Weak<Registry>) -> Self {
         Self {
             spec,
             schema,
-            descriptor,
             loaded: OnceCell::new(),
             registry,
             recovery_required: AtomicBool::new(false),

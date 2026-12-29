@@ -24,7 +24,8 @@ The typed table's `snapshot_and_subscribe` returns the Domain's existing
 handle-local revision with its table and change receiver. All three
 describe one publication boundary. The revision covers the entire Domain.
 A snapshot lookup compares the exact key with the committed keys in memory.
-Use `Table::get` for an independent shared record that outlives the snapshot.
+`Table::get` validates the borrowed business key and looks it up without
+allocating an address. Its shared record can outlive the snapshot.
 Domain record/byte admission precedes
 business deserialization; rejected oversized records never invoke their codec.
 
@@ -61,6 +62,8 @@ drain completes. Backend withdrawal and uncertain-outcome fencing remain governe
 by the [core contract](../core/README.md).
 
 Concurrent opens reserve authority before loading and share initialization.
+The authority owns the specification and codecs. Only the initializer
+constructs a backend descriptor, which it transfers to the backend.
 Failed or cancelled initialization can be retried. A different specification or
 codec type for an occupied name rejects. The registry holds weak authorities;
 accepted jobs retain authority, without retaining historical names forever.

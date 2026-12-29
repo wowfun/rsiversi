@@ -404,6 +404,25 @@ async fn cancelled_waiters_do_not_join_the_accepted_write_backlog() {
 }
 
 #[tokio::test]
+async fn borrowed_lookup_checks_the_domain_and_utf8_key_bound() {
+    let fixture = Fixture::new().await;
+    let domain = fixture.open().await;
+    let table = domain.table::<Value>("rows").unwrap();
+    let mut key = "é".repeat(128);
+    assert!(table.get(&key).unwrap().is_none());
+    table.put(&key, json!(2)).await.unwrap();
+    assert_eq!(*table.get(&key).unwrap().unwrap(), json!(2));
+    key.push('x');
+    assert!(matches!(
+        table.get(&key),
+        Err(StorageError::InvalidInput(_))
+    ));
+    domain.close().await;
+    assert!(matches!(table.get(&key), Err(StorageError::Closed)));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn snapshots_share_values_and_lagged_subscribers_resnapshot_without_a_gap() {
     let fixture = Fixture::new().await;
     let domain = fixture.open().await;

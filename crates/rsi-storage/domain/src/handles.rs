@@ -31,7 +31,12 @@ impl<T> Clone for Table<T> {
 impl<T: Serialize + Send + Sync + 'static> Table<T> {
     /// Reads the current committed value without copying or performing I/O.
     pub fn get(&self, key: &str) -> Result<Option<Arc<T>>> {
-        self.domain.snapshot()?.get(&self.address.with_key(key)?)
+        let snapshot = self.domain.snapshot()?;
+        rsi_storage::validate_key(key)?;
+        snapshot
+            .table_record(self.address.table(), key)
+            .map(Record::get)
+            .transpose()
     }
     /// Takes an immutable stable snapshot of this table.
     ///
