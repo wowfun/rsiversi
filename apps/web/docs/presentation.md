@@ -872,17 +872,18 @@ For a selected empty Session, the Host owner with configuration access sees
 the effective preset when the Host returns an editable revision. The empty
 view reads that binding without loading the catalog. The menu offers explicit
 presets only. Choosing another one compares the observed draft revision or
-published control sequence and shows the accepted choice. A refusal retains
-the Host's choice and reports the error. Closing the menu or changing the
-view retires its actions. No choice follows an unrelated Session.
+published control sequence and shows the accepted choice. The draft retry
+stays within the draft. A published selection uses the sequence shown in
+the picker once. A refusal retains the Host's choice and reports the error.
+Closing the menu or changing the view retires its actions. No choice follows
+an unrelated Session.
 After a message is queued, the main composer offers the same picker while
 the [published preset remains selectable](../../../crates/rsi/session-api/README.md).
 Only a Host owner with configuration access can change it. A live revision
 updates the button and retires the previous menu choices. The first
-recorded Fact retires the control. Where there is room, the queued
-picker opens above the composer. A one-time tip compares Standard
-and Chat when both are available. It steps aside while the menu is
-open. Opening the menu during the tip's catalog read shares that
+recorded Fact retires the control. A one-time tip compares Standard and
+Chat when both are available. It steps aside while the menu is open.
+Opening the menu during the tip's catalog read shares that
 request. Later openings read the current catalog. The tip shares the
 composer's space so the queued preview and its edit action stay
 visible. Choosing a preset or closing the tip saves a single dismissal
@@ -3253,7 +3254,8 @@ list opens with the active option focused so search summons the keyboard
 only on request. The search field uses at least 16 px type, and both the
 field and each choice offer a 44 px minimum target height.
 
-The model and permission menus open above their buttons when space allows.
+The model, permission and queued preset menus open above their buttons
+when space allows.
 The permission menu focuses the selected mode or first choice as it opens,
 so an immediate Escape closes it without covering the editor. A new Session
 revision alone leaves the options and focus intact. A changed list keeps
@@ -3263,8 +3265,9 @@ revision. A risk confirmation still belongs to the revision that opened it.
 When listing several saved decisions, keep the SSH target revision next
 to the remote target. Include short request IDs only when they distinguish
 different requests.
-Workspace and Agent preset choices prefer the space below their buttons,
-4 px from the trigger when the card fits, including after a short window
+The blank view's workspace and Agent preset choices prefer the space
+below their buttons, 4 px from the trigger when the card fits, including
+after a short window
 returns to full height. At 384 px high or less all four pickers use the
 window directly. In a short blank conversation keep the whole composer
 seat in view so every picker anchors to its actual button. Each menu keeps a 12 CSS pixel inset from the window

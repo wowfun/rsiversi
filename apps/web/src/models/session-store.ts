@@ -5086,7 +5086,7 @@ export class WorkbenchController {
     this.#currentView()?.observeRevision(revision);
   }
 
-  async sessionPreset(target: string, signal: AbortSignal) {
+  async sessionPreset(target: string, signal?: AbortSignal) {
     const reply = await this.mux.call<{target: string; body: SessionPreset}>(
       `/api/v2/${SESSION_API}/session/preset-view/1/read`, {target, input:null}, signal);
     const {preset_id, revision} = reply.body;
@@ -5120,16 +5120,23 @@ export class WorkbenchController {
           (reply.body !== base.control_seq && reply.body !== base.control_seq + 1)) throw new Error(t("preset.unknown"));
       return {kind:"durable", control_seq:reply.body};
     };
-    const initial = isActive() ? (this.#latestRevision(expected) ?? expected) : expected;
+    const view = this.#primary?.targetSessionId === target ? this.#primary : undefined;
+    const observed = view?.commandRevision;
+    const initial = expected.kind === "draft" && observed?.kind === "draft" && observed.revision > expected.revision
+      ? observed : expected;
     let next: CommandRevisionWire;
     try {
       next = await apply(initial);
     } catch (error) {
       const actual = commandRevisionConflictActual(error);
       if (actual) this.observeCommandRevision(target, actual);
-      if (!isActive() || !isCommandRevisionConflict(error)) throw error;
-      const retryBase = actual ?? (await this.sessionPreset(target, new AbortController().signal).catch(() => null))?.revision;
-      if (!retryBase || sameCommandRevision(retryBase, initial)) throw error;
+      if (initial.kind !== "draft" || !isActive() || !isCommandRevisionConflict(error)) throw error;
+      let retryBase = actual;
+      if (!retryBase) {
+        retryBase = (await this.sessionPreset(target, view?.signal).catch(() => null))?.revision ?? null;
+        if (!isActive()) throw error;
+      }
+      if (retryBase?.kind !== "draft" || retryBase.revision === initial.revision) throw error;
       next = await apply(retryBase);
     }
     if (isActive()) this.#observeRevision(next);

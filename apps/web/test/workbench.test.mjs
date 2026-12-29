@@ -2406,6 +2406,62 @@ test("Session preset edits compare the observed generation and confirm the bindi
   }
 });
 
+test("a preset choice cannot cross publication or retry over another published selection", async () => {
+  const target = "session-a";
+  const sent = [];
+  const published = {kind:"durable",control_seq:8};
+  const actual = {kind:"durable",control_seq:9};
+  const conflict = new MuxCallError("domain", "Preset changed", {code:"command_revision_conflict", actual});
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    close() {},
+    async call(path, {input}) {
+      sent.push(input);
+      if (input.control_seq === actual.control_seq) return {target,body:10};
+      throw conflict;
+    },
+  });
+  controller.store.setState(s => ({...s,activeSessionId:target}));
+  try {
+    controller.observeCommandRevision(target, actual);
+    for (const expected of [published,{kind:"draft",revision:3}]) {
+      await assert.rejects(controller.selectSessionPreset(target,"notes",expected), error => error === conflict);
+    }
+    assert.deepEqual(sent,[{preset_id:"notes",control_seq:8},{preset_id:"notes",expected_revision:3}]);
+  } finally {
+    controller.dispose();
+  }
+});
+
+test("a draft retry rereads a missing predecessor only for the active Session", async () => {
+  const target = "session-a";
+  const revisions = [];
+  let leave = false;
+  const conflict = new MuxCallError("domain", "Preset changed", {code:"command_revision_conflict"});
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    close() {},
+    async call(path, {input}) {
+      if (path.includes("/preset-view/")) {
+        if (leave) controller.store.setState(s => ({...s,activeSessionId:"session-b"}));
+        return {target,body:{preset_id:"standard",revision:{kind:"draft",revision:leave ? 6 : 3}}};
+      }
+      revisions.push(input.expected_revision);
+      if (input.expected_revision !== 3) throw conflict;
+      return {target,body:{header:{session_id:target,agent_preset_id:"notes"},revision:4}};
+    },
+  });
+  controller.store.setState(s => ({...s,activeSessionId:target}));
+  try {
+    assert.deepEqual(await controller.selectSessionPreset(target,"notes",{kind:"draft",revision:1}),{kind:"draft",revision:4});
+    leave = true;
+    await assert.rejects(controller.selectSessionPreset(target,"chat",{kind:"draft",revision:4}), error => error === conflict);
+    assert.deepEqual(revisions,[1,3,4]);
+  } finally {
+    controller.dispose();
+  }
+});
+
 test("a preset-only workspace draft supplies exactly the requested Session creation", async () => {
   const creates = [];
   let accept = false;
