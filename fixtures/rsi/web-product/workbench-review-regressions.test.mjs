@@ -12651,8 +12651,9 @@ async function checkInspectorGuide(context, origin, locale) {
     });
     assert(identifiers.includes("terminal") && identifiers.includes("plugin:ext.notes:scratchpad"));
     await choice("main").click();
-    assert.equal(await page.locator("#rsi-inspector-selected").getAttribute("data-dock-strip-tab"),"tasks");
-    assert(await page.locator("#rsi-inspector-secondary-selected").evaluate(node => node === document.activeElement));
+    const selected = page.locator("#rsi-inspector-selected");
+    assert.equal(await selected.getAttribute("data-dock-strip-tab"),"tasks");
+    assert(await selected.evaluate(node => node === document.activeElement));
     await inspector.locator('[data-close-dock-tab="tasks"]').click();
     await inspector.waitFor({state:"hidden"});
     await opener.click();
