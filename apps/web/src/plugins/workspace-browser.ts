@@ -708,8 +708,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     row.className = "rsi-session-item";
     const label = doc.createElement("span");
     label.className = "rsi-session-title";
+    const travel = doc.createElement("span");
     const title = doc.createTextNode("");
-    label.append(title);
+    travel.append(title);
+    label.append(travel);
     row.append(label);
     wrapper.append(row);
     const binding: SessionRow = {wrapper, item, row, labelEl: label, title, active:false};
@@ -723,11 +725,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (event.pointerType === "touch") return;
       const overflow = label.scrollWidth - label.clientWidth;
       if (overflow <= 8) return;
-      if (!label.firstElementChild) {
-        const travel = doc.createElement("span");
-        travel.append(title);
-        label.append(travel);
-      }
       label.setAttribute("data-marquee", "");
       label.style.setProperty("--rsi-marquee-range", String(overflow));
     };

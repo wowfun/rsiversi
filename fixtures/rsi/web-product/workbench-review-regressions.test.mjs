@@ -16710,9 +16710,12 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
     await page.emulateMedia({reducedMotion:"reduce"});
     await row.evaluate(el => el.parentElement.dispatchEvent(new PointerEvent("pointerenter", {pointerType:"touch"})));
     assert.equal((await edges()).start,0);
+    const hit = await title.evaluateHandle(el => el.firstChild);
     await title.hover();
     const tail = await edges();
     assert(tail.start < -8 && Math.abs(tail.end) < 1, JSON.stringify(tail));
+    assert(await title.evaluate((el, hit) => el.firstChild === hit, hit),
+      "hovering cannot reparent title text between pointer-down and pointer-up");
     await search.hover();
     assert.equal((await edges()).start,0);
     await page.emulateMedia({reducedMotion:null});

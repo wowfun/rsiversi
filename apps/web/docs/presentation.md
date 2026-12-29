@@ -611,7 +611,9 @@ Keep clipped Session titles ellipsized at rest. Hovering a row reveals
 the end of a long title at 30 pixels per second. Fade the edges that
 still hide text and stop with the last character fully visible. Skip
 the travel for at most 8 pixels of overflow and show the end immediately
-with reduced motion. Leaving the row restores its start. Touch taps
+with reduced motion. The title remains the pointer target
+throughout hover, so an immediate click or double-click still opens or
+renames the Session. Leaving the row restores its start. Touch taps
 leave the title still.
 
 Session and workspace hover cards (`244px` wide, `R16`, `12px 16px`
