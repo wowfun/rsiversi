@@ -3403,6 +3403,45 @@ test("an oversized file becomes a removable refusal before bootstrap or upload",
   assert.deepEqual(media.getSnapshot().files,[]);
 });
 
+test("one file selection stages in order and shares identity without sharing cancellation", async t => {
+  const identity = Promise.withResolvers();
+  const requests = [];
+  let lookups = 0;
+  mockUpload(t, (_, {body}) => {
+    requests.push(body);
+    return Response.json({id:"a".repeat(64), name:body.name, bytes:body.size});
+  });
+  const controller = new WorkbenchController({
+    onStatusChange() {}, close() {},
+    bootstrapIdentity() { lookups++; return identity.promise; },
+  });
+  t.after(() => controller.dispose());
+  const media = controller.store.getSnapshot().draft.media;
+  const settled = Promise.withResolvers();
+  const states = [];
+  media.subscribe(() => {
+    const state = media.getSnapshot();
+    states.push(state);
+    if (!state.uploading) settled.resolve();
+  });
+  const first = new File(["abc"], "first.txt");
+  const large = {name:"large.jpg", size:32 * 1024 * 1024 + 1};
+  const last = new File(["xyz"], "last.txt");
+  controller.attachFiles([first,large,last]);
+  assert.equal(states.length,1);
+  assert.equal(states[0].uploading,2);
+  assert.deepEqual(states[0].files.map(file => file.name),[first.name,large.name,last.name]);
+  assert.match(states[0].files[1].error,/32 MiB/);
+  assert.equal(lookups,1);
+  controller.removePendingAttachment(states[0].files[0]);
+  identity.resolve({hostEpoch:"fixture",deviceId:"device"});
+  await settled.promise;
+  assert.equal(requests.length,1);
+  assert.equal(requests[0],last);
+  assert.deepEqual(media.getSnapshot().files.map(file => file.name),[large.name,last.name]);
+  assert.equal(media.getSnapshot().files[1].id,"a".repeat(64));
+});
+
 test("attachment progress stays off the draft store and failed items retain order until resolved", async t => {
   const sent = [], requests = [];
   mockUpload(t, (_, {body}, xhr) => {
@@ -3425,7 +3464,7 @@ test("attachment progress stays off the draft store and failed items retain orde
   const start = media.getSnapshot();
   assert.equal(start.uploading,3);
   await Promise.resolve();
-  assert.equal(requests.length,3);
+  assert.equal(requests.length,2);
   let progress;
   start.files[0].report = loaded => progress = loaded;
   requests[0].xhr.upload.onprogress({loaded:2});
@@ -3435,9 +3474,12 @@ test("attachment progress stays off the draft store and failed items retain orde
     id:String(index).repeat(64),name:requests[index].body.name,bytes:3,
   }));
   success(1);
+  await second;
+  assert.equal(requests.length,3);
+  assert.equal(requests[2].body.name,"three.txt");
   requests[0].resolve(new Response(null,{status:503}));
   requests[2].resolve(new Response(null,{status:413}));
-  await Promise.all([first,second,third]);
+  await Promise.all([first,third]);
   const {files,uploading} = media.getSnapshot();
   assert.equal(uploading,0);
   assert.equal(files[1].id,"1".repeat(64));

@@ -44,7 +44,10 @@ import {
 } from "./navigation.ts";
 import { createStore, type ReadableStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
-import { AttachmentRefused, MAXIMUM_STREAMING_FILE_BYTES, publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
+import {
+  AttachmentRefused, DEVICE_STREAMING_UPLOAD_SLOTS, MAXIMUM_STREAMING_FILE_BYTES,
+  publishFileAttachment, type PublishedFileRef,
+} from "../kernel/streaming-upload.ts";
 import {
   assistantEntryId,
   LiveTurnReconciler,
@@ -1865,6 +1868,10 @@ export class SessionViewController {
     }
   }
 
+  attachFiles(files: FileList | readonly File[]) {
+    if (this.writable) this.#owner.attachFiles(files, this.store.getSnapshot());
+  }
+
   attachFile(file: UploadSource, retry?:DraftFile) {
     if (!this.writable) return Promise.resolve(null);
     return this.#owner.attachFile(file,retry,this.store.getSnapshot());
@@ -2044,6 +2051,8 @@ export class WorkbenchController {
   #disposed = false;
   readonly #clientMessageTag = randomHex(8);
   #nextMessageSeq = 0;
+  #activeUploads = 0;
+  #waitingUploads?: Map<DraftUpload, (admitted:boolean) => void>;
   #attachmentPreviews?: Map<string | DraftUpload, AttachmentPreview>;
   #draftImages?: WeakMap<DraftFile, Blob>;
 
@@ -3795,57 +3804,87 @@ export class WorkbenchController {
     }
   }
 
-  async attachFile(file: UploadSource, retry?: DraftFile, view?:SessionViewState): Promise<PublishedFileRef | null> {
-    const {draft, activeSessionId} = view ?? this.store.getSnapshot();
-    const media = draft.media;
+  attachFiles(sources: FileList | readonly File[], view: SessionViewState = this.store.getSnapshot()) {
+    if (!sources.length) return;
+    const {media} = view.draft;
     const state = media.getSnapshot();
-    const index = retry ? state.files.indexOf(retry) : state.files.length;
-    if (index < 0) return null;
-    const name = file.name || "attachment.bin";
-    if (file.size > MAXIMUM_STREAMING_FILE_BYTES) {
-      const error = t("composer.uploadLimit");
-      media.setState({files:state.files.toSpliced(index, retry ? 1 : 0, {name,bytes:file.size,error}), uploading:state.uploading});
-      return null;
+    const files = state.files.slice();
+    let uploading = state.uploading;
+    let identity;
+    for (const file of sources) {
+      const pending = this.#pendingFile(file);
+      files.push(pending);
+      if (!pending.abort) continue;
+      identity ??= this.#uploadIdentity();
+      void this.#publishFile(file, pending, view, identity);
+      uploading++;
     }
-    const abort = new AbortController();
-    const pending: DraftUpload = {name, bytes:file.size, abort};
-    const onProgress = (bytes: number) => {
-      pending.loaded = bytes;
-      pending.report?.(bytes);
-    };
-    const syncIdentity = this.mux.peekBootstrapIdentity?.();
-    const eagerUpload = syncIdentity
-      ? publishFileAttachment(file, syncIdentity, activeSessionId, abort.signal, onProgress)
-      : undefined;
-    if (file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(pending.name)) {
+    media.setState({files, uploading});
+  }
+
+  attachFile(file: UploadSource, retry?: DraftFile, view: SessionViewState = this.store.getSnapshot()) {
+    const {media} = view.draft;
+    const {files, uploading} = media.getSnapshot();
+    const index = retry ? files.indexOf(retry) : files.length;
+    if (index < 0) return Promise.resolve(null);
+    const pending = this.#pendingFile(file);
+    const task = pending.abort ? this.#publishFile(file, pending, view) : Promise.resolve(null);
+    media.setState({files:files.toSpliced(index, retry ? 1 : 0, pending), uploading:uploading + Number(!!pending.abort)});
+    return task;
+  }
+
+  #pendingFile(file: UploadSource): DraftUpload {
+    const name = file.name || "attachment.bin";
+    if (file.size > MAXIMUM_STREAMING_FILE_BYTES) return {name, bytes:file.size, error:t("composer.uploadLimit")};
+    const pending = {name, bytes:file.size, abort:new AbortController()};
+    if (file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(name)) {
       (this.#draftImages ??= new WeakMap()).set(pending, file);
     }
-    media.setState({files:state.files.toSpliced(index, retry ? 1 : 0, pending), uploading:state.uploading + 1});
-    const finish = (result: DraftFile) => {
-      this.#settleUploadPreview(pending, draft, isPublished(result) ? result : undefined);
-      const {files, uploading} = media.getSnapshot();
-      media.setState({files:files.with(files.indexOf(pending), result), uploading:uploading - 1});
-    };
+    return pending;
+  }
+
+  #uploadIdentity() {
+    return this.mux.peekBootstrapIdentity?.() ?? this.mux.bootstrapIdentity();
+  }
+
+  async #publishFile(file: UploadSource, pending: DraftUpload, {draft, activeSessionId}: SessionViewState,
+      identity = this.#uploadIdentity()): Promise<PublishedFileRef | null> {
+    const {signal} = pending.abort!;
+    let result: DraftFile;
     try {
-      const uploaded = eagerUpload
-        ? await eagerUpload
-        : await publishFileAttachment(
-            file,
-            await this.mux.bootstrapIdentity(),
-            activeSessionId,
-            abort.signal,
-            onProgress,
-          );
-      if (abort.signal.aborted) return null;
-      finish(uploaded);
-      return uploaded;
+      const target = identity instanceof Promise ? await identity : identity;
+      if (signal.aborted) return null;
+      if (this.#activeUploads < DEVICE_STREAMING_UPLOAD_SLOTS) this.#activeUploads++;
+      else {
+        if (this.#disposed) return null;
+        const waiting = this.#waitingUploads ??= new Map();
+        const admitted = await new Promise<boolean>(resolve => waiting.set(pending, resolve));
+        if (!admitted) return null;
+      }
+      try {
+        result = await publishFileAttachment(file, target, activeSessionId, signal, bytes => {
+          pending.loaded = bytes;
+          pending.report?.(bytes);
+        });
+      } finally {
+        if (this.#waitingUploads?.size) {
+          const [next, resume] = this.#waitingUploads.entries().next().value!;
+          this.#waitingUploads.delete(next);
+          resume(true);
+        } else this.#activeUploads--;
+      }
     } catch (err) {
-      if (!abort.signal.aborted) finish({
+      result = {
         name:pending.name, bytes:file.size, error:err instanceof Error ? err.message : String(err),
         source:err instanceof AttachmentRefused ? undefined : file,
-      });
-      return null;
+      };
     }
+    if (signal.aborted) return null;
+    const receipt = isPublished(result) ? result : undefined;
+    this.#settleUploadPreview(pending, draft, receipt);
+    const {files, uploading} = draft.media.getSnapshot();
+    draft.media.setState({files:files.with(files.indexOf(pending), result), uploading:uploading - 1});
+    return receipt ?? null;
   }
 
   #settleUploadPreview(pending: DraftUpload, draft: ComposerDraft, receipt?: PublishedFileRef) {
@@ -3880,6 +3919,8 @@ export class WorkbenchController {
     if (index < 0) return;
     if (!isPublished(file)) {
       file.abort?.abort();
+      this.#waitingUploads?.get(file)?.(false);
+      this.#waitingUploads?.delete(file);
       this.#settleUploadPreview(file, draft);
       media.setState({files:state.files.toSpliced(index, 1), uploading:state.uploading - Number(!!file.abort)});
       return;
@@ -5418,6 +5459,10 @@ export class WorkbenchController {
 
   dispose(): void {
     this.#disposed = true;
+    if (this.#waitingUploads) {
+      for (const resume of this.#waitingUploads.values()) resume(false);
+      this.#waitingUploads = undefined;
+    }
     this.onTurnFailure = undefined;
     ++this.#selectionSeq;
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.#leaveDocument);

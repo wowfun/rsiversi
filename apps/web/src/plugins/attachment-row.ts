@@ -12,7 +12,7 @@ export function attachmentThumbnail(doc: Document, url: string, name: string) {
 }
 
 export function createAttachmentRow(controller: WorkbenchController | SessionViewController, promptInput: HTMLElement,
-    owner: SlotAuthorityHandle | undefined, attachFiles: (files: Iterable<File>) => void) {
+    owner?: SlotAuthorityHandle) {
   const doc = promptInput.ownerDocument;
   const element = doc.createElement("div");
   element.className = "rsi-input-attachments";
@@ -188,7 +188,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       const attachments = files.filter(isPublished);
       return {
         attachments, uploading,
-        onAddFiles(files: File[]) { if (valid()) attachFiles(files); },
+        onAddFiles(files: File[]) { if (valid()) controller.attachFiles(files); },
         onRemoveAttachment(index: number) {
           if (valid() && attachments[index]) controller.removePendingAttachment(attachments[index]);
         },

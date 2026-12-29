@@ -60,15 +60,12 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   pickerInput.type = "file";
   pickerInput.multiple = true;
   pickerInput.hidden = true;
-  function attach(files: Iterable<File>) {
-    for (const file of files) void view.attachFile(file);
-  }
-  const attachments = createAttachmentRow(view, input, undefined, attach);
+  const attachments = createAttachmentRow(view, input);
   const plus = action(doc, t("composer.command.file"), "add");
   plus.className = "rsi-composer-icon rsi-child-plus";
   plus.onclick = () => pickerInput.click();
   pickerInput.onchange = () => {
-    if (pickerInput.files) attach(pickerInput.files);
+    if (pickerInput.files) view.attachFiles(pickerInput.files);
     pickerInput.value = "";
     input.focus();
   };
@@ -217,7 +214,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   input.onpaste = event => {
     if (event.clipboardData?.files.length) {
       event.preventDefault();
-      attach(event.clipboardData.files);
+      view.attachFiles(event.clipboardData.files);
     }
   };
   form.onkeydown = event => {

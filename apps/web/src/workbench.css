@@ -3241,6 +3241,7 @@ small.rsi-turn-trigger-head { cursor: default; }
 .rsi-child-composer-card:has(textarea:focus-visible:not([data-rsi-pointer-focus])) { outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring); }
 /* Reserve 64px for the thumbnail and 44px for Remove before adding gutters. */
 .rsi-child-composer-card .rsi-attachments { padding-inline: clamp(0px, 50% - 54px, 12px); }
+.rsi-child-composer-card .rsi-upload-status { margin-inline: 16px; }
 .rsi-child-composer textarea:is(:focus, :focus-visible) { outline: none; }
 .rsi-child-composer textarea {
   display: block;
@@ -5732,8 +5733,10 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-input-attachments:not([hidden]) { display: contents; }
 .rsi-input-attachments:has(> :empty + .rsi-attachments:not(:empty)) {
   display: flex;
+  flex-wrap: wrap-reverse;
   align-items: center;
   min-width: 0;
+  & > .rsi-attachments { flex: 1 1 240px; box-sizing: content-box; }
 }
 .rsi-input-attachments > div:not(.rsi-attachments) { min-width: 0; max-height: 96px; overflow: auto; }
 .rsi-input-attachments > div:empty { display: none; }
@@ -6254,13 +6257,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 }
 
-.rsi-attachments {
-  display: flex;
-  min-width: 0;
-  overflow-x: auto;
-  gap: 10px;
-}
-
 .rsi-token-pill,
 .rsi-quote-chip {
   display: inline-flex;
@@ -6288,6 +6284,9 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   text-overflow: ellipsis;
 }
 .rsi-attachments {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
   gap: 4px;
   align-items: center;
   contain: layout style;
@@ -6335,9 +6334,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-file-card[data-failed] small { color: var(--rsi-danger-ink); }
 .rsi-file-card .rsi-upload-retry { color: var(--rsi-accent); }
 .rsi-file-card :is(.rsi-upload-retry, .rsi-chip-remove):hover { background: var(--rsi-surface-layer-2); }
-@container reply (width < 280px) {
-  .rsi-upload-status { position: absolute; clip-path: inset(50%); }
-}
 @container reply (width < 200px) {
   .rsi-attachments:not(:empty) { height: auto; contain: layout style; }
   .rsi-file-card { gap: 0; padding-inline: 6px 0; }

@@ -18781,7 +18781,9 @@ async function checkComposerSubmission(context, origin, locale) {
     await page.evaluate(async () => {
       const {controller, bridge} = window.__E2E__;
       const sent = window.uploads = [];
-      controller.attachFile = file => sent.push([file.name, file.size]);
+      const describe = file => [file.name, file.size];
+      controller.attachFiles = files => sent.push({files:Array.from(files, describe)});
+      controller.attachFile = file => sent.push({file:describe(file)});
       const read = Promise.withResolvers();
       bridge.isDesktop = true;
       bridge.readClipboardImage = () => read.promise;
@@ -18805,11 +18807,11 @@ async function checkComposerSubmission(context, origin, locale) {
     const selected = ['a.txt','b.txt'].map(name => ({name,mimeType:'text/plain',buffer:Buffer.from('x')}));
     await latePicker.setFiles(selected);
     assert(!await latePicker.element().evaluate(el => el.isConnected));
-    assert.deepEqual(await page.evaluate(() => window.uploads), [['pasted.txt',4],['clipboard.png',2]]);
+    assert.deepEqual(await page.evaluate(() => window.uploads), [{files:[['pasted.txt',4]]},{file:['clipboard.png',2]}]);
     const currentPicker = await openComposerFileChooser(page);
     await currentPicker.setFiles(selected);
     assert(!await currentPicker.element().evaluate(el => el.isConnected));
-    assert.deepEqual(await page.evaluate(() => window.uploads.slice(2)), [['a.txt',1],['b.txt',1]]);
+    assert.deepEqual(await page.evaluate(() => window.uploads.slice(2)), [{files:[['a.txt',1],['b.txt',1]]}]);
   } finally {
     await page.close();
   }
@@ -26001,6 +26003,14 @@ async function checkFileIntake(context, origin, locale) {
     await receipt.locator('.rsi-chip-remove').press('Enter');
     assert.deepEqual(await cards.locator('bdi').allTextContents(),['wait.txt','retry.txt']);
     assert(await cards.last().locator('.rsi-chip-remove').evaluate(el => document.activeElement === el));
+    await page.setViewportSize({width:320,height:640});
+    await page.locator('[data-composer-input]').focus();
+    await drop('drop','third.txt','last.txt');
+    await page.locator('.rsi-file-card.rsi-chip').nth(3).waitFor();
+    assert(await cards.last().evaluate(card => {
+      const strip = card.parentElement.getBoundingClientRect();
+      return card.getBoundingClientRect().right <= strip.right + 1;
+    }),"clearing upload status keeps the new last card visible");
   } finally {
     release.resolve();
     await page.close();

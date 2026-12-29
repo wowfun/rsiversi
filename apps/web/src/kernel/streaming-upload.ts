@@ -3,10 +3,11 @@ import { utf8Prefix } from "./utf8.ts";
 
 /**
  * Streaming single-pass file publication over `POST /api/v2/media/publish-file`.
- * Matches `crates/rsi-api/http/src/streaming_upload.rs` and returns exact `FileRef`
+ * Limits match `crates/rsi-api/protocol/src/upload.rs`. Returns exact `FileRef`
  * (`crates/rsi-media/protocol/src/files.rs`).
  */
 export const MAXIMUM_STREAMING_FILE_BYTES = 32 * 1024 * 1024;
+export const DEVICE_STREAMING_UPLOAD_SLOTS = 2;
 
 export interface PublishedFileRef {
   id: string;

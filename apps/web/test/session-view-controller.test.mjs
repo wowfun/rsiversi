@@ -83,6 +83,46 @@ test("a side reply settles in the reopened editor or releases the inactive draft
   }
 });
 
+test("the main and side composers share upload slots without redirecting waiting files", async t => {
+  const requests = [];
+  mockUpload(t, (_, {headers,body}) => {
+    const response = Promise.withResolvers();
+    const receipt = {id:"a".repeat(64),name:body.name,bytes:body.size};
+    requests.push({
+      target:headers["x-rsi-session-id"], name:body.name,
+      finish:() => response.resolve(Response.json(receipt)),
+    });
+    return response.promise;
+  });
+  const {controller} = setup();
+  await controller.selectSession("parent");
+  const side = controller.openSessionView("parent",child("childA"));
+  await flush();
+  const file = name => new File(["abc"],name);
+  controller.attachFiles([file("one"),file("two")]);
+  const removed = side.attachFile(file("removed"));
+  const next = side.attachFile(file("next"));
+  const waiting = controller.attachFile(file("waiting"));
+  await flush();
+  assert.deepEqual(requests.map(r => [r.target,r.name]),[["parent","one"],["parent","two"]]);
+  const media = side.store.getSnapshot().draft.media;
+  side.removePendingAttachment(media.getSnapshot().files[0]);
+  assert.equal(await removed,null);
+  assert.equal(media.getSnapshot().uploading,1);
+  await controller.selectSession("other");
+  requests[1].finish();
+  await flush();
+  assert.equal(requests.length,3);
+  assert.equal(requests[2].target,"childA");
+  assert.equal(requests[2].name,"next");
+  controller.dispose();
+  assert.equal(await waiting,null);
+  requests[0].finish();
+  requests[2].finish();
+  assert.equal((await next).name,"next");
+  assert.equal(requests.length,3);
+});
+
 test("independent side views keep both cursors, live replies, approvals and uploads across main selection", async t => {
   const response = Promise.withResolvers();
   const decision = Promise.withResolvers();

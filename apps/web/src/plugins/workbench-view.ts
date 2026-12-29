@@ -885,9 +885,6 @@ export function mountWorkbenchApp(
     updateComposer(state);
     return edit;
   }
-  function attachFiles(files: Iterable<File>) {
-    for (const file of files) void controller.attachFile(file);
-  }
   const suggestions = createRichComposer({
     doc,
     input: promptInput,
@@ -918,7 +915,7 @@ export function mountWorkbenchApp(
         picker.onchange = () => {
           picker.remove();
           if (draft !== controller.store.getSnapshot().draft || !composerAddressable()) return;
-          attachFiles(picker.files!);
+          controller.attachFiles(picker.files!);
         };
         picker.click();
       } else if (builtin === "model") {
@@ -1012,7 +1009,7 @@ export function mountWorkbenchApp(
   const planSlot = composition.handles["conversation.input.plan"]?.mountOutlet(planOutlet, {fallback:planStrip});
   if (planSlot) planSlot.show(false);
   else { planOutlet.append(planStrip); planOutlet.hidden = true; }
-  const attachments = createAttachmentRow(controller, promptInput, composition.handles["conversation.input.attachments"], attachFiles);
+  const attachments = createAttachmentRow(controller, promptInput, composition.handles["conversation.input.attachments"]);
   promptInput.setPrefix(suggestions.tokenBar,quotePreview.quoteStrip);
   {
     const row = attachments.strip;
@@ -1204,7 +1201,7 @@ export function mountWorkbenchApp(
     panelArea.hidden &&
     drawerScrim.hidden && !root.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
 
-  const fileDrop = installFileDrop(shell, composerAddressable, attachFiles,
+  const fileDrop = installFileDrop(shell, composerAddressable, files => controller.attachFiles(files),
     () => controller.store.setState(s => ({...s, lastError:t("composer.dropFolder")})));
   let composerDragDepth = 0;
   const setComposerDropActive = (active: boolean) => {
@@ -1268,7 +1265,7 @@ export function mountWorkbenchApp(
     const data = event.clipboardData;
     if (data?.files.length) {
       event.preventDefault();
-      attachFiles(data.files);
+      controller.attachFiles(data.files);
       return;
     }
     if (!bridge.isDesktop || data?.getData("text/plain")) return;

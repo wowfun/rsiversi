@@ -988,14 +988,22 @@ with bytes retained by its own document tab may also supply a `DownloadURL`
 with its export name and original bytes.
 Dragging starts no read. A new drag, drop, cancellation, Session switch,
 pane disposal or `pagehide` retires the gesture and its temporary URL.
-External file drops use the regular attachment flow. A file over the
-32 MiB publication limit gets a removable refusal in pick order before
-identity lookup or transfer. The draft retains no bytes for this refusal.
+
+A picker, paste or external drop adds its ordered files to the owning draft
+in one update. Files in one selection share the same Host and device
+lookup. Each file keeps its own progress, receipt, retry and cancellation.
+All views in the document share the [per-device upload limit](../../../crates/rsi-api/http/README.md).
+When all slots are in use, later transfers wait in queue order.
+Removing a waiting file or disposing the workbench cancels its queued
+transfer before it sends bytes. A second document can still compete for
+the same slots. Report a capacity failure and let the user retry.
+A file over the 32 MiB publication limit gets a removable refusal in pick
+order before identity lookup or transfer. The draft retains no bytes for
+this refusal.
 Browser file publication sends the original Blob via same-origin
-XMLHttpRequest. Browser progress
-updates only the active upload control. Completion and failure update the
-owning draft even after a Session switch. Cancelling an upload does not
-retract a Host publication that already completed.
+XMLHttpRequest. Browser progress updates only the active upload control.
+Completion and failure update the owning draft even after a Session switch.
+Cancelling an upload does not retract a Host publication that already completed.
 
 The right-dock Browser validates [saved addresses](persistence.md) when
 enabled. Each saved page waits for **Restore** or **Reload** before framing

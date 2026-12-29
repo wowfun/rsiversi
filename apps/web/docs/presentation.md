@@ -2265,10 +2265,11 @@ the next file, the previous file at the end, or the prompt when none remain.
 Pending files share a single horizontally scrollable row in pick order,
 including when uploads finish out of order. Selecting a file creates its
 card immediately. During upload a progress bar shows bytes transferred when
-available. The upload status sits beside the row, clear of the model and
-permission controls. In a narrow side chat, keep progress visible and
-announce the status to assistive technology. Keep the thumbnail and Remove
-clear of the split separator. When space runs short, put Remove below the
+available. Announce the upload status and show it beside the row, clear of
+the model and permission controls. If the label would shrink the cards,
+place it above the row so that the last file and its Remove button stay in
+view when the label clears. In a narrow side chat keep the thumbnail and
+Remove clear of the split separator. When space runs short, put Remove below the
 image and Retry and Remove below an upload error. Send waits for every
 receipt. A failed upload stays in place with Retry and Remove. A refused
 file explains the reason and can be removed. Removing a pending occurrence
