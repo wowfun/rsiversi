@@ -146,9 +146,9 @@ impl Deadline {
         self.execution.0.now() >= self.at
     }
 
-    /// Waits for this exact absolute deadline.
-    pub fn wait(&self) -> BoxFuture<'static, ()> {
-        self.execution.0.sleep_until(self.at)
+    /// Waits for this absolute deadline, arming the timer when first polled.
+    pub async fn wait(&self) {
+        self.execution.0.sleep_until(self.at).await;
     }
 
     /// Bounds a waiter. Expiry does not cancel independently owned work.
@@ -159,12 +159,31 @@ impl Deadline {
         if self.has_elapsed() {
             return Err(Elapsed);
         }
-        tokio::select! {
-            biased;
-            () = self.wait() => Err(Elapsed),
-            result = future => {
-                if self.has_elapsed() { Err(Elapsed) } else { Ok(result) }
-            }
+        let result = {
+            let mut work = std::pin::pin!(future);
+            let mut alarm: Option<BoxFuture<'static, ()>> = None;
+            std::future::poll_fn(|cx| {
+                // After the first pending poll, expiry wins a simultaneous wake.
+                if let Some(timer) = &mut alarm
+                    && timer.as_mut().poll(cx).is_ready()
+                {
+                    return Poll::Ready(Err(Elapsed));
+                }
+                match work.as_mut().poll(cx) {
+                    Poll::Pending if alarm.is_none() => alarm
+                        .insert(self.execution.0.sleep_until(self.at))
+                        .as_mut()
+                        .poll(cx)
+                        .map(|()| Err(Elapsed)),
+                    result => result.map(Ok),
+                }
+            })
+            .await?
+        };
+        if self.has_elapsed() {
+            Err(Elapsed)
+        } else {
+            Ok(result)
         }
     }
 }

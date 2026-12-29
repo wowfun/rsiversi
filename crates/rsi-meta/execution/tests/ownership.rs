@@ -1,5 +1,7 @@
-use rsi_meta_execution::Execution;
+use futures_util::future::BoxFuture;
+use rsi_meta_execution::{Backend, Execution};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 #[tokio::test]
@@ -77,41 +79,77 @@ async fn expired_deadline_does_not_poll_a_ready_mutation() {
     assert!(!polled);
 }
 
-#[tokio::test]
-async fn synchronous_work_cannot_publish_after_its_deadline() {
-    use futures_util::future::BoxFuture;
-    use rsi_meta_execution::Backend;
-    use std::sync::atomic::{AtomicU64, Ordering};
+#[derive(Debug, Default)]
+struct ManualClock {
+    seconds: AtomicU64,
+    alarms: AtomicU64,
+}
 
-    #[derive(Debug, Default)]
-    struct ManualClock(AtomicU64);
-
-    impl Backend for ManualClock {
-        fn spawn(&self, _: BoxFuture<'static, ()>) {
-            panic!("this scenario does not schedule tasks");
-        }
-
-        fn prepare(&self, _: Box<dyn FnOnce() + Send>) {
-            panic!("this scenario does not prepare tasks");
-        }
-
-        fn now(&self) -> Duration {
-            Duration::from_secs(self.0.load(Ordering::SeqCst))
-        }
-
-        fn sleep_until(&self, _: Duration) -> BoxFuture<'static, ()> {
-            // No timer wake can interrupt a synchronous poll in a Worker.
-            Box::pin(std::future::pending())
-        }
+impl Backend for ManualClock {
+    fn spawn(&self, _: BoxFuture<'static, ()>) {
+        panic!("this scenario does not schedule tasks");
     }
 
+    fn prepare(&self, _: Box<dyn FnOnce() + Send>) {
+        panic!("this scenario does not prepare tasks");
+    }
+
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.seconds.load(Ordering::SeqCst))
+    }
+
+    fn sleep_until(&self, _: Duration) -> BoxFuture<'static, ()> {
+        self.alarms.fetch_add(1, Ordering::SeqCst);
+        // No timer wake can interrupt a synchronous poll in a Worker.
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn timers_only_arm_for_polled_waits_and_pending_work() {
+    let clock = Arc::new(ManualClock::default());
+    let execution = Execution::new(clock.clone());
+    let deadline = execution.deadline_after(Duration::from_secs(1));
+    let wait = deadline.wait();
+    assert_eq!(clock.alarms.load(Ordering::SeqCst), 0);
+    assert_eq!(deadline.timeout(std::future::ready(7)).await, Ok(7));
+    assert_eq!(clock.alarms.load(Ordering::SeqCst), 0);
+    let mut wait = std::pin::pin!(wait);
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    assert_eq!(clock.alarms.load(Ordering::SeqCst), 1);
+    let mut work = std::pin::pin!(deadline.timeout(std::future::pending::<()>()));
+    assert!(futures_util::poll!(&mut work).is_pending());
+    assert!(futures_util::poll!(&mut work).is_pending());
+    assert_eq!(clock.alarms.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_deadline_wins_before_repolling_ready_work() {
+    let execution = Execution::native(tokio::runtime::Handle::current());
+    let deadline = execution.deadline_after(Duration::from_secs(1));
+    let polls = AtomicU64::new(0);
+    let mut result = std::pin::pin!(deadline.timeout(std::future::poll_fn(|_| {
+        if polls.fetch_add(1, Ordering::SeqCst) == 0 {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(7)
+        }
+    })));
+    assert!(futures_util::poll!(&mut result).is_pending());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(result.await.is_err());
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn synchronous_work_cannot_publish_after_its_deadline() {
     let clock = Arc::new(ManualClock::default());
     let execution = Execution::new(clock.clone());
     let deadline = execution.deadline_after(Duration::from_secs(1));
     let mut completed = false;
     let result = deadline
         .timeout(async {
-            clock.0.store(2, Ordering::SeqCst);
+            clock.seconds.store(2, Ordering::SeqCst);
             completed = true;
             17
         })
@@ -121,4 +159,23 @@ async fn synchronous_work_cannot_publish_after_its_deadline() {
         "the deadline must initially allow the work to run"
     );
     assert!(result.is_err(), "the late result must not be published");
+}
+
+#[tokio::test]
+async fn finished_waiter_is_released_before_result_publication() {
+    struct AdvanceOnDrop<'a>(&'a ManualClock);
+    impl Drop for AdvanceOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.seconds.store(2, Ordering::SeqCst);
+        }
+    }
+    let clock = Arc::new(ManualClock::default());
+    let execution = Execution::new(clock.clone());
+    let deadline = execution.deadline_after(Duration::from_secs(1));
+    let guard = AdvanceOnDrop(&clock);
+    let waiter = std::future::poll_fn(move |_| {
+        let _guard = &guard;
+        std::task::Poll::Ready(())
+    });
+    assert!(deadline.timeout(waiter).await.is_err());
 }

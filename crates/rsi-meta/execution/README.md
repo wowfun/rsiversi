@@ -12,7 +12,10 @@ error reporting required by its domain.
 Backend lifetime
 is an embedder responsibility: stopping the platform before owned work finishes
 cannot establish successful cleanup. Deadline expiry drops only the supplied
-waiter, and an already-expired deadline wins before a ready result can publish.
+waiter. An already-expired deadline wins before the first poll and before a
+ready result can publish. A deadline wait arms its backend timer on the first
+poll. A timeout needs a timer only if the supplied waiter returns Pending.
+After that, expiry has priority over a simultaneous result.
 
 Native execution captures an explicit Tokio handle and creates timers in that
 handle's clock domain, including when called outside an entered Tokio context.

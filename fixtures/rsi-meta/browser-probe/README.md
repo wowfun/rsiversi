@@ -7,7 +7,8 @@ Runtime resource snapshots establish cleanup only after owned work completes.
 
 The [Meta testing guide](../../../crates/rsi-meta/docs/testing.md) defines the
 interpretation of browser evidence. The probe covers task and preparation waiter
-drop, timer cancellation, non-yielding deadlines, Local activation and withdrawal,
+drop, timer registration on first poll, shared alarms, cancellation,
+non-yielding deadlines, Local activation and withdrawal,
 rollback order, resource reclamation and an intentional fatal Worker trap.
 It also installs two Host-prepared child Profiles in one Runtime, with independent
 Local isolation and controls. Disposing either child leaves the other child and

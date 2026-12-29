@@ -105,9 +105,17 @@ fn resolved(name: &str, factory: impl PluginFactory + 'static) -> ResolvedFactor
 }
 
 async fn execution_probe(execution: &Execution) {
-    let timers = (0..512)
-        .map(|_| execution.deadline_after(Duration::from_secs(60)).wait())
+    let deadlines = (0..512)
+        .map(|_| execution.deadline_after(Duration::from_secs(60)))
         .collect::<Vec<_>>();
+    let mut timers = Box::pin(futures_util::future::join_all(
+        deadlines.iter().map(rsi_meta::Deadline::wait),
+    ));
+    assert_eq!(
+        rsi_meta_execution::browser_resource_snapshot().pending_timers,
+        0
+    );
+    assert!(futures_util::poll!(&mut timers).is_pending());
     let snapshot = rsi_meta_execution::browser_resource_snapshot();
     assert_eq!(snapshot.pending_timers, 512);
     assert_eq!(snapshot.active_alarms, 1);
