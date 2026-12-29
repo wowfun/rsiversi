@@ -458,10 +458,10 @@ fn supplies(
             service: InspectedService::Portable {
                 key: slot.key.clone(),
                 isolation: slot.isolation,
-                contract: supply.binding.contract.clone(),
-                version: supply.binding.version,
+                contract: supply.contract.clone(),
+                version: supply.version,
             },
-            supply_token: supply.binding.supply.token(),
+            supply_token: supply.supply.token(),
             generation_published: active.published,
         });
     let local = active
@@ -469,10 +469,10 @@ fn supplies(
         .iter()
         .map(|(slot, supply)| InspectedSupply {
             service: InspectedService::Local {
-                key: supply.binding.key.into(),
+                key: supply.key.into(),
                 isolation: slot.isolation,
             },
-            supply_token: supply.binding.supply.token(),
+            supply_token: supply.supply.token(),
             generation_published: active.published,
         });
     InspectedCollection {

@@ -55,13 +55,9 @@ impl Runtime {
                 services: active
                     .services
                     .iter()
-                    .map(|(slot, service)| (slot.clone(), Arc::clone(&service.binding)))
+                    .map(|(slot, service)| (slot.clone(), Arc::clone(service)))
                     .collect::<Vec<_>>(),
-                local_services: active
-                    .local_services
-                    .values()
-                    .map(|service| Arc::clone(&service.binding))
-                    .collect::<Vec<_>>(),
+                local_services: active.local_services.values().cloned().collect::<Vec<_>>(),
                 has_listeners: !active.local_listeners.is_empty(),
                 lease: Arc::clone(&active.lease),
                 children: std::mem::take(&mut active.children),

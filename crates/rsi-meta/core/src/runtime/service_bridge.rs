@@ -21,10 +21,7 @@ impl Runtime {
             let own = if active.services.is_empty() {
                 None
             } else {
-                active
-                    .services
-                    .get(&context.scope.service_slot(key))
-                    .map(|supply| &supply.binding)
+                active.services.get(&context.scope.service_slot(key))
             };
             let binding = own
                 .or_else(|| active.bindings.get(key))

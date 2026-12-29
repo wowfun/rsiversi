@@ -69,10 +69,14 @@ is derived from a declaration.
 
 Registration admits the slot and its exact undo under the same owner and
 registry guards. A rejected duplicate reserves no service or cleanup capacity.
-An Active registration uses one committed cleanup entry. A Loading
-registration joins the activation's setup record.
+Each staged or published slot owns one service reservation. Removal releases
+that capacity under the registry guard, even when listener teardown or an
+admitted call is still draining. A replacement can claim the slot. Earlier
+effects and calls retain their original bindings and cannot withdraw a
+replacement. An Active registration uses one committed cleanup entry. A
+Loading registration joins the activation's setup record.
 
-A dormant supply cleanup retains its exact slot, binding and resource
+A dormant supply cleanup retains its exact slot, binding and cleanup
 reservations with a weak Runtime reference. A strong reference here would
 form a cycle through the owning effect record. The Runtime-owned effect
 driver performs withdrawal inline. If an explicit withdrawal of a single

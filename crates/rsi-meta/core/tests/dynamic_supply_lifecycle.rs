@@ -69,6 +69,7 @@ impl PluginFactory for WithdrawalFenceProvider {
             V1,
             Arc::new(Echo),
         )?;
+        plan.context().provide_local::<Setup>(Arc::new(()))?;
         let handler = self
             .handler
             .lock()
@@ -109,6 +110,10 @@ impl PluginFactory for GatedWithdrawalConsumer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn service_withdrawal_fences_loading_dependents_before_listener_destruction() {
     let runtime = rsi_meta::Runtime::new(RuntimeLimits {
+        topology: rsi_meta::TopologyLimits {
+            maximum_services: 2,
+            ..Default::default()
+        },
         execution: ExecutionLimits {
             maximum_concurrent_reconciliations: 1,
             ..ExecutionLimits::default()
@@ -171,6 +176,18 @@ async fn service_withdrawal_fences_loading_dependents_before_listener_destructio
         .expect("dependent application remained valid");
     let state_before_cleanup_continued = consumer.snapshot().state;
 
+    assert!(runtime.root().lookup_local::<Setup>().is_none());
+    let replacement = runtime
+        .root()
+        .apply(resolved(Arc::new(Setup(true))), Value::Null)
+        .await
+        .unwrap();
+    assert!(
+        matches!(replacement.snapshot().state, FiberState::Active),
+        "withdrawn slots must be reusable while listener cleanup is blocked: {:?}",
+        replacement.snapshot().state
+    );
+
     drop_release_sender
         .send(())
         .expect("provider listener destructor still waits for release");
@@ -179,6 +196,9 @@ async fn service_withdrawal_fences_loading_dependents_before_listener_destructio
         .expect("provider disposal did not finish after listener release")
         .expect("provider disposal task remained healthy");
     assert!(report.is_clean());
+    assert!(runtime.root().lookup_local::<Setup>().is_some());
+    assert_eq!(runtime.resource_snapshot().services.current, 2);
+    assert!(replacement.dispose().await.is_clean());
     wait_pending(&consumer).await;
     assert!(consumer.dispose().await.is_clean());
     drop(provider);

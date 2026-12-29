@@ -86,11 +86,6 @@ impl fmt::Debug for LocalBindings {
     }
 }
 
-pub(super) struct LocalSupplyEntry {
-    pub(super) binding: Arc<LocalBinding>,
-    pub(super) visibility: SupplyVisibility,
-}
-
 /// Cloneable generation-owned handle for one exact Local service supply.
 #[derive(Clone)]
 pub struct LocalSupplyHandle {
@@ -191,7 +186,7 @@ impl Runtime {
                     && active
                         .local_services
                         .get(&slot)
-                        .is_some_and(|current| Arc::ptr_eq(&current.binding, binding))
+                        .is_some_and(|current| Arc::ptr_eq(current, binding))
                 {
                     active.local_services.remove(&slot);
                 }

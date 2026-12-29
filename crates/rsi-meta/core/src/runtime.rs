@@ -75,7 +75,7 @@ pub use local_event_registry::LocalEventHandle;
 use local_event_registry::{LocalEventListeners, LocalEventSlot, LocalListener};
 pub(crate) use local_services::LocalBindings;
 pub use local_services::LocalSupplyHandle;
-use local_services::{LocalBinding, LocalSlot, LocalSupplyEntry};
+use local_services::{LocalBinding, LocalSlot};
 pub(crate) use ownership::RegistrationOwnership;
 pub(crate) use panic_containment::{contain_panic_result, drop_catching_unwind};
 use pending_report::PendingReportBuilder;
@@ -160,9 +160,9 @@ struct RuntimeState {
     revision: watch::Sender<u64>,
     fibers: BTreeMap<FiberId, Arc<Fiber>>,
     dependents: HashMap<ServiceSlot, BTreeSet<FiberId>>,
-    providers: HashMap<ServiceSlot, SupplyEntry>,
+    providers: HashMap<ServiceSlot, SupplyEntry<ProviderBinding>>,
     local_dependents: HashMap<LocalSlot, BTreeSet<FiberId>>,
-    local_providers: HashMap<LocalSlot, LocalSupplyEntry>,
+    local_providers: HashMap<LocalSlot, SupplyEntry<LocalBinding>>,
     local_listeners: HashMap<LocalEventSlot, LocalEventListeners>,
     reconciliations: ReconciliationFrontier,
 }
@@ -230,8 +230,8 @@ struct GenerationData {
     retirement: Option<CancellationToken>,
     effects: BTreeMap<u64, Arc<EffectRecord>>,
     effect_budget: Arc<GenerationEffects>,
-    services: BTreeMap<ServiceSlot, StagedService>,
-    local_services: BTreeMap<LocalSlot, StagedLocalService>,
+    services: BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
+    local_services: BTreeMap<LocalSlot, Arc<LocalBinding>>,
     local_listeners: BTreeMap<EventListenerId, LocalListener>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
@@ -240,16 +240,6 @@ struct GenerationData {
     lease: Arc<AdmissionLease>,
     published: bool,
     target_revision: u64,
-}
-
-struct StagedService {
-    binding: Arc<ProviderBinding>,
-    _reservation: ResourceReservation,
-}
-
-struct StagedLocalService {
-    binding: Arc<LocalBinding>,
-    _reservation: ResourceReservation,
 }
 
 struct ClaimedCleanup {

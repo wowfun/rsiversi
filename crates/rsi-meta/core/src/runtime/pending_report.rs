@@ -25,7 +25,7 @@ impl PendingReportBuilder {
         &mut self,
         requirement: &Requirement,
         isolation: IsolationId,
-        supply: Option<&'a SupplyEntry>,
+        supply: Option<&'a SupplyEntry<ProviderBinding>>,
         key: K,
     ) -> Option<(K, &'a Arc<ProviderBinding>)> {
         let key_bytes = requirement.key.as_str().len();
@@ -58,7 +58,7 @@ impl PendingReportBuilder {
         &mut self,
         requirement: &LocalRequirement,
         isolation: LocalIsolationId,
-        supply: Option<&'a LocalSupplyEntry>,
+        supply: Option<&'a SupplyEntry<LocalBinding>>,
     ) -> Option<&'a Arc<LocalBinding>> {
         let Some(entry) = supply.filter(|entry| entry.visibility == SupplyVisibility::Active)
         else {

@@ -14,9 +14,10 @@ pub(super) enum SupplyVisibility {
     Active,
 }
 
-pub(super) struct SupplyEntry {
-    pub(super) binding: Arc<ProviderBinding>,
+pub(super) struct SupplyEntry<B> {
+    pub(super) binding: Arc<B>,
     pub(super) visibility: SupplyVisibility,
+    _reservation: ResourceReservation,
 }
 
 /// Cloneable generation-fenced ownership handle for one dynamic service supply.
@@ -136,16 +137,13 @@ impl Supplied {
                     });
                 };
                 let (reservation, undo) = admit(active)?;
-                active.local_services.insert(
-                    binding.slot,
-                    StagedLocalService {
-                        binding: Arc::clone(binding),
-                        _reservation: reservation,
-                    },
-                );
-                entry.insert(LocalSupplyEntry {
+                active
+                    .local_services
+                    .insert(binding.slot, Arc::clone(binding));
+                entry.insert(SupplyEntry {
                     binding: Arc::clone(binding),
                     visibility,
+                    _reservation: reservation,
                 });
                 undo
             }
@@ -156,16 +154,11 @@ impl Supplied {
                     });
                 };
                 let (reservation, undo) = admit(active)?;
-                active.services.insert(
-                    slot.clone(),
-                    StagedService {
-                        binding: Arc::clone(binding),
-                        _reservation: reservation,
-                    },
-                );
+                active.services.insert(slot.clone(), Arc::clone(binding));
                 entry.insert(SupplyEntry {
                     binding: Arc::clone(binding),
                     visibility,
+                    _reservation: reservation,
                 });
                 undo
             }
@@ -443,7 +436,7 @@ impl Runtime {
                     && active
                         .services
                         .get(slot)
-                        .is_some_and(|current| Arc::ptr_eq(&current.binding, binding))
+                        .is_some_and(|current| Arc::ptr_eq(current, binding))
                 {
                     active.services.remove(slot);
                 }

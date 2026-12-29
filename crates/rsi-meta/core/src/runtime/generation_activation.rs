@@ -249,7 +249,7 @@ impl Runtime {
         for (slot, service) in &active.services {
             if !state.providers.get(slot).is_some_and(|entry| {
                 entry.visibility == SupplyVisibility::Loading
-                    && Arc::ptr_eq(&entry.binding, &service.binding)
+                    && Arc::ptr_eq(&entry.binding, service)
             }) {
                 return Err(owner.stale());
             }
@@ -257,7 +257,7 @@ impl Runtime {
         for (slot, service) in &active.local_services {
             if !state.local_providers.get(slot).is_some_and(|entry| {
                 entry.visibility == SupplyVisibility::Loading
-                    && Arc::ptr_eq(&entry.binding, &service.binding)
+                    && Arc::ptr_eq(&entry.binding, service)
             }) {
                 return Err(owner.stale());
             }
