@@ -9149,12 +9149,6 @@ select.rsi-models-input {
   --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l2);
 }
 
-.rsi-models-dialog::backdrop {
-  background: light-dark(rgba(0, 0, 0, 0.24), rgba(0, 0, 0, 0.5));
-  backdrop-filter: blur(4px);
-  overscroll-behavior: contain;
-}
-
 .rsi-models-dialog-header {
   display: flex;
   align-items: center;
@@ -10223,7 +10217,7 @@ select.rsi-models-input {
 }
 .rsi-shortcuts:focus { outline: none; }
 .rsi-shortcuts[open] { display: flex; flex-direction: column; }
-:is(.rsi-modal, .rsi-preset-document, .rsi-shortcuts)::backdrop,
+:is(.rsi-modal, .rsi-preset-document, .rsi-models-dialog, .rsi-shortcuts)::backdrop,
 .rsi-drawer-scrim {
   top: var(--rsi-window-bar-height, 0px);
   background: light-dark(rgb(0 0 0 / 24%), #00000080);

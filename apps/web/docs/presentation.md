@@ -2888,8 +2888,9 @@ or changing a preference does not require checking for a menu in the document.
 Its sidebar toggle stays in place when navigation opens or closes. When the
 sidebar closes, its New Session button moves beside the toggle, ahead of the
 menu headings. A viewport change that keeps the button in the row preserves
-its keyboard focus. Settings, the shortcut reference and preset dialogs keep
-this row visible but inert. Their backdrops start below it. Wide Settings panels leave
+its keyboard focus. Settings, the shortcut reference, preset dialogs and
+Models dialogs keep this row visible but inert. Their backdrops start below
+it. Wide Settings panels leave
 20 pixels of clearance beyond the row and the same total inset below. On
 narrow windows Settings uses the full space below the row.
 Application opens a native menu with New Session, Settings, Keyboard
@@ -3099,7 +3100,8 @@ startup. The welcome explains where prompts and file content may go and how
 to return later. Focus the title first. Escape and Later dismiss it without
 writing a preference or discarding a draft. Set up a model opens the same
 Models section used for subsequent edits. No second key form or copy of
-provider state is needed.
+provider state is needed. Use the Settings backdrop for the welcome and
+Models dialogs. Dim the workbench without blurring it.
 
 Opening Models shows its section heading, intro, optional default conversation
 model selector, configured provider rows and a full-width dashed add action.

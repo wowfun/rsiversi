@@ -10846,6 +10846,10 @@ async function checkModelWelcome(context,origin,locale) {
       env.updateSetup({allowed:true});
     });
     await welcome.locator("h2:focus").waitFor();
+    assert(await welcome.evaluate(el => {
+      const mask = getComputedStyle(el, "::backdrop");
+      return !mask.backdropFilter || mask.backdropFilter === "none";
+    }), "welcome dims without filtering the workbench");
     await welcome.getByRole("button",{name:configure}).waitFor();
     for (const [width,height,theme] of [[390,844,"light"],[1120,800,"dark"],[320,256,"light"]]) {
       await page.setViewportSize({width,height});
@@ -23331,6 +23335,12 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     const box = await settings.boundingBox();
     assert.deepEqual([box.y,box.height],[60,780]);
     assert.equal(await settings.evaluate(el=> getComputedStyle(el,'::backdrop').top),'40px');
+    await settings.locator('[data-settings-tab="models"]').click();
+    await settings.locator('[data-action="remove-provider-deepseek-prod"]').click();
+    const confirm = page.locator("dialog.is-delete[open]");
+    assert.equal(await confirm.evaluate(el => getComputedStyle(el,"::backdrop").top), "40px");
+    await page.keyboard.press("Escape");
+    await confirm.waitFor({state:"detached"});
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,platform+'-settings-'+locale+'.png')});
     await page.setViewportSize({width:390,height:844});
     const narrow = await settings.boundingBox();
