@@ -279,7 +279,7 @@ function mountHistory(
   const earlier = action(doc, t("childChat.earlier"));
   earlier.setAttribute("aria-label", earlier.title = t("history.earlier"));
   earlier.className = "rsi-btn";
-  earlier.onclick = () => { followOffset = undefined; void view.loadEarlierHistory(); };
+  earlier.onclick = () => { setFollow(undefined); void view.loadEarlierHistory(); };
   const refresh = action(doc, t("tasks.refresh"), "refresh-sm");
   refresh.onclick = () => void view.refresh();
   const header = doc.createElement("div");
@@ -329,12 +329,19 @@ function mountHistory(
   let composer: ReturnType<typeof mountComposer> | undefined;
   // Keep the last requested offset. A scroll event for that offset can arrive
   // after the next streamed line has already changed the scroll height.
-  let followOffset: number | undefined = 0;
+  let followOffset: number | undefined;
+  function setFollow(offset: number | undefined) {
+    if (offset === followOffset) return;
+    // Native scroll anchoring during reflow can look like the reader scrolled up.
+    body.style.overflowAnchor = offset === undefined ? "" : "none";
+    followOffset = offset;
+  }
+  setFollow(0);
   body.onscroll = () => {
     const top = body.scrollTop;
     if (followOffset !== undefined && Math.abs(top - followOffset) <= 4) return;
     const height = body.clientHeight;
-    if (height) followOffset = body.scrollHeight - height <= top + 4 ? top : undefined;
+    if (height) setFollow(body.scrollHeight - height <= top + 4 ? top : undefined);
   };
   const size = new ResizeObserver(() => {
     if (followOffset === undefined) return;

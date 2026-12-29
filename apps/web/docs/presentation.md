@@ -3065,9 +3065,11 @@ on task notifications include the card's border.
 Loading older history can complete an earlier partial Turn.
 A side conversation opens at the latest message, including when its
 history loaded in a background tab. While reading at the end, changes
-to content or pane size keep the latest line in view. Scrolling away
-preserves the reading position across tab switches until the reader
-returns to the end.
+to content or pane size keep the latest line in view. This includes
+reflow from a split pane to the phone overlay. Let the browser anchor
+the reading position only after the reader scrolls away or requests
+earlier messages. Preserve that position across tab switches until
+the reader returns to the end.
 A side follow-up keeps its target-specific model choice and quote action.
 Stop addresses the displayed running Turn, keeping queued inputs intact.
 One-shot and plugin records and children with unknown ownership omit

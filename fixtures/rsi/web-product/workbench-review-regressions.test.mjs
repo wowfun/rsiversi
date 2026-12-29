@@ -26131,6 +26131,13 @@ async function checkSideMeterVisibility(context, origin) {
     });
     await show();
     await atEnd();
+    await page.evaluate(() => window.__E2E__.app.dock.toggleSplit());
+    await history.locator(".rsi-entry-user .rsi-entry-body").first().evaluate(el => {
+      el.textContent = "The release checklist for this morning includes all planned tasks, supported controls and useful keyboard shortcuts.";
+    });
+    await atEnd();
+    await page.setViewportSize({width:390,height:744});
+    await atEnd();
     await page.setViewportSize({width:1440,height:650});
     await atEnd();
     const settledTop = () => history.evaluate(async el => {
