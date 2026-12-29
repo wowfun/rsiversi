@@ -60,6 +60,8 @@ test("development workbench keeps shared preview styles in the shell", async () 
   assert.match(styles, /\.sheet-toolbar/);
   assert.doesNotMatch(styles, /@import\b/);
   assert.ok(files.has("assets/vendor/local-preview.js"));
+  assert.match(files.get("assets/kernel/i18n.js").toString(), /import\("\.\/i18n-zh\.js"\)/);
+  assert.ok(files.has("assets/kernel/i18n-zh.js"));
 });
 
 test("release workbench loads one JavaScript shell and stylesheet with source maps", async () => {
@@ -77,6 +79,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
     "assets/preview-layout.js",
     "assets/preview-xls.js",
     "assets/workbench.js",
+    "assets/kernel/i18n-zh.js",
   ]) {
     assert.ok(jsAssets.includes(required), `missing expected JS asset ${required} in ${JSON.stringify(jsAssets)}`);
   }
@@ -99,6 +102,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   }
   assert.deepEqual(linked, new Set([...files.keys()].filter(path => path.endsWith(".map"))));
   assert.ok(maps.get("assets/workbench.css").sources.some(source => source.endsWith("viewers/preview.css")));
+  assert.match(files.get("assets/workbench.js").toString(), /import\("\.\/kernel\/i18n-zh\.js"\)/);
   const chunkAssets = jsAssets.filter(path => path.startsWith("assets/chunks/"));
   for (const prefix of ["katex-", "local-preview-", "models-settings-", "workspace-files-", "directory-browser-"]) {
     assert.ok(
@@ -113,6 +117,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
         "assets/preview-layout.js",
         "assets/preview-xls.js",
         "assets/workbench.js",
+        "assets/kernel/i18n-zh.js",
       ].includes(path) || path.startsWith("assets/chunks/"),
     ),
     `unexpected top-level JS asset in ${JSON.stringify(jsAssets)}`,

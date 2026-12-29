@@ -2270,7 +2270,7 @@ const isReleaseBundle = typeof __RSI_RELEASE_BUNDLE__ !== "undefined" && __RSI_R
 const isNodeRuntime =
   !isReleaseBundle &&
   Boolean((globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node);
-if (!isReleaseBundle && (deviceLocale === "zh-CN" || isNodeRuntime)) {
+if (isNodeRuntime) {
   await ensureLocaleLoaded("zh-CN");
 }
 

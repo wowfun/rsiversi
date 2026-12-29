@@ -212,6 +212,12 @@ async function launch() {
         document.head.prepend(link);
       });
       const pending = Promise.all([import("/document/assets/workbench.js"), styles]);
+      if ((bootstrap?.profile_preferences?.value?.locale ?? launcherLocale) === "zh-CN") {
+        const dictionary = document.createElement("link");
+        dictionary.rel = "modulepreload";
+        dictionary.href = "/document/assets/kernel/i18n-zh.js";
+        document.head.append(dictionary);
+      }
       if (bootstrap?.device_id && bootstrap?.host_epoch && typeof WebSocket === "function") {
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
         const subprotocol = `rsi-mux-v2.${bootstrap.device_id}.${bootstrap.host_epoch}`;

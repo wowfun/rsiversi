@@ -74,8 +74,25 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       assert.deepEqual(await identity(page), first);
 
       const tab = await context.newPage();
-      await tab.goto(new URL(link).origin);
+      await tab.addInitScript(() => Object.defineProperty(navigator, 'languages', {value:['zh-CN']}));
+      const shell = Promise.withResolvers();
+      const dictionary = '**/document/assets/kernel/i18n-zh.js';
+      await tab.route('**/document/assets/workbench.js', async route => {
+        await shell.promise;
+        await route.continue();
+      });
+      try {
+        await Promise.all([
+          tab.waitForRequest(dictionary, {timeout:10_000}),
+          tab.goto(new URL(link).origin, {waitUntil:'commit'}),
+        ]);
+      } finally {
+        shell.resolve();
+      }
       await waitForWorkbench(tab);
+      assert.equal(await tab.locator('html').getAttribute('lang'), 'zh-CN');
+      assert.equal(await tab.evaluate(() => performance.getEntriesByType('resource')
+        .filter(r => r.name.endsWith('/kernel/i18n-zh.js')).length), 1);
       assert.deepEqual(await identity(tab), first);
       await verifyBootPage(context, new URL(link).origin, name);
 

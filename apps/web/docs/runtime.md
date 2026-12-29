@@ -140,7 +140,12 @@ the same entry before a reply arrives. Transport failure never replays an action
 At launch, `GET /` serves the single-document shell with `/launcher.css`.
 After a successful bootstrap the launcher loads
 `/document/assets/workbench.js` and `/document/assets/workbench.css` in parallel
-with opening the mux. The root and the authenticated document use one workbench
+with opening the mux. If the selected profile language (otherwise the browser
+language) is Chinese, it also starts the authenticated dictionary module
+(`assets/kernel/i18n-zh.js`). The workbench uses that same module for its
+first render and later language changes. English starts leave it unloaded.
+Dictionary failure still opens the workbench in English with a warning.
+The root and the authenticated document use one workbench
 tree for scripts, styles, workers, source maps and lazy chunks. The public
 launcher has no copy of that tree. Mounting waits for both files. A failed
 stylesheet or script load offers the same Reload action. Login and ticket

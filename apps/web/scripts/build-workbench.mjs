@@ -128,17 +128,11 @@ async function buildWithNativeStrip(srcRoot) {
   });
   collectOutputs(outputFiles, vendor.outputFiles);
   for (const [rel, tsSource] of rawModules) {
-    // Keep the inspectable module graph while embedding the native descriptor
-    // and inlining the lazy zh-CN dictionary chunk for zero-latency dev/test boots.
+    // Keep the inspectable module graph while embedding the native descriptor.
     const js = rel === "kernel/desktop-bridge.ts"
       ? (await build({
           entryPoints:[join(srcRoot, rel)], format:"esm", bundle:true,
           external:["*.ts"], write:false,
-        })).outputFiles[0].text
-      : rel === "kernel/i18n.ts"
-      ? (await build({
-          entryPoints:[join(srcRoot, rel)], format:"esm", bundle:true,
-          external:["./store.ts"], write:false,
         })).outputFiles[0].text
       : stripTypeScriptTypes(tsSource, { mode: "strip" });
     const jsRel = rel.replace(/\.ts$/, ".js");
@@ -217,7 +211,7 @@ async function linkShell(build, files, outputs, entry) {
           if (namespace === "lazy" && bindings.has(target)) return {path: target, namespace: "bindings"};
           if (namespace === "shell") {
             if (shell.has(target)) return {path: target, namespace};
-            if (target.startsWith("assets/chunks/")) path = "./" + posix.relative("assets", target);
+            if (target.startsWith("assets/")) path = "./" + posix.relative("assets", target);
           }
           return {path, external: true};
         });
@@ -288,6 +282,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       absWorkingDir: webDir,
       entryPoints: [
         { in: "src/main.ts", out: "workbench" },
+        { in: "src/kernel/i18n-zh.ts", out: "kernel/i18n-zh" },
         { in: "src/workbench.css", out: "workbench" },
       ],
       outdir: "assets",

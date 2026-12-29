@@ -216,6 +216,9 @@ async fn wide_workbench_loads_distinct_sibling_files_and_preserves_lazy_sources(
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("view.js"), format!("export default {n}")).unwrap();
     }
+    let dictionary = root.path().join("assets/kernel/i18n-zh.js");
+    std::fs::create_dir_all(dictionary.parent().unwrap()).unwrap();
+    std::fs::write(&dictionary, b"export default 'a'").unwrap();
     let chunks = root.path().join("assets/chunks");
     std::fs::create_dir_all(&chunks).unwrap();
     std::fs::write(chunks.join("view.js"), b"export default 'lazy'").unwrap();
@@ -251,6 +254,14 @@ async fn wide_workbench_loads_distinct_sibling_files_and_preserves_lazy_sources(
         .unwrap()
         .unwrap();
     assert_eq!(lazy.bytes.as_bytes(), b"export default 'lazy'");
+    std::fs::write(&dictionary, b"export default 'b'").unwrap();
+    assert!(
+        graph
+            .get_asset("/document/assets/kernel/i18n-zh.js")
+            .await
+            .is_err(),
+        "an unused language must still be read and checked on its first request"
+    );
 }
 
 #[tokio::test]
