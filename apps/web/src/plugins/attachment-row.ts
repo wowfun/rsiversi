@@ -248,6 +248,28 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
   return {element, localize, update, dispose};
 }
 
+export function installFilePaste(input: HTMLElement, controller: WorkbenchController, available: () => boolean,
+    target: WorkbenchController | SessionViewController = controller) {
+  input.addEventListener("paste", event => {
+    if (!available()) return;
+    const data = event.clipboardData;
+    const files = data?.files;
+    if (files?.length) {
+      event.preventDefault();
+      target.attachFiles(files);
+      return;
+    }
+    const bridge = controller.desktopBridge;
+    if (!bridge || data?.getData("text/plain")) return;
+    event.preventDefault();
+    const {draft} = target.store.getSnapshot();
+    void bridge.readClipboardImage().then(image => {
+      if (!image || draft !== target.store.getSnapshot().draft || !available()) return;
+      void target.attachFile(new File([image.bytes], "clipboard.png", {type:image.mediaType}));
+    }).catch(() => {});
+  });
+}
+
 export function installFileDrop(shell: HTMLElement, available: () => boolean,
     attachFiles: (files: File[]) => void, refuseFolder: () => void) {
   const doc = shell.ownerDocument;

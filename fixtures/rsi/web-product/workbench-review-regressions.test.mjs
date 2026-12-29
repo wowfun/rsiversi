@@ -25699,6 +25699,34 @@ async function checkPausedSideChat(context, origin) {
     assert.equal(await pane.locator("form[data-question-id]").count(),0);
     assert(await input.isVisible());
     assert.equal(await input.inputValue(),"Keep this draft");
+    const pasted = await input.evaluate(async (el,id) => {
+      const {controller,bridge,app:{dock}} = window.__E2E__;
+      const read = Promise.withResolvers();
+      const uploads = [];
+      let reads = 0;
+      bridge.isDesktop = true;
+      bridge.readClipboardImage = () => { reads++; return read.promise; };
+      controller.attachFile = (file,_,view) => uploads.push([view.activeSessionId,file.name,file.size]);
+      controller.attachFiles = (files,view) => uploads.push([view.activeSessionId,files[0].name]);
+      const paste = () => !el.dispatchEvent(Object.assign(new Event("paste",{bubbles:true,cancelable:true}),
+        {clipboardData:new DataTransfer()}));
+      const pending = paste();
+      dock.selectRightTab({kind:"builtin",tab:"guide"});
+      const picker = el.form.querySelector('input[type="file"]');
+      const selection = new DataTransfer();
+      selection.items.add(new File(["late"],"late.txt"));
+      picker.files = selection.files;
+      picker.dispatchEvent(new Event("change"));
+      read.resolve({mediaType:"image/png",bytes:new Uint8Array([0,1,2,0]).subarray(1,3)});
+      await read.promise;
+      dock.selectRightTab({kind:"chat",id});
+      const accepted = paste();
+      await read.promise;
+      return {pending,accepted,reads,uploads,pickerCleared:!picker.files.length};
+    },target);
+    assert.deepEqual(pasted,{pending:true,accepted:true,reads:2,uploads:[[target,"clipboard.png",2]],pickerCleared:true},
+      "only the visible side editor accepts a native image or a late file choice");
+    assert.equal(await input.inputValue(),"Keep this draft");
     await page.evaluate(id => window.__E2E__.app.dock.closeChatTabs(id),target);
     await pane.waitFor({state:"detached"});
     assert(await page.evaluate(id => ![...window.__E2E__.streams.values()].some(s => s.req?.target===id),target));

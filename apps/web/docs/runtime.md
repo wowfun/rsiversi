@@ -688,12 +688,13 @@ last view stops it. Opening an individual job observes its output until
 the row closes or leaves the view. The Host owner can request a stop for a
 running job with a current execution origin. Job status comes from the roster.
 Job output tails and native clipboard images use the same canonical padded
-Base64 decoder at their binary input boundary. The browser hands pasted
-files directly to the composer. A paste without files or plain text can
-request the native image once. Picker and native clipboard results belong
-to the draft that requested them. A result arriving while a different draft
-is selected cannot start an upload there. An upload already in progress
-finishes against its original draft.
+Base64 decoder at their binary input boundary. In the main editor and each
+writable side editor, the browser hands pasted files directly to that
+editor's draft. A paste without files or plain text can request the native
+image once. Picker and native clipboard results start uploads only while
+their original editor is available with the same draft. Switching tabs,
+closing the editor or answering a question in its place cannot redirect
+the result. An upload already in progress finishes against its original draft.
 
 The composer's session-scoped Plan outlet shows the active Session's projected
 mode. The Host owner can leave Plan mode at the displayed revision. Drafts

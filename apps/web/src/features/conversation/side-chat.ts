@@ -6,7 +6,7 @@ import { isPublished, type ConversationEntry, type SessionViewController, type W
 import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../../models/setup-store.ts";
 import { createSearchableModelPicker } from "../composer/model-selection.ts";
 import { icon } from "../../primitives/icon.ts";
-import { attachmentThumbnail, createAttachmentRow } from "../../plugins/attachment-row.ts";
+import { attachmentThumbnail, createAttachmentRow, installFilePaste } from "../../plugins/attachment-row.ts";
 import { createInteractionCards, questionTakesComposer } from "../../plugins/interaction-cards.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import type { AppendClock } from "../../plugins/message-clock.ts";
@@ -64,10 +64,14 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   const plus = action(doc, t("composer.command.file"), "add");
   plus.className = "rsi-composer-icon rsi-child-plus";
   plus.onclick = () => pickerInput.click();
+  const available = () => !input.readOnly && form.isConnected && !form.closest("[hidden], [inert]");
+  installFilePaste(input, controller, available, view);
   pickerInput.onchange = () => {
-    if (pickerInput.files) view.attachFiles(pickerInput.files);
+    if (available()) {
+      if (pickerInput.files) view.attachFiles(pickerInput.files);
+      input.focus();
+    }
     pickerInput.value = "";
-    input.focus();
   };
   const model = action(doc, "");
   model.classList.add("rsi-child-model-trigger");
@@ -210,12 +214,6 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   input.oninput = () => {
     draft.text = input.value;
     updateSubmit();
-  };
-  input.onpaste = event => {
-    if (event.clipboardData?.files.length) {
-      event.preventDefault();
-      view.attachFiles(event.clipboardData.files);
-    }
   };
   form.onkeydown = event => {
     if (event.isComposing || event.keyCode === 229) return;

@@ -78,7 +78,7 @@ import {
   saveBrowserCheckpoints,
 } from "../features/sidebar-browser/navigation.ts";
 import { createHistorySearch } from "./history-search.ts";
-import { createAttachmentRow, installFileDrop } from "./attachment-row.ts";
+import { createAttachmentRow, installFileDrop, installFilePaste } from "./attachment-row.ts";
 import { createQuotaNotice } from "./quota-notice.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
@@ -1250,22 +1250,7 @@ export function mountWorkbenchApp(
       }
     })
     : () => {};
-  promptInput.addEventListener("paste", event => {
-    if (!composerAddressable()) return;
-    const data = event.clipboardData;
-    if (data?.files.length) {
-      event.preventDefault();
-      controller.attachFiles(data.files);
-      return;
-    }
-    if (!bridge.isDesktop || data?.getData("text/plain")) return;
-    event.preventDefault();
-    const {draft} = controller.store.getSnapshot();
-    void bridge.readClipboardImage().then(img => {
-      if (!img || draft !== controller.store.getSnapshot().draft || !composerAddressable()) return;
-      void controller.attachFile(new File([img.bytes], "clipboard.png", {type: img.mediaType}));
-    }).catch(() => {});
-  });
+  installFilePaste(promptInput, controller, composerAddressable);
   function commitInput(event:InputEvent|CompositionEvent) {
     const state = controller.store.getSnapshot();
     return edited(promptInput.readInput(state.draft.text,event),state);
