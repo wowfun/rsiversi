@@ -61,7 +61,9 @@ uses a separate status read to resume observation without replaying the mutation
 
 Global admission has independent limits of 16 controls, 32 data calls and 64
 subscriptions. Each authenticated device can occupy four control, eight data and
-sixteen subscription slots. The verified device credential owns those slots
+32 subscription slots. This leaves room for concurrent workbench tabs with
+active Sessions and Automation while keeping half the subscription lane
+available to other callers. The verified device credential owns those slots
 across cookie and bearer requests. A browser's shared domain owner controls
 data identity. Other devices using that owner retain their own admission slots.
 Releasing a subscription returns its device and global slots. Only live
@@ -99,9 +101,10 @@ the Credentials service. Successful durable revocation cancels existing read and
 stream authority; already admitted mutations retain their work owner. Failed
 publication preserves the last valid authentication state. Local administration
 is not exposed remotely by possession of an ordinary device token. Registered
-operation metadata declares either authenticated access or local-only access.
-The registry rejects device origins for local-only operations before resource
-admission; remote discovery omits those operations. Only trusted in-process
+operation metadata declares authenticated, credential-specific or local-only
+access. Before resource admission the registry rejects ingress principals for
+all operations and device origins for local-only operations. Remote discovery
+omits operations the caller cannot use. Only trusted in-process
 callers and the same-user, compatibility-checked local transport supply Local
 origin. HTTP headers and request JSON cannot grant it.
 Authenticated origins carry the verifier's revocation signal into registry-owned

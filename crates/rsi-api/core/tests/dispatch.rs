@@ -482,13 +482,45 @@ async fn dropping_read_waiter_releases_admission_without_running_its_write_tail(
 }
 
 #[tokio::test]
+async fn ingress_cannot_use_registered_operations_or_take_slots() {
+    use rsi_api_protocol::{IngressPrincipal, OperationAccess};
+
+    let registry = registry();
+    let ingress = CallOrigin::Ingress(IngressPrincipal {
+        host_id: "host".into(),
+        ingress_id: "webhook".into(),
+        route_generation: 1,
+        revoked: tokio_util::sync::CancellationToken::new(),
+    });
+    for access in [
+        OperationAccess::Authenticated,
+        OperationAccess::Credential,
+        OperationAccess::Local,
+    ] {
+        let mut operation = spec(
+            "observe",
+            OperationClass::Subscription,
+            OperationEffect::Read,
+        );
+        operation.access = access;
+        let registration = registry.register(operation.clone(), Gate::new()).unwrap();
+        assert!(matches!(
+            registry.admit(&operation.call(), ingress.clone()),
+            Err(ApiError::Unauthorized)
+        ));
+        registration.close().await;
+    }
+    registry.close().await;
+}
+
+#[tokio::test]
 async fn device_finite_quotas_and_shared_subscription_slots_preserve_independent_lanes() {
     let registry = registry();
     let gate = Gate::new();
     for (class, global, device) in [
         (OperationClass::Control, 16, 4),
         (OperationClass::Data, 32, 8),
-        (OperationClass::Subscription, 64, 16),
+        (OperationClass::Subscription, 64, 32),
     ] {
         let operation = spec("quota", class, OperationEffect::Read);
         let registration = registry.register(operation.clone(), gate.clone()).unwrap();
