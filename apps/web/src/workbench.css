@@ -2309,6 +2309,8 @@ button.rsi-float-title {
   font-size: 12px;
 }
 .rsi-file-preview > header > .rsi-open-in-split { flex: none; }
+.rsi-file-preview > header > button:focus-visible,
+.rsi-file-preview > header > .rsi-open-in-split > button:focus-visible { outline-offset: -2px; }
 :is(.rsi-file-preview, .rsi-review-actions) .rsi-open-in-split > button { background: transparent; }
 .rsi-file-preview > header > button:is(:hover, [aria-expanded="true"]),
 :is(.rsi-file-preview, .rsi-review-actions) .rsi-open-in-split > button:is(:hover, [aria-expanded="true"]) { background: var(--rsi-surface-muted); }

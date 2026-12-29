@@ -300,8 +300,10 @@ Every file opens in its own document tab with its own scroll, find and
 selection state. Source and Markdown code, both inline and fenced, follow
 Code font and Code font size in Settings while the file is open.
 The selected filename, navigator toggle and Close button are available
-during the first read. A new tab focuses its navigator toggle unless the
-user has moved focus. Finishing a read or refreshing a watched file leaves
+during the first read. Keep each toolbar button's keyboard focus outline
+fully visible within the header, including when the filename wraps.
+A new tab focuses its navigator toggle unless the user has moved focus.
+Finishing a read or refreshing a watched file leaves
 an open navigator and its focus in place. Choosing a file explicitly
 returns to the viewer. Close retires the tab and returns to Files in one
 dock update, restoring focus to the file when it is still listed. Closing the tab from the strip selects a remaining tab.

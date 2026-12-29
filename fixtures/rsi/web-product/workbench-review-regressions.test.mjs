@@ -1489,7 +1489,16 @@ async function checkPreviewRace(browser, origin, locale) {
       await page.keyboard.press("Home");
       assert(await menu.locator("button").first().evaluate(focused));
       await page.keyboard.press("Escape");
-      assert(await chooser.evaluate(focused));
+      const outlined = button => {
+        const css = getComputedStyle(button);
+        const width = parseFloat(css.outlineWidth), reach = width + parseFloat(css.outlineOffset);
+        const box = button.getBoundingClientRect(), header = button.closest("header").getBoundingClientRect();
+        return document.activeElement === button && width > 0 &&
+          box.top - reach >= header.top && box.bottom + reach <= header.bottom;
+      };
+      assert(await chooser.evaluate(outlined),"the launcher regains a complete focus outline");
+      await page.keyboard.press("Tab");
+      assert(await toggle.evaluate(outlined),"the navigator has a complete focus outline");
     }
     for (const width of [390,320,252]) {
       await page.setViewportSize({width,height:844});
