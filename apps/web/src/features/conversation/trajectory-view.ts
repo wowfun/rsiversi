@@ -13,7 +13,7 @@ import { loadMarkdownGrammar } from "../../plugins/markdown.ts";
 
 const {lexMarkdown, decodeHtmlEntities} = await loadMarkdownGrammar();
 
-type RecordBody = {show(open:boolean):void;dispose():void; updateStream():void; tool?:HTMLDetailsElement};
+type RecordBody = {show(open:boolean):void;dispose():void; updateStream(previous?:ConversationEntry):void; tool?:HTMLDetailsElement};
 type Present = (host:HTMLElement, entry:ConversationEntry, inherited:boolean)=>RecordBody;
 type Summarize = (text:string, limit:number)=>{prefix:string;continued:boolean};
 type Source = {entry:Entry; inherited:boolean};
@@ -497,12 +497,14 @@ export function createTrajectoryView(
     },
     // Mutable presentation copies belong to the live tail alone. An assistant delta
     // keeps the virtual index, timeline and every settled disclosure intact.
-    updateLive(next:readonly ConversationEntry[]) {
+    updateLive(next:readonly ConversationEntry[], element:(id:string)=>HTMLElement|undefined, query?:RegExp) {
       if (next.length !== tail.length || next.some((entry,i) => entry !== liveInput?.[i] &&
           (!entry.streaming || entry.role !== "assistant" || entry.id !== tail[i]!.id))) return false;
+      let reproject = false;
       for (let i = 0; i < next.length; i++) {
         const update = next[i]!;
-        if (update === liveInput?.[i]) continue;
+        const previous = liveInput![i]!;
+        if (update === previous) continue;
         const item = tail[i]!;
         const cursor = item.text ? item.textCursor : item.reasoningCursor;
         const refreshPreview = !cursor || cursor !== (update.text ? update.textCursor : update.reasoningCursor)
@@ -511,10 +513,16 @@ export function createTrajectoryView(
         item.reasoning = update.reasoning;
         item.textCursor = update.textCursor;
         item.reasoningCursor = update.reasoningCursor;
-        for (const view of mounted.values()) if (view.entry === item) view.updateStream(refreshPreview);
+        // Matches from the live tail are at the end of the filtered list.
+        if (query && matchesTrajectory(item,query) !== local.includes(item, -tail.length)) {
+          reproject = true;
+          continue;
+        }
+        const el = element(item.id);
+        if (el) mounted.get(el)!.updateStream(previous,refreshPreview);
       }
       liveInput = next;
-      return true;
+      return !reproject;
     },
     project(entries:readonly ConversationEntry[], inherited:boolean, running:boolean, query?:RegExp, live?:readonly ConversationEntry[]) {
       let ordered: readonly Entry[];
@@ -530,9 +538,11 @@ export function createTrajectoryView(
         if (entriesChanged) {
           localInput = entries;
           requestInput = requests;
-          liveInput = live;
+          if (liveInput !== live) {
+            liveInput = live;
+            tail = live?.map(entry => entry.streaming && entry.role === "assistant" ? {...entry} : entry) ?? [];
+          }
           const durable = mergeRequests(entries,requests,localOrdered);
-          tail = live?.map(entry => entry.streaming && entry.role === "assistant" ? {...entry} : entry) ?? [];
           localOrdered = tail.length ? Object.freeze(durable.concat(tail)) : durable;
         }
         if (entriesChanged || liveTurn !== running) {
@@ -781,7 +791,7 @@ interface LedgerRow {
   article:HTMLElement;
   entry:Entry;
   update(data:Row|undefined, folded?:boolean):void;
-  updateStream(refreshPreview:boolean):void;
+  updateStream(previous:ConversationEntry, refreshPreview:boolean):void;
   open():void;
   close():void;
   readonly tool:HTMLDetailsElement|undefined;
@@ -819,8 +829,9 @@ function createRow(
   function show(open:boolean) {
     if (open) {
       expanded.add(entry);
-      if (!content && entry.role !== "request") {
-        content = present(main,entry,inherited);
+      if (entry.role !== "request") {
+        if (!content) content = present(main,entry,inherited);
+        else if (entry.streaming) content.updateStream();
       }
     } else expanded.delete(entry);
     toggle?.setAttribute("aria-expanded",String(open));
@@ -881,12 +892,12 @@ function createRow(
   }
   const row:LedgerRow = {
     article,entry,
-    updateStream(refreshPreview) {
+    updateStream(previous,refreshPreview) {
+      if (content && expanded.has(entry)) content.updateStream(previous);
       if (refreshPreview) {
         const next = recordPreview(entry,summarize);
         if (preview!.textContent !== next) preview!.textContent = next;
       }
-      content?.updateStream();
     },
     update(data,folded) {
       const turn = data?.turn;

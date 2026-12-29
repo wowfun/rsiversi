@@ -784,6 +784,7 @@ export function mountWorkbenchApp(
     });
   };
   let followedTo = -1;
+  let liveDetailEnd = -1;
   function setFollowing(atEnd: boolean) {
     const changed = toBottom.hidden !== atEnd;
     if (changed) toBottom.hidden = atEnd;
@@ -1071,13 +1072,16 @@ export function mountWorkbenchApp(
         readingWidth.resize(Math.round(inlineSize), Math.round(entry.contentBoxSize[0]!.inlineSize));
       }
     }
-    const following = displayedChat && !flowSource &&
-      (durableRows.isVirtualized() ? durableRows.isPinnedToEnd() : toBottom.hidden);
+    const previousEnd = displayedChat ? followedTo : liveDetailEnd;
+    const following = !flowSource && (displayedChat
+      ? (durableRows.isVirtualized() ? durableRows.isPinnedToEnd() : toBottom.hidden)
+      : liveDetailEnd >= 0 && !transcript.hidden);
+    liveDetailEnd = -1;
     const pinned = viewportHeight - composerHeight >= 44;
     const unpinning = seatChanged && !pinned && !composerSeat.classList.contains("is-inline");
     const focused = unpinning || (following && composerHeight > viewportHeight) ? doc.activeElement : null;
     const reveal = focused && composerSeat.contains(focused) ? focused : null;
-    if (following && !reveal && (followedTo < 0 || followedListEnd(scrollBody, followedTo) >= 0)) followLatest();
+    if (following && !reveal && (previousEnd < 0 || followedListEnd(scrollBody, previousEnd) >= 0)) followLatest();
     if (seatChanged) {
       composerSeat.classList.toggle("is-inline", !pinned);
       const inset = pinned ? composerHeight + "px" : "0px";
@@ -3304,9 +3308,13 @@ export function mountWorkbenchApp(
         else if (row.restoreMasks) userTextRenderer.conceal(el);
         if (!inherited && entry.files) durableRows.messages?.updateImages(row);
       },
-      updateStream() {
+      updateStream(previous?:ConversationEntry) {
+        // Only an expanded record can grow. The virtual list handles its own resizes.
+        if (previous && liveDetailEnd < 0 && !trajectoryQuery && !durableRows.isVirtualized()) {
+          liveDetailEnd = scrollBody.scrollHeight - scrollBody.clientHeight;
+        }
         row.stream?.(entry.text,entry.textCursor);
-        syncReasoning(row,true);
+        if (!previous || previous.reasoning !== entry.reasoning) syncReasoning(row,true);
       },
       dispose() {
         if (row.restoreMasks) {
@@ -3332,7 +3340,7 @@ export function mountWorkbenchApp(
       if (!(event.target instanceof Element)) return;
       const article = event.target.closest('button[aria-expanded="true"]')?.closest<HTMLElement>("article[data-record-role]");
       if (article) {
-        followedTo = -1;
+        followedTo = liveDetailEnd = -1;
         virtualList.observeExpansion(article);
       }
     }, { passive: true });
@@ -3690,6 +3698,12 @@ export function mountWorkbenchApp(
     return {
       root, messages,
       updateLive(live: ConversationEntry[]) {
+        if (!displayedChat) {
+          if (previousTranscriptMode !== "trajectory" ||
+              !trajectory?.updateLive(live,virtualList.getMountedElement,trajectoryQuery)) return false;
+          liveSource = live;
+          return true;
+        }
         // An intent entering or leaving the live tail changes the folded history.
         if (liveSource?.length !== replies.length || live.length !== replies.length ||
             live.some((entry, i) => entry.intentSeq !== undefined || entry.id !== replies[i]!.key)) return false;
@@ -3744,8 +3758,7 @@ export function mountWorkbenchApp(
           }
         }
         if (mode === "trajectory") {
-          const retained = !historyChanged && modelRequests === state.modelRequests &&
-            (liveSource === live || (live && !query && trajectory!.updateLive(live)));
+          const retained = !historyChanged && modelRequests === state.modelRequests && liveSource === live;
           if (!retained) {
             previousFoldRev = foldRevision;
             activeQuery = query;
@@ -3953,6 +3966,7 @@ export function mountWorkbenchApp(
 
   const renderTranscript = (change: "rows" | "fold" | "turn" | "controls" | "view" = "rows", prepended = false) => {
     renderedThrough = undefined;
+    liveDetailEnd = -1;
     const state = controller.store.getSnapshot();
     const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
     if (sessionChanged) {
@@ -5687,8 +5701,9 @@ export function mountWorkbenchApp(
         }
       }
     } else if (next.liveEntries !== prevModel.liveEntries && !flowSource && !transcript.hidden) {
-      if (!displayedChat || next.completedThrough !== prevModel.completedThrough ||
-          !durableRows.updateLive(next.liveEntries)) renderTranscript();
+      if (next.completedThrough !== prevModel.completedThrough || !durableRows.updateLive(next.liveEntries)) {
+        renderTranscript();
+      }
     }
     if (stagePanelsChanged || next.modelRequests !== prevModel.modelRequests ||
         next.connected !== prevModel.connected || next.historyLoaded !== prevModel.historyLoaded) syncRunning();

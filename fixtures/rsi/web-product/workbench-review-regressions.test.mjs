@@ -25191,27 +25191,76 @@ async function checkTrajectoryRequests(context, origin, locale) {
     const typing = page.locator('[data-entry-id=typing]');
     await toggle(typing).click();
     const handle = await toggle(typing).elementHandle();
-    await page.evaluate(()=>{
+    const reads = await page.evaluate(()=>{
       const {controller} = window.__E2E__;
+      const port = document.querySelector("[data-conversation-scroll]");
+      const height = Object.getOwnPropertyDescriptor(Element.prototype,"scrollHeight").get;
+      let reads = 0;
+      Object.defineProperty(port,"scrollHeight",{configurable:true,get(){
+        reads++;
+        return height.call(this);
+      }});
       window.turnLookups = 0;
       controller.turnResult = () => { window.turnLookups++; };
       for (let i=1; i<=30; i++) controller.store.setState(s=>({...s,
         liveEntries:[{...s.liveEntries[0],text:"first word " + i}],
       }));
+      delete port.scrollHeight;
+      return reads;
     });
+    assert(reads <= 1,"a burst must not measure the previous end on each delta: "+reads);
     assert.equal(await page.evaluate(()=>window.turnLookups),0,"no re-reading settled turns on each delta");
     assert(await handle.evaluate(el=>el.isConnected && document.activeElement===el));
     const reply = typing.locator(".rsi-entry-body");
     assert.equal(await reply.innerText(),"first word 30");
+    await page.locator(".rsi-trajectory-toolbar input").fill("word");
+    await toggle(typing).focus();
+    await page.evaluate(() => {
+      window.turnLookups = 0;
+      window.__E2E__.controller.store.setState(s => ({...s,
+        liveEntries:[{...s.liveEntries[0],text:"first word 30!"}],
+      }));
+    });
+    assert.equal(await page.evaluate(()=>window.turnLookups),0,"a live match cannot rescan settled turns");
+    assert(await handle.evaluate(el=>el.isConnected && document.activeElement===el));
+    assert.equal(await reply.innerText(), "first word 30!");
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      entries:[{id:"earlier",role:"user",turnId:"before",text:"Earlier page"},...s.entries],
+    })));
+    assert(await handle.evaluate(el=>el.isConnected && document.activeElement===el && el.ariaExpanded==="true"),
+      "paging earlier history keeps the open matching reply");
+    await page.locator(".rsi-trajectory-toolbar input").fill("");
     await toggle(typing).press("Space");
     assert(await reply.isHidden());
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
-      liveEntries:[{...s.liveEntries[0],text:"first word 31"}],
+      liveEntries:[{...s.liveEntries[0],text:"first word 31",reasoning:"Late reasoning"}],
     })));
     assert(await reply.isHidden(), "an appended reply stays inside the closed disclosure");
+    assert.match(await toggle(typing).innerText(), /first word 31/);
+    assert.equal(await reply.textContent(), "first word 30!", "a closed body has no new Markdown work");
+    const reasoning = typing.locator(".rsi-reasoning");
+    assert.equal(await reasoning.count(),0);
     await toggle(typing).press("Enter");
     assert(await reply.isVisible());
     assert.equal(await reply.innerText(), "first word 31");
+    assert(await reasoning.isVisible());
+    await reasoning.locator("summary").click();
+    const reason = reasoning.locator(".rsi-reasoning-body");
+    assert.equal(await reason.innerText(), "Late reasoning");
+    assert.equal(await reasoning.evaluate(el => {
+      const observer = new MutationObserver(() => {});
+      observer.observe(el,{subtree:true,attributes:true,childList:true,characterData:true});
+      window.__E2E__.controller.store.setState(s => ({...s,
+        liveEntries:[{...s.liveEntries[0],text:"first word 32"}],
+      }));
+      const changes = observer.takeRecords().length;
+      observer.disconnect();
+      return changes;
+    }),0,"answer text alone must leave unmodified reasoning in place");
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      liveEntries:[{...s.liveEntries[0],reasoning:"Corrected reasoning"}],
+    })));
+    assert.equal(await reason.innerText(),"Corrected reasoning");
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
       activeSessionRunning:false, liveEntries:[], modelRequests:[], entries:[
         {id:"archive-user",role:"user",text:"Question",factSeq:1,imported:"question"},

@@ -1127,7 +1127,14 @@ arrives. If the reader moves away before that event, respect their
 [reading position](presentation.md) even when more text arrives in the
 same frame. When only text or reasoning on existing live Chat rows
 changes, update those rows in place, including data for offscreen rows.
-This requires no synchronous scroll measurement. Explicit session landings,
+This requires no synchronous scroll measurement. Trajectory updates a
+live assistant record in place while its identity and search membership
+stay the same. Loading earlier history preserves the open live record
+and its focus. Keep its preview current while the disclosure is closed.
+Render the latest text and reasoning on reopening. Update a visible
+reasoning block only when its source changes. Follow an open reply after
+layout. A fully mounted table can read its original end once for
+a burst. Virtual rows already observe their own sizes. Explicit session landings,
 history anchors and virtual window changes still position the requested rows.
 Each new landing, including a virtual row insertion, replaces the previous
 one before the next text or settlement update. When pinning
