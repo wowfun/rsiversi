@@ -510,10 +510,17 @@ function mountHistory(
     header.hidden = hide;
     if (restore) body.focus({preventScroll:true});
   }
+  function dismissLineage() {
+    trail?.querySelector<HTMLElement>(":popover-open")?.hidePopover();
+  }
   function syncTabs(ids:ReadonlySet<string>) {
     if (!trail || !siblings) return;
     const covered = siblings.length <= ids.size && siblings.every(sibling => ids.has(sibling.sessionId));
     if (covered !== trail.hidden) {
+      if (covered) {
+        if (trail.contains(doc.activeElement)) body.focus({preventScroll:true});
+        dismissLineage();
+      }
       trail.hidden = covered;
       updateHeader();
     }
@@ -619,6 +626,7 @@ function mountHistory(
     if (!previous || shown) render(shown);
     cards.setVisible(shown);
     if (!shown) {
+      dismissLineage();
       conceal();
       statistics.release(region);
       composer?.pause();

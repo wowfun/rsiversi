@@ -26563,14 +26563,27 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     }
     await input.fill("Review the changes");
     assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
+    const switcher = pane.locator(".rsi-agent-switcher");
+    const tree = pane.locator(".rsi-agent-tree");
+    await switcher.press("ArrowDown");
+    await tree.locator('[aria-selected="true"]:focus').waitFor();
+    await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"guide"}));
+    assert.equal(await switcher.getAttribute("aria-expanded"),"false");
+    await tree.locator('[role="treeitem"]').first().waitFor({state:"detached"});
+    await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"chat",id:"sess_child_1"}));
+    assert(await tree.isHidden());
+    await switcher.press("ArrowDown");
+    await tree.locator('[aria-selected="true"]:focus').waitFor();
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab(
       {id:"second",parentId:"sess_a",title:"Second"}, {mode:"background-lazy"}));
+    assert.equal(await switcher.getAttribute("aria-expanded"),"false");
+    assert(await pane.locator(".rsi-child-history").evaluate(el=>el===document.activeElement));
     const header = pane.locator(".rsi-child-history-actions");
     const usage = pane.locator('[data-action="turn-usage"]');
     const popup = page.locator('.rsi-stat-popup:popover-open');
     assert.equal(await usage.count(),0, "a partial child turn has no token total");
     assert(await header.isVisible(), "paging stays available beside same-level tabs");
-    assert(await pane.locator(".rsi-agent-switcher").isHidden());
+    assert(await switcher.isHidden());
     await header.locator(".rsi-btn").click();
     await pane.getByText("Review the notes",{exact:true}).waitFor();
     assert(await header.isHidden(), "same-level tabs replace duplicate switcher");
@@ -26627,10 +26640,10 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
         `child-actions-${locale}-split.png`)});
     }
     const guide = !compact && await page.locator("#rsi-inspector-secondary.rsi-inspector-start").elementHandle();
-    assert(await pane.locator(".rsi-agent-switcher").isVisible());
+    assert(await switcher.isVisible());
     await switchTo(pane,'second');
     await input.waitFor();
-    assert(await pane.locator(".rsi-agent-switcher").evaluate(el => el === document.activeElement));
+    assert(await switcher.evaluate(el => el === document.activeElement));
     if (guide) {
       assert(await guide.evaluate(el => el.isConnected && el.checkVisibility()));
       await page.locator('#rsi-inspector-secondary-selected [data-close-dock-tab="guide"]').click();

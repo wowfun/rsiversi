@@ -2987,9 +2987,10 @@ the agent name and status. Align siblings, indent children and distinguish
 the current agent from the hovered row. The disclosure and the Right and Left
 keys open or close a branch without switching conversations. Up, Down, Home and
 End move among visible rows. Keep the choices within the window and restore
-focus to the switcher on Escape. When every direct child already has
-a tab, the tabs serve as the switcher. Closing a tab makes the tree
-available again. A deeper hierarchy always retains the tree. Reopening the
+focus to the switcher on Escape. Hiding a side chat closes its tree.
+When every direct child already has a tab, the tabs replace the switcher.
+If the switcher or its tree had focus, move focus to that chat's history.
+Closing a sibling tab makes the tree available again. A deeper hierarchy always retains the tree. Reopening the
 inspector or refreshing a child restores the switcher from the current
 parent lookup that determines follow-up access. Closing a single child
 tab returns to the parent.
