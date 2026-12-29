@@ -348,17 +348,9 @@ impl Runtime {
         endpoint: Arc<dyn ServiceEndpoint>,
         capture: bool,
     ) -> Result<(SupplyHandle, Option<Capability>)> {
-        let maximum = self.inner.limits.payloads.maximum_identifier_bytes;
-        if key.len() > maximum {
-            return Err(MetaError::InvalidInput(
-                "service identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        if contract.len() > maximum {
-            return Err(MetaError::InvalidInput(
-                "service contract identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
+        let payloads = &self.inner.limits.payloads;
+        payloads.check_identifier("service", key.len())?;
+        payloads.check_identifier("service contract", contract.len())?;
         let _runtime_admission = self.begin_admission()?;
         let owner = context.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot provide a service".to_owned())

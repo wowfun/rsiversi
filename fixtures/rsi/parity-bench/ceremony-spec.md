@@ -71,6 +71,9 @@ does no additional compilation. The shared Tool catalog incurs counting and
 budget work only when its owner traverses the definitions. Reusing a successful
 admission is free. Charge an identity and the digest used to compute it at
 their respective sites. Reading an already computed identity is free.
+Count each configured identifier limit at the Runtime boundary, including
+rejections. Looking up an admitted name in the activation plan applies no
+new limit. A Context capture separately reserves a capability entry.
 When a Profile parses a document, charge the structured decode and schema
 admission. Do not charge each field access as a separate parse. For typed
 programs and parsed documents, count a step or node batch once where its

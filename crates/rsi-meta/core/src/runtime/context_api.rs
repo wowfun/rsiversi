@@ -67,11 +67,11 @@ impl Context {
         &self,
         service: Arc<C::Service>,
     ) -> Result<LocalSupplyHandle> {
-        if C::KEY.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "Local contract identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
+        self.runtime
+            .inner
+            .limits
+            .payloads
+            .check_identifier("Local contract", C::KEY.len())?;
         self.runtime.provide_local::<C>(self, service)
     }
 
@@ -271,12 +271,11 @@ impl Context {
     }
 
     fn validate_local_event_key<E: LocalEvent>(&self) -> Result<()> {
-        if E::KEY.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "Local event identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
-        Ok(())
+        self.runtime
+            .inner
+            .limits
+            .payloads
+            .check_identifier("Local event", E::KEY.len())
     }
 
     /// Consumes this value and selects an explicit isolation for one service.
@@ -480,11 +479,11 @@ impl Context {
     /// Captures the exact service binding resolved for the owning generation.
     pub fn service(&self, key: impl AsRef<str>) -> Result<Capability> {
         let key = key.as_ref();
-        if key.len() > self.runtime.inner.limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "service identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
+        self.runtime
+            .inner
+            .limits
+            .payloads
+            .check_identifier("service", key.len())?;
         self.runtime.service(self, key)
     }
 }

@@ -25,12 +25,7 @@ impl IsolationUsage {
         K::Owned: Ord + Clone,
         I: Eq + Copy,
     {
-        rsi_counters::observe!(Budgets);
-        if key_bytes > limits.payloads.maximum_identifier_bytes {
-            return Err(MetaError::InvalidInput(
-                "isolation identifier exceeds the configured byte limit".to_owned(),
-            ));
-        }
+        limits.payloads.check_identifier("isolation", key_bytes)?;
         if let Some(lane) = lane
             && let Some(current) = lane.get(key)
         {

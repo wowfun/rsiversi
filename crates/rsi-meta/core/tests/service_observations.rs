@@ -119,6 +119,11 @@ fn check_possession_cost(context: &rsi_meta::Context) {
     drop(temporary);
     let released = rsi_counters::snapshot(true);
     assert_eq!(
+        minted[rsi_counters::Category::Budgets as usize],
+        2,
+        "one name admission and one capability entry"
+    );
+    assert_eq!(
         released[rsi_counters::Category::Locking as usize],
         0,
         "dropping possession releases capacity without a registry"

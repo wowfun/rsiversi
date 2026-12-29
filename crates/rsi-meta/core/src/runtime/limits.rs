@@ -100,6 +100,17 @@ pub struct PayloadLimits {
     pub maximum_diagnostic_bytes: usize,
 }
 
+impl PayloadLimits {
+    pub(super) fn check_identifier(&self, kind: &str, bytes: usize) -> Result<()> {
+        if rsi_counters::observe!(Budgets, bytes > self.maximum_identifier_bytes) {
+            return Err(MetaError::InvalidInput(format!(
+                "{kind} identifier exceeds the configured byte limit"
+            )));
+        }
+        Ok(())
+    }
+}
+
 impl Default for PayloadLimits {
     fn default() -> Self {
         Self {
