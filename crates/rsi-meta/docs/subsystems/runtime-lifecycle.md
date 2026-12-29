@@ -152,7 +152,9 @@ selection is FIFO, so a repeatedly requested Fiber cannot overtake work that
 was already waiting, and takes a ready Fiber directly instead of rescanning
 active IDs. The first request to an idle scheduler claims the FIFO head for the
 worker under its existing registry guard. That active claim owns the
-worker slot. The worker alone polls transitions and claims subsequent
+worker slot. Resource snapshots report the single worker from dispatch
+through release of the last claim. Shutdown joins the scheduler at that
+same idle boundary. The worker alone polls transitions and claims subsequent
 work, including nested apply, withdrawal and disposal. New requests
 wake it when they add runnable work. A rerun becomes runnable only
 when its current transition finishes. A plugin can enqueue a prepared child and
@@ -178,8 +180,8 @@ Preparation and reconciliation each use one semaphore for admission and current
 occupancy. The scheduler assigns an available permit when dispatching
 each new transition. A permit assigned to a queued operation stays occupied
 through handoff. Snapshots retain observed peak usage and nonblocking refusals. All
-preparation permits retire before their Runtime admission. Reconciliation
-permits retire within their scheduler or cleanup runs.
+preparation permits retire before their Runtime admission. The worker
+releases every reconciliation permit before becoming idle.
 Caller cancellation or deadline expiry detaches only the waiter; admitted
 preparation, activation rollback, retirement, and shutdown remain owned and
 joinable. Inside the activation driver, explicit generation cancellation

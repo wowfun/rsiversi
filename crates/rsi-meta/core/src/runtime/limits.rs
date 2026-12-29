@@ -1,7 +1,7 @@
 use crate::{MetaError, Result};
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
@@ -407,7 +407,7 @@ pub(super) struct RuntimeResources {
     pub(super) buffered_message_bytes: Arc<ResourceLedger>,
     pub(super) pending_message_sends: Arc<ResourceLedger>,
     pub(super) reconciliations: ExecutionSlots,
-    pub(super) scheduler_workers: Arc<ResourceLedger>,
+    pub(super) scheduler_running: AtomicBool,
     pub(super) cleanup_runs: Arc<ResourceLedger>,
 }
 
@@ -446,12 +446,14 @@ impl RuntimeResources {
             reconciliations: ExecutionSlots::new(
                 limits.execution.maximum_concurrent_reconciliations,
             ),
-            scheduler_workers: Arc::new(ResourceLedger::new(1)),
+            scheduler_running: AtomicBool::new(false),
             cleanup_runs: Arc::new(ResourceLedger::new(limits.topology.maximum_fibers)),
         }
     }
 
     pub(super) fn snapshot(&self) -> RuntimeResourceSnapshot {
+        let running = self.scheduler_running.load(Ordering::Acquire);
+        let reconciliations = self.reconciliations.snapshot();
         RuntimeResourceSnapshot {
             preparations: self.preparations.snapshot(),
             fibers: self.fibers.snapshot(),
@@ -466,15 +468,20 @@ impl RuntimeResources {
             service_calls: self.service_calls.snapshot(),
             buffered_message_bytes: self.buffered_message_bytes.snapshot(),
             pending_message_sends: self.pending_message_sends.snapshot(),
-            reconciliations: self.reconciliations.snapshot(),
-            scheduler_workers: self.scheduler_workers.snapshot(),
+            scheduler_workers: ResourceUsageSnapshot {
+                current: usize::from(running),
+                limit: 1,
+                // Every worker dispatches its first transition before retiring.
+                high_watermark: usize::from(running || reconciliations.high_watermark > 0),
+                rejected: 0,
+            },
+            reconciliations,
             cleanup_runs: self.cleanup_runs.snapshot(),
         }
     }
 
     pub(super) async fn wait_zero(&self) {
-        // Preparation slots drain with Runtime admission. Reconciliation
-        // slots belong to the scheduler worker or an owned cleanup run.
+        // Runtime admission and the scheduler have already drained their slots.
         for ledger in [
             &self.fibers,
             &self.retained_plugin_bytes,
@@ -488,7 +495,6 @@ impl RuntimeResources {
             &self.service_calls,
             &self.buffered_message_bytes,
             &self.pending_message_sends,
-            &self.scheduler_workers,
             &self.cleanup_runs,
         ] {
             while ledger.current.load(Ordering::Acquire) != 0 {

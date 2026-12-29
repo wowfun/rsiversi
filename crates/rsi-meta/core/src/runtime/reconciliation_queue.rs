@@ -328,24 +328,17 @@ impl Runtime {
             SchedulerAction::Wake => return self.inner.scheduler_wakeup.notify_one(),
             SchedulerAction::Start { first, more } => (first, more),
         };
-        let usage = self
-            .inner
+        self.inner
             .resources
-            .scheduler_workers
-            .try_reserve(1)
-            .expect("one initial claim owns the single worker reservation");
+            .scheduler_running
+            .store(true, Ordering::Release);
         let runtime = self.clone();
         self.execution().spawn_detached(async move {
-            runtime.run_reconciliation_worker(usage, first, more).await;
+            runtime.run_reconciliation_worker(first, more).await;
         });
     }
 
-    async fn run_reconciliation_worker(
-        &self,
-        mut worker_usage: ResourceReservation,
-        first: Arc<Fiber>,
-        mut more: bool,
-    ) {
+    async fn run_reconciliation_worker(&self, first: Arc<Fiber>, mut more: bool) {
         let slots = &self.inner.resources.reconciliations;
         // The sole worker dispatches and polls every transition. No other
         // consumer can take a slot between checking capacity and dispatch.
@@ -385,7 +378,10 @@ impl Runtime {
                 }
                 let idle = active.is_empty();
                 if idle {
-                    worker_usage.shrink_to(0);
+                    self.inner
+                        .resources
+                        .scheduler_running
+                        .store(false, Ordering::Release);
                 }
                 idle
             };

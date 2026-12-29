@@ -36,29 +36,7 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
     const COUNT: u64 = 16;
     let runtime = Runtime::default();
     let root = runtime.root();
-    let prepared = runtime
-        .prepare(resolver::resolved(Arc::new(Empty::default())), Value::Null)
-        .unwrap();
-    let mut changes = runtime.subscribe();
-    let mut apply = std::pin::pin!(root.apply_prepared(prepared));
-    assert!(futures_util::poll!(&mut apply).is_pending());
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !runtime
-            .snapshot()
-            .fibers
-            .iter()
-            .any(|f| f.state == FiberState::Active)
-        {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
-    rsi_counters::snapshot(true);
-    let fiber = apply.await.unwrap();
-    let locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
-    assert_eq!(fiber.snapshot().state, FiberState::Active);
-    assert!(fiber.dispose().await.is_clean());
+    let locks = observe_first_worker(&runtime).await;
     let prepared = runtime
         .prepare(resolver::resolved(Arc::new(Empty::default())), Value::Null)
         .unwrap();
@@ -99,7 +77,13 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         .collect::<Vec<_>>();
     rsi_counters::snapshot(true);
     let siblings = futures_util::future::try_join_all(batch).await.unwrap();
-    let batch_locks = rsi_counters::snapshot(true)[Category::Locking as usize];
+    let batch = rsi_counters::snapshot(true);
+    let batch_locks = batch[Category::Locking as usize];
+    assert_eq!(
+        batch[Category::Budgets as usize],
+        COUNT * counts[Category::Budgets as usize],
+        "dispatching a worker needs no separate admission"
+    );
     assert!(
         siblings
             .iter()
@@ -125,6 +109,42 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         fresh_locks <= 10,
         "initial application took {fresh_locks} locks"
     );
+}
+
+async fn observe_first_worker(runtime: &Runtime) -> u64 {
+    let root = runtime.root();
+    let prepared = runtime
+        .prepare(resolver::resolved(Arc::new(Empty::default())), Value::Null)
+        .unwrap();
+    let mut changes = runtime.subscribe();
+    let mut apply = std::pin::pin!(root.apply_prepared(prepared));
+    let initial = runtime.resource_snapshot().scheduler_workers;
+    assert_eq!((initial.current, initial.high_watermark), (0, 0));
+    assert!(futures_util::poll!(&mut apply).is_pending());
+    let worker = runtime.resource_snapshot().scheduler_workers;
+    assert_eq!((worker.current, worker.high_watermark), (1, 1));
+    assert_eq!(worker.limit, 1);
+    assert_eq!(worker.rejected, 0);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !runtime
+            .snapshot()
+            .fibers
+            .iter()
+            .any(|f| f.state == FiberState::Active)
+        {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    rsi_counters::snapshot(true);
+    let fiber = apply.await.unwrap();
+    let locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+    let retired = runtime.resource_snapshot().scheduler_workers;
+    assert_eq!((retired.current, retired.high_watermark), (0, 1));
+    assert_eq!(fiber.snapshot().state, FiberState::Active);
+    assert!(fiber.dispose().await.is_clean());
+    locks
 }
 
 async fn apply_child(runtime: &Runtime) -> (u64, u64) {
