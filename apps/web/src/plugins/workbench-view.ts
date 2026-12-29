@@ -37,13 +37,12 @@ import {
   assembleConversationTurns,
   focusedStep,
   projectFoldedChatItems,
-  turnOutcome,
   type AssembledTurn,
   type FoldedChatItem,
   type TurnTail,
   type FoldingPolicy,
 } from "../features/conversation/process-folding.ts";
-import { workDisclosures } from "../features/conversation/work-disclosure.ts";
+import { syncTurnOutcome, workDisclosures } from "../features/conversation/work-disclosure.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
 import { createImageLightbox, imageThumbnail } from "../features/conversation/image-lightbox.ts";
 import { createRichComposer, type CommandClaim } from "../features/composer/rich-composer.ts";
@@ -3663,22 +3662,9 @@ export function mountWorkbenchApp(
           buildOrUpdateArticle(row,entry,"chat",false,showReasoning,displayText);
           reconciledEntries.set(entry.id,row);
         }
-        const outcome = item?.outcome && entry.turnId && ownHistory
-          ? turnOutcome(controller.turnResult(entry.turnId)) : undefined;
-        if (outcome) {
-          const status = row.outcome ??= doc.createElement("div");
-          if (status.textContent !== outcome) {
-            status.className = "rsi-turn-outcome";
-            status.setAttribute("role", "status");
-            status.textContent = outcome;
-          }
-          if (!status.parentNode) {
-            if (item?.outcome === "after") el.append(status);
-            else el.prepend(status);
-          }
-        } else if (row.outcome) {
-          row.outcome.remove();
-          row.outcome = undefined;
+        if (item.outcome || row.outcome) {
+          const result = item.outcome && entry.turnId && ownHistory ? controller.turnResult(entry.turnId) : undefined;
+          row.outcome = syncTurnOutcome(el, row.outcome, result, item.outcome);
         }
         if (row.turnNumber !== turnNumber) {
           row.turnNumber = turnNumber;

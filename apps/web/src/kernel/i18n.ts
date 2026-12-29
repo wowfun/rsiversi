@@ -2100,6 +2100,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "fold.failed": "Failed",
     "failure.tool.not_admitted": "The requested tool is unavailable in this session",
     "failure.tool.invalid_arguments": "The model supplied invalid tool arguments",
+    "failure.workspace.admission": "Check workspace access",
     "failure.provider.authentication": "Check your provider credentials",
     "failure.provider.permission": "Check your access to this model",
     "failure.provider.quota": "Check your provider quota",

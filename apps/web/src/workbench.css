@@ -14924,6 +14924,15 @@ button.rsi-history-notice { cursor: pointer; }
   padding: 0;
   border: 0;
 }
+.rsi-turn-trigger > .rsi-turn-outcome,
+.rsi-record-content > .rsi-turn-outcome {
+  margin: 0 16px 12px 40px;
+  padding: 0;
+  border: 0;
+  color: var(--rsi-text-muted);
+  font-size: var(--rsi-content-font-size-secondary, 13px);
+}
+.rsi-record-content > .rsi-turn-outcome { margin: 4px 0 0 calc(var(--role-width) + var(--role-gap)); }
 .rsi-turn-fold {
   display: flex;
   flex-direction: column;

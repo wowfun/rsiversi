@@ -1,4 +1,5 @@
 import { noticeLabel } from "./recorded-notice.ts";
+import { syncTurnOutcome } from "./work-disclosure.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry, ModelRequest, WorkbenchController } from "../../models/session-store.ts";
 import { icon } from "../../primitives/icon.ts";
@@ -16,7 +17,7 @@ type RecordBody = {show(open:boolean):void;dispose():void; updateStream():void; 
 type Present = (host:HTMLElement, entry:ConversationEntry, inherited:boolean)=>RecordBody;
 type Summarize = (text:string, limit:number)=>{prefix:string;continued:boolean};
 type Source = {entry:Entry; inherited:boolean};
-type Boundary = {number:number; first:Entry; duration?:number};
+type Boundary = {number:number; first:Entry; duration?:number; issue?:ReturnType<WorkbenchController["turnResult"]>};
 type Row = {turn?:Boundary; elapsed?:number};
 
 function kind(entry:Entry) {
@@ -53,8 +54,10 @@ export function trajectoryRows(entries:readonly Entry[], result?:(turn:string)=>
     if (id && !turn && (entry.role === "request" || entry.notice?.kind !== "system_prompt")) {
       turn = {number:turns.size + 1, first:entry};
       const usage = result?.(id);
-      if (usage?.admitted_ms !== undefined && usage.end?.status === "completed" && usage.end.at_ms >= usage.admitted_ms) {
-        turn.duration = usage.end.at_ms - usage.admitted_ms;
+      if (usage?.end) {
+        const {end, admitted_ms:start} = usage;
+        if (end.status !== "completed") turn.issue = usage;
+        else if (start !== undefined && end.at_ms >= start) turn.duration = end.at_ms - start;
       }
       turns.set(id, turn);
     }
@@ -743,6 +746,7 @@ function createRow(
   };
   const turnCell = cell("rsi-record-turn");
   const main = cell("rsi-record-content");
+  let outcome:HTMLElement|undefined;
   const stamp = cell("rsi-record-time");
   const more = cell("rsi-record-more");
   let inspectButton:HTMLButtonElement|undefined;
@@ -819,6 +823,8 @@ function createRow(
     update(data) {
       const turn = data?.turn;
       const first = turn?.first === entry;
+      const issue = first ? turn.issue : undefined;
+      if (issue || outcome) outcome = syncTurnOutcome(main, outcome, issue);
       if (first) {
         const number = "#" + turn.number;
         if (turnCell.dataset.number !== number) {

@@ -9,6 +9,28 @@ import { completedDuration, stepLabel, stepSummary, turnOutcome, type FoldedChat
 
 type Disclosure = Extract<FoldedChatItem, {kind: "turn-trigger" | "turn-fold" | "step-fold" | "tool-fold"}>;
 
+export function syncTurnOutcome(
+  host: HTMLElement, status: HTMLElement | undefined, result: Readonly<TurnUsagePart> | undefined,
+  placement: "before" | "after" = "before",
+) {
+  const label = result && turnOutcome(result);
+  if (!label) {
+    status?.remove();
+    return;
+  }
+  if (!status) {
+    status = host.ownerDocument.createElement("div");
+    status.className = "rsi-turn-outcome";
+    status.setAttribute("role", "status");
+  }
+  if (status.textContent !== label) status.textContent = label;
+  if (!status.parentNode) {
+    if (placement === "after") host.append(status);
+    else host.prepend(status);
+  }
+  return status;
+}
+
 export function workDisclosures(
   doc: Document,
   choices: Map<string, boolean | number>,
@@ -21,10 +43,16 @@ export function workDisclosures(
   return function render(item: Disclosure, existing?: HTMLElement, joined = false): HTMLElement {
     if (item.kind === "turn-trigger") {
       const card = renderTurnTrigger(doc, item.entry, appendClock, reader, existing);
-      const previous = card.querySelector<HTMLElement>(":scope > .rsi-turn-fold");
+      let previous = card.querySelector<HTMLElement>(":scope > .rsi-turn-fold, :scope > .rsi-turn-outcome");
+      if (previous && previous.classList.contains("rsi-turn-fold") !== !!item.work) {
+        previous.remove();
+        previous = null;
+      }
       if (item.work) {
         const work = render(item.work, previous ?? undefined, true);
         if (!previous) card.append(work);
+      } else if (item.outcome && item.entry.turnId) {
+        syncTurnOutcome(card, previous ?? undefined, resultFor(item.entry.turnId), "after");
       } else previous?.remove();
       return card;
     }

@@ -1275,7 +1275,10 @@ when the corresponding measurements are available. Exclude the initial delay
 from generation time. Never extrapolate missing timings or read a parent's
 intent through a child Session.
 The compact table includes the role, Turn boundary,
-elapsed time when known and a short preview. Label System records by their
+elapsed time when known and a short preview. Show a recorded unsuccessful
+Turn outcome once at its boundary, even when the first message is the only
+record and the model never ran. Expanding a record keeps that status visible.
+Label System records by their
 source. For added context, show and search the same localized source or
 trigger as Chat. Keep the same credential masks as Chat. Inspect in Trajectory
 selects the same message, opens it and moves keyboard focus to its row.
@@ -4421,7 +4424,11 @@ human message, including any intervening automated turns. All replies keeps
 each assistant reply visible. Final answer only folds intermediate replies
 with the completed work. A group appears only when it can disclose content.
 
-A settled Turn shows its outcome above the reply. The existing disclosure
+A settled Turn shows its outcome above the reply. In Chat and side chat,
+a Turn with only a user message or a waking trigger shows the outcome
+under that message. Keep it visible when the trigger is collapsed or
+expanded. Delivery of a scheduled task and execution of its Turn can have
+different outcomes. The existing disclosure
 shows the result when steps can be expanded. This underlined row spans
 the available width, retains its focus on expansion and gives touch users
 a target at least 44px high. Its trailing chevron reflects the disclosure

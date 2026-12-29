@@ -105,6 +105,7 @@ interface TurnTrigger {
   turnNumber: number;
   entry: ConversationEntry;
   work?: TurnFold;
+  outcome?: true;
 }
 
 export type FoldedChatItem =
@@ -554,8 +555,12 @@ export function projectFoldedChatItems(
     }
     if (!running && !grouped && turn.turnId) {
       const first = items[bodyStart];
-      const anchor = first ?? items[bodyStart - 1];
-      if (anchor?.kind === "entry") anchor.outcome = first ? "before" : "after";
+      if (first?.kind === "entry") first.outcome = "before";
+      else if (trigger) trigger.outcome = true;
+      else if (turn.userEntries.length) {
+        const prompt = items[bodyStart - 1];
+        if (prompt?.kind === "entry") prompt.outcome = "after";
+      }
     }
     if (turn.card) {
       canCache = false;

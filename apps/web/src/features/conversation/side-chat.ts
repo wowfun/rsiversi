@@ -15,7 +15,7 @@ import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb } from "./session-activity.ts";
 import { createUsageControls } from "./usage-controls.ts";
 import { assembleConversationTurns, projectFoldedChatItems, type TurnTail } from "./process-folding.ts";
-import { workDisclosures } from "./work-disclosure.ts";
+import { syncTurnOutcome, workDisclosures } from "./work-disclosure.ts";
 import { renderNotice } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "../../primitives/copy-button.ts";
@@ -354,7 +354,7 @@ function mountHistory(
   let visible: boolean | undefined;
   let preferences = controller.preferences.displayStore.getSnapshot();
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
-  type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail};
+  type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail; outcome?:HTMLElement};
   let rows = new Map<string, ChatRow>();
 
   function rowFor(entry: ConversationEntry, reasoning: boolean, inherited: boolean) {
@@ -443,14 +443,19 @@ function mountHistory(
       else scroll.insertBefore(row, before);
       next.set(key, record);
     }
-    function message(entry:ConversationEntry, reasoning = false, inherited = false, tail?:TurnTail) {
+    function message(entry:ConversationEntry, reasoning = false, inherited = false, tail?:TurnTail, outcome?:"before"|"after") {
       const key = reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
       const old = rows.get(key);
-      insert(key, old?.entry === entry ? old : {entry, row:rowFor(entry, reasoning, inherited)}, tail);
+      const record:ChatRow = old?.entry === entry ? old : {entry, row:rowFor(entry, reasoning, inherited)};
+      if (outcome || record.outcome) {
+        const result = outcome && entry.turnId ? view.usage.result(entry.turnId) : undefined;
+        record.outcome = syncTurnOutcome(record.row, record.outcome, result, outcome);
+      }
+      insert(key, record, tail);
     }
     for (const entry of inheritedEntries) message(entry, false, true);
     for (const item of projection) {
-      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail);
+      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail, item.outcome);
       else if (item.kind === "turn-tail" && item.tail.tokens) {
         let record = rows.get(item.key);
         if (!record) {

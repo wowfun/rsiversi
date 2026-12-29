@@ -66,6 +66,25 @@ test("a tail edit rebuilds its turn and reuses every completed turn preceding it
   assert.deepEqual(amended, assembleConversationTurns([...changed]));
 });
 
+test("a settled trigger without a reply keeps the outcome on the trigger", () => {
+  const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
+  const entries = [{id:"scheduled",factSeq:1,role:"system",turnId:"t",text:"",
+    notice:{kind:"context",source:"schedule"}}];
+  const turns = assembleConversationTurns(entries);
+  const rows = running => projectFoldedChatItems(turns,policy,new Map(),{lastTurnRunning:running});
+  assert.equal(rows(true)[0].outcome,undefined);
+  assert.equal(rows(false)[0].outcome,true);
+  const replied = assembleConversationTurns([...entries,{id:"reply",factSeq:2,role:"assistant",turnId:"t",text:"Done"}],entries);
+  const [trigger,reply] = projectFoldedChatItems(replied,policy,new Map());
+  assert.equal(trigger.outcome,undefined);
+  assert.equal(reply.outcome,"before");
+  const delayed = assembleConversationTurns([...entries,{id:"context",factSeq:2,role:"system",turnId:"t",text:"",
+    notice:{kind:"system_prompt"}}]);
+  const [prompt,step] = projectFoldedChatItems(delayed,{...policy,collapseTiming:"next-input"},new Map());
+  assert.equal(step.kind,"step-fold");
+  assert.equal(prompt.outcome,true);
+});
+
 test("successive subagent completion turns keep their own marks across append and backward paging", () => {
   const base = [
     {id:"u1", factSeq:1, role:"user", text:"spawn two subagents", turnId:"t1"},
@@ -103,6 +122,7 @@ test("successive subagent completion turns keep their own marks across append an
   ]);
   assert.equal(projected[2].key, incremental[1].anchorEntryId);
   assert.equal(projected[2].work.turnKey, "turn:t2");
+  assert.equal(projected[2].outcome, undefined);
   assert.equal(projected[2].work.stepCount, 1);
   assert.equal(projected[4].work, undefined);
   const expanded = projectFoldedChatItems(incremental, policy, new Map([["turn:t2",true]]));

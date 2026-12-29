@@ -2094,6 +2094,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "fold.failed": "处理失败",
     "failure.tool.not_admitted": "当前会话无法使用模型请求的工具",
     "failure.tool.invalid_arguments": "模型提供的工具参数无效",
+    "failure.workspace.admission": "请检查工作区是否可访问",
     "failure.provider.authentication": "请检查服务商凭据",
     "failure.provider.permission": "请检查该模型的访问权限",
     "failure.provider.quota": "请检查服务商额度",

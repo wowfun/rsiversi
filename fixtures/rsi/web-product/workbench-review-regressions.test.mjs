@@ -3061,6 +3061,14 @@ const mockMux = {
         return {target, coordinates:req.input.include_coordinates ? {location,path:"/repo/a"} : undefined,
           body:{is_root:true,durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
       }
+      if (target === "admission-failure") {
+        const failed = {started:0,settled:0,end:{status:"failed",code:"workspace.admission"}};
+        return {target,body:{is_root:true,durable_control_seq:5,durable_seq:7,running:false,
+          turn_usage:{human:failed,automatic:failed},entries:[
+            {fact_seq:1,role:"user",turn_id:"human",text:"Check build"},
+            {fact_seq:5,role:"system",turn_id:"automatic",text:"",notice:{kind:"context",source:"schedule"}},
+          ]}};
+      }
       if (target === "side-process") {
         const start = new Date(2026,11,31,23,50).getTime();
         return {target,coordinates:req.input.include_coordinates ? {location:{kind:"local"},path:"/repo/a"} : undefined,
@@ -3524,6 +3532,7 @@ Object.assign(window.__E2E__, {
     await checkInspectorPeers(context, serverOrigin, locale);
     await checkCommandResult(context, serverOrigin, locale);
     await checkHistoryDocuments(context, serverOrigin, locale);
+    await checkAdmissionFailure(context, serverOrigin, locale);
     await checkDeferredReview(context, serverOrigin);
     await checkReopenReview(context, serverOrigin);
     await checkReviewTargets(context, serverOrigin, locale);
@@ -23786,6 +23795,45 @@ async function checkDesktopMenus(context, origin, locale, platform) {
   } finally {
     await page.close();
   }
+}
+
+async function checkAdmissionFailure(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:320,height:740});
+    await openWorkbench(page, origin);
+    const session = id => page.evaluate(id => window.__E2E__.controller.selectSession(id), id);
+    await session("admission-failure");
+    const expected = locale === "en" ? "Failed · Check workspace access" : "处理失败 · 请检查工作区是否可访问";
+    const statuses = async pane => {
+      const lines = pane.locator(".rsi-turn-outcome[role=status]");
+      assert.deepEqual(await lines.allTextContents(),[expected,expected]);
+      assert(await lines.evaluateAll(rows=>rows.every(el=>el.offsetHeight && el.scrollWidth<=el.clientWidth)));
+    };
+    const chat = page.locator(".rsi-transcript:visible");
+    const trigger = chat.locator('[data-turn-trigger="schedule"]');
+    await trigger.waitFor();
+    await statuses(chat);
+    assert.equal(await trigger.getByRole("status").innerText(),expected);
+    await trigger.locator("button").press("Enter");
+    await trigger.locator(".rsi-notice-source").waitFor();
+    await statuses(chat);
+    await page.locator("[data-action=more-views]").click();
+    await page.locator(".rsi-view-choices").getByText(locale === "en" ? "Trajectory" : "轨迹", {exact:true}).click();
+    await chat.locator(".rsi-record-toggle").first().waitFor();
+    await statuses(chat);
+    assert(await chat.locator(".rsi-record-content").first().evaluate(cell =>
+      Math.abs(cell.querySelector(".rsi-turn-outcome").getBoundingClientRect().left -
+        cell.querySelector(".rsi-record-toggle > span:last-child").getBoundingClientRect().left) <= 1));
+    await chat.locator(".rsi-record-toggle").last().press("Enter");
+    await statuses(chat);
+    await page.setViewportSize({width:1440,height:900});
+    await session("sess_a");
+    await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"admission-failure",title:"Work"}));
+    const side = page.locator('[data-sidebar-chat="admission-failure"]');
+    await side.locator('[data-turn-trigger="schedule"]').waitFor();
+    await statuses(side);
+  } finally { await page.close(); }
 }
 
 async function checkHistoryDocuments(context, origin, locale) {

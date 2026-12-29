@@ -10,14 +10,17 @@ test("a turn can span many settlements, with no elapsed times across a missing o
     id:String(i),turnId:i<5?"turn":"later",role:i===0?"user":"tool",text:"",timestampMs,
   }));
   let lookups = 0;
+  const failure = {end:{status:"failed",code:"workspace.admission"},started:0,settled:0};
   const rows = trajectoryRows(entries,id=>{
     lookups++;
-    return id==="turn" ? {admitted_ms:95,end:{status:"completed",at_ms:160}} : {end:{status:"failed"}};
+    return id==="turn" ? {admitted_ms:95,end:{status:"completed",at_ms:160}} : failure;
   });
   assert.equal(lookups,2);
   assert.deepEqual(entries.map(entry=>rows.get(entry).elapsed),[undefined,20,undefined,undefined,undefined,50]);
   assert.equal(rows.get(entries[0]).turn.first,entries[0]);
   assert.equal(rows.get(entries[4]).turn.duration,65);
+  assert.equal(rows.get(entries[4]).turn.issue,undefined);
+  assert.equal(rows.get(entries[5]).turn.issue,failure);
   assert.equal(rows.get(entries[5]).turn.duration,undefined);
   assert.equal(rows.get(entries[5]).turn.number,2);
 });
