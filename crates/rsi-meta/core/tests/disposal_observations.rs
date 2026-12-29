@@ -128,9 +128,7 @@ async fn retirement_locks(effects: Effects) -> u64 {
     locks
 }
 
-#[tokio::test]
-async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
-    use rsi_counters::{Category::Locking, snapshot};
+async fn assert_retirement_lock_counts() {
     let empty = Effects::default();
     let baseline = retirement_locks(empty).await;
     let one = retirement_locks(Effects {
@@ -167,6 +165,12 @@ async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
         eight <= one + 14,
         "only the effect and endpoint guards scale for active supplies, got {one} and {eight}"
     );
+}
+
+#[tokio::test]
+async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
+    use rsi_counters::{Category::Locking, snapshot};
+    assert_retirement_lock_counts().await;
     let runtime = Runtime::default();
     let control = runtime
         .root()
@@ -193,8 +197,19 @@ async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
         "an activation Context already belongs to its generation"
     );
     assert!(runtime.root().lookup_local::<Provider>().is_some());
+    snapshot(true);
+    assert!(context.lookup_local::<Provider>().is_some());
+    assert_eq!(
+        snapshot(true)[Locking as usize],
+        1,
+        "only the slot registry"
+    );
     assert!(supply.dispose().await.is_clean());
     snapshot(true);
+    assert!(context.lookup_local::<Provider>().is_none());
+    let miss = snapshot(true);
+    assert_eq!(miss[Locking as usize], 1);
+    assert_eq!(miss[rsi_counters::Category::Verification as usize], 0);
     let dynamic = context.provide_local::<Provider>(Arc::new(())).unwrap();
     let added = snapshot(true)[Locking as usize];
     let baseline = runtime.resource_snapshot();

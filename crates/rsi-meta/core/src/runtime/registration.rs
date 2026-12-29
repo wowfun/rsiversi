@@ -69,12 +69,10 @@ impl Context {
             MetaError::InvalidInput("the root context cannot own a registration".into())
         })?;
         let generation = if let Some(setup) = &self.setup_effect {
-            rsi_counters::observe!(Verification);
-            let generation = setup.generation.upgrade().ok_or_else(|| owner.stale())?;
-            if generation.retiring.load(Ordering::Acquire) {
-                return Err(owner.stale());
-            }
-            setup.generation.clone()
+            setup
+                .live_generation()
+                .ok_or_else(|| owner.stale())?
+                .clone()
         } else {
             let fiber = self.runtime.owner_fiber(owner)?;
             let data = owner.live_on(&fiber)?;

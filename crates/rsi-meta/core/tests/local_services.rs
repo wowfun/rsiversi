@@ -606,6 +606,18 @@ async fn retired_generation_context_cannot_discover_an_active_local_service() {
         &service,
         &stale.lookup_local::<CounterContract>().unwrap()
     ));
+    let during_cleanup = stale.clone();
+    stale
+        .defer(
+            "look up during cleanup",
+            Box::new(move || {
+                Box::pin(async move {
+                    assert!(during_cleanup.lookup_local::<CounterContract>().is_none());
+                    Ok(())
+                })
+            }),
+        )
+        .unwrap();
     assert!(owner.dispose().await.is_clean());
     assert!(runtime.root().lookup_local::<CounterContract>().is_some());
     assert!(stale.lookup_local::<CounterContract>().is_none());

@@ -8,7 +8,12 @@ but not their call interfaces.
 `Context::provide_local<C>` registers one safe-Rust object in the exact
 `(TypeId, LocalIsolationId)` slot and returns a `LocalSupplyId`-fenced disposer.
 `PreparedActivation::requiring_local<C>` creates a hard managed edge;
-`Context::lookup_local<C>` observes only an Active supply and creates no edge.
+A point-in-time `Context::lookup_local<C>` creates no edge. The registry
+selects the visible provider. A missing slot requires no owner lookup.
+When the caller is an activation Context, its setup record identifies the
+exact generation. The generation stops admitting lookups when it claims
+cleanup, even if the Context and the service both outlive it. A Context
+without setup authority still checks its owning Fiber when it has one.
 One exact slot has one provider. Withdraw and re-provide in the same generation
 allocate a new supply token, fence stale removal, and replay exact hard
 consumers. Escaped `Arc` values remain ordinary caller-owned Rust objects and

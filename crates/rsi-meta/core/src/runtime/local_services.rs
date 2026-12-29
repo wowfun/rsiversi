@@ -160,10 +160,12 @@ impl Runtime {
     ) -> Option<Arc<C::Service>> {
         let slot = context.scope.local_slot(TypeId::of::<C>());
         let state = self.inner.state.lock().expect("runtime state poisoned");
-        if let Some(owner) = context.owner {
+        let entry = state.local_providers.get(&slot)?;
+        if let Some(setup) = &context.setup_effect {
+            setup.live_generation()?;
+        } else if let Some(owner) = context.owner {
             drop(owner.live_in(&state.fibers).ok()?);
         }
-        let entry = state.local_providers.get(&slot)?;
         let visible = entry.visibility == SupplyVisibility::Active
             || context.owner.is_some_and(|owner| {
                 (owner.fiber, owner.generation) == entry.binding.supply.owner()

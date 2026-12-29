@@ -147,7 +147,7 @@ impl EffectRecordState {
 }
 
 pub(super) struct EffectRecord {
-    pub(super) generation: Weak<GenerationEffects>,
+    generation: Weak<GenerationEffects>,
     id: u64,
     owner: Owner,
     label: Cow<'static, str>,
@@ -256,6 +256,14 @@ impl EffectRecord {
         state.effects.push((id, Some(effect)));
         state.queued += 1;
         Ok(id)
+    }
+
+    // Setup closes at publication. Its generation stays live until the
+    // Fiber claims cleanup, independently of the lifetime of this record.
+    pub(super) fn live_generation(&self) -> Option<&Weak<GenerationEffects>> {
+        rsi_counters::observe!(Verification);
+        let generation = self.generation.upgrade()?;
+        (!generation.retiring.load(Ordering::Acquire)).then_some(&self.generation)
     }
 
     pub(super) fn is_open(&self) -> bool {
