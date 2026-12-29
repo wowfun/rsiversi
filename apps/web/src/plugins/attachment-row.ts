@@ -151,6 +151,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     const label = media.uploading && !custom ? t("composer.uploading") : "";
     if (status.textContent !== label) status.textContent = label;
     if (files === listed) return;
+    element.classList.toggle("has-files", !custom && files.length > 0);
     let start = 0;
     while (start < files.length && files[start] === listed[start]) start++;
     let oldEnd = listed.length;

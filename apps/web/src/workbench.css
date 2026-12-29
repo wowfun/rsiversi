@@ -5754,7 +5754,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   cursor: text;
 }
 .rsi-input-attachments:not([hidden]) { display: contents; }
-.rsi-input-attachments:has(> :empty + .rsi-attachments:not(:empty)) {
+.rsi-input-attachments.has-files {
   display: flex;
   flex-wrap: wrap-reverse;
   align-items: center;

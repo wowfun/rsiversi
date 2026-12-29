@@ -401,8 +401,9 @@ and enforce the complete client composition contract:
   still in flight. Draft and media changes replace the action set. The
   owner keeps Send disabled until all uploads succeed or are removed and
   releases built-in image controls during a takeover. The draft retains its
-  files. Failed upload controls remain native, including during a takeover,
-  so an extension never needs the source File to retry.
+  files. During a takeover, the replacement and the native failure controls
+  occupy separate rows. The extension never needs the source File to retry.
+  A receipt updates its own card without changing the layout mode of the row.
 - `conversation.input.left` and `conversation.input.right` add compact
   Session controls after permissions and before model selection respectively.
   `conversation.input.overlay` anchors Session content to the top of the

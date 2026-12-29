@@ -26283,6 +26283,11 @@ async function checkFileIntake(context, origin, locale) {
     }), [[],1]);
     assert.equal(await cards.count(),2);
     await retry.waitFor();
+    const replacement = await page.getByText('Attachments 0', {exact:true}).boundingBox();
+    const failed = await cards.first().boundingBox();
+    assert(replacement && failed && replacement.y + replacement.height <= failed.y,
+      'the replacement has its own row above the native upload errors');
+    assert(await page.locator('.rsi-upload-status').isHidden());
     release.resolve();
     await page.waitForFunction(() => window.__E2E__.intake.attachments.length === 1);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.intake.attachments),
