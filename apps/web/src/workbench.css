@@ -4039,7 +4039,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   box-sizing: content-box;
   background: var(--rsi-surface-layer-2);
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: 44px minmax(0, 1fr) auto;
   height: 50px;
   border-bottom: 0.5px solid var(--rsi-border-l2);
   overflow: hidden;
@@ -4066,9 +4066,8 @@ small.rsi-turn-trigger-head { cursor: default; }
 .rsi-timeline > div > span:nth-child(2) { top: 21px; }
 .rsi-timeline > div > span:nth-child(3) { top: 35px; }
 .rsi-timeline > button {
-  position: absolute;
-  inset-inline-end: 8px;
-  top: 8px;
+  align-self: center;
+  margin-inline: 4px 8px;
   border-radius: 6px;
   padding: 4px 8px;
   border: 1px solid var(--rsi-border-l2);
@@ -4332,7 +4331,7 @@ small.rsi-turn-trigger-head { cursor: default; }
 @media (pointer:coarse) {
   .rsi-transcript[aria-labelledby="rsi-tab-trajectory"] { --record-height: 44px; --turn-width: 44px; }
   .rsi-trajectory-toolbar { padding-block: 6px; }
-  .rsi-trajectory-toolbar button, .rsi-record-inspector :is(button, summary) {
+  .rsi-trajectory-toolbar button, .rsi-timeline > button, .rsi-record-inspector :is(button, summary) {
     min-width: 44px;
     min-height: 44px;
   }

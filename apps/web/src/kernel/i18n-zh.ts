@@ -579,7 +579,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "trajectory.nextPage": "加载更多",
     "trajectory.resize": "调整记录详情大小",
     "trajectory.resizeHelp": "拖动或按上下方向键调整，双击或按回车键恢复自动高度。",
-    "trajectory.timelineHelp": "拖动选择缩放范围，按住 Shift 拖动平移。按 + 或 − 缩放，按 0 或 Esc 重置。",
+    "trajectory.timelineHelp": "拖动选择范围或按 + 和 − 缩放。按住右键或 Shift 拖动平移。按 0 或 Esc 重置。",
     "trajectory.reset": "重置时间轴缩放",
     "trajectory.loading": "正在加载记录…",
     "trajectory.failed": "无法加载此记录。",

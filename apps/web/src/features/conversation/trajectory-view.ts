@@ -229,17 +229,29 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     viewport(start + anchor * (span - next),next);
   }
   const point = (e:MouseEvent) => Math.max(0,Math.min(1,e.offsetX / width));
-  reset.onclick = () => { viewport(0,1); canvas.focus(); };
+  function resetRange() {
+    if (drag) {
+      canvas.releasePointerCapture(drag.pointerId);
+      drag = undefined;
+    }
+    viewport(0,1);
+  }
+  reset.onclick = () => { resetRange(); canvas.focus(); };
   canvas.addEventListener("wheel",e => {
     if (e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     zoom(Math.exp(e.deltaY * .0015),point(e));
   }, {passive:false});
+  canvas.oncontextmenu = e => {
+    if (span < 1 && e.button === 2) e.preventDefault();
+  };
   canvas.onpointerdown = e => {
-    if (e.button || drag || !records.length) return;
+    if (drag || !records.length || (e.button !== 0 && e.button !== 2)) return;
+    const pan = e.button === 2 || e.shiftKey;
+    if (pan && span === 1) return;
     canvas.setPointerCapture(e.pointerId);
     const from = point(e);
-    drag = {pointerId:e.pointerId, from, to:from, origin:start, pan:e.shiftKey};
+    drag = {pointerId:e.pointerId, from, to:from, origin:start, pan};
   };
   canvas.onpointermove = e => {
     if (drag) {
@@ -261,20 +273,20 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     if (drag?.pointerId !== e.pointerId) return;
     const {pan,from} = drag;
     drag = undefined;
+    if (pan) return;
     const to = point(e);
     if (Math.abs(to-from) * width < 4) select(at(start + to * span), true);
-    else if (!pan) viewport(start + Math.min(from,to)*span, Math.abs(to-from)*span);
+    else viewport(start + Math.min(from,to)*span, Math.abs(to-from)*span);
   };
   canvas.onkeydown = e => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     switch (e.key) {
-      case "Escape":
-        if (span === 1) return;
-        viewport(0,1);
+      case "Escape": case "0":
+        if (span === 1 && !drag) return;
+        resetRange();
         break;
       case "+": case "=": zoom(.5); break;
       case "-": zoom(2); break;
-      case "0": viewport(0,1); break;
       case "Home": select(0); break;
       case "End": select(records.length-1); break;
       case "ArrowUp": case "ArrowRight": select(Math.max(0,selected) + 1); break;

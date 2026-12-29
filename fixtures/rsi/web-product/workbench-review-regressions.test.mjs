@@ -24864,7 +24864,28 @@ async function checkTrajectoryRequests(context, origin, locale) {
       new KeyboardEvent("keydown", {key:"-",metaKey:true,cancelable:true}),
       new WheelEvent("wheel", {ctrlKey:true,deltaY:-80,cancelable:true})
     ].every(event => element.dispatchEvent(event))), "browser zoom stays available");
+    await page.mouse.move(x+width/4,y+12);
+    await page.mouse.down();
+    await page.mouse.move(x+width/2,y+12);
+    await timeline.press("Escape");
+    await page.mouse.up();
+    assert(await reset.isHidden(), "releasing a cancelled brush cannot zoom the timeline");
     await timeline.press("+");
+    await reset.waitFor();
+    const plot = await timeline.boundingBox();
+    const fit = await reset.boundingBox();
+    assert(fit.x >= plot.x + plot.width, "the reset control leaves every lane selectable");
+    const center = async () => {
+      await page.mouse.move(plot.x+plot.width/2,plot.y+12);
+      return timeline.getAttribute("title");
+    };
+    const marker = await center();
+    const selection = await timeline.getAttribute("aria-valuenow");
+    await page.mouse.down({button:"right"});
+    await page.mouse.move(plot.x+plot.width*.94,plot.y+12,{steps:4});
+    await page.mouse.up({button:"right"});
+    assert.notEqual(await center(),marker,"secondary drag pans to earlier records");
+    assert.equal(await timeline.getAttribute("aria-valuenow"),selection,"panning keeps the selection");
     await reset.click();
     await reset.waitFor({state:"hidden"});
     assert(await timeline.evaluate(c=>document.activeElement === c));

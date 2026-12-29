@@ -1324,11 +1324,14 @@ source. For added context, show and search the same localized source or
 trigger as Chat. Keep the same credential masks as Chat. Inspect in Trajectory
 selects the same message, opens it and moves keyboard focus to its row.
 The timeline separates input, model and tool activity. A click or the arrow
-keys select a recorded row. Drag to select a range, drag with Shift to pan,
-and use the wheel or keyboard plus and minus to zoom. A brush or pan
+keys select a recorded row. Drag to select a range and use the wheel or
+keyboard plus and minus to zoom. Pan a zoomed range with the secondary
+mouse button or Shift-drag. A pan never selects a record. A brush or pan
 belongs to its initiating pointer. Cancelling capture discards the brush.
-Use 0 or Escape to reset a zoomed range. Browser zoom shortcuts remain
-available. The first arrow moves from the announced record. Changing the
+The reset control sits beside the plot so the rightmost records remain
+selectable. Reset, 0 and Escape abandon an in-progress gesture and restore
+the full range. Browser zoom shortcuts remain available. The first arrow
+moves from the announced record. Changing the
 time scale, hiding subcalls or appending history keeps the selected record
 and announces its current index while that record remains visible in the
 same history. Changes to inherited records update the timeline even when
