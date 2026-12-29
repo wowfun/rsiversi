@@ -9,8 +9,8 @@ use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Body as _, Frame, Incoming};
-use rsi_api_protocol::{ApiAdmission, ApiError, CallOrigin, Result, StreamingDownload};
-use std::{io, ops::Range, sync::Arc};
+use rsi_api_protocol::{ApiError, CallOrigin, Result, StreamingDownload};
+use std::{io, ops::Range};
 use tokio_util::sync::CancellationToken;
 
 const CHUNK: usize = 64 * 1024;
@@ -95,8 +95,7 @@ pub(crate) async fn handle(
         return Err(ApiError::Unauthorized);
     }
     let selector = selector.ok_or_else(|| ApiError::Invalid("missing file selector".into()))?;
-    let permit = crate::delivery::reserve_slot(&state.asset_deliveries)?;
-    connection.admit(ApiAdmission::new(Arc::new(permit)));
+    connection.admit_asset(&state.asset_deliveries)?;
     let revoked = device.revoked.clone();
     device.bind_browser_owner(state.browser_principal().await?);
     let file = tokio::select! {

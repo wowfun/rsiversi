@@ -28,6 +28,7 @@ pub(crate) fn reserve_slot(
 // following flush have finished. An upgrade stays admitted until socket close.
 enum Admission {
     Handshake(OwnedSemaphorePermit),
+    Asset(OwnedSemaphorePermit),
     Operation(ApiAdmission),
     Mux,
 }
@@ -40,6 +41,11 @@ pub(crate) struct Delivery {
 impl Delivery {
     pub fn admit(&self, admission: ApiAdmission) {
         self.replace_admission(Admission::Operation(admission));
+    }
+
+    pub fn admit_asset(&self, pool: &Arc<Semaphore>) -> rsi_api_protocol::Result<()> {
+        self.replace_admission(Admission::Asset(reserve_slot(pool)?));
+        Ok(())
     }
 
     pub fn admit_mux(&self) {
@@ -320,6 +326,7 @@ impl Activity {
         }) {
             match stream.admission {
                 Admission::Handshake(slot) => permit = Some(slot),
+                Admission::Asset(slot) => drop(slot),
                 Admission::Operation(lease) => released.push(lease),
                 Admission::Mux => {}
             }
@@ -442,39 +449,70 @@ mod tests {
 
     #[tokio::test]
     async fn last_queued_frame_keeps_its_admission_until_transport_flush() {
-        let slots = Arc::new(Semaphore::new(1));
+        for asset in [false, true] {
+            let slots = Arc::new(Semaphore::new(1));
+            let connections = Arc::new(Semaphore::new(1));
+            let flush = Activity::new(
+                connections.clone(),
+                connections.clone().try_acquire_owned().unwrap(),
+            );
+            let delivery = flush.start().unwrap();
+            if asset {
+                delivery.admit_asset(&slots).unwrap();
+            } else {
+                delivery.admit(ApiAdmission::new(Arc::new(
+                    slots.clone().try_acquire_owned().unwrap(),
+                )));
+            }
+            assert_eq!(connections.available_permits(), 1);
+            let body = http_body_util::Full::new(Bytes::from_static(b"frame"))
+                .map_err(|never| match never {})
+                .boxed_unsync();
+            let mut body = delivery.response(http::Response::new(body)).into_body();
+            let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            let slice = bytes.slice(1..);
+            drop(body);
+            drop(bytes);
+            assert_eq!(slots.available_permits(), 0);
+            let gate = Gate::default();
+            let ready = gate.0.clone();
+            let mut io = FlushIo::new(gate, flush);
+            // Even a flush cannot release authority while a codec frame is retained.
+            ready.store(true, Ordering::Release);
+            io.flush().await.unwrap();
+            assert_eq!(slots.available_permits(), 0);
+            ready.store(false, Ordering::Release);
+            drop(slice);
+            assert!(io.flush().now_or_never().is_none());
+            assert_eq!(slots.available_permits(), 0);
+            ready.store(true, Ordering::Release);
+            io.flush().await.unwrap();
+            assert_eq!(slots.available_permits(), 1);
+            assert_eq!(connections.available_permits(), 0);
+            drop(io);
+            assert_eq!(connections.available_permits(), 1);
+        }
+    }
+
+    #[test]
+    fn exhausted_downloads_leave_the_handshake_admitted_until_flush() {
+        let slots = Arc::new(Semaphore::new(0));
         let connections = Arc::new(Semaphore::new(1));
-        let flush = Activity::new(
+        let activity = Activity::new(
             connections.clone(),
             connections.clone().try_acquire_owned().unwrap(),
         );
-        let delivery = flush.start().unwrap();
-        delivery.admit(ApiAdmission::new(Arc::new(
-            slots.clone().try_acquire_owned().unwrap(),
-        )));
-        let body = http_body_util::Full::new(Bytes::from_static(b"frame"))
-            .map_err(|never| match never {})
-            .boxed_unsync();
-        let mut body = delivery.response(http::Response::new(body)).into_body();
-        let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
-        let slice = bytes.slice(1..);
-        drop(body);
-        drop(bytes);
-        assert_eq!(slots.available_permits(), 0);
-        let gate = Gate::default();
-        let ready = gate.0.clone();
-        let mut io = FlushIo::new(gate, flush);
-        // Even a flush cannot release authority while a codec frame is retained.
-        ready.store(true, Ordering::Release);
-        io.flush().await.unwrap();
-        assert_eq!(slots.available_permits(), 0);
-        ready.store(false, Ordering::Release);
-        drop(slice);
-        assert!(io.flush().now_or_never().is_none());
-        assert_eq!(slots.available_permits(), 0);
-        ready.store(true, Ordering::Release);
-        io.flush().await.unwrap();
-        assert_eq!(slots.available_permits(), 1);
+        let delivery = activity.start().unwrap();
+        assert!(matches!(
+            delivery.admit_asset(&slots),
+            Err(rsi_api_protocol::ApiError::Capacity)
+        ));
+        assert_eq!(connections.available_permits(), 0);
+        drop(delivery);
+        activity.release(false);
+        assert_eq!(connections.available_permits(), 0);
+        activity.release(true);
+        assert_eq!(connections.available_permits(), 1);
     }
 
     #[tokio::test]

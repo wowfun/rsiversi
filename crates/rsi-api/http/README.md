@@ -63,8 +63,11 @@ One connection owner holds stream admissions and deadlines until transport
 flush. A finite response retains the same admission and deadline across all
 its body slices. Only subscriptions count outstanding frames to distinguish
 a stalled batch from an idle wait. A completed unclassified response can
-hand its permit directly back to the idle connection. Transport close
-releases completed admissions, including upgrades. Escaped frames keep their
+hand its permit directly back to the idle connection. An asset or Session
+file download moves a permit from the separate asset pool into its stream.
+The stream returns that permit to the asset pool after delivery. Only the
+handshake pool admits idle connections. Transport close releases completed
+admissions, including upgrades. Escaped frames keep their
 admissions until the last reader drops them. A single flush can release
 several operations. Their leases drop outside the connection lock. The common
 single-operation flush needs no heap storage for that handoff. A successfully

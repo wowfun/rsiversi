@@ -599,8 +599,7 @@ impl State {
                     "asset GET requires no query or body".into(),
                 ));
             }
-            let permit = crate::delivery::reserve_slot(&self.asset_deliveries)?;
-            connection.admit(rsi_api_protocol::ApiAdmission::new(Arc::new(permit)));
+            connection.admit_asset(&self.asset_deliveries)?;
             let origin = match &self.access {
                 crate::access::Access::Remote { policy, .. } => policy.origin.as_ref(),
                 #[cfg(any(unix, windows))]
