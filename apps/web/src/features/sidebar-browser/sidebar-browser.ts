@@ -97,6 +97,7 @@ export function mountSidebarBrowserPane(
   toolbar.append(backBtn, forwardBtn, reloadBtn, addressBox, externalBtn);
 
   const failureBanner = doc.createElement("div");
+  failureBanner.id = "rsi-browser-error-" + tabId;
   failureBanner.className = "rsi-browser-error";
   failureBanner.setAttribute("role", "alert");
   failureBanner.hidden = true;
@@ -116,13 +117,20 @@ export function mountSidebarBrowserPane(
   root.append(toolbar, failureBanner, content);
   container.replaceChildren(root);
 
+  function clearAddressFailure() {
+    addressFailure = undefined;
+    addressInput.oninput = null;
+    addressInput.removeAttribute("aria-invalid");
+    addressInput.removeAttribute("aria-errormessage");
+  }
+
   function showAddress(target: BrowserTarget) {
     if (overlay) {
       overlay.remove();
       overlay = undefined;
       restoreTarget = undefined;
     }
-    addressFailure = undefined;
+    if (addressFailure) clearAddressFailure();
     if (addressInput.value === target.url) return;
     addressInput.value = target.url;
     if (doc.activeElement === addressInput) addressInput.select();
@@ -151,13 +159,14 @@ export function mountSidebarBrowserPane(
     labelTool(button, sandboxed ? "browser.sandboxDisable" : "browser.sandboxEnable");
   }
   let iframeUi: {
-    changedBadge: HTMLSpanElement;
+    changedBadge: HTMLLabelElement;
     guidanceBar: HTMLDivElement;
     warning: HTMLDivElement;
     button: HTMLButtonElement;
   } | undefined;
   if (!native) {
-    const changedBadge = doc.createElement("span");
+    const changedBadge = doc.createElement("label");
+    changedBadge.htmlFor = addressInput.id = "rsi-browser-address-" + tabId;
     changedBadge.className = "rsi-browser-changed";
     changedBadge.hidden = true;
     addressInput.after(changedBadge);
@@ -291,6 +300,12 @@ export function mountSidebarBrowserPane(
   function loadAddress(parsed: BrowserAddressResult) {
     if (!parsed.ok) {
       addressFailure = parsed.reason;
+      addressInput.setAttribute("aria-invalid", "true");
+      addressInput.setAttribute("aria-errormessage", failureBanner.id);
+      addressInput.oninput = () => {
+        clearAddressFailure();
+        syncUi();
+      };
       syncUi();
       return;
     }

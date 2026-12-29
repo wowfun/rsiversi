@@ -1956,11 +1956,17 @@ async function checkSidebarBrowser(browser, origin, locale) {
     const go = action("go");
     assert.equal(await go.textContent(),locale === "en" ? "Go" : "前往");
     await address.fill("javascript:alert(1)");
-    await go.click();
+    const corner = await go.boundingBox();
+    await page.touchscreen.tap(corner.x + 2,corner.y + 2);
     assert(await address.evaluate(el => el === document.activeElement));
+    const error = page.locator("#rsi-inspector-content .rsi-browser-error");
+    assert.equal(await address.getAttribute("aria-invalid"),"true");
+    assert.equal(await address.getAttribute("aria-errormessage"),await error.getAttribute("id"));
+    assert(await error.isVisible());
     assert.equal(await page.locator(".rsi-browser-frame").count(),0);
     for (const site of ["one.example","blocked.example"]) {
       await address.fill(site);
+      assert(await error.isHidden() && !(await address.getAttribute("aria-invalid")));
       if (site === "one.example") await go.click();
       else await address.press("Enter");
       await page.waitForSelector(`iframe[title="${site}"]`);
@@ -2016,6 +2022,17 @@ async function checkSidebarBrowser(browser, origin, locale) {
     });
     assert.deepEqual(lifecycle, {reuse:true, superseded:true, busy:"true",writes:0});
     await page.frameLocator("#rsi-inspector-content .rsi-browser-frame").getByText("Local fixture").waitFor();
+    const settled = page.locator('#rsi-inspector-content .rsi-browser-content[aria-busy="false"]');
+    await settled.waitFor();
+    const beforeFragment = requests.length;
+    const saved = (await writes()).length;
+    await address.fill("https://three.example/second#notes");
+    await address.press("Enter");
+    await settled.waitFor();
+    await action("reload").click();
+    await settled.waitFor();
+    assert.deepEqual(requests.slice(beforeFragment),["three.example","three.example"]);
+    assert.equal((await writes()).length,saved + 1,"Reload refreshes a fragment without another checkpoint");
     await page.locator("[data-close-browser-tab]").nth(1).click();
     await page.setViewportSize({width:320, height:640});
     await page.reload();
@@ -2087,7 +2104,8 @@ async function checkSidebarBrowser(browser, origin, locale) {
       await page.setViewportSize({width, height:640});
       const resting = await address.boundingBox();
       assert(resting.width >= 128);
-      await address.focus();
+      await changed.tap();
+      assert(await address.evaluate(el => el === document.activeElement));
       assert(await changed.isHidden() && (await address.boundingBox()).width > resting.width);
       assert(await address.evaluate(el => getComputedStyle(el).color === getComputedStyle(document.body).color));
       assert(await action("external").isDisabled() && await guidance.isVisible());

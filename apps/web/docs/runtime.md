@@ -1020,11 +1020,12 @@ restore prompt in place. Keep its guest, unsent address, page history
 and sandbox choice. A language change neither navigates nor writes an
 address checkpoint. Once a page opens, the tab releases the start or
 restore prompt.
-A Web tab keeps its bounded address history in memory. Completed navigations
-reuse the frame. Replacing a pending request or changing the sandbox creates
-a new frame so events from the old page cannot settle the new load. A URL
-change with the same tab title updates the checkpoint without re-laying out
-the dock.
+A Web tab keeps its bounded address history in memory. Reuse a settled frame
+unless the sandbox changes or the requested address includes a fragment.
+Fragment navigation in a live frame can skip both the load event and the
+document refresh on Reload. A fresh frame also separates a pending request
+from its replacement so late events cannot settle the new load. A URL change
+with the same tab title updates the checkpoint without re-laying out the dock.
 Desktop creates a [native guest](../../desktop/README.md) on the
 first navigation and withdraws it during a dock move or while a dialog or
 popover is open. Removing the overlay directly reveals the guest again.

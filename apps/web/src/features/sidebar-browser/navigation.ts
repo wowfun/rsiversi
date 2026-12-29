@@ -46,8 +46,8 @@ export class BrowserNavigation {
   }
 
   #load(target: BrowserTarget) {
-    // The iframe load event has no request identifier.
-    const replaceFrame = this.#status === "loading";
+    // An old load has no request ID. A fragment change can skip load entirely.
+    const replaceFrame = this.#status === "loading" || target.url.includes("#");
     this.#status = "loading";
     return {target, replaceFrame};
   }

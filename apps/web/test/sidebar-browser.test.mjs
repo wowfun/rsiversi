@@ -115,6 +115,21 @@ test("A later navigation supersedes exactly the frame whose load is still pendin
   assert.equal(nav.canGoForward,true);
 });
 
+test("Web browser fragments load a document even on Reload and history traversal", () => {
+  const nav = new BrowserNavigation();
+  const page = {kind:"https",url:"https://one.example/a%23b",title:"one.example"};
+  const anchor = {...page,url:page.url + "#notes"};
+  nav.navigate(page);
+  nav.frameLoaded();
+  assert.equal(nav.navigate(anchor).replaceFrame,true);
+  nav.frameLoaded();
+  assert.equal(nav.reload().replaceFrame,true);
+  nav.frameLoaded();
+  assert.equal(nav.back().replaceFrame,false);
+  nav.frameLoaded();
+  assert.deepEqual(nav.forward(),{target:anchor,replaceFrame:true});
+});
+
 test("Sidebar Browser platform defaults, shortcut bindings, and restart checkpoints", () => {
   const storage = memoryStorage();
   assert.equal(isSidebarBrowserEnabled(false, storage), true);

@@ -411,7 +411,8 @@ the same address. Compact panes hide the unavailable Back and Forward pair
 until navigation creates history. When these actions or the changed-address
 warning would crowd the field, the address and Go share their own row.
 An address edit uses the full field and regular text color. If a page
-has navigated on its own, the inline badge returns on blur. Keep Reload
+has navigated on its own, tapping the inline badge also focuses the
+address. The badge returns on blur. Keep Reload
 guidance visible and linked to the address field for assistive technology
 until the address is known again. External opening stays disabled during
 that time. Rejected local addresses explain the restriction without
@@ -420,7 +421,8 @@ Touch controls in the browser toolbar and tab strip have a 44 px target.
 On touch devices the address uses 16 px type while editing and returns
 to its compact display on blur. After successful submission it yields focus to
 the page and shows the leading scheme and host. A rejected address keeps
-focus for correction. If a native redirect changes a focused address,
+focus for correction. Link the rejection to the invalid field until the
+user edits it or returns to a known address. If a native redirect changes a focused address,
 the replacement stays selected so typing still replaces it. The tab
 strip reveals the selected tab after navigation.
 
