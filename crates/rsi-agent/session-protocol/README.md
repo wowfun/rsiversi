@@ -621,11 +621,13 @@ exact canonical length of each validated value without serializing it again.
 Only the surrounding fields and failed entries need measuring at assembly.
 `ProjectionValue::from_bounded` builds the JSON value directly for typed
 views whose fields and container lengths are bounded by their producer
-before serialization. This covers a model selection, validated Goal or
-TODO state, the next Schedule mark and the effective permission view
+before serialization. This covers a model selection, validated Goal
+state, the next Schedule mark and the effective permission view
 without saved rules. User text still passes through its domain's field
-limits. Structure and canonical projection size are checked on every
-conversion. Dynamic views including saved permission rules, Team data
+limits. When the complete view is already an immutable `DomainStateValue`,
+`ProjectionValue::try_from` reuses its JSON and admitted length and
+applies the narrower projection limit. The producer owns the semantic
+check. Dynamic views including saved permission rules, Team data
 and plan tools use `ProjectionValue::encode` with a bounded writer before
 JSON allocation.
 Consumers advance both durable cursors monotonically. A durable view never

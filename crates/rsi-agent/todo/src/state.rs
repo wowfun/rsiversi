@@ -1,4 +1,6 @@
+use rsi_agent_session_protocol::{DomainStateValue, ProjectionValue};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// One model-declared task state; completion is not independent verification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -14,6 +16,7 @@ pub enum TodoStatus {
 }
 
 const MAXIMUM_CONTENT_BYTES: usize = 512;
+const MAXIMUM_ITEMS: usize = 64;
 const MAXIMUM_LIST_BYTES: usize = 64 * 1024;
 
 /// One bounded task line.
@@ -24,16 +27,26 @@ pub struct TodoItem {
     content: String,
     status: TodoStatus,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wire<S> {
+    content: S,
+    status: TodoStatus,
+}
+
+fn valid_content(content: &str) -> bool {
+    content.len() <= MAXIMUM_CONTENT_BYTES
+        && !content.trim().is_empty()
+        && !content.chars().any(char::is_control)
+}
+
 impl TodoItem {
     /// Creates a nonempty single-line task with at most 512 UTF-8 bytes.
     ///
     /// # Errors
     /// Rejects empty content, control characters and oversized text.
     pub fn new(content: String, status: TodoStatus) -> Result<Self, String> {
-        if content.len() > MAXIMUM_CONTENT_BYTES
-            || content.trim().is_empty()
-            || content.chars().any(char::is_control)
-        {
+        if !valid_content(&content) {
             return Err("Todo content must be one nonempty line of at most 512 UTF-8 bytes".into());
         }
         Ok(Self { content, status })
@@ -49,13 +62,7 @@ impl TodoItem {
 }
 impl<'de> Deserialize<'de> for TodoItem {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            content: String,
-            status: TodoStatus,
-        }
-        let wire = Wire::deserialize(d)?;
+        let wire = Wire::<String>::deserialize(d)?;
         Self::new(wire.content, wire.status).map_err(serde::de::Error::custom)
     }
 }
@@ -71,20 +78,53 @@ impl TodoList {
     /// # Errors
     /// Rejects a list exceeding either bound.
     pub fn new(items: Vec<TodoItem>) -> Result<Self, String> {
-        // Only quotes and backslashes escape. Each item contributes one delimiter.
-        const MAXIMUM_ROW_BYTES: usize =
-            r#",{"content":"","status":"in_progress"}"#.len() + 2 * MAXIMUM_CONTENT_BYTES;
-        if items.len() > 64 {
+        if items.len() > MAXIMUM_ITEMS {
             return Err("Todo list exceeds 64 items".into());
         }
-        if 1 + items.len() * MAXIMUM_ROW_BYTES > MAXIMUM_LIST_BYTES
-            && !rsi_agent_session_protocol::compact_json_len(&items)
-                .is_ok_and(|len| len <= MAXIMUM_LIST_BYTES)
-        {
+        if !Self::fits(&items) {
             return Err("Todo state exceeds 64 KiB".into());
         }
         Ok(Self(items))
     }
+
+    fn fits(items: &[impl Serialize]) -> bool {
+        // Only quotes and backslashes escape. Each item contributes one delimiter.
+        const MAXIMUM_ROW_BYTES: usize =
+            r#",{"content":"","status":"in_progress"}"#.len() + 2 * MAXIMUM_CONTENT_BYTES;
+        items.len() * MAXIMUM_ROW_BYTES < MAXIMUM_LIST_BYTES
+            || rsi_agent_session_protocol::compact_json_len(items)
+                .is_ok_and(|len| len <= MAXIMUM_LIST_BYTES)
+    }
+
+    // The borrowed codec checks the same fields as the owned one. Positional
+    // items, reversed fields and unit objects need ordinary normalization.
+    fn canonical_rows(value: &Value) -> Option<&[Value]> {
+        let items = value.as_array()?;
+        (items.len() <= MAXIMUM_ITEMS
+            && items.iter().all(|row| {
+                row.as_object()
+                    .and_then(|fields| fields.keys().next())
+                    .is_some_and(|first| first == "content")
+                    && row["status"].is_string()
+                    && Wire::<&str>::deserialize(row).is_ok_and(|item| valid_content(item.content))
+            }))
+        .then_some(items)
+    }
+
+    pub(super) fn canonical_input(value: &Value) -> bool {
+        Self::canonical_rows(value).is_some_and(Self::fits)
+    }
+
+    pub(super) fn project(state: &DomainStateValue) -> Result<ProjectionValue, String> {
+        let projection = if Self::canonical_rows(state.value()).is_some() {
+            ProjectionValue::try_from(state.clone())
+        } else {
+            let list = Self::deserialize(state.value()).map_err(|error| error.to_string())?;
+            ProjectionValue::from_bounded(&list)
+        };
+        projection.map_err(|error| error.to_string())
+    }
+
     /// Returns task order as supplied by the model.
     pub fn items(&self) -> &[TodoItem] {
         &self.0
@@ -99,6 +139,40 @@ impl<'de> Deserialize<'de> for TodoList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projection_shares_canonical_rows_and_normalizes_other_accepted_representations() {
+        use serde_json::json;
+        let canonical = json!([{"content":"done", "status":"completed"}]);
+        for input in [json!([]), canonical.clone()] {
+            let state = DomainStateValue::new(input).unwrap();
+            let view = TodoList::project(&state).unwrap();
+            assert!(std::ptr::eq(view.value(), state.value()));
+        }
+        for input in [
+            json!([{"content":"done", "status":{"completed":null}}]),
+            json!([{"status":"completed", "content":"done"}]),
+            json!([["done", "completed"]]),
+        ] {
+            let state = DomainStateValue::new(input).unwrap();
+            let view = TodoList::project(&state).unwrap();
+            assert_eq!(view.value().to_string(), canonical.to_string());
+        }
+        for invalid in [
+            json!([{"content":"  ", "status":"pending"}]),
+            json!([{"content":"text", "status":"unknown"}]),
+            json!([{"content":"text", "status":"pending", "extra":1}]),
+            json!(vec![&canonical[0]; 65]),
+            json!(vec![
+                json!({"content":"\\".repeat(512),"status":"pending"});
+                64
+            ]),
+        ] {
+            let state = DomainStateValue::new(invalid).unwrap();
+            assert!(TodoList::project(&state).is_err());
+        }
+    }
+
     #[test]
     fn typed_decode_preserves_parallel_work_and_clear() {
         let list: TodoList = serde_json::from_str(r#"[{"content":"first","status":"in_progress"},{"content":"second","status":"in_progress"}]"#).unwrap();
@@ -153,6 +227,10 @@ mod tests {
                 serde_json::from_slice::<TodoList>(&wire).is_ok(),
                 extra == 0
             );
+            let value = serde_json::from_slice(&wire).unwrap();
+            assert_eq!(TodoList::canonical_input(&value), extra == 0);
+            let state = DomainStateValue::new(value).unwrap();
+            assert_eq!(TodoList::project(&state).is_ok(), extra == 0);
         }
     }
 

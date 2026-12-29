@@ -19,5 +19,8 @@ values need only one typed decode. When Tool execution has normalized the
 representation, settlement compares the two typed lists. Kernel publishes that state
 and ToolResult atomically. This plugin
 has no Kernel, Session or Store mutation capability. Its context contribution
-and read-only projection consume the same typed domain. Empty state contributes
-no model input or terminal task display.
+and read-only projection consume the same typed domain. Projection validates
+the selected list and reuses its immutable JSON when it is already in the
+Tool's canonical form. Both outputs normalize positional items, reversed
+fields and object-form unit statuses to objects with `content` first and a
+string `status`. Empty state contributes no model input or terminal task display.

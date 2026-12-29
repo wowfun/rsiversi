@@ -54,7 +54,8 @@ around chain, including Spill retention. Repeated settlement must match that
 same final result and identity. Executor's publication observer verifies the exact
 Session, effect, result and domain replacement before acknowledging the process.
 Unconfirmed operations remain fenced; runtime result retirement does not clear
-them. Projection reads the committed checkpoint and performs no process I/O.
+them. Projection takes the validated journal's immutable checkpoint as its
+complete view. This requires no second JSON copy or process I/O.
 Before a later Tool, an exact canonical receipt can confirm a lost notification.
 An absent receipt permits rollback only after the original Turn has a durable
 terminal boundary and a second lookup still proves absence. Neither path replays

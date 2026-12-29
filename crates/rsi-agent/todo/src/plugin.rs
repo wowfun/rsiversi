@@ -35,22 +35,12 @@ struct Arguments {
 }
 impl Arguments {
     fn canonical(value: serde_json::Value) -> serde_json::Result<serde_json::Value> {
-        let args = Self::deserialize(&value)?;
-        // Serde also accepts positional structs and objects with status first.
-        let ordered = value
-            .get("todos")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| {
-                items.iter().all(|item| {
-                    item.as_object()
-                        .and_then(|fields| fields.keys().next())
-                        .is_some_and(|first| first == "content")
-                })
-            });
-        if ordered {
+        if value.as_object().is_some_and(|args| args.len() == 1)
+            && value.get("todos").is_some_and(TodoList::canonical_input)
+        {
             Ok(value)
         } else {
-            serde_json::to_value(args)
+            serde_json::to_value(Self::deserialize(value)?)
         }
     }
     fn confirmed(
@@ -110,8 +100,8 @@ impl SessionProjection for Todo {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, list) = self.state.current(context.domains()).map_err(invalid)?;
-        ProjectionValue::from_bounded(&list).map_err(invalid)
+        let view = self.state.view(context.domains()).map_err(invalid)?;
+        TodoList::project(view.snapshot.state()).map_err(ContributionError::Invalid)
     }
 }
 #[async_trait]
@@ -224,7 +214,8 @@ fn settlement_compares_normalized_lists_and_refuses_invalid_identical_values() {
     let canonical = json!({"todos":[{"content":"first","status":"in_progress"}]});
     let positional = json!({"todos":[["first","in_progress"]]});
     let reversed = json!({"todos":[{"status":"in_progress","content":"first"}]});
-    for value in [canonical.clone(), reversed, positional.clone()] {
+    let unit = json!({"todos":[{"content":"first","status":{"in_progress": null}}]});
+    for value in [canonical.clone(), reversed, positional.clone(), unit] {
         assert_eq!(
             Arguments::canonical(value).unwrap().to_string(),
             canonical.to_string()
@@ -235,6 +226,8 @@ fn settlement_compares_normalized_lists_and_refuses_invalid_identical_values() {
     let empty = json!({"todos":[]});
     assert!(Arguments::confirmed(&canonical, &empty).is_err());
     let invalid = json!({"todos":[{"content":"  ","status":"pending"}]});
+    assert!(Arguments::canonical(invalid.clone()).is_err());
+    assert!(Arguments::canonical(json!({"todos":[], "more":true})).is_err());
     assert!(Arguments::confirmed(&invalid, &invalid).is_err());
     assert!(Arguments::confirmed(&canonical, &invalid).is_err());
 }

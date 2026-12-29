@@ -948,7 +948,7 @@ impl SessionProjection for AgentAdapter {
             })
             .ok_or_else(|| invalid("extension journal is absent"))?;
         let journal = self.handle.decode(&view.snapshot).map_err(invalid)?;
-        ProjectionValue::new(journal.checkpoint.value().clone()).map_err(invalid)
+        ProjectionValue::try_from(journal.checkpoint).map_err(invalid)
     }
 }
 

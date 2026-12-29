@@ -21,6 +21,18 @@ fn direct_views_preserve_serialized_content_and_apply_canonical_limits() {
 }
 
 #[test]
+fn projecting_admitted_state_shares_json_and_applies_the_narrower_limit() {
+    use rsi_agent_session_protocol::{DomainStateValue, MAXIMUM_PROJECTION_VALUE_BYTES};
+    let mut text = "\\".repeat((MAXIMUM_PROJECTION_VALUE_BYTES - 2) / 2);
+    let state = DomainStateValue::new(json!(text)).unwrap();
+    let projection = ProjectionValue::try_from(state.clone()).unwrap();
+    assert!(std::ptr::eq(state.value(), projection.value()));
+    text.push('x');
+    let over = DomainStateValue::new(json!(text)).unwrap();
+    assert!(ProjectionValue::try_from(over).is_err());
+}
+
+#[test]
 fn projection_values_are_complete_bounded_and_failures_are_isolated_entries() {
     let entry = ProjectionEntry::value(
         ContributionId::new("fixture.plan").unwrap(),

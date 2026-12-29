@@ -58,7 +58,7 @@ pub struct ProjectionValue(DomainStateValue);
 impl ProjectionValue {
     /// Validates JSON structure and canonical size at the producer boundary.
     pub fn new(value: serde_json::Value) -> Result<Self> {
-        Self::checked(DomainStateValue::new(value)?)
+        Self::try_from(DomainStateValue::new(value)?)
     }
     /// Converts a typed view whose producer already bounds all fields and collections.
     /// This allocates JSON directly and checks structure and canonical byte limits.
@@ -72,9 +72,18 @@ impl ProjectionValue {
 
     /// Encodes linked typed output through a bounded writer before JSON allocation.
     pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Self> {
-        Self::checked(DomainStateValue::encode(value)?)
+        Self::try_from(DomainStateValue::encode(value)?)
     }
-    fn checked(value: DomainStateValue) -> Result<Self> {
+    /// Borrows the complete value, without granting mutation authority.
+    pub fn value(&self) -> &serde_json::Value {
+        self.0.value()
+    }
+}
+
+impl TryFrom<DomainStateValue> for ProjectionValue {
+    type Error = SessionError;
+
+    fn try_from(value: DomainStateValue) -> Result<Self> {
         if rsi_counters::observe!(
             Budgets,
             value.encoded_len() > MAXIMUM_PROJECTION_VALUE_BYTES
@@ -87,16 +96,12 @@ impl ProjectionValue {
         }
         Ok(Self(value))
     }
-    /// Borrows the complete value, without granting mutation authority.
-    pub fn value(&self) -> &serde_json::Value {
-        self.0.value()
-    }
 }
 impl<'de> Deserialize<'de> for ProjectionValue {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        Self::checked(DomainStateValue::deserialize(deserializer)?)
+        Self::try_from(DomainStateValue::deserialize(deserializer)?)
             .map_err(serde::de::Error::custom)
     }
 }
