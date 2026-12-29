@@ -119,7 +119,7 @@ async fn wait_for_inputs(hint: Option<&Observation>, deadline: tokio::time::Inst
 }
 
 struct Job {
-    captured: Arc<Captured>,
+    captured: Captured,
     leases: std::sync::atomic::AtomicUsize,
     stop: CancellationToken,
     updates: watch::Sender<BuildUpdate>,
@@ -170,11 +170,9 @@ impl Manager {
         self: &Arc<Self>,
         recipe: BuildRecipe,
     ) -> std::result::Result<Lease, AcquireError> {
-        let captured = Arc::new(
-            tokio::task::spawn_blocking(|| Captured::open(recipe))
-                .await
-                .map_err(|_| "source admission worker failed")??,
-        );
+        let captured = tokio::task::spawn_blocking(|| Captured::open(recipe))
+            .await
+            .map_err(|_| "source admission worker failed")??;
         let mut jobs = self.jobs.lock().expect("source builds");
         if self.stop.is_cancelled() {
             return Err("source builds are stopping".into());
@@ -228,16 +226,17 @@ impl Manager {
         self.tasks.close();
         self.tasks.wait().await;
     }
-    async fn observe(&self, job: &Job) {
+    async fn observe(self: &Arc<Self>, job: &Arc<Job>) {
         let mut previous = None;
         let mut hint: Option<Observation> = None;
         let mut deadline = tokio::time::Instant::now();
         while !job.stop.is_cancelled() {
-            let captured = job.captured.clone();
+            let scanning = Arc::clone(job);
             let previous_hint = hint
                 .take()
                 .filter(|_| tokio::time::Instant::now() < deadline);
             let scan = tokio::task::spawn_blocking(move || {
+                let captured = &scanning.captured;
                 captured.check_root()?;
                 Observation::scan(
                     &captured.directory,
@@ -282,7 +281,7 @@ impl Manager {
             }
         }
     }
-    async fn build(&self, job: &Job, fingerprint: String) -> Result<BuildUpdate> {
+    async fn build(self: &Arc<Self>, job: &Arc<Job>, fingerprint: String) -> Result<BuildUpdate> {
         struct Terminate(rsi_process::ManagedProcess);
         impl Drop for Terminate {
             fn drop(&mut self) {
@@ -333,45 +332,84 @@ impl Manager {
         if outcome.exit_code != Some(0) {
             return Err("source command failed; previous package retained");
         }
-        let captured = job.captured.clone();
-        let stop = job.stop.clone();
-        let packages = self.packages.clone();
-        let interfaces = self.interfaces.clone();
-        tokio::task::spawn_blocking(move || {
-            let check = || {
-                if stop.is_cancelled() || captured.fingerprint()? != fingerprint { return Err("source inputs changed before publication"); }
-                Ok(())
-            };
-            check()?;
-            let mut manifest = Vec::new();
-            open_relative_file_no_follow(&captured.directory,&captured.recipe.output).map_err(|_| "source manifest unavailable")?
-                .take(rsi_packages::MAX_DOCUMENT as u64+1).read_to_end(&mut manifest).map_err(|_| "source manifest unreadable")?;
-            let parsed = rsi_packages::Manifest::parse(&manifest).map_err(|_| "source manifest invalid")?;
-            if parsed.name != captured.recipe.package { return Err("source package identity differs"); }
-            let digest = hex::encode(rsi_counters::observe!(Hashing, sha2::Sha256::digest(&manifest)));
-            let store = rsi_packages::PackageStore::open(&packages).map_err(|_| "package store unavailable")?;
-            let source = [rsi_packages::InstallSource { directory:captured.output.clone(),manifest,
-                provenance:rsi_packages::Provenance::Local }];
-            let deadline = std::time::Instant::now()+Duration::from_secs(5);
-            loop {
-                check()?;
-                match store.install_checked(&source,&[],&interfaces,
-                    &format!("{}-{}",std::env::consts::OS,std::env::consts::ARCH),
-                    || check().map_err(|e| rsi_packages::Error::Invalid(e.into()))) {
-                    Ok(_) => break,
-                    Err(rsi_packages::Error::Busy) if std::time::Instant::now() < deadline =>
-                        std::thread::sleep(Duration::from_millis(25)),
-                    Err(rsi_packages::Error::Busy) => return Err("package writer remained busy; previous selection retained"),
-                    Err(rsi_packages::Error::Digest) => return Err("source package digest differs; previous selection retained"),
-                    Err(rsi_packages::Error::Io(_)) => return Err("source package filesystem admission failed; previous selection retained"),
-                    Err(_) => return Err("source package contract or input fence rejected; previous selection retained"),
+        let owner = Arc::clone(self);
+        let job = Arc::clone(job);
+        tokio::task::spawn_blocking(move || owner.publish(&job, &fingerprint))
+            .await
+            .map_err(|_| "source publication worker failed")?
+    }
+
+    fn publish(&self, job: &Job, fingerprint: &str) -> Result<BuildUpdate> {
+        use rsi_packages::Error;
+        let captured = &job.captured;
+        let recipe = &captured.recipe;
+        let check = || {
+            if job.stop.is_cancelled() || captured.fingerprint()? != fingerprint {
+                return Err("source inputs changed before publication");
+            }
+            Ok(())
+        };
+        check()?;
+        let mut manifest = Vec::new();
+        open_relative_file_no_follow(&captured.directory, &recipe.output)
+            .map_err(|_| "source manifest unavailable")?
+            .take(rsi_packages::MAX_DOCUMENT as u64 + 1)
+            .read_to_end(&mut manifest)
+            .map_err(|_| "source manifest unreadable")?;
+        let name = rsi_packages::Manifest::parse(&manifest)
+            .map_err(|_| "source manifest invalid")?
+            .name;
+        if name != recipe.package {
+            return Err("source package identity differs");
+        }
+        let store = rsi_packages::PackageStore::open(&self.packages)
+            .map_err(|_| "package store unavailable")?;
+        let source = [rsi_packages::InstallSource {
+            directory: captured.output.clone(),
+            manifest,
+            provenance: rsi_packages::Provenance::Local,
+        }];
+        let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut selected = loop {
+            if job.stop.is_cancelled() {
+                return Err("source build cancelled");
+            }
+            match store.install_checked(&source, &[], &self.interfaces, &target, || {
+                check().map_err(|e| Error::Invalid(e.into()))
+            }) {
+                Ok(resolution) => break resolution,
+                Err(Error::Busy) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(Error::Busy) => {
+                    return Err("package writer remained busy; previous selection retained");
+                }
+                Err(Error::Digest) => {
+                    return Err("source package digest differs; previous selection retained");
+                }
+                Err(Error::Io(_)) => {
+                    return Err(
+                        "source package filesystem admission failed; previous selection retained",
+                    );
+                }
+                Err(_) => {
+                    return Err(
+                        "source package contract or input fence rejected; previous selection retained",
+                    );
                 }
             }
-            Ok(BuildUpdate::Published { digest, restart_required:matches!(parsed.name.as_str(),"core"|"tui") })
-        }).await.map_err(|_| "source publication worker failed")?
+        };
+        Ok(BuildUpdate::Published {
+            digest: selected
+                .packages
+                .remove(&name)
+                .expect("installed source is selected")
+                .digest,
+            restart_required: matches!(name.as_str(), "core" | "tui"),
+        })
     }
 }
-use sha2::Digest as _;
 
 #[cfg(all(test, windows))]
 mod tests {

@@ -184,6 +184,22 @@ async fn ordinary_watch_deduplicates_sources_preserves_good_package_and_releases
     )
     .unwrap();
     reader.lock_shared().unwrap();
+    package(&source, b"superseded generation");
+    std::fs::remove_file(source.join("fail")).unwrap();
+    until(|| {
+        std::fs::read(source.join("out/payload"))
+            .is_ok_and(|bytes| bytes == b"superseded generation")
+    })
+    .await;
+    // Invalidate that successful command before the writer can select its
+    // output. The replacement fails, so a stale selection would remain visible.
+    let completed = std::fs::read(source.join("count")).unwrap();
+    std::fs::write(source.join("fail"), b"fail").unwrap();
+    reader.unlock().unwrap();
+    until(|| std::fs::read(source.join("count")).unwrap() != completed).await;
+    assert_eq!(store.acquire("fixture-build").unwrap().digest(), initial);
+
+    reader.lock_shared().unwrap();
     package(&source, b"second generation");
     std::fs::remove_file(source.join("fail")).unwrap();
     tokio::time::sleep(Duration::from_millis(900)).await;

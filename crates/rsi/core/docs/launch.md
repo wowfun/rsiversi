@@ -179,8 +179,10 @@ configuration with a diagnostic. Changing the service selection requires an
 explicit Host restart; it is not silently applied to an existing Host.
 
 Source publication retries transient package-writer contention for at most five
-seconds while continuing to check cancellation and input identity. Exhaustion
-preserves the old selection and reports a categorical failure. Executable PATH
+seconds. Each retry checks cancellation. The Host coalesces edits while the
+writer is unavailable, then checks input identity under the writer lock before
+selection. A failed check or an exhausted deadline preserves the old selection.
+The next observation picks up changed inputs. Executable PATH
 resolution preserves invocation spelling: resolving cargo's symlink to rustup
 would otherwise change argv[0] and execute a different command.
 
