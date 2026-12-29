@@ -806,11 +806,11 @@ impl SqliteStore {
         if !filesystem::empty_store_root(&store.inner.root)? {
             let db = store.inner.database()?;
             if store.inner.blanks.is_enabled() {
-                let guard = db
+                let mut guard = db
                     .writer
                     .lock()
                     .map_err(|_| StoreError::Io("SQLite writer mutex was poisoned".into()))?;
-                if let Some(connection) = guard.connection.as_ref() {
+                if let Some(connection) = guard.connection.as_mut() {
                     needs_prune = store.inner.blanks.reconcile_with_sqlite(connection)?;
                 }
             }

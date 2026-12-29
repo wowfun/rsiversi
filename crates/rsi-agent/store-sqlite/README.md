@@ -238,9 +238,15 @@ preset and frozen settings before reuse. Two conflicting occupied keys fail
 the write as corrupt without changing existing identities. Eligibility reads
 the validated Header directly. Lineage, protection, execution ownership,
 delegation or an initial output contract exclude a Header from compact storage.
-Reads include compact Sessions without creating `sessions.sqlite3`. A single
-Session read checks for a compact entry before entering the catalog reader
-queue. A hit supplies the pre-promotion result, including cursor and limit
+Reads include compact Sessions without creating `sessions.sqlite3`. When
+a catalog exists, reopen probes only loaded compact IDs in one read
+snapshot. An indexed lookup stops at the first matching Session or
+tombstone. Either supersedes an unpruned stub.
+Failure to complete the snapshot aborts open before any stub is retired.
+An empty compact set requires no membership probes.
+
+A single Session read checks for a compact entry before entering the catalog
+reader queue. A hit supplies the pre-promotion result, including cursor and limit
 errors. A miss observes any previously completed promotion in SQLite. The
 first durable Fact/control append, checkpoint
 write, or maintenance operation touching a blank Session atomically inserts its
@@ -261,8 +267,7 @@ Session cannot appear twice or disappear between sources. ID pages seek
 past the cursor. Time-ordered pages inspect matching compact keys but
 materialize at most the page and one lookahead from each source. The activity
 head covers the whole scope even after a cursor. Complete membership over
-the manual-order bound returns `TooLarge`. On crash recovery `sessions.sqlite3`
-and `session_tombstones` are authoritative over any unpruned stub.
+the manual-order bound returns `TooLarge`.
 Offline inspection, index rebuild and compaction report zero work for a closed
 Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory

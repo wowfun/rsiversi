@@ -645,11 +645,7 @@ impl SessionStore for SqliteStore {
                 } else {
                     let check_id = header.session_id().clone();
                     self.with_reader(move |connection| {
-                        connection
-                            .query_row(blanks::IN_CATALOG, [check_id.as_str()], |row| {
-                                row.get::<_, bool>(0)
-                            })
-                            .map_err(sql_error)
+                        blanks::in_catalog(connection, &check_id).map_err(sql_error)
                     })
                     .await?
                 };

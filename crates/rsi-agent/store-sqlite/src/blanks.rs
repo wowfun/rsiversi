@@ -27,8 +27,12 @@ const BLANK_UNIT_VERSION: u32 = 1;
 const TABLE_TEMPLATES: &str = "s";
 const TABLE_BLANKS: &str = "b";
 
-pub(super) const IN_CATALOG: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)
-    OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)";
+const IN_CATALOG: &str = "SELECT 1 FROM sessions WHERE session_id = ?1
+    UNION ALL SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1";
+
+pub(super) fn in_catalog(db: &Connection, id: &SessionId) -> rusqlite::Result<bool> {
+    db.prepare(IN_CATALOG)?.exists([id.as_str()])
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -407,40 +411,26 @@ impl BlankStore {
             .transpose()
     }
 
-    /// Reconciles loaded blank stubs against an authoritative `SQLite` catalog on open.
-    /// Any Session already present in `sessions` or `session_tombstones` is removed from
-    /// memory and scheduled for best-effort stub pruning.
-    pub(super) fn reconcile_with_sqlite(&self, connection: &Connection) -> Result<bool> {
-        if self.unit.is_none() {
-            return Ok(false);
-        }
-        let state = self
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pending = !state.pending_prunes.is_empty();
-        if state.sessions.is_empty() {
-            return Ok(pending);
-        }
-        let mut promoted = Vec::new();
-        let mut stmt = connection.prepare(IN_CATALOG).map_err(sql_error)?;
-        for id in state.sessions.keys() {
-            let exists: bool = stmt
-                .query_row([id.as_str()], |row| row.get(0))
-                .map_err(sql_error)?;
-            if exists {
-                promoted.push(id.clone());
-            }
-        }
-        drop(state);
-        if promoted.is_empty() {
-            return Ok(pending);
-        }
+    /// Schedules stubs superseded by a catalog entry or tombstone for pruning.
+    pub(super) fn reconcile_with_sqlite(&self, connection: &mut Connection) -> Result<bool> {
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(state.remove_promoted(&promoted) || pending)
+        if !state.sessions.is_empty() {
+            let snapshot = crate::read_snapshot(connection)?;
+            let mut stmt = snapshot.prepare(IN_CATALOG).map_err(sql_error)?;
+            let mut promoted = Vec::new();
+            for id in state.sessions.keys() {
+                if stmt.exists([id.as_str()]).map_err(sql_error)? {
+                    promoted.push(id.clone());
+                }
+            }
+            drop(stmt);
+            snapshot.commit().map_err(sql_error)?;
+            state.remove_promoted(&promoted);
+        }
+        Ok(!state.pending_prunes.is_empty())
     }
 
     /// Persists an eligible ordinary root blank Header durably into `"rsi.agent.blanks"`
@@ -568,7 +558,7 @@ impl BlankStore {
         if let Err(error) = transaction.execute_batch("COMMIT") {
             if transaction.is_autocommit()
                 && let Some(id) = promoted.first()
-                && let Ok(true) = transaction.query_row(IN_CATALOG, [id.as_str()], |row| row.get(0))
+                && let Ok(true) = in_catalog(&transaction, id)
             {
                 state.remove_promoted(promoted);
             }
@@ -1218,12 +1208,8 @@ mod tests {
             |_, _| panic!("malformed metadata reached Fact decoding"),
         );
         assert!(matches!(first, Err(StoreError::Corrupt(_))));
-        let visible = |db: &Connection| {
-            db.query_row(IN_CATALOG, [draft.as_str()], |row| row.get::<_, bool>(0))
-                .unwrap()
-        };
-        assert!(!visible(&snapshot));
-        assert!(visible(&writer));
+        assert!(!in_catalog(&snapshot, &draft).unwrap());
+        assert!(in_catalog(&writer, &draft).unwrap());
         assert!(!blanks.contains(&draft));
     }
 
@@ -1590,6 +1576,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_catalog_snapshot_leaves_every_compact_entry_available() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+
+        let root = private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let promoted = test_header("promoted");
+        let compact = test_header("compact");
+        store.save_blank(promoted.clone(), None).await.unwrap();
+        let (_, records) = MemoryBlankUnit::new();
+        let blanks = BlankStore::from_opened(MemoryBlankUnit::open_from(records)).unwrap();
+        blanks.save(promoted.clone()).await.unwrap();
+        blanks.save(compact.clone()).await.unwrap();
+        store
+            .with_writer(move |db| {
+                // Permit the read and rollback, but refuse transaction completion.
+                db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Transaction { operation }
+                        if !matches!(
+                            operation,
+                            TransactionOperation::Begin | TransactionOperation::Rollback
+                        ) =>
+                    {
+                        Authorization::Deny
+                    }
+                    _ => Authorization::Allow,
+                }))
+                .unwrap();
+                assert!(blanks.reconcile_with_sqlite(db).is_err());
+                assert!(db.is_autocommit());
+                assert!(blanks.contains(promoted.session_id()));
+                assert!(blanks.contains(compact.session_id()));
+                assert!(blanks.state.read().unwrap().pending_prunes.is_empty());
+
+                db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+                    .unwrap();
+                assert!(blanks.reconcile_with_sqlite(db)?);
+                assert!(!blanks.contains(promoted.session_id()));
+                assert!(blanks.contains(compact.session_id()));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn blank_parent_promotes_for_plugin_child_and_purge_and_crash_recovery_prefers_sqlite() {
         let root = private_tempdir();
         let (_, records) = MemoryBlankUnit::new();
@@ -1658,6 +1689,10 @@ mod tests {
         assert!(reopened.inner.blanks.get(to_purge.session_id()).is_none());
         assert!(matches!(
             reopened.session_summary(to_purge.session_id()).await,
+            Err(StoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            reopened.save_blank(to_purge, None).await,
             Err(StoreError::NotFound(_))
         ));
         reopened.inner.blanks.flush_prunes().await;
