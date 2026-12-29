@@ -619,6 +619,7 @@ function mountHistory(
     if (!previous || shown) render(shown);
     cards.setVisible(shown);
     if (!shown) {
+      conceal();
       statistics.release(region);
       composer?.pause();
     }

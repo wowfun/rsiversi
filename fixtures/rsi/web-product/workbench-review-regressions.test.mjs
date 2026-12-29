@@ -26155,7 +26155,7 @@ async function checkPausedSideChat(context, origin) {
       window.__E2E__.controller.setup.store.setState(s => ({...s,configuredModels:[]}));
       send("history",{kind:"fact",fact:{seq:17,body:{type:"message_turn_accepted",turn_id}}});
       send("history",{kind:"fact",fact:{seq:18,body:{type:"input_message_claimed",turn_id,
-        source:{type:"human",message_id:"message3"},content:[{type:"text",text:"Date of release?"}]}}});
+        source:{type:"human",message_id:"message3"},content:[{type:"text",text:"Date of release? https://fixture:example-password@db.invalid/"}]}}});
       const append = (index,text) => send("model",{session_id:target,turn_id,effect_id:"reply",purpose:"conversation",
         revision:index+1,after_seq:index ? undefined : 18,offset:index,count:1,index:0,
         events:index+1,encoded_bytes:512+index*128,status:{state:"streaming"},
@@ -26184,13 +26184,17 @@ async function checkPausedSideChat(context, origin) {
       ]};
       window.__E2E__.ask([{request,deadline_ms:Date.now()+30000}]);
       result.countdown = region.querySelector('[role="timer"]').textContent;
+      const reveal = history.querySelector(".rsi-mask-toggle");
+      reveal.click();
+      result.revealed = history.textContent.includes("example-password");
       hide();
+      result.concealed = !history.textContent.includes("example-password") && reveal.ariaPressed === "false";
       result.sameStream = [...streams.values()].includes(stream);
       return result;
     },target);
     assert.deepEqual(paint,{mutations:0,pickerClosed:true,latest:"Release on Friday",message:true,
       selected:"Friday",continued:"Release on Friday after sign-off.",
-      same:true,draft:"Keep this draft",sameStream:true});
+      same:true,draft:"Keep this draft",sameStream:true,revealed:true,concealed:true});
     assert(await pane.locator(".rsi-child-model-trigger").evaluate(button => button.hidden));
 
     await page.clock.fastForward(10_000);

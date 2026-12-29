@@ -3123,8 +3123,9 @@ and an invisible control cannot reveal a value. Chat and Trajectory share
 the reveal choice for each value in the same mounted message. Folding a
 record, filtering it out or switching views keeps only which values to show
 when it reopens.
-Evicting the row, leaving the reading surface or changing Sessions resets the mask. Each masked value and its eye button stay
-together.
+Evicting the row, leaving the reading surface or changing Sessions resets
+the mask. Hiding a side conversation also conceals any values revealed in
+that pane. Each masked value and its eye button stay together.
 A fixed-width font keeps single-width tokens stable when toggled. The button
 reads its original range from the message only when activated. The same
 renderer serves the user-text factory. A noninteractive mount omits the
