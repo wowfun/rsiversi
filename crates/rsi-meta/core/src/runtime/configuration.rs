@@ -98,68 +98,49 @@ fn drop_json_value_iteratively(value: Value) {
 }
 
 fn validate_json_shape(
-    value: &Value,
+    mut value: &Value,
     maximum_depth: usize,
     maximum_nodes: usize,
 ) -> std::result::Result<(), String> {
-    enum Pending<'value> {
-        Value(&'value Value, usize),
-        Array(std::slice::Iter<'value, Value>, usize),
-        Object(serde_json::map::Values<'value>, usize),
+    enum Children<'a> {
+        Array(std::slice::Iter<'a, Value>),
+        Object(serde_json::map::Values<'a>),
     }
 
-    let mut pending = vec![Pending::Value(value, 1_usize)];
-    let mut nodes = 0_usize;
-    while let Some(next) = pending.pop() {
-        match next {
-            Pending::Value(value, depth) => {
-                if depth > maximum_depth {
-                    return Err(format!(
-                        "JSON nesting exceeds the configured depth limit of {maximum_depth}"
-                    ));
-                }
-                nodes = nodes
-                    .checked_add(1)
-                    .ok_or_else(|| "JSON node count overflowed".to_owned())?;
-                if nodes > maximum_nodes {
-                    return Err(format!(
-                        "JSON value exceeds the configured node limit of {maximum_nodes}"
-                    ));
-                }
-                match value {
-                    Value::Array(values) if !values.is_empty() => {
-                        let child_depth = depth
-                            .checked_add(1)
-                            .ok_or_else(|| "JSON nesting depth overflowed".to_owned())?;
-                        pending.push(Pending::Array(values.iter(), child_depth));
-                    }
-                    Value::Object(values) if !values.is_empty() => {
-                        let child_depth = depth
-                            .checked_add(1)
-                            .ok_or_else(|| "JSON nesting depth overflowed".to_owned())?;
-                        pending.push(Pending::Object(values.values(), child_depth));
-                    }
-                    Value::Null
-                    | Value::Bool(_)
-                    | Value::Number(_)
-                    | Value::String(_)
-                    | Value::Array(_)
-                    | Value::Object(_) => {}
-                }
-            }
-            Pending::Array(mut values, depth) => {
-                if let Some(value) = values.next() {
-                    pending.push(Pending::Array(values, depth));
-                    pending.push(Pending::Value(value, depth));
-                }
-            }
-            Pending::Object(mut values, depth) => {
-                if let Some(value) = values.next() {
-                    pending.push(Pending::Object(values, depth));
-                    pending.push(Pending::Value(value, depth));
-                }
-            }
+    let mut parents = smallvec::SmallVec::<[Children<'_>; 4]>::new();
+    let mut remaining = maximum_nodes;
+    loop {
+        if parents.len() >= maximum_depth {
+            return Err(format!(
+                "JSON nesting exceeds the configured depth limit of {maximum_depth}"
+            ));
         }
+        if remaining == 0 {
+            return Err(format!(
+                "JSON value exceeds the configured node limit of {maximum_nodes}"
+            ));
+        }
+        remaining -= 1;
+        match value {
+            Value::Array(items) if !items.is_empty() => parents.push(Children::Array(items.iter())),
+            Value::Object(items) if !items.is_empty() => {
+                parents.push(Children::Object(items.values()));
+            }
+            _ => {}
+        }
+
+        value = loop {
+            let Some(parent) = parents.last_mut() else {
+                return Ok(());
+            };
+            let next = match parent {
+                Children::Array(items) => items.next(),
+                Children::Object(items) => items.next(),
+            };
+            if let Some(child) = next {
+                break child;
+            }
+            parents.pop();
+        };
     }
-    Ok(())
 }

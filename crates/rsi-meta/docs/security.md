@@ -27,9 +27,13 @@ meet their individual limits, their total fits the reserved capacity.
 
 Resolved factory identity, configuration, requirements, Portable keys, stable
 Local configuration keys, effect labels, native adapter metadata, and diagnostics are bounded at their owning
-input boundary. JSON configuration is checked iteratively
-for encoded bytes, depth, and node count before retention. The configured depth
-cannot exceed 128 because compact serialization remains recursive. Rejected,
+input boundary. Before retaining JSON configuration, the Runtime bounds its
+shape and compact encoded bytes. The root occupies one node at depth one.
+[Fixed encodings](../contract/README.md) already establish that shape.
+For other values the Runtime visits children in depth-first order, checking
+depth before node capacity at each value. The walk retains only parent
+iterators. Configured depth cannot exceed 128 because compact serialization
+remains recursive. Rejected,
 normalized, unpolled, and callback-returned owned JSON values enter an
 iterative-destruction guard before fallible work can drop them.
 

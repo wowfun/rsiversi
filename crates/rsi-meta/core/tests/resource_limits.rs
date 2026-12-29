@@ -763,6 +763,39 @@ fn preparation_validates_identity_requirements_and_json_shape_before_retention()
     assert_eq!(runtime.resource_snapshot().fibers.current, 0);
 }
 
+#[tokio::test]
+async fn json_limits_visit_each_value_in_depth_first_order() {
+    let factory = resolved(Arc::new(PassiveFactory(FactorySpec::new(
+        FactoryIdentity::linked("probe", "1"),
+    ))));
+    let runtime = Runtime::new(RuntimeLimits {
+        payloads: PayloadLimits {
+            maximum_json_depth: 3,
+            maximum_json_nodes: 5,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    drop(
+        runtime
+            .prepare(factory.clone(), json!([{}, {"a":true}, []]))
+            .unwrap(),
+    );
+
+    for (value, expected) in [
+        (json!([{}, [], {"a":[0]}]), "depth limit of 3"),
+        (json!([{}, [], {}, [], [0, [[1]]]]), "node limit of 5"),
+    ] {
+        let Err(MetaError::InvalidConfig(reason)) = runtime.prepare(factory.clone(), value) else {
+            panic!("over-limit JSON must be rejected");
+        };
+        assert!(reason.ends_with(expected), "{reason}");
+    }
+    assert_eq!(runtime.resource_snapshot().retained_plugin_bytes.current, 0);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
 #[derive(Debug)]
 struct PreparedStateDropProbe(Arc<AtomicUsize>);
 
