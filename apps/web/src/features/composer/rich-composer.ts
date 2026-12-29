@@ -71,7 +71,7 @@ export type TriggerOption =
     };
 
 /**
- * Pure trigger detector for `/`, `@` (including `@"path with spaces"`), and `$`.
+ * Pure trigger detector for `/` and `@` (including `@"path with spaces"`).
  * Rejects URL slashes (`//`, `https:/`) and mid-word symbols.
  */
 export function detectComposerTrigger(

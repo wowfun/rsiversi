@@ -14,6 +14,15 @@ test("sent path references preserve quoted spelling, line selectors and punctuat
   assert.deepEqual([...pathMentions('x@y.org @"" @"unfinished @ $skill')], []);
 });
 
+test("a skill chip covers the entire Host name or leaves it as text", () => {
+  const longest = "$" + "a".repeat(62) + ".x";
+  const text = `请用 ($docs.cli), $docs.cli。 ${longest} ${longest}.extra $build.`;
+  const tokens = [...inlineMentions(text)];
+  assert.deepEqual(tokens.map(t => t.label), ["$docs.cli", "$docs.cli", longest, "$build."]);
+  for (const token of tokens) assert.equal(text.slice(token.start, token.end), token.label);
+  assert.deepEqual([...pathMentions(text)], []);
+});
+
 import { createUserPathRuns } from "../src/features/conversation/path-presence.ts";
 import { fileLocation, workspaceLink, workspaceRelative } from "../src/features/files/file-path.ts";
 

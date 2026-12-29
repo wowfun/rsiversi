@@ -25,7 +25,7 @@ export function formatMention(path: string, quoted = false): string | undefined 
 }
 
 function* mentions(text:string, sent:boolean) {
-  const pattern = /(?:^|[\s([{])(@(?:"([^"\r\n]*)"(#L\d+(?:-L?\d+)?)?|[^\s")\]}]+)|\$[a-zA-Z0-9][\w-]{0,63}(?=$|[\s.,;:!?)\]}，。；：！？]))/gu;
+  const pattern = /(?:^|[\s([{])(@(?:"([^"\r\n]*)"(#L\d+(?:-L?\d+)?)?|[^\s")\]}]+)|\$[a-zA-Z0-9][\w.-]{0,63}(?=$|[\s,;:!?)\]}，。；：！？]))/gu;
   for (const match of text.matchAll(pattern)) {
     const literal = match[1]!;
     const quoted = match[2];

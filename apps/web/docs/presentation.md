@@ -2299,8 +2299,10 @@ A selected slash skill at the start of the message inserts `/name`, or
 `/skill name` if it shares a command name. The `@` menu offers files,
 skills and saved conversations. Inline skills use the Host's
 [`$name` spelling](../../../crates/rsi-agent/workspace-context/README.md)
-in submitted text. Typing a dollar sign never opens a menu. Selecting
-a skill edits the draft without submitting. An opening quote or a
+in submitted text. The chip covers the complete name, including dots.
+An overlong name stays plain text. Only the Host determines whether a
+skill is available. Typing a dollar sign never opens a menu. Selecting a
+skill edits the draft without submitting. An opening quote or a
 directory trail restricts results to paths. The first six matching saved
 conversations exclude the active, archived, blank and draft conversations.
 Pending lookups show a loading placeholder. A pending source does not

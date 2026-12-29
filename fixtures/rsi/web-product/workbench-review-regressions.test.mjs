@@ -21493,7 +21493,9 @@ async function checkDraftLabels(page, locale) {
   assert.equal(await input.evaluate(el => el.value), 'see @readme.md and again');
   assert(await original.evaluate(chip => chip.isConnected), "replay keeps the untouched chip");
   await original.dispose();
-  await input.fill('  $lint-fast $lint @"src/a.ts" end');
+  await input.fill('  $lint-fast $lint $lint.cli @"src/a.ts" end');
+  await input.locator('[data-skill-pill="lint.cli"] button').tap();
+  assert.equal(await input.evaluate(field => field.value), '  $lint-fast $lint @"src/a.ts" end');
   await input.locator('[data-skill-pill=lint] button').tap();
   assert.equal(await input.evaluate(field => field.value), '  $lint-fast @"src/a.ts" end');
   await input.locator('[data-reference-pill=file] button').tap();
