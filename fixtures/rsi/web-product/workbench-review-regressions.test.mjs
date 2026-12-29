@@ -3423,6 +3423,7 @@ Object.assign(window.__E2E__, {
     await checkNativePicker(context, serverOrigin, locale);
     await checkDirectorySources(context, serverOrigin, locale);
     await checkDirectoryColumns(context, serverOrigin, locale);
+    await checkDirectoryLoading(context, serverOrigin, locale);
     await checkDirectoryRouter(context, serverOrigin, locale);
     await checkScheduleDelivery(context, serverOrigin, locale);
     await checkWorkspaceSchedule(context, serverOrigin, locale);
@@ -9703,6 +9704,82 @@ async function checkDirectorySources(context,origin,locale) {
     console.log("folder requests",JSON.stringify([await reads(),after]));
     assert.deepEqual(after,[["web",false],["dialog",false],["dialog",false],["web",false]]);
   } finally {
+    await page.close();
+  }
+}
+
+async function checkDirectoryLoading(context, origin, locale) {
+  const page = await context.newPage();
+  const pending = Promise.withResolvers();
+  try {
+    await page.setViewportSize({width:1280, height:900});
+    await openWorkbench(page, origin);
+    const opener = page.locator('[data-action="add-workspace"]:visible').first();
+    const dialog = page.locator("dialog.rsi-workspace-picker[open]");
+    const focused = element => element.evaluate(node => node === document.activeElement);
+    const browser = "**/plugins/directory-browser.js";
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const browse = env.controller.browseWorkspace.bind(env.controller);
+      env.scans = 0;
+      env.controller.browseWorkspace = (...args) => { env.scans++; return browse(...args); };
+    });
+    await page.route(browser, async route => {
+      await pending.promise;
+      await route.continue();
+    });
+    const [request] = await Promise.all([page.waitForRequest(browser), opener.click()]);
+    await dialog.getByRole("status").waitFor();
+    assert(await focused(dialog.getByRole("button")));
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"detached"});
+    pending.resolve();
+    await page.evaluate(async url => { await import(url); }, request.url());
+    assert.equal(await page.evaluate(() => window.__E2E__.scans), 0);
+    assert(await focused(opener));
+    await opener.click();
+    assert(await focused(dialog.locator(".rsi-dir-location-select")), "browser must take focus from Cancel");
+    assert.equal(await dialog.locator("#rsi-workspace-heading").count(), 1);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"detached"});
+
+    await openWorkbench(page, origin);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const parent = env.slots.forGeneration("outer@1", "outer");
+      env.slots.forGeneration("source@1", "source").registerFactory("directory.browser.web", {
+        render(host, ctx) {
+          env.source = ctx;
+          parent.registerFactory("directory.browser", {
+            render(outer) { outer.textContent = "From parent"; },
+          });
+          ctx.props.placeContent(host);
+        },
+      });
+    });
+    await opener.click();
+    await dialog.getByText("From parent").waitFor();
+    assert.equal(await page.evaluate(() => window.__E2E__.source.isActionValid()), false);
+    assert(await dialog.getByRole("heading").isVisible());
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"detached"});
+
+    await openWorkbench(page, origin);
+    await page.route(browser, route => route.abort());
+    await opener.click();
+    await dialog.getByRole("alert").filter({hasText:locale === "en" ? /reload/ : /重新加载/}).waitFor();
+    await page.evaluate(() => {
+      window.__E2E__.slots.forGeneration("override@1", "override").registerFactory("directory.browser", {
+        render(host) { host.textContent = "From plugin"; },
+      });
+    });
+    await dialog.getByText("From plugin").waitFor();
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    await dialog.getByRole("button").click();
+    await dialog.waitFor({state:"detached"});
+    assert(await focused(opener));
+  } finally {
+    pending.resolve();
     await page.close();
   }
 }

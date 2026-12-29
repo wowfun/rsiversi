@@ -1306,6 +1306,15 @@ column-based directory browser, inline path editor, hidden-files toggle, new-fol
 dialog and native desktop chooser. A caller-specific renderer takes
 precedence over this shared factory. The dialog releases the previous
 view and cancels any pending listing before handing over.
+The picker opens with its heading and Cancel action immediately. Only a
+request for built-in content loads the directory browser. While it loads,
+show a status and keep cancellation available. A load failure offers a
+recovery message in the same dialog. A dismissed or replaced request cannot
+start a listing or move focus when the module arrives. The browser takes
+focus from the temporary Cancel button, keeping keyboard navigation inside
+the picker. Each replacement starts without the previous provider’s error.
+Align the loading and recovery messages with the heading, using the
+available width for the message.
 
 The built-in directory browser offers one directory source at a time (`Local` or
 `SSH`). Local uses `directory.browser.web` (opening immediately at the Host home

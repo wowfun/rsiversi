@@ -99,7 +99,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.deepEqual(linked, new Set([...files.keys()].filter(path => path.endsWith(".map"))));
   assert.ok(maps.get("assets/workbench.css").sources.some(source => source.endsWith("viewers/preview.css")));
   const chunkAssets = jsAssets.filter(path => path.startsWith("assets/chunks/"));
-  for (const prefix of ["katex-", "local-preview-", "models-settings-", "workspace-files-"]) {
+  for (const prefix of ["katex-", "local-preview-", "models-settings-", "workspace-files-", "directory-browser-"]) {
     assert.ok(
       chunkAssets.some(path => path.startsWith(`assets/chunks/${prefix}`)),
       `missing expected lazy chunk ${prefix}* in ${JSON.stringify(chunkAssets)}`,
@@ -138,7 +138,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
     assert.ok(files.get(models).includes(marker), `${marker} loads with Models`);
   }
   assert.ok(files.get(models).includes("provider-credentials/"), "Provider key changes load with Models");
-  assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines)\.ts$/.test(path)));
+  assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines|directory-browser)\.ts$/.test(path)));
   assert.ok(shell.sources.some(path => path.endsWith("/standard-view.ts")));
   assert.ok(!shell.sources.some(path => /\/(?:session-surfaces-view|plugin-sandbox-host)\.ts$/.test(path)),
     "standard views leave live plugin execution unloaded");
