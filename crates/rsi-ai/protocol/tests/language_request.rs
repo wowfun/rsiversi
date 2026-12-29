@@ -4,7 +4,8 @@ use rsi_ai_protocol::{
     MAX_LANGUAGE_MEDIA_BYTES, MAX_LANGUAGE_MEDIA_OCCURRENCES, MAX_REQUEST_BYTES, MeasuredMessages,
     MediaDescriptor, MediaKind, Message, MessageContent, ProviderExtension,
     ProviderExtensionFormat, ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind, ToolChoice,
-    ToolDefinition, validate_json_structure, validated_compact_json_len,
+    ToolDefinition, validate_json_structure, validated_compact_json_fits,
+    validated_compact_json_len,
 };
 use std::collections::BTreeMap;
 
@@ -754,10 +755,14 @@ fn compact_measurement_matches_the_parsed_number_spelling_and_escaped_utf8() {
     )
     .unwrap();
     let value = json!({(text.clone()): [numbers, text, null, false, true, {}, [], {"": ""}]});
-    assert_eq!(
-        validated_compact_json_len(&value).unwrap(),
-        serde_json::to_vec(&value).unwrap().len()
-    );
+    let expected = serde_json::to_vec(&value).unwrap().len();
+    assert_eq!(validated_compact_json_len(&value).unwrap(), expected);
+    for maximum in [0, expected - 1, expected, expected + 1, usize::MAX] {
+        assert_eq!(
+            validated_compact_json_fits(&value, maximum).unwrap(),
+            maximum >= expected
+        );
+    }
 }
 
 #[test]
@@ -783,6 +788,10 @@ fn public_json_structure_validator_enforces_exact_depth_and_node_bounds() {
         validated_compact_json_len(&deep).err(),
         validate_json_structure(&deep).err()
     );
+    assert_eq!(
+        validated_compact_json_fits(&deep, 0).err(),
+        validate_json_structure(&deep).err()
+    );
 
     let exact_nodes = json!(vec![
         serde_json::Value::Null;
@@ -803,6 +812,10 @@ fn public_json_structure_validator_enforces_exact_depth_and_node_bounds() {
     );
     assert_eq!(
         validated_compact_json_len(&wide).err(),
+        validate_json_structure(&wide).err()
+    );
+    assert_eq!(
+        validated_compact_json_fits(&wide, 0).err(),
         validate_json_structure(&wide).err()
     );
 }

@@ -128,6 +128,10 @@ during that traversal, using each parsed number's spelling and the
 UTF-8 widths of escaped keys and values. `json_escaped_str_len` includes
 the two string delimiters. `json_escaped_char_len` measures a character
 within them. A length that exceeds `usize` saturates at `usize::MAX`.
+`validated_compact_json_fits` compares that length with a caller's limit
+during the same structural walk. A key or string whose raw bytes already
+exceed the available space needs no escape scan. Structural errors still
+take precedence over the byte decision.
 
 `ProviderExtension` is a construction- and decode-validated closed value. Its
 namespace, version, JSON value, and exact encoded length are immutable and

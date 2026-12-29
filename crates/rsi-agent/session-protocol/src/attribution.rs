@@ -35,10 +35,18 @@ impl MessageAttribution {
     /// Validates attribution at the input and durable boundaries.
     pub fn validate(&self) -> Result<()> {
         crate::validate_safe_text("message attribution ID", &self.id, 256, false)?;
-        rsi_ai_protocol::validate_json_structure(&self.source)
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        crate::bounded_compact_json_len(self, 16 * 1024)
-            .map_err(|_| SessionError::Invalid("message attribution exceeds 16 KiB".into()))?;
+        rsi_counters::observe!(Counting);
+        let remaining =
+            16 * 1024 - br#"{"id":,"source":}"#.len() - crate::json_escaped_str_len(&self.id);
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
+        if !rsi_ai_protocol::validated_compact_json_fits(&self.source, remaining)
+            .map_err(|error| SessionError::Invalid(error.to_string()))?
+        {
+            return Err(SessionError::Invalid(
+                "message attribution exceeds 16 KiB".into(),
+            ));
+        }
         Ok(())
     }
 }

@@ -106,7 +106,7 @@ impl std::error::Error for JsonStructureError {}
 
 /// Enforces the shared nesting-depth and node-count limits on arbitrary JSON.
 pub fn validate_json_structure(value: &Value) -> Result<(), JsonStructureError> {
-    validate_json_at::<false>(value, 0, &mut 0, &mut 0)
+    validate_json_at::<false>(value, 0, &mut 0, &mut 0, |_, _| 0)
 }
 
 // A non-ASCII UTF-8 byte passes through unchanged. Only ASCII can expand.
@@ -148,8 +148,30 @@ pub fn json_escaped_str_len(text: &str) -> usize {
 /// Returns the same depth or node-count error as [`validate_json_structure`].
 pub fn validated_compact_json_len(value: &Value) -> Result<usize, JsonStructureError> {
     let mut bytes = 0;
-    validate_json_at::<true>(value, 0, &mut 0, &mut bytes)?;
+    validate_json_at::<true>(value, 0, &mut 0, &mut bytes, |_, text| {
+        json_escaped_str_len(text)
+    })?;
     Ok(bytes)
+}
+
+/// Checks whether compact JSON fits while validating nesting and node count.
+///
+/// # Errors
+/// Reports the same nesting and node errors as [`validate_json_structure`],
+/// including when an earlier part already exceeds the byte limit.
+pub fn validated_compact_json_fits(
+    value: &Value,
+    maximum: usize,
+) -> Result<bool, JsonStructureError> {
+    let mut bytes = 0;
+    validate_json_at::<true>(value, 0, &mut 0, &mut bytes, |used, text| {
+        if text.len() > maximum.saturating_sub(used) {
+            usize::MAX
+        } else {
+            json_escaped_str_len(text)
+        }
+    })?;
+    Ok(bytes <= maximum)
 }
 
 fn validate_json_at<const MEASURE: bool>(
@@ -157,6 +179,7 @@ fn validate_json_at<const MEASURE: bool>(
     depth: usize,
     nodes: &mut usize,
     bytes: &mut usize,
+    string_len: impl Fn(usize, &str) -> usize + Copy,
 ) -> Result<(), JsonStructureError> {
     if depth > MAX_JSON_DEPTH {
         return Err(JsonStructureError::TooDeep);
@@ -171,7 +194,7 @@ fn validate_json_at<const MEASURE: bool>(
             Value::Null | Value::Bool(true) => 4,
             Value::Bool(false) => 5,
             Value::Number(n) => n.as_str().len(),
-            Value::String(text) => json_escaped_str_len(text),
+            Value::String(text) => string_len(*bytes, text),
             Value::Array(items) => 2 + items.len().saturating_sub(1),
             Value::Object(items) => 2 + items.len().saturating_sub(1),
         });
@@ -179,17 +202,17 @@ fn validate_json_at<const MEASURE: bool>(
     match value {
         Value::Array(values) => {
             for value in values {
-                validate_json_at::<MEASURE>(value, depth + 1, nodes, bytes)?;
+                validate_json_at::<MEASURE>(value, depth + 1, nodes, bytes, string_len)?;
             }
         }
         Value::Object(values) => {
             for (key, value) in values {
                 if MEASURE {
                     *bytes = bytes
-                        .saturating_add(json_escaped_str_len(key))
+                        .saturating_add(string_len(*bytes, key))
                         .saturating_add(1);
                 }
-                validate_json_at::<MEASURE>(value, depth + 1, nodes, bytes)?;
+                validate_json_at::<MEASURE>(value, depth + 1, nodes, bytes, string_len)?;
             }
         }
         Value::Null | Value::Bool(_) | Value::String(_) | Value::Number(_) => {}

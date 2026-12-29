@@ -277,8 +277,11 @@ durable control log.
 
 The format retains optional original message attribution on command and
 direct application/user inputs, independently of their native identity and
-provenance. Attribution has a nonempty safe-text ID of at most 256 UTF-8 bytes and structurally bounded JSON
-source; the complete attribution is at most 16 KiB of compact JSON. The same
+provenance. Attribution has a nonempty safe-text ID of at most 256 UTF-8
+bytes. Its JSON source must fit the space left by the field names and
+escaped ID in a 16 KiB compact attribution. The
+[JSON structure check](../../rsi-ai/protocol/README.md) also enforces
+that byte limit. The same
 attribution and ordered text blocks enter the consumed input Fact and survive
 independent history replay and forks. A command's optional attribution is
 shared when its provenance is copied in process, so retaining the message

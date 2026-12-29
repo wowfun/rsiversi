@@ -93,6 +93,29 @@ fn direct_ingress_keeps_native_identity_original_attribution_and_delivery() {
 }
 
 #[test]
+fn escaped_attribution_fits_exactly_through_16_kib() {
+    let mut attribution = MessageAttribution {
+        id: "字\t\u{7}\\".into(),
+        source: json!({"quoted\\key":["\u{7}",true,null],"padding":""}),
+    };
+    let remaining = 16 * 1024 - serde_json::to_vec(&attribution).unwrap().len();
+    attribution.source["padding"] = json!("x".repeat(remaining));
+    let encoded = serde_json::to_vec(&attribution).unwrap();
+    assert_eq!(encoded.len(), 16 * 1024);
+    assert_eq!(
+        serde_json::from_slice::<MessageAttribution>(&encoded).unwrap(),
+        attribution
+    );
+    attribution.source["padding"] = json!("x".repeat(remaining + 1));
+    assert_eq!(
+        attribution.validate(),
+        Err(SessionError::Invalid(
+            "message attribution exceeds 16 KiB".into()
+        ))
+    );
+}
+
+#[test]
 fn attribution_is_bounded_on_decode_and_at_each_durable_input_boundary() {
     let message = input();
     for invalid in [

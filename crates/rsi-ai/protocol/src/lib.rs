@@ -94,7 +94,7 @@ pub use semantic::{
 pub use validation::{
     JsonStructureError, identifier as validate_identifier, json_escaped_char_len,
     json_escaped_str_len, model_display_name as validate_model_display_name,
-    validate_json_structure, validated_compact_json_len,
+    validate_json_structure, validated_compact_json_fits, validated_compact_json_len,
 };
 
 /// Maximum UTF-8 bytes retained while assembling one language response.
