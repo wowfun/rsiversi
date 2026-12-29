@@ -194,7 +194,7 @@ impl StorageHub {
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         plan.defer("withdraw storage backend", cleanup(lease))?;
         if hub.required_backend.as_deref() == Some(name) {
-            plan.context().provide_local::<StorageHubContract>(hub)?;
+            plan.provide_local::<StorageHubContract>(hub)?;
         }
         Ok(())
     }
@@ -242,10 +242,9 @@ impl PluginFactory for StorageFactory {
                 .map(str::to_owned),
             ..StorageHub::default()
         });
-        plan.context()
-            .provide_local::<StorageRegistryContract>(Arc::clone(&hub))?;
+        plan.provide_local::<StorageRegistryContract>(Arc::clone(&hub))?;
         if hub.required_backend.is_none() {
-            plan.context().provide_local::<StorageHubContract>(hub)?;
+            plan.provide_local::<StorageHubContract>(hub)?;
         }
         Ok(())
     }

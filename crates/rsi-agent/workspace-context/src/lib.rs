@@ -940,14 +940,11 @@ impl PluginFactory for WorkspaceContextFactory {
             TargetWorkspaceContext::new(config)
                 .map_err(|error| MetaError::Activation(error.to_string()))?,
         );
-        let supply = plan
-            .context()
-            .provide_local::<WorkspaceContextContract>(service.clone())?;
+        plan.provide_local::<WorkspaceContextContract>(service.clone())?;
         plan.defer(
             "withdraw Agent workspace context",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     service.local.owner.close().await;
                     Ok(())
                 })

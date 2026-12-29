@@ -49,8 +49,6 @@ impl PluginFactory for ClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = Client::new(plan.local::<ApiClientContract>()?);
-        plan.context()
-            .provide_local::<ExternalConversationsContract>(Arc::new(client))?;
-        Ok(())
+        plan.provide_local::<ExternalConversationsContract>(Arc::new(client))
     }
 }

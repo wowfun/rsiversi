@@ -27,17 +27,6 @@ impl PluginFactory for AgentGenerationRootFactory {
         Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<AgentGenerationRootContract>(Arc::new(plan.context().clone()))?;
-        plan.defer(
-            "withdraw Agent generation root",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<AgentGenerationRootContract>(Arc::new(plan.context().clone()))
     }
 }

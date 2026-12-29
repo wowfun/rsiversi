@@ -64,14 +64,13 @@ impl PluginFactory for SessionUiTargetFactory {
             .local::<UiContract>()?
             .register_target(&plan, TargetKind::Surface)
             .map_err(meta)?;
-        let supply = plan.context().provide_local::<UiTargetContract>(target)?;
+        plan.provide_local::<UiTargetContract>(target)?;
         let lease = Arc::new(lease);
         let watching = watch_target(&plan, &lease, Feed::Controller)?;
         plan.defer(
             "withdraw Session UI target",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     watching.await?;
                     let report = lease.dispose().await;
                     if report.is_clean() {

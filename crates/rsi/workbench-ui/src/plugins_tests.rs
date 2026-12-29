@@ -128,9 +128,7 @@ impl PluginFactory for DiscoveryConnection {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<rsi_api_protocol::ApiClientContract>(self.0.clone())?;
-        Ok(())
+        plan.provide_local::<rsi_api_protocol::ApiClientContract>(self.0.clone())
     }
 }
 #[tokio::test]

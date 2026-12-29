@@ -40,17 +40,6 @@ impl PluginFactory for ReferencesFactory {
                 })
             }),
         )?;
-        let supply = plan
-            .context()
-            .provide_local::<ReferencesContract>(references)?;
-        plan.defer(
-            "withdraw reference reader",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ReferencesContract>(references)
     }
 }

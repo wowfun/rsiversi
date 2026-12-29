@@ -61,17 +61,12 @@ impl PluginFactory for WorkspaceReviewFactory {
         );
         let observer: Arc<dyn rsi_agent_turn_protocol::ExecutionObserver> =
             Arc::new(Observer(owner.clone()));
-        let observation = plan
-            .context()
-            .provide_local::<rsi_agent_turn_protocol::ExecutionObserverContract>(observer)?;
-        let supply = plan
-            .context()
-            .provide_local::<WorkspaceReviewContract>(owner.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::ExecutionObserverContract>(observer)?;
+        plan.provide_local::<WorkspaceReviewContract>(owner.clone())?;
         plan.defer(
             "drain workspace review",
             Box::new(move || {
                 Box::pin(async move {
-                    drop((supply, observation));
                     owner.close().await;
                     Ok(())
                 })

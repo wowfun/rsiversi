@@ -144,19 +144,8 @@ impl PluginFactory for DefaultContextBuilderFactory {
         Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ModelContextBuilderContract>(Arc::new(
-                DefaultContextBuilder::default(),
-            ))?;
-        plan.defer(
-            "withdraw default context builder",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
+        plan.provide_local::<ModelContextBuilderContract>(
+            Arc::new(DefaultContextBuilder::default()),
         )
     }
 }

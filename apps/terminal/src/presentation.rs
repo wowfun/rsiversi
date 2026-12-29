@@ -103,9 +103,7 @@ impl PluginFactory for LinkedPresentationFactory {
         Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<FrameRendererContract>(Arc::new(Linked(Arc::default())))?;
-        Ok(())
+        plan.provide_local::<FrameRendererContract>(Arc::new(Linked(Arc::default())))
     }
 }
 /// Imports the explicitly required Portable terminal rendering service.
@@ -194,9 +192,7 @@ impl PluginFactory for PortablePresentationFactory {
             .inject(wire::SERVICE)
             .ok_or_else(|| invalid("missing renderer"))?
             .clone();
-        plan.context()
-            .provide_local::<FrameRendererContract>(Arc::new(Portable(capability)))?;
-        Ok(())
+        plan.provide_local::<FrameRendererContract>(Arc::new(Portable(capability)))
     }
 }
 fn invalid(message: &str) -> MetaError {

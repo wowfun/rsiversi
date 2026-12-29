@@ -1772,9 +1772,7 @@ impl PluginFactory for ProfileFactory {
         )?;
 
         let service: Arc<dyn ProfileControl> = Arc::new(WeakControl(Arc::downgrade(&control)));
-        let _control_supply = plan
-            .context()
-            .provide_local::<ProfileControlContract>(service)?;
+        plan.provide_local::<ProfileControlContract>(service)?;
 
         control
             .start_initial(plan.context().clone(), candidate, watch)

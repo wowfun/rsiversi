@@ -334,18 +334,7 @@ impl PluginFactory for NodeRuntimeFactory {
                 .await
                 .map_err(MetaError::Activation)?,
         );
-        let supply = plan
-            .context()
-            .provide_local::<NodeRuntimeContract>(runtime)?;
-        plan.defer(
-            "withdraw shared node runtime",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<NodeRuntimeContract>(runtime)
     }
 }
 

@@ -265,21 +265,10 @@ impl PluginFactory for LocalApiFactory {
                 })
             }),
         )?;
-        let supply = plan
-            .context()
-            .provide_local::<LocalApiListenerContract>(Arc::new(LocalApiListener {
-                path,
-                diagnostics,
-                stopped,
-            }))?;
-        plan.defer(
-            "withdraw local API listener",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<LocalApiListenerContract>(Arc::new(LocalApiListener {
+            path,
+            diagnostics,
+            stopped,
+        }))
     }
 }

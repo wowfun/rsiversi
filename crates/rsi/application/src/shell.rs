@@ -200,15 +200,12 @@ impl PluginFactory for ShellFactory {
                 })
             }),
         )?;
-        let supply = plan
-            .context()
-            .provide_local::<ShellContract>(shell.clone())?;
+        plan.provide_local::<ShellContract>(shell.clone())?;
         plan.defer(
             "withdraw Shell",
             Box::new(move || {
                 Box::pin(async move {
                     shell.retire();
-                    drop(supply);
                     Ok(())
                 })
             }),

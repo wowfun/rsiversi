@@ -78,10 +78,8 @@ impl PluginFactory for ServicePresetSettingsFactory {
             scope: scope.clone(),
             path: self.selection.path.clone(),
         });
-        plan.context()
-            .provide_local::<AgentPresetDefaultsContract>(store.clone())?;
-        *(self.selection.current.lock())
-            .expect("preset selection poisoned") = Some(store);
+        plan.provide_local::<AgentPresetDefaultsContract>(store.clone())?;
+        *(self.selection.current.lock()).expect("preset selection poisoned") = Some(store);
         let selection = self.selection.clone();
         plan.defer(
             "withdraw Service preset selection",

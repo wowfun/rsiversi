@@ -156,12 +156,11 @@ impl PluginFactory for Target {
             .unwrap();
         let lease = Arc::new(lease);
         *self.0.lock().unwrap() = Some(lease.clone());
-        let supply = plan.context().provide_local::<UiTargetContract>(target)?;
+        plan.provide_local::<UiTargetContract>(target)?;
         plan.defer(
             "target",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     lease.dispose().await;
                     Ok(())
                 })

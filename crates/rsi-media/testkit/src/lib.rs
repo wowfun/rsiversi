@@ -92,17 +92,6 @@ impl PluginFactory for MemoryMediaBackendFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let backend: Arc<dyn MediaBackend> = Arc::new(MemoryBackend::default());
-        let supply = plan
-            .context()
-            .provide_local::<MediaBackendContract>(backend)?;
-        plan.defer(
-            "withdraw memory Media backend",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<MediaBackendContract>(backend)
     }
 }

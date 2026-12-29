@@ -171,18 +171,10 @@ impl PluginFactory for AgentCompositionFactory {
         let service: Arc<dyn AgentComposition> = Arc::new(CompositionService {
             state: Arc::clone(&state),
         });
-        let supply = plan
-            .context()
-            .provide_local::<AgentCompositionContract>(service)?;
+        plan.provide_local::<AgentCompositionContract>(service)?;
         plan.defer(
             "withdraw Agent composition provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    let result = state.shutdown().await;
-                    drop(supply);
-                    result
-                })
-            }),
+            Box::new(move || Box::pin(async move { state.shutdown().await })),
         )
     }
 }
@@ -1338,34 +1330,11 @@ impl PluginFactory for AgentRegistrarFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ToolRegistrarContract>(Arc::clone(&self.registrar))?;
-        let input_supply = plan
-            .context()
-            .provide_local::<AgentGenerationInputsContract>(self.inputs.clone())?;
-        let prompt_scope_supply = plan
-            .context()
-            .provide_local::<AgentPromptScopeContract>(self.prompt_scope.clone())?;
-        let domain_supply = plan
-            .context()
-            .provide_local::<DomainRegistrarContract>(Arc::clone(&self.domains))?;
-        let contribution_supply = plan
-            .context()
-            .provide_local::<ContributionRegistrarContract>(Arc::clone(&self.contributions))?;
-        plan.defer(
-            "withdraw Agent registrars",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    drop(domain_supply);
-                    drop(contribution_supply);
-                    drop(input_supply);
-                    drop(prompt_scope_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ToolRegistrarContract>(Arc::clone(&self.registrar))?;
+        plan.provide_local::<AgentGenerationInputsContract>(self.inputs.clone())?;
+        plan.provide_local::<AgentPromptScopeContract>(self.prompt_scope.clone())?;
+        plan.provide_local::<DomainRegistrarContract>(Arc::clone(&self.domains))?;
+        plan.provide_local::<ContributionRegistrarContract>(Arc::clone(&self.contributions))
     }
 }
 

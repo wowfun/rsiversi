@@ -274,18 +274,7 @@ impl PluginFactory for MemoryStoreFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let store: Arc<dyn SessionStore> = self.store.clone();
-        let supply = plan
-            .context()
-            .provide_local::<SessionStoreContract>(store)?;
-        plan.defer(
-            "withdraw Memory Agent Store",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionStoreContract>(store)
     }
 }
 

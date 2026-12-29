@@ -78,9 +78,7 @@ impl PluginFactory for Factory {
             tasks: TaskTracker::new(),
             execution: plan.context().runtime().execution().clone(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ApplicationRunContract>(runner.clone())?;
+        plan.provide_local::<ApplicationRunContract>(runner.clone())?;
         plan.defer(
             "drain installed executable attachment",
             Box::new(move || {
@@ -90,7 +88,6 @@ impl PluginFactory for Factory {
                         runner.stop.cancel();
                         runner.tasks.close();
                     }
-                    drop(supply);
                     runner.tasks.wait().await;
                     Ok(())
                 })

@@ -67,32 +67,8 @@ impl rsi_meta::PluginFactory for ApprovalBrokerFactory {
                 })
             }),
         )?;
-        let control = plan
-            .context()
-            .provide_local::<rsi_session_protocol::SessionApprovalControlContract>(
-                broker.clone(),
-            )?;
-        plan.defer(
-            "withdraw Session approval control",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(control);
-                    Ok(())
-                })
-            }),
-        )?;
-        let owner = plan
-            .context()
-            .provide_local::<ApprovalBrokerContract>(broker)?;
-        plan.defer(
-            "withdraw approval broker",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(owner);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<rsi_session_protocol::SessionApprovalControlContract>(broker.clone())?;
+        plan.provide_local::<ApprovalBrokerContract>(broker)
     }
 }
 

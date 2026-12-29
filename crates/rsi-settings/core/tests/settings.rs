@@ -68,18 +68,7 @@ impl PluginFactory for PausingProviderFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let provider: Arc<dyn SettingsProvider> = self.0.clone();
-        let supply = plan
-            .context()
-            .provide_local::<SettingsProviderContract>(provider)?;
-        plan.defer(
-            "withdraw pausing Settings provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SettingsProviderContract>(provider)
     }
 }
 
@@ -117,18 +106,7 @@ impl PluginFactory for PanickingProviderFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let provider: Arc<dyn SettingsProvider> = Arc::new(PanickingProvider);
-        let supply = plan
-            .context()
-            .provide_local::<SettingsProviderContract>(provider)?;
-        plan.defer(
-            "withdraw panicking Settings provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SettingsProviderContract>(provider)
     }
 }
 

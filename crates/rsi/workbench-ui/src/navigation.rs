@@ -902,9 +902,7 @@ impl PluginFactory for NavigationFeatureFactory {
                 filter: NavigationFilter::default(),
             })
             .await;
-        let supply = plan
-            .context()
-            .provide_local::<NavigationFeatureContract>(feature.clone())?;
+        plan.provide_local::<NavigationFeatureContract>(feature.clone())?;
         let background = feature.clone();
         feature
                 .work
@@ -935,7 +933,6 @@ impl PluginFactory for NavigationFeatureFactory {
             "drain navigation feature",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     feature.stop.cancel();
                     feature.work.close().await;
                     Ok(())

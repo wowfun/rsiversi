@@ -761,16 +761,7 @@ impl PluginFactory for SandboxLocalFactory {
             backend: selected.map(Arc::new),
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
         });
-        let supply = plan.context().provide_local::<SandboxContract>(sandbox)?;
-        plan.defer(
-            "withdraw local Sandbox service",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SandboxContract>(sandbox)
     }
 }
 

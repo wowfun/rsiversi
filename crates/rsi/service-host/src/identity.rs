@@ -58,18 +58,7 @@ impl PluginFactory for ServiceIdentityFactory {
         let endpoint = receiver
             .await
             .map_err(|_| MetaError::Activation("identity publication was lost".into()))??;
-        let endpoint = plan
-            .context()
-            .provide_local::<EndpointIdentityContract>(Arc::new(endpoint))?;
-        plan.defer(
-            "withdraw service identities",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(endpoint);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<EndpointIdentityContract>(Arc::new(endpoint))
     }
 }
 

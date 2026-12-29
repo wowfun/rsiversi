@@ -9,9 +9,7 @@ impl PluginFactory for Registrar {
         Ok(PreparedActivation::new(config.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<rsi_tools_protocol::ToolRegistrarContract>(Arc::clone(&self.0))?;
-        Ok(())
+        plan.provide_local::<rsi_tools_protocol::ToolRegistrarContract>(Arc::clone(&self.0))
     }
 }
 

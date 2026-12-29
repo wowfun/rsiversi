@@ -199,8 +199,7 @@ mod native {
                 arguments: self.arguments.clone(),
                 staging: staging.as_ref().clone(),
             });
-            plan.context()
-                .provide_local::<rsi_application::ProfileCatalogContract>(source.clone())?;
+            plan.provide_local::<rsi_application::ProfileCatalogContract>(source.clone())?;
             let child = ScopedProfile::start_subscribed(
                 &host,
                 plan.context(),
@@ -212,8 +211,8 @@ mod native {
             .map_err(|error| {
                 let diagnostic = diagnostics.take().unwrap_or_else(|| boot(error));
                 let failure = activation(&diagnostic);
-                *(self.diagnostic.lock())
-                    .expect("bootstrap diagnostic poisoned") = Some(diagnostic);
+                *(self.diagnostic.lock()).expect("bootstrap diagnostic poisoned") =
+                    Some(diagnostic);
                 failure
             })?;
             let child = Arc::new(child);
@@ -238,15 +237,12 @@ mod native {
                         boot("Application Profile did not publish an entry point")
                     });
                     let failure = activation(&diagnostic);
-                    *(self.diagnostic.lock())
-                        .expect("bootstrap diagnostic poisoned") = Some(diagnostic);
+                    *(self.diagnostic.lock()).expect("bootstrap diagnostic poisoned") =
+                        Some(diagnostic);
                     failure
                 })?;
-            plan.context()
-                .provide_local::<ApplicationRunContract>(entry)?;
-            plan.context()
-                .provide_local::<crate::NativeAddonControlContract>(staging.control.clone())?;
-            Ok(())
+            plan.provide_local::<ApplicationRunContract>(entry)?;
+            plan.provide_local::<crate::NativeAddonControlContract>(staging.control.clone())
         }
     }
 

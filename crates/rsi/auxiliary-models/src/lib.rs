@@ -53,14 +53,11 @@ impl PluginFactory for AuxiliaryModelsFactory {
             stop: stop.clone(),
             tasks: tasks.clone(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ModelSupportContract>(service)?;
+        plan.provide_local::<ModelSupportContract>(service)?;
         plan.defer(
             "drain auxiliary model calls",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     stop.cancel();
                     tasks.close();
                     tasks.wait().await;

@@ -204,19 +204,7 @@ impl PluginFactory for ApprovalFactory {
         });
         let approval: Arc<dyn Approval> = service.clone();
         let answerers: Arc<dyn ApprovalAnswerers> = service;
-        let approval_supply = plan.context().provide_local::<ApprovalContract>(approval)?;
-        let answerer_supply = plan
-            .context()
-            .provide_local::<ApprovalAnswerersContract>(answerers)?;
-        plan.defer(
-            "withdraw Approval services",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(answerer_supply);
-                    drop(approval_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ApprovalContract>(approval)?;
+        plan.provide_local::<ApprovalAnswerersContract>(answerers)
     }
 }

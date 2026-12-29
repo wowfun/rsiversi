@@ -70,15 +70,11 @@ impl PluginFactory for Capabilities {
         Ok(PreparedActivation::new(config.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<rsi_credentials_protocol::CredentialsResolveContract>(Arc::new(
-                Credentials::default(),
-            ))?;
-        plan.context()
-            .provide_local::<rsi_sandbox::SandboxContract>(Arc::new(TestSandbox))?;
-        plan.context()
-            .provide_local::<rsi_process::DuplexProcessContract>(Arc::new(NoProcess))?;
-        Ok(())
+        plan.provide_local::<rsi_credentials_protocol::CredentialsResolveContract>(Arc::new(
+            Credentials::default(),
+        ))?;
+        plan.provide_local::<rsi_sandbox::SandboxContract>(Arc::new(TestSandbox))?;
+        plan.provide_local::<rsi_process::DuplexProcessContract>(Arc::new(NoProcess))
     }
 }
 async fn activate(

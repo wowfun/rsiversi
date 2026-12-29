@@ -1196,18 +1196,7 @@ mod tests {
             Ok(rsi_meta::PreparedActivation::new(value.clone()))
         }
         async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-            let supply = plan
-                .context()
-                .provide_local::<SettingsAccessContract>(Arc::new(self.clone()))?;
-            plan.defer(
-                "withdraw test settings",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(supply);
-                        Ok(())
-                    })
-                }),
-            )
+            plan.provide_local::<SettingsAccessContract>(Arc::new(self.clone()))
         }
     }
     #[async_trait::async_trait]

@@ -1715,9 +1715,7 @@ impl PluginFactory for TestCompositionFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<AgentCompositionContract>(composition())?;
-        Ok(())
+        plan.provide_local::<AgentCompositionContract>(composition())
     }
 }
 

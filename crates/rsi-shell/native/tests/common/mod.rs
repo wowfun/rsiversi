@@ -41,18 +41,7 @@ impl PluginFactory for RegistrarSupplyFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ToolRegistrarContract>(Arc::clone(&self.registrar))?;
-        plan.defer(
-            "withdraw test Tool registrar",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ToolRegistrarContract>(Arc::clone(&self.registrar))
     }
 }
 

@@ -199,8 +199,8 @@ impl PluginFactory for BuildFactory {
             "stop and join native builds",
             Box::new(move || {
                 Box::pin(async move {
-                    *(cleanup.closed.lock())
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                    *(cleanup.closed.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        true;
                     cleanup.stop.cancel();
                     cleanup.tasks.close();
                     cleanup.tasks.wait().await;
@@ -208,8 +208,7 @@ impl PluginFactory for BuildFactory {
                 })
             }),
         )?;
-        plan.context().provide_local::<BuildContract>(service)?;
-        Ok(())
+        plan.provide_local::<BuildContract>(service)
     }
 }
 #[derive(Debug)]

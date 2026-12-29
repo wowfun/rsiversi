@@ -74,18 +74,7 @@ impl PluginFactory for FilesUiTargetFactory {
                 })
             }),
         )?;
-        let supply = plan
-            .context()
-            .provide_local::<FilesBrowserContract>(browser)?;
-        plan.defer(
-            "withdraw Files browser",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<FilesBrowserContract>(browser)
     }
 }
 

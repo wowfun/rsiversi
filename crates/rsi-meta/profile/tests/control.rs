@@ -96,9 +96,7 @@ impl PluginFactory for SupplyFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let counter = Arc::new(AtomicUsize::new(0));
-        let supply = plan
-            .context()
-            .provide_local::<ProbeContract>(counter.clone())?;
+        plan.provide_local::<ProbeContract>(counter.clone())?;
         if plan.config().get("all_lanes").and_then(Value::as_bool) == Some(true) {
             plan.context().on_emit::<ProbeEvent, _>(
                 Arc::new(CountEvent(counter)),
@@ -111,15 +109,7 @@ impl PluginFactory for SupplyFactory {
                 Arc::new(Echo),
             )?;
         }
-        plan.defer(
-            "withdraw test Probe service",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        Ok(())
     }
 }
 

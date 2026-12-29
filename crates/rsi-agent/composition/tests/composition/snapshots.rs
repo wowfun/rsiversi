@@ -27,11 +27,9 @@ impl PluginFactory for LocalApplication {
         Ok(PreparedActivation::new(config.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<rsi_agent_composition::ApplicationPresetSourceContract>(Arc::new(
-                self.clone(),
-            ))?;
-        Ok(())
+        plan.provide_local::<rsi_agent_composition::ApplicationPresetSourceContract>(Arc::new(
+            self.clone(),
+        ))
     }
 }
 
@@ -224,11 +222,7 @@ impl PluginFactory for SourceProvider {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<rsi_agent_composition::AgentCompositionSourceContract>(
-                self.0.clone(),
-            )?;
-        Ok(())
+        plan.provide_local::<rsi_agent_composition::AgentCompositionSourceContract>(self.0.clone())
     }
 }
 

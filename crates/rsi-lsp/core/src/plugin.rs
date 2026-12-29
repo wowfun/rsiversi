@@ -36,16 +36,11 @@ impl PluginFactory for LanguageFactory {
             plan.context().runtime().execution().clone(),
         )
         .map_err(meta)?;
-        let supply = plan
-            .context()
-            .provide_local::<LanguageContract>(Arc::clone(&service))?;
+        plan.provide_local::<LanguageContract>(Arc::clone(&service))?;
         plan.defer(
             "retire language servers and drain queries",
             Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    service.close().await.map_err(|e| e.to_string())
-                })
+                Box::pin(async move { service.close().await.map_err(|e| e.to_string()) })
             }),
         )
     }

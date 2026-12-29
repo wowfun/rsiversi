@@ -38,18 +38,7 @@ impl rsi_meta::PluginFactory for TestBackend {
         Ok(rsi_meta::PreparedActivation::new(Value::Null))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<MediaBackendContract>(self.0.clone())?;
-        plan.defer(
-            "remove test backend",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<MediaBackendContract>(self.0.clone())
     }
 }
 

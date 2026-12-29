@@ -775,14 +775,11 @@ impl PluginFactory for GoalControllerFactory {
         let continuations = plan.local::<SessionContinuationsContract>()?;
         let turns = plan.local::<TurnServiceContract>()?;
         let service = Arc::new(GoalService::default());
-        let supply = plan
-            .context()
-            .provide_local::<GoalControllerContract>(service.clone())?;
+        plan.provide_local::<GoalControllerContract>(service.clone())?;
         plan.defer(
             "stop Goal controllers",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     let result = service.stop().await.map_err(|error| error.to_string());
                     drop((continuations, turns));
                     result

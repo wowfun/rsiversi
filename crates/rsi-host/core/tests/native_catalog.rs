@@ -69,9 +69,7 @@ impl PluginFactory for Consumer {
         )
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<Echo>(Arc::new(plan.inject("echo").unwrap().clone()))?;
-        Ok(())
+        plan.provide_local::<Echo>(Arc::new(plan.inject("echo").unwrap().clone()))
     }
 }
 

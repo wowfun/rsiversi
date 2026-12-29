@@ -102,9 +102,7 @@ impl PluginFactory for Source {
         Ok(PreparedActivation::new(desired.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<DeepSeekFieldSourceContract>(Arc::new(Source(self.0.clone())))?;
-        Ok(())
+        plan.provide_local::<DeepSeekFieldSourceContract>(Arc::new(Source(self.0.clone())))
     }
 }
 

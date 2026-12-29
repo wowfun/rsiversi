@@ -35,20 +35,8 @@ impl PluginFactory for SourceFactory {
             execution: plan.local::<ExecutionResolverContract>()?,
             lease: Mutex::default(),
         });
-        let supplies = [
-            plan.context().provide_local::<SessionContract>(sessions)?,
-            plan.context()
-                .provide_local::<SessionSourceContract>(source)?,
-        ];
-        plan.defer(
-            "withdraw bound Session source",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supplies);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionContract>(sessions)?;
+        plan.provide_local::<SessionSourceContract>(source)
     }
 }
 #[derive(Debug)]

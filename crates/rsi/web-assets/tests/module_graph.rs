@@ -1272,18 +1272,7 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
             Ok(rsi_meta::PreparedActivation::new(ConfigValue::Null))
         }
         async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-            let supply = plan
-                .context()
-                .provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))?;
-            plan.defer(
-                "drop pool",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(supply);
-                        Ok(())
-                    })
-                }),
-            )
+            plan.provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))
         }
     }
 
@@ -1740,18 +1729,7 @@ async fn hardlinked_public_and_document_assets_reuse_resident_and_deferred_stamp
             Ok(rsi_meta::PreparedActivation::new(ConfigValue::Null))
         }
         async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-            let supply = plan
-                .context()
-                .provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))?;
-            plan.defer(
-                "drop pool",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(supply);
-                        Ok(())
-                    })
-                }),
-            )
+            plan.provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))
         }
     }
 

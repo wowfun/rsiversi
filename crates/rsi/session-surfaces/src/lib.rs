@@ -515,19 +515,14 @@ impl PluginFactory for SessionSurfacesFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let owner = Arc::new(SessionSurfaces::default());
-        let surfaces_supply = plan
-            .context()
-            .provide_local::<SessionSurfacesContract>(owner.clone())?;
+        plan.provide_local::<SessionSurfacesContract>(owner.clone())?;
         let cleanup_trait: Arc<dyn SessionRetirementCleanup> = owner.clone();
-        let cleanup_supply = plan
-            .context()
-            .provide_local::<SessionRetirementCleanupContract>(cleanup_trait)?;
+        plan.provide_local::<SessionRetirementCleanupContract>(cleanup_trait)?;
         plan.defer(
             "retire Session surfaces and release ByteBudget",
             Box::new(move || {
                 Box::pin(async move {
                     owner.close();
-                    drop((cleanup_supply, surfaces_supply));
                     Ok(())
                 })
             }),

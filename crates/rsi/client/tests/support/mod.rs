@@ -439,18 +439,7 @@ impl PluginFactory for Service {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<SessionContract>(Arc::new(Self(self.0.clone())))?;
-        plan.defer(
-            "withdraw domain",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionContract>(Arc::new(Self(self.0.clone())))
     }
 }
 
@@ -525,16 +514,13 @@ impl PluginFactory for Renderer {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ObservationSinkContract>(self.0.clone())?;
+        plan.provide_local::<ObservationSinkContract>(self.0.clone())?;
         let sink = self.0.clone();
         plan.defer(
             "withdraw sink",
             Box::new(move || {
                 Box::pin(async move {
                     sink.projections.lock().unwrap().take();
-                    drop(supply);
                     Ok(())
                 })
             }),

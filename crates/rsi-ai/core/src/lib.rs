@@ -573,33 +573,9 @@ impl PluginFactory for LanguageRouterFactory {
         let models: Arc<dyn rsi_ai_protocol::LanguageModels> = router.clone();
         let calls: Arc<dyn LanguageCall> = router.clone();
         let registrar: Arc<dyn LanguageRegistrar> = router;
-        let call_supply = plan
-            .context()
-            .provide_local::<LanguageCallContract>(calls)?;
-        let registrar_supply = match plan
-            .context()
-            .provide_local::<LanguageRegistrarContract>(registrar)
-        {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(call_supply);
-                return Err(error);
-            }
-        };
-        let models_supply = plan
-            .context()
-            .provide_local::<rsi_ai_protocol::LanguageModelsContract>(models)?;
-        plan.defer(
-            "withdraw Language router",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(models_supply);
-                    drop(registrar_supply);
-                    drop(call_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<LanguageCallContract>(calls)?;
+        plan.provide_local::<LanguageRegistrarContract>(registrar)?;
+        plan.provide_local::<rsi_ai_protocol::LanguageModelsContract>(models)
     }
 }
 

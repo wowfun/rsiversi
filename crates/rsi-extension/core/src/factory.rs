@@ -226,8 +226,6 @@ impl ExtensionFactory {
         .map_err(meta)?;
         verify_handshake_reply(&hello).map_err(meta)?;
         connection.start_watchdog();
-        plan.context()
-            .provide_local::<ExtensionContract>(connection)?;
-        Ok(())
+        plan.provide_local::<ExtensionContract>(connection)
     }
 }

@@ -72,15 +72,12 @@ impl PluginFactory for TreeTargetFactory {
             service: plan.local::<SessionContract>()?,
             stop: CancellationToken::new(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<TreeReaderContract>(reader.clone())?;
+        plan.provide_local::<TreeReaderContract>(reader.clone())?;
         plan.defer(
             "withdraw finite Agent tree reader",
             Box::new(move || {
                 Box::pin(async move {
                     reader.stop.cancel();
-                    drop(supply);
                     Ok(())
                 })
             }),

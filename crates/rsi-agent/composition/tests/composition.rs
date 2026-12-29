@@ -62,18 +62,7 @@ impl PluginFactory for LabelFactory {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<GenerationLabel>(Arc::new(17))?;
-        plan.defer(
-            "withdraw fixture label",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<GenerationLabel>(Arc::new(17))
     }
 }
 

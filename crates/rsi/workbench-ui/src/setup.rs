@@ -714,14 +714,11 @@ impl PluginFactory for SetupFeatureFactory {
             work: Work::new(plan.context().runtime().execution().clone()),
         });
         let _initial = feature.command(SetupCommand::Refresh).await;
-        let supply = plan
-            .context()
-            .provide_local::<SetupFeatureContract>(feature.clone())?;
+        plan.provide_local::<SetupFeatureContract>(feature.clone())?;
         plan.defer(
             "drain setup feature",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     feature.work.close().await;
                     Ok(())
                 })

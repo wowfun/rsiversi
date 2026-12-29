@@ -226,18 +226,7 @@ impl PluginFactory for ModelsClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = ModelsClient::new(plan.local::<ApiClientContract>()?);
-        let supply = plan
-            .context()
-            .provide_local::<LanguageModelsContract>(Arc::new(client))?;
-        plan.defer(
-            "withdraw Models client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<LanguageModelsContract>(Arc::new(client))
     }
 }
 

@@ -32,19 +32,8 @@ impl PluginFactory for Parent {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let counter = plan.context().provide_local::<Counter>(self.0.clone())?;
-        let label = plan
-            .context()
-            .provide_local::<Label>(Arc::new("parent".into()))?;
-        plan.defer(
-            "withdraw parent",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((counter, label));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<Counter>(self.0.clone())?;
+        plan.provide_local::<Label>(Arc::new("parent".into()))
     }
 }
 #[derive(Debug)]
@@ -80,16 +69,7 @@ impl PluginFactory for Leaf {
                 })
             }),
         )?;
-        let label = plan.context().provide_local::<Label>(Arc::new(label))?;
-        plan.defer(
-            "withdraw child label",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(label);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<Label>(Arc::new(label))
     }
 }
 fn host(label: &str) -> rsi_host::Host {

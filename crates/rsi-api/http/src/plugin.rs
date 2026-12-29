@@ -274,22 +274,11 @@ async fn activate(mut plan: ActivationPlan, options: ActivateOptions<'_>) -> rsi
             })
         }),
     )?;
-    let supply = plan
-        .context()
-        .provide_local::<HttpListenerContract>(Arc::new(Listener {
-            address,
-            diagnostics,
-            stopped,
-        }))?;
-    plan.defer(
-        "withdraw HTTP listener",
-        Box::new(move || {
-            Box::pin(async move {
-                drop(supply);
-                Ok(())
-            })
-        }),
-    )
+    plan.provide_local::<HttpListenerContract>(Arc::new(Listener {
+        address,
+        diagnostics,
+        stopped,
+    }))
 }
 
 /// Loopback Web listener with socket-derived origin and explicit launch exchange.

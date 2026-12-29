@@ -152,17 +152,6 @@ impl PluginFactory for CommandsFactory {
                 inner: Mutex::new(Inner::default()),
             }),
         });
-        let supply = plan
-            .context()
-            .provide_local::<CommandRuntimeContract>(commands)?;
-        plan.defer(
-            "withdraw Commands registry",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<CommandRuntimeContract>(commands)
     }
 }

@@ -693,18 +693,7 @@ async fn ordinary_plugin_activates_and_supplies_default_runtime_context() {
             Ok(PreparedActivation::new(value.clone()))
         }
         async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-            let lease = plan
-                .context()
-                .provide_local::<AgentPromptScopeContract>(self.0.clone())?;
-            plan.defer(
-                "scope supply",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(lease);
-                        Ok(())
-                    })
-                }),
-            )
+            plan.provide_local::<AgentPromptScopeContract>(self.0.clone())
         }
     }
     let runtime = Runtime::default();

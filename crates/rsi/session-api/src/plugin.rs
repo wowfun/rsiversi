@@ -49,17 +49,6 @@ impl PluginFactory for SessionClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = SessionClient::new(plan.local::<ApiClientContract>()?);
-        let supply = plan
-            .context()
-            .provide_local::<SessionContract>(Arc::new(client))?;
-        plan.defer(
-            "withdraw Session client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionContract>(Arc::new(client))
     }
 }

@@ -1277,18 +1277,7 @@ impl PluginFactory for SqliteStoreFactory {
             store.inner.blanks.flush_prunes().await;
         }
         let store: Arc<dyn SessionStore> = Arc::new(store);
-        let supply = plan
-            .context()
-            .provide_local::<SessionStoreContract>(store)?;
-        plan.defer(
-            "withdraw SQLite Agent Store",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionStoreContract>(store)
     }
 }
 

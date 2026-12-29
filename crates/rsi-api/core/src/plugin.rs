@@ -31,21 +31,7 @@ impl PluginFactory for ApiFactory {
                 })
             }),
         )?;
-        let registrar = plan
-            .context()
-            .provide_local::<ApiRegistrarContract>(registry.clone())?;
-        let dispatch = plan
-            .context()
-            .provide_local::<ApiDispatchContract>(registry)?;
-        plan.defer(
-            "withdraw API registry",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(dispatch);
-                    drop(registrar);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ApiRegistrarContract>(registry.clone())?;
+        plan.provide_local::<ApiDispatchContract>(registry)
     }
 }

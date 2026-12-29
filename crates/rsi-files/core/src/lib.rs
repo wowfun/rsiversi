@@ -38,15 +38,6 @@ impl PluginFactory for FilesFactory {
                 })
             }),
         )?;
-        let supply = plan.context().provide_local::<FilesContract>(service)?;
-        plan.defer(
-            "withdraw Files",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<FilesContract>(service)
     }
 }

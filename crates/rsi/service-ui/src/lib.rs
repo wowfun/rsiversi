@@ -89,15 +89,12 @@ impl PluginFactory for TargetFactory {
             published: std::sync::Mutex::new(None),
             stop: CancellationToken::new(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ReaderContract>(reader.clone())?;
+        plan.provide_local::<ReaderContract>(reader.clone())?;
         plan.defer(
             "release service UI observation",
             Box::new(move || {
                 Box::pin(async move {
                     reader.stop.cancel();
-                    drop(supply);
                     *reader.state.lock().await = State::Initial;
                     reader
                         .published

@@ -137,31 +137,16 @@ impl PluginFactory for ConnectionFactory {
             }),
         )?;
         exports.map_err(|error| self.diagnosed(error))?;
-        let context = plan.context();
-        let supplies = vec![
-            context.provide_local::<rsi_api_protocol::ApiClientContract>(api)?,
-            context.provide_local::<rsi_acp_protocol::service::ExternalConversationsContract>(
-                external,
-            )?,
-            context.provide_local::<rsi_session_protocol::SessionContract>(session)?,
-            context.provide_local::<rsi_session_files::SessionFilesContract>(files)?,
-            context.provide_local::<rsi_settings_protocol::SettingsAccessContract>(settings)?,
-            context
-                .provide_local::<rsi_workspace_protocol::WorkspaceRegistryContract>(workspace)?,
-            context.provide_local::<rsi_ai_protocol::LanguageModelsContract>(models)?,
-            context.provide_local::<rsi_spill::SpillReaderContract>(output)?,
-            context.provide_local::<rsi_media_protocol::MediaContract>(media)?,
-            context.provide_local::<rsi_client::ConnectionLifetimeContract>(Arc::new(lifetime))?,
-        ];
-        plan.defer(
-            "withdraw application connection capabilities",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supplies);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<rsi_api_protocol::ApiClientContract>(api)?;
+        plan.provide_local::<rsi_acp_protocol::service::ExternalConversationsContract>(external)?;
+        plan.provide_local::<rsi_session_protocol::SessionContract>(session)?;
+        plan.provide_local::<rsi_session_files::SessionFilesContract>(files)?;
+        plan.provide_local::<rsi_settings_protocol::SettingsAccessContract>(settings)?;
+        plan.provide_local::<rsi_workspace_protocol::WorkspaceRegistryContract>(workspace)?;
+        plan.provide_local::<rsi_ai_protocol::LanguageModelsContract>(models)?;
+        plan.provide_local::<rsi_spill::SpillReaderContract>(output)?;
+        plan.provide_local::<rsi_media_protocol::MediaContract>(media)?;
+        plan.provide_local::<rsi_client::ConnectionLifetimeContract>(Arc::new(lifetime))
     }
 }
 

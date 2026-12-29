@@ -426,21 +426,8 @@ impl PluginFactory for ServeFactory {
 }
 
 fn publish_runner(plan: &ActivationPlan, runner: Arc<Runner>) -> rsi_meta::Result<()> {
-    let observation = plan
-        .context()
-        .provide_local::<HttpListenerContract>(runner.listener.clone())?;
-    plan.defer(
-        "withdraw Serve listener observation",
-        Box::new(move || {
-            Box::pin(async move {
-                drop(observation);
-                Ok(())
-            })
-        }),
-    )?;
-    let supply = plan
-        .context()
-        .provide_local::<ApplicationRunContract>(runner.clone())?;
+    plan.provide_local::<HttpListenerContract>(runner.listener.clone())?;
+    plan.provide_local::<ApplicationRunContract>(runner.clone())?;
     plan.defer(
         "withdraw Serve application",
         Box::new(move || {
@@ -450,7 +437,6 @@ fn publish_runner(plan: &ActivationPlan, runner: Arc<Runner>) -> rsi_meta::Resul
                     runner.stop.cancel();
                     runner.tasks.close();
                 }
-                drop(supply);
                 runner.tasks.wait().await;
                 Ok(())
             })

@@ -102,18 +102,7 @@ impl PluginFactory for SourceFactory {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<WorkspaceContextContract>(self.0.clone())?;
-        plan.defer(
-            "withdraw source",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<WorkspaceContextContract>(self.0.clone())
     }
 }
 

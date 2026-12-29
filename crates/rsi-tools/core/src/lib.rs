@@ -951,18 +951,10 @@ impl PluginFactory for ToolsFactory {
         let provider: Arc<dyn ToolCatalogProvider> = Arc::new(Provider {
             state: Arc::clone(&state),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ToolCatalogProviderContract>(provider)?;
+        plan.provide_local::<ToolCatalogProviderContract>(provider)?;
         plan.defer(
             "withdraw Tool catalog provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    let result = shutdown(state).await;
-                    drop(supply);
-                    result
-                })
-            }),
+            Box::new(move || Box::pin(async move { shutdown(state).await })),
         )
     }
 }

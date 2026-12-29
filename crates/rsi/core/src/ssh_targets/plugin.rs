@@ -100,12 +100,11 @@ impl PluginFactory for Factory {
             owner.clone(),
         )
         .map_err(|_| unavailable())?;
-        let supply = plan.context().provide_local::<Contract>(owner.clone())?;
+        plan.provide_local::<Contract>(owner.clone())?;
         plan.defer(
             "drain SSH targets",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     owner.close().await;
                     for registration in registrations {
                         registration.close().await;

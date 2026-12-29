@@ -650,19 +650,13 @@ impl PluginFactory for PtyFactory {
             snapshots: Arc::new(Semaphore::new(SNAPSHOT_BYTES)),
             queues: Arc::new(Semaphore::new(QUEUE_BYTES)),
         });
-        let supply = plan
-            .context()
-            .provide_local::<PtyProviderContract>(Arc::new(Provider {
-                shared: shared.clone(),
-            }))?;
+        plan.provide_local::<PtyProviderContract>(Arc::new(Provider {
+            shared: shared.clone(),
+        }))?;
         plan.defer(
             "retire live terminal scopes",
             Box::new(move || {
-                Box::pin(async move {
-                    let result = shared.retire().await.map_err(|e| e.to_string());
-                    drop(supply);
-                    result
-                })
+                Box::pin(async move { shared.retire().await.map_err(|e| e.to_string()) })
             }),
         )
     }

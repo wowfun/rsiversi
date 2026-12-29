@@ -43,12 +43,8 @@ impl PluginFactory for DeviceAuthFactory {
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?,
         );
-        let authentication = plan
-            .context()
-            .provide_local::<DeviceAuthenticationContract>(registry.clone())?;
-        let administration = plan
-            .context()
-            .provide_local::<DeviceAdministrationContract>(registry.clone())?;
+        plan.provide_local::<DeviceAuthenticationContract>(registry.clone())?;
+        plan.provide_local::<DeviceAdministrationContract>(registry.clone())?;
         let cleanup = registry;
         plan.defer(
             "revoke authentication generation",
@@ -59,15 +55,6 @@ impl PluginFactory for DeviceAuthFactory {
                 })
             }),
         )?;
-        plan.defer(
-            "withdraw device capabilities",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(administration);
-                    drop(authentication);
-                    Ok(())
-                })
-            }),
-        )
+        Ok(())
     }
 }

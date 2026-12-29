@@ -78,7 +78,7 @@ impl PluginFactory for Factory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         if plan.config()["provider"] == true {
             let counter = Arc::new(AtomicUsize::new(0));
-            plan.context().provide_local::<Counter>(counter.clone())?;
+            plan.provide_local::<Counter>(counter.clone())?;
             plan.context().on_emit::<Increment, _>(
                 Arc::new(IncrementCounter(counter.clone())),
                 LocalEventOptions::default(),

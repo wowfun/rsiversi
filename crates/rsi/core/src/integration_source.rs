@@ -170,8 +170,7 @@ pub(crate) fn capture(
             .private
             .set(Arc::downgrade(&private))
             .expect("private source initialized once");
-        plan.context()
-            .provide_local::<crate::acp_inputs::InputsContract>(private.clone())?;
+        plan.provide_local::<crate::acp_inputs::InputsContract>(private.clone())?;
         plan.defer(
             "retire private ACP inputs",
             Box::new(move || {
@@ -199,21 +198,10 @@ impl rsi_meta::PluginFactory for SourceFactory {
         Ok(requirements(rsi_meta::PreparedActivation::unchanged()))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<rsi_agent_composition::AgentCompositionSourceContract>(capture(
-                &plan,
-                self.0.clone(),
-                &self.1,
-            )?)?;
-        plan.defer(
-            "withdraw linked Agent composition source",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<rsi_agent_composition::AgentCompositionSourceContract>(capture(
+            &plan,
+            self.0.clone(),
+            &self.1,
+        )?)
     }
 }

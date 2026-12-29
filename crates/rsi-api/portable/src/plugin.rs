@@ -83,9 +83,7 @@ impl PluginFactory for PortableApiClientFactory {
                 .await
                 .map_err(activation)?,
         );
-        let supply = plan
-            .context()
-            .provide_local::<ApiClientContract>(client.clone())?;
+        plan.provide_local::<ApiClientContract>(client.clone())?;
         let weak = Arc::downgrade(&client);
         let (watcher_guard, watcher) = watch_retirement(&plan, move || {
             if let Some(client) = weak.upgrade() {
@@ -96,7 +94,6 @@ impl PluginFactory for PortableApiClientFactory {
             "close Portable API client",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     drop(watcher_guard);
                     client.close().await;
                     watcher.await.map_err(|error| error.to_string())?;
@@ -135,18 +132,7 @@ impl PluginFactory for PortableApiExportFactory {
             &config.operations,
         )?;
         if config.publish_local {
-            let local = plan
-                .context()
-                .provide_local::<ApiExportContract>(Arc::new(capability))?;
-            plan.defer(
-                "withdraw Portable API grant",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(local);
-                        Ok(())
-                    })
-                }),
-            )?;
+            plan.provide_local::<ApiExportContract>(Arc::new(capability))?;
         }
         Ok(())
     }
@@ -180,7 +166,7 @@ pub fn export_api(
         )
         .map_err(activation)?,
     );
-    let (supply, capability) = plan.context().provide_and_capture(
+    let (_, capability) = plan.context().provide_and_capture(
         key,
         portable::CONTRACT,
         ContractVersion(portable::VERSION),
@@ -199,7 +185,6 @@ pub fn export_api(
                 drop(watcher_guard);
                 export.close().await;
                 watcher.await.map_err(|error| error.to_string())?;
-                drop(supply);
                 Ok(())
             })
         }),

@@ -157,6 +157,10 @@ Each host generation pins its resolved `Arc<PackageLease>` set and `ExtensionCon
 5. `unresolved_operations`
 6. `pending_view_releases` (bounded to `<= 256`)
 
+If publishing any Local service or registering the retirement callback fails,
+activation drains the started generation before returning the error. An
+already occupied optional slot keeps its existing provider.
+
 Entering `Draining` atomically sets `desired_active = false` inside the state
 lock before checking counters. It fences new captures, withdraws pending
 approvals and closes observations and WebSockets so they can release their

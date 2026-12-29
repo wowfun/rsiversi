@@ -69,8 +69,6 @@ impl PluginFactory for LocalSettingsPolicy {
         crate::prepare(config)
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<SettingsMutationPolicyContract>(Arc::new(Self))?;
-        Ok(())
+        plan.provide_local::<SettingsMutationPolicyContract>(Arc::new(Self))
     }
 }

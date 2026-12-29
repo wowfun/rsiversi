@@ -112,18 +112,7 @@ impl PluginFactory for SessionFactory {
         service.plugin_context = Some(plan.context().clone());
         service.browser_slot = Some(self.browser_slot);
         let service = Arc::new(service);
-        let context = plan.context();
-        let frozen_supply = context
-            .provide_local::<rsi_session_protocol::FrozenSessionOwnerContract>(service.clone())?;
-        plan.defer(
-            "withdraw frozen Session owner",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(frozen_supply);
-                    Ok(())
-                })
-            }),
-        )?;
+        plan.provide_local::<rsi_session_protocol::FrozenSessionOwnerContract>(service.clone())?;
         let cleanup = service.clone();
         plan.defer(
             "stop Session drafts",
@@ -131,29 +120,13 @@ impl PluginFactory for SessionFactory {
                 Box::pin(async move { cleanup.stop().await.map_err(|error| error.to_string()) })
             }),
         )?;
-        let supply = context.provide_local::<SessionContract>(service.clone())?;
-        let ingress = context.provide_local::<SessionIngressContract>(service.clone())?;
-        let turn_ingress = context.provide_local::<SessionTurnIngressContract>(service.clone())?;
-        let reads = context.provide_local::<SessionReadContract>(service.clone())?;
-        let environment = context
-            .provide_local::<rsi_agent_turn_protocol::WorkspaceEnvironmentContract>(
-                service.clone(),
-            )?;
-        let drafts =
-            context.provide_local::<rsi_session_protocol::SessionDraftControlContract>(service)?;
-        plan.defer(
-            "withdraw Session",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    drop(ingress);
-                    drop(turn_ingress);
-                    drop(reads);
-                    drop(drafts);
-                    drop(environment);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionContract>(service.clone())?;
+        plan.provide_local::<SessionIngressContract>(service.clone())?;
+        plan.provide_local::<SessionTurnIngressContract>(service.clone())?;
+        plan.provide_local::<SessionReadContract>(service.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::WorkspaceEnvironmentContract>(
+            service.clone(),
+        )?;
+        plan.provide_local::<rsi_session_protocol::SessionDraftControlContract>(service)
     }
 }

@@ -76,21 +76,7 @@ impl PluginFactory for MemoryCredentialsFactory {
         });
         let resolve: Arc<dyn CredentialsResolve> = service.clone();
         let admin: Arc<dyn CredentialsAdmin> = service;
-        let resolve_supply = plan
-            .context()
-            .provide_local::<CredentialsResolveContract>(resolve)?;
-        let admin_supply = plan
-            .context()
-            .provide_local::<CredentialsAdminContract>(admin)?;
-        plan.defer(
-            "withdraw memory credential services",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(admin_supply);
-                    drop(resolve_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<CredentialsResolveContract>(resolve)?;
+        plan.provide_local::<CredentialsAdminContract>(admin)
     }
 }

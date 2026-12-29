@@ -553,17 +553,12 @@ impl PluginFactory for ConfigurationAccessFactory {
             )
             .map_err(|error| MetaError::Activation(error.to_string()))?,
         );
-        let supplies = vec![
-            plan.context()
-                .provide_local::<ConfigurationAccessContract>(owner.clone())?,
-            plan.context()
-                .provide_local::<SettingsMutationPolicyContract>(owner.clone())?,
-        ];
+        plan.provide_local::<ConfigurationAccessContract>(owner.clone())?;
+        plan.provide_local::<SettingsMutationPolicyContract>(owner.clone())?;
         plan.defer(
             "drain configuration authority",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supplies);
                     // Configuration leases may belong to other endpoint generations.
                     let closing = owner.close();
                     let endpoints = futures_util::future::join_all(

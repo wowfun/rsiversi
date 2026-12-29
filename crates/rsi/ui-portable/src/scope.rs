@@ -60,16 +60,7 @@ impl PluginFactory for Factory {
                 stop: self.stop.clone(),
             },
         });
-        let supply = plan.context().provide_local::<BoundContract>(bound)?;
-        plan.defer(
-            "withdraw bound UI caller",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<BoundContract>(bound)
     }
 }
 #[derive(Debug)]

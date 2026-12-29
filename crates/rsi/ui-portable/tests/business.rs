@@ -69,25 +69,14 @@ impl PluginFactory for Grant {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<UiBusinessApiContract>(Arc::new(UiBusinessApi {
-                scope: ExportScope {
-                    kind: "fixture".into(),
-                    key: "semantic-key".into(),
-                },
-                client: self.0.clone(),
-                operations: vec![operation().key()].into(),
-            }))?;
-        plan.defer(
-            "business facet",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<UiBusinessApiContract>(Arc::new(UiBusinessApi {
+            scope: ExportScope {
+                kind: "fixture".into(),
+                key: "semantic-key".into(),
+            },
+            client: self.0.clone(),
+            operations: vec![operation().key()].into(),
+        }))
     }
 }
 #[derive(Debug)]
@@ -161,21 +150,13 @@ impl PluginFactory for Provider {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan.context().provide(
+        plan.context().provide(
             "fixture.ui",
             portable::CONTRACT,
             ContractVersion(1),
             self.0.clone(),
         )?;
-        plan.defer(
-            "UI provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        Ok(())
     }
 }
 async fn apply(context: &Context, id: &str, factory: impl PluginFactory, config: ConfigValue) {

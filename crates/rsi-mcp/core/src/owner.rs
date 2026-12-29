@@ -530,9 +530,8 @@ impl PluginFactory for McpFactory {
         owner
             .applied_revision
             .store(initial.revision, Ordering::Release);
-        plan.context().provide_local::<McpContract>(service)?;
-        plan.context()
-            .provide_local::<McpOwnerContract>(owner.clone())?;
+        plan.provide_local::<McpContract>(service)?;
+        plan.provide_local::<McpOwnerContract>(owner.clone())?;
         if enabled {
             let active = owner.clone();
             owner.tasks.spawn(async move {

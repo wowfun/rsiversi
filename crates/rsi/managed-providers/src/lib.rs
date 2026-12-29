@@ -536,14 +536,11 @@ impl PluginFactory for ManagedProvidersFactory {
             owner.clone(),
         )
         .map_err(activation)?;
-        let supply = plan
-            .context()
-            .provide_local::<ManagedProvidersContract>(owner)?;
+        plan.provide_local::<ManagedProvidersContract>(owner)?;
         plan.defer(
             "close managed provider API",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     futures_util::future::join_all(
                         registrations
                             .into_iter()

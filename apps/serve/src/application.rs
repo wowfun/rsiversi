@@ -193,12 +193,10 @@ impl PluginFactory for Factory {
                 })
             }),
         )?;
-        plan.context()
-            .provide_local::<ApplicationContract>(Arc::new(Application {
-                source: config.source,
-                upstream,
-            }))?;
-        Ok(())
+        plan.provide_local::<ApplicationContract>(Arc::new(Application {
+            source: config.source,
+            upstream,
+        }))
     }
 }
 

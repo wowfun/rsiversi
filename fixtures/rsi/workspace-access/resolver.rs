@@ -56,17 +56,6 @@ impl rsi_meta::PluginFactory for Factory {
         Ok(rsi_meta::PreparedActivation::new(serde_json::Value::Null))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ExecutionResolverContract>(self.0.clone())?;
-        plan.defer(
-            "withdraw fixture resolver",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ExecutionResolverContract>(self.0.clone())
     }
 }

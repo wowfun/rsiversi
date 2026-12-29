@@ -63,18 +63,7 @@ impl PluginFactory for Factory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let service: Arc<dyn ExecutionObserver> = Arc::new(Observe(self.0.clone()));
-        let supply = plan
-            .context()
-            .provide_local::<ExecutionObserverContract>(service)?;
-        plan.defer(
-            "withdraw execution observer",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ExecutionObserverContract>(service)
     }
 }
 pub(super) async fn install(stack: &BaseStack) -> (Arc<Observer>, FiberHandle) {

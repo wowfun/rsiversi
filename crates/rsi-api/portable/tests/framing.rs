@@ -77,7 +77,7 @@ impl PluginFactory for Provider {
         Ok(PreparedActivation::new(config.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan.context().provide(
+        plan.context().provide(
             "probe.api",
             portable::CONTRACT,
             ContractVersion(portable::VERSION),
@@ -86,15 +86,7 @@ impl PluginFactory for Provider {
                 effect: self.effect,
             }),
         )?;
-        plan.defer(
-            "probe API",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        Ok(())
     }
 }
 impl Provider {

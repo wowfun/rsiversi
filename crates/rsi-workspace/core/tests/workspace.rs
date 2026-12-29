@@ -227,18 +227,7 @@ async fn registration_removal_can_retry_cleanup_after_the_registry_commit() {
             Ok(rsi_meta::PreparedActivation::new(Value::Null))
         }
         async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-            let supply = plan
-                .context()
-                .provide_local::<WorkspaceRegistrationCleanupContract>(self.0.clone())?;
-            plan.defer(
-                "withdraw fixture cleanup",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(supply);
-                        Ok(())
-                    })
-                }),
-            )
+            plan.provide_local::<WorkspaceRegistrationCleanupContract>(self.0.clone())
         }
     }
     let directory = tempfile::tempdir().unwrap();

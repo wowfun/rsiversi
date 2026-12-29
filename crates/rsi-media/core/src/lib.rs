@@ -271,24 +271,8 @@ impl PluginFactory for MediaFactory {
         });
         let media: Arc<dyn Media> = service.clone();
         let read: Arc<dyn MediaRead> = service;
-        let media_supply = plan.context().provide_local::<MediaContract>(media)?;
-        let read_supply = match plan.context().provide_local::<MediaReadContract>(read) {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(media_supply);
-                return Err(error);
-            }
-        };
-        plan.defer(
-            "withdraw Media services",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(read_supply);
-                    drop(media_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<MediaContract>(media)?;
+        plan.provide_local::<MediaReadContract>(read)
     }
 }
 

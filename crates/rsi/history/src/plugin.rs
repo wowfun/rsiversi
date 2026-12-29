@@ -63,14 +63,11 @@ impl PluginFactory for HistoryFactory {
         )
         .await
         .map_err(meta)?;
-        let supply = plan
-            .context()
-            .provide_local::<HistoryContract>(owner.clone())?;
+        plan.provide_local::<HistoryContract>(owner.clone())?;
         plan.defer(
             "drain history cache",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     owner.close().await;
                     Ok(())
                 })

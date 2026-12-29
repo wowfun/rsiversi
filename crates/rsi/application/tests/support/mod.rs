@@ -37,16 +37,7 @@ impl PluginFactory for Parent {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan.context().provide_local::<Domain>(self.0.clone())?;
-        plan.defer(
-            "withdraw domain",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<Domain>(self.0.clone())
     }
 }
 #[derive(Debug)]
@@ -87,16 +78,7 @@ impl PluginFactory for Leaf {
         if label == "blocked" {
             std::future::pending::<()>().await;
         }
-        let supply = plan.context().provide_local::<Label>(Arc::new(label))?;
-        plan.defer(
-            "withdraw label",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<Label>(Arc::new(label))
     }
 }
 fn profile(label: &str) -> ProfileProgram {

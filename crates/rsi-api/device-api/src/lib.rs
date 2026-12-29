@@ -224,14 +224,11 @@ impl PluginFactory for DeviceApiFactory {
         pairing
             .install(registrar.as_ref(), &mut api)
             .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let supply = plan
-            .context()
-            .provide_local::<BrowserPairingContract>(pairing)?;
+        plan.provide_local::<BrowserPairingContract>(pairing)?;
         plan.defer(
             "retire Device API",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     api.close().await;
                     Ok(())
                 })

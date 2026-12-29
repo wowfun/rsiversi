@@ -53,21 +53,8 @@ impl PluginFactory for Providers {
         Ok(PreparedActivation::new(desired.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let session = plan
-            .context()
-            .provide_local::<SessionContract>(self.service.clone())?;
-        let sink = plan
-            .context()
-            .provide_local::<ObservationSinkContract>(self.sink.clone())?;
-        plan.defer(
-            "withdraw Session and sink",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((session, sink));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionContract>(self.service.clone())?;
+        plan.provide_local::<ObservationSinkContract>(self.sink.clone())
     }
 }
 fn input(id: &str) -> SubmitInput {

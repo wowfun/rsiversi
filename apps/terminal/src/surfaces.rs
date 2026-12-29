@@ -55,27 +55,13 @@ impl PluginFactory for RendererFactory {
             stop: CancellationToken::new(),
             finished: CancellationToken::new(),
         });
-        let observation = plan
-            .context()
-            .provide_local::<ObservationSinkContract>(sink.clone())?;
-        plan.defer(
-            "withdraw terminal observation sink",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(observation);
-                    Ok(())
-                })
-            }),
-        )?;
-        let status = plan
-            .context()
-            .provide_local::<TerminalObservation>(sink.clone())?;
+        plan.provide_local::<ObservationSinkContract>(sink.clone())?;
+        plan.provide_local::<TerminalObservation>(sink.clone())?;
         plan.defer(
             "stop terminal observation delivery",
             Box::new(move || {
                 Box::pin(async move {
                     sink.stop.cancel();
-                    drop(status);
                     Ok(())
                 })
             }),
@@ -338,20 +324,9 @@ pub(crate) async fn fixture(
             Ok(PreparedActivation::new(ConfigValue::Null))
         }
         async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-            let supply = plan
-                .context()
-                .provide_local::<rsi_session_protocol::SessionContract>(Arc::new(Self(
-                    self.0.clone(),
-                )))?;
-            plan.defer(
-                "withdraw fixture Session",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(supply);
-                        Ok(())
-                    })
-                }),
-            )
+            plan.provide_local::<rsi_session_protocol::SessionContract>(Arc::new(Self(
+                self.0.clone(),
+            )))
         }
     }
     let runtime = rsi_meta::Runtime::default();

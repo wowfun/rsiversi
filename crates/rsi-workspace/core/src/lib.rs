@@ -475,12 +475,8 @@ impl PluginFactory for WorkspaceFactory {
             execution: plan.context().runtime().execution().clone(),
             closed: Arc::new(AtomicBool::new(false)),
         });
-        let supply = plan
-            .context()
-            .provide_local::<WorkspaceRegistryContract>(service.clone())?;
-        let ingress = plan
-            .context()
-            .provide_local::<WorkspaceIngressContract>(service.clone())?;
+        plan.provide_local::<WorkspaceRegistryContract>(service.clone())?;
+        plan.provide_local::<WorkspaceIngressContract>(service.clone())?;
         plan.defer(
             "withdraw Workspace registry",
             Box::new(move || {
@@ -490,8 +486,6 @@ impl PluginFactory for WorkspaceFactory {
                     // dropped requester cannot let retirement miss the commit.
                     let _drained = service.commit.lock().await;
                     service.domain.close().await;
-                    drop(supply);
-                    drop(ingress);
                     Ok(())
                 })
             }),

@@ -431,16 +431,7 @@ impl StandardAddonBuilder {
                         C::KEY
                     ))
                 })?;
-                let supply = plan.context().provide_local::<C>(service)?;
-                plan.defer(
-                    "withdraw addon domain",
-                    Box::new(move || {
-                        Box::pin(async move {
-                            drop(supply);
-                            Ok(())
-                        })
-                    }),
-                )
+                plan.provide_local::<C>(service)
             },
         });
         Ok(self)

@@ -79,7 +79,6 @@ impl PluginFactory for RetrievalFactory {
                 })
             }),
         )?;
-        plan.context().provide_local::<RetrievalContract>(service)?;
-        Ok(())
+        plan.provide_local::<RetrievalContract>(service)
     }
 }

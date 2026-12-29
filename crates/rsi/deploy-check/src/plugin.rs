@@ -1,6 +1,6 @@
 use crate::now;
 use crate::{
-    AdmissionError, DeployCheckService, BrowserRegistryContract, GoalExplorer, IngressSource,
+    AdmissionError, BrowserRegistryContract, DeployCheckService, GoalExplorer, IngressSource,
     Ledger, Policy, PolicyOwner,
 };
 use async_trait::async_trait;
@@ -120,9 +120,7 @@ impl PluginFactory for DeployCheckFactory {
             None => None,
         };
         let roots = Arc::new(crate::goal::BrowserRegistry::default());
-        let roots_supply = plan
-            .context()
-            .provide_local::<BrowserRegistryContract>(roots.clone())?;
+        plan.provide_local::<BrowserRegistryContract>(roots.clone())?;
         let explorer = Arc::new(GoalExplorer {
             ledger: ledger.clone(),
             sessions: plan.local::<rsi_session_protocol::FrozenSessionOwnerContract>()?,
@@ -154,9 +152,7 @@ impl PluginFactory for DeployCheckFactory {
                         status_reader.status(&legacy_ref).await,
                         Ok(rsi_credentials_protocol::CredentialStatus {
                             availability:
-                                rsi_credentials_protocol::CredentialAvailability::Configured {
-                                    ..
-                                },
+                                rsi_credentials_protocol::CredentialAvailability::Configured { .. },
                             ..
                         })
                     ) {
@@ -180,12 +176,8 @@ impl PluginFactory for DeployCheckFactory {
             Some(status_reader),
             Some(explorer.clone()),
         );
-        let protection_supply = plan
-            .context()
-            .provide_local::<rsi_session_protocol::SessionProtectionContract>(policy)?;
-        let supply = plan
-            .context()
-            .provide_local::<DeployCheckContract>(service.clone())?;
+        plan.provide_local::<rsi_session_protocol::SessionProtectionContract>(policy)?;
+        plan.provide_local::<DeployCheckContract>(service.clone())?;
         let registrar = plan.local::<ApiRegistrarContract>()?;
         let registrations = Arc::new(std::sync::Mutex::new(Vec::<ApiRegistration>::new()));
         let cleanup_registrations = registrations.clone();
@@ -204,9 +196,6 @@ impl PluginFactory for DeployCheckFactory {
                     )
                     .await;
                     cleanup_service.close().await;
-                    drop(supply);
-                    drop(protection_supply);
-                    drop(roots_supply);
                     Ok(())
                 })
             }),
@@ -526,7 +515,8 @@ mod preparation_tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("sentinel"), b"retained").unwrap();
         let valid = json!({"directory": root.path().join("missing/deploy-check")});
-        let source = json!({"id":"github","credential":{"owner":"rsi.deploy-check","slot":"github"}});
+        let source =
+            json!({"id":"github","credential":{"owner":"rsi.deploy-check","slot":"github"}});
         let mut invalid = vec![Value::Null, json!({}), json!({"directory":"relative"})];
         for (field, value) in [
             ("directory", json!("")),

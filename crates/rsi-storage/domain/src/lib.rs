@@ -41,16 +41,13 @@ impl PluginFactory for DomainFactory {
             hub: plan.local::<StorageHubContract>()?,
             registry: Arc::default(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<DomainFacilityContract>(facility.clone())?;
+        plan.provide_local::<DomainFacilityContract>(facility.clone())?;
         let registration = FacilityRegistration(facility);
         plan.defer(
             "close storage domains and withdraw facility",
             Box::new(move || {
                 Box::pin(async move {
                     registration.close().await;
-                    drop(supply);
                     Ok(())
                 })
             }),

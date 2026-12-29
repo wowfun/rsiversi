@@ -643,18 +643,7 @@ impl PluginFactory for PluginReceiptsFactory {
                 let _ = sweep_reader.sweep_stale_temp_files();
             })
             .await;
-        let supply = plan
-            .context()
-            .provide_local::<PluginToolReceiptReaderContract>(reader)?;
-        plan.defer(
-            "retire standing rsi.plugin.receipts reader",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<PluginToolReceiptReaderContract>(reader)
     }
 }
 

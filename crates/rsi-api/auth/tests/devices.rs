@@ -306,21 +306,15 @@ impl rsi_meta::PluginFactory for AuthDependencies {
         Ok(rsi_meta::PreparedActivation::new(Value::Null))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        let domain = plan
-            .context()
-            .provide_local::<DomainFacilityContract>(self.0.facility.clone())?;
+        plan.provide_local::<DomainFacilityContract>(self.0.facility.clone())?;
         let fixture = self.0.clone();
-        let identity = plan
-            .context()
-            .provide_local::<rsi_api_protocol::EndpointIdentityContract>(Arc::new(
-                EndpointId::from_bytes([1; 16]),
-            ))?;
+        plan.provide_local::<rsi_api_protocol::EndpointIdentityContract>(Arc::new(
+            EndpointId::from_bytes([1; 16]),
+        ))?;
         plan.defer(
             "withdraw fixture dependencies",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(identity);
-                    drop(domain);
                     drop(fixture);
                     Ok(())
                 })

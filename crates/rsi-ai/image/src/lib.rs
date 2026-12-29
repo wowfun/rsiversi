@@ -284,27 +284,8 @@ impl PluginFactory for ImageRouterFactory {
         });
         let calls: Arc<dyn ImageCall> = router.clone();
         let registrar: Arc<dyn ImageRegistrar> = router;
-        let call_supply = plan.context().provide_local::<ImageCallContract>(calls)?;
-        let registrar_supply = match plan
-            .context()
-            .provide_local::<ImageRegistrarContract>(registrar)
-        {
-            Ok(supply) => supply,
-            Err(error) => {
-                drop(call_supply);
-                return Err(error);
-            }
-        };
-        plan.defer(
-            "withdraw Image router",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(registrar_supply);
-                    drop(call_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ImageCallContract>(calls)?;
+        plan.provide_local::<ImageRegistrarContract>(registrar)
     }
 }
 

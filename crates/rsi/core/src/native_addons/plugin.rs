@@ -88,19 +88,16 @@ impl PluginFactory for SharedNativeAddonFactory {
         self.staging
             .manager
             .retain_service_owner(plan.local::<rsi_service_host::ServiceOwnerContract>()?)?;
-        plan.context()
-            .provide_local::<AgentCompositionSourceContract>(crate::integration_source::capture(
-                &plan,
-                Arc::new(ServiceAgentSource {
-                    manager: self.staging.manager.clone(),
-                    presets: self.presets.clone(),
-                    cached: Mutex::new(None),
-                }),
-                &self.paths,
-            )?)?;
-        plan.context()
-            .provide_local::<NativeAddonControlContract>(self.staging.control.clone())?;
-        Ok(())
+        plan.provide_local::<AgentCompositionSourceContract>(crate::integration_source::capture(
+            &plan,
+            Arc::new(ServiceAgentSource {
+                manager: self.staging.manager.clone(),
+                presets: self.presets.clone(),
+                cached: Mutex::new(None),
+            }),
+            &self.paths,
+        )?)?;
+        plan.provide_local::<NativeAddonControlContract>(self.staging.control.clone())
     }
 }
 #[derive(Debug)]
@@ -309,8 +306,7 @@ impl PluginFactory for NativeAddonFactory {
             ready,
             owner_lease,
         ));
-        *(owner.task.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+        *(owner.task.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
         let manager = receive.await.map_err(|_| {
             MetaError::Activation("native addon worker did not initialize".into())
         })??;
@@ -319,18 +315,14 @@ impl PluginFactory for NativeAddonFactory {
         } else {
             manager.clone()
         };
-        plan.context()
-            .provide_local::<AgentCompositionSourceContract>(source)?;
+        plan.provide_local::<AgentCompositionSourceContract>(source)?;
         let control: Arc<dyn NativeAddonControl> = Arc::new(Control {
             manager: manager.clone(),
             requests,
             stop: owner.stop.clone(),
         });
-        plan.context()
-            .provide_local::<NativeAddonControlContract>(control.clone())?;
-        plan.context()
-            .provide_local::<NativeStagingContract>(Arc::new(NativeStaging { manager, control }))?;
-        Ok(())
+        plan.provide_local::<NativeAddonControlContract>(control.clone())?;
+        plan.provide_local::<NativeStagingContract>(Arc::new(NativeStaging { manager, control }))
     }
 }
 
@@ -432,8 +424,8 @@ async fn run(
     if let Some(lease) = owner_lease {
         manager.retain_service_owner(lease)?;
     }
-    *(owner.manager.lock())
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(manager.clone());
+    *(owner.manager.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some(manager.clone());
     let _admission = CloseOnDrop(manager.clone());
     let result = async {
         if owner.stop.is_cancelled() { return Ok(()); }

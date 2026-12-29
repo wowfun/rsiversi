@@ -173,18 +173,7 @@ impl PluginFactory for LocalMediaBackendFactory {
             reads: ByteBudget::default(),
             io: Arc::new(tokio::sync::Semaphore::new(64)),
         });
-        let supply = plan
-            .context()
-            .provide_local::<MediaBackendContract>(backend)?;
-        plan.defer(
-            "withdraw local Media backend",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<MediaBackendContract>(backend)
     }
 }
 

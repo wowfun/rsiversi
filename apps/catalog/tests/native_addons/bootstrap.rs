@@ -23,9 +23,7 @@ impl PluginFactory for Entry {
         )
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<ApplicationRunContract>(Arc::new(Entry))?;
-        Ok(())
+        plan.provide_local::<ApplicationRunContract>(Arc::new(Entry))
     }
 }
 impl ApplicationRun for Entry {

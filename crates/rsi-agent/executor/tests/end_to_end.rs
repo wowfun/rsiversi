@@ -169,22 +169,8 @@ impl PluginFactory for SecurityFixtureFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let approval = plan
-            .context()
-            .provide_local::<ApprovalContract>(self.0.clone())?;
-        let sandbox = plan
-            .context()
-            .provide_local::<SandboxContract>(Arc::new(TestSandbox))?;
-        plan.defer(
-            "withdraw security fixtures",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(sandbox);
-                    drop(approval);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ApprovalContract>(self.0.clone())?;
+        plan.provide_local::<SandboxContract>(Arc::new(TestSandbox))
     }
 }
 
@@ -356,22 +342,8 @@ impl PluginFactory for FailingClaimFixtureFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let turns: Arc<dyn TurnExecution> = self.fixture.clone();
         let finalization: Arc<dyn TurnFinalization> = self.fixture.clone();
-        let turns_supply = plan
-            .context()
-            .provide_local::<TurnExecutionContract>(turns)?;
-        let finalization_supply = plan
-            .context()
-            .provide_local::<TurnFinalizationContract>(finalization)?;
-        plan.defer(
-            "withdraw failing Turn fixtures",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(finalization_supply);
-                    drop(turns_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<TurnExecutionContract>(turns)?;
+        plan.provide_local::<TurnFinalizationContract>(finalization)
     }
 }
 
@@ -555,18 +527,7 @@ impl PluginFactory for PendingLanguageFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let language: Arc<dyn LanguageCall> = self.fixture.clone();
-        let supply = plan
-            .context()
-            .provide_local::<LanguageCallContract>(language)?;
-        plan.defer(
-            "withdraw pending test Language",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<LanguageCallContract>(language)
     }
 }
 
@@ -700,18 +661,8 @@ impl PluginFactory for ImageMediaFixtureFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let image: Arc<dyn ImageCall> = self.image.clone();
         let media: Arc<dyn Media> = self.media.clone();
-        let image_supply = plan.context().provide_local::<ImageCallContract>(image)?;
-        let media_supply = plan.context().provide_local::<MediaContract>(media)?;
-        plan.defer(
-            "withdraw test Image and Media",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(media_supply);
-                    drop(image_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ImageCallContract>(image)?;
+        plan.provide_local::<MediaContract>(media)
     }
 }
 
@@ -818,18 +769,7 @@ impl PluginFactory for LanguageFixtureFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let language: Arc<dyn LanguageCall> = self.fixture.clone();
-        let supply = plan
-            .context()
-            .provide_local::<LanguageCallContract>(language)?;
-        plan.defer(
-            "withdraw test Language",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<LanguageCallContract>(language)
     }
 }
 
@@ -1451,15 +1391,12 @@ impl PluginFactory for CompositionFixtureFactory {
         });
         *self.installed.lock().unwrap() = Some(Arc::clone(&fixture));
         let service: Arc<dyn AgentComposition> = fixture;
-        let supply = plan
-            .context()
-            .provide_local::<AgentCompositionContract>(service)?;
+        plan.provide_local::<AgentCompositionContract>(service)?;
         let installed = Arc::clone(&self.installed);
         plan.defer(
             "withdraw test Agent composition",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     installed.lock().unwrap().take();
                     Ok(())
                 })

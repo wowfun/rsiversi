@@ -366,21 +366,8 @@ impl PluginFactory for WebAssetsFactory {
             .initialize(config)
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let assets = plan
-            .context()
-            .provide_local::<HttpAssetsContract>(owner.clone())?;
-        let control = plan
-            .context()
-            .provide_local::<WebAssetControlContract>(owner)?;
-        plan.defer(
-            "withdraw Web asset capabilities",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((assets, control));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<HttpAssetsContract>(owner.clone())?;
+        plan.provide_local::<WebAssetControlContract>(owner)
     }
 }
 

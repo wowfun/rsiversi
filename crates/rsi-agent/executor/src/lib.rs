@@ -891,9 +891,7 @@ impl PluginFactory for ExecutorFactory {
             context_budget,
             config,
         });
-        let compactor = plan
-            .context()
-            .provide_local::<rsi_agent_turn_protocol::ManualCompactorContract>(driver.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::ManualCompactorContract>(driver.clone())?;
         let task_stop = stop.clone();
         let task_driver = Arc::clone(&driver);
         let mut worker = tokio::spawn(async move {
@@ -909,7 +907,6 @@ impl PluginFactory for ExecutorFactory {
             "shutdown Agent executor",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(compactor);
                     stop.cancel();
                     let deadline = tokio::time::Instant::now() + EXECUTOR_SHUTDOWN_TIMEOUT;
                     let mut failures = Vec::new();

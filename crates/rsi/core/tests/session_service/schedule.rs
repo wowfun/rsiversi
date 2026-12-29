@@ -961,26 +961,17 @@ impl rsi_meta::PluginFactory for GatedFactory {
     }
     async fn activate(&self, mut plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
         let service = rsi_schedule::ScheduleService::new(&mut plan, self.clock.clone()).await?;
-        let workspace = plan
-            .context()
-            .provide_local::<rsi_schedule::WorkspaceScheduleContract>(Arc::new(service.clone()))?;
+        plan.provide_local::<rsi_schedule::WorkspaceScheduleContract>(Arc::new(service.clone()))?;
         let cleanup = service.clone();
-        let supply = plan
-            .context()
-            .provide_local::<rsi_agent_schedule::ScheduleControllerContract>(Arc::new(
-                GatedController {
-                    service: Arc::new(service.clone()),
-                    gate: self.gate.clone(),
-                },
-            ))?;
+        plan.provide_local::<rsi_agent_schedule::ScheduleControllerContract>(Arc::new(
+            GatedController {
+                service: Arc::new(service.clone()),
+                gate: self.gate.clone(),
+            },
+        ))?;
         plan.defer(
             "stop fixture Schedule",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((workspace, supply));
-                    cleanup.stop().await
-                })
-            }),
+            Box::new(move || Box::pin(async move { cleanup.stop().await })),
         )?;
         service.start(None);
         Ok(())

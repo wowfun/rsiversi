@@ -200,15 +200,6 @@ impl UdsClient {
                 })
             }),
         )?;
-        let supply = plan.context().provide_local::<ApiClientContract>(client)?;
-        plan.defer(
-            "withdraw local API client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ApiClientContract>(client)
     }
 }

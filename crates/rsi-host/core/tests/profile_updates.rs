@@ -68,15 +68,12 @@ impl PluginFactory for Leaf {
         if self.fail.load(Ordering::SeqCst) {
             return Err(MetaError::Activation("fixture rejection".into()));
         }
-        let label = plan
-            .context()
-            .provide_local::<Label>(Arc::new(self.text.into()))?;
+        plan.provide_local::<Label>(Arc::new(self.text.into()))?;
         let gate = self.gate.clone();
         plan.defer(
             "withdraw label",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(label);
                     if let Some(gate) = gate
                         && !gate.used.swap(true, Ordering::SeqCst)
                     {

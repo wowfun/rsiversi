@@ -42,8 +42,7 @@ impl PluginFactory for Provider {
                 ))
             },
         );
-        plan.context().provide_local::<CounterContract>(service)?;
-        Ok(())
+        plan.provide_local::<CounterContract>(service)
     }
 }
 

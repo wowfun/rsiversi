@@ -215,17 +215,6 @@ impl PluginFactory for WorkspaceClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = WorkspaceClient::new(plan.local::<ApiClientContract>()?);
-        let supply = plan
-            .context()
-            .provide_local::<WorkspaceRegistryContract>(Arc::new(client))?;
-        plan.defer(
-            "withdraw Workspace client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<WorkspaceRegistryContract>(Arc::new(client))
     }
 }

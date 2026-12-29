@@ -138,18 +138,15 @@ impl PluginFactory for Factory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let _scope = plan.local::<AgentPromptScopeContract>()?;
-        let supply = plan
-            .context()
-            .provide_local::<PromptAssemblerContract>(Arc::new(Assembler {
-                text: plan.config()["text"].as_str().unwrap().into(),
-                gate: self.0.clone(),
-            }))?;
+        plan.provide_local::<PromptAssemblerContract>(Arc::new(Assembler {
+            text: plan.config()["text"].as_str().unwrap().into(),
+            gate: self.0.clone(),
+        }))?;
         let gate = self.0.clone();
         plan.defer(
             "withdraw prompt",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     gate.dropped.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 })

@@ -134,37 +134,15 @@ impl PluginFactory for StubResidentDeps {
         });
         let admin: Arc<dyn LocalBrowserAdministration> = Arc::new(StubBrowserAdmin { device });
 
-        let s1 = plan
-            .context()
-            .provide_local::<ApiDispatchContract>(registry)?;
-        let s2 = plan
-            .context()
-            .provide_local::<ConnectionDescriptionContract>(desc)?;
-        let s3 = plan
-            .context()
-            .provide_local::<DeviceAuthenticationContract>(auth)?;
-        let s4 = plan
-            .context()
-            .provide_local::<LocalBrowserAdministrationContract>(admin)?;
-        let s5 = plan
-            .context()
-            .provide_local::<rsi_api_http::BrowserOwnerContract>(owner)
-            .ok();
-        let s6 = plan
-            .context()
-            .provide_local::<rsi_session_protocol::SessionTurnIngressContract>(Arc::new(
-                StubSessionTurnIngress,
-            ))
-            .ok();
-        plan.defer(
-            "drop stub resident supplies",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((s1, s2, s3, s4, s5, s6));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ApiDispatchContract>(registry)?;
+        plan.provide_local::<ConnectionDescriptionContract>(desc)?;
+        plan.provide_local::<DeviceAuthenticationContract>(auth)?;
+        plan.provide_local::<LocalBrowserAdministrationContract>(admin)?;
+        let _ = plan.provide_local::<rsi_api_http::BrowserOwnerContract>(owner);
+        let _ = plan.provide_local::<rsi_session_protocol::SessionTurnIngressContract>(Arc::new(
+            StubSessionTurnIngress,
+        ));
+        Ok(())
     }
 }
 

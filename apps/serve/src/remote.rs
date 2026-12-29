@@ -158,9 +158,7 @@ impl PluginFactory for RemoteFactory {
             tasks: TaskTracker::new(),
             execution: plan.context().runtime().execution().clone(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ApplicationRunContract>(runner.clone())?;
+        plan.provide_local::<ApplicationRunContract>(runner.clone())?;
         plan.defer(
             "close listener client attachment",
             Box::new(move || {
@@ -170,7 +168,6 @@ impl PluginFactory for RemoteFactory {
                         runner.stop.cancel();
                         runner.tasks.close();
                     }
-                    drop(supply);
                     runner.tasks.wait().await;
                     Ok(())
                 })

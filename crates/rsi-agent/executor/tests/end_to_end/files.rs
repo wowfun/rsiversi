@@ -55,24 +55,9 @@ impl PluginFactory for ReadFixtureFactory {
         Ok(PreparedActivation::new(Value::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let registrar = plan
-            .context()
-            .provide_local::<ToolRegistrarContract>(self.0.clone())?;
-        let approval = plan
-            .context()
-            .provide_local::<ApprovalContract>(self.1.clone())?;
-        let sandbox = plan
-            .context()
-            .provide_local::<SandboxContract>(self.1.clone())?;
-        plan.defer(
-            "withdraw Files fixtures",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((registrar, approval, sandbox));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ToolRegistrarContract>(self.0.clone())?;
+        plan.provide_local::<ApprovalContract>(self.1.clone())?;
+        plan.provide_local::<SandboxContract>(self.1.clone())
     }
 }
 

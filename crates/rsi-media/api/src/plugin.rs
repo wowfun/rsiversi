@@ -32,16 +32,15 @@ impl PluginFactory for MediaApiFactory {
             files.clone(),
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let upload_supply = files.and_then(|files| {
-            plan.context()
-                .provide_local::<StreamingUploadContract>(MediaApi::streaming_upload_handler(files))
-                .ok()
-        });
+        if let Some(files) = files {
+            let _ = plan.provide_local::<StreamingUploadContract>(
+                MediaApi::streaming_upload_handler(files),
+            );
+        }
         plan.defer(
             "retire Media API",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(upload_supply);
                     api.close().await;
                     Ok(())
                 })
@@ -59,21 +58,8 @@ impl PluginFactory for MediaClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = Arc::new(MediaClient::new(plan.local::<ApiClientContract>()?));
-        let supply = plan
-            .context()
-            .provide_local::<MediaContract>(client.clone())?;
-        let file_supply = plan
-            .context()
-            .provide_local::<FilePublishContract>(client)
-            .ok();
-        plan.defer(
-            "withdraw Media client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((file_supply, supply));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<MediaContract>(client.clone())?;
+        let _ = plan.provide_local::<FilePublishContract>(client);
+        Ok(())
     }
 }

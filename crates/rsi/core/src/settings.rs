@@ -145,14 +145,11 @@ impl PluginFactory for AgentSettingsFactory {
             team: team.scope.clone(),
         };
         let service: Arc<dyn AgentSettingsSource> = Arc::new(service);
-        let supply = plan
-            .context()
-            .provide_local::<AgentSettingsContract>(service)?;
+        plan.provide_local::<AgentSettingsContract>(service)?;
         plan.defer(
             "withdraw Agent defaults",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     drop((registration, shell, subagent, team));
                     Ok(())
                 })

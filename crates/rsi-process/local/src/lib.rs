@@ -872,15 +872,11 @@ impl PluginFactory for ProcessLocalFactory {
             Arc::new(Service {})
         };
         let process: Arc<dyn Process> = service.clone();
-        let supply = plan.context().provide_local::<ProcessContract>(process)?;
+        plan.provide_local::<ProcessContract>(process)?;
         let duplex: Arc<dyn rsi_process::DuplexProcess> = service.clone();
-        let duplex_supply = plan
-            .context()
-            .provide_local::<rsi_process::DuplexProcessContract>(duplex)?;
+        plan.provide_local::<rsi_process::DuplexProcessContract>(duplex)?;
         let pty: Arc<dyn rsi_process::PtyProcess> = service.clone();
-        let pty_supply = plan
-            .context()
-            .provide_local::<rsi_process::PtyProcessContract>(pty)?;
+        plan.provide_local::<rsi_process::PtyProcessContract>(pty)?;
         plan.defer(
             "shutdown local Process provider",
             Box::new(move || {
@@ -896,9 +892,6 @@ impl PluginFactory for ProcessLocalFactory {
                     #[cfg(not(any(unix, windows)))]
                     let result = Ok(());
                     drop(service);
-                    drop(supply);
-                    drop(duplex_supply);
-                    drop(pty_supply);
                     result
                 })
             }),

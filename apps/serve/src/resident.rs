@@ -848,18 +848,7 @@ impl PluginFactory for SharedPoolFactory {
         Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))?;
-        plan.defer(
-            "withdraw listener shared web asset pool",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))
     }
 }
 

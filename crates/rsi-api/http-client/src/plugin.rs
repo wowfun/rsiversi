@@ -60,15 +60,6 @@ impl PluginFactory for HttpClientFactory {
                 })
             }),
         )?;
-        let supply = plan.context().provide_local::<ApiClientContract>(client)?;
-        plan.defer(
-            "withdraw API client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ApiClientContract>(client)
     }
 }

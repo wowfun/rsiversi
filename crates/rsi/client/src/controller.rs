@@ -319,16 +319,13 @@ impl PluginFactory for SessionControllerFactory {
                 })
             }),
         )?;
-        let supply = plan
-            .context()
-            .provide_local::<SessionControllerContract>(controller.clone())?;
+        plan.provide_local::<SessionControllerContract>(controller.clone())?;
         let withdrawing = controller.clone();
         plan.defer(
             "withdraw Session controller",
             Box::new(move || {
                 Box::pin(async move {
                     withdrawing.retire();
-                    drop(supply);
                     Ok(())
                 })
             }),

@@ -91,9 +91,7 @@ impl PluginFactory for LifecycleFactory {
                 })
             }),
         )?;
-        plan.context()
-            .provide_local::<LifecycleControlContract>(control)?;
-        Ok(())
+        plan.provide_local::<LifecycleControlContract>(control)
     }
 }
 

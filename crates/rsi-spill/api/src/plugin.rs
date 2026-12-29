@@ -49,17 +49,6 @@ impl PluginFactory for OutputClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = OutputClient::new(plan.local::<ApiClientContract>()?);
-        let supply = plan
-            .context()
-            .provide_local::<SpillReaderContract>(Arc::new(client))?;
-        plan.defer(
-            "withdraw Output client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SpillReaderContract>(Arc::new(client))
     }
 }

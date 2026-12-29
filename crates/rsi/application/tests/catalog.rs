@@ -22,9 +22,7 @@ impl PluginFactory for Leaf {
         Ok(PreparedActivation::new(config.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<Label>(Arc::new(self.0.into()))?;
-        Ok(())
+        plan.provide_local::<Label>(Arc::new(self.0.into()))
     }
 }
 fn host(label: &'static str) -> Arc<Host> {
@@ -147,9 +145,7 @@ impl PluginFactory for GatedLeaf {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         self.entered.notify_one();
         self.release.notified().await;
-        plan.context()
-            .provide_local::<Label>(Arc::new("intermediate".into()))?;
-        Ok(())
+        plan.provide_local::<Label>(Arc::new("intermediate".into()))
     }
 }
 

@@ -110,8 +110,7 @@ pub(crate) async fn attach(
         bytes[..4].copy_from_slice(&header);
         stream.read_exact(&mut bytes[4..]).await.map_err(failure)?;
         let hello = rsi_acp_agent::decode_attachment_hello(&bytes).map_err(failure)?;
-        if hello.epoch != owner.host_epoch
-            || hello.protocol != rsi_acp_agent::attachment_protocol()
+        if hello.epoch != owner.host_epoch || hello.protocol != rsi_acp_agent::attachment_protocol()
         {
             return Err(failure(
                 "ACP Host generation or wire contract differs; restart the Host",
@@ -122,16 +121,13 @@ pub(crate) async fn attach(
     })
     .await
     .map_err(|_| failure("ACP attachment deadline elapsed"))??;
-    let supply = plan
-        .context()
-        .provide_local::<crate::application_services::AcpAttachmentContract>(Arc::new(
-            crate::application_services::AcpAttachment::Remote(transport.clone()),
-        ))?;
+    plan.provide_local::<crate::application_services::AcpAttachmentContract>(Arc::new(
+        crate::application_services::AcpAttachment::Remote(transport.clone()),
+    ))?;
     plan.defer(
         "close ACP client attachment",
         Box::new(move || {
             Box::pin(async move {
-                drop(supply);
                 rsi_acp::Transport::close(transport.as_ref())
                     .await
                     .map_err(|_| "ACP attachment close failed".into())

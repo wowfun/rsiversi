@@ -25,12 +25,10 @@ impl PluginFactory for Entry {
         Ok(PreparedActivation::new(config.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<ApplicationRunContract>(Arc::new(Run {
-                context: plan.context().clone(),
-                catalog: self.catalog.clone(),
-            }))?;
-        Ok(())
+        plan.provide_local::<ApplicationRunContract>(Arc::new(Run {
+            context: plan.context().clone(),
+            catalog: self.catalog.clone(),
+        }))
     }
 }
 #[derive(Debug)]

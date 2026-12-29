@@ -60,16 +60,14 @@ impl PluginFactory for Target {
             session.clone(),
         )
         .map_err(super::meta)?;
-        let business = plan
-            .context()
-            .provide_local::<rsi_ui::UiBusinessApiContract>(Arc::new(rsi_ui::UiBusinessApi {
-                scope: ExportScope {
-                    kind: "session".into(),
-                    key: session.to_string(),
-                },
-                operations: api.allowed_keys(),
-                client: Arc::new(api),
-            }))?;
+        plan.provide_local::<rsi_ui::UiBusinessApiContract>(Arc::new(rsi_ui::UiBusinessApi {
+            scope: ExportScope {
+                kind: "session".into(),
+                key: session.to_string(),
+            },
+            operations: api.allowed_keys(),
+            client: Arc::new(api),
+        }))?;
         let (target, lease) = plan
             .local::<UiContract>()?
             .register_target(&plan, TargetKind::Surface)
@@ -81,16 +79,12 @@ impl PluginFactory for Target {
             .0
             .lock()
             .expect("Session UI invalidation poisoned") = Arc::downgrade(&lease);
-        let supplies = [
-            plan.context().provide_local::<UiTargetContract>(target)?,
-            plan.context().provide_local::<TargetLease>(lease.clone())?,
-        ];
+        plan.provide_local::<UiTargetContract>(target)?;
+        plan.provide_local::<TargetLease>(lease.clone())?;
         plan.defer(
             "close exported Session target",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(business);
-                    drop(supplies);
                     watching.await?;
                     let report = lease.dispose().await;
                     if report.is_clean() {
@@ -161,18 +155,7 @@ impl PluginFactory for SinkFactory {
         super::no_config(config)
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ObservationSinkContract>(Arc::new(Sink(self.0.clone())))?;
-        plan.defer(
-            "withdraw exported Session observation",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ObservationSinkContract>(Arc::new(Sink(self.0.clone())))
     }
 }
 #[derive(Debug)]
@@ -432,14 +415,11 @@ impl PluginFactory for SessionUiBinderFactory {
             slots: Arc::new(Semaphore::new(16)),
             failed: Arc::new(AtomicBool::new(false)),
         });
-        let supply = plan
-            .context()
-            .provide_local::<UiTargetBinderContract>(Arc::new(Binding(binder.clone())))?;
+        plan.provide_local::<UiTargetBinderContract>(Arc::new(Binding(binder.clone())))?;
         plan.defer(
             "close Session UI target binding",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     binder.stop.cancel();
                     binder.tasks.close();
                     binder.tasks.wait().await;

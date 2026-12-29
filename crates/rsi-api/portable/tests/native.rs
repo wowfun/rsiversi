@@ -65,21 +65,10 @@ impl PluginFactory for Capture {
             )))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ProbeContract>(Arc::new(ProbeGrant {
-                probe: plan.inject("fixture.native.api-probe").unwrap().clone(),
-                api: plan.inject("fixture.api").unwrap().clone(),
-            }))?;
-        plan.defer(
-            "probe caller",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ProbeContract>(Arc::new(ProbeGrant {
+            probe: plan.inject("fixture.native.api-probe").unwrap().clone(),
+            api: plan.inject("fixture.api").unwrap().clone(),
+        }))
     }
 }
 fn control(header: &Header) -> Vec<u8> {

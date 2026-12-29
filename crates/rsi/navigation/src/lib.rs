@@ -1282,30 +1282,18 @@ impl PluginFactory for NavigationFactory {
             owner.clone(),
         )
         .map_err(activation)?;
-        let supply = plan
-            .context()
-            .provide_local::<NavigationContract>(owner.clone())?;
-        let archive = plan
-            .context()
-            .provide_local::<rsi_agent_turn_protocol::SessionArchiveContract>(owner.clone())?;
+        plan.provide_local::<NavigationContract>(owner.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::SessionArchiveContract>(owner.clone())?;
         let cleanup_owner = Arc::new(PurgeCleanup(Arc::downgrade(&owner)));
-        let removed = plan
-            .context()
-            .provide_local::<rsi_workspace_protocol::WorkspaceRegistrationCleanupContract>(
-                cleanup_owner.clone(),
-            )?;
+        plan.provide_local::<rsi_workspace_protocol::WorkspaceRegistrationCleanupContract>(
+            cleanup_owner.clone(),
+        )?;
         owner.reconcile_accounts().await.map_err(activation)?;
-        let cleanup = plan
-            .context()
-            .provide_local::<rsi_session_protocol::SessionPurgeCleanupContract>(cleanup_owner)?;
+        plan.provide_local::<rsi_session_protocol::SessionPurgeCleanupContract>(cleanup_owner)?;
         plan.defer(
             "drain navigation",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
-                    drop(archive);
-                    drop(cleanup);
-                    drop(removed);
                     futures_util::join!(
                         owner.close(),
                         futures_util::future::join_all(

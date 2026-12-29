@@ -418,26 +418,9 @@ impl PluginFactory for CredentialsLocalFactory {
         let resolve: Arc<dyn CredentialsResolve> = service.clone();
         let admin: Arc<dyn CredentialsAdmin> = service.clone();
         let status: Arc<dyn CredentialsStatus> = service;
-        let resolve_supply = plan
-            .context()
-            .provide_local::<CredentialsResolveContract>(resolve)?;
-        let admin_supply = plan
-            .context()
-            .provide_local::<CredentialsAdminContract>(admin)?;
-        let status_supply = plan
-            .context()
-            .provide_local::<CredentialsStatusContract>(status)?;
-        plan.defer(
-            "withdraw local credential services",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(status_supply);
-                    drop(admin_supply);
-                    drop(resolve_supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<CredentialsResolveContract>(resolve)?;
+        plan.provide_local::<CredentialsAdminContract>(admin)?;
+        plan.provide_local::<CredentialsStatusContract>(status)
     }
 }
 

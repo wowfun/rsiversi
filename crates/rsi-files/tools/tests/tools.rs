@@ -35,18 +35,7 @@ impl PluginFactory for Registrar {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ToolRegistrarContract>(self.0.clone())?;
-        plan.defer(
-            "withdraw fixture registrar",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ToolRegistrarContract>(self.0.clone())
     }
 }
 #[derive(Debug, Default)]
@@ -555,16 +544,7 @@ impl PluginFactory for InspectFiles {
             inner,
             held: Mutex::new(None),
         });
-        let supply = plan.context().provide_local::<FilesContract>(service)?;
-        plan.defer(
-            "release inspected files",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<FilesContract>(service)
     }
 }
 #[derive(Debug)]

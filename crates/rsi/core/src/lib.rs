@@ -702,9 +702,7 @@ mod tests {
         }
         async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
             self.0.notified().await;
-            plan.context()
-                .provide_local::<StartupGate>(std::sync::Arc::new(()))?;
-            Ok(())
+            plan.provide_local::<StartupGate>(std::sync::Arc::new(()))
         }
     }
     #[async_trait::async_trait]
@@ -766,11 +764,7 @@ mod tests {
             Ok(rsi_meta::PreparedActivation::new(config.clone()))
         }
         async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-            plan.context()
-                .provide_local::<rsi_session_protocol::SessionContract>(std::sync::Arc::new(
-                    Self,
-                ))?;
-            Ok(())
+            plan.provide_local::<rsi_session_protocol::SessionContract>(std::sync::Arc::new(Self))
         }
     }
 

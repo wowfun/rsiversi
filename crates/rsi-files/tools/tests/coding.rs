@@ -30,18 +30,7 @@ impl PluginFactory for Registrar {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ToolRegistrarContract>(self.0.clone())?;
-        plan.defer(
-            "withdraw registrar",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ToolRegistrarContract>(self.0.clone())
     }
 }
 

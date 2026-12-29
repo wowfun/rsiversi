@@ -101,20 +101,9 @@ impl PluginFactory for ClientFactory {
         Ok(PreparedActivation::unchanged().requiring_local::<ApiClientContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ClientContract>(Arc::new(Client::new(
-                plan.local::<ApiClientContract>()?,
-            )))?;
-        plan.defer(
-            "withdraw default workspace client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ClientContract>(Arc::new(Client::new(
+            plan.local::<ApiClientContract>()?,
+        )))
     }
 }
 /// Descriptor for negotiated application admission.

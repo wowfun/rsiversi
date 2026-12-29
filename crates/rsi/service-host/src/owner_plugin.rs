@@ -60,20 +60,7 @@ impl PluginFactory for ServiceOwnerFactory {
                 (Arc::new(owner), epoch)
             }
         };
-        let generation = plan
-            .context()
-            .provide_local::<HostGenerationContract>(Arc::new(epoch))?;
-        let owner = plan
-            .context()
-            .provide_local::<ServiceOwnerContract>(lease)?;
-        plan.defer(
-            "release service owner",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((generation, owner));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<HostGenerationContract>(Arc::new(epoch))?;
+        plan.provide_local::<ServiceOwnerContract>(lease)
     }
 }

@@ -45,8 +45,7 @@ use rsi_api_http::validate_authenticated_prefix;
 use rsi_api_protocol::ProtocolDescriptor;
 use rsi_credentials_protocol::{CredentialRef, CredentialsResolveContract};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, LocalSupplyHandle, MetaError, PluginFactory,
-    PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
 use rsi_process::DuplexProcessContract;
 use rsi_sandbox::{SandboxContract, SandboxMode};
@@ -365,19 +364,11 @@ impl PluginHostFactory {
 fn provide_optional_local<C: LocalContract>(
     plan: &ActivationPlan,
     value: Arc<C::Service>,
-    supplies: &mut Vec<LocalSupplyHandle>,
-) -> rsi_meta::Result<()>
-where
-    C::Service: 'static,
-{
-    if plan.context().lookup_local::<C>().is_none() {
-        match plan.context().provide_local::<C>(value) {
-            Ok(supply) => supplies.push(supply),
-            Err(MetaError::DuplicateLocalProvider { .. }) => {}
-            Err(err) => return Err(err),
-        }
+) -> rsi_meta::Result<()> {
+    match plan.provide_local::<C>(value) {
+        Ok(()) | Err(MetaError::DuplicateLocalProvider { .. }) => Ok(()),
+        Err(err) => Err(err),
     }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -393,11 +384,10 @@ fn publish_generation(
     activated: runtime::ActivatedPluginHost,
     session_turn_ingress: Option<Arc<dyn rsi_session_protocol::SessionTurnIngress>>,
     catalogs: Arc<dyn rsi_tools_protocol::ToolCatalogProvider>,
-) -> rsi_meta::Result<(Vec<LocalSupplyHandle>, Arc<PluginHostFieldSource>)> {
+) -> rsi_meta::Result<()> {
     let generation = activated.generation;
     let reverse_router = activated.reverse_router;
 
-    let mut supplies = Vec::new();
     let field_source = Arc::new(PluginHostFieldSource::new());
     let has_web_export = binding.web_export.is_some();
     let mut modules = Vec::new();
@@ -418,7 +408,6 @@ fn publish_generation(
             modules,
             trusted_inline_styles: has_web_export,
         }),
-        &mut supplies,
     )?;
 
     let ingress = Arc::new(PluginHttpIngress::with_admission(
@@ -433,10 +422,7 @@ fn publish_generation(
         session_turn_ingress,
     ));
     reverse_router.attach_ingress(&ingress);
-    supplies.push(
-        plan.context()
-            .provide_local::<PluginHttpIngressContract>(ingress)?,
-    );
+    plan.provide_local::<PluginHttpIngressContract>(ingress)?;
 
     provide_optional_local::<PluginHostRuntimeContract>(
         plan,
@@ -446,7 +432,6 @@ fn publish_generation(
             public_read_endpoints: config.public_read_endpoints,
             public_observe_topics: config.public_observe_topics,
         }),
-        &mut supplies,
     )?;
 
     let tool_source: Arc<dyn RequestToolSource> = Arc::new(PluginHostRequestToolSource::new(
@@ -456,15 +441,22 @@ fn publish_generation(
         activated.cold_store,
         catalogs,
     ));
-    provide_optional_local::<RequestToolSourceContract>(plan, tool_source, &mut supplies)?;
+    provide_optional_local::<RequestToolSourceContract>(plan, tool_source)?;
 
     field_source.set_generation(Some(Arc::clone(&generation)));
-    provide_optional_local::<DeepSeekFieldSourceContract>(
-        plan,
-        Arc::clone(&field_source) as _,
-        &mut supplies,
-    )?;
-    Ok((supplies, field_source))
+    provide_optional_local::<DeepSeekFieldSourceContract>(plan, Arc::clone(&field_source) as _)?;
+    let retire_context = plan.context().clone();
+    plan.defer(
+        "drain and retire rsi.plugin.host generation",
+        Box::new(move || {
+            Box::pin(async move {
+                field_source.set_generation(None);
+                let _ = retire_context.dispatch_local::<PluginWebModulesChanged>(false);
+                let _ = generation.drain_and_retire(DEFAULT_DRAIN_GRACE).await;
+                Ok(())
+            })
+        }),
+    )
 }
 
 #[async_trait]
@@ -517,18 +509,15 @@ impl PluginFactory for PluginHostFactory {
         } = plan.take_state::<PreparedHost>()?;
 
         let Some(binding) = config.runtime.take() else {
-            let mut supplies = Vec::new();
             provide_optional_local::<PluginWebModulesContract>(
                 &plan,
                 Arc::new(PluginWebModules::default()),
-                &mut supplies,
             )?;
             let retire_context = plan.context().clone();
             plan.defer(
                 "retire idle rsi.plugin.host supplies",
                 Box::new(move || {
                     Box::pin(async move {
-                        drop(supplies);
                         let _ = retire_context.dispatch_local::<PluginWebModulesChanged>(false);
                         Ok(())
                     })
@@ -570,7 +559,7 @@ impl PluginFactory for PluginHostFactory {
 
         let generation = Arc::clone(&activated.generation);
         let has_web_export = binding.web_export.is_some();
-        let (mut supplies, field_source) = match publish_generation(
+        if let Err(err) = publish_generation(
             &plan,
             config,
             binding,
@@ -578,30 +567,9 @@ impl PluginFactory for PluginHostFactory {
             session_turn_ingress,
             catalogs,
         ) {
-            Ok(published) => published,
-            Err(err) => {
-                let _ = generation.drain_and_retire(DEFAULT_DRAIN_GRACE).await;
-                return Err(err);
-            }
-        };
-
-        let retire_context = plan.context().clone();
-
-        plan.defer(
-            "drain and retire rsi.plugin.host generation",
-            Box::new(move || {
-                Box::pin(async move {
-                    field_source.set_generation(None);
-                    // Drop contracts in reverse order (fields -> tools -> runtime -> ingress -> web_modules).
-                    while let Some(supply) = supplies.pop() {
-                        drop(supply);
-                    }
-                    let _ = retire_context.dispatch_local::<PluginWebModulesChanged>(false);
-                    let _ = generation.drain_and_retire(DEFAULT_DRAIN_GRACE).await;
-                    Ok(())
-                })
-            }),
-        )?;
+            let _ = generation.drain_and_retire(DEFAULT_DRAIN_GRACE).await;
+            return Err(err);
+        }
         let _ = plan
             .context()
             .dispatch_local::<PluginWebModulesChanged>(has_web_export);

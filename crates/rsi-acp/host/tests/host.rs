@@ -36,9 +36,7 @@ impl PluginFactory for Credentials {
         Ok(PreparedActivation::new(config.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<CredentialsResolveContract>(Arc::new(Self))?;
-        Ok(())
+        plan.provide_local::<CredentialsResolveContract>(Arc::new(Self))
     }
 }
 async fn activate(

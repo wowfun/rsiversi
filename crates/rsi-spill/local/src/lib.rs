@@ -458,10 +458,8 @@ pub async fn activate_local_store(
         Err(error) => (Arc::new(Unavailable(error)), None),
     };
     let reader: Arc<dyn SpillReader> = store.clone();
-    let reader = plan
-        .context()
-        .provide_local::<SpillReaderContract>(reader)?;
-    let store = plan.context().provide_local::<SpillStoreContract>(store)?;
+    plan.provide_local::<SpillReaderContract>(reader)?;
+    plan.provide_local::<SpillStoreContract>(store)?;
     plan.defer(
         "close spill writer and reader",
         Box::new(move || {
@@ -469,8 +467,6 @@ pub async fn activate_local_store(
                 if let Some(live) = live {
                     live.shutdown().await;
                 }
-                drop(store);
-                drop(reader);
                 Ok(())
             })
         }),

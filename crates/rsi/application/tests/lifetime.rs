@@ -42,14 +42,11 @@ impl PluginFactory for Factory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let entry = self.0.clone();
-        let supply = plan
-            .context()
-            .provide_local::<ApplicationRunContract>(entry.clone())?;
+        plan.provide_local::<ApplicationRunContract>(entry.clone())?;
         plan.defer(
             "await retained application work",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     entry.draining.cancel();
                     entry.drained.cancelled().await;
                     if entry.fail_cleanup {

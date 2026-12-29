@@ -907,18 +907,7 @@ impl PluginFactory for ClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = Client::new(plan.local::<ApiClientContract>()?);
-        let supply = plan
-            .context()
-            .provide_local::<ClientContract>(Arc::new(client))?;
-        plan.defer(
-            "withdraw directory client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ClientContract>(Arc::new(client))
     }
 }
 

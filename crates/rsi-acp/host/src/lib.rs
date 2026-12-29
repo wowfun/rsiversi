@@ -153,12 +153,7 @@ impl PluginFactory for Factory {
                 Box::pin(async move { cleanup.shutdown().await.map_err(|error| error.to_string()) })
             }),
         )?;
-        plan.context()
-            .provide_local::<rsi_acp_protocol::service::ObservationHistoryContract>(
-                owner.clone(),
-            )?;
-        plan.context()
-            .provide_local::<ExternalConversationsContract>(owner)?;
-        Ok(())
+        plan.provide_local::<rsi_acp_protocol::service::ObservationHistoryContract>(owner.clone())?;
+        plan.provide_local::<ExternalConversationsContract>(owner)
     }
 }

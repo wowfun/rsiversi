@@ -28,7 +28,9 @@ impl CommandHandler for Echo {
 
 #[tokio::test]
 async fn commands_require_explicit_dispatch_and_lease_controls_visibility() {
-    let runtime = Runtime::default();
+    let mut limits = rsi_meta::RuntimeLimits::default();
+    limits.topology.maximum_effects_per_fiber = 1;
+    let runtime = Runtime::new(limits).unwrap();
     let fiber = runtime
         .root()
         .apply(
@@ -42,6 +44,7 @@ async fn commands_require_explicit_dispatch_and_lease_controls_visibility() {
         )
         .await
         .unwrap();
+    assert_eq!(fiber.snapshot().state, rsi_meta::FiberState::Active);
     let commands = runtime
         .root()
         .lookup_local::<CommandRuntimeContract>()
@@ -77,6 +80,12 @@ async fn commands_require_explicit_dispatch_and_lease_controls_visibility() {
     assert!(serde_json::from_value::<CommandResult>(oversized).is_err());
     drop(lease);
     assert!(commands.descriptors().is_empty());
-    drop(commands);
     assert!(fiber.dispose().await.is_clean());
+    assert!(
+        runtime
+            .root()
+            .lookup_local::<CommandRuntimeContract>()
+            .is_none()
+    );
+    assert!(commands.descriptors().is_empty());
 }

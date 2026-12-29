@@ -39,8 +39,7 @@ impl PluginFactory for Factory {
                 })
             }),
         )?;
-        plan.context().provide_local::<Contract>(Arc::new(value))?;
-        Ok(())
+        plan.provide_local::<Contract>(Arc::new(value))
     }
 }
 #[tokio::test]

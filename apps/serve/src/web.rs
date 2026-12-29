@@ -237,16 +237,6 @@ impl PluginFactory for WebApiFactory {
                 })
             }),
         )?;
-        let supply = context.provide_local::<ApiDispatchContract>(dispatch)?;
-        plan.defer(
-            "withdraw Serve Web dispatch",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )?;
-        Ok(())
+        plan.provide_local::<ApiDispatchContract>(dispatch)
     }
 }

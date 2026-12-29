@@ -35,19 +35,8 @@ impl PluginFactory for ServiceFactory {
                 .await
                 .map_err(|e| self.0.diagnosed(e))?
                 .into_owner();
-            let supply = plan
-                .context()
-                .provide_local::<crate::application_services::RemoteServiceContract>(Arc::new(
-                    owner,
-                ))?;
-            return plan.defer(
-                "withdraw remote Service identity",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(supply);
-                        Ok(())
-                    })
-                }),
+            return plan.provide_local::<crate::application_services::RemoteServiceContract>(
+                Arc::new(owner),
             );
         }
         let (profile, composition) = self.0.embedded_service(&mut plan).await?;
@@ -145,61 +134,47 @@ impl PluginFactory for ServiceFactory {
             launches: Mutex::new(tokio_util::task::TaskTracker::new()),
             launch_device: Arc::default(),
         });
-        let mut supplies = vec![
-            context.provide_local::<rsi_api_protocol::ApiDispatchContract>(service.clone())?,
-            context
-                .provide_local::<rsi_api_protocol::DeviceAdministrationContract>(service.clone())?,
-            context
-                .provide_local::<rsi_api_protocol::DeviceAuthenticationContract>(service.clone())?,
-            context
-                .provide_local::<rsi_api_protocol::ConnectionDescriptionContract>(description)?,
-            context
-                .provide_local::<crate::application_services::LocalBrowserAdministrationContract>(
-                    service.clone(),
-                )?,
-            context.provide_local::<rsi_api_http::BrowserOwnerContract>(Arc::new(
-                BrowserOwner {
-                    devices: service.clone(),
-                    launcher: service.clone(),
-                    id: tokio::sync::OnceCell::new(),
-                },
-            ))?,
-            context.provide_local::<ServingServiceContract>(service.clone())?,
-        ];
+        plan.provide_local::<rsi_api_protocol::ApiDispatchContract>(service.clone())?;
+        plan.provide_local::<rsi_api_protocol::DeviceAdministrationContract>(service.clone())?;
+        plan.provide_local::<rsi_api_protocol::DeviceAuthenticationContract>(service.clone())?;
+        plan.provide_local::<rsi_api_protocol::ConnectionDescriptionContract>(description)?;
+        plan.provide_local::<crate::application_services::LocalBrowserAdministrationContract>(
+            service.clone(),
+        )?;
+        plan.provide_local::<rsi_api_http::BrowserOwnerContract>(Arc::new(BrowserOwner {
+            devices: service.clone(),
+            launcher: service.clone(),
+            id: tokio::sync::OnceCell::new(),
+        }))?;
+        plan.provide_local::<ServingServiceContract>(service.clone())?;
         if let Some(pairing) = running
             .host
             .lookup_local::<rsi_api_device_api::BrowserPairingContract>()
         {
-            supplies.push(
-                context.provide_local::<rsi_api_device_api::BrowserPairingContract>(pairing)?,
-            );
+            plan.provide_local::<rsi_api_device_api::BrowserPairingContract>(pairing)?;
         }
         if self.1 {
             let backend = crate::acp_owner::backend(running.as_ref())
                 .map_err(|error| self.0.diagnosed(error))?;
-            let supply = context
-                .provide_local::<crate::application_services::AcpAttachmentContract>(Arc::new(
-                    crate::application_services::AcpAttachment::Backend(backend.clone()),
-                ))?;
+            plan.provide_local::<crate::application_services::AcpAttachmentContract>(Arc::new(
+                crate::application_services::AcpAttachment::Backend(backend.clone()),
+            ))?;
             plan.defer(
                 "close native ACP backend",
                 Box::new(move || {
                     Box::pin(async move {
-                        let result = backend
+                        backend
                             .shutdown()
                             .await
-                            .map_err(|_| "native ACP cleanup failed".to_owned());
-                        drop(supply);
-                        result
+                            .map_err(|_| "native ACP cleanup failed".to_owned())
                     })
                 }),
             )?;
         }
         plan.defer(
-            "withdraw application service",
+            "close application launches",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supplies);
                     service.close_launches().await;
                     Ok(())
                 })
@@ -508,28 +483,14 @@ impl PluginFactory for BrowserAuthorityFactory {
             administration: devices.clone(),
             configuration: plan.local::<rsi_configuration_access::ConfigurationAccessContract>()?,
         });
-        let supply = plan
-            .context()
-            .provide_local::<crate::application_services::LocalBrowserAdministrationContract>(
+        plan.provide_local::<crate::application_services::LocalBrowserAdministrationContract>(
             launcher.clone(),
         )?;
-        let owner = plan
-            .context()
-            .provide_local::<rsi_api_http::BrowserOwnerContract>(Arc::new(BrowserOwner {
-                devices,
-                launcher,
-                id: tokio::sync::OnceCell::new(),
-            }))?;
-        plan.defer(
-            "withdraw browser launch authority",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    drop(owner);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<rsi_api_http::BrowserOwnerContract>(Arc::new(BrowserOwner {
+            devices,
+            launcher,
+            id: tokio::sync::OnceCell::new(),
+        }))
     }
 }
 

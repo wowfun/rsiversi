@@ -83,20 +83,9 @@ impl PluginFactory for QuestionsFactory {
         ))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<rsi_user_questions_protocol::UserQuestionsContract>(Arc::new(
-                NoQuestions,
-            ))?;
-        plan.defer(
-            "questions",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<rsi_user_questions_protocol::UserQuestionsContract>(Arc::new(
+            NoQuestions,
+        ))
     }
 }
 struct Fixture {

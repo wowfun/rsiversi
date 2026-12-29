@@ -60,21 +60,8 @@ impl PluginFactory for LocalAttachmentReaderFactory {
         .await
         .map_err(|error| MetaError::Activation(error.to_string()))?
         .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let files = plan
-            .context()
-            .provide_local::<FileReadContract>(reader.clone())?;
-        let images = plan
-            .context()
-            .provide_local::<PublishedImagesContract>(reader)?;
-        plan.defer(
-            "withdraw local attachment readers",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((files, images));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<FileReadContract>(reader.clone())?;
+        plan.provide_local::<PublishedImagesContract>(reader)
     }
 }
 

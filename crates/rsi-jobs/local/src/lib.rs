@@ -1292,15 +1292,10 @@ impl PluginFactory for JobsLocalFactory {
             self_weak: self_weak.clone(),
         });
         let jobs: Arc<dyn Jobs> = service.clone();
-        let supply = plan.context().provide_local::<JobsContract>(jobs)?;
+        plan.provide_local::<JobsContract>(jobs)?;
         plan.defer(
             "shutdown local Jobs",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    service.shutdown().await
-                })
-            }),
+            Box::new(move || Box::pin(async move { service.shutdown().await })),
         )
     }
 }

@@ -88,16 +88,7 @@ impl PluginFactory for RuntimePoolFactory {
             process: plan.local::<rsi_process::DuplexProcessContract>()?,
             sandbox: plan.local::<rsi_sandbox::SandboxContract>()?,
         });
-        let supply = plan.context().provide_local::<RuntimePoolContract>(pool)?;
-        plan.defer(
-            "withdraw browser runtime pool",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<RuntimePoolContract>(pool)
     }
 }
 #[derive(Debug)]
@@ -132,15 +123,12 @@ impl PluginFactory for SessionBrowserFactory {
         let owner =
             SessionBrowser::new(runtime, plan.local::<rsi_media_protocol::MediaContract>()?)
                 .map_err(meta)?;
-        let supply = plan
-            .context()
-            .provide_local::<SessionBrowserContract>(owner.clone())?;
+        plan.provide_local::<SessionBrowserContract>(owner.clone())?;
         plan.defer(
             "retire Session browsers",
             Box::new(move || {
                 Box::pin(async move {
                     owner.close().await;
-                    drop(supply);
                     Ok(())
                 })
             }),

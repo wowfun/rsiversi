@@ -827,21 +827,7 @@ impl PluginFactory for SettingsFactory {
                 write_lock: Arc::new(AsyncMutex::new(())),
             }),
         });
-        let supply = plan
-            .context()
-            .provide_local::<SettingsContract>(settings.clone())?;
-        let access = plan
-            .context()
-            .provide_local::<SettingsAccessContract>(settings)?;
-        plan.defer(
-            "withdraw Settings registry",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(access);
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SettingsContract>(settings.clone())?;
+        plan.provide_local::<SettingsAccessContract>(settings)
     }
 }

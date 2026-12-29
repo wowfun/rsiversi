@@ -98,17 +98,6 @@ impl PluginFactory for MemorySettingsProviderFactory {
         let provider: Arc<dyn SettingsProvider> = Arc::new(MemoryProvider {
             document: Mutex::new(initial.clone()),
         });
-        let supply = plan
-            .context()
-            .provide_local::<SettingsProviderContract>(provider)?;
-        plan.defer(
-            "withdraw memory Settings provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SettingsProviderContract>(provider)
     }
 }

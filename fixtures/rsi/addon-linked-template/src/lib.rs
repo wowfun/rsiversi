@@ -56,9 +56,7 @@ impl PluginFactory for GreetingFactory {
                 })
             }),
         )?;
-        plan.context()
-            .provide_local::<GreetingContract>(Arc::new(Greeting(label)))?;
-        Ok(())
+        plan.provide_local::<GreetingContract>(Arc::new(Greeting(label)))
     }
 }
 pub fn addons(scope: AddonScope, live: Arc<AtomicUsize>) -> rsi_host::Result<StandardAddonSet> {

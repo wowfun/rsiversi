@@ -19,25 +19,11 @@ impl PluginFactory for BlockedRead {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supplies = vec![
-            plan.context()
-                .provide_local::<SessionContract>(Arc::new(self.clone()))?,
-            plan.context()
-                .provide_local::<WorkspaceRegistryContract>(Arc::new(UnusedWorkspace))?,
-            plan.context()
-                .provide_local::<rsi_spill::SpillReaderContract>(Arc::new(
-                    UnknownThenAcceptedHandle::default(),
-                ))?,
-        ];
-        plan.defer(
-            "withdraw fixture capabilities",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supplies);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionContract>(Arc::new(self.clone()))?;
+        plan.provide_local::<WorkspaceRegistryContract>(Arc::new(UnusedWorkspace))?;
+        plan.provide_local::<rsi_spill::SpillReaderContract>(Arc::new(
+            UnknownThenAcceptedHandle::default(),
+        ))
     }
 }
 struct Reading(Arc<AtomicUsize>);

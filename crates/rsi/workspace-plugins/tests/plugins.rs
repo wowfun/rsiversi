@@ -340,18 +340,7 @@ impl PluginFactory for DurableTestSettingsProvider {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let provider: Arc<dyn SettingsProvider> = Arc::new(self.clone());
-        let supply = plan
-            .context()
-            .provide_local::<SettingsProviderContract>(provider)?;
-        plan.defer(
-            "withdraw durable test Settings provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SettingsProviderContract>(provider)
     }
 }
 

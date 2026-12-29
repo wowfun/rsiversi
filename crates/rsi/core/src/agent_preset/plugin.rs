@@ -37,8 +37,7 @@ impl CatalogFactory {
             end -= 1;
         }
         message.truncate(end);
-        *(self.diagnostic.lock())
-            .expect("catalog diagnostic poisoned") = Some(message.clone());
+        *(self.diagnostic.lock()).expect("catalog diagnostic poisoned") = Some(message.clone());
         MetaError::Activation(message)
     }
 }
@@ -84,18 +83,7 @@ impl PluginFactory for CatalogFactory {
         let catalog =
             AgentPresetCatalog::with_default_store(config, defaults, self.compiler.clone())
                 .map_err(|error| self.diagnosed(error))?;
-        let supply = plan
-            .context()
-            .provide_local::<CatalogContract>(Arc::new(catalog))?;
-        plan.defer(
-            "withdraw Agent-preset catalog",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<CatalogContract>(Arc::new(catalog))
     }
 }
 pub(super) fn settings_spec() -> SettingsSpec {

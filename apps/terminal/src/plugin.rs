@@ -166,10 +166,6 @@ impl Factory {
                 .requiring_local::<ConnectionLifetimeContract>(),
         })
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Application variants share one activation and cleanup owner."
-    )]
     fn activate(mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let lease = TerminalLease::acquire()?;
         let state = plan.take_state::<Prepared>()?;
@@ -252,9 +248,7 @@ impl Factory {
             execution: plan.context().runtime().execution().clone(),
             lease: Mutex::new(Some(lease)),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ApplicationRunContract>(runner.clone())?;
+        plan.provide_local::<ApplicationRunContract>(runner.clone())?;
         plan.defer(
             "withdraw terminal application",
             Box::new(move || {
@@ -265,7 +259,6 @@ impl Factory {
                         run.take();
                         runner.tasks.close();
                     }
-                    drop(supply);
                     runner.tasks.wait().await;
                     runner.lease.lock().expect("terminal lease poisoned").take();
                     Ok(())

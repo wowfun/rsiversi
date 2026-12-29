@@ -29,8 +29,7 @@ impl PluginFactory for Provider {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let service = Arc::new(AtomicUsize::new(0));
-        let _supply = plan.context().provide_local::<ScopedValue>(service)?;
-        Ok(())
+        plan.provide_local::<ScopedValue>(service)
     }
 }
 

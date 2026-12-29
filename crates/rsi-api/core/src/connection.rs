@@ -101,18 +101,7 @@ impl PluginFactory for ConnectionApiFactory {
                 })
             }),
         )?;
-        let supply = plan
-            .context()
-            .provide_local::<ConnectionDescriptionContract>(description)?;
-        plan.defer(
-            "withdraw connection description",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ConnectionDescriptionContract>(description)
     }
 }
 

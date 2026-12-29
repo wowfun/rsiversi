@@ -262,14 +262,11 @@ impl PluginFactory for ProgramRuntimeFactory {
             tasks,
             cancellation: CancellationToken::new(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ProgramRuntimeContract>(runtime.clone())?;
+        plan.provide_local::<ProgramRuntimeContract>(runtime.clone())?;
         plan.defer(
             "retire program runtime",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     runtime.cancellation.cancel();
                     let reaped = producer.retire().await.map_err(|error| error.to_string());
                     runtime.tasks.close();

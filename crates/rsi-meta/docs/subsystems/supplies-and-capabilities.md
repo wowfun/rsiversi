@@ -92,6 +92,11 @@ before running effects. Each service releases its endpoint at its
 original place in reverse cleanup order. An explicit disposal that won
 the same claim remains responsible for its own withdrawal and drain.
 
+Registration installs the generation's undo before returning. Keep a supply
+handle only for its identity or an explicit withdrawal. Dropping the handle
+leaves visibility and retirement unchanged. A provider with work to cancel
+or join registers that work separately.
+
 A dormant supply cleanup holds its slot, binding and cleanup reservations
 without keeping the Runtime alive through the effect record. An explicit
 withdrawal of a single setup supply uses a weak Runtime link to start an

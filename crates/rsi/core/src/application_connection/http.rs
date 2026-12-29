@@ -54,33 +54,21 @@ impl HttpFactory {
                         stringify!($contract)
                     ))
                 })?;
-                plan.context().provide_local::<$contract>(service)?
+                plan.provide_local::<$contract>(service)?
             }};
         }
-        let supplies = vec![
-            facet!(rsi_api_protocol::ApiClientContract),
-            facet!(rsi_session_protocol::SessionContract),
-            facet!(rsi_acp_protocol::service::ExternalConversationsContract),
-            facet!(rsi_session_files::SessionFilesContract),
-            facet!(rsi_workspace_protocol::WorkspaceRegistryContract),
-            facet!(rsi_ai_protocol::LanguageModelsContract),
-            facet!(rsi_spill::SpillReaderContract),
-            facet!(rsi_settings_protocol::SettingsAccessContract),
-            facet!(rsi_media_protocol::MediaContract),
-            plan.context()
-                .provide_local::<rsi_client::ConnectionLifetimeContract>(Arc::new(
-                    rsi_client::ConnectionLifetime::Remote,
-                ))?,
-        ];
-        plan.defer(
-            "withdraw remote application capabilities",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supplies);
-                    Ok(())
-                })
-            }),
-        )
+        facet!(rsi_api_protocol::ApiClientContract);
+        facet!(rsi_session_protocol::SessionContract);
+        facet!(rsi_acp_protocol::service::ExternalConversationsContract);
+        facet!(rsi_session_files::SessionFilesContract);
+        facet!(rsi_workspace_protocol::WorkspaceRegistryContract);
+        facet!(rsi_ai_protocol::LanguageModelsContract);
+        facet!(rsi_spill::SpillReaderContract);
+        facet!(rsi_settings_protocol::SettingsAccessContract);
+        facet!(rsi_media_protocol::MediaContract);
+        plan.provide_local::<rsi_client::ConnectionLifetimeContract>(Arc::new(
+            rsi_client::ConnectionLifetime::Remote,
+        ))
     }
 }
 

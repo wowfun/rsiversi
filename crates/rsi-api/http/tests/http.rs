@@ -1463,32 +1463,15 @@ impl rsi_meta::PluginFactory for EndpointDependencies {
         Ok(rsi_meta::PreparedActivation::new(serde_json::Value::Null))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        let authentication = plan
-            .context()
-            .provide_local::<rsi_api_protocol::DeviceAuthenticationContract>(Arc::new(
-                Authentication::default(),
-            ))?;
-        let endpoint = plan
-            .context()
-            .provide_local::<rsi_api_protocol::EndpointIdentityContract>(Arc::new(
-                EndpointId::from_bytes([2; 16]),
-            ))?;
-        let generation = plan
-            .context()
-            .provide_local::<rsi_api_protocol::HostGenerationContract>(Arc::new(
-                HostEpoch::from_bytes([3; 16]),
-            ))?;
-        plan.defer(
-            "withdraw fixture identities",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(generation);
-                    drop(endpoint);
-                    drop(authentication);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<rsi_api_protocol::DeviceAuthenticationContract>(Arc::new(
+            Authentication::default(),
+        ))?;
+        plan.provide_local::<rsi_api_protocol::EndpointIdentityContract>(Arc::new(
+            EndpointId::from_bytes([2; 16]),
+        ))?;
+        plan.provide_local::<rsi_api_protocol::HostGenerationContract>(Arc::new(
+            HostEpoch::from_bytes([3; 16]),
+        ))
     }
 }
 
@@ -1975,18 +1958,7 @@ impl rsi_meta::PluginFactory for EmptyWebAssets {
         Ok(rsi_meta::PreparedActivation::new(serde_json::Value::Null))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<rsi_api_http::HttpAssetsContract>(Arc::new(Self))?;
-        plan.defer(
-            "withdraw fixture assets",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<rsi_api_http::HttpAssetsContract>(Arc::new(Self))
     }
 }
 #[tokio::test]

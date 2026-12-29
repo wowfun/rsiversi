@@ -34,21 +34,8 @@ impl PluginFactory for HostCapabilities {
         Ok(PreparedActivation::new(Value::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let session = plan
-            .context()
-            .provide_local::<SessionContract>(self.session.clone())?;
-        let ingress = plan
-            .context()
-            .provide_local::<SessionIngressContract>(self.ingress.clone())?;
-        plan.defer(
-            "withdraw fixture host capabilities",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((session, ingress));
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SessionContract>(self.session.clone())?;
+        plan.provide_local::<SessionIngressContract>(self.ingress.clone())
     }
 }
 #[derive(Debug)]
@@ -59,15 +46,12 @@ impl PluginFactory for ClientCapability {
         Ok(PreparedActivation::new(Value::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ApiClientContract>(self.0.clone())?;
+        plan.provide_local::<ApiClientContract>(self.0.clone())?;
         let client = self.0.clone();
         plan.defer(
             "close fixture connection",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     client.close().await;
                     Ok(())
                 })

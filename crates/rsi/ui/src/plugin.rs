@@ -28,13 +28,12 @@ impl PluginFactory for UiFactory {
                 })
             }),
         )?;
-        let supply = plan.context().provide_local::<UiContract>(ui.clone())?;
+        plan.provide_local::<UiContract>(ui.clone())?;
         plan.defer(
             "withdraw UI registry",
             Box::new(move || {
                 Box::pin(async move {
                     ui.retire();
-                    drop(supply);
                     Ok(())
                 })
             }),
@@ -60,12 +59,11 @@ impl PluginFactory for UiTargetFactory {
         let (target, lease) = ui
             .register_target(&plan, kind)
             .map_err(crate::registry::meta)?;
-        let supply = plan.context().provide_local::<UiTargetContract>(target)?;
+        plan.provide_local::<UiTargetContract>(target)?;
         plan.defer(
             "withdraw UI target capability",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     let report = lease.dispose().await;
                     if report.is_clean() {
                         Ok(())

@@ -225,18 +225,7 @@ impl PluginFactory for LocalSettingsFactory {
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let provider: Arc<dyn SettingsProvider> = Arc::new(provider);
-        let supply = plan
-            .context()
-            .provide_local::<SettingsProviderContract>(provider)?;
-        plan.defer(
-            "withdraw local Settings provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SettingsProviderContract>(provider)
     }
 }
 

@@ -268,17 +268,6 @@ impl PluginFactory for QuestionBrokerFactory {
                 })
             }),
         )?;
-        let supply = plan
-            .context()
-            .provide_local::<UserQuestionsContract>(broker)?;
-        plan.defer(
-            "withdraw human questions",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<UserQuestionsContract>(broker)
     }
 }

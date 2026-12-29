@@ -190,13 +190,12 @@ impl PluginFactory for PromptAssemblyFactory {
                     .map_err(activation)?,
             );
         }
-        let authoring = owner.provide_local::<PromptRegistryContract>(registry.clone())?;
-        let assembler = owner.provide_local::<PromptAssemblerContract>(registry)?;
+        plan.provide_local::<PromptRegistryContract>(registry.clone())?;
+        plan.provide_local::<PromptAssemblerContract>(registry)?;
         plan.defer(
             "withdraw native prompt services",
             Box::new(move || {
                 Box::pin(async move {
-                    drop((authoring, assembler));
                     drop(registrations);
                     Ok(())
                 })

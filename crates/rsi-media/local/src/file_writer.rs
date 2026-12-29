@@ -122,18 +122,7 @@ impl PluginFactory for LocalAttachmentWriterFactory {
             .map_err(|e| MetaError::Activation(e.to_string()))?
             .map(Arc::new)
             .map_err(|e| MetaError::Activation(e.to_string()))?;
-        let supply = plan
-            .context()
-            .provide_local::<FilePublishContract>(writer)?;
-        plan.defer(
-            "withdraw local attachment writer",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<FilePublishContract>(writer)
     }
 }
 

@@ -96,8 +96,6 @@ impl PluginFactory for Media {
         Ok(PreparedActivation::new(config.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<MediaReadContract>(Arc::new(Self(self.0.clone())))?;
-        Ok(())
+        plan.provide_local::<MediaReadContract>(Arc::new(Self(self.0.clone())))
     }
 }

@@ -61,9 +61,7 @@ impl PluginFactory for CounterFactory {
                 })
             }),
         )?;
-        plan.context()
-            .provide_local::<Counter>(Arc::new(AtomicUsize::new(value)))?;
-        Ok(())
+        plan.provide_local::<Counter>(Arc::new(AtomicUsize::new(value)))
     }
 }
 
@@ -430,8 +428,7 @@ mod domains {
         }
         async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
             let counter = plan.local::<Counter>()?;
-            plan.context()
-                .provide_local::<ValueDomain>(Arc::new(Direct(counter.clone())))?;
+            plan.provide_local::<ValueDomain>(Arc::new(Direct(counter.clone())))?;
             let registration = plan
                 .local::<ApiRegistrarContract>()?
                 .register(operation(), Arc::new(Handler(counter)))
@@ -481,9 +478,7 @@ mod domains {
                     "addon endpoint is not enabled".into(),
                 ));
             }
-            plan.context()
-                .provide_local::<ValueDomain>(Arc::new(Remote(api)))?;
-            Ok(())
+            plan.provide_local::<ValueDomain>(Arc::new(Remote(api)))
         }
     }
 

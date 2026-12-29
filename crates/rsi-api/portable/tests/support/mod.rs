@@ -139,18 +139,7 @@ impl PluginFactory for Source {
         Ok(PreparedActivation::new(ConfigValue::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<ApiClientContract>(self.0.clone())?;
-        plan.defer(
-            "source client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ApiClientContract>(self.0.clone())
     }
 }
 pub async fn apply(

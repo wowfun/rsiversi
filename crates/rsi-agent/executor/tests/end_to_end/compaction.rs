@@ -810,18 +810,7 @@ impl PluginFactory for GateFactory {
         Ok(PreparedActivation::new(Value::Null))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let supply = plan
-            .context()
-            .provide_local::<LanguageCallContract>(self.0.clone())?;
-        plan.defer(
-            "withdraw gated provider",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<LanguageCallContract>(self.0.clone())
     }
 }
 
@@ -1050,18 +1039,7 @@ async fn idle_manual_summary_holds_later_prompt_and_replay_preserves_turn_count(
         }
 
         async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-            let archive = plan
-                .context()
-                .provide_local::<rsi_agent_turn_protocol::SessionArchiveContract>(Arc::new(Self))?;
-            plan.defer(
-                "withdraw archive fixture",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(archive);
-                        Ok(())
-                    })
-                }),
-            )
+            plan.provide_local::<rsi_agent_turn_protocol::SessionArchiveContract>(Arc::new(Self))
         }
     }
     let archive = activate_fixture(

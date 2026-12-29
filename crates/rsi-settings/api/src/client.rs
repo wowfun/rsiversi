@@ -215,17 +215,6 @@ impl PluginFactory for SettingsClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = SettingsClient::new(plan.local::<ApiClientContract>()?);
-        let supply = plan
-            .context()
-            .provide_local::<SettingsAccessContract>(Arc::new(client))?;
-        plan.defer(
-            "withdraw Settings client",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<SettingsAccessContract>(Arc::new(client))
     }
 }

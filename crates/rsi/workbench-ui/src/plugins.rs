@@ -576,14 +576,11 @@ impl PluginFactory for PluginsFeatureFactory {
             state: PresentationState::new(initial),
             work: Work::new(plan.context().runtime().execution().clone()),
         });
-        let supply = plan
-            .context()
-            .provide_local::<PluginsFeatureContract>(feature.clone())?;
+        plan.provide_local::<PluginsFeatureContract>(feature.clone())?;
         plan.defer(
             "drain plugin observations",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
                     feature.work.close().await;
                     Ok(())
                 })

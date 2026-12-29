@@ -145,9 +145,7 @@ impl PluginFactory for Bootstrap {
                 })
             }),
         )?;
-        plan.context()
-            .provide_local::<ServiceProfileContract>(profile)?;
-        Ok(())
+        plan.provide_local::<ServiceProfileContract>(profile)
     }
 }
 fn boot(error: impl std::fmt::Display) -> RsiError {

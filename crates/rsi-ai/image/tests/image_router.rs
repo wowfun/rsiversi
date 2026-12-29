@@ -58,16 +58,7 @@ impl PluginFactory for NoReadMediaFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let media: Arc<dyn MediaRead> = Arc::new(NoReadMedia);
-        let supply = plan.context().provide_local::<MediaReadContract>(media)?;
-        plan.defer(
-            "withdraw test Media reader",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<MediaReadContract>(media)
     }
 }
 

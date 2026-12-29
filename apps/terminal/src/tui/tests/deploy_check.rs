@@ -280,9 +280,7 @@ impl rsi_meta::PluginFactory for Connection {
         Ok(rsi_meta::PreparedActivation::new(serde_json::Value::Null))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<rsi_api_protocol::ApiClientContract>(self.0.clone())?;
-        Ok(())
+        plan.provide_local::<rsi_api_protocol::ApiClientContract>(self.0.clone())
     }
 }
 #[tokio::test]

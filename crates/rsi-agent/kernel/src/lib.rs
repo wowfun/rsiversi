@@ -1222,20 +1222,16 @@ impl PluginFactory for KernelFactory {
         .map_err(|error| MetaError::Activation(error.to_string()))?;
         lock_state(&kernel.inner).finalizers.runtime = Some(plan.context().runtime_identity());
         let kernel = Arc::new(kernel);
-        let context = plan.context();
-        context.provide_local::<TurnServiceContract>(kernel.clone())?;
-        context.provide_local::<TurnExecutionContract>(kernel.clone())?;
-        context.provide_local::<TurnFinalizationContract>(kernel.clone())?;
-        context
-            .provide_local::<rsi_agent_turn_protocol::SessionCommandsContract>(kernel.clone())?;
-        context
-            .provide_local::<rsi_agent_turn_protocol::SessionProjectionsContract>(kernel.clone())?;
-        context.provide_local::<rsi_agent_turn_protocol::SessionContinuationsContract>(
+        plan.provide_local::<TurnServiceContract>(kernel.clone())?;
+        plan.provide_local::<TurnExecutionContract>(kernel.clone())?;
+        plan.provide_local::<TurnFinalizationContract>(kernel.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::SessionCommandsContract>(kernel.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::SessionProjectionsContract>(kernel.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::SessionContinuationsContract>(
             kernel.clone(),
         )?;
-        context.provide_local::<rsi_agent_turn_protocol::TurnJobsContract>(kernel.clone())?;
-        context
-            .provide_local::<rsi_agent_turn_protocol::SessionResourcesContract>(kernel.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::TurnJobsContract>(kernel.clone())?;
+        plan.provide_local::<rsi_agent_turn_protocol::SessionResourcesContract>(kernel.clone())?;
 
         let worker = kernel.start_workers();
         plan.defer(

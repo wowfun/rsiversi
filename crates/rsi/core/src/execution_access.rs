@@ -74,15 +74,12 @@ impl PluginFactory for Factory {
             #[cfg(all(target_os = "linux", feature = "full"))]
             context: plan.context().clone(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ExecutionResolverContract>(owner)?;
+        plan.provide_local::<ExecutionResolverContract>(owner)?;
         plan.defer(
             "withdraw execution resolver",
             Box::new(move || {
                 Box::pin(async move {
                     slots.close();
-                    drop(supply);
                     Ok(())
                 })
             }),

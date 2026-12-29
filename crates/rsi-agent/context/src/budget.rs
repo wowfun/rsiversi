@@ -148,18 +148,7 @@ impl PluginFactory for ContextBudgetFactory {
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let budget = Arc::new(plan.take_state::<ContextBudget>()?);
-        let supply = plan
-            .context()
-            .provide_local::<ContextBudgetContract>(budget)?;
-        plan.defer(
-            "withdraw Context budget",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        plan.provide_local::<ContextBudgetContract>(budget)
     }
 }
 pub(crate) fn weight<T: Serialize + ?Sized>(value: &T) -> Result<usize> {

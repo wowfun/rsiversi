@@ -155,6 +155,10 @@ impl ScheduleService {
         })
     }
     /// Runs the generation's shared timer until shutdown.
+    ///
+    /// # Panics
+    /// Starting requires an active Tokio runtime. The dispatcher panics if a
+    /// previous panic poisoned the calendar mutex.
     pub fn start(self, startup: Option<tokio::sync::watch::Receiver<bool>>) {
         let dispatcher = self.clone();
         self.inner.tasks.spawn(async move {
@@ -1108,21 +1112,12 @@ impl PluginFactory for ScheduleControllerFactory {
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let service = ScheduleService::new(&mut plan, self.clock.clone()).await?;
         service.restore().await.map_err(MetaError::InvalidInput)?;
-        let supply = plan
-            .context()
-            .provide_local::<ScheduleControllerContract>(Arc::new(service.clone()))?;
-        let workspace = plan
-            .context()
-            .provide_local::<WorkspaceScheduleContract>(Arc::new(service.clone()))?;
-        let cleanup = service.clone();
+        let shared = Arc::new(service.clone());
+        plan.provide_local::<ScheduleControllerContract>(shared.clone())?;
+        plan.provide_local::<WorkspaceScheduleContract>(shared.clone())?;
         plan.defer(
             "stop Schedule controllers",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop((workspace, supply));
-                    cleanup.stop().await
-                })
-            }),
+            Box::new(move || Box::pin(async move { shared.stop().await })),
         )?;
         service.start(self.startup.clone());
         Ok(())

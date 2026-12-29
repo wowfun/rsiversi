@@ -49,9 +49,7 @@ impl PluginFactory for ApplicationFactory {
             tasks: TaskTracker::new(),
             execution: plan.context().runtime().execution().clone(),
         });
-        let supply = plan
-            .context()
-            .provide_local::<ApplicationRunContract>(runner.clone())?;
+        plan.provide_local::<ApplicationRunContract>(runner.clone())?;
         plan.defer(
             "retire ACP Application",
             Box::new(move || {
@@ -62,7 +60,6 @@ impl PluginFactory for ApplicationFactory {
                         runner.tasks.close();
                     }
                     runner.tasks.wait().await;
-                    drop(supply);
                     Ok(())
                 })
             }),

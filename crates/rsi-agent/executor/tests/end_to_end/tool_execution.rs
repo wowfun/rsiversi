@@ -347,11 +347,9 @@ impl PluginFactory for RequestSourceFactory {
         Ok(PreparedActivation::new(desired.clone()))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.context()
-            .provide_local::<rsi_agent_composition_protocol::RequestToolSourceContract>(
-                self.0.clone(),
-            )?;
-        Ok(())
+        plan.provide_local::<rsi_agent_composition_protocol::RequestToolSourceContract>(
+            self.0.clone(),
+        )
     }
 }
 
