@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { queryObjects } from "node:v8";
 import { CredentialScanner } from "../src/features/secret-mask/credential-scanner.ts";
 import { formatTables } from "../src/features/secret-mask/format-tables.ts";
 import { setLocale } from "../src/kernel/i18n.ts";
@@ -31,6 +32,10 @@ class MiniNode {
     if (!this.parentNode) return null;
     const idx = this.parentNode.childNodes.indexOf(this);
     return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+  }
+  replaceWith(node) {
+    this.parentNode?.insertBefore(node, this);
+    this.remove();
   }
   remove() {
     if (!this.parentNode) return;
@@ -789,6 +794,28 @@ test("an exclusive fallback keeps resources only while it owns the outlet", () =
   outlet.show(true);
   outlet.dispose();
   assert.deepEqual(events,["mount","release","custom","retire","mount","release","mount","release"]);
+});
+
+test("shared observers release the first slot and factory mount while peers remain", () => {
+  const slots = new SlotRegistry();
+  const owner = slots.declareSlot("conversation.input.model.label");
+  const host = () => createMiniDocument().createElement("div");
+  const factory = "conversation.chat.reasoning.content";
+  class RetiredProps {}
+  function mountAndRetire() {
+    const first = owner.mountOutlet(host(), {props:new RetiredProps()});
+    const stop = slots.mountFactory(factory, host(), new RetiredProps());
+    const next = owner.mountOutlet(host());
+    const release = slots.mountFactory(factory, host());
+    first.dispose();
+    stop();
+    return {next,release};
+  }
+  const {next,release} = mountAndRetire();
+  assert.equal(queryObjects(RetiredProps), 0);
+  next.dispose();
+  release();
+  owner.dispose();
 });
 
 test("visible outlets of one owner share registration and Session notifications", () => {

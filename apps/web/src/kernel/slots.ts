@@ -206,7 +206,7 @@ interface ObservedOutlet {
   onSession(): void;
 }
 
-/** Subscriptions belong to the declaration. A hidden rendering holds no listeners. */
+/** Bind subscriptions to the registry. A mount closure can keep its entire first occurrence alive. */
 class SlotOutlets {
   readonly visible = new Set<ObservedOutlet>();
   private stopEntries?: () => void;
@@ -804,7 +804,7 @@ export class SlotRegistry {
     const instanceId = options?.instanceId ?? `factory:${name}`;
     const focusOnRemoval = options?.focusOnRemoval;
     const bucket = this.#factoryBucket(name);
-    const group = bucket.outlets ??= new SlotOutlets(this, notify => this.subscribeFactory(name, notify));
+    const group = bucket.outlets ??= new SlotOutlets(this, this.subscribeFactory.bind(this, name));
     let failed = false;
     const override = () => failed ? undefined : bucket.entry;
     const scope = () => override()?.scope ?? CLIENT_FACTORY_CATALOG[name].scope;
@@ -905,7 +905,7 @@ export class SlotRegistry {
 
     const opts: SlotOutletOptions = { visible: true, ...initialOptions };
     let disposed = false;
-    const group = owner?.outlets ?? new SlotOutlets(this, notify => this.subscribe(name, notify));
+    const group = owner?.outlets ?? new SlotOutlets(this, this.subscribe.bind(this, name));
     if (owner) owner.outlets ??= group;
 
     const list = spec.kind === "list" ? createSlotListRenderer<SlotScope>(element, tag, (item, host, scope) =>

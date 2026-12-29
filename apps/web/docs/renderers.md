@@ -66,9 +66,11 @@ initial load, session creation, workspace switches, forks, and manual selection
 so stale action callbacks become inert immediately on unmount or session change.
 Visible outlets under one declaration share registration notifications and,
 for Session controls, Session changes. Their mounts and actions are distinct.
-Hiding the last outlet releases its subscriptions. Retiring a peer during
-notification cannot clear a host another owner has already reused. A hidden
-control has already released its host. Later disposal leaves that host alone.
+A disposed slot or factory mount leaves no host, props or callbacks in
+the shared subscription. Hiding the last outlet releases its subscriptions.
+Retiring a peer during notification cannot clear a host another owner
+has already reused. A hidden control has already released its host.
+Later disposal leaves that host alone.
 
 Mounted factories follow the current definition and its Session scope.
 A replacement or unload retires its controls and callbacks immediately.
