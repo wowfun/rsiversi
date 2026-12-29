@@ -1021,6 +1021,10 @@ and enforce the complete client composition contract:
     preambles and inter-file headers. They share the Review parser,
     paged line layout, inner-line comparison, and synchronized columns.
     Code fences, source chunks and review panes own their highlight ranges.
+    Rendered Markdown documents and Chat share the same code fence.
+    Its text is selectable immediately. A supported fence activates
+    its colors on first intersection with the viewport and keeps them
+    until it disconnects. Inline code has no fence palette.
     Resolve syntax colors on the text that can carry those ranges, using
     its local color scheme. Each source line enables only the syntax
     colors used on that line. The Find background applies only to

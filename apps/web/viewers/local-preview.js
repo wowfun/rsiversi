@@ -361,19 +361,17 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       const bar = node("div", "preview-bar");
       const stage = node("div", "preview-stage");
       let source = !!(line || restore);
-      let observer, tokenHighlights, pending, bundle;
+      let observer, pending, bundle;
       function clearArticle() {
         pending?.abort();
         pending = undefined;
         observer?.disconnect();
         observer = undefined;
-        tokenHighlights?.clear();
       }
       activeCleanups.push(clearArticle);
 
       function showArticle({markdownDocument}) {
-        tokenHighlights ??= createCodeHighlights();
-        const {article, more} = markdownDocument(text,bundle?.assets,node,strings,tokenHighlights,
+        const {article, more} = markdownDocument(text,bundle?.assets,node,strings,
           asset => imageUrl(asset,asset.data),bundle?.parsed);
         if (more()) {
           const sentinel = node("div","md-tail-sentinel");

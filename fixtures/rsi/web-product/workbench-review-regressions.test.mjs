@@ -272,7 +272,7 @@ async function checkSourceContrast(host) {
   });
   for (const {theme,inks,fills,diff,code,find,outside} of themes) {
     assert.deepEqual(diff,inks);
-    assert.deepEqual(code,inks);
+    assert(code.every(color=>color===outside[0]), "Inline code keeps its usual color");
     assert.notEqual(outside[0],inks[0], 'syntax colors stay on code');
     assert.notEqual(outside[1],find, 'Find targets source lines');
     for (const ink of inks) for (const fill of fills) {
@@ -509,9 +509,27 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       return pane?.scrollLeft===100 && pane.scrollTop===380;
     });
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"document-code-"+locale+".png")});
+    await page.evaluate(()=>window.showTestDocument(0,"blocks.md",
+      "~~~ts\n"+"const first = 1;\n".repeat(64)+"~~~\n\n~~~ts\nconst last = 2;\n~~~"));
+    const coloredFence = index => {
+      const code = document.querySelectorAll("#source-0 .md-body pre code")[index];
+      return Array.from(CSS.highlights.get("rsi-md-kw") ?? []).some(range=>code?.contains(range.startContainer));
+    };
+    await page.waitForFunction(coloredFence,0);
+    const lastFence = left.locator(".md-body pre code").last();
+    assert.equal(await lastFence.textContent(),"const last = 2;");
+    assert.equal(await page.evaluate(coloredFence,1),false,"Offscreen fences start as selectable text");
+    await lastFence.scrollIntoViewIfNeeded();
+    await page.waitForFunction(coloredFence,1);
+    assert(await page.evaluate(coloredFence,0),"A visited fence retains its colors");
+    assert(await lastFence.evaluate(code=>
+      getComputedStyle(code,"::highlight(rsi-md-kw)").color !== getComputedStyle(code).color),
+      "The rendered fence applies the keyword color");
     assert(await left.evaluate(pane=>{
+      const retired = pane.querySelector(".md-body");
       window.showTestDocument(0,"note.md","# Ready\nDetails",2);
-      return !!pane.querySelector('.code-line.is-target[data-line="2"]') &&
+      return !Array.from(CSS.highlights.get("rsi-md-kw") ?? []).some(range=>retired.contains(range.startContainer)) &&
+        !!pane.querySelector('.code-line.is-target[data-line="2"]') &&
         Array.from(CSS.highlights.get("rsi-tok-kw") ?? []).some(range => pane.contains(range.startContainer) &&
           range.startContainer.parentElement.dataset.line === "1");
     }),"Markdown Source colors the heading above the target line");

@@ -112,19 +112,19 @@
 }
 
 .code-line::highlight(source-match) { background: #f5c13e; color: #111; }
-.rsi-tok-kw::highlight(rsi-tok-kw), .rsi-diff-colored::highlight(rsi-tok-kw), code::highlight(rsi-tok-kw),
+.rsi-tok-kw::highlight(rsi-tok-kw), .rsi-diff-colored::highlight(rsi-tok-kw),
 rsi-code-block pre::highlight(rsi-md-kw), rsi-code-block code::highlight(rsi-md-kw) { color: light-dark(#b01d2b, #ff9e95); }
-.rsi-tok-str::highlight(rsi-tok-str), .rsi-diff-colored::highlight(rsi-tok-str), code::highlight(rsi-tok-str),
+.rsi-tok-str::highlight(rsi-tok-str), .rsi-diff-colored::highlight(rsi-tok-str),
 rsi-code-block pre::highlight(rsi-md-str), rsi-code-block code::highlight(rsi-md-str) { color: light-dark(#0a3069, #a5d6ff); }
-.rsi-tok-cmt::highlight(rsi-tok-cmt), .rsi-diff-colored::highlight(rsi-tok-cmt), code::highlight(rsi-tok-cmt),
+.rsi-tok-cmt::highlight(rsi-tok-cmt), .rsi-diff-colored::highlight(rsi-tok-cmt),
 rsi-code-block pre::highlight(rsi-md-cmt), rsi-code-block code::highlight(rsi-md-cmt) { color: light-dark(#525c66, #b3bbc5); }
-.rsi-tok-num::highlight(rsi-tok-num), .rsi-diff-colored::highlight(rsi-tok-num), code::highlight(rsi-tok-num),
+.rsi-tok-num::highlight(rsi-tok-num), .rsi-diff-colored::highlight(rsi-tok-num),
 rsi-code-block pre::highlight(rsi-md-num), rsi-code-block code::highlight(rsi-md-num) { color: light-dark(#0550ae, #79c0ff); }
-.rsi-tok-typ::highlight(rsi-tok-typ), .rsi-diff-colored::highlight(rsi-tok-typ), code::highlight(rsi-tok-typ),
+.rsi-tok-typ::highlight(rsi-tok-typ), .rsi-diff-colored::highlight(rsi-tok-typ),
 rsi-code-block pre::highlight(rsi-md-typ), rsi-code-block code::highlight(rsi-md-typ) { color: light-dark(#953800, #ffa657); }
-.rsi-tok-tag::highlight(rsi-tok-tag), .rsi-diff-colored::highlight(rsi-tok-tag), code::highlight(rsi-tok-tag),
+.rsi-tok-tag::highlight(rsi-tok-tag), .rsi-diff-colored::highlight(rsi-tok-tag),
 rsi-code-block pre::highlight(rsi-md-tag), rsi-code-block code::highlight(rsi-md-tag) { color: light-dark(#116329, #7ee787); }
-.rsi-tok-fn::highlight(rsi-tok-fn), .rsi-diff-colored::highlight(rsi-tok-fn), code::highlight(rsi-tok-fn),
+.rsi-tok-fn::highlight(rsi-tok-fn), .rsi-diff-colored::highlight(rsi-tok-fn),
 rsi-code-block pre::highlight(rsi-md-fn), rsi-code-block code::highlight(rsi-md-fn) { color: light-dark(#6639ba, #d2a8ff); }
 .rsi-diff-colored::highlight(rsi-diff-old) { background-color: light-dark(#ffcecb, #682735); }
 .rsi-diff-colored::highlight(rsi-diff-new) { background-color: light-dark(#aceebb, #194b2d); }

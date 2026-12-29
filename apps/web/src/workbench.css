@@ -2316,6 +2316,7 @@ button.rsi-float-title {
 .rsi-inline-preview .md-chunk { content-visibility: auto; contain-intrinsic-size: auto 640px; }
 .rsi-inline-preview .md-body th, .rsi-inline-preview .md-body td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
 .rsi-inline-preview .md-body th { background: var(--bar); }
+.rsi-inline-preview .md-body rsi-code-block { display: block; }
 .rsi-inline-preview .md-body pre { background: var(--bar); padding: 10px 12px; border-radius: 6px; overflow: auto; font: var(--rsi-code-block-font); }
 .rsi-inline-preview .md-body code { background: var(--bar); padding: 1px 4px; border-radius: 4px; }
 .rsi-inline-preview .md-body pre code { background: none; padding: 0; }
@@ -4906,12 +4907,12 @@ button[data-ref-chip]:hover { text-decoration: underline; }
   overflow-wrap: anywhere;
 }
 .rsi-math-display { display: block; padding: 8px; overflow-x: auto; }
-.rsi-tok-add::highlight(rsi-tok-add), .rsi-diff-colored::highlight(rsi-tok-add), code::highlight(rsi-tok-add),
+.rsi-tok-add::highlight(rsi-tok-add), .rsi-diff-colored::highlight(rsi-tok-add),
 rsi-code-block pre::highlight(rsi-md-add), rsi-code-block code::highlight(rsi-md-add) {
   color: light-dark(#126c3d, #65df99);
   background-color: light-dark(#108a3e12, #55b87919);
 }
-.rsi-tok-del::highlight(rsi-tok-del), .rsi-diff-colored::highlight(rsi-tok-del), code::highlight(rsi-tok-del),
+.rsi-tok-del::highlight(rsi-tok-del), .rsi-diff-colored::highlight(rsi-tok-del),
 rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md-del) {
   color: light-dark(#a62c3f, #ff99a4);
   background-color: light-dark(#c30b2410, #d84c6321);

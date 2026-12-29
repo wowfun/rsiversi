@@ -1,4 +1,4 @@
-import {languageFromPath} from "../src/primitives/syntax-highlight.ts";
+import {createFenceBlock} from "../src/primitives/syntax-highlight.ts";
 
 // Keep one lazy parser entry for both Chat and document previews.
 const {parseMarkdownFile, decodeHtmlEntities} = await import("../src/plugins/markdown-grammar.ts");
@@ -20,7 +20,7 @@ export async function frontmatterFields(source) {
   return parsed.contents.items.map(({key,value}) => [content(key),content(value)]);
 }
 
-export function markdownDocument(source, assets, node, strings, highlights, imageUrl, parsed = parseMarkdownFile(source)) {
+export function markdownDocument(source, assets, node, strings, imageUrl, parsed = parseMarkdownFile(source)) {
   const article = node("article","md-body");
   const {tokens,frontmatter} = parsed;
   if (frontmatter !== undefined) {
@@ -55,20 +55,14 @@ export function markdownDocument(source, assets, node, strings, highlights, imag
     }
     if (type === "escape" || type === "html") { parent.append(text); return; }
     if (type === "code") {
+      const source = parent.ownerDocument.createTextNode(text);
+      const fence = createFenceBlock(parent.ownerDocument,source,token.lang ?? "");
+      const code = node("code");
       const pre = node("pre");
-      const code = node("code","",text);
+      code.append(source);
       pre.append(code);
-      parent.append(pre);
-      if (!highlights) return;
-      const lang = languageFromPath("x." + (token.lang ?? "").split(/\s/,1)[0]);
-      if (lang !== "text") {
-        const carry = {};
-        let offset = 0;
-        for (const line of text.split("\n")) {
-          highlights.paint(code.firstChild,line,offset,lang,carry);
-          offset += line.length + 1;
-        }
-      }
+      fence.append(pre);
+      parent.append(fence);
       return;
     }
     if (type === "codespan") { parent.append(node("code","",text)); return; }
