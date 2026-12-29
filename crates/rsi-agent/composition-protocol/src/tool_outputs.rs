@@ -1,9 +1,6 @@
 //! Historical output interpretation from a saved composition baseline.
 
-use crate::{
-    AgentCompositionError, DomainDefinition, DomainError, DomainRegistration, DomainValidation,
-    Result,
-};
+use crate::{AgentCompositionError, DomainError, Result};
 use rsi_agent_session_protocol::{DomainIdentity, DomainSnapshot};
 use rsi_tools_protocol::{
     MAXIMUM_REGISTERED_TOOLS, MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES, ToolOutputDeclaration,
@@ -116,20 +113,6 @@ impl ToolOutputCatalog {
         &self.0
     }
 
-    /// Freezes the exact-name declarations for the owning generation.
-    ///
-    /// # Errors
-    /// Rejects a catalog that cannot be stored in one Session Domain.
-    pub fn registration(&self) -> std::result::Result<DomainRegistration, DomainError> {
-        // Deserialize already checks the complete catalog including each schema digest.
-        DomainDefinition::new(
-            Self::identity(),
-            self,
-            DomainValidation::NoReferences(|_| Ok(())),
-        )
-        .map(|definition| definition.registration())
-    }
-
     fn validate(&self) -> std::result::Result<(), String> {
         rsi_counters::observe!(Verification);
         rsi_counters::observe!(Budgets);
@@ -172,6 +155,52 @@ mod tests {
     use super::*;
     use rsi_agent_session_protocol::DomainStateValue;
     use serde_json::json;
+
+    #[test]
+    fn matching_output_state_never_authorizes_a_different_codec_or_references() {
+        use rsi_agent_session_protocol::{ReferenceCollector, SessionId};
+
+        let catalog = |kind| {
+            let output =
+                ToolOutputDeclaration::new("fixture.echo", 1, json!({"type":kind})).unwrap();
+            let outputs = ToolOutputCatalog::new([("echo".into(), output)].into()).unwrap();
+            crate::DomainCatalog::new([outputs.registration().unwrap()]).unwrap()
+        };
+        let current = catalog("string");
+        let state = &current.baseline()[0];
+        let saved = serde_json::from_slice(&serde_json::to_vec(state).unwrap()).unwrap();
+        current.validate_snapshot(&saved).unwrap();
+        let older = catalog("number");
+        current.validate_snapshot(&older.baseline()[0]).unwrap();
+
+        let mut changed = state.state().value().clone();
+        changed["echo"]["schema"]["type"] = json!("number");
+        let altered = DomainSnapshot::new(
+            state.identity().clone(),
+            DomainStateValue::new(changed).unwrap(),
+        );
+        assert!(matches!(
+            current.validate_snapshot(&altered),
+            Err(DomainError::InvalidState { .. })
+        ));
+
+        let mut references = ReferenceCollector::default();
+        references
+            .session(&SessionId::new("extra").unwrap())
+            .unwrap();
+        assert!(matches!(
+            current.validate_snapshot(&saved.with_references(references)),
+            Err(DomainError::InvalidState { .. })
+        ));
+        let future = DomainSnapshot::new(
+            DomainIdentity::new(ToolOutputCatalog::DOMAIN, 2).unwrap(),
+            state.state().clone(),
+        );
+        assert!(matches!(
+            current.validate_snapshot(&future),
+            Err(DomainError::Unsupported(_))
+        ));
+    }
 
     #[test]
     fn registration_checks_the_schema_as_it_will_be_stored() {

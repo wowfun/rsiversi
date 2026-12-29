@@ -1,5 +1,6 @@
 //! Typed definitions and exact frozen-generation proposals. No persistence authority.
 
+use crate::ToolOutputCatalog;
 use rsi_agent_session_protocol::{
     DomainIdentity, DomainMutationSource, DomainRevision, DomainSnapshot, DomainStateCommit,
     DomainStateUpdate, DomainStateValue, DomainStateView, MAXIMUM_DOMAIN_BASELINE_BYTES,
@@ -110,7 +111,9 @@ impl<T> Clone for DomainValidation<T> {
 }
 
 trait Codec: fmt::Debug + Send + Sync {
-    fn identity(&self) -> &DomainIdentity;
+    fn identity(&self) -> &DomainIdentity {
+        self.initial().identity()
+    }
     fn references(&self, state: &DomainStateValue) -> Result<ReferenceCollector>;
     fn fork_policy(&self) -> DomainForkPolicy;
     fn initial(&self) -> &DomainSnapshot;
@@ -137,12 +140,7 @@ impl<T: DeserializeOwned + Send + Sync> TypedCodec<T> {
         state: &DomainStateValue,
         output: Option<&mut ReferenceCollector>,
     ) -> Result<T> {
-        let value = T::deserialize(state.value()).map_err(|_| {
-            invalid(
-                self.initial.identity(),
-                "state does not match its typed codec",
-            )
-        })?;
+        let value = decode::<T>(self.initial.identity(), state)?;
         match self.validation {
             DomainValidation::NoReferences(validate) => validate(&value),
             DomainValidation::WithReferences(validate) => validate(&value, output),
@@ -153,9 +151,6 @@ impl<T: DeserializeOwned + Send + Sync> TypedCodec<T> {
 }
 
 impl<T: DeserializeOwned + Send + Sync + 'static> Codec for TypedCodec<T> {
-    fn identity(&self) -> &DomainIdentity {
-        self.initial.identity()
-    }
     fn references(&self, state: &DomainStateValue) -> Result<ReferenceCollector> {
         let mut output = ReferenceCollector::default();
         self.decode(state, Some(&mut output))?;
@@ -166,6 +161,49 @@ impl<T: DeserializeOwned + Send + Sync + 'static> Codec for TypedCodec<T> {
     }
     fn initial(&self) -> &DomainSnapshot {
         &self.initial
+    }
+}
+
+// Schema objects are canonicalized before hashing. Equal JSON is sufficient
+// for this immutable catalog, unlike an arbitrary plugin codec.
+struct OutputCodec(DomainSnapshot);
+
+impl fmt::Debug for OutputCodec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.identity().fmt(f)
+    }
+}
+
+impl Codec for OutputCodec {
+    fn initial(&self) -> &DomainSnapshot {
+        &self.0
+    }
+
+    fn fork_policy(&self) -> DomainForkPolicy {
+        DomainForkPolicy::Inherit
+    }
+
+    fn references(&self, state: &DomainStateValue) -> Result<ReferenceCollector> {
+        if rsi_counters::observe!(Verification, state != self.0.state()) {
+            decode::<ToolOutputCatalog>(self.identity(), state)?;
+        }
+        Ok(ReferenceCollector::default())
+    }
+}
+
+impl ToolOutputCatalog {
+    /// Freezes the exact-name declarations for the owning generation.
+    ///
+    /// # Errors
+    /// Rejects a catalog that cannot be stored in one Session Domain.
+    pub fn registration(&self) -> Result<DomainRegistration> {
+        let identity = Self::identity();
+        let state = encode(&identity, self)?;
+        // Check the representation that will actually be committed.
+        decode::<Self>(&identity, &state)?;
+        Ok(DomainRegistration {
+            codec: Arc::new(OutputCodec(DomainSnapshot::new(identity, state))),
+        })
     }
 }
 
@@ -984,6 +1022,11 @@ fn invalid(identity: &DomainIdentity, reason: &str) -> DomainError {
         domain: identity.id().into(),
         reason: reason[..end].into(),
     }
+}
+
+fn decode<T: DeserializeOwned>(identity: &DomainIdentity, state: &DomainStateValue) -> Result<T> {
+    T::deserialize(state.value())
+        .map_err(|_| invalid(identity, "state does not match its typed codec"))
 }
 
 fn encode<T: Serialize>(identity: &DomainIdentity, value: &T) -> Result<DomainStateValue> {

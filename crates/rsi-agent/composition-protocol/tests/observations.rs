@@ -1,11 +1,17 @@
 //! The process-wide snapshot belongs to this test binary.
 #![cfg(feature = "parity-counters")]
 
-use rsi_agent_composition_protocol::AgentGenerationSeed;
+use rsi_agent_composition_protocol::{AgentGenerationSeed, DomainCatalog, ToolOutputCatalog};
 use rsi_agent_session_protocol::{DomainIdentity, DomainSnapshot, DomainStateValue};
+use rsi_tools_protocol::ToolOutputDeclaration;
 
 #[test]
-fn only_constructing_a_new_seed_measures_and_hashes_its_inputs() {
+fn only_new_or_changed_inputs_need_hashes() {
+    seed_identity();
+    restored_output_catalog();
+}
+
+fn seed_identity() {
     let state = DomainSnapshot::new(
         DomainIdentity::new("fixture", 1).unwrap(),
         DomainStateValue::new(true.into()).unwrap(),
@@ -22,4 +28,23 @@ fn only_constructing_a_new_seed_measures_and_hashes_its_inputs() {
         AgentGenerationSeed::new(vec![]).unwrap().sha256()
     );
     assert_eq!(rsi_counters::snapshot(false), [0; 8]);
+}
+
+fn restored_output_catalog() {
+    let catalog = |kind| {
+        let output =
+            ToolOutputDeclaration::new("echo", 1, serde_json::json!({"type":kind})).unwrap();
+        let outputs = ToolOutputCatalog::new([("echo".into(), output)].into()).unwrap();
+        DomainCatalog::new([outputs.registration().unwrap()]).unwrap()
+    };
+    let current = catalog("string");
+    let saved =
+        serde_json::from_slice(&serde_json::to_vec(&current.baseline()[0]).unwrap()).unwrap();
+    let older = catalog("number");
+    rsi_counters::snapshot(true);
+    current.validate_snapshot(&saved).unwrap();
+    let [_, identities, hashes, writes, encodes, _, _, _] = rsi_counters::snapshot(true);
+    assert_eq!((identities, hashes, writes, encodes), (0, 0, 0, 0));
+    current.validate_snapshot(&older.baseline()[0]).unwrap();
+    assert!(rsi_counters::snapshot(false)[2] > 0);
 }

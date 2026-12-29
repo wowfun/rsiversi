@@ -6,7 +6,12 @@ applies to the declarations and names together. A catalog saved in a Session
 must also fit [one Domain state](../session-protocol/README.md).
 
 The catalog has two read boundaries.
-Recovery validates the complete baseline, including aggregate limits.
+Recovery validates the complete baseline, including aggregate limits. The frozen
+catalog's encoded state has already passed that check. An equal state needs no
+second schema decode or digest. Equality includes the complete JSON values, the
+version and the canonical references. Object key order has no bearing on
+a Tool output schema. A changed historical catalog is validated in full before
+it can be replaced.
 Read-only inspection of a saved result checks the catalog codec and the
 declaration at the exact Tool name. It never materializes other Tools or
 treats this lookup as validation of a complete generation.
