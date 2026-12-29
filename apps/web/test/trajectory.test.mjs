@@ -19,6 +19,8 @@ test("a turn can span many settlements, with no elapsed times across a missing o
   assert.deepEqual(entries.map(entry=>rows.get(entry).elapsed),[undefined,20,undefined,undefined,undefined,50]);
   assert.equal(rows.get(entries[0]).turn.first,entries[0]);
   assert.equal(rows.get(entries[4]).turn.duration,65);
+  assert(rows.get(entries[0]).turn.multiple);
+  assert(!rows.get(entries[5]).turn.multiple);
   assert.equal(rows.get(entries[4]).turn.issue,undefined);
   assert.equal(rows.get(entries[5]).turn.issue,failure);
   assert.equal(rows.get(entries[5]).turn.duration,undefined);

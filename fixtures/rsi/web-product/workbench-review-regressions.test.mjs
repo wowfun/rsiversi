@@ -20803,6 +20803,7 @@ async function checkTrajectoryWindow(page) {
   await page.evaluate(() => {
     const entries = Array.from({length:300}, (_,i) => ({
       id:'log-'+i, role:'assistant', text:(i < 24 ? 'Group A' : 'Group B')+' '+i,
+      turnId:i>=140?'long':'single-'+i,
     }));
     entries[1] = {id:'log-1', role:'tool', toolName:'read', text:'Group A tool result'};
     const store = window.__E2E__.controller.store;
@@ -20810,6 +20811,18 @@ async function checkTrajectoryWindow(page) {
   });
   const filter = page.locator('input[type=search][aria-controls=rsi-conversation-transcript]');
   const records = page.locator('.rsi-transcript .rsi-entry');
+  await page.locator('[data-trajectory=turns]').click();
+  const port = page.locator(".rsi-scroll-body");
+  await port.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const turn = page.locator('[data-entry-id=log-140] .rsi-record-turn button');
+  await turn.waitFor();
+  await turn.press("Enter");
+  assert.equal(await turn.getAttribute("aria-expanded"),"true");
+  assert(await turn.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const view = el.closest(".rsi-scroll-body").getBoundingClientRect();
+    return document.activeElement === el && rect.top >= view.top && rect.bottom <= view.bottom;
+  }), "expanding a long Turn keeps its focused number in view even at the end of history");
   await filter.fill('Group A');
   assert.equal(await records.count(),24);
   const record = page.locator('[data-entry-id=log-0] .rsi-record-toggle');
@@ -24547,6 +24560,19 @@ async function checkTouchTrajectory(context, origin, locale) {
     for (const width of [390, 320]) {
       await page.setViewportSize({width, height: 700});
       await touchTargets(toolbar.locator('button:visible, .rsi-trajectory-search'), 5);
+      const turn = page.locator('[data-entry-id=prompt] .rsi-record-turn button');
+      await touchTargets(turn,1);
+      assert.equal(await turn.getAttribute("aria-label"),locale === "en" ? "Turn 1" : "第 1 轮");
+      await turn.tap();
+      assert.equal(await turn.getAttribute("aria-expanded"),"false");
+      assert(await preview.isHidden());
+      const turns = toolbar.locator('[data-trajectory=turns]');
+      assert.equal(await turns.getAttribute("aria-pressed"),"true","the only Turn is folded");
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({
+        path:join(process.env.RSI_WEB_REPORT,'trajectory-folded-'+width+'-'+locale+'.png'),
+      });
+      await turns.tap();
+      assert(await preview.isVisible());
       await toolbar.locator('[data-trajectory=duration]').tap();
       await touchTargets(details, 1);
       await touchTargets(preview, 1);
@@ -24583,6 +24609,7 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const older = Array.from({length:240},(_,i)=>({id:'u'+i,turnId:'prior'+i,role:"user",text:"Turn "+i}));
+      older[239].turnId = older[238].turnId;
       store.setState(s=>({...s,viewMode:"chat",entries:[...older,
         {id:"human",role:"user",turnId:"t",factSeq:11,timestampMs:1,text:"Calculate the result."},
         {id:"call",role:"tool",turnId:"t",factSeq:14,timestampMs:128,text:"",intentSeq:12,effectId:"program",
@@ -24702,6 +24729,50 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await calls.press("Enter");
     await timeline.press("End");
     assert.equal(await result.evaluate(el => el.open), false, "Calls resets offscreen choices");
+    await action("turns").click();
+    assert.equal(await call.count(),0);
+    await page.locator("#rsi-tab-chat").click();
+    await answer.locator('[data-action=inspect-trajectory]').click();
+    await timeline.waitFor();
+    assert(await selected.isVisible(), "Inspect must open the folded Turn containing the chosen answer");
+    assert(await selected.evaluate(el=>document.activeElement===el));
+    assert.equal(await table.locator('[data-entry-id=u239]').count(),0, "unrelated Turn stays folded");
+    const turn = table.locator('[data-entry-id=human] .rsi-record-turn button');
+    assert.equal(await turn.getAttribute("aria-expanded"),"true");
+    assert.equal(await table.locator('[data-entry-id=u238] .rsi-record-turn button').getAttribute("aria-expanded"),"false");
+    await turn.press("Enter");
+    assert.equal(await turn.getAttribute("aria-expanded"),"false");
+    assert(await turn.evaluate(el=>document.activeElement===el), "folding keeps keyboard focus on the numbered Turn");
+    assert.equal(await call.count(),0);
+    await search.fill("forty-two");
+    assert(await selected.isVisible(), "search includes hidden answers");
+    await search.fill("");
+    await timeline.press("End");
+    assert.equal(await turn.getAttribute("aria-expanded"),"false");
+    await turn.press("Space");
+    assert(await call.isVisible());
+    assert.equal(await table.locator('[data-entry-id=u239]').count(),0);
+    assert.equal(await action("turns").getAttribute("aria-pressed"),"false","one Turn remains open");
+    await action("turns").click();
+    assert.equal(await turn.getAttribute("aria-expanded"),"false","bulk collapse resets individual choices");
+    await action("turns").click();
+    assert(await table.locator('[data-entry-id=u239]').isVisible(), "bulk open resets individual Turn choices");
+    await action("turns").click();
+    await page.locator("#rsi-tab-chat").click();
+    await page.locator(".rsi-scroll-body").evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await answer.waitFor();
+    await revealStep(page);
+    const subcalls = page.locator('[data-action=toggle-subcalls]');
+    if (await subcalls.getAttribute("aria-expanded") === "false") await subcalls.press("Enter");
+    const child = page.locator('[data-entry-id=nested]');
+    await child.locator('[data-action=inspect-tool]').click();
+    const disclosure = child.locator(".rsi-tool-result");
+    assert(await disclosure.evaluate(el => el.open && el.querySelector("summary") === document.activeElement),
+      "Inspect opens the nested tool even when the Turn and subcalls were hidden");
+    assert.equal(await table.locator('[data-entry-id=u239]').count(),0);
+    await action("subcalls").click();
+    await action("subcalls").click();
+    assert.equal(await child.count(),0, "bulk subcall changes clear the selective reveal");
   } finally { await page.close(); }
 }
 

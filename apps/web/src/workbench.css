@@ -4078,7 +4078,35 @@ small.rsi-turn-trigger-head { cursor: default; }
     white-space: nowrap;
   }
   & .rsi-record-turn:empty { display: none; }
-  & .rsi-record-turn:not(:empty) {
+  & .rsi-record-turn button {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 1px;
+    width: 100%;
+    height: var(--record-height);
+    padding: 0;
+    border: 0;
+    border-radius: var(--rsi-radius-sm);
+    font: 10px/12px var(--rsi-code-font);
+    color: var(--rsi-text-tertiary);
+    background: none;
+    cursor: pointer;
+  }
+  & .rsi-record-turn button::after {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-right: 1px solid;
+    border-bottom: 1px solid;
+    transform: rotate(45deg);
+  }
+  & .rsi-record-turn button[aria-expanded=false]::after { transform: rotate(-45deg); }
+  & .rsi-record-turn button:is(:hover,:focus-visible,[aria-expanded=false]) {
+    color: var(--rsi-accent-ink);
+    background: var(--rsi-hover-bg);
+  }
+  & .rsi-record-turn[data-number] {
     position: absolute;
     top: 0;
     left: 0;
@@ -4240,8 +4268,8 @@ small.rsi-turn-trigger-head { cursor: default; }
     & .rsi-entry {
       grid-template-columns: var(--turn-width) minmax(0, 1fr) var(--time-width) minmax(8px, max-content);
     }
-    & .rsi-record-turn:not(:empty) { font-size: 0; line-height: 10px; }
-    & .rsi-record-turn:not(:empty)::after { content: attr(data-number); font: 8px/10px var(--rsi-code-font); }
+    & .rsi-record-turn[data-number] { font-size: 0; line-height: 10px; }
+    & .rsi-record-turn[data-number]::after { content: attr(data-number); font: 8px/10px var(--rsi-code-font); }
     & .rsi-entry:not([data-record-role="request"]) {
       & .rsi-record-toggle > span:first-child { width: 19px; height: 19px; padding: 0; }
       & .rsi-record-role-icon { display: inline-flex; }
@@ -4260,7 +4288,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   }
 }
 @media (pointer:coarse) {
-  .rsi-transcript[aria-labelledby="rsi-tab-trajectory"] { --record-height: 44px; }
+  .rsi-transcript[aria-labelledby="rsi-tab-trajectory"] { --record-height: 44px; --turn-width: 44px; }
   .rsi-trajectory-toolbar { padding-block: 6px; }
   .rsi-trajectory-toolbar button, .rsi-record-inspector :is(button, summary) {
     min-width: 44px;

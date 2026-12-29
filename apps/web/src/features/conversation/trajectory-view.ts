@@ -17,7 +17,7 @@ type RecordBody = {show(open:boolean):void;dispose():void; updateStream():void; 
 type Present = (host:HTMLElement, entry:ConversationEntry, inherited:boolean)=>RecordBody;
 type Summarize = (text:string, limit:number)=>{prefix:string;continued:boolean};
 type Source = {entry:Entry; inherited:boolean};
-type Boundary = {number:number; first:Entry; duration?:number; issue?:ReturnType<WorkbenchController["turnResult"]>};
+type Boundary = {number:number; first:Entry; multiple?:boolean; duration?:number; issue?:ReturnType<WorkbenchController["turnResult"]>};
 type Row = {turn?:Boundary; elapsed?:number};
 
 function kind(entry:Entry) {
@@ -60,7 +60,7 @@ export function trajectoryRows(entries:readonly Entry[], result?:(turn:string)=>
         else if (start !== undefined && end.at_ms >= start) turn.duration = end.at_ms - start;
       }
       turns.set(id, turn);
-    }
+    } else if (turn) turn.multiple = true;
     const at = entry.timestampMs;
     const elapsed = at !== undefined && preceding !== undefined && at >= preceding ? at - preceding : undefined;
     rows.set(entry,{turn,elapsed});
@@ -355,7 +355,7 @@ let sharedClockFormat: Intl.DateTimeFormat | undefined;
 
 export function createTrajectoryView(
   transcript:HTMLElement, onFilter:(text:string)=>void,
-  controller:WorkbenchController, reveal:(source:Source, focus:boolean)=>void, refresh:()=>void,
+  controller:WorkbenchController, reveal:(source:Source, focus:boolean)=>void, refresh:(change:"fold"|"turn")=>void,
   present:Present, summarize:Summarize,
 ) {
   const doc = transcript.ownerDocument;
@@ -387,6 +387,7 @@ export function createTrajectoryView(
       button.append(icon(doc, id === "duration" ? "clock" : "keyboard"), t("trajectory." + id));
     }
     function reflect(pressed:boolean) {
+      if (button.getAttribute("aria-pressed") === String(pressed)) return;
       button.setAttribute("aria-pressed",String(pressed));
       if (actionGlyph) {
         const expand = id === "calls" ? !pressed : pressed;
@@ -401,10 +402,19 @@ export function createTrajectoryView(
       change(pressed);
     };
     toolbar.append(button);
+    return reflect;
   }
   let duration = false;
-  let collapsed = false;
+  let collapsed = false, searching = false;
+  const localTurns = new Set<string>(), parentTurns = new Set<string>();
+  let localOpen = false, parentOpen = false;
+  function toggleTurn(id:string, inherited:boolean) {
+    const choices = inherited ? parentTurns : localTurns;
+    if (!choices.delete(id)) choices.add(id);
+    refresh("turn");
+  }
   let subcallsHidden = false;
+  let revealedTools:Set<string> | undefined;
   let callsOpen = false;
   let callOverrides: WeakSet<Entry> | undefined;
   const mounted = new Map<HTMLElement,LedgerRow>();
@@ -434,13 +444,22 @@ export function createTrajectoryView(
     transcript.classList.toggle("rsi-actual-time",value);
     draw();
   });
-  toggle("turns","group","ungroup",value => { collapsed = value; refresh(); });
+  const reflectTurns = toggle("turns","group","ungroup",value => {
+    collapsed = value;
+    localTurns.clear();
+    parentTurns.clear();
+    if (!searching) refresh("fold");
+  });
   toggle("calls","openCalls","closeCalls",value => {
     callsOpen = value;
     callOverrides = undefined;
     for (const row of mounted.values()) if (row.tool) row.tool.open = value;
   });
-  toggle("subcalls","hideSubcalls","showSubcalls",value => { subcallsHidden = value; refresh(); });
+  toggle("subcalls","hideSubcalls","showSubcalls",value => {
+    subcallsHidden = value;
+    revealedTools = undefined;
+    if (!searching) refresh("fold");
+  });
   toggle("wrap","wrap","nowrap",value => {
     transcript.classList.toggle("rsi-wrap-json",value);
   });
@@ -453,6 +472,17 @@ export function createTrajectoryView(
   filter.setAttribute("aria-label", t("trajectory.filter"));
   return {
     filter, status,
+    // Called before switching from Chat, so the first projection contains the target.
+    reveal(entry:ConversationEntry, inherited:boolean) {
+      if (entry.turnId) {
+        const choices = inherited ? parentTurns : localTurns;
+        if (collapsed) choices.add(entry.turnId);
+        else choices.delete(entry.turnId);
+      }
+      if (subcallsHidden && entry.subcall && !inherited) {
+        (revealedTools ??= new Set()).add(entry.subcall.parent_effect_id);
+      }
+    },
     // Mutable presentation copies belong to the live tail alone. An assistant delta
     // keeps the virtual index, timeline and every settled disclosure intact.
     updateLive(next:readonly ConversationEntry[]) {
@@ -500,12 +530,24 @@ export function createTrajectoryView(
         ordered = localOrdered;
       }
       const rows = inherited ? parentRows : localRows;
-      const shown = query ? Object.freeze(ordered.filter(entry => matchesTrajectory(entry,query)))
-        : !collapsed && !subcallsHidden ? ordered : Object.freeze(ordered.filter(entry => {
+      const choices = inherited ? parentTurns : localTurns;
+      searching = !!query;
+      let shown = ordered;
+      if (query) shown = Object.freeze(ordered.filter(entry => matchesTrajectory(entry,query)));
+      else if (collapsed || localTurns.size || parentTurns.size || subcallsHidden) {
+        let open = false;
+        shown = Object.freeze(ordered.filter(entry => {
           const group = rows.get(entry)!.turn;
-          if (group && collapsed) return group.first === entry;
-          return !subcallsHidden || entry.role !== "tool" || !entry.subcall;
+          if (group?.multiple) {
+            if (collapsed !== choices.has(entry.turnId!)) return group.first === entry;
+            open = true;
+          }
+          return !subcallsHidden || entry.role !== "tool" || !entry.subcall
+            || (!inherited && revealedTools?.has(entry.subcall.parent_effect_id));
         }));
+        if (inherited) parentOpen = open;
+        else localOpen = open;
+      }
       if ((inherited ? parent : local) !== shown) changed = true;
       if (inherited) parent = shown;
       else local = shown;
@@ -516,19 +558,26 @@ export function createTrajectoryView(
         parentInput = undefined;
         parent = [];
         parentRows.clear();
+        parentTurns.clear();
         changed = true;
       }
-      if (changed) draw();
+      if (changed) {
+        if (!searching) reflectTurns(!!(collapsed || localTurns.size || parentTurns.size)
+          && !localOpen && !(hasParent && parentOpen));
+        draw();
+      }
     },
     render(entry:Entry, inherited:boolean, el?:HTMLElement) {
       const row = el && mounted.get(el);
       const data = (inherited ? parentRows : localRows).get(entry);
+      const fold = data?.turn?.multiple && data.turn.first === entry && !searching
+        ? collapsed !== (inherited ? parentTurns : localTurns).has(entry.turnId!) : undefined;
       if (row && row.entry === entry) {
-        row.update(data);
+        row.update(data,fold);
         return row.article;
       }
-      const view = createRow(doc, entry, inherited, controller, present, summarize, expanded, inspect);
-      view.update(data);
+      const view = createRow(doc, entry, inherited, controller, present, summarize, expanded, inspect, toggleTurn);
+      view.update(data,fold);
       if (view.tool && (callOverrides?.delete(entry) ? !callsOpen : callsOpen)) view.tool.open = true;
       mounted.set(view.article,view);
       return view.article;
@@ -719,7 +768,7 @@ function resizeHandle(doc:Document, body:HTMLElement, signal:AbortSignal) {
 interface LedgerRow {
   article:HTMLElement;
   entry:Entry;
-  update(data:Row|undefined):void;
+  update(data:Row|undefined, folded?:boolean):void;
   updateStream(refreshPreview:boolean):void;
   open():void;
   close():void;
@@ -729,7 +778,7 @@ interface LedgerRow {
 
 function createRow(
   doc:Document, entry:Entry, inherited:boolean, controller:WorkbenchController, present:Present,
-  summarize:Summarize, expanded:WeakSet<Entry>, inspect:(row:LedgerRow)=>void,
+  summarize:Summarize, expanded:WeakSet<Entry>, inspect:(row:LedgerRow)=>void, toggleTurn:(id:string, inherited:boolean)=>void,
 ):LedgerRow {
   const article = doc.createElement("article");
   article.className = "rsi-entry rsi-entry-" + entry.role;
@@ -745,6 +794,7 @@ function createRow(
     return el;
   };
   const turnCell = cell("rsi-record-turn");
+  let turnButton:HTMLButtonElement|undefined;
   const main = cell("rsi-record-content");
   let outcome:HTMLElement|undefined;
   const stamp = cell("rsi-record-time");
@@ -820,18 +870,34 @@ function createRow(
       }
       content?.updateStream();
     },
-    update(data) {
+    update(data,folded) {
       const turn = data?.turn;
       const first = turn?.first === entry;
       const issue = first ? turn.issue : undefined;
       if (issue || outcome) outcome = syncTurnOutcome(main, outcome, issue);
-      if (first) {
+      if (first && folded !== undefined) {
+        if (!turnButton) {
+          turnButton = doc.createElement("button");
+          turnButton.type = "button";
+          turnButton.onclick = () => toggleTurn(entry.turnId!,inherited);
+          turnCell.replaceChildren(turnButton);
+          delete turnCell.dataset.number;
+        }
+        const number = "#" + turn.number;
+        if (turnButton.textContent !== number) {
+          turnButton.textContent = number;
+          turnButton.setAttribute("aria-label",t("trajectory.turn",{number:turn.number}));
+        }
+        if (turnButton.ariaExpanded !== String(!folded)) turnButton.ariaExpanded = String(!folded);
+      } else if (first) {
         const number = "#" + turn.number;
         if (turnCell.dataset.number !== number) {
+          turnButton = undefined;
           turnCell.textContent = t("trajectory.turn",{number:turn.number});
           turnCell.dataset.number = number;
         }
-      } else if (turnCell.dataset.number) {
+      } else if (turnCell.hasChildNodes()) {
+        turnButton = undefined;
         turnCell.textContent = "";
         delete turnCell.dataset.number;
       }

@@ -1225,6 +1225,15 @@ Each accepted direct prompt and each claimed human mailbox message has its own
 row, including steering messages delivered during the same turn. A claim
 replaces the optimistic row for its message ID. Runtime and plugin context
 are separate from human conversation input.
+In Trajectory the number on the first record of a multi-record Turn
+folds or opens that Turn without scrolling past the number to follow
+newly exposed records. The first record and any terminal issue stay
+visible. Turns applies to all Turns, including ones outside the virtual
+window, and resets individual choices. A search shows matching records
+regardless of folding, leaving those choices intact. Inspect from Chat
+opens the requested record and its containing group without unfolding
+unrelated Turns. These choices belong to the current Session view.
+
 Trajectory can filter the loaded records by message text, reasoning, tool name
 or textual tool output. Filtering is local to the open view. The list receives
 only matches in their original order, including new live records and earlier

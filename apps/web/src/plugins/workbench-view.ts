@@ -3222,10 +3222,7 @@ export function mountWorkbenchApp(
           }
         : undefined;
       const inspectTool = viewMode === "chat" && !row.inherited && entry.factSeq !== undefined
-        ? () => {
-            controller.store.setState(s => ({ ...s, viewMode: "trajectory" }));
-            revealRecord({ entry, inherited: !!row.inherited }, true);
-          }
+        ? () => inspectEntry(entry, false)
         : undefined;
       const liveTarget = entry.toolPhase === "running" && !row.inherited && controller.store.getSnapshot().activeSessionId;
       row.tool = createToolDisclosure(doc, entry, {
@@ -3285,10 +3282,7 @@ export function mountWorkbenchApp(
     }
     if (row.actions && !entry.streaming) {
       if (codingTools && viewMode === "chat") {
-        const inspect = messageAction("list",t("trajectory.jump"),() => {
-          controller.store.setState(s => ({...s,viewMode:"trajectory"}));
-          revealRecord({entry, inherited:!!row.inherited},true);
-        });
+        const inspect = messageAction("list",t("trajectory.jump"),() => inspectEntry(entry,!!row.inherited));
         inspect.dataset.action = "inspect-trajectory";
         if (entry.role === "user") row.actions.prepend(inspect);
         else row.actions.append(inspect);
@@ -3552,10 +3546,7 @@ export function mountWorkbenchApp(
     const renderTurnFoldEl = workDisclosures(doc, manualDisclosures, () => {
       foldRevision += 1;
       renderTranscript("fold");
-    }, id => ownHistory ? controller.turnResult(id) : undefined, clocks.append, ownHistory ? controller : undefined, ownHistory ? entry => {
-      controller.store.setState(s => ({...s,viewMode:"trajectory"}));
-      revealRecord({entry,inherited:false}, true);
-    } : undefined);
+    }, id => ownHistory ? controller.turnResult(id) : undefined, clocks.append, ownHistory ? controller : undefined, ownHistory ? entry => inspectEntry(entry,false) : undefined);
 
     const virtualList = createVirtualList<TranscriptItem, "chat" | "trajectory">({
       doc,
@@ -3824,6 +3815,12 @@ export function mountWorkbenchApp(
     transcript.removeAttribute("aria-busy");
   }
 
+  function inspectEntry(entry:ConversationEntry, inherited:boolean) {
+    trajectory?.reveal(entry,inherited);
+    controller.store.setState(s => ({...s,viewMode:"trajectory"}));
+    revealRecord({entry,inherited},true);
+  }
+
   function revealRecord({entry,inherited}:{entry:LedgerEntry; inherited:boolean}, focus:boolean) {
     if (!trajectoryModule) {
       pendingReveal = {entry, inherited, focus};
@@ -3948,7 +3945,7 @@ export function mountWorkbenchApp(
   doc.addEventListener("visibilitychange", syncRunning);
   doc.addEventListener("close", scheduleReading, true);
 
-  const renderTranscript = (change: "rows" | "fold" | "controls" | "view" = "rows", prepended = false) => {
+  const renderTranscript = (change: "rows" | "fold" | "turn" | "controls" | "view" = "rows", prepended = false) => {
     renderedThrough = undefined;
     const state = controller.store.getSnapshot();
     const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
@@ -3988,7 +3985,7 @@ export function mountWorkbenchApp(
     const followLayout = displayedChat !== null && !pendingSessionOpenAnchor && !modeChanged && !virtual;
     let anchorToEnd = false;
     if (savedAnchor) anchorToEnd = savedAnchor.anchorToEnd;
-    else if (!flowSource && !prepended && !trajectoryQuery) {
+    else if (!flowSource && !prepended && !trajectoryQuery && change !== "turn") {
       if (pendingSessionOpenAnchor) anchorToEnd = true;
       else if (followLayout) anchorToEnd = toBottom.hidden === true;
       else if (virtual && (change === "fold" || modeChanged)) anchorToEnd = durableRows.isPinnedToEnd();
@@ -4037,9 +4034,9 @@ export function mountWorkbenchApp(
         return;
       }
       trajectory ??= trajectoryModule.createTrajectoryView(
-        transcript,filterTrajectory,controller,revealRecord,() => {
+        transcript,filterTrajectory,controller,revealRecord,change => {
           foldRevision++;
-          renderTranscript("fold");
+          renderTranscript(change);
         }, presentLedgerEntry, userTextRenderer.prefix,
       );
       if (filterText) trajectory.filter.value = filterText;
