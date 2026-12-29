@@ -152,6 +152,60 @@ async fn assert_local_browser_access(fixture: &CliFixture) {
     assert!(!diagnostic.contains("DEEPSEEK_API_KEY"));
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn idle_launch_watch_waits_for_edits_then_recovers_from_atomic_replacement() {
+    use rustix::fs::inotify::{self, CreateFlags, Reader, WatchFlags};
+    use std::time::Duration;
+
+    async fn assert_idle(path: &std::path::Path) {
+        let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+        inotify::add_watch(&watch, path, WatchFlags::OPEN).unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 256];
+        let mut reader = Reader::new(watch, &mut buffer);
+        assert!(
+            matches!(reader.next(), Err(rustix::io::Errno::AGAIN)),
+            "idle launcher reopened its configuration"
+        );
+    }
+
+    let fixture = CliFixture::new("http://127.0.0.1:9");
+    install_web(&fixture);
+    fixture.assert_success(&["host", "start"]);
+    let path = fixture.paths.config().join(rsi::LAUNCH_FILE);
+    let original = std::fs::read_to_string(&path).unwrap();
+    let mut child = watch_web(&fixture).await;
+    assert_idle(&path).await;
+    let mut lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut updated = rsi::LaunchConfiguration::parse(original.as_bytes()).unwrap();
+    updated.default_application = rsi::ApplicationProfileId::new("cli").unwrap();
+    let correction = toml::to_string(&updated).unwrap();
+    for (candidate, expected) in [
+        ("format = -1", "Launch configuration update rejected"),
+        (correction.as_str(), "resolving the selected package again"),
+    ] {
+        let replacement = path.with_extension("new");
+        std::fs::write(&replacement, candidate).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.contains(expected) {
+                    return;
+                }
+            }
+            panic!("launcher stopped before {expected}");
+        })
+        .await
+        .unwrap();
+        if candidate != correction {
+            assert_idle(&path).await;
+        }
+    }
+    child.kill().await.unwrap();
+    fixture.assert_success(&["host", "stop"]);
+}
+
 async fn watch_web(fixture: &CliFixture) -> tokio::process::Child {
     let mut child = fixture
         .tokio_command()

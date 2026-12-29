@@ -167,7 +167,11 @@ Failure or cancellation preserves the selected good generation. Core and TUI
 publication reports restart-required. Changed recipe bytes require a new lease;
 changes to the source inputs alone trigger a new build. The watch launcher also
 re-reads `rsi.toml`: valid application or source-recipe changes drain the current
-attachment and replace its source leases. Invalid edits retain the running
+attachment and replace its source leases. Linux watches the launch file before
+reading it so a replacement during startup also wakes the launcher. A periodic
+read covers missed filesystem events. Malformed edits wait for the next write.
+Unavailable notifications or a referenced application that is not ready use
+half-second retries. Invalid edits retain the running
 configuration with a diagnostic. Changing the service selection requires an
 explicit Host restart; it is not silently applied to an existing Host.
 

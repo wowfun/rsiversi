@@ -49,6 +49,11 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
     let startup = launch::current()?;
     let paths = &startup.paths;
     let watch = startup.options.watch;
+    let mut edits = if watch {
+        LaunchWatch::arm(paths.config())
+    } else {
+        LaunchWatch::Poll
+    };
     let mut configuration = Arc::new(startup.configuration()?);
     let mut invocation = match invocation {
         Some(command) => command,
@@ -167,7 +172,7 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
                 result?;
                 None
             },
-            next = changed_configuration(paths, &configuration, &invocation.profile) => {
+            next = changed_configuration(paths, &mut edits, &configuration, &invocation.profile) => {
                 lifetime.request_stop();
                 run.await.map_err(|error| RsiError::Run(error.to_string()))?;
                 reconfigure = Some(next?);
@@ -213,39 +218,88 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
     })
 }
 
+enum LaunchWatch {
+    #[cfg(target_os = "linux")]
+    File(tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>),
+    Poll,
+}
+
+impl LaunchWatch {
+    #[cfg(target_os = "linux")]
+    fn arm(home: &std::path::Path) -> Self {
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+        use tokio::io::{Interest, unix::AsyncFd};
+
+        let Ok(fd) = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC) else {
+            return Self::Poll;
+        };
+        let mask = WatchFlags::ONESHOT
+            | WatchFlags::DONT_FOLLOW
+            | WatchFlags::ATTRIB
+            | WatchFlags::CLOSE_WRITE
+            | WatchFlags::MOVE_SELF
+            | WatchFlags::DELETE_SELF;
+        if inotify::add_watch(&fd, home.join(rsi::LAUNCH_FILE), mask).is_err() {
+            return Self::Poll;
+        }
+        AsyncFd::with_interest(fd, Interest::READABLE).map_or(Self::Poll, Self::File)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn arm(_: &std::path::Path) -> Self {
+        Self::Poll
+    }
+
+    async fn wait(&self) {
+        use std::time::Duration;
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::File(file) => {
+                // A replaced parent or a remote write can bypass the watched inode.
+                let _ = tokio::time::timeout(Duration::from_secs(30), file.readable()).await;
+            }
+            Self::Poll => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+}
+
 async fn changed_configuration(
-    paths: &rsi_host::HostPaths,
+    paths: &'static rsi_host::HostPaths,
+    edits: &mut LaunchWatch,
     previous: &Arc<rsi::LaunchConfiguration>,
     application: &rsi::ApplicationProfileId,
 ) -> rsi::Result<rsi::LaunchConfiguration> {
-    let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_error = None;
     loop {
-        interval.tick().await;
-        let paths = paths.clone();
+        edits.wait().await;
+        // Arm before reading. Keep the fired watch if a source update cancels this read.
         let previous = Arc::clone(previous);
         let application = application.clone();
-        let candidate = tokio::task::spawn_blocking(move || {
-            let candidate = rsi::LaunchConfiguration::load(paths.config())?;
-            if candidate == *previous {
-                return Ok(None);
-            }
-            if candidate.service != previous.service {
-                return Err(RsiError::Boot(
-                    "service selection changed; restart the Host and watch launcher explicitly"
-                        .into(),
-                ));
-            }
-            let catalog = ProfileCatalog::new(paths, rsi_app_catalog::metadata());
-            candidate
-                .application_profile(&catalog, &application)?
-                .program()
-                .map_err(boot)?;
-            Ok(Some(candidate))
+        let (next, candidate) = tokio::task::spawn_blocking(move || {
+            let mut next = LaunchWatch::arm(paths.config());
+            let candidate = rsi::LaunchConfiguration::load(paths.config()).and_then(|candidate| {
+                if candidate == *previous {
+                    return Ok(None);
+                }
+                if candidate.service != previous.service {
+                    return Err(RsiError::Boot(
+                        "service selection changed; restart the Host and watch launcher explicitly"
+                            .into(),
+                    ));
+                }
+                let catalog = ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata());
+                // A missing profile can be repaired without touching the launch file.
+                candidate
+                    .application_profile(&catalog, &application)
+                    .and_then(|profile| profile.program().map_err(boot))
+                    .inspect_err(|_| next = LaunchWatch::Poll)?;
+                Ok(Some(candidate))
+            });
+            (next, candidate)
         })
         .await
         .map_err(boot)?;
+        *edits = next;
         match candidate {
             Ok(Some(candidate)) => return Ok(candidate),
             Ok(None) => last_error = None,
