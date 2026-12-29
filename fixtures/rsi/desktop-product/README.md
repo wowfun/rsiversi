@@ -115,7 +115,9 @@ state and check focus restoration.
 The Browser scenario opens a fixture page with `X-Frame-Options: DENY` in native browser tabs, checks
 the main bridge and mismatched protocol, tests direct Host and alias
 refusal, and observes the guest's own account of its scripting environment
-and private workspace storage. An attempted redirect into the Host listener
+and private workspace storage. The guest supplies an inline icon so browser
+navigation makes no incidental icon requests to the fixture server.
+An attempted redirect into the Host listener
 must leave the fixture in control. A guest redirect to the fixture's ready
 page updates the workbench address even with focus in the field.
 Denied Host and script popups must not be
