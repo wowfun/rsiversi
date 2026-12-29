@@ -174,7 +174,6 @@ export function createHistorySearch(
   }
   const range = { kind: "accessible_host" };
   const api = `/api/v2/${HISTORY_API}/history/`;
-  type Row = ConversationLabel & {cwd: string};
   function indexSessions(sessions: SessionSummaryItem[]) {
     return sessions.map(item => {
       const {sessionId, title, draftKind, cwd} = item;
@@ -255,8 +254,19 @@ export function createHistorySearch(
     }
   }
 
-  function markArchived(card: HTMLElement, id: string, title: string) {
-    if (card.querySelector(".rsi-history-archived")) return;
+  function updateArchive(open: HTMLButtonElement, id: string, archived?: boolean) {
+    const previous = open.nextElementSibling;
+    const name = archived && canRestore ? `${t("nav.unarchive")} · ${open.textContent}` : "";
+    if (previous?.classList.contains("rsi-history-archived")) {
+      if (archived && canRestore === (previous.tagName === "BUTTON")) {
+        if (canRestore && previous.getAttribute("aria-label") !== name) previous.setAttribute("aria-label", name);
+        return;
+      }
+      if (doc.activeElement === previous) open.focus();
+      previous.remove();
+    }
+    if (!archived) return;
+    const card = open.parentElement!;
     if (!canRestore) {
       const label = doc.createElement("span");
       label.className = "rsi-history-archived";
@@ -282,7 +292,7 @@ export function createHistorySearch(
     });
     restore.dataset.action = "restore-archived";
     restore.className = "rsi-btn-ghost rsi-history-archived";
-    restore.setAttribute("aria-label", `${t("nav.unarchive")} · ${title}`);
+    restore.setAttribute("aria-label", name);
     card.append(restore);
   }
 
@@ -359,7 +369,7 @@ export function createHistorySearch(
         !privateRemote(item) || item.workspaceId && wsMap.has(item.workspaceId)) : sourceSessions;
       index = undefined;
     }
-    let found: Row[] = [];
+    let found: SessionSummaryItem[] = [];
     if (archivedFilter !== "only") {
       if (query) {
         index ??= indexSessions(sessions);
@@ -374,6 +384,21 @@ export function createHistorySearch(
     let next: object | null = null;
     const archived = archivedFilter === "show" ? null : archivedFilter === "only";
     const merging = mode !== "composing" && (!!query || archivedFilter !== "default");
+    function updateTitle(row: HTMLButtonElement, item: SessionSummaryItem, prior?: SessionSummaryItem) {
+      if (!prior || prior.title !== item.title || prior.draftKind !== item.draftKind) {
+        markTitle(row, conversationTitle(item.title, item.draftKind), terms);
+      }
+      if (prior && prior.cwd === item.cwd && prior.workspaceId === item.workspaceId) return;
+      row.title = item.cwd;
+      const wsId = item.workspaceId;
+      const normCwd = item.cwd ? item.cwd.replace(/[\\/]+$/, "") : "";
+      const wsHint = (wsId ? wsMap.get(wsId)?.name : undefined)
+        || (normCwd ? wsPathMap.get(normCwd) : undefined)
+        || (normCwd.endsWith("/default-workspace") || normCwd.endsWith("\\default-workspace") ? t("workspace.default") : "")
+        || (normCwd ? normCwd.split(/[\\/]/).pop() || normCwd : "");
+      if (wsHint) row.dataset.workspaceHint = wsHint;
+      else delete row.dataset.workspaceHint;
+    }
     function page(focusRow?: string, offset = start) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
       if (offset !== start) {
@@ -395,26 +420,15 @@ export function createHistorySearch(
           if (message.row.parentElement !== results) position++;
           continue;
         }
-        const title = conversationTitle(item.title, item.draftKind);
         if (!position && scroll.firstElementChild !== recent) scroll.insertBefore(recent, results);
-        const before = recent.children[position++] ?? null;
-        const previous = recentRows.get(id);
-        const activate = () => select(item);
-        const row = previous ?? button("", activate);
-        if (previous) row.onclick = activate;
-        if (!previous || row.textContent !== title) markTitle(row, title, terms);
-        row.className = "rsi-btn rsi-search-result-row" + (id === activeId ? " is-active" : "");
-        row.dataset.sessionId = id;
-        row.title = item.cwd;
-        const wsId = (item as SessionSummaryItem).workspaceId;
-        const normCwd = item.cwd ? item.cwd.replace(/[\\/]+$/, "") : "";
-        const wsHint = (wsId ? wsMap.get(wsId)?.name : undefined)
-          || (normCwd ? wsPathMap.get(normCwd) : undefined)
-          || (normCwd.endsWith("/default-workspace") || normCwd.endsWith("\\default-workspace") ? t("workspace.default") : "")
-          || (normCwd ? normCwd.split(/[\\/]/).pop() || normCwd : "");
-        if (wsHint) row.dataset.workspaceHint = wsHint;
-        else delete row.dataset.workspaceHint;
-        if (!previous) {
+        let row = recentRows.get(id);
+        if (!row) {
+          const before = recent.children[position] ?? null;
+          // Saved pages replace records by identity in the same slot and only append new rows.
+          row = button("", () => select(found[i]!));
+          row.className = "rsi-btn rsi-search-result-row" + (id === activeId ? " is-active" : "");
+          row.dataset.sessionId = id;
+          updateTitle(row, item);
           if (merging || item.archived) {
             // Leave room for a late excerpt or restore control. Moving a button cancels a held click.
             recentRows.set(id, row);
@@ -424,8 +438,9 @@ export function createHistorySearch(
             group.append(card);
             recent.insertBefore(group, before);
           } else recent.insertBefore(row, before);
-        }
-        if (item.archived) markArchived(row.parentElement!, id, title);
+        } else row.classList.toggle("is-active", id === activeId);
+        position++;
+        updateArchive(row, id, item.archived);
         if (id === focused && doc.activeElement !== row) row.focus();
       }
       while (recent.childElementCount > position) recent.lastElementChild!.remove();
@@ -459,9 +474,15 @@ export function createHistorySearch(
           }
           for (const hit of matches.entries) {
             const item = navigationRow(hit);
-            const position = positions.get(hit.session) ?? found.length;
-            positions.set(hit.session, position);
-            found[position] = item;
+            const position = positions.get(hit.session);
+            if (position === undefined) {
+              positions.set(hit.session, found.length);
+              found.push(item);
+            } else {
+              const visible = recentRows.get(hit.session);
+              if (visible) updateTitle(visible, item, found[position]);
+              found[position] = item;
+            }
           }
         }
         next = matches.next;
@@ -616,13 +637,13 @@ export function createHistorySearch(
         activate();
       }, true);
       if (kind === "native") {
-        open.dataset.sessionId = id;
+        if (!candidate) open.dataset.sessionId = id;
         rows.set(id, {row});
         if (id === controller.store.getSnapshot().activeSessionId) row.className = "is-active";
         if (label) {
           title = conversationTitle(label.title, label.draftKind);
           if (!candidate || open.textContent !== title) markTitle(open, title, terms);
-          if (label.archived) markArchived(row, id, title);
+          updateArchive(open, id, label.archived);
         }
       }
       row.append(renderExcerpt(match.hit.preview, match.highlights, title));

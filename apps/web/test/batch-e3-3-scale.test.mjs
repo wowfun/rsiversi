@@ -4,6 +4,7 @@ import { createStore } from "../src/kernel/store.ts";
 import { createVirtualList } from "../src/primitives/virtual-list.ts";
 import { formatHoverRelativeTime } from "../src/plugins/session-preview.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
+import { CredentialScanner } from "../src/features/secret-mask/credential-scanner.ts";
 import { createHistorySearch } from "../src/plugins/history-search.ts";
 import { mountWorkbenchApp } from "../src/plugins/workbench-view.ts";
 import { DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
@@ -1439,6 +1440,85 @@ test("history renders the current native label with its first excerpt without an
   } finally {
     search.dispose();
     globalThis.window = prevWindow;
+  }
+});
+
+test("saved results preserve visible title work and apply just the changed metadata", async test => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const mask = test.mock.method(CredentialScanner.prototype, "maskLabel");
+  const titles = Promise.withResolvers();
+  const sessions = Array.from({length:32}, (_, i) => ({sessionId:"row"+i,title:"Find "+i,cwd:"/ws"}));
+  let selected;
+  const search = createHistorySearch(doc, {
+    store:createStore({sessions}),
+    searchConversations:() => titles.promise,
+    mux:{subscribe() {return () => {};}},
+    selectSession: item => { selected = item; },
+  }, () => {}, historyDirectory());
+  try {
+    const form = search.element.querySelector("form");
+    form.querySelector("input").value = "find";
+    form.dispatchEvent({type:"submit"});
+    const target = form.querySelector("[data-session-id='row1']");
+    target.focus();
+    const mark = target.querySelector("mark");
+    mask.mock.resetCalls();
+    titles.resolve({entries:sessions.map(({sessionId,title,cwd}, i) => ({
+      session:sessionId, path:i === 1 ? "/new" : cwd,
+      metadata:{title:i === 2 ? "Find changed" : title, archived:false},
+    })),next:null});
+    await titles.promise;
+    assert.equal(mask.mock.callCount(),1);
+    assert.ok(doc.activeElement === target && target.querySelector("mark") === mark);
+    assert.equal(target.title,"/new");
+    assert.equal(target.dataset.workspaceHint,"new");
+    assert.equal(form.querySelector("[data-session-id='row2']").textContent,"Find changed");
+    target.click();
+    assert.equal(selected.cwd,"/new");
+    assert.equal(sessions[1].cwd,"/ws");
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
+test("saved titles and promoted matches keep archive actions and their masked labels current", async () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const titles = Promise.withResolvers();
+  let stream;
+  const search = createHistorySearch(doc, {
+    store:createStore({sessions:[{sessionId:"one",title:"Find old",archived:true,cwd:"/ws"}],canArchive:false}),
+    searchConversations:() => titles.promise,
+    mux:{subscribe(_path, _input, handlers) {stream = handlers; return () => {};}},
+  }, () => {}, historyDirectory("show"));
+  try {
+    const form = search.element.querySelector("form");
+    form.querySelector("input").value = "find";
+    form.dispatchEvent({type:"submit"});
+    const target = form.querySelector("[data-session-id='one']");
+    const card = target.parentElement;
+    assert.ok(card.querySelector(".rsi-history-archived"));
+    const secret = "Find new gh" + "p_" + "q".repeat(36);
+    titles.resolve({entries:[{session:"one",path:"/ws",metadata:{title:secret,archived:true}}],next:null,can_archive:true});
+    await titles.promise;
+    const restore = card.querySelector("[data-action='restore-archived']");
+    assert.ok(restore);
+    assert.ok(!target.textContent.includes("q".repeat(9)));
+    assert.ok(restore.getAttribute("aria-label").endsWith(target.textContent));
+    restore.focus();
+    stream.onItem({type:"matches",labels:{one:{title:"Find live",archived:false}},matches:[{
+      scope:{conversation:{kind:"native",id:"one"}}, hit:{preview:"Find body"}, highlights:[], label:"/ws",
+    }]});
+    assert.ok(!card.querySelector(".rsi-history-archived"));
+    assert.ok(doc.activeElement === target);
+    assert.equal(target.textContent,"Find live");
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
   }
 });
 

@@ -1876,6 +1876,10 @@ and All conversations. Archived only requires a known archived Session.
 Opening All conversations with an empty query shows recent rows immediately.
 Saved title updates and archived results belong to the search. They leave
 the active directory, including its draft and live activity state, untouched.
+When saved results confirm a visible row, keep its masked title, workspace
+hint and controls in place. Apply changed fields to the same button.
+Keep the archive action and its accessible name aligned with the current
+label and restore permission.
 Use the first match’s current Navigation label for the entire group.
 An archived result offers Unarchive when allowed. On touch screens,
 make the field, Close, archive selector, disclosures and actions at least
