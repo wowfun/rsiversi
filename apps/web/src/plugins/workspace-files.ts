@@ -95,7 +95,8 @@ export function mountWorkspaceFiles(
   const tree = doc.createElement("nav");
   tree.className = "rsi-file-navigator";
   tree.id = initialFile ? "rsi-file-navigator-" + (++nextNavigator) : "rsi-file-navigator";
-  tree.setAttribute("aria-label", t("files.navigator"));
+  const navigatorLabel = t("files.navigator");
+  tree.setAttribute("aria-label", navigatorLabel);
   tree.hidden = true;
 
   const actionStatus = doc.createElement("p");
@@ -107,7 +108,13 @@ export function mountWorkspaceFiles(
   preview.className = "rsi-file-preview";
   content.append(preview);
 
-  const selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined = initialFile && {...initialFile};
+  const layout = doc.createElement("div");
+  layout.className = "rsi-file-layout";
+  layout.append(tree);
+  preview.append(actionStatus, layout);
+
+  type FileSelection = WorkspaceFileSelection & {button?: HTMLButtonElement; toggle: HTMLButtonElement};
+  const selected: FileSelection | undefined = initialFile && {...initialFile, toggle:button(navigatorLabel,"folder")};
   let documentView: ReturnType<typeof mountDocument> | undefined;
   let reader: {abort():void; displayed:boolean} | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
@@ -215,64 +222,12 @@ export function mountWorkspaceFiles(
     return node;
   }
 
-  const toolbar = doc.createElement("header");
-  const heading = doc.createElement("strong");
-  if (selected) {
-    const {textPath, name} = selected;
-    const prefix = textPath?.slice(0, textPath.lastIndexOf("/") + 1);
-    heading.title = textPath ?? name;
-    const label = doc.createElement("bdi");
-    label.dir = "ltr";
-    label.textContent = name;
-    if (prefix) {
-      const path = doc.createElement("span");
-      path.dir = "ltr";
-      const directory = doc.createElement("span");
-      directory.className = "rsi-file-directory";
-      directory.textContent = prefix;
-      path.append(directory, label);
-      heading.append(path);
-    } else heading.append(label);
-  }
-  const previewActionsBtn = button(t("files.actions"), "more");
-  previewActionsBtn.dataset.fileActionTrigger = "preview";
-  previewActionsBtn.setAttribute("aria-haspopup", "menu");
-  const back = button(t("files.close"), "close");
-  const toggle = button(t("files.navigator"), "folder");
-  toggle.setAttribute("aria-controls", tree.id);
-  toggle.setAttribute("aria-expanded", "false");
-  const openInApp = launcher.button({
-    path: selected?.textPath ?? null,
-    name: selected?.name ?? "",
-    workspace: () => controller.localSessionWorkspace,
-    onStatus: showActionStatus,
-  });
-  toolbar.append(heading, toggle, back);
-  toolbar.hidden = !selected;
-
-  function revealActions() {
-    if (!previewActionsBtn.parentNode) toggle.before(previewActionsBtn);
-    if (openInApp.element.parentNode !== toolbar) toggle.before(openInApp.element);
-  }
-  const layout = doc.createElement("div");
-  layout.className = "rsi-file-layout";
-  const viewer = doc.createElement("div");
-  viewer.className = "rsi-file-viewer";
-  const previewStatus = doc.createElement("p");
-  previewStatus.setAttribute("role", "status");
-  previewStatus.hidden = true;
-  viewer.append(previewStatus);
-  layout.append(tree);
-  preview.append(toolbar, actionStatus, layout);
-
   function place(append: (host: HTMLElement) => void) {
     return (valid: () => boolean) => ({
-      label:toggle.title,
+      label:navigatorLabel,
       placeContent(host: HTMLElement) { if (valid()) append(host); },
     });
   }
-  const glyph = toggle.firstChild!;
-  const stopToggle = slots.mountFactory("sidebar.files.navigator.toggle", toggle, place(host => host.append(glyph)));
 
   type FileChange =
     | {kind: "file" | "directory"; parent: string}
@@ -287,6 +242,75 @@ export function mountWorkspaceFiles(
   function hideNavigator() {
     if (!tree.hidden) navigatorBody?.show(false);
   }
+
+  function focusFiles(path?:string) {
+    showNavigator().focusFiles(path);
+  }
+
+  function syncNavigator() {
+    if (!tree.hidden) navigatorBody?.reconnect();
+  }
+
+  function disposeNavigator() {
+    contextMenu.dispose();
+    pendingTransfer = undefined;
+    transfers.cancel();
+    navigatorBody?.dispose();
+    lifetime.abort();
+  }
+
+  if (!selected) {
+    showNavigator();
+    return {focusFiles, syncFiles:syncNavigator, dispose:disposeNavigator};
+  }
+
+  const toolbar = doc.createElement("header");
+  const heading = doc.createElement("strong");
+  const {textPath, name, toggle} = selected;
+  const prefix = textPath?.slice(0, textPath.lastIndexOf("/") + 1);
+  heading.title = textPath ?? name;
+  const label = doc.createElement("bdi");
+  label.dir = "ltr";
+  label.textContent = name;
+  if (prefix) {
+    const path = doc.createElement("span");
+    path.dir = "ltr";
+    const directory = doc.createElement("span");
+    directory.className = "rsi-file-directory";
+    directory.textContent = prefix;
+    path.append(directory, label);
+    heading.append(path);
+  } else heading.append(label);
+  const previewActionsBtn = button(t("files.actions"), "more");
+  previewActionsBtn.dataset.fileActionTrigger = "preview";
+  previewActionsBtn.setAttribute("aria-haspopup", "menu");
+  const back = button(t("files.close"), "close");
+  toggle.setAttribute("aria-controls", tree.id);
+  toggle.setAttribute("aria-expanded", "false");
+  const openInApp = launcher.button({
+    path: textPath ?? null,
+    name,
+    workspace: () => controller.localSessionWorkspace,
+    onStatus: showActionStatus,
+  });
+  toolbar.append(heading, toggle, back);
+  preview.prepend(toolbar);
+
+  function revealActions() {
+    if (!previewActionsBtn.parentNode) toggle.before(previewActionsBtn);
+    if (openInApp.element.parentNode !== toolbar) toggle.before(openInApp.element);
+  }
+
+  const viewer = doc.createElement("div");
+  viewer.className = "rsi-file-viewer";
+  const previewStatus = doc.createElement("p");
+  previewStatus.setAttribute("role", "status");
+  previewStatus.hidden = true;
+  viewer.append(previewStatus);
+  layout.prepend(viewer);
+
+  const glyph = toggle.firstChild!;
+  const stopToggle = slots.mountFactory("sidebar.files.navigator.toggle", toggle, place(host => host.append(glyph)));
 
   function releaseReader() {
     reader?.abort();
@@ -397,9 +421,8 @@ export function mountWorkspaceFiles(
   }
 
   previewActionsBtn.addEventListener("click", () => {
-    if (!selected) return;
     const entry: TreeEntry = {
-      name: selected.name,
+      name,
       path: selected.path,
       kind: "file",
     };
@@ -479,8 +502,7 @@ export function mountWorkspaceFiles(
     if (entry.changing) previewStatus.textContent = t("files.changing");
   }
 
-  async function open(forceReload = false) {
-    if (!selected) return;
+  const open = async (forceReload = false) => {
     const {line} = selected;
 
     if (!forceReload && (documentView?.covered || (reader && (!reader.displayed || previewWatch)))) {
@@ -566,7 +588,7 @@ export function mountWorkspaceFiles(
     } finally {
       clearTimeout(loading);
     }
-  }
+  };
 
   function mountNavigator() {
     const navTop = doc.createElement("div");
@@ -625,13 +647,13 @@ export function mountWorkspaceFiles(
       host.append(actionRow, fileList);
     }), {focusOnRemoval:() => closeInspector.focus({preventScroll:true})});
 
-    function navigatorResizer() {
+    function navigatorResizer(toggle: HTMLButtonElement) {
       const drag = createPanelDrag(doc);
       const {divider,sync} = createWidthDivider(tree,drag.bind,{
         className:"rsi-file-divider",edge:"left",minimum:180,
         resize(width) { layout.style.setProperty("--navigator",width+"px"); },
       });
-      divider.setAttribute("aria-label",t("files.navigator"));
+      divider.setAttribute("aria-label",navigatorLabel);
       tree.before(divider);
       const observer = new ResizeObserver(([entry]) => {
         const width = entry!.contentRect.width;
@@ -639,13 +661,15 @@ export function mountWorkspaceFiles(
       });
       return {
         show(show:boolean) {
+          toggle.setAttribute("aria-expanded", String(show));
+          layout.classList.toggle("is-browsing", show);
           if (show) observer.observe(layout);
           else observer.disconnect();
         },
         dispose() { observer.disconnect(); drag.cancel(); },
       };
     }
-    const resizer = selected ? navigatorResizer() : undefined;
+    const resizer = selected && navigatorResizer(selected.toggle);
     const directories = new Map<Element, {
       path:string;
       hold: (active:boolean) => void;
@@ -777,7 +801,7 @@ export function mountWorkspaceFiles(
       if (!selected) return;
       event.preventDefault();
       hideNavigator();
-      toggle.focus();
+      selected.toggle.focus();
     }, listeners);
 
     const rowEntries = new WeakMap<Element, TreeEntry>();
@@ -1095,11 +1119,7 @@ export function mountWorkspaceFiles(
       },
       show(active:boolean) {
         tree.hidden = !active;
-        if (resizer) {
-          toggle.setAttribute("aria-expanded", String(active));
-          layout.classList.toggle("is-browsing", active);
-          resizer.show(active);
-        }
+        resizer?.show(active);
         actions?.show(active);
         if (active) {
           const stopReveal = launcher.state.subscribe(syncReveal);
@@ -1138,19 +1158,16 @@ export function mountWorkspaceFiles(
     };
   }
 
-  if (selected) {
-    layout.prepend(viewer);
-    const opener = doc.activeElement;
-    void open();
-    // The tab host attaches after mounting its content.
-    queueMicrotask(() => {
-      const active = doc.activeElement;
-      if (!active || active === doc.body || active === opener) toggle.focus({preventScroll:true});
-    });
-  } else showNavigator();
+  const opener = doc.activeElement;
+  void open();
+  // The tab host attaches after mounting its content.
+  queueMicrotask(() => {
+    const active = doc.activeElement;
+    if (!active || active === doc.body || active === opener) toggle.focus({preventScroll:true});
+  });
 
   function syncFiles() {
-    if (!tree.hidden) navigatorBody?.reconnect();
+    syncNavigator();
     if (!controller.store.getSnapshot().connected) return;
     openInApp.refresh();
     if (!controller.localSessionWorkspace) return;
@@ -1188,25 +1205,19 @@ export function mountWorkspaceFiles(
       return true;
     },
     openFile(line?: number) {
-      if (selected) selected.line = line;
+      selected.line = line;
       if (!tree.hidden) {
         hideNavigator();
         toggle.focus({preventScroll:true});
       }
       return open();
     },
-    focusFiles(path?:string) {
-      showNavigator().focusFiles(path);
-    },
+    focusFiles,
     dispose() {
-      contextMenu.dispose();
-      pendingTransfer = undefined;
-      transfers.cancel();
       documentView?.dispose();
-      navigatorBody?.dispose();
+      disposeNavigator();
       stopToggle();
       openInApp.dispose();
-      lifetime.abort();
       teardownInlineView();
       teardownFrame();
       stopPreviewWatch();

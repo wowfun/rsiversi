@@ -2930,7 +2930,6 @@ button.rsi-float-title {
 .rsi-file-actions { display: flex; flex-wrap: wrap; gap: 4px; grid-column: 1 / -1; }
 .rsi-file-preview .rsi-file-actions,
 .rsi-delivery .rsi-file-actions { padding-inline-start: 10px; }
-.rsi-file-preview > header[hidden] + .rsi-file-actions { display: none; }
 .rsi-file-actions > [data-slot]:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px; }
 .rsi-delivery-card {
   display: grid;

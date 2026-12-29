@@ -6350,6 +6350,15 @@ Object.assign(window.__E2E__, {
     await frame.locator('pre').waitFor();
     assert.equal(await frame.locator('pre').textContent(), '<strong>Workspace 文本</strong>');
     assert.equal(await documentReads(), beforeFailure + 2);
+    const oldFiles = await preview.evaluateHandle(file => {
+      const pane = document.getElementById('rsi-file-navigator').closest('.rsi-file-preview');
+      return {
+        pane,
+        reveal: pane.querySelector('.rsi-file-nav-header button:last-child'),
+        toggle: file.querySelector('header button[aria-controls^="rsi-file-navigator"]'),
+        back: file.querySelector('header button:last-child'),
+      };
+    });
     await closeFile.click();
     assert(await notes.evaluate(el => document.activeElement === el));
     await page.evaluate(() => {
@@ -6363,12 +6372,6 @@ Object.assign(window.__E2E__, {
     assert.deepEqual(await watchPaths(), ['', 'docs']);
     assert.deepEqual(await buttonsDisabled(), [false, false]);
     await iconFile.waitFor();
-    const oldFiles = await preview.evaluateHandle(pane => ({
-      pane,
-      reveal: pane.querySelector('.rsi-file-nav-header button:last-child'),
-      toggle: pane.querySelector('header button[aria-controls^="rsi-file-navigator"]'),
-      back: pane.querySelector('header button:last-child'),
-    }));
     const beforeClose = await revealCalls();
     await fileInspector.locator('[data-action="close-inspector"]').click();
     await oldFiles.evaluate(({pane, reveal, toggle, back}) => {
@@ -13763,6 +13766,7 @@ async function checkNavigatorParts(context, origin, locale) {
     const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/tree/1/read")).length);
     await folder.press("Enter");
     await note.waitFor();
+    assert.equal(await toggle.count(),0,"the always-visible Files navigator has no toggle");
     await action.click();
     assert(await search.evaluate(el=>el===document.activeElement));
     await search.fill("note");
@@ -13780,7 +13784,7 @@ async function checkNavigatorParts(context, origin, locale) {
     assert.deepEqual(await page.evaluate(()=>{
       const env=window.__E2E__;
       return [env.parts.length,env.hooks[0].props.absolutePath===env.controller.localSessionWorkspace];
-    }),[3,true]);
+    }),[2,true],"Files mounts only its navigator and tree factories");
     assert.equal(await search.inputValue(),"note");
     assert.equal(await field.inputValue(),"new-notes.md");
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("tree@1"));
@@ -13825,12 +13829,13 @@ async function checkNavigatorParts(context, origin, locale) {
     assert.equal(await documentNav.locator(".rsi-file-dir-summary").getAttribute("aria-expanded"),"true");
     await toggle.press("Enter");
     assert.deepEqual(await watchPaths(),["docs/notes.txt"]);
-    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
-    const retired=await page.evaluate(()=>{
+    const retired=await page.evaluate(async()=>{
       const env=window.__E2E__,host=document.createElement("div");
-      for (const ctx of env.parts.slice(0,6)) ctx.props.placeContent(host);
-      return [host.childElementCount,env.parts.slice(0,6).filter(ctx=>ctx.isActionValid()).length,
-        env.hooks.slice(0,2).filter(ctx=>ctx.isActionValid()||ctx.props.absolutePath).length];
+      const parts=env.parts.slice(),hooks=env.hooks.slice();
+      await env.controller.selectSession("sess_b");
+      for (const ctx of parts) ctx.props.placeContent(host);
+      return [host.childElementCount,parts.filter(ctx=>ctx.isActionValid()).length,
+        hooks.filter(ctx=>ctx.isActionValid()||ctx.props.absolutePath).length];
     });
     assert.deepEqual(retired,[0,0,0]);
     console.info("file parts",JSON.stringify({retired,treeReads}));
