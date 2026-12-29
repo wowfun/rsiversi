@@ -23,9 +23,10 @@ pub(super) async fn watch_sources(
             "at most eight simultaneous source recipes are supported",
         ));
     }
-    super::host_cli::ProductHostLauncher
+    let owner = super::host_cli::ProductHostLauncher
         .ensure_started(paths)
-        .await?;
+        .await?
+        .into_owner();
     let environment = rsi::scrub_child_environment(std::env::vars_os())
         .into_iter()
         .map(|(k, v)| {
@@ -51,7 +52,7 @@ pub(super) async fn watch_sources(
                 inputs: source.inputs.clone(),
                 environment: environment.clone(),
             };
-            match rsi::acquire_source_build(paths, recipe).await {
+            match rsi::acquire_source_build(&owner, recipe).await {
                 Ok(lease) => break lease,
                 Err(rsi::SourceBuildError::Busy) if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;

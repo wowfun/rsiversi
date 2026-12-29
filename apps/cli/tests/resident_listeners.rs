@@ -759,16 +759,15 @@ async fn leased_listener_capacity_preserves_status_and_stop_commands() {
         assert!(matches!(reply, Reply::Stopped {}));
     }
     drop(leases);
+    let mut stale = owner.clone();
+    stale.host_epoch = rsi_api_protocol::HostEpoch::generate().unwrap();
+    assert!(rsi::acquire_configuration_watch(&stale).await.is_err());
     let mut watchers = Vec::new();
     for _ in 0..16 {
-        watchers.push(
-            rsi::acquire_configuration_watch(&fixture.paths)
-                .await
-                .unwrap(),
-        );
+        watchers.push(rsi::acquire_configuration_watch(&owner).await.unwrap());
     }
     assert!(
-        rsi::acquire_configuration_watch(&fixture.paths)
+        rsi::acquire_configuration_watch(&owner)
             .await
             .unwrap_err()
             .to_string()

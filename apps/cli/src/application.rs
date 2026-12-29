@@ -135,7 +135,7 @@ async fn start(invocation: Option<ApplicationInvocation>) -> rsi::Result<u8> {
                 .and_then(|paths| paths.read_metadata());
             match active {
                 Ok(None) => Ok(None),
-                Ok(Some(_)) => rsi::acquire_configuration_watch(paths).await.map(Some),
+                Ok(Some(owner)) => rsi::acquire_configuration_watch(&owner).await.map(Some),
                 Err(error) => Err(boot(error)),
             }
         };

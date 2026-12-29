@@ -131,6 +131,11 @@ async fn ordinary_watch_deduplicates_sources_preserves_good_package_and_releases
     until(|| store.acquire("fixture-build").is_ok() && store.acquire("fixture-peer").is_ok()).await;
     assert!(first.try_wait().unwrap().is_none());
     let initial = store.acquire("fixture-build").unwrap().digest().to_owned();
+    let owner = rsi_service_host::ServiceHostPaths::from_host_paths(&fixture.paths)
+        .unwrap()
+        .read_metadata()
+        .unwrap()
+        .unwrap();
     let conflicting = rsi::BuildRecipe {
         package: "fixture-build".into(),
         directory: source.clone(),
@@ -141,7 +146,7 @@ async fn ordinary_watch_deduplicates_sources_preserves_good_package_and_releases
     };
     assert!(
         matches!(
-            rsi::acquire_source_build(&fixture.paths, conflicting).await,
+            rsi::acquire_source_build(&owner, conflicting).await,
             Err(rsi::SourceBuildError::Busy)
         ),
         "conflicting command cannot acquire a shared output"

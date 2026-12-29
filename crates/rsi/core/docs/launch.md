@@ -146,8 +146,11 @@ made private before archival, without changing ownership or file contents.
 Maintenance fixtures create payload files and directories through the native
 private creators so elevated test tokens also satisfy this ownership contract.
 
-Source package builds are leases of the ordinary Host management plugin. A
-request freezes the absolute source root, resolved native executable, arguments,
+Source package builds are leases of the ordinary Host management plugin.
+All recipes and their retries use the Host generation verified at readiness.
+Configuration observation uses the owner seen at attachment. A replacement Host
+cannot inherit requests by publishing a new ownership record.
+A request freezes the absolute source root, resolved native executable, arguments,
 explicit inputs, package output and scrubbed caller environment. Inputs are read
 through the retained directory authority (1024 entries, 16 MiB per file, 64 MiB
 total); output directories cannot overlap watched inputs. Eight distinct builds

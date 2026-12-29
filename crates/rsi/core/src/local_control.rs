@@ -221,12 +221,12 @@ pub enum SourceBuildError {
     #[error(transparent)]
     Failed(#[from] crate::RsiError),
 }
-/// Acquires a source build from the active Host using only explicit caller authority.
+/// Acquires a source build from the observed Host using only explicit caller authority.
 pub async fn acquire_source_build(
-    paths: &rsi_host::HostPaths,
+    owner: &HostOwnerMetadata,
     recipe: rsi_host_control::BuildRecipe,
 ) -> std::result::Result<SourceBuildLease, SourceBuildError> {
-    let (stream, reply) = request(&active_owner(paths)?, Command::Build { recipe }).await?;
+    let (stream, reply) = request(owner, Command::Build { recipe }).await?;
     match reply {
         Reply::Build { update } => Ok(SourceBuildLease {
             stream,
@@ -325,9 +325,9 @@ impl ConfigurationWatch {
 }
 /// Acquires observation from an already running Host without rereading its Profile.
 pub async fn acquire_configuration_watch(
-    paths: &rsi_host::HostPaths,
+    owner: &HostOwnerMetadata,
 ) -> crate::Result<ConfigurationWatch> {
-    let (stream, reply) = request(&active_owner(paths)?, Command::Watch {}).await?;
+    let (stream, reply) = request(owner, Command::Watch {}).await?;
     if !matches!(reply, Reply::Watching {}) {
         return Err(error("unexpected Host watch reply"));
     }
