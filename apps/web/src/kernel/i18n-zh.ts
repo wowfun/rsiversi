@@ -1479,7 +1479,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.chooseAvailableWorkspace": "请选择可用的工作区以保存这些修改。",
     "schedule.delivery_failed": "无法确认发送结果。重试以检查原消息。",
     "schedule.target_conflict": "目标不可用。请选择其他工作区。",
-    "schedule.permission_changed": "当前权限不再允许发送此任务。",
+    "schedule.permission_changed": "发送受阻。请检查权限后再运行。",
     "schedule.fromSchedule": "定时任务",
     "schedule.created": "已创建任务",
     "schedule.viewTask": "查看任务",

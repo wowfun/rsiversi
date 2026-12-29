@@ -2553,6 +2553,11 @@ Rows show the cadence, delivery state and next
 scheduled time in the reader’s labeled time zone. Paused rules show their
 scheduled time without implying that the reminder is running. Calendar
 rows retain their cron expression and IANA time zone.
+Suspended Workspace tasks show why delivery stopped and omit a next run.
+The task heading and live status remain visible on both Rules and Records.
+The Workspace catalog reports delivery progress. A successful run request
+alone cannot confirm delivery or a link to a conversation. When the Host
+retains an unconfirmed delivery, Retry checks that same message.
 Selecting a row exposes its linked conversation, Run now and confirmed Delete.
 The action to open a conversation names it with the sidebar's masked title,
 or the Session ID when the conversation is outside the loaded directory.

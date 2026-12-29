@@ -26436,6 +26436,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         task={...task,archived};
         source.handlers.onItem([task]);
       };
+      window.suspendDelivery=()=>{
+        task={...task,revision:task.revision+1,pending:true,suspended:"delivery_failed"};
+        source.handlers.onItem([task]);
+      };
       window.setTaskActive=active=>{
         task={...task,revision:task.revision+1,reminder:{...task.reminder,active}};
         source.handlers.onItem([task]);
@@ -26475,7 +26479,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
             const {rule,...patch}=request.patch;
             task={...task,revision:task.revision+1,reminder:{...task.reminder,...patch,...(rule && {recurrence:rule})}};
           }else if(request.action==="run"){
-            task={...task,revision:task.revision+1,reused_session_id:"sess_b",last_delivery:delivery};
+            task={...task,revision:task.revision+1,reused_session_id:"sess_b",last_delivery:delivery,pending:false,suspended:null};
           }else task=undefined;
         }
         if(!window.deferWorkspaceCatalog) source.handlers.onItem(task?[task]:[]);
@@ -26727,8 +26731,20 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.match(await field("rrule").inputValue(),/BYDAY=1MO/);
     await action("save-reminder").click();
     await page.waitForFunction(()=>window.workspaceChanges.length===4);
+    await page.evaluate(()=>window.suspendDelivery());
+    const taskStatus=page.locator("#rsi-selected-reminder + p");
+    assert.match(await taskStatus.innerText(),locale==="en"?/original message/:/原消息/);
+    assert.doesNotMatch(await row.innerText(),/Next |下次/);
+    assert.equal(await taskStatus.getAttribute("role"),"status");
+    await page.locator("#rsi-task-records-tab").click();
+    assert(await taskStatus.isVisible());
+    assert(await command("toggle-reminder").isDisabled());
     await action("reminder-actions").click();
+    assert.equal(await action("run-reminder").innerText(),locale==="en"?"Retry":"重试");
     await action("run-reminder").click();
+    assert.doesNotMatch(await page.locator(".rsi-schedule-detail").innerText(),/Queued in|已加入关联对话/);
+    assert.match(await taskStatus.innerText(),/Next |下次/);
+    await page.locator("#rsi-task-rules-tab").click();
     await query.fill("SESS_B");
     assert(await row.isVisible(),"a reused destination is searchable after delivery");
     await query.fill("");
@@ -26799,7 +26815,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_a").schedule?.id),
       "linked-live","workspace activity cannot clear a newer reminder on another Session");
     const changes=await page.evaluate(()=>window.workspaceChanges);
-    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",3],["delete",4],["delete",4]]);
+    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",4],["delete",5],["delete",5]]);
     assert.deepEqual(changes[2],changes[3]);
     assert.equal(changes[1].patch.rule.day,27);
     assert.equal(changes[2].patch.rule.kind,"rrule");

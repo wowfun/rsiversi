@@ -1484,7 +1484,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.chooseAvailableWorkspace": "Choose an available workspace to save these changes.",
     "schedule.delivery_failed": "Couldn’t confirm delivery. Retry to check the original message.",
     "schedule.target_conflict": "The destination is unavailable. Choose another workspace.",
-    "schedule.permission_changed": "The current permissions no longer allow this delivery.",
+    "schedule.permission_changed": "Delivery blocked. Check permissions before running again.",
     "schedule.fromSchedule": "Scheduled task",
     "schedule.created": "Task created",
     "schedule.viewTask": "View task",

@@ -199,6 +199,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   name.tabIndex = -1;
   detail.setAttribute("aria-labelledby", name.id);
   const info = doc.createElement("p");
+  info.setAttribute("role", "status");
   const session = button("open-reminder-session", () => {
     const target = selected && linkedSession(selected.entry);
     if (target) openSession(target);
@@ -257,7 +258,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   detailBody.className="rsi-schedule-detail-body";
   const rulesView=doc.createElement("section");
   const editorHost=doc.createElement("div");
-  rulesView.append(name,info,session,editorHost);
+  rulesView.append(session,editorHost);
   const tabsByPanel = [[rulesView,rulesTab],[history,recordsTab]] as const;
   for(const [panel,tab] of tabsByPanel) {
     panel.id=panel===history?"rsi-task-records":"rsi-task-rules";
@@ -284,7 +285,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
     if (showRecords) void loadHistory();
   }
-  detailBody.append(confirming,feedback,rulesView,history);
+  detailBody.append(confirming,feedback,name,info,rulesView,history);
   detail.append(detailBar,detailBody);
   detail.hidden=history.hidden=confirming.hidden=true;
   root.replaceChildren(pane,detail);
@@ -430,7 +431,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
     const parts = [workspace?.suspended?t("schedule."+workspace.suspended):t("tasks." + status), cadence];
     if (rule.new_session_interval_secs) parts.push(t("schedule.freshSummary"));
-    if (!rule.consumed && !(rule.active && (archived || group?.exhausted))) {
+    if (!rule.consumed && !workspace?.suspended && !(rule.active && (archived || group?.exhausted))) {
       const next = new Date(nextRun);
       if (Number.isFinite(next.getTime())) parts.push(t(rule.active ? "schedule.next" : "schedule.due", {date: date.format(next)}));
     }
@@ -479,7 +480,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const heading=rule.title || rule.prompt;
     if (name.textContent!==heading) name.textContent=heading;
     info.hidden=false;
-    info.textContent=view.metadata.textContent;
+    if (info.textContent!==view.metadata.textContent) info.textContent=view.metadata.textContent;
     showSession(view.entry);
     if (delivery?.message_id !== lastShown) {
       resetHistory();
@@ -522,7 +523,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       clearTimeout(runTimer);
       const last=selected.entry.delivery;
       const now=Date.now();
-      let runLabel=t("schedule.run");
+      let runLabel=t(workspace?.pending && workspace.suspended ? "tasks.retry" : "schedule.run");
       if(!runDisabled && last && last.delivered_ms<=now && now<last.available_ms) {
         const time=new Date(last.available_ms).toLocaleString(localeStore.getSnapshot(),{
           month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",
@@ -832,6 +833,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           id:entry.rule.id,revision,...(action==="toggle"?{action:"edit",patch:{active:!entry.rule.active}}:{action}),
         });
         if (disposed) return;
+        if (selected?.key===key) feedback.textContent="";
         if (action === "delete") {
           // The published catalog can arrive before the durable receipt.
           const index = workspaceTasks.findIndex(task => task.reminder.id === entry.rule.id);
@@ -841,7 +843,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
             if (entry.workspace.reused_session_id) reflectCatalog(controller, entries, [entry.workspace]);
             renderList();
           }
-        } else if(selected?.key===key && action==="run")feedback.textContent=t(entry.workspace.target==="new"?"schedule.freshQueued":"schedule.queued");
+        }
         return;
       }
       if (action === "toggle") {
