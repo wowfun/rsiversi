@@ -12109,7 +12109,7 @@ button.rsi-history-notice { cursor: pointer; }
 }
 .rsi-schedule-confirm p { flex-basis: 100%; margin: 0; }
 .rsi-schedule-confirm p:empty { display: none; }
-.rsi-schedule-confirm p + p {
+.rsi-schedule-excerpt {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;

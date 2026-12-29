@@ -233,6 +233,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   question.id="rsi-schedule-delete-question";
   confirming.setAttribute("aria-labelledby",question.id+" "+name.id);
   const excerpt=doc.createElement("p");
+  excerpt.className="rsi-schedule-excerpt";
   function dismissDelete(restoreFocus=true) {
     confirming.hidden = true;
     actionsMenu.trigger.hidden = false;
