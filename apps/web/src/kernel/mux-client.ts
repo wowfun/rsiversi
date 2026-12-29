@@ -203,6 +203,12 @@ function connectionId(value: unknown): value is string {
 
 type StatusListener = (connected: boolean, signInRequired: boolean) => void;
 
+type MuxIdentity = { deviceId: string; hostEpoch: string };
+
+function muxProtocol({deviceId, hostEpoch}: MuxIdentity): string {
+  return `rsi-mux-v2.${deviceId}.${hostEpoch}`;
+}
+
 export interface MuxPreconnection {
   subprotocol: string;
   socket: WebSocket;
@@ -212,7 +218,7 @@ export class MuxClient {
   diagnostics?: LocalDiagnostics;
   #ws: WebSocket | null = null;
   #connectedSince?: number;
-  #connecting: Promise<void> | null = null;
+  #connecting?: {ready: Promise<void>; cancel: AbortController};
   #closedExplicitly = false;
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   #reconnectAttempt = 0;
@@ -268,24 +274,24 @@ export class MuxClient {
     return this.#hostEpoch;
   }
 
-  seedIdentity(identity: { deviceId: string; hostEpoch: string }): void {
+  seedIdentity(identity: MuxIdentity): void {
     if (!connectionId(identity.deviceId) || !connectionId(identity.hostEpoch)) return;
     this.#deviceId = identity.deviceId;
     this.#hostEpoch = identity.hostEpoch;
   }
 
-  peekBootstrapIdentity(): { deviceId: string; hostEpoch: string } | undefined {
+  peekBootstrapIdentity(): MuxIdentity | undefined {
     return this.#deviceId && this.#hostEpoch
       ? { deviceId: this.#deviceId, hostEpoch: this.#hostEpoch }
       : undefined;
   }
 
-  async bootstrapIdentity(): Promise<{ deviceId: string; hostEpoch: string }> {
+  async bootstrapIdentity(signal?: AbortSignal): Promise<MuxIdentity> {
     if (this.#deviceId) {
-      return { deviceId: this.#deviceId, hostEpoch: this.#hostEpoch ?? await this.ensureHostEpoch() };
+      return { deviceId: this.#deviceId, hostEpoch: this.#hostEpoch ?? await this.ensureHostEpoch(signal) };
     }
     const caller = await this.httpCall<{kind:string; device_id?:string}>(
-      `/api/v2/${API_PROTOCOL}/connection/caller/1/read`,
+      `/api/v2/${API_PROTOCOL}/connection/caller/1/read`, {}, signal,
     );
     if (caller?.kind !== "device" || !connectionId(caller.device_id) || !this.#hostEpoch) {
       throw new Error("Failed to resolve authenticated browser device");
@@ -297,69 +303,66 @@ export class MuxClient {
   async connect(preconnected?: MuxPreconnection): Promise<void> {
     this.#closedExplicitly = false;
     if (this.connected) return;
-    if (this.#connecting) return this.#connecting;
+    if (this.#connecting) return this.#connecting.ready;
     this.#cancelRetry();
-    const attempt = (async () => {
-      const { deviceId, hostEpoch } = this.peekBootstrapIdentity() ?? await this.bootstrapIdentity();
-      if (typeof WebSocket === "undefined" || typeof location === "undefined") return;
-      const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const subprotocol = `rsi-mux-v2.${deviceId}.${hostEpoch}`;
-      if (preconnected && preconnected.subprotocol !== subprotocol) {
-        preconnected.socket.close();
-        preconnected = undefined;
-      }
-      await new Promise<void>((resolve, reject) => {
-        const ws = preconnected && preconnected.socket.readyState <= WebSocket.OPEN
-          ? preconnected.socket
-          : new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
-        ws.binaryType = "arraybuffer";
-        const onOpen = () => {
-          cleanup();
-          if (this.#closedExplicitly) {
-            ws.close();
-            resolve();
-            return;
-          }
-          this.#reconnectAttempt = 0;
-          if (this.#ws) this.#disconnect();
-          this.#ws = ws;
-          this.#connectedSince = Date.now();
-          this.#bindSocket(ws);
-          this.#notifyStatus("connected");
-          resolve();
-        };
-        const onError = () => {
-          cleanup();
-          if (this.#hostEpoch === hostEpoch) this.#hostEpoch = null;
-          reject(new Error("WebSocket /api/v2/mux handshake failed"));
-        };
-        const cleanup = () => {
-          ws.removeEventListener("open", onOpen);
-          ws.removeEventListener("error", onError);
-        };
-        if (ws.readyState === WebSocket.OPEN && ws === preconnected?.socket) {
-          onOpen();
-          return;
-        }
-        ws.addEventListener("open", onOpen);
-        ws.addEventListener("error", onError);
-      });
-    })();
-    this.#connecting = attempt;
-    try {
-      await attempt;
-    } catch (err) {
+    const identity = this.peekBootstrapIdentity();
+    if (preconnected && (!identity || preconnected.subprotocol !== muxProtocol(identity))) {
+      preconnected.socket.close();
+      preconnected = undefined;
+    }
+    if (preconnected && preconnected.socket.readyState === WebSocket.OPEN) {
+      this.#adopt(preconnected.socket);
+      return;
+    }
+
+    const cancel = new AbortController();
+    const ready = this.#handshake(identity, preconnected?.socket, cancel.signal).catch(err => {
+      if (cancel.signal.aborted) return;
       if (err instanceof MuxCallError && err.kind === "unauthorized") {
-        if (!this.#closedExplicitly) this.#notifyStatus("unauthorized");
+        this.#notifyStatus("unauthorized");
       } else {
         this.#scheduleReconnect();
       }
       throw err;
-    } finally {
-      if (this.#connecting === attempt) {
-        this.#connecting = null;
+    }).finally(() => {
+      if (this.#connecting?.cancel === cancel) this.#connecting = undefined;
+    });
+    this.#connecting = {ready, cancel};
+    return ready;
+  }
+
+  async #handshake(identity: MuxIdentity | undefined, pending: WebSocket | undefined, signal: AbortSignal) {
+    const target = identity ?? await this.bootstrapIdentity(signal);
+    if (signal.aborted || typeof WebSocket === "undefined" || typeof location === "undefined") return;
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = pending && pending.readyState === WebSocket.CONNECTING
+      ? pending
+      : new WebSocket(`${proto}//${location.host}/api/v2/mux`, [muxProtocol(target)]);
+    return new Promise<void>((resolve, reject) => {
+      const cancel = () => {
+        cleanup();
+        ws.close();
+        resolve();
+      };
+      const onOpen = () => {
+        cleanup();
+        this.#adopt(ws);
+        resolve();
+      };
+      const onError = () => {
+        cleanup();
+        if (this.#hostEpoch === target.hostEpoch) this.#hostEpoch = null;
+        reject(new Error("WebSocket /api/v2/mux handshake failed"));
+      };
+      function cleanup() {
+        signal.removeEventListener("abort", cancel);
+        ws.removeEventListener("open", onOpen);
+        ws.removeEventListener("error", onError);
       }
-    }
+      signal.addEventListener("abort", cancel);
+      ws.addEventListener("open", onOpen);
+      ws.addEventListener("error", onError);
+    });
   }
 
   #cancelRetry(): void {
@@ -386,7 +389,12 @@ export class MuxClient {
     if (typeof window !== "undefined") window.addEventListener("online", this.#retry);
   }
 
-  #bindSocket(ws: WebSocket): void {
+  #adopt(ws: WebSocket): void {
+    ws.binaryType = "arraybuffer";
+    this.#reconnectAttempt = 0;
+    if (this.#ws) this.#disconnect();
+    this.#ws = ws;
+    this.#connectedSince = Date.now();
     ws.addEventListener("message", ev => {
       if (ws !== this.#ws) return;
       if (typeof ev.data === "string") {
@@ -401,6 +409,7 @@ export class MuxClient {
       this.#notifyStatus("disconnected");
       this.#scheduleReconnect();
     });
+    this.#notifyStatus("connected");
   }
 
   #disconnect(): void {
@@ -800,6 +809,8 @@ export class MuxClient {
     this.diagnostics = undefined;
     this.#closedExplicitly = true;
     this.#cancelRetry();
+    this.#connecting?.cancel.abort();
+    this.#connecting = undefined;
     const socket = this.#ws;
     if (socket) this.#disconnect();
     socket?.close();

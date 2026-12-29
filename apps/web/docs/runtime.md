@@ -237,7 +237,9 @@ While waiting to reconnect, a browser `online` event starts the pending
 attempt immediately and resets the retry delay. An `offline` report
 cannot determine whether a local Host is reachable. Both automatic and
 manual retries remain available. Connecting or closing the mux cancels
-the pending timer and network listener together.
+the pending timer and network listener together. Closing also cancels the
+outstanding identity request or socket handshake. Callers waiting for that
+attempt are released. The next connection starts independently.
 
 When the socket becomes usable after an interruption, reattach the live
 Workspace and Navigation inventories even if the first handshake failed

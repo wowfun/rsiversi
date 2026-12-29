@@ -12,6 +12,7 @@ function sockets(t, accept = () => true) {
   const network = globalThis.window = new EventTarget();
   const opened = [];
   globalThis.WebSocket = class extends EventTarget {
+    static CONNECTING = 0;
     static OPEN = 1;
     readyState = 1;
     sent = [];
@@ -123,6 +124,48 @@ for (const state of [0, 1]) {
     assert.deepEqual(opened[1].protocols, [subprotocol]);
   });
 }
+
+test("close releases an opening socket immediately and a new connection owns its own handshake", async t => {
+  const {mux, opened, network} = sockets(t);
+  const deviceId = "1".repeat(32), hostEpoch = "a".repeat(32);
+  mux.seedIdentity({deviceId, hostEpoch});
+  const subprotocol = `rsi-mux-v2.${deviceId}.${hostEpoch}`;
+  const socket = new WebSocket("ws://localhost/api/v2/mux", [subprotocol]);
+  socket.readyState = 0;
+  const state = [];
+  mux.onStatusChange(connected => state.push(connected));
+  const first = mux.connect({subprotocol, socket});
+  const joined = mux.connect();
+  mux.close();
+  assert.equal(socket.readyState, 3);
+  for (const name of ["open", "error"]) assert.equal(getEventListeners(socket, name).length, 0);
+  const next = mux.connect();
+  socket.dispatchEvent(new Event("open"));
+  socket.dispatchEvent(new Event("error"));
+  await Promise.all([first, joined, next]);
+  assert.equal(opened.length, 2);
+  assert.deepEqual(state, [true]);
+  assert.equal(mux.connected, true);
+  assert.equal(mux.hostEpoch, hostEpoch);
+  assert.equal(getEventListeners(network, "online").length, 0);
+});
+
+test("close cancels an in-flight identity read without starting a socket or retry", async t => {
+  const {mux, opened, network} = sockets(t);
+  let pending;
+  t.mock.method(globalThis, "fetch", (_url, {signal}) => {
+    pending = signal;
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
+  });
+  const first = mux.connect();
+  mux.close();
+  assert.equal(pending?.aborted, true);
+  await first;
+  assert.equal(opened.length, 0);
+  assert.equal(getEventListeners(network, "online").length, 0);
+});
 
 test("a stale launch socket is closed and a failed one is replaced", async t => {
   const {mux, opened} = sockets(t);
