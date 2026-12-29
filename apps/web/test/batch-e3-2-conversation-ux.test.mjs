@@ -30,11 +30,7 @@ import {
 } from "../src/features/conversation/process-folding.ts";
 import { createUserText } from "../src/features/secret-mask/user-message.ts";
 import { createTurnOutlineRail } from "../src/features/conversation/turn-outline.ts";
-import {
-  LIGHTBOX_MAX_ZOOM,
-  LIGHTBOX_MIN_ZOOM,
-  createImageLightbox,
-} from "../src/features/conversation/image-lightbox.ts";
+import {createImageLightbox} from "../src/features/conversation/image-lightbox.ts";
 import {
   createRichComposer,
   detectComposerTrigger,
@@ -3192,45 +3188,68 @@ test("markdown images/wide-tables & native <dialog closedby=any> ImageLightbox (
   assert.ok(wideTable, "4-column table must carry rsi-md-table-wide class");
 
   const lb = createImageLightbox(doc);
-  assert.equal(lb.dialog.getAttribute("closedby"), "any");
   lb.open("https://example.com/chart.png", "Chart");
-  assert.equal(lb.dialog.open, true);
-  assert.equal(lb.getZoom(), 1);
+  const dialog = doc.body.querySelector(".rsi-image-lightbox");
+  assert.equal(dialog.getAttribute("closedby"), "any");
+  assert.equal(dialog.open, true);
+  const zoomIn = dialog.querySelector('[data-action="lightbox-zoom-in"]');
+  const zoomOut = dialog.querySelector('[data-action="lightbox-zoom-out"]');
+  const reset = dialog.querySelector('[data-action="lightbox-zoom-reset"]');
+  assert.equal(reset.textContent, "100%");
+  zoomIn.click();
+  assert.equal(reset.textContent, "125%");
+  for (let n = 0; n < 12; n++) zoomIn.click();
+  assert.equal(reset.textContent, "400%");
+  assert(zoomIn.disabled);
+  reset.click();
+  for (let n = 0; n < 4; n++) zoomOut.click();
+  assert.equal(reset.textContent, "25%");
+  assert(zoomOut.disabled);
 
-  lb.dialog.querySelector('[data-action="lightbox-zoom-in"]').click();
-  assert.equal(lb.getZoom(), 1.25);
-  lb.setZoom(10);
-  assert.equal(lb.getZoom(), LIGHTBOX_MAX_ZOOM);
-  lb.setZoom(0.01);
-  assert.equal(lb.getZoom(), LIGHTBOX_MIN_ZOOM);
+  const stage = dialog.querySelector(".rsi-lightbox-stage");
+  stage.dispatchEvent({type:"wheel",deltaY:-100});
+  assert.equal(reset.textContent, "50%");
+  assert.match(reset.getAttribute("aria-label"), /50%/);
+  for (const gesture of [{deltaY:0,deltaX:20},{deltaY:5,deltaX:30},{ctrlKey:true},{metaKey:true},{shiftKey:true}]) {
+    const event = stage.dispatchEvent({type:"wheel", deltaY:-100, ...gesture});
+    assert(!event.defaultPrevented);
+  }
+  assert.equal(reset.textContent, "50%");
 
-  // Wheel zoom in
-  lb.dialog.querySelector(".rsi-lightbox-stage").dispatchEvent({ type: "wheel", deltaY: -100 });
-  assert.equal(lb.getZoom(), 0.5);
+  stage.scrollLeft = 0;
+  stage.scrollWidth = 2 * stage.clientWidth;
+  reset.click();
+  zoomIn.click();
+  stage.firstElementChild.dispatchEvent({type:"pointerdown",button:0,pointerId:3,clientX:50,clientY:30});
+  assert(stage.classList.contains("is-panning"));
+  stage.scrollWidth = stage.clientWidth;
+  reset.click();
+  assert(!stage.classList.contains("is-panning"));
 
-  // Coordinate-based backdrop light-dismiss fallback (when closedBy is absent in Node)
-  lb.dialog.dispatchEvent({ type: "pointerdown", target: lb.dialog, clientX: 5, clientY: 5 });
-  lb.dialog.dispatchEvent({ type: "pointerup", target: lb.dialog, clientX: 5, clientY: 5 });
-  assert.equal(lb.dialog.open, false);
+  dialog.dispatchEvent({type:"pointerdown", target:stage.firstChild, button:0});
+  dialog.dispatchEvent({type:"pointerup", target:stage});
+  assert.equal(dialog.open, true, "a drag from the image keeps the viewer open");
+  dialog.dispatchEvent({type:"pointerdown", target:dialog, button:0});
+  dialog.dispatchEvent({type:"pointerup", target:dialog});
+  assert.equal(dialog.open, false);
 
   setLocale("zh-CN");
   lb.refreshLabels();
-  assert.equal(lb.dialog.getAttribute("aria-label"), "图片预览");
+  assert.equal(dialog.getAttribute("aria-label"), "图片预览");
   renderSafeMarkdown(mdHost, "![](/missing.png?code=private)");
   mdHost.querySelector("img").dispatchEvent({ type: "error" });
   assert.equal(mdHost.textContent, "图片无法加载");
 
   lb.open("/missing.png", "图表");
-  const image = lb.dialog.querySelector("img");
+  const image = dialog.querySelector("img");
   assert.equal(image.referrerPolicy, "no-referrer");
   image.dispatchEvent({ type: "error" });
-  const zoomIn = lb.dialog.querySelector('[data-action="lightbox-zoom-in"]');
   assert.equal(zoomIn.hidden, true);
-  assert.equal(lb.dialog.querySelector(".rsi-lightbox-caption").textContent, "图片无法加载 · 图表");
-  lb.close();
+  assert.equal(dialog.querySelector(".rsi-lightbox-caption").textContent, "图片无法加载 · 图表");
+  dialog.querySelector('[data-action="close-lightbox"]').click();
   lb.open("/chart.png", "图表");
   assert.equal(zoomIn.hidden, false);
-  assert.equal(lb.dialog.querySelector(".rsi-lightbox-caption").textContent, "图表");
+  assert.equal(dialog.querySelector(".rsi-lightbox-caption").textContent, "图表");
   setLocale("en");
   lb.dispose();
 });

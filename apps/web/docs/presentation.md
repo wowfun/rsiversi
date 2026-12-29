@@ -4572,13 +4572,22 @@ The composer includes a compact two-level **`ModelSelection`** menu inside
 **`PermissionPresets`** (`Read Only`, `Workspace Write`, and risk-confirmed
 `Full access` via native modal `<dialog>`), and an accessible native
 `<dialog closedby="any">` **`ImageLightbox`** (`showModal()`,
-`overscroll-behavior: contain`, coordinate backdrop light-dismiss fallback, and
+`overscroll-behavior: contain`, dismissal on backdrop press, and
 `25%–400%` zoom controls) wired to composer image thumbnails, sent message
 images, and standalone Markdown images. Sent image thumbnails follow [attached
 files](persistence.md) in order, even when two names match or the same bytes
 appear twice. Text alone never opens a local preview. Message thumbnails
 wrap on a separate row. Each thumbnail has at least a 44 by 44 pixel target,
 including tiny images. Long filenames in the composer use an ellipsis.
+
+At 100% the lightbox fits the image between its controls and caption.
+The toolbar stays in place across zoom steps. Zoom keeps the center or
+the point under the wheel in place where scrolling allows. Dragging the
+image or scrolling by touch or keyboard reaches every edge. Resetting
+or closing the viewer ends a drag. Touch controls provide at least 44 by
+44 pixels. The Reset button names the current percentage. A long caption
+scrolls within the viewer. Browser zoom gestures and horizontal scrolling
+remain available.
 
 Markdown images load lazily with asynchronous decoding. Both inline images
 and the viewer suppress the request referrer. A failed image becomes a

@@ -630,13 +630,16 @@ export function mountWorkbenchApp(
     transcript.focus({preventScroll:true});
   };
 
-  const imageLightbox = createImageLightbox(doc);
+  let imageLightbox: ReturnType<typeof createImageLightbox> | undefined;
+  function showImage(src: string, alt: string) {
+    (imageLightbox ??= createImageLightbox(doc)).open(src, alt);
+  }
   shell.addEventListener("click", event => {
     const trigger = event.target instanceof Element
       ? event.target.closest<HTMLElement>('[data-action="open-lightbox"]')
       : null;
     const image = trigger?.querySelector("img");
-    if (image) imageLightbox.open(image.src, image.alt);
+    if (image) showImage(image.src, image.alt);
   });
 
   let activeTelemetry: SessionMetrics | null = null;
@@ -3457,7 +3460,7 @@ export function mountWorkbenchApp(
       renderUser,
       renderAssistant,
       conceal:userTextRenderer.conceal,
-      openImage: imageLightbox.open,
+      openImage: showImage,
       renderImages(row, owner) {
         const images: {name:string; src:string}[] = [];
         for (const file of row.entry.files!) {
@@ -3473,7 +3476,7 @@ export function mountWorkbenchApp(
           images, align:"end",
           openImage(index:number) {
             const image = images[index];
-            if (image && valid()) imageLightbox.open(image.src, image.name);
+            if (image && valid()) showImage(image.src, image.name);
           },
         });
         row.gallery = owner.mountOutlet(gallery, {
@@ -5857,7 +5860,7 @@ export function mountWorkbenchApp(
     suggestions.refreshLabels();
     quotePreview.refreshLabels();
     permissionPresets.refreshLabels();
-    imageLightbox.refreshLabels();
+    imageLightbox?.refreshLabels();
     removeRemoteSettings();
     removeRemoteSettings = registerLazyRemoteSettings();
     syncPresetSettings();
@@ -6390,7 +6393,7 @@ export function mountWorkbenchApp(
       modelActions.dispose();
       searchableModelPicker.dispose();
       permissionPresets.dispose();
-      imageLightbox.dispose();
+      imageLightbox?.dispose();
       preset.dispose();
       suggestions.dispose();
       settingsDialog.dispose();

@@ -3570,6 +3570,7 @@ Object.assign(window.__E2E__, {
       await checkTouchChatTabs(touch, serverOrigin);
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkLightboxZoom(touch, serverOrigin);
       await checkUsageControls(touch, serverOrigin, locale);
       await checkReadingArea(touch, serverOrigin, locale);
       await checkHeaderSelection(touch, serverOrigin, locale);
@@ -18413,6 +18414,59 @@ async function checkAttachmentOutlet(context, origin, locale) {
     });
     assert.deepEqual(await page.locator('.rsi-attachments .rsi-chip > span').allTextContents(),
       ['twice.txt (4 B)','new.txt (3 B)']);
+  } finally { await page.close(); }
+}
+
+async function checkLightboxZoom(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:640});
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200"/>';
+    await page.route('**/api/v2/media/publish-file', route =>
+      route.fulfill({json:{id:'a'.repeat(64),name:'chart.svg',bytes:svg.length}}));
+    await openWorkbench(page, origin);
+    await page.evaluate(svg => window.__E2E__.controller.attachFile(new File([svg],"chart.svg",{type:"image/svg+xml"})),svg);
+    const thumb = page.locator(".rsi-attachment-thumb");
+    await thumb.press("Enter");
+    const modal = page.locator(".rsi-image-lightbox");
+    const image = modal.locator("img");
+    await image.evaluate(el => el.decode());
+    const fit = await image.boundingBox();
+    const toolbar = modal.locator(".rsi-lightbox-toolbar");
+    const bar = await toolbar.boundingBox();
+    assert(await toolbar.getByRole("button").evaluateAll(controls =>
+      controls.length === 4 && controls.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44)));
+    const plus = modal.locator('[data-action="lightbox-zoom-in"]');
+    for (let i = 0; i < 4; i++) await plus.tap();
+    assert.deepEqual(await toolbar.boundingBox(),bar);
+    assert(Math.abs((await image.boundingBox()).width - 2 * fit.width) <= 1);
+    const stage = modal.locator(".rsi-lightbox-stage");
+    assert.equal(await stage.evaluate(el => el.tabIndex),0);
+    const edges = await stage.evaluate(el => {
+      const frame = el.getBoundingClientRect();
+      const img = el.firstElementChild;
+      el.scrollLeft = el.scrollTop = 0;
+      const first = img.getBoundingClientRect();
+      el.scrollLeft = el.scrollWidth;
+      el.scrollTop = el.scrollHeight;
+      const last = img.getBoundingClientRect();
+      return [first.left - frame.left, first.top - frame.top,
+        frame.left + el.clientWidth - last.right, frame.top + el.clientHeight - last.bottom];
+    });
+    assert(edges.every(gap => gap >= -1), "all image edges reachable " + edges);
+    await stage.press("ArrowUp");
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".rsi-lightbox-stage");
+      return el.scrollTop + el.clientHeight < el.scrollHeight;
+    });
+    await modal.locator('[data-action="lightbox-zoom-reset"]').tap();
+    await page.setViewportSize({width:568,height:320});
+    const landscape = await image.boundingBox();
+    const controls = await toolbar.boundingBox();
+    const caption = await modal.locator(".rsi-lightbox-caption").boundingBox();
+    assert(landscape.y >= controls.y + controls.height && landscape.y + landscape.height <= caption.y);
+    await page.keyboard.press("Escape");
+    assert(await thumb.evaluate(el => document.activeElement === el));
   } finally { await page.close(); }
 }
 

@@ -2347,8 +2347,8 @@ button.rsi-float-title {
   display: flex; align-items: flex-start; padding: 16px;
 }
 .rsi-inline-preview .preview-bar output.meta-pill { min-width: 5ch; text-align: center; }
-.rsi-inline-preview .img-stage.is-pannable { cursor: grab; }
-.rsi-inline-preview .img-stage.is-panning { cursor: grabbing; user-select: none; }
+:is(.rsi-inline-preview .img-stage, .rsi-lightbox-stage).is-pannable:not(.is-panning) img { cursor: grab; }
+:is(.rsi-inline-preview .img-stage, .rsi-lightbox-stage).is-panning { cursor: grabbing; user-select: none; }
 .rsi-inline-preview .preview-image { display: block; flex: none; margin-inline: auto; max-width: 100%; height: auto; border-radius: 6px; box-shadow: 0 2px 12px #0002; }
 .rsi-inline-preview .doc-stage {
   flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas-bg);
@@ -15556,7 +15556,7 @@ dialog.rsi-image-lightbox {
   background: transparent;
   color: #fff;
   max-width: 96vw;
-  max-height: 94dvh;
+  height: 94dvh;
   overflow: visible;
 }
 dialog.rsi-image-lightbox[open] {
@@ -15598,27 +15598,34 @@ dialog.rsi-image-lightbox::backdrop {
 .rsi-lightbox-btn:hover:not(:disabled) { background: rgb(255 255 255 / 14%); }
 .rsi-lightbox-btn:disabled { opacity: 0.4; cursor: default; }
 .rsi-lightbox-btn:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: 2px; }
+.rsi-lightbox-zoom-label { width: 60px; font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) {
+  .rsi-lightbox-btn { min-width: 44px; height: 44px; }
+}
 .rsi-lightbox-stage {
-  max-width: 92vw;
-  max-height: 80dvh;
+  display: flex;
+  width: 90vw;
+  height: 100%;
+  max-height: 78dvh;
   overflow: auto;
-  display: grid;
-  place-items: center;
 }
 .rsi-lightbox-image {
-  display: block;
-  max-width: 90vw;
-  max-height: 78dvh;
-  object-fit: contain;
+  flex: none;
+  margin: auto;
+  --image-scale: 1;
+  zoom: var(--image-scale);
+  max-width: calc(100% * var(--image-scale));
+  max-height: calc(100% * var(--image-scale));
   border-radius: 8px;
-  transition: transform 100ms ease;
 }
 .rsi-lightbox-caption {
   margin: 0;
   max-width: 90vw;
+  max-height: 20dvh;
+  overflow: auto;
   overflow-wrap: anywhere;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: 14px;
   background: rgb(20 22 26 / 76%);
   font-size: 0.85rem;
 }

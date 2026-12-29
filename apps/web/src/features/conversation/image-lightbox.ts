@@ -1,9 +1,10 @@
+import { anchorImageZoom, bindImagePan } from "../../primitives/image-pan.ts";
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 
-export const LIGHTBOX_MIN_ZOOM = 0.25;
-export const LIGHTBOX_MAX_ZOOM = 4.0;
-export const LIGHTBOX_ZOOM_STEP = 0.25;
+const LIGHTBOX_MIN_ZOOM = 0.25;
+const LIGHTBOX_MAX_ZOOM = 4.0;
+const LIGHTBOX_ZOOM_STEP = 0.25;
 
 export function failedImageLabel(alt: string): string {
   return alt ? t("lightbox.failed") + " · " + alt : t("lightbox.failed");
@@ -21,22 +22,7 @@ export function imageThumbnail(doc: Document, url: string | undefined, name: str
   return button;
 }
 
-export interface ImageLightboxController {
-  readonly dialog: HTMLDialogElement;
-  open(src: string, alt?: string): void;
-  close(): void;
-  getZoom(): number;
-  setZoom(scale: number): void;
-  refreshLabels(): void;
-  dispose(): void;
-}
-
-/**
- * Accessible modal image viewer built on native `<dialog closedby="any">` + `showModal()`,
- * pairing CSS `overscroll-behavior: contain` with a coordinate-based backdrop light-dismiss
- * fallback for engines without `HTMLDialogElement.prototype.closedBy`.
- */
-export function createImageLightbox(doc: Document): ImageLightboxController {
+export function createImageLightbox(doc: Document) {
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-image-lightbox";
   dialog.setAttribute("closedby", "any");
@@ -54,7 +40,6 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
   zoomResetBtn.type = "button";
   zoomResetBtn.className = "rsi-lightbox-btn rsi-lightbox-zoom-label";
   zoomResetBtn.dataset.action = "lightbox-zoom-reset";
-  zoomResetBtn.textContent = "100%";
 
   const zoomInBtn = doc.createElement("button");
   zoomInBtn.type = "button";
@@ -86,6 +71,11 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
   stage.append(img);
   dialog.append(toolbar, stage, caption);
 
+  const refreshPan = bindImagePan(img);
+  const size = new doc.defaultView!.ResizeObserver(() => {
+    refreshPan();
+    caption.tabIndex = caption.scrollHeight > caption.clientHeight ? 0 : -1;
+  });
   let zoom = 1;
 
   function showCaption(alt: string, failed: boolean): void {
@@ -96,12 +86,24 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
 
   img.addEventListener("error", () => showCaption(img.alt, true));
 
-  function applyZoom(next: number): void {
-    zoom = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(LIGHTBOX_MIN_ZOOM, Math.round(next * 100) / 100));
-    img.style.transform = zoom === 1 ? "" : `scale(${zoom})`;
-    zoomResetBtn.textContent = `${Math.round(zoom * 100)}%`;
+  function labelZoom() {
+    const percent = `${zoom * 100}%`;
+    zoomResetBtn.textContent = percent;
+    zoomResetBtn.setAttribute("aria-label", `${t("lightbox.zoomReset")} · ${percent}`);
+  }
+
+  function applyZoom(next: number, pointer?: WheelEvent): void {
+    next = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(LIGHTBOX_MIN_ZOOM, next));
+    if (next === zoom) return;
+    const before = next > 1 ? img.getBoundingClientRect() : undefined;
+    zoom = next;
+    img.style.setProperty("--image-scale", String(zoom));
+    labelZoom();
     zoomOutBtn.disabled = zoom <= LIGHTBOX_MIN_ZOOM;
     zoomInBtn.disabled = zoom >= LIGHTBOX_MAX_ZOOM;
+    if (before) anchorImageZoom(img, before, pointer);
+    // CSS zoom can change the scroll range without changing either observed box.
+    refreshPan();
   }
 
   function refreshLabels(): void {
@@ -109,7 +111,7 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
     if (stage.hidden) caption.textContent = failedImageLabel(img.alt);
     closeBtn.setAttribute("aria-label", t("lightbox.close"));
     zoomOutBtn.setAttribute("aria-label", t("lightbox.zoomOut"));
-    zoomResetBtn.setAttribute("aria-label", t("lightbox.zoomReset"));
+    labelZoom();
     zoomInBtn.setAttribute("aria-label", t("lightbox.zoomIn"));
   }
   refreshLabels();
@@ -117,62 +119,48 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
   zoomOutBtn.addEventListener("click", () => applyZoom(zoom - LIGHTBOX_ZOOM_STEP));
   zoomInBtn.addEventListener("click", () => applyZoom(zoom + LIGHTBOX_ZOOM_STEP));
   zoomResetBtn.addEventListener("click", () => applyZoom(1));
-  closeBtn.addEventListener("click", () => dialog.close("close"));
+  closeBtn.addEventListener("click", () => dialog.close());
 
   dialog.addEventListener("close", () => {
-    dialog.returnValue = "";
+    size.disconnect();
     applyZoom(1);
     img.removeAttribute("src");
     dialog.remove();
   });
 
   stage.addEventListener("wheel", event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
     event.preventDefault();
     const delta = event.deltaY < 0 ? LIGHTBOX_ZOOM_STEP : -LIGHTBOX_ZOOM_STEP;
-    applyZoom(zoom + delta);
+    applyZoom(zoom + delta, event.target === img ? event : undefined);
   }, { passive: false });
 
-  // Coordinate-based backdrop light-dismiss fallback when native `closedBy` is absent (e.g. WebKitGTK).
-  if (!Reflect.has(dialog, "closedBy")) {
-    const isOutsideContent = (event: PointerEvent | MouseEvent) => {
-      const target = event.target as Node | null;
-      if (target && (toolbar.contains(target) || target === img)) return false;
-      const rect = dialog.getBoundingClientRect();
-      const outsideDialog =
-        event.clientX < rect.left
-        || event.clientX > rect.right
-        || event.clientY < rect.top
-        || event.clientY > rect.bottom;
-      return outsideDialog || target === dialog || target === stage;
-    };
-    let pressedOutside = false;
-    dialog.addEventListener("pointerdown", event => {
-      pressedOutside = isOutsideContent(event as PointerEvent);
-    });
-    dialog.addEventListener("pointerup", event => {
-      if (pressedOutside && isOutsideContent(event as PointerEvent) && dialog.open) {
-        dialog.close("backdrop");
-      }
-      pressedOutside = false;
-    });
+  function onBackdrop(event: PointerEvent) {
+    return event.target === dialog || event.target === stage;
   }
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", event => {
+    pressedOutside = event.button === 0 && onBackdrop(event);
+  });
+  dialog.addEventListener("pointerup", event => {
+    if (pressedOutside && onBackdrop(event)) dialog.close();
+    pressedOutside = false;
+  });
 
   return {
-    dialog,
     open(src: string, alt = "") {
       img.alt = alt;
       img.src = src;
       showCaption(alt, false);
       applyZoom(1);
       if (!dialog.isConnected) doc.body.append(dialog);
-      if (!dialog.open) dialog.showModal();
-      closeBtn.focus();
+      if (!dialog.open) {
+        dialog.showModal();
+        size.observe(stage);
+        size.observe(img);
+        size.observe(caption);
+      }
     },
-    close() {
-      dialog.close();
-    },
-    getZoom: () => zoom,
-    setZoom: applyZoom,
     refreshLabels,
     dispose() {
       dialog.close();

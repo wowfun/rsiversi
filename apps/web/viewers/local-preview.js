@@ -1,3 +1,4 @@
+import {anchorImageZoom,bindImagePan} from "../src/primitives/image-pan.ts";
 import {fitWidthZoom,orientedSize,paintPage,quarterTurn} from "./pdf-raster.js";
 import {MAX_SHEET_CELLS} from "./workbook-layout.js";
 import {mountSource} from "./source-view.js";
@@ -473,51 +474,25 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       const stage = node("div","img-stage");
       const img = node("img","preview-image");
       img.alt = name;
-      img.draggable = false;
       img.decoding = "sync";
       stage.append(img);
       shell.append(stage);
-      let zoom = null, drag;
+      const refreshPan = bindImagePan(img);
+      let zoom = null;
       const show = zoomViewport(shell,stage,strings, (next, event) => {
         if (!img.naturalWidth || next === zoom) return;
         const previous = img.getBoundingClientRect();
-        const viewport = stage.getBoundingClientRect();
-        const x = event?.clientX ?? viewport.left + stage.clientWidth / 2;
-        const y = event?.clientY ?? viewport.top + stage.clientHeight / 2;
         zoom = next;
         img.style.maxWidth = zoom === null ? "100%" : "none";
         img.style.width = zoom === null ? "" : img.naturalWidth * zoom + "px";
-        const bounds = img.getBoundingClientRect();
-        const ratio = bounds.width / previous.width;
-        stage.scrollLeft += bounds.left + (x - previous.left) * ratio - x;
-        stage.scrollTop += bounds.top + (y - previous.top) * ratio - y;
+        anchorImageZoom(img, previous, event);
         refresh();
       },{minimum:0.25});
       function refresh() {
         if (!img.naturalWidth) return;
-        const pannable = stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight;
+        refreshPan();
         show(zoom ?? img.offsetWidth / img.naturalWidth, zoom === null);
-        stage.classList.toggle("is-pannable",pannable);
-        stage.tabIndex = pannable ? 0 : -1;
       }
-      stage.addEventListener("pointerdown",event => {
-        if (drag || event.button !== 0 || event.pointerType === "touch" || !stage.classList.contains("is-pannable")) return;
-        stage.setPointerCapture(event.pointerId);
-        drag = {id:event.pointerId,x:stage.scrollLeft+event.clientX,y:stage.scrollTop+event.clientY};
-        stage.classList.add("is-panning");
-      });
-      stage.addEventListener("pointermove",event => {
-        if (drag?.id !== event.pointerId) return;
-        stage.scrollLeft = drag.x - event.clientX;
-        stage.scrollTop = drag.y - event.clientY;
-      });
-      function endPan(event) {
-        if (drag?.id !== event.pointerId) return;
-        drag = undefined;
-        stage.classList.remove("is-panning");
-      }
-      stage.addEventListener("lostpointercapture",endPan);
-      stage.addEventListener("pointercancel",endPan);
       const observer = new ResizeObserver(refresh);
       img.onload = () => observer.observe(stage);
       img.onerror = () => { reset(); mountErrorNotice(null,strings); };
