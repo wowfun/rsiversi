@@ -3202,7 +3202,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   padding: 8px 0 0;
   box-shadow: var(--rsi-elevation-soft);
 }
-.rsi-child-chat > [role="status"] { margin: 0; padding: 8px 16px; font-size: 13px; color: var(--rsi-text-muted); }
+.rsi-child-chat > p[role="status"] { margin: 0; padding: 8px 16px; font-size: 13px; color: var(--rsi-text-muted); }
 .rsi-side-interactions { max-height: 48%; overflow: auto; margin: 8px 16px; }
 .rsi-side-interactions:has(> form[data-question-id]) {
   max-height: none;
@@ -3213,7 +3213,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-chat:has(> .rsi-side-interactions > form[data-question-id]) {
     & > :is(.rsi-child-history-actions, .rsi-child-history) { padding-block: 0; }
     & > .rsi-child-history { flex-basis: 0; }
-    & > [role="status"] { padding-block: 2px; }
+    & > p[role="status"] { padding-block: 2px; }
     & > .rsi-side-interactions { display: grid; min-height: 0; margin-block: 0; }
   }
 }

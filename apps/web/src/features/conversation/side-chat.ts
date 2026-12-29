@@ -134,6 +134,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   }
 
   let picker: ReturnType<typeof createSearchableModelPicker> | undefined;
+  let {configuredModels, modelDisplayNames} = controller.setup.store.getSnapshot();
   function updateSubmit() {
     const {files, uploading} = draft.media.getSnapshot();
     submit.disabled = !!view.store.getSnapshot().archivedBy || !!draft.submitting || !!uploading || !files.every(isPublished) ||
@@ -142,25 +143,30 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   function showModel() {
     const choice = draft.messageModel ?? meter?.model;
     modelText.textContent = choice
-      ? modelDisplayName(controller.setup.store.getSnapshot().modelDisplayNames, choice) : t(delegated ? "childChat.modelShort" : "sideChat.modelShort");
+      ? modelDisplayName(modelDisplayNames, choice) : t(delegated ? "childChat.modelShort" : "sideChat.modelShort");
     model.title = choice ? modelRouteKey(choice) : defaultModel;
   }
   function render() {
     const busy = !!draft.submitting;
     input.readOnly = model.disabled = plus.disabled = busy;
     if (input.value !== draft.text) input.value = draft.text;
-    const setup = controller.setup.store.getSnapshot();
     showModel();
     reset.hidden = !draft.messageModel;
-    model.hidden = !setup.configuredModels.length && reset.hidden;
+    model.hidden = !configuredModels.length && reset.hidden;
     if (picker) {
       if (model.hidden || busy) menu.hidePopover();
       else {
-        picker.update(setup.configuredModels, draft.messageModel, setup.modelDisplayNames);
+        picker.update(configuredModels, draft.messageModel, modelDisplayNames);
         if (picker.container.hidden) reset.focus();
       }
     }
     updateSubmit();
+  }
+  function syncModels() {
+    const next = controller.setup.store.getSnapshot();
+    if (configuredModels === next.configuredModels && modelDisplayNames === next.modelDisplayNames) return;
+    ({configuredModels, modelDisplayNames} = next);
+    render();
   }
   function syncCommand() {
     if (input.readOnly !== !!draft.submitting) render();
@@ -187,7 +193,6 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
       picker = undefined;
       return;
     }
-    const {configuredModels, modelDisplayNames} = controller.setup.store.getSnapshot();
     picker = createSearchableModelPicker({
       doc, id: "rsi-side-model-" + view.targetSessionId,
       onSelect: choose,
@@ -239,15 +244,13 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     form.hidden = active;
   }
   const unwatchMedia = draft.media.subscribe(() => { attachments.update(); updateSubmit(); });
-  const unwatchSetup = controller.setup.store.subscribe(render);
   showReadings();
   syncStop();
   render();
-  return {form, input, takeOver, syncCommand, syncStop, syncArchive, refreshMeter, showReadings, pause, dispose() {
+  return {form, input, takeOver, syncCommand, syncModels, syncStop, syncArchive, refreshMeter, showReadings, pause, dispose() {
     reading?.abort();
     statistics.release(form);
     unwatchMedia();
-    unwatchSetup();
     if (picker) menu.hidePopover();
     if (form.hidden) cancel.remove();
     form.remove();
@@ -291,6 +294,7 @@ function mountHistory(
   const cards = createInteractionCards(interactions, view, slots, plan => dock.openDocument(plan,{split:true}));
   const readOnly = doc.createElement("div");
   readOnly.className = "rsi-subagent-readonly";
+  readOnly.setAttribute("role","status");
   readOnly.textContent = t("childChat.readOnly");
   const statistics = createUsageControls(doc);
   region.append(header, body, notice, interactions, readOnly, statistics.popup);
@@ -493,19 +497,22 @@ function mountHistory(
       earlier.disabled = loadingEarlierHistory;
       refresh.disabled = !historyLoaded && !lastError;
       updateHeader();
-      readOnly.hidden = !historyLoaded || view.writable;
-      if (view.writable) {
-        if (!composer) {
-          composer = mountComposer(doc, controller, view, thumbnail, statistics, bindArchive);
-          region.append(composer.form);
-        }
+    }
+    const writable = view.writable;
+    const modeChanged = historyLoaded !== previous?.historyLoaded || writable !== !!composer;
+    if (modeChanged) {
+      readOnly.hidden = !historyLoaded || writable;
+      if (writable) {
+        composer = mountComposer(doc, controller, view, thumbnail, statistics, bindArchive);
+        region.append(composer.form);
       } else {
         composer?.dispose();
         composer = undefined;
       }
     }
+    if (revealing) composer?.syncModels();
     composer?.syncCommand();
-    if (composer && (snap.archivedBy !== previous?.archivedBy || historyLoaded !== previous?.historyLoaded)) {
+    if (composer && (snap.archivedBy !== previous?.archivedBy || modeChanged)) {
       composer.syncArchive();
     }
     if (composer && questionsChanged) {
@@ -528,6 +535,9 @@ function mountHistory(
   }
   const unsubscribe = view.store.subscribe(render);
   const unsubscribeDisplay = controller.preferences.displayStore.subscribe(render);
+  const unsubscribeSetup = controller.setup.store.subscribe(() => {
+    if (visible) composer?.syncModels();
+  });
   const unsubscribeOwner = controller.hostOwner.subscribe(() => {
     composer?.syncStop();
     if (view.store.getSnapshot().archivedBy) composer?.syncArchive();
@@ -549,6 +559,7 @@ function mountHistory(
   }, dispose() {
     unsubscribe();
     unsubscribeDisplay();
+    unsubscribeSetup();
     unsubscribeOwner();
     size.disconnect();
     composer?.dispose();

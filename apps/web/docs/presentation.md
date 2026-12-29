@@ -2769,8 +2769,9 @@ conversation in the region label, prompt and model controls. Reserve
 agent wording for delegated children. A reopened side editor reflects its
 pending submission. On acceptance clear and unlock the editor. On failure
 show the error and unlock the original reply for correction or retry.
-Neither outcome waits for a transcript update. Transcript changes leave
-the draft and model controls alone. The side composer offers file attachments and a
+Neither outcome waits for a transcript update. Transcript and unrelated setup
+changes leave the draft and model controls alone. Update a hidden tab's model
+choices when it becomes visible. The side composer offers file attachments and a
 model override for one message. The override uses the main composer's
 grouped model list, search threshold, selected checkmark and keyboard
 navigation. It opens in a bounded popover so the message, send button and
@@ -2813,8 +2814,10 @@ returns to the end.
 A side follow-up keeps its target-specific model choice and quote action.
 Stop addresses the displayed running Turn, keeping queued inputs intact.
 One-shot and plugin records and children with unknown ownership omit
-the editable composer and display a read-only banner. The parent keeps its
-selection and composer. Changing the main conversation leaves open side
+the editable composer and announce a read-only status in its inset banner.
+A tab revealed after reconnection reflects current access. Keep any draft
+for when follow-ups are available again. The parent keeps its selection
+and composer. Changing the main conversation leaves open side
 conversations attached to their own targets. Closing a pane releases its reads. The pane retains no messages in browser storage.
 The open Session panel shows background jobs from the attached Session.
 Opening Tasks moves this section into the inspector for more space.

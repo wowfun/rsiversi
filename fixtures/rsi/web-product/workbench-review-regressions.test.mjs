@@ -24692,6 +24692,8 @@ async function checkPausedSideChat(context, origin) {
       let mutations = 0;
       const observer = new MutationObserver(records => mutations += records.length);
       observer.observe(history, {childList:true,subtree:true,characterData:true});
+      observer.observe(region.querySelector(".rsi-child-composer"),{childList:true,subtree:true,attributes:true});
+      window.__E2E__.controller.setup.store.setState(s => ({...s,configuredModels:[]}));
       send("history",{kind:"fact",fact:{seq:17,body:{type:"message_turn_accepted",turn_id}}});
       send("history",{kind:"fact",fact:{seq:18,body:{type:"input_message_claimed",turn_id,
         source:{type:"human",message_id:"message3"},content:[{type:"text",text:"Date of release?"}]}}});
@@ -24720,6 +24722,7 @@ async function checkPausedSideChat(context, origin) {
     },target);
     assert.deepEqual(paint,{mutations:0,pickerClosed:true,latest:"Release on Friday",message:true,
       same:true,draft:"Keep this draft",sameStream:true});
+    assert(await pane.locator(".rsi-child-model-trigger").evaluate(button => button.hidden));
 
     await page.clock.fastForward(10_000);
     const timer = pane.locator('[role="timer"]');
@@ -24759,6 +24762,26 @@ async function checkReopenChildSplit(context, origin, locale) {
     const first = page.locator('[data-sidebar-chat="sess_child_1"] textarea');
     const second = page.locator('[data-sidebar-chat="second"] textarea');
     await first.fill("Check the notes");
+    const reconnect = async allowed => {
+      await page.evaluate(allowed => {
+        const env = window.__E2E__;
+        env.app.dock.selectRightTab({kind:"builtin",tab:"guide"});
+        const {mux} = env.controller;
+        mux.connected = false;
+        mux.status(false);
+        env.continuations = allowed;
+        mux.connected = true;
+        mux.status(true);
+      },allowed);
+      await page.waitForFunction(() => [...window.__E2E__.streams.values()].some(s =>
+        s.req?.target === "sess_child_1" && s.req.input?.chat));
+      await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"chat",id:"sess_child_1"}));
+    };
+    await reconnect(false);
+    assert.equal(await first.count(),0);
+    assert(await page.locator('.rsi-subagent-readonly[role=status]').isVisible());
+    await reconnect(true);
+    assert.equal(await first.inputValue(),"Check the notes");
     await page.locator('#rsi-inspector [data-dock-action="split"]').first().click();
     await open(1);
     await second.fill("Check the bundle");
