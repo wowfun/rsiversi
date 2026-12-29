@@ -131,8 +131,12 @@ It checks the guest's position, size and stacking order, including hide
 and restore across a workbench dialog. A loaded URL alone cannot show
 which surface receives input.
 On Linux every guest must report a blocked fetch to the Host, including
-the second tab in a shared workspace. The composed Xvfb screenshot uses
-Pillow with XCB support.
+the second tab in a shared workspace. Fragment visits, Back, Forward
+and a page's own history edit must update the address and settle the
+loading state. Inserting a new entry at the same URL retires Forward.
+Replacing a pending navigation must not trigger a failure. A dropped
+response and explicit retry must report the failed address both times.
+The composed Xvfb screenshot uses Pillow with XCB support.
 A native pointer press in the workbench after opening the guest checks
 that GTK window resizing still receives the expected widget hierarchy.
 XTest focuses the actual guest and checks that only UI shortcuts reach

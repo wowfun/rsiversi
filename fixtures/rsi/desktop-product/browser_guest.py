@@ -1,4 +1,5 @@
 """An external site running on the test provider's separate loopback origin."""
+from urllib.parse import urljoin
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>Sample workspace</title>
 <style>body{background:#11483e;color:white;font:18px system-ui;padding:24px}
@@ -35,11 +36,28 @@ h1{font-weight:550;letter-spacing:-1px}small{color:#b2dfd2}</style>
 
 
 def serve_guest(request):
+    if request.path == '/guest-pending':
+        # Keep the response pending until the browser cancels its request.
+        request.connection.settimeout(5)
+        try:
+            request.rfile.read(1)
+        except OSError:
+            pass
+        return
+    if request.path == '/guest-disconnect':
+        request.close_connection = True
+        return
     if request.path.startswith('/guest-page?'):
         data = PAGE
     elif request.path.startswith('/guest-ready?'):
         data = PAGE.split(b'<script>')[0] + b"""<script>
         const args = new URLSearchParams(location.search);
+        if (args.has("history")) {
+          addEventListener("load", () => requestAnimationFrame(() => history.replaceState(null,"","#guest")));
+          addEventListener("popstate", () => {
+            if (location.hash==="#guest") requestAnimationFrame(() => history.pushState(null,"",location.href));
+          });
+        }
         if (args.get("case")==="visible") {
           const target = document.createElement("a");
           target.target="_blank";
@@ -61,3 +79,53 @@ def serve_guest(request):
     request.send_header('Content-Length', str(len(data)))
     request.end_headers()
     request.wfile.write(data)
+
+
+def verify_history(script, until, click):
+    """Exercise WebKitGTK's address changes outside a main document load."""
+    ready = script("""
+        window.guestFailures = 0;
+        addEventListener("rsi-browser", ({detail}) => {
+            if (detail.failed) window.guestFailures++;
+            if (detail.busy && detail.url?.endsWith("/guest-pending")) window.guestPending = true;
+        });
+        return document.querySelector(".rsi-browser-address").value;
+    """)
+
+    def visit(url):
+        script("""
+            const field = document.querySelector(".rsi-browser-address");
+            field.value = arguments[0];
+            field.form.requestSubmit();
+        """, [url])
+
+    def settled(url, failures=0):
+        until(lambda: script("""
+            const hidden = document.querySelector(".rsi-browser-error").hidden;
+            return document.querySelector(".rsi-browser-content").ariaBusy === "false" &&
+              document.querySelector(".rsi-browser-address").value === arguments[0] &&
+              (arguments[1] ? !hidden && window.guestFailures === arguments[1] : hidden);
+        """, [url, failures]), 5)
+
+    visit(ready + '#notes')
+    settled(ready + '#notes')
+    click('[data-browser-action="back"]')
+    settled(ready)
+    click('[data-browser-action="forward"]')
+    settled(ready + '#notes')
+    visit(ready + '&history')
+    settled(ready + '&history#guest')
+    visit(ready + '&history#later')
+    settled(ready + '&history#later')
+    click('[data-browser-action="back"]')
+    settled(ready + '&history#guest')
+    until(lambda: script("return document.querySelector('[data-browser-action=forward]').disabled"), 5)
+    visit(urljoin(ready, '/guest-pending'))
+    until(lambda: script('return window.guestPending'), 5)
+    failed = urljoin(ready, '/guest-disconnect')
+    visit(failed)
+    settled(failed, 1)
+    click('[data-browser-action="reload"]')
+    settled(failed, 2)
+    visit(ready)
+    settled(ready)

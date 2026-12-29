@@ -10,11 +10,11 @@ use std::{
     rc::Weak,
 };
 use webkit2gtk::{
-    AuthenticationRequestExt as _, CacheModel, DownloadExt as _, FileChooserRequestExt as _,
-    LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt as _,
-    PolicyDecisionExt as _, PolicyDecisionType, ResponsePolicyDecision,
-    ResponsePolicyDecisionExt as _, URIRequestExt as _, WebContext, WebContextExt as _, WebView,
-    WebViewExt as _, ffi,
+    AuthenticationRequestExt as _, BackForwardListItem, BackForwardListItemExt as _, CacheModel,
+    DownloadExt as _, FileChooserRequestExt as _, LoadEvent, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt, PermissionRequestExt as _, PolicyDecisionExt as _,
+    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _,
+    WebContext, WebContextExt as _, WebView, WebViewExt as _, ffi,
 };
 
 pub(super) struct Profile {
@@ -238,35 +238,72 @@ fn secure(view: &WebView, tab: &Rc<Tab>) {
     });
     view.connect_script_dialog(|_, _| true);
     view.connect_enter_fullscreen(|_| true);
+}
 
-    let failed = Rc::new(Cell::new(false));
-    let load_failure = failed.clone();
-    view.connect_load_failed(move |_, _, _, _| {
-        load_failure.set(true);
+fn observe(view: &WebView, tab: &Rc<Tab>) {
+    let current = Rc::downgrade(tab);
+    let notify = move |view: &WebView, url: Option<&str>, load| {
+        if let Some(tab) = current.upgrade() {
+            tab.notify(url, view.can_go_back(), view.can_go_forward(), load);
+        }
+    };
+    let document = Rc::new(Cell::new(Load::Finished));
+    let phase = document.clone();
+    let failure = notify.clone();
+    view.connect_load_failed(move |view, _, uri, error| {
+        phase.set(Load::Failed);
+        // A superseded request reports cancellation during the new load.
+        if view.is_loading() && error.matches(webkit2gtk::NetworkError::Cancelled) {
+            return true;
+        }
+        // WebKit may already have restored the previous document's URI.
+        failure(view, Some(uri), Load::Failed);
         true
     });
-    let current = Rc::downgrade(tab);
+    let phase = document.clone();
+    let changed = notify.clone();
     view.connect_load_changed(move |view, event| {
-        if let Some(tab) = current.upgrade() {
-            if event == LoadEvent::Started {
-                failed.set(false);
-            }
-            if matches!(event, LoadEvent::Started | LoadEvent::Finished) {
+        let load = match event {
+            LoadEvent::Started => Load::Started,
+            LoadEvent::Finished => Load::Finished,
+            _ => return,
+        };
+        let previous = phase.replace(load);
+        if event == LoadEvent::Finished && matches!(previous, Load::Failed) {
+            return;
+        }
+        changed(view, view.uri().as_deref(), load);
+    });
+    // Same-document history traversal changes is-loading without a document
+    // load. An in-page history edit can change only the URI while idle.
+    let in_page = move |view: &WebView| {
+        if matches!(document.get(), Load::Finished) && !view.is_loading() {
+            notify(view, view.uri().as_deref(), Load::Finished);
+        }
+    };
+    view.connect_is_loading_notify(in_page.clone());
+    view.connect_uri_notify(in_page);
+    // A pushState with the current URI can change history without either
+    // property notification. Other pushes publish their new URI next.
+    if let Some(history) = view.back_forward_list() {
+        let current = Rc::downgrade(tab);
+        history.connect_local("changed", false, move |args| {
+            let tab = current.upgrade()?;
+            let view = &tab.child.get()?.0;
+            if !view.is_loading()
+                && let Ok(added) = args[1].get::<BackForwardListItem>()
+                && added.uri() == view.uri()
+            {
                 tab.notify(
-                    view.uri().as_deref(),
+                    None,
                     view.can_go_back(),
                     view.can_go_forward(),
-                    if event == LoadEvent::Started {
-                        Load::Started
-                    } else if failed.get() {
-                        Load::Failed
-                    } else {
-                        Load::Finished
-                    },
+                    Load::Finished,
                 );
             }
-        }
-    });
+            None
+        });
+    }
     let current = Rc::downgrade(tab);
     view.connect_web_process_terminated(move |_, _| {
         if let Some(tab) = current.upgrade() {
@@ -393,6 +430,7 @@ fn attach(parent: &WebView, tab: &Rc<Tab>, filter: &HostFilter) -> Result<(), St
         .user_content_manager(&manager)
         .build();
     secure(&view, tab);
+    observe(&view, tab);
     view.set_halign(gtk::Align::Start);
     view.set_valign(gtk::Align::Start);
     view.set_no_show_all(true);

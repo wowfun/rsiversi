@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from browser_guest import serve_guest
+from browser_guest import serve_guest, verify_history
 from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from provider_input import LIVE_MARKER, configure_provider, live_prompt, live_receipt, provider_cleanup, provider_credentials
@@ -667,6 +667,7 @@ try:
         assert 'error' not in result, result
         assert all(page['probe'] == 'blocked' for page in result['reports']), result
         until(lambda: script('return document.querySelector(".rsi-browser-content").ariaBusy === "false"'))
+        verify_history(script, until, click)
         painted()
         ImageGrab.grab(xdisplay=env['DISPLAY']).save(args.report / 'browser-guest.png')
         from contextlib import closing

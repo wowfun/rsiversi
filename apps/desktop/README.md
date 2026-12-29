@@ -91,6 +91,11 @@ workbench. Dialogs and menus hide the child without navigating it.
 On Linux the guest and workbench are siblings in the window's content
 overlay. The workbench WebView must remain exactly two widget levels
 below the GTK window for Tauri's borderless pointer and touch resizing.
+WebKitGTK reports same-document address and history changes to the
+workbench, including fragments and new history entries at an unchanged URL.
+A superseded request must not replace the new address or show an error.
+When a permitted page fails to load, keep its address as the Reload
+target even if the engine has returned to the previous document.
 WebKitGTK compiles the Host traffic blocklist once for a live workspace
 profile, even when the first guest is evicted while a replacement
 inherits the profile. Each guest receives its own content manager with
