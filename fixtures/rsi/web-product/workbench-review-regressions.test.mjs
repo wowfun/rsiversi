@@ -9047,6 +9047,10 @@ async function checkHistoryArchive(context, origin, locale) {
     assert.equal(await directory.getAttribute("data-group-mode"), "workspace");
     await page.evaluate(() => {
       const { controller } = window.__E2E__;
+      controller.store.setState(s => ({...s,workspaces:[...s.workspaces,{
+        id:"build",name:"Releases",sshName:"Remote build",path:"/repo/a",extraPaths:[],
+        location:{kind:"ssh",target:"f".repeat(32)},
+      }]}));
       let archived = true;
       const call = controller.mux.call.bind(controller.mux);
       controller.mux.call = async (path, request, signal) => {
@@ -9061,8 +9065,10 @@ async function checkHistoryArchive(context, origin, locale) {
         if (path.endsWith("/navigation/query/6/read") && request.filter.archived === null && !request.filter.query) {
           await new Promise(resolve=>{window.releaseMergedTitles=resolve;});
           return {entries:[
-            {session:"sess_a",path:"/repo/a",metadata:{title:"A newer title",archived:false}},
-            {session:"older",path:"/repo/a",metadata:{title:"Earlier",archived}},
+            {session:"sess_a",path:"/repo/a",location:{kind:"local"},workspace:window.__E2E__.wsA,
+              metadata:{title:"A newer title",archived:false}},
+            {session:"older",path:"/repo/a",location:{kind:"ssh",target:"b".repeat(32)},workspace:null,
+              metadata:{title:"Earlier",archived}},
           ],next:null,can_archive:true};
         }
         return call(path, request, signal);
@@ -9078,6 +9084,14 @@ async function checkHistoryArchive(context, origin, locale) {
         return () => {};
       };
     });
+    await page.locator('[data-action=select-workspace][data-workspace-id=build]').hover();
+    const workspace = page.locator("#rsi-workspace-preview");
+    await workspace.waitFor();
+    assert.equal(await workspace.locator("strong").textContent(), "Releases · Remote build");
+    assert.equal((await workspace.innerText()).match(/f{32}/g)?.length, 1, "the preview identifies the SSH target once");
+    assert.equal(await workspace.getByRole("button").textContent(), "/repo/a");
+    assert(await workspace.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.keyboard.press("Escape");
     const search = page.locator("search.rsi-history-search");
     const query = search.getByRole("searchbox");
     const filter = search.getByRole("combobox");
@@ -9135,7 +9149,10 @@ async function checkHistoryArchive(context, origin, locale) {
     assert.deepEqual(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().sessions
       .map(item=>[item.sessionId,item.title])),activeRows);
     assert.equal(await original.textContent(),"A newer title");
-    assert((await ids()).includes("older"));
+    assert.equal(await original.getAttribute("aria-description"),"Repo A");
+    const older = search.locator('[data-session-id="older"]');
+    assert.equal(await older.getAttribute("aria-description"),"a · SSH "+"b".repeat(32));
+    assert.equal(await older.getAttribute("title"),"b".repeat(32)+":/repo/a");
     assert(await activeButton.evaluate(el=>el===document.activeElement),"a late title update keeps the original button focused");
     await query.fill("match");
     await query.press("Enter");
@@ -9167,7 +9184,8 @@ async function checkMaskedSessionTitle(context, origin, locale) {
         item.sessionId === s.activeSessionId ? {...item, title} : item)}));
       controller.searchConversations = () => new Promise(resolve => {
         window.__E2E__.releaseSaved = () => resolve({
-          entries:[{session:"sess_a",path:"/repo/a",metadata:{title:title+" updated"}}],next:null,
+          entries:[{session:"sess_a",path:"/repo/a",location:{kind:"local"},workspace:window.__E2E__.wsA,
+            metadata:{title:title+" updated"}}],next:null,
         });
       });
       const subscribe = controller.mux.subscribe.bind(controller.mux);
@@ -9255,9 +9273,15 @@ async function checkMaskedSessionTitle(context, origin, locale) {
       const area = await recent.boundingBox();
       await page.mouse.move(area.x + 48, area.y + line);
       await page.mouse.down();
-      await page.evaluate(() => window.__E2E__.releaseSaved());
+      await page.evaluate(line => {
+        const {controller,wsA,releaseSaved} = window.__E2E__;
+        controller.store.setState(s => ({...s,workspaces:s.workspaces.map(ws =>
+          ws.id === wsA ? {...ws,name:"Renamed "+line} : ws)}));
+        releaseSaved();
+      }, line);
       assert.ok(await recent.evaluate((el, pressed) => el === pressed && el === document.activeElement, pressed));
       assert.equal(await recent.textContent(), masked+" updated");
+      assert.equal(await recent.getAttribute("aria-description"),"Renamed "+line);
       await page.evaluate(() => window.__E2E__.releaseMessages());
       const result = search.locator('[data-history=messages] [data-session-id="sess_a"]');
       await result.waitFor({timeout:3000});
@@ -9265,6 +9289,7 @@ async function checkMaskedSessionTitle(context, origin, locale) {
       assert.equal(await search.locator('[data-session-id="sess_a"]').count(), 1);
       assert.equal(await search.locator("form").getAttribute("aria-busy"), null);
       assert.equal(await result.innerText(), masked);
+      assert.equal(await result.getAttribute("aria-description"),null);
       if (line === 16) {
         assert.deepEqual(await result.locator("mark").allTextContents(), ["History","details"]);
         assert.equal(await result.locator("button").count(), 0);

@@ -621,9 +621,10 @@ the path reveals the complete directory without moving the button.
 Prefer natural line breaks in paths before splitting long names.
 
 Workspace cards use the heading’s full display name, including its remote
-target or distinguishing folder suffix. Show each registered path in
-order and the creation time when known. Keep long cards scrollable
-within the available space. Copy the visible
+caption or distinguishing folder suffix. Show the exact SSH target once,
+separately from the paths so copying a path yields a path alone. Show each
+registered path in order and the creation time when known. Keep long cards
+scrollable within the available space. Copy the visible
 Session title or exact path through the Desktop or browser clipboard.
 Selecting text does not copy the line. Announce success only after the
 clipboard write succeeds and show an error on rejection.
@@ -1848,9 +1849,11 @@ search text, results and pending requests.
 An empty search shows the loaded directory in order. A title result uses
 its workspace's directory label as both its visible hint and accessible
 description. Match by registration or, for an unregistered Session,
-by original folder and execution target. Fall back to the working
-directory's final folder when there is no match. A workspace rename
-updates visible hints without restarting the query or moving focus.
+by original folder and execution target. When there is no match, show
+the working directory's final folder and any SSH target. The title's
+tooltip gives the complete working directory with its SSH target when
+applicable. A workspace rename updates visible hints without restarting
+the query or moving focus.
 Typing filters recent conversation titles and paths locally. Saved title
 matches merge into that order by session identity when Navigation returns
 them. An empty first response with no continuation leaves the local

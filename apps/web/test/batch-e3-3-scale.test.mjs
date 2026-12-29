@@ -1407,6 +1407,10 @@ test("search identifies equal paths by execution target and follows a rename wit
     store.setState(s=>({...s,workspaces:[remote]}));
     search.syncDirectory();
     assert.deepEqual(hints(),["same","Remote · server","same"]);
+    store.setState(s=>({...s,workspaces:[]}));
+    search.syncDirectory();
+    assert.deepEqual(hints(),["same","same · SSH server","same"]);
+    assert.deepEqual([...rows()].map(row=>row.title),["/same","server:/same","/same"]);
     assert.deepEqual([reads,streams],[1,1]);
   } finally {
     search.dispose();

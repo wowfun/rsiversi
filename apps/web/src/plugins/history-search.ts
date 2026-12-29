@@ -345,8 +345,13 @@ export function createHistorySearch(
 
   function updateWorkspaceHint(row: HTMLButtonElement, item: SessionSummaryItem) {
     const coordinates = item.workspaceCoordinates;
-    const id = item.workspaceId ?? (coordinates?.location && workspaces.find(ws => sameWorkspace(ws, coordinates))?.id);
-    const hint = (id && workspaceNames.get(id)?.name) || (item.cwd && pathLeaf(item.cwd.replace(/[\\/]+$/, "")));
+    const location = coordinates?.location;
+    const id = item.workspaceId ?? (location && workspaces.find(ws => sameWorkspace(ws, coordinates))?.id);
+    let hint = id && workspaceNames.get(id)?.name;
+    if (!hint && item.cwd) {
+      hint = pathLeaf(item.cwd.replace(/[\\/]+$/, "")) || item.cwd;
+      if (location?.kind === "ssh") hint += " · " + t("sessionPanel.targetSsh", {target:location.target});
+    }
     if (!hint) row.removeAttribute("aria-description");
     else if (row.getAttribute("aria-description") !== hint) row.setAttribute("aria-description", hint);
   }
@@ -391,7 +396,10 @@ export function createHistorySearch(
       if (!prior || prior.title !== item.title || prior.draftKind !== item.draftKind) {
         markTitle(row, conversationTitle(item.title, item.draftKind), terms);
       }
-      if (!prior || prior.cwd !== item.cwd) row.title = item.cwd;
+      if (!prior || prior.cwd !== item.cwd) {
+        const location = item.workspaceCoordinates?.location;
+        row.title = location?.kind === "ssh" ? location.target + ":" + item.cwd : item.cwd;
+      }
       if (!prior || prior.workspaceId !== item.workspaceId || !item.workspaceId || prior.cwd !== item.cwd) {
         updateWorkspaceHint(row, item);
       }

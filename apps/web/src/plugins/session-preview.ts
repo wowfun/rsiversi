@@ -150,6 +150,9 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     const title = doc.createElement("strong");
     title.textContent = row.textContent;
     tip.append(title);
+    if (item.location.kind === "ssh" && item.sshName && item.sshName !== item.location.target) {
+      tip.append(t("sessionPanel.targetSsh", {target:item.location.target}));
+    }
     tip.append(copyLine(item.path, "path"));
     for (const path of item.extraPaths) tip.append(copyLine(path, "path"));
     if (item.createdAtMs !== undefined) {
