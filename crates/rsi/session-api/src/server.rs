@@ -83,7 +83,7 @@ fn register_root_operations(
     use rsi_agent_store_protocol::{CasGcRequest, PurgeRequest};
     use rsi_session_protocol::{
         ChatImport, InactiveSchedules, OpenWorkspaceConversation, RecentSessionCursor,
-        ScheduledTaskId,
+        ScheduledTaskDeletion, ScheduledTaskId,
     };
     macro_rules! root {
         ($op:ident, |$owner:ident, $input:ident: $ty:ty| $body:expr) => {{
@@ -169,9 +169,9 @@ fn register_root_operations(
         root!(RunScheduledTask, |owner, task: ScheduledTaskId| owner
             .run_scheduled_task(task)
             .await),
-        root!(DeleteScheduledTask, |owner, task: ScheduledTaskId| owner
-            .delete_scheduled_task(task)
-            .await),
+        root!(DeleteScheduledTask, |owner, task: ScheduledTaskDeletion| {
+            owner.delete_scheduled_task(task).await
+        }),
         root!(Recent, |owner, request: wire::Recent| {
             rsi_agent_store_protocol::validate_session_read_limit(request.limit)
                 .map_err(|error| rsi_session_protocol::SessionError::Invalid(error.to_string()))?;

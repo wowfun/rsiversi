@@ -606,6 +606,9 @@ Cursor ownership and bounds belong to the
 [Session protocol](../session-protocol/README.md).
 The Host owner's [Schedule command](../../rsi-agent/schedule/README.md) uses
 ordinary durable command admission and receipts. History reads use the visible source domain without opening a target.
+Single-task deletion compares the [reviewed reminder](../session-protocol/README.md)
+at the same control cut used for the delete command. A new cut after contention
+must still match. The command needs only the reminder ID and notification choice.
 Inactive cleanup checks the observed ended identities again at mutation
 admission. Schedule owns live changes
 through its command publication observer. Session has no timer side effects.

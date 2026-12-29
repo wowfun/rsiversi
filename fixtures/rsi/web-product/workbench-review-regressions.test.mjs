@@ -2895,9 +2895,10 @@ const mockMux = {
       if (window.holdReminder) await new Promise(resolve => {window.releaseReminder = resolve;});
       return true;
     }
-    if (path.endsWith("/session/delete-scheduled-task/1/mutation")) {
-      if (req.session_id !== "sess_a" || req.id !== "review") throw new Error("Wrong reminder");
-      scheduleGroup.reminders = scheduleGroup.reminders.filter(({rule}) => rule.id !== req.id);
+    if (path.endsWith("/session/delete-scheduled-task/2/mutation")) {
+      if (req.session_id !== "sess_a" || req.expected.id !== "review" ||
+          req.expected.prompt !== "Send the review notes") throw new Error("Wrong reminder");
+      scheduleGroup.reminders = scheduleGroup.reminders.filter(({rule}) => rule.id !== req.expected.id);
       const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/6/stream"));
       stream.handlers.onItem({kind:"page", index:0, sessions:[scheduleGroup]});
       stream.handlers.onItem({kind:"complete", pages:1});

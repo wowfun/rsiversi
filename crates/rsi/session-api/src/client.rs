@@ -497,7 +497,7 @@ impl SessionService for SessionClient {
     }
     async fn delete_scheduled_task(
         &self,
-        task: rsi_session_protocol::ScheduledTaskId,
+        task: rsi_session_protocol::ScheduledTaskDeletion,
     ) -> rsi_session_protocol::Result<bool> {
         self.state.call(Operation::DeleteScheduledTask, &task).await
     }

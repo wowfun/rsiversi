@@ -450,9 +450,9 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
         run_message_to_terminal(&handle, "create-task").await;
     }
     let first = service.scheduled_tasks(None).await.unwrap();
-    let task = rsi_session_protocol::ScheduledTaskId {
+    let task = rsi_session_protocol::ScheduledTaskDeletion {
         session_id: first.sessions[0].position.session_id.clone(),
-        id: first.sessions[0].reminders[0].rule.id.clone(),
+        expected: first.sessions[0].reminders[0].rule.clone(),
     };
     let mut cursors = vec![first.next.unwrap()];
     for _ in 1..8 {
@@ -1035,15 +1035,21 @@ async fn operator_delete_stops_future_runs_and_preserves_a_claimed_sibling() {
     run_message_to_terminal(&handle, "create-recurring").await;
     let service = running.session_service().unwrap();
     let reminders = state(&handle).await.reminders;
-    let task = |prompt| rsi_session_protocol::ScheduledTaskId {
+    let task = |prompt| rsi_session_protocol::ScheduledTaskDeletion {
         session_id: session_id.clone(),
-        id: reminders
+        expected: reminders
             .iter()
             .find(|row| row.prompt == prompt)
             .unwrap()
-            .id
             .clone(),
     };
+    let mut stale = task("Skip this one");
+    stale.expected.prompt = "An earlier instruction".into();
+    assert!(matches!(
+        service.delete_scheduled_task(stale).await,
+        Err(rsi_session_protocol::SessionError::Invalid(reason)) if reason.contains("changed")
+    ));
+    assert_eq!(state(&handle).await.reminders, reminders);
     assert!(
         service
             .delete_scheduled_task(task("Skip this one"))
@@ -1060,7 +1066,8 @@ async fn operator_delete_stops_future_runs_and_preserves_a_claimed_sibling() {
     tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
         .await
         .unwrap();
-    let accepted = state(&handle).await.reservation.unwrap();
+    let mut current = state(&handle).await;
+    let accepted = current.reservation.unwrap();
     assert_eq!(
         accepted.input.text,
         format!(
@@ -1068,9 +1075,18 @@ async fn operator_delete_stops_future_runs_and_preserves_a_claimed_sibling() {
             accepted.reminder_id, accepted.occurrence_ms
         )
     );
-    assert!(
+    assert!(matches!(
         service
             .delete_scheduled_task(task("Keep this delivery"))
+            .await,
+        Err(rsi_session_protocol::SessionError::Invalid(_))
+    ));
+    assert!(
+        service
+            .delete_scheduled_task(rsi_session_protocol::ScheduledTaskDeletion {
+                session_id: session_id.clone(),
+                expected: current.reminders.pop().unwrap(),
+            })
             .await
             .unwrap()
     );
@@ -1142,9 +1158,9 @@ async fn deleting_a_cold_reminder_or_one_with_a_full_inbox_does_not_enqueue_cont
 
     let restarted = boot_with_clock(&fixture, clock).await;
     let service = restarted.session_service().unwrap();
-    let task = |index: usize| rsi_session_protocol::ScheduledTaskId {
+    let task = |index: usize| rsi_session_protocol::ScheduledTaskDeletion {
         session_id: session_id.clone(),
-        id: reminders[index].id.clone(),
+        expected: reminders[index].clone(),
     };
     assert!(service.delete_scheduled_task(task(0)).await.unwrap());
     let handle = service.attach(&session_id).await.unwrap();

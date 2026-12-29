@@ -12,23 +12,33 @@ use rsi_session_protocol::{
 
 type DeliveryWatch = tokio::sync::watch::Receiver<rsi_agent_schedule::DeliveryHolds>;
 
+pub(super) enum TaskAction<'a> {
+    Delete(&'a rsi_session_protocol::ScheduledTaskDeletion),
+    Run(&'a rsi_session_protocol::ScheduledTaskId),
+}
+
 impl LocalSessionService {
-    pub(super) async fn edit_reminder(
-        &self,
-        task: rsi_session_protocol::ScheduledTaskId,
-        command: &'static str,
-    ) -> Result<bool> {
-        use rsi_agent_schedule::SCHEDULE_DELETE;
+    pub(super) async fn edit_reminder(&self, action: TaskAction<'_>) -> Result<bool> {
+        use rsi_agent_schedule::{SCHEDULE_DELETE, SCHEDULE_RUN};
+        let (session, id, operation, command) = match action {
+            TaskAction::Delete(task) => (
+                &task.session_id,
+                &task.expected.id,
+                "delete",
+                SCHEDULE_DELETE,
+            ),
+            TaskAction::Run(task) => (&task.session_id, &task.id, "run", SCHEDULE_RUN),
+        };
         // Sample existing owners before this management request attaches its own handle.
-        let attached = command == SCHEDULE_DELETE && self.lifecycles.attached(&task.session_id);
-        let handle = self.attach_local(&task.session_id).await?;
+        let attached = command == SCHEDULE_DELETE && self.lifecycles.attached(session);
+        let handle = self.attach_local(session).await?;
         let _operation = handle.admit_mutation()?;
         let _activity = handle.begin_activity()?;
         let mut notify = command == SCHEDULE_DELETE
             && (attached
                 || self
                     .projection_service
-                    .resident_composition(&task.session_id)
+                    .resident_composition(session)
                     .is_ok_and(|state| {
                         matches!(
                             state,
@@ -38,7 +48,7 @@ impl LocalSessionService {
         loop {
             let Some((control_seq, row)) = self
                 .turns
-                .domain_state(&task.session_id, SCHEDULE_DOMAIN)
+                .domain_state(session, SCHEDULE_DOMAIN)
                 .await
                 .map_err(map_turn_error)?
             else {
@@ -46,14 +56,16 @@ impl LocalSessionService {
             };
             let state =
                 ScheduleState::from_snapshot(&row.snapshot).map_err(SessionError::Backend)?;
-            let Some(index) = state.reminders.iter().position(|r| r.id == task.id) else {
+            let Some(index) = state.reminders.iter().position(|r| &r.id == id) else {
                 return Ok(false);
             };
-            let operation = if command == SCHEDULE_DELETE {
-                "delete"
-            } else {
-                "run"
-            };
+            if let TaskAction::Delete(task) = action
+                && state.reminders[index] != task.expected
+            {
+                return Err(SessionError::Invalid(
+                    "The reminder changed. Review the current reminder before deleting".into(),
+                ));
+            }
             // The control cut fixes the ordering and identity of all sixteen slots.
             let invocation = SessionCommandInvocation {
                 command: ContributionId::new(command).expect("registered command"),
@@ -63,9 +75,9 @@ impl LocalSessionService {
                 .expect("bounded Schedule identity"),
                 expected_revision: CommandRevision::Durable { control_seq },
                 arguments: CommandArguments::new(if command == SCHEDULE_DELETE {
-                    serde_json::json!({"id":task.id,"notify":notify})
+                    serde_json::json!({"id":id,"notify":notify})
                 } else {
-                    serde_json::json!({"id":task.id})
+                    serde_json::json!({"id":id})
                 })
                 .map_err(|e| SessionError::Invalid(e.to_string()))?,
             };

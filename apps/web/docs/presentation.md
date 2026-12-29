@@ -2802,7 +2802,9 @@ from the heading. If the catalog replaces the displayed Workspace revision
 or linked reminder rule, dismiss the prompt and ask the operator to review
 the update. Return focus to the actions button only if the prompt held it.
 Unchanged rules and live archive or execution flags do not invalidate
-that choice. A Workspace deletion uses the revision the operator reviewed.
+that choice. The Host checks the reviewed Workspace revision or
+[linked reminder](../../../crates/rsi/session-api/README.md) on deletion,
+including when the local catalog is behind.
 Confirming deletion sends the request before returning focus from the
 prompt to the actions button. Keep the task's fields disabled until the
 request fails or the task disappears, including after switching rows.

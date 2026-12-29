@@ -910,16 +910,16 @@ impl SessionService for LocalSessionService {
     }
     async fn delete_scheduled_task(
         &self,
-        task: rsi_session_protocol::ScheduledTaskId,
+        task: rsi_session_protocol::ScheduledTaskDeletion,
     ) -> Result<bool> {
-        self.edit_reminder(task, rsi_agent_schedule::SCHEDULE_DELETE)
+        self.edit_reminder(schedule_catalog::TaskAction::Delete(&task))
             .await
     }
     async fn run_scheduled_task(
         &self,
         task: rsi_session_protocol::ScheduledTaskId,
     ) -> Result<bool> {
-        self.edit_reminder(task, rsi_agent_schedule::SCHEDULE_RUN)
+        self.edit_reminder(schedule_catalog::TaskAction::Run(&task))
             .await
     }
 }

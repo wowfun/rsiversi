@@ -917,8 +917,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         if (selected?.key === key) feedback.textContent = "";
         return;
       }
-      const changed = await mux.call<boolean>(api + action + "-scheduled-task/1/mutation",
-        {id: entry.rule.id, session_id: entry.group!.position.session_id});
+      const session_id = entry.group!.position.session_id;
+      const changed = action === "delete"
+        ? await mux.call<boolean>(api + "delete-scheduled-task/2/mutation", {session_id, expected: entry.rule})
+        : await mux.call<boolean>(api + "run-scheduled-task/1/mutation", {session_id, id: entry.rule.id});
       if (selected?.key === key) {
         feedback.textContent = t(!changed ? "schedule.gone" : action === "delete" ? "schedule.deleted"
           : entry.rule.new_session_interval_secs ? "schedule.freshQueued" : "schedule.queued");

@@ -759,6 +759,15 @@ pub struct ScheduledTaskId {
     /// ID assigned when the reminder was created.
     pub id: rsi_agent_session_protocol::DomainRequestId,
 }
+/// A single deletion reviewed against the caller's linked task catalog.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledTaskDeletion {
+    /// Caller-visible Session.
+    pub session_id: SessionId,
+    /// Exact saved rule, including its immutable reminder ID.
+    pub expected: rsi_agent_schedule::Reminder,
+}
 /// Confirmed deliveries in descending admission order.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1487,8 +1496,8 @@ pub trait SessionService: fmt::Debug + Send + Sync + 'static {
     async fn run_scheduled_task(&self, _task: ScheduledTaskId) -> Result<bool> {
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
     }
-    /// Removes future occurrences, returning false if the reminder is already absent.
-    async fn delete_scheduled_task(&self, _task: ScheduledTaskId) -> Result<bool> {
+    /// Removes future occurrences, rejecting a changed rule and returning false on absence.
+    async fn delete_scheduled_task(&self, _task: ScheduledTaskDeletion) -> Result<bool> {
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
     }
     /// Reads confirmed deliveries for one visible reminder.

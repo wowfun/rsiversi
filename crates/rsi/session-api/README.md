@@ -61,8 +61,12 @@ The Host owner can author reminders through `execute-command` using the
 command predecessor.
 
 The caller can run or delete a scheduled task through the
-`run-scheduled-task` and `delete-scheduled-task` mutations. Run requests one explicit delivery to the configured destination. Delete removes the reminder. Both use the Session protection
-and mutation admission of an attached writer.
+`run-scheduled-task` and `delete-scheduled-task` mutations. Run requests one
+explicit delivery to the configured destination. Delete v2 takes
+`{session_id, expected}` with the [reviewed rule](../session-protocol/README.md)
+from the catalog. Its 16 KiB request allows for an escaped instruction,
+recurrence and delivery receipt. Both use the Session protection and
+mutation admission of an attached writer.
 `scheduled-task-history` v1 reads one reminder's delivery receipts.
 `delete-inactive-schedules` v1 takes the completed reminder IDs grouped by
 visible source Session. Each group commits together through owner mutation

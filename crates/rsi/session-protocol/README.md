@@ -879,6 +879,10 @@ current navigation owner. Without that owner, the target is eligible for deliver
 Deleted tasks disappear from the catalog. An unsettled occurrence identifies its
 reminder so the manager can disable edits while its delivery is outstanding.
 The catalog includes the fresh-Session interval and latest receipt.
+Deleting one linked task requires its complete reviewed rule from this
+catalog. A changed rule conflicts, a missing one returns false, and changes
+to other tasks, conversation activity and transient delivery holds do not
+invalidate the selection.
 An explicit history read returns at most 20 receipts newest first for one
 visible reminder. Inactive cleanup selects ended reminders by ID, grouped by visible
 Session, with one atomic publication per source. A paused, pending or changed selection cannot be removed.
