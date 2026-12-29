@@ -198,6 +198,9 @@ export function openPresetEditor(
     let {content, controls} = source;
     let visual = controls.length > 0;
     const changes = new Map<string, boolean>();
+    const switches = doc.createElement("div");
+    switches.className = "rsi-preset-switches";
+    body.append(switches);
     const text = doc.createElement("textarea");
     text.setAttribute("aria-label", "TOML");
     text.spellcheck = false;
@@ -231,15 +234,17 @@ export function openPresetEditor(
     function render() {
       plugins.setAttribute("aria-pressed", String(visual));
       toml.setAttribute("aria-pressed", String(!visual));
-      if (!visual) text.value = content;
-      update();
-      if (!visual) {
-        body.replaceChildren(text);
-        return;
+      switches.hidden = !visual;
+      text.hidden = visual;
+      if (!visual && !text.isConnected) {
+        text.value = content;
+        body.append(text);
       }
+      update();
+      if (!visual || switches.firstChild) return;
       const scope = doc.createElement("p");
       scope.textContent = t("preset.scope");
-      const list = doc.createElement("div");
+      switches.append(scope);
       for (const control of controls) {
         const label = doc.createElement("label");
         const name = doc.createElement("strong");
@@ -255,13 +260,13 @@ export function openPresetEditor(
           update();
         };
         label.append(name, plugin, input);
-        list.append(label);
+        switches.append(label);
       }
-      body.replaceChildren(scope, list);
     }
 
     async function switchTo(next: boolean) {
       if (busy || next === visual) return;
+      const previous = controls;
       const current = draft();
       if (!dirty) {
         ({content, controls} = source);
@@ -279,6 +284,10 @@ export function openPresetEditor(
         } finally {
           working();
         }
+      }
+      if (controls !== previous) {
+        switches.replaceChildren();
+        if (!next && text.isConnected) text.value = content;
       }
       if (next && !controls.length) { message(t("preset.emptyForm")); return; }
       if (save.isConnected) message();

@@ -10133,7 +10133,9 @@ select.rsi-models-input {
   background: var(--rsi-surface-muted); color: var(--rsi-text); border: 1px solid var(--rsi-border);
   padding: 12px; border-radius: 10px; outline-offset: -2px;
 }
-.rsi-preset-body > p { margin-bottom: 8px; font-size: 13px; line-height: 1.5; }
+.rsi-preset-body:has(> .rsi-preset-switches) { display: flex; flex-direction: column; }
+.rsi-preset-switches { overflow: auto; overscroll-behavior: contain; }
+.rsi-preset-switches > p { margin-bottom: 8px; font-size: 13px; line-height: 1.5; }
 .rsi-preset-body label {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px;
   align-items: center; padding: 10px 8px; border-bottom: 1px solid var(--rsi-border); cursor: pointer;

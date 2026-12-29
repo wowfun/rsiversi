@@ -914,7 +914,9 @@ Tab and Shift+Tab cycle within the active guide or source dialog. They skip
 inactive pages, pending controls and disabled actions.
 A writable source opens with its literal plugin switches when present.
 The TOML view also supports broken sources. Switching views keeps one unsaved
-draft. Restoring the opened text clears the pending edit, including
+draft. Each view keeps its own scroll position while the underlying
+content is unchanged. Only the visible view participates in keyboard
+navigation. Restoring the opened text clears the pending edit, including
 when the textarea displays CRLF as LF. Returning to the original
 switches from that text uses the opened form without another Host
 request. Saving checks the source revision and compiler. Deletion requires
