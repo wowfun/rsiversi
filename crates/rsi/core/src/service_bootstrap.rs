@@ -1,7 +1,7 @@
 use crate::{ProfileOwner, Result, RsiError, StandardComposition};
 use async_trait::async_trait;
 use rsi_application::ScopedProfile;
-use rsi_host::{Host, HostBuilder, Profile, ProfileEntry, ProfileProgram};
+use rsi_host::{HostBuilder, Profile, ProfileEntry, ProfileProgram};
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, LocalContract, MetaError, PluginFactory,
     PreparedActivation, UpdateMode,
@@ -22,19 +22,19 @@ pub(crate) async fn start(
     parent: Option<&Context>,
 ) -> Result<ProfileOwner> {
     let service = composition.preflight_service(program.clone(), launch_key.as_deref())?;
+    let paths = composition.paths().clone();
     if let Some((staging, changes)) = composition.native_subscription() {
         let parent =
             parent.ok_or_else(|| boot("a staged composition must remain in its owning Runtime"))?;
-        crate::composition::admit_base_storage(composition.paths()).map_err(boot)?;
-        let source = composition.service_catalog_source(staging, launch_key);
+        crate::composition::admit_base_storage(&paths).map_err(boot)?;
+        let source = composition.into_service_catalog_source(staging, service.identity);
         let profile =
             ScopedProfile::start_subscribed(&service.host, parent, program, source, changes)
                 .await
                 .map_err(boot)?;
-        return Ok(ProfileOwner::scoped(composition.paths().clone(), profile));
+        return Ok(ProfileOwner::scoped(paths, profile));
     }
-    let reserved = composition.bootstrap_reservations(service);
-    let paths = composition.paths().clone();
+    let (reserved, identity) = composition.bootstrap_inputs(service);
     let mut builder =
         HostBuilder::new(paths.clone()).runtime_limits(crate::runtime_policy::runtime_limits());
     builder
@@ -49,7 +49,7 @@ pub(crate) async fn start(
                 reserved,
                 composition,
                 program,
-                launch_key,
+                identity,
             }),
         )
         .map_err(boot)?;
@@ -82,7 +82,7 @@ struct Bootstrap {
     reserved: crate::native_addons::bootstrap::Reservations,
     composition: StandardComposition,
     program: ProfileProgram,
-    launch_key: Option<String>,
+    identity: crate::composition::ServiceIdentity,
 }
 #[async_trait]
 impl PluginFactory for Bootstrap {
@@ -116,12 +116,14 @@ impl PluginFactory for Bootstrap {
             .map_err(activation)?
             .with_native_staging(staging.as_ref().clone())
             .map_err(activation)?;
-        let source =
-            composition.service_catalog_source(staging.as_ref().clone(), self.launch_key.clone());
-        // Actual activation owns builtin preset materialization; catalog snapshots
-        // and linked preflight remain free of those writes.
+        crate::composition::admit_base_storage(composition.paths()).map_err(activation)?;
+        let host = composition
+            .staged_service(&self.identity)
+            .map_err(activation)?;
+        let source = composition
+            .into_service_catalog_source(staging.as_ref().clone(), self.identity.clone());
         let profile = ScopedProfile::start_subscribed(
-            &build(&composition, self.launch_key.as_deref()).map_err(activation)?,
+            &host,
             plan.context(),
             self.program.clone(),
             source,
@@ -147,15 +149,6 @@ impl PluginFactory for Bootstrap {
             .provide_local::<ServiceProfileContract>(profile)?;
         Ok(())
     }
-}
-fn build(composition: &StandardComposition, launch_key: Option<&str>) -> Result<Host> {
-    #[cfg(target_os = "linux")]
-    if let Some(key) = launch_key {
-        return composition.clone().build_daemon(key).map_err(boot);
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = launch_key;
-    composition.clone().build().map_err(boot)
 }
 fn boot(error: impl std::fmt::Display) -> RsiError {
     RsiError::Boot(error.to_string())

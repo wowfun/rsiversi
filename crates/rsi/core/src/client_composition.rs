@@ -60,7 +60,7 @@ pub(crate) async fn start_client(
     #[cfg(unix)]
     let catalog = composition.native_subscription().map(|(staging, changes)| {
         let source = Arc::new(ClientCatalog {
-            composition: composition.catalog_base(),
+            composition: composition.clone().into_catalog_base(),
             staging,
             plugin,
             factory: factory.clone(),

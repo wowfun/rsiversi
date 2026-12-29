@@ -648,7 +648,14 @@ assembling additional roles. The catalog computes its ordered identity on
 first use and retains only the result. Replacing the supplied declarations
 starts a new catalog. A staged native selection extends the linked catalog for activation,
 while the Host launch identity covers the linked declarations and Service
-factories independently of the native selection. The Agent compiler and contribution catalog
+factories independently of the native selection. On Unix, linked preflight
+binds the ordered Service and Agent declaration digest to that launch's
+daemon key, if any. Staging and catalog updates reuse this identity while
+binding the actual owner, native factories and inspector to a fresh Host.
+Catalog followers retain the linked inputs and the staging source. They
+take the current native catalog from that source for each new Host.
+The shared Host and daemon have distinct declarations. A new launch
+resolves its own identity. The Agent compiler and contribution catalog
 are derived from the declared Agent factories, including the built-in tools and
 default model-context builder. Agent Profiles explicitly select one builder;
 the standard preset selects `rsi.agent.context.default`. Custom presets can
