@@ -187,7 +187,7 @@ test("dynamic right dock starts on Start, replaces Start on selection, and colla
     {kind:"builtin", tab:"files"},
     {kind:"builtin", tab:"terminal"},
   ]);
-  dock.closeOtherTabs({kind:"builtin", tab:"terminal"});
+  dock.closePeerTabs({kind:"builtin", tab:"terminal"},"others");
   assert.deepEqual(dock.store.getSnapshot().openTabs, [{kind:"builtin", tab:"terminal"}]);
   dock.closeTab({kind:"builtin", tab:"terminal"});
   assert.equal(dock.store.getSnapshot().rightOpen, false);

@@ -102,6 +102,7 @@ import {
   maxSidebarWidth,
   createDockStore,
   isGuideTab,
+  isTabClosable,
   maxInspectorWidth,
   pluginDockKey,
   primaryTabs,
@@ -4517,21 +4518,6 @@ export function mountWorkbenchApp(
     dock.closeTab(tab);
   }
 
-  function closeOtherInspectorTabs(tab: RightDockTab) {
-    for (const item of dock.store.getSnapshot().openTabs) {
-      if (item.kind === "terminal" && !rightDockTabEquals(tab,item)) closeInspectorTab(item);
-    }
-    dock.closeOtherTabs(tab);
-  }
-
-  function closeRightInspectorTabs(tab: RightDockTab) {
-    const {openTabs} = dock.store.getSnapshot();
-    for (const item of openTabs.slice(openTabs.indexOf(tab) + 1)) {
-      if (item.kind === "terminal") closeInspectorTab(item);
-    }
-    dock.closeTabsToRight(tab);
-  }
-
   function toggleWebBrowserFeature() {
     browserFeatureEnabled = !browserFeatureEnabled;
     writeWebSidebarBrowserEnabled(browserFeatureEnabled);
@@ -4633,7 +4619,10 @@ export function mountWorkbenchApp(
       secondary,
       select: (tab, keyboard) => selectInspectorTab(tab, keyboard),
       terminal:terminalTitle, renameTerminal:(key,title) => void controller.renameTerminalTab(key,title),
-      close: closeInspectorTab, closeOthers: closeOtherInspectorTabs, closeRight: closeRightInspectorTabs,
+      close: closeInspectorTab,
+      closePeers(tab,scope) {
+        for (const key of dock.closePeerTabs(tab,scope)) void controller.closeTerminalTab(key);
+      },
       pinGuide: dock.pinGuide, splitWith:dock.openInSplit, drag:dragDockTab,
     });
     const addTabBtn = iconButton("add", t("dock.addTab"), () => {
@@ -4679,8 +4668,7 @@ export function mountWorkbenchApp(
     }
     function syncControls(state: DockLayoutState) {
       const rightTab = secondary && state.secondaryTab || state.rightTab;
-      const openTabs = secondary ? [rightTab] : primaryTabs(state);
-      tabs.update({...state,rightTab,openTabs});
+      tabs.update(state,secondary ? [rightTab] : primaryTabs(state),rightTab);
       addTabBtn.toggleAttribute("hidden",state.openTabs.some(isGuideTab));
       pin.toggleAttribute("hidden",!isGuideTab(rightTab));
       setToggle(pin,state.guidePinned,state.guidePinned ? "dock.unpinGuide" : "dock.pinGuide");
@@ -4688,7 +4676,7 @@ export function mountWorkbenchApp(
         if (state.secondaryTab) resize.observe(rightAside);
         else resize.unobserve(rightAside);
       }
-      floatBtn.toggleAttribute("hidden",isGuideTab(rightTab) && openTabs.length === 1);
+      floatBtn.toggleAttribute("hidden",!isTabClosable(state,rightTab));
       if (setToggle(fullscreenBtn,state.fullscreen,state.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen")) {
         fullscreenBtn.replaceChildren(icon(doc,state.fullscreen ? "exit-fullscreen" : "fullscreen"));
       }

@@ -187,8 +187,12 @@ export function isGuideTab(tab: RightDockTab): boolean {
   return tab.kind === "builtin" && tab.tab === "guide";
 }
 
-export function isTabClosable(state: Pick<DockLayoutState, "openTabs">, tab: RightDockTab): boolean {
-  return !isGuideTab(tab) || state.openTabs.length > 1;
+function isFloating(layout: Geometry, tab: RightDockTab) {
+  return layout.floating.length > 0 && layout.floating.some(item => rightDockTabEquals(item.tab,tab));
+}
+
+export function isTabClosable(state: Geometry, tab: RightDockTab): boolean {
+  return !isGuideTab(tab) || state.openTabs.length - state.floating.length > 1 || isFloating(state,tab);
 }
 
 export function selectedDocument({rightTab, documents}: DockLayoutState) {
@@ -203,14 +207,13 @@ function geometry({rightTab, openTabs, secondaryTab, splitRatio, floating, guide
   return {rightTab, openTabs, secondaryTab, splitRatio, floating, guidePinned};
 }
 
-function dockedTabs({openTabs, floating}: Geometry) {
-  return floating.length ? openTabs.filter(tab => !floating.some(item => rightDockTabEquals(tab, item.tab))) : openTabs;
+function inPrimaryStrip(layout: Geometry, tab: RightDockTab) {
+  return tab !== layout.secondaryTab && !isFloating(layout,tab);
 }
 
 export function primaryTabs(layout: Geometry) {
-  const {secondaryTab} = layout;
-  const tabs = dockedTabs(layout);
-  return secondaryTab ? tabs.filter(tab => !rightDockTabEquals(tab, secondaryTab)) : tabs;
+  return layout.secondaryTab || layout.floating.length
+    ? layout.openTabs.filter(tab => inPrimaryStrip(layout,tab)) : layout.openTabs;
 }
 
 function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = {}, autoOpened = false): DockLayoutState {
@@ -236,7 +239,7 @@ function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = 
     rightTab = s.rightTab;
     secondaryTab = tab;
   } else if (options.split && !s.isCompactViewport && s.rightOpen) {
-    const primary = tab === s.rightTab ? dockedTabs(s).find(other => other !== tab) : s.rightTab;
+    const primary = tab === s.rightTab ? s.openTabs.find(other => other !== tab && !isFloating(s,other)) : s.rightTab;
     if (primary) {
       rightTab = primary;
       secondaryTab = tab;
@@ -482,9 +485,9 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
   function floatTab(tab:RightDockTab, rect?:DockFloatRect) {
     change(s => {
       const target = s.openTabs[indexOf(s.openTabs,tab)];
-      if (!target || s.isCompactViewport || s.floating.some(item => item.tab === target)) return s;
+      if (!target || s.isCompactViewport || isFloating(s,target)) return s;
       const rightTab = target !== s.rightTab ? s.rightTab
-        : dockedTabs(s).find(other => other !== target && other !== s.secondaryTab) ?? s.secondaryTab;
+        : s.openTabs.find(other => other !== target && inPrimaryStrip(s,other)) ?? s.secondaryTab;
       if (!rightTab && isGuideTab(target)) return s;
       const offset = s.floating.length * 24;
       const initial = rect ?? {x:width - 620 - offset,y:56 + offset,width:580,height:640};
@@ -524,11 +527,20 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       }
       return reveal ? place(next,{kind:"terminal",id:reveal},{replaceGuide:true}) : next;
     }),
-    closeOtherTabs:(tab:RightDockTab) => change(s => removeTabs(s, item => item.kind !== "terminal" && !rightDockTabEquals(item,tab))),
-    closeTabsToRight:(tab:RightDockTab) => change(s => {
-      const index = indexOf(s.openTabs,tab);
-      return index < 0 ? s : removeTabs(s,(item,i) => i > index && item.kind !== "terminal");
-    }),
+    closePeerTabs(tab:RightDockTab, scope:"others"|"right") {
+      const terminals: string[] = [];
+      change(s => {
+        const index = indexOf(s.openTabs,tab);
+        if (index < 0 || !inPrimaryStrip(s,s.openTabs[index]!)) return s;
+        return removeTabs(s,(item,i) => {
+          if ((scope === "right" ? i <= index : i === index) || !inPrimaryStrip(s,item)) return false;
+          if (item.kind !== "terminal") return true;
+          terminals.push(item.id);
+          return false;
+        });
+      });
+      return terminals;
+    },
     moveTab(tab:RightDockTab, destination:RightDockTab) {
       change(s => {
         const from = indexOf(s.openTabs,tab);
@@ -626,7 +638,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       const existing = s.openTabs.find(tab => tab.kind === "chat" && tab.id === chat.id);
       if (existing) {
         const selected = existing === s.rightTab || existing === s.secondaryTab;
-        if ((selected && s.rightOpen) || s.floating.some(item => item.tab === existing)) return;
+        if ((selected && s.rightOpen) || isFloating(s,existing)) return;
         if (source === s.rightTab) store.setState({...s,rightTab:existing});
         else if (source === s.secondaryTab) store.setState({...s,secondaryTab:existing});
         else change(s => ({...s,rightOpen:true,rightTab:selected ? s.rightTab : existing}));
@@ -649,8 +661,8 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     toggleSplit:() => change(s => {
       if (s.secondaryTab) return {...s, secondaryTab:null};
       if (s.isCompactViewport) return s;
-      const others = dockedTabs(s).filter(tab => tab !== s.rightTab);
-      const peer = s.rightTab.kind === "chat" ? others.find(tab => tab.kind === "chat") : undefined;
+      const peer = s.rightTab.kind === "chat"
+        ? s.openTabs.find(tab => tab.kind === "chat" && tab !== s.rightTab && !isFloating(s,tab)) : undefined;
       const tab = s.rightTab.kind === "builtin" && s.rightTab.tab === "review" ? "files" :
         s.rightTab.kind === "chat" ? "guide" : "review";
       return place(s,peer ?? {kind:"builtin",tab},{split:true});

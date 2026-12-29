@@ -318,7 +318,7 @@ test("each live shell is a split / floating tab and only Host-confirmed closure 
   assert.deepEqual(read().secondaryTab,a);
   dock.floatTab(a);
   assert.deepEqual(read().floating[0].tab,a);
-  dock.closeOtherTabs(b);
+  assert.deepEqual(dock.closePeerTabs(b,"others"),[]);
   assert.deepEqual(read().openTabs,[a,b]);
   dock.syncTerminalTabs(["two"]);
   assert.equal(read().floating.length,0);

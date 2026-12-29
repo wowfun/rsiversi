@@ -77,7 +77,7 @@ test("single and bulk close keep independent tabs with the same ID and preserve 
   assert.equal(state().browserTabs, original.browserTabs);
   dock.closeChatTabs(id);
   assert.deepEqual(state().openTabs,[browser,document,peer]);
-  dock.closeTabsToRight(browser);
+  dock.closePeerTabs(browser,"right");
   assert.deepEqual(state().openTabs,[browser]);
   assert.equal(state().browserTabs, original.browserTabs);
   assert.deepEqual(state().documents,[]);
@@ -118,10 +118,54 @@ test("closing tabs to the right leaves the selected prefix and live PTYs",() => 
   dock.syncTerminalTabs(["shell"]);
   dock.openDocument({id:"plan-12",type:"plan",seq:12});
   dock.openChatTab({id:"child",title:"Work"});
-  dock.closeTabsToRight(review);
+  assert.deepEqual(dock.closePeerTabs(review,"right"),["shell"]);
   assert.deepEqual(state().openTabs,[files,review,{kind:"terminal",id:"shell"}]);
   assert.deepEqual(state().documents,[]);
   assert.deepEqual(state().chatTabs,[]);
+});
+
+test("bulk close targets the primary strip and only requests its own shell closures",() => {
+  for (const mode of ["others","right"]) {
+    const dock = createDockStore();
+    const state = dock.store.getSnapshot;
+    dock.selectRightTab(files);
+    dock.selectRightTab(review);
+    dock.syncTerminalTabs(["local","secondary","floating"]);
+    dock.openInSplit({kind:"terminal",id:"secondary"});
+    dock.floatTab({kind:"terminal",id:"floating"});
+    dock.openChatTab({id:"child",title:"Notes"},{mode:"background-lazy"});
+    const before = state();
+    assert.deepEqual(dock.closePeerTabs(before.secondaryTab,mode),[]);
+    assert.deepEqual(dock.closePeerTabs(before.floating[0].tab,mode),[]);
+    assert.equal(state(),before);
+    assert.deepEqual(dock.closePeerTabs(review,mode),["local"]);
+    assert.equal(state().floating,before.floating);
+    assert.equal(state().secondaryTab,before.secondaryTab);
+    assert.deepEqual(state().chatTabs,[]);
+    const kept = mode === "right" ? [files,review] : [review];
+    assert.deepEqual(state().openTabs,[...kept,...before.openTabs.slice(2,5)]);
+  }
+});
+
+test("Start closes from a restored split but remains the lone docked tab beside a float", t => {
+  storage(t);
+  const dock = createDockStore();
+  dock.selectSession("main");
+  dock.selectRightTab(files);
+  dock.openInSplit(guide);
+  const split = createDockStore();
+  split.selectSession("main");
+  split.closeTab(guide);
+  assert.deepEqual(split.store.getSnapshot().openTabs,[files]);
+
+  dock.floatTab(files);
+  const restored = createDockStore();
+  restored.selectSession("main");
+  const before = restored.store.getSnapshot();
+  assert.equal(before.floating.length,1);
+  assert.deepEqual(before.rightTab,guide);
+  restored.closeTab(guide);
+  assert.equal(restored.store.getSnapshot(),before);
 });
 
 test("revealing either visible chat preserves its split and skips redundant updates", t => {

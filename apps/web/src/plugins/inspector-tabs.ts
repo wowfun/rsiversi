@@ -367,8 +367,7 @@ export function createInspectorTabs(
     close(tab: RightDockTab): void;
     terminal(key:string): {title:string; badge?:string};
     renameTerminal(key:string, title:string): void;
-    closeOthers(tab: RightDockTab): void;
-    closeRight(tab: RightDockTab): void;
+    closePeers(tab: RightDockTab, scope:"others"|"right"): void;
     splitWith?(tab: RightDockTab): void;
     drag?(tab: RightDockTab, event: PointerEvent): void;
     pinGuide?(): void;
@@ -409,14 +408,11 @@ export function createInspectorTabs(
     if (event.defaultPrevented || !lastState) return;
     const state = lastState;
     const tab = row.tab;
-    const closable = isTabClosable(state, tab);
-    const index = state.openTabs.findIndex(item => rightDockTabEquals(item, tab));
-    const hasOthers = state.openTabs.length > 1;
-    const hasRight = index >= 0 && index < state.openTabs.length - 1;
+    const hasOthers = strip.childElementCount > 1;
     const hasPluginMenu = Boolean(slots.activeSessionId && handles["contextMenu.content"]);
     const pin = actions.pinGuide;
     const split = actions.splitWith;
-    if (!closable && !hasOthers && !hasRight && !hasPluginMenu && !pin && !split) return;
+    if (!row.close && !hasOthers && !hasPluginMenu && !pin) return;
 
     event.preventDefault();
     const commands: ContextAction[] = [];
@@ -429,14 +425,14 @@ export function createInspectorTabs(
     if (split && hasOthers && !state.isCompactViewport) {
       commands.push({id:"split",label:t("dock.split"),onSelect:() => split(tab)});
     }
-    if (closable) {
+    if (row.close) {
       commands.push({ id: "close", label: t("dock.closeTab"), onSelect: () => closeOne(tab) });
     }
     if (hasOthers) {
-      commands.push({ id: "close-others", label: t("dock.closeOthers"), onSelect: () => actions.closeOthers(tab) });
+      commands.push({ id: "close-others", label: t("dock.closeOthers"), onSelect: () => actions.closePeers(tab,"others") });
     }
-    if (hasRight) {
-      commands.push({ id: "close-right", label: t("dock.closeRight"), onSelect: () => actions.closeRight(tab) });
+    if (row.chip.nextElementSibling) {
+      commands.push({ id: "close-right", label: t("dock.closeRight"), onSelect: () => actions.closePeers(tab,"right") });
     }
 
     menu ??= createContextMenu(doc);
@@ -517,7 +513,7 @@ export function createInspectorTabs(
       if (event.button !== 1) return;
       event.preventDefault();
       event.stopPropagation();
-      if (lastState && isTabClosable(lastState, row.tab)) closeOne(row.tab);
+      if (row.close) closeOne(row.tab);
     };
     chip.oncontextmenu = event => openMenu(row, event);
     chip.onkeydown = event => {
@@ -593,13 +589,13 @@ export function createInspectorTabs(
     });
   }
 
-  function update(state: DockLayoutState) {
+  function update(state: DockLayoutState, tabs: readonly RightDockTab[], selected: RightDockTab) {
     const previous = lastState;
     lastState = state;
     const focused = strip.contains(doc.activeElement) ? (doc.activeElement as HTMLElement) : null;
     const chips = new Set<HTMLDivElement>();
 
-    for (const tab of state.openTabs) {
+    for (const tab of tabs) {
       const tabId = rightDockTabDatasetValue(tab);
       const row = rows.get(tabId) ?? createRow(tab, tabId);
       row.tab = tab;
@@ -608,7 +604,7 @@ export function createInspectorTabs(
         (tab.kind === "chat" && previous?.chatTabs === state.chatTabs) ||
         (tab.kind === "browser" && previous?.browserTabs === state.browserTabs);
       const title = (unchanged ? row.titleText : terminal?.title) ?? inspectorTabTitle(tab, state, plugins);
-      const current = rightDockTabEquals(state.rightTab, tab);
+      const current = rightDockTabEquals(selected, tab);
       const closable = isTabClosable(state, tab);
       const closeChanged = !!row.close !== closable;
       const titleChanged = row.titleText !== title || row.badge !== terminal?.badge;

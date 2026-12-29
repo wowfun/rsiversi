@@ -24634,6 +24634,10 @@ async function checkReopenChildSplit(context, origin, locale) {
     await open(1);
     await second.fill("Check the bundle");
     const drafts = await Promise.all([first.elementHandle(),second.elementHandle()]);
+    await page.evaluate(() => window.__E2E__.app.dock.openBrowserTab({mode:"background-lazy"}));
+    await page.locator("#rsi-inspector-selected").click({button:"right"});
+    await page.locator('[data-menu-action="close-others"]').click();
+    assert.equal(await page.locator(".rsi-dock-tab").count(),2);
     for (const target of [0,1]) {
       await open(target);
       const panes = await Promise.all(drafts.map(node => node.evaluate(input =>
@@ -24963,7 +24967,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     assert(await pane.locator(".rsi-agent-switcher").evaluate(el => el === document.activeElement));
     if (guide) {
       assert(await guide.evaluate(el => el.isConnected && el.checkVisibility()));
-      await page.evaluate(() => window.__E2E__.app.dock.closeTab({kind:"builtin",tab:"guide"}));
+      await page.locator('#rsi-inspector-secondary-selected [data-close-dock-tab="guide"]').click();
     }
     assert.equal(await input.inputValue(), "");
     assert.deepEqual(await streamTargets(), ["second","sess_a"]);

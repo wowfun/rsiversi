@@ -132,8 +132,9 @@ text immediately. A tab without a close action keeps its quiet appearance.
 The close button becomes visible and clickable together on selection,
 hover or keyboard focus. A hidden close button cannot intercept selection.
 Only overflowing labels show an ellipsis. The New tab (`+`) control appears while the pane
-holds no Start tab, beside Split, Fullscreen and Collapse. Only a lone
-Start tab has no close control. Closing the sole non-Start
+holds no Start tab, beside Split, Fullscreen and Collapse. Start has no
+Close or Float action when it is the only docked tab. Count both panes
+and exclude floating panels. Closing the sole non-Start
 tab closes it and collapses the dock so the next expansion opens freshly on
 Start. Left, Right, Home and End move focus between tabs. Enter or Space
 selects the focused tab so browsing the strip cannot start a terminal or load
@@ -164,7 +165,10 @@ destination in the dock and dismisses that unpinned float. If the only
 tab left in the strip closes or floats, the collapsed strip uses Start, returning it from
 a floating pane if needed. The tab context menu
 offers Close, Close Other Tabs and Close Tabs to the Right alongside plugin
-menu items. Context menu actions, including plugin actions, have a minimum
+menu items. Bulk actions affect only tabs in the same strip, in its current
+order. Leave the other split pane and all floating panels untouched. A
+terminal stays open until the Host acknowledges its close request.
+Context menu actions, including plugin actions, have a minimum
 touch target of 44 by 44 pixels. Escape returns focus to the originating tab.
 Closable tabs support close buttons and middle-click actions.
 Switching the primary tab retains the header and any unchanged secondary
