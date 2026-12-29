@@ -21,7 +21,7 @@ export function mountPackageMarket(
   function call<T>(operation: Operation, body: object) {
     return marketCall<T>(mux,operation,body,lifetime.signal);
   }
-  const {element, button} = pluginControls(doc);
+  const {element, button, requestButton} = pluginControls(doc);
   const catalog = element("div", "", "rsi-discover-inner");
   const header = element("div", "", "rsi-market-header");
   header.hidden = true;
@@ -264,7 +264,7 @@ export function mountPackageMarket(
       actions.append(button(t("market.remove"), () => review({name: item.name, digest: installed})));
     }
     if (listing && installed !== item.digest) {
-      actions.append(button(t(installed ? "market.replace" : "market.install"), () => review(item, listing, installed)));
+      actions.append(requestButton(t(installed ? "market.replace" : "market.install"), () => review(item, listing, installed)));
     }
     node.append(element("strong", item.name), actions);
     return node;

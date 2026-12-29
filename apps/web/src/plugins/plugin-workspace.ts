@@ -140,7 +140,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   screen.dataset.pluginPanel = "true";
   const lifetime = new AbortController();
   const {signal} = lifetime;
-  const {element, button} = pluginControls(doc);
+  const {element, button, requestButton} = pluginControls(doc);
 
   // 52px sticky header bar
   const header = doc.createElement("header");
@@ -398,8 +398,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const featureTitle = element("h2");
   featureTitle.tabIndex = -1;
   const featureHelp = element("p","","rsi-muted-note rsi-plugin-hero-desc");
-  const featureToggle = button("",()=>void setFeature());
+  featureHelp.id = "rsi-plugin-feature-help";
+  const featureToggle = requestButton("",() => featureIsConnectors
+    ? controller.preferences.setOption("connectors_enabled", !connectorsEnabled)
+    : controller.preferences.setOption("custom_plugin_indexes", !customIndexesEnabled), "rsi-settings-switch");
   featureToggle.setAttribute("role","switch");
+  featureToggle.setAttribute("aria-describedby",featureHelp.id);
   const featureOpen = button("",()=>{
     if (!featureIsConnectors) return selectTopTab("discover");
     openSubView("connectors",connectorsEntry.button);
@@ -410,10 +414,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     const enabled = featureIsConnectors ? connectorsEnabled : customIndexesEnabled;
     featureTitle.textContent = t(featureIsConnectors ? "plugins.connectors" : "plugins.customIndexes");
     featureHelp.textContent = t(featureIsConnectors ? "plugins.connectorsHelp" : "plugins.indexesHelp");
-    featureToggle.textContent = t(enabled ? "settings.plugins.disable" : "settings.plugins.enable");
     featureToggle.setAttribute("aria-label",featureTitle.textContent);
     featureToggle.setAttribute("aria-checked",String(enabled));
-    featureToggle.classList.toggle("rsi-btn-primary",!enabled);
     featureOpen.hidden = !enabled;
     featureOpen.textContent = t(featureIsConnectors ? "plugins.manageServers" : "plugins.discover");
   }
@@ -422,23 +424,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     showFeature();
     const back = button(t("pluginSettings.back"),()=>backToList(entry),"rsi-btn-ghost rsi-plugin-back");
     back.prepend(icon(doc,"chevron-right"));
-    const controls = element("div","","rsi-inline-row");
-    controls.append(featureToggle,featureOpen);
     const hero = element("section","","rsi-plugin-hero");
     const heading = element("div","","rsi-plugin-heading");
-    heading.append(featureTitle,controls);
-    hero.append(heading,featureHelp);
+    heading.append(featureTitle,featureToggle);
+    hero.append(heading,featureHelp,featureOpen);
     subPanels.get("features")!.replaceChildren(back,hero);
     openSubView("features",entry,true);
-  }
-  async function setFeature() {
-    featureToggle.disabled = true;
-    try {
-      if (featureIsConnectors) await controller.preferences.setOption("connectors_enabled",!connectorsEnabled);
-      else await controller.preferences.setOption("custom_plugin_indexes",!customIndexesEnabled);
-    } finally {
-      featureToggle.disabled = false;
-    }
   }
 
   async function openDiscover(addSource = false) {
@@ -1264,6 +1255,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     const profile = controller.preferences.store.getSnapshot();
     const connect = profile.connectors_enabled === true;
     const discover = profile.custom_plugin_indexes === true;
+    const featureChanged = featureIsConnectors ? connect !== connectorsEnabled : discover !== customIndexesEnabled;
     if (discover !== customIndexesEnabled || selected === undefined) {
       customIndexesEnabled = discover;
       const {control,panel} = panels.get("discover")!;
@@ -1289,7 +1281,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       }
       filterSettings();
     }
-    if (activeSubView === "features") showFeature();
+    if (activeSubView === "features" && featureChanged) showFeature();
   }
   syncFeatures();
   const stopFeatures = controller.preferences.store.subscribe(syncFeatures);

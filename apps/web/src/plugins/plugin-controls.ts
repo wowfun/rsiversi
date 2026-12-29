@@ -17,6 +17,15 @@ export function pluginControls(doc: Document) {
     });
     return node;
   }
+  function requestButton(label: string, run: () => Promise<void>, style = "") {
+    const node = button(label, async () => {
+      if (node.ariaDisabled === "true") return;
+      node.ariaDisabled = "true";
+      try { await run(); }
+      finally { node.ariaDisabled = null; }
+    }, style);
+    return node;
+  }
   function field(name: string, label: string, type = "text") {
     const row = element("label");
     const input = element("input");
@@ -32,7 +41,7 @@ export function pluginControls(doc: Document) {
     }
     return {row, input};
   }
-  return {element, button, field};
+  return {element, button, requestButton, field};
 }
 
 export async function reviewPackage(panel:HTMLElement, mux:MuxClient, signal:AbortSignal,
@@ -42,7 +51,7 @@ export async function reviewPackage(panel:HTMLElement, mux:MuxClient, signal:Abo
   const cancelReview = () => {
     if (plan) void marketCall(mux,"cancel",{operation_id:plan.operation_id}).catch(()=>{});
   };
-  if (signal.aborted || !panel.isConnected) {cancelReview();return;}
+  if (signal.aborted || !panel.isConnected || panel.closest("[hidden]")) {cancelReview();return;}
   const {element,button} = pluginControls(panel.ownerDocument);
   const action = t(!listing ? "market.remove" : previous ? "market.replace" : "market.install");
   const dialog = element("dialog", "", "rsi-market-review");

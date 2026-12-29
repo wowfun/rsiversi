@@ -9543,6 +9543,7 @@ select.rsi-models-input {
   .rsi-settings-switch {
     width: 44px;
     height: 44px;
+    border-radius: 0;
   }
 
   .rsi-models-key-toggle {
@@ -13065,6 +13066,8 @@ button.rsi-history-notice { cursor: pointer; }
   line-height: 1.7;
   color: var(--rsi-text-muted);
 }
+#rsi-plugins-features .rsi-plugin-heading { flex-wrap: nowrap; }
+#rsi-plugins-features .rsi-plugin-hero > button { align-self: flex-start; margin-top: 16px; }
 @media (width >= 768px) {
   .rsi-plugin-hero-desc {
     max-width: 276px;
@@ -13523,7 +13526,7 @@ button.rsi-history-notice { cursor: pointer; }
 #rsi-plugins-profile > footer p { margin: 0; flex: 1; overflow-wrap: anywhere; }
 #rsi-plugins-profile > footer button { flex: none; }
 .rsi-plugin-pages { margin-top: 16px; }
-.rsi-plugin-status button[aria-disabled="true"],
+.rsi-plugins .rsi-btn[aria-disabled="true"],
 .rsi-plugins-refresh[aria-busy="true"] { opacity: .6; cursor: progress; }
 .rsi-market-header, :is(.rsi-market-review, .rsi-mcp-dialog) footer {
   display: flex;

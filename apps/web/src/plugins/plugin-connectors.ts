@@ -151,7 +151,7 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
 /** Resolve by package identity only after the operator chooses Review. */
 export function connectorDetail(host:HTMLElement, mux:MuxClient, signal:AbortSignal,
     id:string, artwork:SVGSVGElement, addServer:()=>void) {
-  const {element,button} = pluginControls(host.ownerDocument);
+  const {element,button,requestButton} = pluginControls(host.ownerDocument);
   const title = t("plugins.connector."+id);
   const hero = element("div","","rsi-connector-detail");
   const preview = element("div","","rsi-connector-preview");
@@ -159,19 +159,18 @@ export function connectorDetail(host:HTMLElement, mux:MuxClient, signal:AbortSig
   const subtitle = element("p",t("plugins.connectorHelp."+id),"rsi-muted-note");
   const notice = element("p");
   notice.setAttribute("role","status");
-  const review = button(t("card.review"),()=>void open(),"rsi-btn-primary");
+  const review = requestButton(t("card.review"),open,"rsi-btn-primary");
   const setup = button(t("mcp.addServer"),addServer);
   const controls = element("div","","rsi-inline-row");
   controls.append(review,setup);
   hero.append(preview,subtitle,controls,notice);
   host.append(hero);
   async function open() {
-    review.disabled = true;
     notice.textContent = t("market.resolving");
     try {
       const name = "rsi.connector."+id.replace(/[A-Z]/g,letter=>"-"+letter.toLowerCase());
       const offer = await packageOffer(mux,name,signal);
-      if (signal.aborted) return;
+      if (signal.aborted || host.closest("[hidden]")) return;
       if (!offer) { notice.textContent = t("plugins.connectorUnavailable",{name:title});return; }
       if (offer.item.selected === offer.item.digest) {
         notice.textContent = t("market.installed",{name:title});
@@ -183,6 +182,6 @@ export function connectorDetail(host:HTMLElement, mux:MuxClient, signal:AbortSig
       if (!signal.aborted) notice.textContent = t(installed ? "market.installed" : "market.failed",{name:title});
     } catch (error) {
       if (!signal.aborted) notice.textContent = settingsError(error);
-    } finally {review.disabled = false;}
+    }
   }
 }

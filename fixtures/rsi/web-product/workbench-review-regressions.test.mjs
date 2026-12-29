@@ -8956,8 +8956,15 @@ async function checkConnectorTabs(context, origin, locale) {
     await tab.click();
     const feature = page.locator('#rsi-plugins-features [role="switch"]');
     assert.equal(await feature.getAttribute('aria-checked'),'false');
+    const initial = await feature.boundingBox();
     await feature.press("Space");
-    await page.getByRole('button',{name:/^(Manage servers|管理服务器)$/}).click();
+    const manage = page.getByRole('button',{name:/^(Manage servers|管理服务器)$/});
+    await manage.waitFor();
+    assert(await feature.evaluate(node => node === document.activeElement));
+    assert.deepEqual(await feature.boundingBox(), initial);
+    await page.keyboard.press("Tab");
+    assert(await manage.evaluate(node => node === document.activeElement));
+    await page.keyboard.press("Enter");
     const servers = page.locator('#rsi-plugins-connectors');
     await servers.getByRole('button',{name:/Import servers|导入服务器/}).click();
     const dialog = page.locator('dialog[data-mcp-import]');
@@ -10318,13 +10325,14 @@ async function checkSelectionGuide(context,origin,locale) {
       const call=mux.call.bind(mux);
       env.marketOps=[];
       env.installed=false;
+      const release=new Promise(resolve=>{env.finishReview=resolve;});
       mux.call=(path,...args)=>{
         if (!path.includes("/package-market/")) return call(path,...args);
         const op=path.split("/").at(-3);
         env.marketOps.push(op);
         const plan={operation_id:"review1",source_id:"Library",name:"paper",manifest_sha256:"current",
           dependency_closure_digests:{ink:"signed-ink"}};
-        if (op==="review") return Promise.resolve(plan);
+        if (op==="review") return release.then(()=>plan);
         if (op==="install") {
           env.approvedReview=args[0];
           env.installed=true;
@@ -10371,6 +10379,14 @@ async function checkSelectionGuide(context,origin,locale) {
     const count=()=>page.evaluate(()=>window.__E2E__.guides.length);
     const install=market.locator('[data-package="paper"] button');
     const review=market.locator("dialog");
+    await install.press("Enter");
+    await page.keyboard.press("Enter");
+    await installed.press("Space");
+    await page.evaluate(()=>window.__E2E__.finishReview());
+    assert.deepEqual(await page.evaluate(()=>window.__E2E__.marketOps),["status","review","cancel"]);
+    assert.equal(await review.count(),0,"a hidden catalog cannot open a modal");
+    assert(await installed.evaluate(el=>el===document.activeElement));
+    await discover.click();
     await install.click();
     await review.getByRole("button").first().click();
     assert.equal(await count(),0);
@@ -10394,7 +10410,7 @@ async function checkSelectionGuide(context,origin,locale) {
       return [env.marketOps,env.guides.length,env.guides[0].isActionValid()];
     });
     console.info("selection lifetime",JSON.stringify(result));
-    assert.deepEqual(result,[["status","review","cancel","review","install","status"],1,false]);
+    assert.deepEqual(result,[["status","review","cancel","review","cancel","review","install","status"],1,false]);
     assert.deepEqual(await page.evaluate(()=>window.__E2E__.approvedReview),{
       operation_id:"review1",source_id:"Library",name:"paper",manifest_sha256:"current",
       dependency_closure_digests:{ink:"signed-ink"} });

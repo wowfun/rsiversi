@@ -3783,6 +3783,9 @@ removable. Matching digests identify
 an installed package. A differing digest is a replacement,
 without assuming a newer version. The review dialog shows the pinned key,
 root manifest and exact transitive dependency digests before acceptance.
+While a connector or catalog review loads, the initiating button keeps
+keyboard focus and ignores repeat activation. Leaving that page cancels
+an arriving review. A hidden page cannot open a confirmation dialog.
 A source selection lasts until the service restarts. Selecting another
 catalog leaves an admitted operation bound to its original source.
 Removal identifies the exact installed generation and asks for confirmation.
@@ -3926,7 +3929,11 @@ starts empty and preserves saved names missing from the discovered catalog.
 
 The Connectors and Custom plugin indexes detail pages explain the feature
 and expose a switch using accepted
-[Profile settings](../../../crates/rsi/client-preferences/README.md). Hiding a
+[Profile settings](../../../crates/rsi/client-preferences/README.md).
+Keep the switch beside its heading in both states. It stays focusable
+and ignores repeat activation while the setting saves. On touch screens
+the rounded switch track sits inside a 44 × 44 px rectangular target.
+When enabled, the action to manage the feature follows the description. Hiding a
 section preserves its configured servers and saved signing authorities.
 Counts are shown only when they describe observed items.
 

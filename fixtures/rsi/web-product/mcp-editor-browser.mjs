@@ -9,7 +9,13 @@ export async function openConnectors(page) {
   const name = /^(Connectors|连接器)$/;
   await panel.getByRole('button',{name}).click();
   const toggle = panel.getByRole('switch',{name});
-  if (await toggle.getAttribute('aria-checked') === 'false') await toggle.press('Space');
+  if (await toggle.getAttribute('aria-checked') === 'false') {
+    if (await toggle.evaluate(() => matchMedia('(pointer:coarse)').matches)) {
+      const {width,height} = await toggle.boundingBox();
+      assert(width >= 44 && height >= 44);
+      await toggle.tap({position:{x:2,y:2}});
+    } else await toggle.press('Space');
+  }
   await panel.getByRole('button',{name:/^(Manage servers|管理服务器)$/}).click();
   return panel.locator('[data-plugin-settings="mcp"]');
 }
