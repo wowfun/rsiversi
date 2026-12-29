@@ -872,7 +872,9 @@ export function mountWorkbenchApp(
       };
       const outlet = owner.mountOutlet(host, {
         entryKey:name,
-        fallback:mode ? () => {
+        focusOnRemoval: () => promptInput.focus({preventScroll:true}),
+        mountFallback:mode ? element => {
+          if (slots.activeSessionId !== target) return;
           const row = doc.createElement("div");
           row.className = "rsi-mode-receipt";
           row.setAttribute("role", "status");
@@ -881,7 +883,16 @@ export function mountWorkbenchApp(
           const close = iconButton("close", t("card.dismiss"), dismiss);
           close.className = "rsi-btn-ghost";
           row.append(icon(doc, mode.icon), label, close);
-          return row;
+          element.append(row);
+          const stop = localeStore.subscribe(() => {
+            label.textContent = t(mode.label);
+            close.title = t("card.dismiss");
+            close.ariaLabel = close.title;
+          });
+          return () => {
+            stop();
+            close.removeEventListener("click", dismiss);
+          };
         } : undefined,
         props:valid => ({
           node:{id, name, outcome},

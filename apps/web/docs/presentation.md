@@ -2973,12 +2973,15 @@ keep the glyph and accessible description. Disabling teamwork or switching
 Sessions removes the previous indicator. A confirmed mode change
 shows a dismissible status at the end of the Chat transcript. A confirmed
 `/plan` command uses the same row and tells the reader how to leave the mode.
-The command result stays outside the sticky composer, survives no reload and
-clears on dismissal, another command, a prompt, or a change of view or Session.
-Rejected requests show their error alone. The controls continue to reflect
-the saved projection. Settings owns
-the default for new sessions. While a disable confirmation is pending,
-the composer blocks competing changes.
+The command result identifies the completed action. The controls show the
+current saved mode, which can change again from another tab. Changing the
+language updates the native result and Dismiss label in place. Replacing a
+focused result returns focus to the composer. A removed action cannot
+dismiss a replacement. The result stays outside the sticky composer,
+survives no reload and clears on dismissal, another command, a prompt, or a
+change of view or Session. Rejected requests show their error alone.
+Settings owns the default for new sessions. While a disable confirmation is
+pending, the composer blocks competing changes.
 Only the owner can change it. A disable action after a model request explains
 the change to available tools and the potential cache cost before confirming.
 The model menu closes before the confirmation opens with Cancel focused.

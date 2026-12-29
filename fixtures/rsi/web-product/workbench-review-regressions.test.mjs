@@ -14740,14 +14740,41 @@ async function checkCommandResult(context, origin, locale) {
     await submit.click();
     await status.waitFor({timeout:4000});
     assert.equal(await status.textContent(), locale === "en"
-      ? "Plan mode on. Use /plan off to leave." : "已开启计划模式。输入 /plan off 退出。");
+      ? "Entered plan mode. Use /plan off to leave." : "已开启计划模式。输入 /plan off 退出。");
     assert.equal(await status.locator("button").count(),1);
     assert(await status.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await selectPlan();
     await prompt.fill("off");
     await submit.click();
-    await status.getByText(locale === "en" ? "Plan mode off." : "已退出计划模式。",{exact:true}).waitFor();
-    await status.getByRole("button").press("Enter");
+    const exitReceipt = code => code === "en" ? "Exited plan mode." : "已退出计划模式。";
+    await status.getByText(exitReceipt(locale),{exact:true}).waitFor();
+    const close = status.getByRole("button");
+    await close.focus();
+    const language = code => page.evaluate(async next => {
+      const {setLocale,ensureLocaleLoaded} = await import("/document/assets/kernel/i18n.js");
+      await ensureLocaleLoaded(next);
+      await setLocale(next);
+    },code);
+    const other = locale === "en" ? "zh-CN" : "en";
+    await language(other);
+    assert.equal(await status.textContent(), exitReceipt(other));
+    const dismiss = other === "en" ? "Dismiss" : "忽略";
+    assert.equal(await close.getAttribute("aria-label"), dismiss);
+    assert.equal(await close.getAttribute("title"), dismiss);
+    assert(await close.evaluate(el => el === document.activeElement));
+    await close.evaluate(button => {
+      window.__E2E__.slots.forGeneration("result@2","result").register({
+        slot:"conversation.chat.commandview",id:"result",key:"plan",
+        render(host) { host.textContent = "Plugin result"; },
+      });
+      button.click();
+    });
+    assert(await prompt.evaluate(el => el === document.activeElement));
+    await language(locale);
+    assert(await page.getByText("Plugin result",{exact:true}).isVisible());
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration("result@2"));
+    assert.equal(await status.textContent(), exitReceipt(locale));
+    await close.press("Enter");
     assert(await prompt.evaluate(el=>document.activeElement===el));
     assert.equal(await status.count(),0);
   } finally { await page.close(); }
@@ -22681,7 +22708,7 @@ async function checkTeamIndicator(page, locale, compact) {
   await page.keyboard.press("Escape");
   const command = page.locator('.rsi-transcript [data-slot="conversation.chat.commandview"] [role="status"]');
   await command.waitFor({timeout:3000});
-  assert.equal(await command.textContent(), locale === 'en' ? 'Teamwork enabled' : '已开启团队协作');
+  assert.equal(await command.textContent(), locale === 'en' ? 'Turned on teamwork.' : '已开启团队协作');
   assert(await indicator.isHidden(), 'a receipt alone cannot change the saved mode');
   await command.getByRole("button").press("Enter");
   await command.waitFor({state:"detached"});
