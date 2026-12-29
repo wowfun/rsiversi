@@ -55,43 +55,63 @@ export function schedulePicker(input: HTMLInputElement, kind: "date" | "time" | 
   function zone() {
     const search = doc.createElement("input");
     search.type = "search";
-    search.setAttribute("aria-label", t("schedule.pickZone"));
+    search.placeholder = t("schedule.findZone");
+    search.setAttribute("aria-label", search.placeholder);
+    search.spellcheck = false;
     const choices = doc.createElement("select");
     choices.size = 7;
     choices.setAttribute("aria-label", t("schedule.zone"));
-    const all = ["UTC", ...Intl.supportedValuesOf("timeZone")];
+    const selected = input.value;
+    let current: HTMLOptionElement | undefined;
+    const zones = ["UTC", ...Intl.supportedValuesOf("timeZone")].map(name => {
+      const option = doc.createElement("option");
+      option.textContent = name;
+      choices.append(option);
+      if (name === selected) current = option;
+      return {option, key:name.toLowerCase()};
+    });
+    const empty = doc.createElement("option");
+    empty.textContent = t("composer.noMatches");
+    empty.hidden = empty.disabled = true;
+    choices.append(empty);
+    choices.selectedIndex = current?.index ?? 0;
     function filter() {
       const query = search.value.toLowerCase().trim().replaceAll(" ", "_");
-      choices.replaceChildren();
-      for (const name of all) {
-        if (query && !name.toLowerCase().includes(query)) continue;
-        const option = doc.createElement("option");
-        option.textContent = name;
-        option.selected = name === input.value;
-        choices.append(option);
+      let first: HTMLOptionElement | undefined;
+      for (const {option, key} of zones) {
+        const match = key.includes(query);
+        option.toggleAttribute("hidden", !match);
+        if (match) first ??= option;
       }
-      if (choices.selectedIndex < 0 && choices.length) choices.selectedIndex = 0;
+      empty.toggleAttribute("hidden", !!first);
+      choices.selectedIndex = current && !current.hidden ? current.index : first?.index ?? -1;
     }
     search.oninput = filter;
-    search.onkeydown = event => {
-      if (event.key === "ArrowDown") {
+    search.onkeydown = choices.onkeydown = event => {
+      if (event.isComposing) return;
+      if (event.key === "ArrowDown" && event.target === search) {
         event.preventDefault();
-        choices.focus();
+        if (choices.value) choices.focus();
       } else if (event.key === "Enter") {
         event.preventDefault();
         if (choices.value) pick(choices.value);
       }
     };
-    choices.onkeydown = event => {
-      if (event.key === "Enter") {
+    function chooseRow(event: Event) {
+      const row = event.target;
+      if (row instanceof HTMLOptionElement && !row.disabled) {
         event.preventDefault();
-        if (choices.value) pick(choices.value);
+        pick(row.value);
       }
+    }
+    choices.onclick = chooseRow;
+    choices.onpointerup = event => {
+      // A touch scroll cancels the pointer. On a tap Chromium skips the
+      // option click, and closing before touchend clicks through the popup.
+      if (event.pointerType === "touch") choices.addEventListener("touchend", chooseRow, {once:true});
     };
-    choices.onclick = () => { if (choices.value) pick(choices.value); };
     popup.classList.add("rsi-schedule-zones");
     popup.replaceChildren(search,choices);
-    filter();
     search.focus();
   }
   function clock() {

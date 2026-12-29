@@ -2575,15 +2575,21 @@ Delivery and repeat selectors reserve room for their localized options,
 wrapping below the field label when the two cannot fit side by side.
 The time-zone picker reserves more room than the compact date and
 clock fields. It wraps below its label on narrow screens so the
-region and city stay legible together.
+region and city stay legible together. Search matches the IANA identifier
+or its city name, including spaces in place of underscores. Each open
+picker uses one option per zone. Filtering keeps the current zone selected
+while it matches and shows a disabled empty result when nothing matches.
+Down enters the matching choices. Enter confirms a match only after text
+composition finishes. Tapping empty space below the results keeps the
+draft unchanged. Closing the picker releases the list and query.
 The date picker opens on the staged day and marks today independently.
 Left and Right move one day. Up and Down move by a visible row.
 Within a month, focus moves between existing buttons. Month buttons
 keep the focused day or the last available day of the next month.
 Only choosing a day changes the field. Escape returns to the trigger.
-On touch, month navigation, days and weekday choices each occupy at least
-44 CSS pixels per axis. When seven dates cannot fit across, wrap them
-in four columns and show each weekday above its date.
+On touch, month navigation, days, weekday choices, clock and time-zone
+rows each occupy at least 44 CSS pixels per axis. When seven dates cannot
+fit across, wrap them in four columns and show each weekday above its date.
 Picker dialogs have the trigger's accessible name. Schedule menus, pickers
 and retention help follow their trigger where CSS anchor positioning is
 available. If neither side fits or anchors are unavailable, center them

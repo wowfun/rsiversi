@@ -12134,8 +12134,9 @@ button.rsi-history-notice { cursor: pointer; }
   place-self: safe center;
 }
 .rsi-schedule-editor .rsi-schedule-zones :is(input,select) { width: 100%; max-width: none; }
-.rsi-schedule-editor .rsi-schedule-zones select { height: auto; margin-top: 8px; }
+.rsi-schedule-editor .rsi-schedule-zones select { height: auto; padding: 0; margin-top: 8px; }
 .rsi-schedule-zones option { padding: 4px 8px; }
+.rsi-schedule-zones option:disabled { color: var(--rsi-text-muted); }
 .rsi-schedule-picker-content header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .rsi-schedule-clock { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
 .rsi-schedule-editor .rsi-schedule-clock select { padding: 0; min-width: 76px; text-align: center; }
@@ -12211,6 +12212,7 @@ button.rsi-history-notice { cursor: pointer; }
 }
 @media (pointer: coarse) {
   .rsi-schedules :is(.rsi-schedule-detail, .rsi-schedule-options, .rsi-schedule-editor) button { min-height: 44px; }
+  .rsi-schedule-editor .rsi-schedule-picker-content option { min-height: 44px; padding-block: 10px; }
   .rsi-schedule-destination button, .rsi-schedule-picker > button,
   .rsi-schedule-picker-content header button { min-width: 44px; }
   .rsi-rule-week { grid-template-columns: repeat(auto-fit, minmax(44px,1fr)); column-gap: 2px; }

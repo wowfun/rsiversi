@@ -1463,6 +1463,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.pickDate": "选择日期",
     "schedule.pickClock": "选择时间",
     "schedule.pickZone": "选择时区",
+    "schedule.findZone": "搜索英文城市名或 IANA 标识",
     "schedule.previousMonth": "上个月",
     "schedule.nextMonth": "下个月",
     "schedule.hour": "小时",

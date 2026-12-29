@@ -1468,6 +1468,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.pickDate": "Choose date",
     "schedule.pickClock": "Choose time",
     "schedule.pickZone": "Choose time zone",
+    "schedule.findZone": "Search by city or IANA ID",
     "schedule.previousMonth": "Previous month",
     "schedule.nextMonth": "Next month",
     "schedule.hour": "Hour",
