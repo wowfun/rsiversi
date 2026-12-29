@@ -240,9 +240,7 @@ impl Runtime {
         fiber.publish_snapshot(&data);
         drop(data);
         drop(state);
-        if let Some(spawn) = wake {
-            self.start_reconciliation_requests(spawn);
-        }
+        self.start_reconciliation_requests(wake);
         Ok(())
     }
 

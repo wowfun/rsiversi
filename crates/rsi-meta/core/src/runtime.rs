@@ -165,10 +165,9 @@ struct RuntimeState {
     local_providers: HashMap<LocalSlot, LocalSupplyEntry>,
     local_listeners: HashMap<LocalEventSlot, LocalEventListeners>,
     reconciliations: ReconciliationFrontier,
-    reconciliation_worker_running: bool,
 }
 
-use reconciliation_queue::{ReconciliationFrontier, ReconciliationTicket};
+use reconciliation_queue::{ReconciliationFrontier, ReconciliationTicket, SchedulerAction};
 
 impl RuntimeState {
     fn advance_revision(&mut self) {
@@ -505,7 +504,6 @@ impl Runtime {
                     local_providers: HashMap::new(),
                     local_listeners: HashMap::new(),
                     reconciliations: ReconciliationFrontier::default(),
-                    reconciliation_worker_running: false,
                 }),
                 terminal: std::sync::OnceLock::new(),
                 shutdown: SharedRun::default(),
@@ -636,7 +634,7 @@ impl Runtime {
         }
         let base_context = parent.scope.clone();
 
-        let (fiber, ticket, spawn) = {
+        let (fiber, ticket, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             self.ensure_admitting()?;
             let RuntimeState {
@@ -715,7 +713,7 @@ impl Runtime {
             fiber,
             armed: true,
         };
-        self.start_reconciliation_requests(spawn);
+        self.start_reconciliation_requests(action);
         self.yield_reconciliation_slot(ticket)
             .await
             .expect("an admitted apply settles before the worker retires");

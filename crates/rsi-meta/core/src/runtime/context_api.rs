@@ -652,7 +652,7 @@ impl FiberHandle {
                     .map_err(|error| {
                         super::diagnostics::bound_error(error, maximum_diagnostic_bytes)
                     })?;
-                let (retired, ticket, spawn) = {
+                let (retired, ticket, action) = {
                     let mut state = runtime.inner.state.lock().expect("runtime state poisoned");
                     let mut data = fiber.data.lock().expect("fiber state poisoned");
                     if fiber.disposal_started() {
@@ -681,11 +681,11 @@ impl FiberHandle {
                         data.state = FiberState::Pending(PendingReport::default());
                     }
                     fiber.publish_snapshot(&data);
-                    let (ticket, spawn) = state.queue_reconfiguration(fiber.id, &data);
-                    ((retired_desired, retired_attempts), ticket, spawn)
+                    let (ticket, action) = state.queue_reconfiguration(fiber.id, &data);
+                    ((retired_desired, retired_attempts), ticket, action)
                 };
                 drop(retired);
-                runtime.start_reconciliation_requests(spawn);
+                runtime.start_reconciliation_requests(action);
                 Ok(ticket
                     .await
                     .expect("an admitted replacement receives its transition result"))

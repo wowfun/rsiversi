@@ -173,7 +173,7 @@ impl Supplied {
         drop(data);
         state.advance_revision();
         let wake = if visibility == SupplyVisibility::Loading {
-            None
+            SchedulerAction::None
         } else {
             match self {
                 Self::Local(slot, _) => {
@@ -185,9 +185,7 @@ impl Supplied {
             }
         };
         drop(guard);
-        if let Some(spawn) = wake {
-            runtime.start_reconciliation_requests(spawn);
-        }
+        runtime.start_reconciliation_requests(wake);
         Ok(undo)
     }
 
@@ -468,7 +466,7 @@ impl Runtime {
         slot: &ServiceSlot,
         binding: &Arc<ProviderBinding>,
     ) -> std::result::Result<(), String> {
-        let (tickets, should_spawn) = {
+        let (tickets, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             let fiber = state.fibers.get(&owner.fiber);
             if let Some(fiber) = fiber {
@@ -500,13 +498,11 @@ impl Runtime {
                     Some(owner.fiber),
                 )
             } else {
-                (Vec::new(), false)
+                (Vec::new(), SchedulerAction::None)
             }
         };
-        if !tickets.is_empty() {
-            self.start_reconciliation_requests(should_spawn);
-            self.join_reconciliation_requests(tickets).await;
-        }
+        self.start_reconciliation_requests(action);
+        self.join_reconciliation_requests(tickets).await;
         binding.lease.close();
         binding.lease.wait_drained().await;
         let endpoint = binding

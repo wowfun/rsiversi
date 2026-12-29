@@ -145,7 +145,7 @@ impl Runtime {
         slot: LocalSlot,
         binding: &Arc<LocalBinding>,
     ) -> std::result::Result<(), String> {
-        let (tickets, should_spawn) = {
+        let (tickets, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             if let Some(fiber) = state.fibers.get(&owner.fiber) {
                 let mut data = fiber.data.lock().expect("fiber state poisoned");
@@ -176,13 +176,11 @@ impl Runtime {
                     Some(owner.fiber),
                 )
             } else {
-                (Vec::new(), false)
+                (Vec::new(), SchedulerAction::None)
             }
         };
-        if !tickets.is_empty() {
-            self.start_reconciliation_requests(should_spawn);
-            self.join_reconciliation_requests(tickets).await;
-        }
+        self.start_reconciliation_requests(action);
+        self.join_reconciliation_requests(tickets).await;
         Ok(())
     }
 }

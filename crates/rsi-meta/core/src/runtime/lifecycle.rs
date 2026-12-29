@@ -198,7 +198,7 @@ impl Runtime {
         if services.is_empty() && locals.is_empty() {
             return Vec::new();
         }
-        let (tickets, spawn) = {
+        let (tickets, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             let mut changed = Vec::new();
             let mut local_changed = Vec::new();
@@ -232,9 +232,7 @@ impl Runtime {
             }
             Self::request_withdrawals_locked(&mut state, &changed, &local_changed, except)
         };
-        if !tickets.is_empty() {
-            self.start_reconciliation_requests(spawn);
-        }
+        self.start_reconciliation_requests(action);
         tickets
     }
 

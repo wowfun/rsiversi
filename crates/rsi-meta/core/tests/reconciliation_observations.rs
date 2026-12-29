@@ -30,6 +30,7 @@ impl PluginFactory for Empty {
 #[tokio::test]
 async fn apply_and_replacement_share_admission_guards_and_consume_completed_tickets_without_locking()
  {
+    const COUNT: u64 = 16;
     let runtime = Runtime::default();
     let root = runtime.root();
     let prepared = runtime
@@ -69,6 +70,26 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
     assert_eq!(replacement, fresh.snapshot());
     assert!(fresh.dispose().await.is_clean());
     let (root_admission, child_admission) = apply_child(&runtime).await;
+    let batch = (0..COUNT)
+        .map(|_| {
+            let prepared = runtime
+                .prepare(resolver::resolved(Arc::new(Empty::default())), Value::Null)
+                .unwrap();
+            root.apply_prepared(prepared)
+        })
+        .collect::<Vec<_>>();
+    rsi_counters::snapshot(true);
+    let siblings = futures_util::future::try_join_all(batch).await.unwrap();
+    let batch_locks = rsi_counters::snapshot(true)[Category::Locking as usize];
+    assert!(
+        siblings
+            .iter()
+            .all(|fiber| fiber.snapshot().state == FiberState::Active)
+    );
+    assert!(
+        batch_locks < COUNT * fresh_locks,
+        "{COUNT} ready applications took {batch_locks} locks, one took {fresh_locks}"
+    );
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(runtime.resource_snapshot().fibers.current, 0);
     assert_eq!(runtime.resource_snapshot().scheduler_workers.current, 0);
@@ -82,7 +103,7 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         "replacement took {replacement_locks} locks"
     );
     assert!(
-        fresh_locks <= 11,
+        fresh_locks <= 10,
         "initial application took {fresh_locks} locks"
     );
 }

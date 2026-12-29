@@ -150,18 +150,22 @@ request for an active Fiber enters a separate one-entry rerun frontier and is
 promoted to the ready tail only when that exact transition finishes. Ready
 selection is FIFO, so a repeatedly requested Fiber cannot overtake work that
 was already waiting, and takes a ready Fiber directly instead of rescanning
-active IDs. The worker alone claims and polls transitions, including nested
-apply, withdrawal and disposal. A plugin can enqueue a prepared child and
+active IDs. The first request to an idle scheduler claims the FIFO head for the
+worker under its existing registry guard. That active claim owns the
+worker slot. The worker alone polls transitions and claims subsequent
+work, including nested apply, withdrawal and disposal. New requests
+wake it when they add runnable work. A rerun becomes runnable only
+when its current transition finishes. A plugin can enqueue a prepared child and
 await it without reentering another activation from its own poll. Dropping
 that waiter leaves the worker's claim intact. Claiming an intent fixes its
 waiters. Callers that arrive later wait for the rerun. Terminal disposal
 resolves both groups. Apply and withdrawal need only a
 completion signal. Reconfiguration receives the exact snapshot for its run.
 No caller holds a registry lock while waiting or takes one to consume a
-completed ticket. Under one registry guard, the worker completes its previous
-claim, admits ready work up to capacity, and decides whether it can retire.
-The worker releases the guard before polling transitions or delivering
-completion notifications.
+completed ticket. Under one registry guard, the worker settles transitions
+that finished in the same poll, admits ready work up to capacity, and
+decides whether it can retire. The worker releases the guard before
+polling transitions or delivering completion notifications.
 
 A transition yields its
 global scheduler slot before joining nested Fiber work, waiting for

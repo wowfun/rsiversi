@@ -7,6 +7,12 @@ use tokio::sync::oneshot;
 
 pub(super) type ReconciliationTicket = oneshot::Receiver<()>;
 
+pub(super) enum SchedulerAction {
+    None,
+    Wake,
+    Start { first: Arc<Fiber>, more: bool },
+}
+
 enum Waiter {
     Done(oneshot::Sender<()>),
     Snapshot(oneshot::Sender<FiberSnapshot>),
@@ -114,7 +120,7 @@ impl RuntimeState {
         &mut self,
         id: FiberId,
         data: &FiberData,
-    ) -> (oneshot::Receiver<FiberSnapshot>, bool) {
+    ) -> (oneshot::Receiver<FiberSnapshot>, SchedulerAction) {
         data.cancel_loading_activation();
         let (answer, reply) = oneshot::channel();
         self.reconciliations
@@ -123,8 +129,20 @@ impl RuntimeState {
         (reply, self.claim_scheduler())
     }
 
-    pub(super) fn claim_scheduler(&mut self) -> bool {
-        !std::mem::replace(&mut self.reconciliation_worker_running, true)
+    pub(super) fn claim_scheduler(&mut self) -> SchedulerAction {
+        let queue = &mut self.reconciliations;
+        if queue.ready.is_empty() {
+            // A rerun can only proceed when its current transition finishes.
+            return SchedulerAction::None;
+        }
+        // With no active claims the caller owns the first claim for a new worker.
+        match queue.take(1) {
+            Some(id) => SchedulerAction::Start {
+                first: Arc::clone(&self.fibers[&id]),
+                more: !queue.ready.is_empty(),
+            },
+            None => SchedulerAction::Wake,
+        }
     }
 }
 
@@ -214,7 +232,7 @@ impl Runtime {
     }
 
     pub(super) fn request_disposals(&self, fibers: &[Arc<Fiber>]) {
-        let spawn = {
+        let action = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             let mut queued = false;
             for fiber in fibers.iter().rev() {
@@ -231,7 +249,7 @@ impl Runtime {
             }
             state.claim_scheduler()
         };
-        self.start_reconciliation_requests(spawn);
+        self.start_reconciliation_requests(action);
     }
 
     /// Runs an operation without retaining the current transition slot, then
@@ -269,15 +287,15 @@ impl Runtime {
         services: impl IntoIterator<Item = &'a ServiceSlot>,
         locals: impl IntoIterator<Item = &'a LocalSlot>,
         except: Option<FiberId>,
-    ) -> Option<bool> {
+    ) -> SchedulerAction {
         let affected = Self::dependent_ids(state, services, locals, except);
         if affected.is_empty() {
-            return None;
+            return SchedulerAction::None;
         }
         for id in affected {
             state.reconciliations.enqueue(id);
         }
-        Some(state.claim_scheduler())
+        state.claim_scheduler()
     }
 
     fn dependent_ids<'a>(
@@ -307,74 +325,94 @@ impl Runtime {
         services: &[ServiceSlot],
         locals: &[LocalSlot],
         except: Option<FiberId>,
-    ) -> (Vec<ReconciliationTicket>, bool) {
+    ) -> (Vec<ReconciliationTicket>, SchedulerAction) {
         let ids = Self::dependent_ids(state, services, locals, except);
+        if ids.is_empty() {
+            return (Vec::new(), SchedulerAction::None);
+        }
         let mut tickets = Vec::with_capacity(ids.len());
         for id in ids {
             state.fibers[&id].cancel_loading_activation();
             tickets.push(state.reconciliations.barrier(id));
         }
-        let spawn = !tickets.is_empty() && state.claim_scheduler();
-        (tickets, spawn)
+        (tickets, state.claim_scheduler())
     }
 
-    pub(super) fn start_reconciliation_requests(&self, spawn: bool) {
-        if !spawn {
-            self.inner.scheduler_wakeup.notify_one();
-            return;
-        }
+    pub(super) fn start_reconciliation_requests(&self, action: SchedulerAction) {
+        let (first, more) = match action {
+            SchedulerAction::None => return,
+            SchedulerAction::Wake => return self.inner.scheduler_wakeup.notify_one(),
+            SchedulerAction::Start { first, more } => (first, more),
+        };
         let usage = self
             .inner
             .resources
             .scheduler_workers
             .try_reserve(1)
-            .expect("one scheduler-running flag owns the single worker reservation");
+            .expect("one initial claim owns the single worker reservation");
         let runtime = self.clone();
-        self.execution()
-            .spawn_detached(async move { runtime.run_reconciliation_worker(usage).await });
+        self.execution().spawn_detached(async move {
+            runtime.run_reconciliation_worker(usage, first, more).await;
+        });
     }
 
-    async fn run_reconciliation_worker(&self, mut worker_usage: ResourceReservation) {
+    async fn run_reconciliation_worker(
+        &self,
+        mut worker_usage: ResourceReservation,
+        first: Arc<Fiber>,
+        mut more: bool,
+    ) {
         let concurrency = self
             .inner
             .limits
             .execution
             .maximum_concurrent_reconciliations;
         let mut active = futures_util::stream::FuturesUnordered::new();
-        let mut finished: Option<Arc<Fiber>> = None;
+        active.push(self.run_scheduled_transition(first));
+        let mut finished = smallvec::SmallVec::<[Arc<Fiber>; 1]>::new();
+        let mut replies = smallvec::SmallVec::<[Completion; 1]>::new();
         loop {
+            if !std::mem::take(&mut more) {
+                tokio::select! {
+                    biased;
+                    () = std::future::poll_fn(|cx| {
+                        use std::task::Poll;
+                        while let Poll::Ready(Some(fiber)) = active.poll_next_unpin(cx) {
+                            finished.push(fiber);
+                        }
+                        if finished.is_empty() { Poll::Pending } else { Poll::Ready(()) }
+                    }) => {}
+                    () = self.inner.scheduler_wakeup.notified() => {}
+                }
+            }
             let active_limit = concurrency
                 .saturating_add(self.inner.paused_reconciliations.load(Ordering::Acquire))
                 .min(self.inner.limits.topology.maximum_fibers);
-            let (completion, idle) = {
+            let idle = {
                 let mut state = self.inner.state.lock().expect("runtime state poisoned");
-                let completion = finished
-                    .as_deref()
-                    .map(|fiber| state.finish_scheduled_intent(fiber));
+                for fiber in &finished {
+                    let reply = state.finish_scheduled_intent(fiber);
+                    if !reply.waiters.is_empty() {
+                        replies.push(reply);
+                    }
+                }
                 while let Some(id) = state.reconciliations.take(active_limit) {
                     active.push(self.run_scheduled_transition(Arc::clone(&state.fibers[&id])));
                 }
                 let idle = active.is_empty();
                 if idle {
-                    state.reconciliation_worker_running = false;
                     worker_usage.shrink_to(0);
                 }
-                (completion, idle)
+                idle
             };
-            if let Some(completion) = completion {
-                completion.deliver();
+            for reply in replies.drain(..) {
+                reply.deliver();
             }
-            drop(finished);
+            finished.clear();
             if idle {
                 self.inner.scheduler_idle.notify_waiters();
                 return;
             }
-
-            finished = tokio::select! {
-                biased;
-                fiber = active.next(), if !active.is_empty() => fiber,
-                () = self.inner.scheduler_wakeup.notified() => None,
-            };
         }
     }
 
@@ -403,7 +441,7 @@ impl Runtime {
             notified.as_mut().enable();
             let idle = {
                 let state = self.inner.state.lock().expect("runtime state poisoned");
-                !state.reconciliation_worker_running && state.reconciliations.is_idle()
+                state.reconciliations.is_idle()
             };
             if idle {
                 return;
@@ -647,12 +685,12 @@ mod tests {
         runtime: &Runtime,
         fiber: &FiberHandle,
     ) -> oneshot::Receiver<FiberSnapshot> {
-        let (reply, spawn) = {
+        let (reply, action) = {
             let mut state = runtime.inner.state.lock().unwrap();
             let data = fiber.fiber.data.lock().unwrap();
             state.queue_reconfiguration(fiber.id(), &data)
         };
-        runtime.start_reconciliation_requests(spawn);
+        runtime.start_reconciliation_requests(action);
         reply
     }
 
