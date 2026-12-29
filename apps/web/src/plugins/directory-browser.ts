@@ -189,8 +189,8 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   let selectedEntry: ListingEntry | null = null;
   let childListing: DirectoryListing | null = null;
   let homePath: string | null = null;
-  let listingUnsupported = false;
-  let manualTypedPath: string | null = null;
+  // Null indicates a browsing source. An empty path waits for manual entry.
+  let manualPath: string | null = null;
   let loading = false;
   let slowScan = false;
   let slowScanTimer: ReturnType<typeof setTimeout> | undefined;
@@ -208,7 +208,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   let releaseNative: (() => void) | undefined;
   let millerRow: HTMLDivElement | undefined;
   let loadingFloat: HTMLDivElement | undefined;
-  let truncatedEl: HTMLDivElement | undefined;
+  let notice: HTMLDivElement | undefined;
   let errorEl: HTMLDivElement | undefined;
   let pathInput: HTMLInputElement | undefined;
 
@@ -217,11 +217,9 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   const selectedLocation = (): WorkspaceLocation => picking?.location ?? (location.value === "ssh"
     ? { kind: "ssh", target: sshTarget.value }
     : { kind: "local" });
-  const currentTargetPath = () =>
-    selectedEntry?.path ??
-    parentListing?.path ??
-    manualTypedPath ??
-    (listingUnsupported && pathDraft?.trim() ? pathDraft.trim() : null);
+  const currentTargetPath = () => manualPath === null
+    ? selectedEntry?.path ?? parentListing?.path ?? null
+    : pathDraft?.trim() ?? manualPath;
   const currentTargetName = () => {
     if (selectedEntry) return selectedEntry.name;
     if (!parentListing) return "";
@@ -299,8 +297,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     };
     void scan.then(target => {
       if (seq !== requestSeq || !live()) return;
-      listingUnsupported = false;
-      manualTypedPath = null;
       if (path === undefined && homePath === null) homePath = target.path;
       if (!opts.closeEditor && path !== undefined) scanned = { directory: path, landed: target.path };
       let committed = false;
@@ -339,20 +335,13 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     }, reason => {
       if (seq !== requestSeq || !live()) return;
       finishLoading();
-      const isUnsupported =
-        reason instanceof MuxCallError &&
-        reason.kind === "domain" &&
-        (reason.message.includes("unsupported") ||
-          (reason.detail as { code?: string; kind?: string } | null)?.code === "unsupported" ||
-          (reason.detail as { code?: string; kind?: string } | null)?.kind === "unsupported");
-      if (isUnsupported) {
-        listingUnsupported = true;
-        if (path !== undefined && path.trim()) {
-          manualTypedPath = path.trim();
-          if (opts.closeEditor) pathDraft = null;
-        }
-        errorMessage = null;
-        render();
+      if (reason instanceof MuxCallError && reason.kind === "domain" &&
+        (reason.detail as {kind?: string} | null)?.kind === "unsupported") {
+        parentListing = childListing = null;
+        selectedEntry = null;
+        scope.classList.add("rsi-dir-manual");
+        if (notice) notice.textContent = t("workspace.manual");
+        setManualPath(opts.closeEditor ? path : undefined);
         return;
       }
       if (opts.announce) errorMessage = failureText(reason);
@@ -360,8 +349,22 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     });
   }
 
+  function setManualPath(path?: string) {
+    manualPath = path?.trim() ?? "";
+    if (path !== undefined) pathDraft = null;
+    errorMessage = null;
+    const label = doc.createElement("bdi");
+    label.textContent = manualPath || t("workspace.editPath");
+    editZoneBtn.title = label.textContent;
+    editZoneBtn.ariaDescription = manualPath || null;
+    editZoneBtn.replaceChildren(label, pencil);
+    render();
+    if (doc.activeElement === doc.body) editZoneBtn.focus();
+  }
+
   function navigate(path?: string) {
-    land(path, { closeEditor: true, announce: true });
+    if (manualPath !== null) setManualPath(path);
+    else land(path, { closeEditor: true, announce: true });
   }
 
   function selectEntry(entry: ListingEntry) {
@@ -412,7 +415,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     if (childListing === null) selectedEntry = null;
     render();
     if (refocusZone) editZoneBtn.focus();
-    if (parentListing === null && location.value === "local") navigate();
+    if (manualPath === null && !parentListing && location.value === "local") navigate();
   }
 
   function scheduleDraftPreview() {
@@ -509,7 +512,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     finishLoading();
     previewSuspended = false;
     if (!parentListing) {
-      pathDraft = manualTypedPath ?? "";
+      pathDraft = manualPath ?? "";
     } else {
       const base = selectedEntry?.path ?? parentListing.path;
       const sep = separatorOf(parentListing, homePath);
@@ -560,9 +563,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       editZoneBtn.disabled = inert || needsTarget();
       const crumbs = crumbSource
         ? displayCrumbs(crumbSource, homePath, t("workspace.home"))
-        : manualTypedPath
-          ? [{ name: manualTypedPath, path: manualTypedPath }]
-          : [];
+        : [];
       crumbs.forEach((crumb, index) => {
         let button = links.children[index]?.lastElementChild as HTMLButtonElement | undefined;
         if (button?.title !== crumb.path) {
@@ -588,9 +589,11 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
           finishLoading();
           previewSuspended = false;
           pathDraft = input.value;
-          renderPanesAndStatus();
+          if (manualPath === null) {
+            renderPanesAndStatus();
+            scheduleDraftPreview();
+          }
           renderFooter();
-          scheduleDraftPreview();
         };
         input.onkeydown = event => {
           if (event.key === "Enter" && !composing) {
@@ -638,13 +641,13 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   }
 
   function renderStatus() {
-    if (!loadingFloat || !truncatedEl || !errorEl) return;
+    if (!loadingFloat || !notice || !errorEl) return;
     loadingFloat.hidden = !(loading && slowScan);
     const truncated = Boolean(
       parentListing?.truncated || childListing?.truncated ||
       parentListing?.unrepresentable || childListing?.unrepresentable,
     );
-    truncatedEl.hidden = !truncated;
+    notice.hidden = manualPath === null && !truncated;
     errorEl.hidden = !errorMessage;
     errorEl.textContent = errorMessage ?? "";
   }
@@ -657,9 +660,8 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     showHiddenBtn.setAttribute("aria-pressed", String(showHidden));
     showHiddenBtn.classList.toggle("is-active", showHidden);
     showHiddenCheck.style.display = showHidden ? "" : "none";
-    const canOpenDraft = listingUnsupported && Boolean(pathDraft?.trim());
     cancelBtn.disabled = inert;
-    openBtn.disabled = !currentTargetPath() || loading || inert || (draftPending && !canOpenDraft);
+    openBtn.disabled = !currentTargetPath() || loading || inert || (draftPending && manualPath === null);
     location.disabled = inert;
     sshTarget.disabled = inert || sshTarget.options.length < 2;
   }
@@ -706,8 +708,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   };
   openBtn.onclick = () => {
     const targetPath = currentTargetPath();
-    const canOpenDraft = listingUnsupported && Boolean(pathDraft?.trim());
-    if (!targetPath || loading || picker.busy || (pathDraft !== null && !canOpenDraft)) return;
+    if (!targetPath || openBtn.disabled) return;
     void register(selectedLocation(), targetPath, live, sshTarget.selectedOptions[0]?.label);
   };
 
@@ -954,7 +955,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       host.append(content);
       millerRow = row;
       loadingFloat = loadEl;
-      truncatedEl = trunc;
+      notice = trunc;
       errorEl = err;
 
       if (location.value === "local") {
@@ -999,15 +1000,20 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     selectedEntry = null;
     childListing = null;
     homePath = null;
-    listingUnsupported = false;
-    manualTypedPath = null;
+    if (manualPath !== null) {
+      manualPath = null;
+      scope.classList.remove("rsi-dir-manual");
+      editZoneBtn.title = t("workspace.editPath");
+      editZoneBtn.ariaDescription = null;
+      editZoneBtn.replaceChildren(pencil);
+    }
     scanned = null;
     pathDraft = null;
     errorMessage = null;
     millerRow = undefined;
     loadingFloat = undefined;
     links.replaceChildren();
-    truncatedEl = undefined;
+    notice = undefined;
     errorEl = undefined;
     nativeSlotHost.replaceChildren();
   }

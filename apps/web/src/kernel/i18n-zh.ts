@@ -285,7 +285,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "workspace.noSshTargets": "没有可用的 SSH 目标。请联系主机管理员连接目标并允许此设备访问。",
     "workspace.pickNative": "选择文件夹…",
     "workspace.partial": "文件夹过多，仅显示开头部分。",
-    "workspace.manual": "无法浏览目录，请点击路径栏手动输入。",
+    "workspace.manual": "此主机无法列出文件夹。请在上方输入完整路径。",
     "workspace.actions": "工作区“{name}”的操作",
     "workspace.edit": "编辑工作区…",
     "workspace.editTitle": "编辑工作区",

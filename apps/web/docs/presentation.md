@@ -1949,6 +1949,13 @@ and groups `Cancel` and `Open` together on the right even when the footer wraps.
 `Open` confirms the selected folder or the
 current listed directory and remains disabled while editing a path draft or
 while a listing or adoption is in flight.
+If the directory service reports `unsupported`, the dialog offers manual
+entry through one labeled button in the path bar. The compact dialog
+explains how to enter the full path and hides
+listing controls. Enter accepts the path locally, Escape discards the edit,
+and Open uses the current nonempty entry. None of these actions reissues a
+list request. Changing source restores the new source’s browsing controls.
+Other errors remain visible and do not switch the picker to manual entry.
 
 New folder opens a compact nested dialog naming the target folder's leaf name
 with a single rounded folder-name input. A successful

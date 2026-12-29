@@ -291,7 +291,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "workspace.noSshTargets": "No SSH targets available. Ask the Host operator to connect a target and grant this device access.",
     "workspace.pickNative": "Choose folder…",
     "workspace.partial": "Too many folders to list; only the beginning is shown.",
-    "workspace.manual": "Directory browsing is unavailable. Edit the path manually.",
+    "workspace.manual": "This host can’t list folders. Enter the full folder path above.",
     "workspace.actions": "Actions for {name}",
     "workspace.edit": "Edit workspace…",
     "workspace.editTitle": "Edit workspace",

@@ -10964,6 +10964,27 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   text-overflow: ellipsis;
   color: var(--rsi-text);
 }
+.rsi-workspace-picker:has(.rsi-dir-manual) {
+  height: fit-content;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+.rsi-dir-manual :is(.rsi-directory-browser, .rsi-dir-content) { flex: none; }
+.rsi-dir-manual :is(.rsi-dir-miller-row, .rsi-dir-new-folder, .rsi-dir-show-hidden, .rsi-directory-trail) { display: none; }
+.rsi-dir-manual .rsi-dir-status { padding: 0; }
+.rsi-dir-manual .rsi-dir-edit-zone {
+  gap: 8px;
+  flex-basis: 0;
+  padding-inline: 6px;
+  justify-content: space-between;
+  color: var(--rsi-text-muted);
+  font-size: 13px;
+}
+.rsi-dir-manual .rsi-dir-edit-zone bdi {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .rsi-dir-crumb-bar {
   display: flex;
   align-items: center;

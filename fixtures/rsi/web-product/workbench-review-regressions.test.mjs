@@ -2716,7 +2716,8 @@ const mockMux = {
       return {requested_parent:parent,parent,name,path:parent+"/"+name};
     }
     if (path.endsWith("/directory-picker/list/2/read")) {
-      if (req.location.kind === "local" && !bridge.isDesktop) throw new MuxCallError("domain", "unsupported");
+      if (window.__E2E__.directoryFailure) throw new MuxCallError("domain", "unsupported name", {kind:"io",message:"unsupported name"});
+      if (req.location.kind === "local" && !bridge.isDesktop) throw new MuxCallError("domain", "unsupported", {kind:"unsupported"});
       if (req.request.path === "/pending") {
         window.__E2E__.browseSignal = signal;
         await new Promise(resolve => { window.__E2E__.finishBrowse = resolve; });
@@ -3423,6 +3424,7 @@ Object.assign(window.__E2E__, {
     await checkNativePicker(context, serverOrigin, locale);
     await checkDirectorySources(context, serverOrigin, locale);
     await checkDirectoryColumns(context, serverOrigin, locale);
+    await checkDirectoryManual(context, serverOrigin, locale);
     await checkDirectoryLoading(context, serverOrigin, locale);
     await checkDirectoryRouter(context, serverOrigin, locale);
     await checkScheduleDelivery(context, serverOrigin, locale);
@@ -9703,6 +9705,56 @@ async function checkDirectorySources(context,origin,locale) {
     const after=await page.evaluate(()=>window.__E2E__.sources.map(({name,ctx})=>[name,ctx.isActionValid()]));
     console.log("folder requests",JSON.stringify([await reads(),after]));
     assert.deepEqual(after,[["web",false],["dialog",false],["dialog",false],["web",false]]);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkDirectoryManual(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1280, height:900});
+    await openWorkbench(page, origin);
+    const opener = page.locator('[data-action="add-workspace"]:visible').first();
+    const picker = page.locator("dialog.rsi-workspace-picker[open]");
+    const edit = picker.locator(".rsi-dir-edit-zone");
+    const input = picker.locator(".rsi-dir-path-input");
+    const open = picker.locator(".rsi-dir-footer-action.rsi-btn-primary");
+    await opener.click();
+    await edit.click();
+    await input.fill("/previous");
+    await input.press("Enter");
+    await edit.click();
+    await input.fill("/replacement");
+    await open.click();
+    await picker.waitFor({state:"detached"});
+    const [paths, reads] = await page.evaluate(() => {
+      const {rpcLog} = window.__E2E__;
+      return [rpcLog.filter(r => r.path.includes("/workspace/register/")).map(r => r.req.path),
+        rpcLog.filter(r => r.path.includes("/directory-picker/list/")).length];
+    });
+    assert.deepEqual(paths, ["/replacement"]);
+    assert.equal(reads, 1, "manual entry uses no further directory reads");
+
+    await opener.click();
+    await picker.getByRole("status").filter({hasText:locale === "en" ? /path/ : /路径/}).waitFor();
+    assert(await picker.locator(".rsi-dir-new-folder").isHidden());
+    assert(await picker.locator(".rsi-dir-show-hidden").isHidden());
+    await edit.focus();
+    if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"directory-manual-"+locale+".png")});
+    await edit.press("Enter");
+    await input.fill("/draft");
+    await input.press("Escape");
+    assert(await open.isDisabled());
+    assert(await edit.evaluate(el => el === document.activeElement));
+    await picker.locator(".rsi-dir-location-select").selectOption("ssh");
+    assert(await picker.locator(".rsi-dir-show-hidden").isVisible());
+    await page.keyboard.press("Escape");
+    await picker.waitFor({state:"detached"});
+
+    await page.evaluate(() => { window.__E2E__.directoryFailure = true; });
+    await opener.click();
+    await picker.getByRole("alert").filter({hasText:"unsupported name"}).waitFor();
   } finally {
     await page.close();
   }
