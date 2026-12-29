@@ -488,12 +488,22 @@ async fn assert_effect_views(provider_context: &rsi_meta::Context) {
     let page = provider_context
         .inspect(InspectionRequest::default())
         .unwrap();
-    let open = page.fibers[0]
-        .effects
-        .items
-        .iter()
-        .find(|effect| effect.open)
+    let effects = &page.fibers[0].effects;
+    assert_eq!(effects.total, 2);
+    let [setup, open] = effects.items.as_slice() else {
+        panic!("expected the activation and the explicit transaction");
+    };
+    assert!(!setup.open);
+    assert!(open.open);
+    assert!(setup.id < open.id);
+    let prefix = provider_context
+        .inspect(InspectionRequest {
+            maximum_items: 1,
+            ..InspectionRequest::default()
+        })
         .unwrap();
+    assert_eq!(prefix.fibers[0].effects.total, effects.total);
+    assert_eq!(prefix.fibers[0].effects.items, std::slice::from_ref(setup));
     assert_eq!(open.queued_entries, 1);
     assert_eq!(open.cleanup, rsi_meta::InspectedCleanupState::Unclaimed);
     assert_eq!(open.cleanup_failures, None);
@@ -502,16 +512,15 @@ async fn assert_effect_views(provider_context: &rsi_meta::Context) {
     let page = provider_context
         .inspect(InspectionRequest::default())
         .unwrap();
-    assert!(
-        !page.fibers[0]
-            .effects
-            .items
-            .iter()
-            .find(|effect| effect.id == id)
-            .unwrap()
-            .open
-    );
+    let committed = &page.fibers[0].effects.items[1];
+    assert_eq!(committed.id, id);
+    assert!(!committed.open);
     assert!(effect.dispose().await.is_clean());
+    let page = provider_context
+        .inspect(InspectionRequest::default())
+        .unwrap();
+    assert_eq!(page.fibers[0].effects.total, 1);
+    assert_eq!(page.fibers[0].effects.items, std::slice::from_ref(setup));
 }
 
 #[tokio::test]

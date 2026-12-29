@@ -1,7 +1,7 @@
 use super::ownership::{RegistrationEffect, RegistrationRemoval, RemovalAction};
 use super::{
-    ChildPosition, CleanupReport, Context, EffectRecord, FiberState, GenerationEffects, MetaError,
-    Owner, RegistrationOwnership, Result, Runtime, RuntimeIdentity,
+    ChildPosition, CleanupReport, Context, GenerationEffects, MetaError, Owner,
+    RegistrationOwnership, Result, Runtime, RuntimeIdentity,
 };
 use std::borrow::Cow;
 use std::fmt;
@@ -15,7 +15,7 @@ pub struct RegistrationContext {
     identity: RuntimeIdentity,
     owner: Owner,
     generation: Weak<GenerationEffects>,
-    setup: Weak<EffectRecord>,
+    owns_setup: bool,
 }
 
 /// Immutable registration identity and position; it grants no mutation authority.
@@ -68,24 +68,24 @@ impl Context {
         let owner = self.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot own a registration".into())
         })?;
-        let (generation, setup) = if let Some(setup) = &self.setup_effect {
+        let generation = if let Some(setup) = &self.setup_effect {
             rsi_counters::observe!(Verification);
             let generation = setup.generation.upgrade().ok_or_else(|| owner.stale())?;
             if generation.retiring.load(Ordering::Acquire) {
                 return Err(owner.stale());
             }
-            (setup.generation.clone(), Arc::downgrade(setup))
+            setup.generation.clone()
         } else {
             let fiber = self.runtime.owner_fiber(owner)?;
             let data = owner.live_on(&fiber)?;
             let active = data.active.as_ref().expect("live Fiber has a generation");
-            (Arc::downgrade(&active.effect_owner), Weak::new())
+            Arc::downgrade(&active.effect_owner)
         };
         Ok(RegistrationContext {
             identity: self.runtime_identity(),
             owner,
             generation,
-            setup,
+            owns_setup: self.setup_effect.is_some(),
         })
     }
 }
@@ -143,11 +143,8 @@ impl RegistrationContext {
                 .as_ref()
                 .expect("live Fiber occupies a position")
                 .position();
-            let published = data.state == FiberState::Active;
             let active = data.active.as_mut().expect("live Fiber has a generation");
-            let effect = if let Some(setup) = self.setup.upgrade().filter(|setup| setup.is_open()) {
-                RegistrationEffect::Setup(setup.defer_owned(&runtime, cleanup)?)
-            } else if published {
+            let effect = if active.published {
                 let effect = runtime.install_single_effect(
                     owner,
                     active,
@@ -156,7 +153,12 @@ impl RegistrationContext {
                 )?;
                 RegistrationEffect::registry_dynamic(&runtime, effect.record)
             } else {
-                return Err(owner.stale());
+                let setup = active
+                    .setup_effect
+                    .as_ref()
+                    .filter(|record| self.owns_setup && record.is_open())
+                    .ok_or_else(|| owner.stale())?;
+                RegistrationEffect::Setup(setup.defer_owned(&runtime, cleanup)?)
             };
             (position, effect)
         };

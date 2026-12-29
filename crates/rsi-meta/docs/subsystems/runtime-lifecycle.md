@@ -218,8 +218,10 @@ these Runtime labels under the diagnostic byte limit, including the
 truncation marker.
 
 Every activation attempt begins with an `EffectTxn` record already installed
-in the Fiber's cleanup ownership. Plugin code never runs in the gap before the
-wrapper exists. `defer` appends a bounded exact undo. Explicit effect
+directly on its generation. This oldest transaction precedes any explicit
+transactions in inspection and runs last during rollback and retirement.
+Only effects installed while Active need a table keyed by transaction ID.
+`defer` appends a bounded exact undo. Explicit effect
 disposal and Fiber retirement claim the same idempotent record. Cleanup runs last-in,
 first-out. Local contribution and listener entries retain the removal itself. A
 synchronous removal returns its recorded result directly. Cleanup joins an
@@ -238,7 +240,7 @@ cleanup on an Active owner installs a committed record in one operation.
 Failure to reserve either the wrapper or its entry releases both charges
 before returning and leaves no empty transaction for a driver to abort.
 Explicit setup transactions remain open across caller work.
-Generation retirement takes the effect table and fences any still-open
+Generation retirement takes both the root and table and fences any still-open
 setup before releasing the owner. Its driver drains closed records directly,
 retains their reports in the retirement result and joins any explicit or
 abort driver already running. An independent disposer starts a closed record's

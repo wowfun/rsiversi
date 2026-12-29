@@ -331,8 +331,9 @@ fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> Inspe
     let effects = active
         .map(|active| {
             active
-                .effects
-                .values()
+                .setup_effect
+                .iter()
+                .chain(active.transactions.values())
                 .take(maximum)
                 .cloned()
                 .collect::<Vec<_>>()
@@ -356,7 +357,9 @@ fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> Inspe
         dependencies,
         supplies,
         effects: InspectedCollection {
-            total: active.map_or(0, |active| active.effects.len()),
+            total: active.map_or(0, |active| {
+                active.transactions.len() + usize::from(active.setup_effect.is_some())
+            }),
             items: Vec::new(),
         },
         retained_effect_entries: active.map_or(0, |active| {

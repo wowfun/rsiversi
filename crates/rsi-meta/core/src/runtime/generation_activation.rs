@@ -44,7 +44,8 @@ impl Runtime {
             local_bindings,
             activation_cancellation: activation_cancellation.clone(),
             retirement: None,
-            effects: BTreeMap::new(),
+            setup_effect: None,
+            transactions: BTreeMap::new(),
             effect_owner: Arc::new(GenerationEffects::new(self, fiber)),
             services: BTreeMap::new(),
             local_services: BTreeMap::new(),
@@ -122,16 +123,12 @@ impl Runtime {
             issuer,
             bindings,
             local_bindings,
-            transaction: mut activation_transaction,
+            transaction: activation_transaction,
         } = loading?;
         let owner = Owner {
             fiber: fiber.id,
             generation,
         };
-        // This oldest record belongs to the complete generation, not to the
-        // activation stack frame. If plugin code unwinds, outer generation
-        // rollback must dispose children and later effects before this root.
-        activation_transaction.defer_drop_to_generation_rollback();
         let mut context = fiber.context(generation);
         context.install_activation_lineage(fiber.id, activation_lineage);
         context.setup_effect = Some(activation_transaction.setup_record());

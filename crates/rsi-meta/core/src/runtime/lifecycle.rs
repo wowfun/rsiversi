@@ -56,14 +56,16 @@ impl Runtime {
                 lease: Arc::clone(&active.lease),
                 children: std::mem::take(&mut active.children),
                 retired_owned_report: std::mem::take(&mut active.retired_owned_report),
-                effects: {
-                    let effects = std::mem::take(&mut active.effects);
-                    for effect in effects.values() {
-                        effect.claim_setup();
-                    }
-                    effects
-                },
+                setup_effect: active.setup_effect.take(),
+                transactions: std::mem::take(&mut active.transactions),
             };
+            for effect in claimed
+                .setup_effect
+                .iter()
+                .chain(claimed.transactions.values())
+            {
+                effect.claim_setup();
+            }
             active.cleanup_phase = Some(CleanupPhase::Withdrawing);
             data.state = FiberState::Unloading;
             fiber.publish_snapshot(&data);
@@ -114,7 +116,8 @@ impl Runtime {
             lease,
             children,
             retired_owned_report: mut report,
-            effects,
+            mut setup_effect,
+            mut transactions,
         } = claimed;
         async move {
             let maximum_entries = self.inner.limits.payloads.maximum_diagnostic_entries;
@@ -163,7 +166,11 @@ impl Runtime {
                     }
                 }
                 fiber.set_cleanup_phase(CleanupPhase::RunningEffects);
-                for effect in effects.into_values().rev() {
+                while let Some(effect) = transactions
+                    .pop_last()
+                    .map(|(_, effect)| effect)
+                    .or_else(|| setup_effect.take())
+                {
                     report.extend_bounded(
                         effect.retire(self).await,
                         maximum_entries,

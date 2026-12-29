@@ -228,7 +228,8 @@ struct GenerationData {
     local_bindings: LocalBindings,
     activation_cancellation: CancellationToken,
     retirement: Option<CancellationToken>,
-    effects: BTreeMap<u64, Arc<EffectRecord>>,
+    setup_effect: Option<Arc<EffectRecord>>,
+    transactions: BTreeMap<u64, Arc<EffectRecord>>,
     effect_owner: Arc<GenerationEffects>,
     services: BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
     local_services: BTreeMap<LocalSlot, Arc<LocalBinding>>,
@@ -249,7 +250,8 @@ struct ClaimedCleanup {
     lease: Arc<AdmissionLease>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
-    effects: BTreeMap<u64, Arc<EffectRecord>>,
+    setup_effect: Option<Arc<EffectRecord>>,
+    transactions: BTreeMap<u64, Arc<EffectRecord>>,
 }
 
 struct PendingApplyOwnership {

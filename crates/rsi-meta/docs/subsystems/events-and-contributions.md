@@ -33,8 +33,10 @@ that cleanup even when no caller waits for its report. For a listener the
 registry guard serializes publication and removal. For other Local
 registrations the publication guard owns the exact undo. Activation Contexts
 issue narrow registration credentials through their generation's effect
-owner. That same owner closes registration under the Fiber guard at
-retirement. Installation still checks the live generation under that guard.
+owner. Only a credential from a setup Context can append to its open
+transaction while Loading. Installation selects that transaction or a
+new Active effect under the live Fiber guard. The effect owner closes
+registration under the same guard at retirement.
 The winner closes admission and releases the guard before destroying
 handlers or running user code. A once claim succeeds only if it withdrew
 the listener. This includes the interval between generation withdrawal and

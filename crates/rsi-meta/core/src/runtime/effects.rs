@@ -281,7 +281,7 @@ impl EffectRecord {
         state.queued = 1;
         self.open = AtomicBool::new(false);
         let record = Arc::new(self);
-        active.effects.insert(record.id, Arc::clone(&record));
+        active.transactions.insert(record.id, Arc::clone(&record));
         record
     }
 
@@ -304,7 +304,7 @@ impl EffectRecord {
             if state.queued == 0 {
                 // A captured Context can outlive this passive activation.
                 state.transaction_reservation.take();
-                generation.effects.remove(&self.id);
+                generation.setup_effect = None;
             }
         }
         false
@@ -555,15 +555,6 @@ impl EffectTxn {
         Arc::clone(&self.record)
     }
 
-    /// Transfers an unexpected-drop cleanup claim to generation rollback.
-    ///
-    /// Activation uses this before any plugin code can run. Stack unwinding
-    /// then closes the setup window but cannot start this oldest record ahead
-    /// of later generation-owned children or effects.
-    pub(super) fn defer_drop_to_generation_rollback(&mut self) {
-        self.autoabort_on_drop = false;
-    }
-
     pub(super) fn close_for_runtime_rollback(mut self) {
         self.record.close(None);
         self.armed = false;
@@ -680,12 +671,18 @@ impl Runtime {
         active: &mut GenerationData,
     ) -> Result<EffectTxn> {
         let record = Arc::new(self.prepare_effect(owner, label, active)?);
-        active.effects.insert(record.id, Arc::clone(&record));
+        if active.published {
+            active.transactions.insert(record.id, Arc::clone(&record));
+        } else {
+            // This oldest record belongs to generation rollback even if
+            // activation unwinds. Children and later effects must retire first.
+            active.setup_effect = Some(Arc::clone(&record));
+        }
         Ok(EffectTxn {
             runtime: self.clone(),
             record,
             armed: true,
-            autoabort_on_drop: true,
+            autoabort_on_drop: active.published,
         })
     }
 
@@ -769,7 +766,7 @@ impl Runtime {
         if !data
             .active
             .as_ref()
-            .is_some_and(|active| active.effects.contains_key(&record.id))
+            .is_some_and(|active| active.transactions.contains_key(&record.id))
             || !record.run.try_start()
         {
             return false;
@@ -791,7 +788,7 @@ impl Runtime {
         let Some(active) = data.active.as_mut() else {
             return;
         };
-        if active.effects.remove(&id).is_some() && !report.is_clean() {
+        if active.transactions.remove(&id).is_some() && !report.is_clean() {
             active.retired_owned_report.extend_bounded(
                 report.clone(),
                 self.inner.limits.payloads.maximum_diagnostic_entries,
