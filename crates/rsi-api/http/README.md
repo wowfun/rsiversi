@@ -1,9 +1,12 @@
 # rsi-api-http
 
 A resident application route can replace its process after disconnection.
-Each incoming request selects one process generation. Replacement retires
-that generation's requests, sockets and resources and forwards subsequent
-requests to the new generation.
+HTTP/1.1 and HTTP/2 apply the listener's authority checks before consulting
+application routes. Native versioned API paths bypass application selection.
+For other requests the listener selects the process generation once and
+uses that selection for ordinary responses and upgrades. Replacement retires
+that generation's requests, sockets and resources. Subsequent requests use
+the new generation.
 
 Application assets include WOFF, WOFF2 and TrueType fonts with their fixed MIME
 types. Their URL authority and retained-byte limits are unchanged.

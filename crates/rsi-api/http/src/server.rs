@@ -381,43 +381,38 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
         crate::bounded_io::WriteBound::new(socket, state.execution.clone()),
         activity.clone(),
     );
-    let requests = activity.clone();
-    let upgraded: Arc<rsi_counters::Mutex<Option<PendingUpgrade>>> =
-        Arc::new(rsi_counters::Mutex::new(None));
-    let pending = upgraded.clone();
-    let owner = state.clone();
-    let service = service_fn(move |request| {
-        let state = state.clone();
-        let pending = pending.clone();
-        let delivery = requests.start();
+    let upgraded = rsi_counters::Mutex::new(None);
+    let service = service_fn(|request| {
+        let state = &state;
+        let pending = &upgraded;
+        let delivery = activity.start();
         async move {
             let response = if let Some(delivery) = delivery {
-                let application_route = state
-                    .upstream
-                    .as_ref()
-                    .is_some_and(|u| u.current().owns(request.uri().path()));
-                let mut response = if !application_route && crate::mux_stream::is_mux_path(&request)
-                {
-                    match crate::mux_stream::prepare_h1(&state, request, &delivery).await {
-                        Ok((response, socket)) => {
-                            *(pending.lock()).expect("upgrade slot poisoned") =
-                                Some(PendingUpgrade::Mux(socket));
-                            state.decorate(response, http::Version::HTTP_11)
-                        }
-                        Err(error) => state.decorate(failure(error), http::Version::HTTP_11),
+                let result = match state.select_application(&request) {
+                    Err(error) => Err(error),
+                    Ok(Some(app)) => app.forward(state, request, &delivery, peer).await,
+                    Ok(None) if crate::mux_stream::is_mux_path(&request) => {
+                        crate::mux_stream::prepare_h1(state, request, &delivery)
+                            .await
+                            .map(|(response, socket)| {
+                                *pending.lock().expect("upgrade slot poisoned") =
+                                    Some(Box::new(PendingUpgrade::Mux(socket)));
+                                response
+                            })
                     }
-                } else if !application_route && crate::browser_stream::is_upgrade(&request) {
-                    match crate::browser_stream::prepare(&state, request, &delivery).await {
-                        Ok((response, socket)) => {
-                            *(pending.lock()).expect("upgrade slot poisoned") =
-                                Some(PendingUpgrade::BrowserStream(socket));
-                            state.decorate(response, http::Version::HTTP_11)
-                        }
-                        Err(error) => state.decorate(failure(error), http::Version::HTTP_11),
+                    Ok(None) if crate::browser_stream::is_upgrade(&request) => {
+                        crate::browser_stream::prepare(state, request, &delivery)
+                            .await
+                            .map(|(response, socket)| {
+                                *pending.lock().expect("upgrade slot poisoned") =
+                                    Some(Box::new(PendingUpgrade::BrowserStream(socket)));
+                                response
+                            })
                     }
-                } else {
-                    state.response(request, &delivery, peer).await
+                    Ok(None) => state.handle_native(request, &delivery).await,
                 };
+                let mut response =
+                    state.decorate(result.unwrap_or_else(failure), http::Version::HTTP_11);
                 if response.status() == StatusCode::SWITCHING_PROTOCOLS {
                     delivery.upgraded();
                     response
@@ -462,11 +457,11 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
             () = activity.expired() => {},
         }
     }
-    let pending = upgraded.lock().expect("upgrade slot poisoned").take();
-    match pending {
-        Some(PendingUpgrade::BrowserStream(pending)) => pending.run(owner, stop).await,
-        Some(PendingUpgrade::Mux(pending)) => pending.run(owner, stop).await,
-        None => {}
+    if let Some(pending) = upgraded.into_inner().expect("upgrade slot poisoned") {
+        match *pending {
+            PendingUpgrade::BrowserStream(pending) => pending.run(state, stop).await,
+            PendingUpgrade::Mux(pending) => pending.run(state, stop).await,
+        }
     }
 }
 
@@ -484,37 +479,34 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         activity.clone(),
     );
     let tasks = crate::h2_tasks::Tasks::new(state.execution.clone());
-    let requests = activity.clone();
-    let stop_for_streams = stop.clone();
-    let service = service_fn(move |request: Request<Incoming>| {
+    let service = service_fn(|request: Request<Incoming>| {
         let state = state.clone();
-        let stop_stream = stop_for_streams.clone();
-        let delivery = requests.start();
+        let mux = crate::mux_stream::is_mux_path(&request).then(|| stop.clone());
+        let delivery = activity.start();
         async move {
             let response = if let Some(delivery) = delivery {
-                let application_route = state
-                    .upstream
-                    .as_ref()
-                    .is_some_and(|u| u.current().owns(request.uri().path()));
-                if !application_route && crate::mux_stream::is_mux_path(&request) {
-                    match crate::mux_stream::prepare_h2(
-                        &state,
-                        request,
-                        delivery.clone(),
-                        stop_stream,
-                    )
-                    .await
-                    {
-                        Ok(response) => state.decorate(response, http::Version::HTTP_2),
-                        Err(error) => {
-                            let response = state.decorate(failure(error), http::Version::HTTP_2);
-                            delivery.response(response)
+                let result = match (state.select_application(&request), mux) {
+                    (Err(error), _) => Err(error),
+                    (Ok(Some(app)), _) => app.forward(&state, request, &delivery, Some(peer)).await,
+                    (Ok(None), Some(stop_stream)) => {
+                        match crate::mux_stream::prepare_h2(
+                            &state,
+                            request,
+                            delivery.clone(),
+                            stop_stream,
+                        )
+                        .await
+                        {
+                            Ok(response) => {
+                                return Ok(state.decorate(response, http::Version::HTTP_2));
+                            }
+                            Err(error) => Err(error),
                         }
                     }
-                } else {
-                    let response = state.response(request, &delivery, Some(peer)).await;
-                    delivery.response(response)
-                }
+                    (Ok(None), None) => state.handle_native(request, &delivery).await,
+                };
+                delivery
+                    .response(state.decorate(result.unwrap_or_else(failure), http::Version::HTTP_2))
             } else {
                 state.decorate(failure(ApiError::Capacity), http::Version::HTTP_2)
             };
@@ -548,18 +540,15 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 }
 
 impl State {
-    async fn response(
+    fn select_application(
         &self,
-        request: Request<Incoming>,
-        connection: &Delivery,
-        peer: Option<SocketAddr>,
-    ) -> Response<Body> {
-        let version = request.version();
-        let response = match self.handle(request, connection, peer).await {
-            Ok(response) => response,
-            Err(error) => failure(error),
-        };
-        self.decorate(response, version)
+        request: &Request<Incoming>,
+    ) -> Result<Option<Arc<crate::ApplicationUpstream>>> {
+        self.access.fence(request)?;
+        Ok(self
+            .upstream
+            .as_ref()
+            .and_then(|routes| routes.select(request.uri().path())))
     }
 
     fn decorate(&self, mut response: Response<Body>, version: http::Version) -> Response<Body> {
@@ -594,20 +583,13 @@ impl State {
         response
     }
 
-    async fn handle(
+    async fn handle_native(
         &self,
         request: Request<Incoming>,
         connection: &Delivery,
-        peer: Option<SocketAddr>,
     ) -> Result<Response<Body>> {
-        self.access.fence(&request)?;
         if request.uri().path() == "/api/v2/session-file" {
             return crate::streaming_download::handle(self, request, connection).await;
-        }
-        if let Some(upstream) = self.upstream.as_ref().map(|routes| routes.current())
-            && upstream.owns(request.uri().path())
-        {
-            return upstream.forward(self, request, connection, peer).await;
         }
         if request.method() == http::Method::GET
             && let Some(assets) = &self.assets

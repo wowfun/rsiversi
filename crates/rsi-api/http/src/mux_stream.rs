@@ -82,7 +82,6 @@ pub(crate) async fn prepare_h1(
     mut request: Request<Incoming>,
     delivery: &Delivery,
 ) -> Result<(Response<Body>, PendingMux)> {
-    state.access.fence(&request)?;
     if request.version() != Version::HTTP_11
         || request.method() != Method::GET
         || request.uri().query().is_some()
@@ -156,7 +155,6 @@ pub(crate) async fn prepare_h2(
     delivery: Arc<Delivery>,
     stop: CancellationToken,
 ) -> Result<Response<Body>> {
-    state.access.fence(&request)?;
     let is_ws_connect = request.version() == Version::HTTP_2
         && request.method() == Method::CONNECT
         && request

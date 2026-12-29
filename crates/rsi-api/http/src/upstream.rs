@@ -330,7 +330,20 @@ impl ApplicationRoutes {
         Self(rsi_counters::Mutex::new(process))
     }
 
-    pub(crate) fn current(&self) -> Arc<ApplicationUpstream> {
+    pub(super) fn select(&self, path: &str) -> Option<Arc<ApplicationUpstream>> {
+        if let Some(version) = path.strip_prefix("/api/v")
+            && version
+                .split('/')
+                .next()
+                .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        let process = self.current();
+        process.owns(path).then_some(process)
+    }
+
+    fn current(&self) -> Arc<ApplicationUpstream> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -744,15 +757,7 @@ impl ApplicationUpstream {
         }
         Ok(())
     }
-    pub(super) fn owns(&self, path: &str) -> bool {
-        if let Some(version) = path.strip_prefix("/api/v")
-            && version
-                .split('/')
-                .next()
-                .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return false;
-        }
+    fn owns(&self, path: &str) -> bool {
         let published = self.endpoint.borrow();
         let prefixes = published.as_ref().map_or(&self.prefixes, |(_, p)| p);
         if prefixes.iter().any(|p| {
@@ -1406,10 +1411,14 @@ mod request_resource_tests {
             .unwrap(),
         );
         assert!(in_proc.published());
-        assert!(in_proc.owns("/api/session/list"));
-        assert!(in_proc.owns("/document/"));
-        assert!(!in_proc.owns("/api/v2/browser-bootstrap"));
         let routes = ApplicationRoutes::new(in_proc.clone());
+        assert!(Arc::ptr_eq(
+            &routes.select("/api/session/list").unwrap(),
+            &in_proc
+        ));
+        assert!(Arc::ptr_eq(&routes.select("/document/").unwrap(), &in_proc));
+        assert!(routes.select("/api/v2/browser-bootstrap").is_none());
+        assert!(routes.select("/api/v12").is_none());
         let cb = in_proc.open_callback(&device).unwrap();
         in_proc
             .retain_resource(cb.id(), "page".into(), Arc::new(42u64))

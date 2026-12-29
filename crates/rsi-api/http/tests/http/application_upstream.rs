@@ -4,6 +4,74 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 const KEY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+#[derive(Debug, Default)]
+struct DynamicRoute(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl rsi_api_http::ApplicationHandler for DynamicRoute {
+    fn owns_authenticated_prefix(&self, path: &str) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        path == "/extra"
+    }
+
+    async fn handle_http(
+        &self,
+        _: rsi_api_http::ApplicationRequestContext,
+        _: http::request::Parts,
+        _: rsi_api_http::ApplicationRequestBody,
+    ) -> Result<http::Response<rsi_api_http::ApplicationBody>> {
+        Ok(http::Response::new(rsi_api_http::application_body_empty()))
+    }
+}
+
+#[tokio::test]
+async fn listener_checks_authority_before_selecting_one_application_per_request() {
+    use std::sync::atomic::Ordering;
+
+    for tls in [false, true] {
+        let handler = Arc::new(DynamicRoute::default());
+        let upstream = rsi_api_http::ApplicationUpstream::in_process(
+            handler.clone(),
+            vec!["/document".into()],
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let h = Harness::start_with_surfaces(tls, None, None, Some(Arc::new(upstream))).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .danger_accept_invalid_certs(true)
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let request = || {
+            client
+                .get(format!("{}/extra", h.origin))
+                .header("sec-fetch-site", "same-origin")
+                .header("cookie", browser_cookie(&h.origin, TOKEN))
+        };
+        let rejected = request()
+            .header("x-rsi-local-key", "local-only")
+            .send()
+            .await
+            .unwrap();
+        assert!(rejected.status().is_client_error());
+        let rejected_lookups = handler.0.swap(0, Ordering::Relaxed);
+        let admitted = request().send().await.unwrap();
+        assert_eq!(
+            admitted.version(),
+            if tls {
+                http::Version::HTTP_2
+            } else {
+                http::Version::HTTP_11
+            }
+        );
+        assert_eq!(admitted.status(), 200);
+        let admitted_lookups = handler.0.load(Ordering::Relaxed);
+        h.close().await;
+        assert_eq!((rejected_lookups, admitted_lookups), (0, 1));
+    }
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,

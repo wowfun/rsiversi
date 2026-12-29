@@ -47,7 +47,6 @@ pub(crate) async fn prepare(
     mut request: Request<Incoming>,
     delivery: &Delivery,
 ) -> Result<(Response<Body>, Pending)> {
-    state.access.fence(&request)?;
     if !matches!(&state.access, Access::Remote { policy, .. } if !policy.secure)
         || request.version() != http::Version::HTTP_11
         || request.method() != http::Method::GET
