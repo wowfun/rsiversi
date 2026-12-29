@@ -2302,8 +2302,10 @@ image and Retry and Remove below an upload error. Send waits for every
 receipt. A failed upload stays in place with Retry and Remove. A refused
 file explains the reason and can be removed. Removing a pending occurrence
 cancels that transfer. In the main composer the row keeps the prompt and
-Send in view. A vertical mouse wheel also moves through
-overflowing files. Appending a file reveals it unless a file control has focus.
+Send in view. In both composers each card fits above the horizontal scrollbar.
+A vertical mouse wheel pans the row until it reaches an edge, then scrolls
+the enclosing view. Horizontal gestures and browser zoom stay native.
+Appending a file reveals it unless a file control has focus.
 Pending images use local 64 by 64 pixel previews from selection onward.
 Show progress on the thumbnail and keep the preview and its separate
 Remove button in place through publication, including their keyboard focus.

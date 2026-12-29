@@ -11,6 +11,15 @@ export function attachmentThumbnail(doc: Document, url: string | undefined, name
   return button;
 }
 
+function panAttachments(this: HTMLElement, event: WheelEvent) {
+  if (!event.deltaY || event.deltaX || event.ctrlKey) return;
+  const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? this.clientWidth : 1;
+  const previous = this.scrollLeft;
+  this.scrollLeft = previous + Math.sign(event.deltaY) * Math.min(60, Math.abs(event.deltaY) * scale);
+  if (this.scrollLeft !== previous) event.preventDefault();
+}
+
 export function createAttachmentRow(controller: WorkbenchController | SessionViewController, promptInput: HTMLElement,
     owner?: SlotAuthorityHandle) {
   const doc = promptInput.ownerDocument;
@@ -19,6 +28,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
   const extension = doc.createElement("div");
   const strip = doc.createElement("div");
   strip.className = "rsi-attachments";
+  strip.addEventListener("wheel", panAttachments, {passive:false});
   const status = doc.createElement("small");
   status.className = "rsi-upload-status";
   status.setAttribute("role", "status");
@@ -235,7 +245,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     for (const file of listed) if (!isPublished(file)) file.report = undefined;
     listed = [];
   }
-  return {element, strip, localize, update, dispose};
+  return {element, localize, update, dispose};
 }
 
 export function installFileDrop(shell: HTMLElement, available: () => boolean,

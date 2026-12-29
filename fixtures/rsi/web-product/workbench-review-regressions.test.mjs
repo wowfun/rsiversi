@@ -18704,6 +18704,16 @@ async function checkDraftPreviews(context, origin) {
     assert(await side.locator(".rsi-send").isEnabled());
     await side.locator(".rsi-chip-remove").press("Enter");
     assert(await side.locator("textarea").evaluate(el => document.activeElement === el));
+    await side.locator('input[type="file"]').setInputFiles(['one.txt','two.txt','three.txt'].map(name =>
+      ({name, mimeType:'text/plain', buffer:Buffer.from('abc')})));
+    const rail = side.locator('.rsi-attachments');
+    await rail.locator('.rsi-chip').nth(2).waitFor();
+    assert(await rail.evaluate(el => {
+      const wheel = options => el.dispatchEvent(new WheelEvent('wheel', {cancelable:true,...options}));
+      const end = el.scrollLeft;
+      return end > 0 && wheel({deltaY:60}) && wheel({deltaY:-60,ctrlKey:true}) &&
+        wheel({deltaX:-60}) && el.scrollLeft === end && !wheel({deltaY:-60}) && el.scrollLeft < end;
+    }), 'Side Chat pans files with a vertical wheel and leaves edge, zoom and horizontal gestures native');
 
     const uploads = Promise.withResolvers();
     await page.route('**/api/v2/media/publish-file', async route => {
@@ -26319,9 +26329,12 @@ async function checkFileIntake(context, origin, locale) {
     await drop('drop','third.txt','last.txt');
     await page.locator('.rsi-file-card.rsi-chip').nth(3).waitFor();
     assert(await cards.last().evaluate(card => {
-      const strip = card.parentElement.getBoundingClientRect();
-      return card.getBoundingClientRect().right <= strip.right + 1;
-    }),"clearing upload status keeps the new last card visible");
+      const strip = card.parentElement;
+      const area = strip.getBoundingClientRect();
+      const box = card.getBoundingClientRect();
+      return box.right <= area.left + strip.clientWidth + 1 && box.top >= area.top - 1 &&
+        box.bottom <= area.top + strip.clientHeight + 1;
+    }),"clearing upload status keeps the last card fully visible above the scrollbar");
   } finally {
     release.resolve();
     await page.close();

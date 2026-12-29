@@ -6310,15 +6310,11 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-attachments {
   display: flex;
   min-width: 0;
-  overflow-x: auto;
+  width: 100%;
+  overflow: auto hidden;
   gap: 4px;
   align-items: center;
   contain: layout style;
-}
-.rsi-attachments:not(:empty) {
-  width: 100%;
-  height: 64px;
-  contain: size layout style;
 }
 .rsi-file-card {
   flex: none;
@@ -6359,7 +6355,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-file-card .rsi-upload-retry { color: var(--rsi-accent); }
 .rsi-file-card :is(.rsi-upload-retry, .rsi-chip-remove):hover { background: var(--rsi-surface-layer-2); }
 @container reply (width < 200px) {
-  .rsi-attachments:not(:empty) { height: auto; contain: layout style; }
   .rsi-file-card { gap: 0; padding-inline: 6px 0; }
   .rsi-file-card > .rsi-icon { display: none; }
   .rsi-file-card[data-failed] { height: auto; flex-wrap: wrap; justify-content: space-around; padding: 4px; }

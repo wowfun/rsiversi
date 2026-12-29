@@ -1012,17 +1012,6 @@ export function mountWorkbenchApp(
   else { planOutlet.append(planStrip); planOutlet.hidden = true; }
   const attachments = createAttachmentRow(controller, promptInput, composition.handles["conversation.input.attachments"]);
   promptInput.setPrefix(suggestions.tokenBar,quotePreview.quoteStrip);
-  {
-    const row = attachments.strip;
-    row.addEventListener("wheel", event => {
-      if (!event.deltaY || event.deltaX || event.ctrlKey || row.scrollWidth <= row.clientWidth) return;
-      const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
-        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? row.clientWidth : 1;
-      const previous = row.scrollLeft;
-      row.scrollLeft += Math.sign(event.deltaY) * Math.min(60, Math.abs(event.deltaY) * scale);
-      if (row.scrollLeft !== previous) event.preventDefault();
-    }, {passive:false});
-  }
   composerCard.append(
     controls("conversation.input.overlay", promptInput),
     attachments.element,
