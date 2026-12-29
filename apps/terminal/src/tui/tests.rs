@@ -836,6 +836,83 @@ async fn registered_slash_command_retains_unknown_identity_without_submitting_a_
 }
 
 #[tokio::test]
+async fn plugin_actions_distinguish_http_refresh_from_local_launch_and_omit_ssh() {
+    use rsi_configuration_api::{McpError, McpStatus, McpTransportKind, ServerStatus};
+    use rsi_workbench_ui::{PluginsCommand, PluginsView};
+
+    let (mut client, _, runtime, surface) = client().await;
+    let servers = [
+        ("disabled", McpTransportKind::Stdio),
+        ("local", McpTransportKind::Stdio),
+        ("notes", McpTransportKind::Http),
+        ("remote", McpTransportKind::SshStdio),
+    ]
+    .into_iter()
+    .map(|(id, transport)| ServerStatus {
+        id: id.into(),
+        transport,
+        credential: None,
+        tools: Vec::new(),
+        enabled: id != "disabled",
+        epoch: "0".into(),
+        last_verified_sha256: None,
+        ready: false,
+        error: Some(McpError::CatalogChanged),
+    })
+    .collect();
+    let mut view = PluginsView {
+        mcp_available: true,
+        mcp: Some(McpStatus {
+            settings_pending: false,
+            fresh_ready: false,
+            fresh_error: Some(McpError::CatalogChanged),
+            servers,
+        }),
+        ..PluginsView::default()
+    };
+    client.state.show_plugins(view.clone(), None);
+    let status_only = client.state.detail_actions.as_ref().unwrap();
+    assert!(
+        !status_only.items.iter().any(|(_, action)| matches!(
+            action,
+            Action::Plugins(PluginsCommand::McpRefresh { .. })
+        ))
+    );
+    view.actions.push("mcp_refresh".into());
+    view.mcp_notice = Some("Fixture result".into());
+    client.state.show_plugins(view, None);
+    assert!(
+        client
+            .state
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("MCP\nFixture result\nNew catalog")
+    );
+    let actions = client.state.detail_actions.as_ref().unwrap();
+    let refresh: Vec<_> = actions
+        .items
+        .iter()
+        .filter_map(|(label, action)| match action {
+            Action::Plugins(PluginsCommand::McpRefresh { server }) => {
+                Some((label.as_str(), server.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refresh,
+        [
+            ("Apply and refresh HTTP MCP endpoints", None),
+            ("Run local", Some("local")),
+            ("Refresh notes", Some("notes")),
+        ]
+    );
+    surface.stop().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn plugin_inspection_opens_the_current_session_preset() {
     use rsi_agent_session_protocol::{AgentPresetId, ProjectionCursor, SessionProjectionSnapshot};
     let (mut client, _, runtime, surface) = client().await;

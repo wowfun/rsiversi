@@ -1,6 +1,6 @@
 //! Native projection of the shared configuration-granted plugin workbench.
 use super::*;
-use rsi_configuration_api::RetrievalCredential;
+use rsi_configuration_api::{McpTransportKind, RetrievalCredential};
 use rsi_workbench_ui::{PluginsCommand, PluginsView, RetrievalCommand};
 impl Client {
     pub(super) fn plugins(&mut self, command: PluginsCommand) {
@@ -119,11 +119,17 @@ impl State {
                 "Read MCP status".into(),
                 Action::Plugins(PluginsCommand::McpStatus),
             ));
-            actions.push((
-                "Apply and refresh HTTP MCP endpoints".into(),
-                Action::Plugins(PluginsCommand::McpRefresh { server: None }),
-            ));
-            text.push_str("\nMCP · HTTP settings: rsi.mcp; stdio: Local Host Profile\nNew Sessions use verified catalogs. Existing Sessions retain saved schemas.\n");
+            let can_refresh = view.actions.iter().any(|name| name == "mcp_refresh");
+            if can_refresh {
+                actions.push((
+                    "Apply and refresh HTTP MCP endpoints".into(),
+                    Action::Plugins(PluginsCommand::McpRefresh { server: None }),
+                ));
+            }
+            let notice = view.mcp_notice.as_deref().unwrap_or(
+                "New Sessions use verified catalogs. Existing Sessions retain saved schemas.",
+            );
+            let _ = writeln!(text, "\nMCP\n{notice}");
             if let Some(mcp) = &view.mcp {
                 let _ = writeln!(
                     text,
@@ -141,11 +147,15 @@ impl State {
                     }
                 );
                 for server in &mcp.servers {
+                    let (transport, action) = match server.transport {
+                        McpTransportKind::Http => ("HTTP", Some("Refresh")),
+                        McpTransportKind::Stdio => ("Local command", Some("Run")),
+                        McpTransportKind::SshStdio => ("SSH command", None),
+                    };
                     let _ = writeln!(
                         text,
-                        "\n{} · {:?} · {} · epoch {}",
+                        "\n{} · {transport} · {} · epoch {}",
                         server.id,
-                        server.transport,
                         if server.ready {
                             "ready".into()
                         } else {
@@ -170,9 +180,12 @@ impl State {
                             tool.name
                         );
                     }
-                    if server.enabled {
+                    if can_refresh
+                        && server.enabled
+                        && let Some(label) = action
+                    {
                         actions.push((
-                            format!("Refresh MCP {}", server.id),
+                            format!("{label} {}", server.id),
                             Action::Plugins(PluginsCommand::McpRefresh {
                                 server: Some(server.id.clone()),
                             }),
@@ -195,9 +208,6 @@ impl State {
                         ));
                     }
                 }
-            }
-            if let Some(notice) = &view.mcp_notice {
-                let _ = writeln!(text, "\nMCP: {notice}");
             }
         }
         if let Some(page) = view.page {

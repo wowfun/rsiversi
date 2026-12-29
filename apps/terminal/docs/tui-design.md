@@ -43,6 +43,14 @@ shortcut row offers End without adding a dock row or moving the Composer. Openin
 another detail resets its actions. Left/right page through exact source or output
 reads. Enter opens a card's actions; field editing keeps the editor visible.
 
+In Plugins, offer MCP refresh only when the connection advertises it.
+Use Refresh for HTTP and Run for saved local commands. Keep the verb
+short so long server IDs remain distinguishable in the action list.
+Show the last MCP result before the server and tool lists.
+Show SSH server status without offering an ordinary
+refresh. [Connector management](../../../crates/rsi/configuration-api/README.md#connector-management)
+owns the transport and caller restrictions.
+
 ## Attached layout
 
 Use terminal-default background, neutral gray text and subdued gray selection
