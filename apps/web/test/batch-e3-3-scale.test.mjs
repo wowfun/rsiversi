@@ -20,7 +20,7 @@ import {
 } from "../src/features/conversation/process-folding.ts";
 import { AttentionStore } from "../src/models/attention-store.ts";
 import { WorkbenchController } from "../src/models/session-store.ts";
-import { orderFlatWorkspaceSessions, sessionMove } from "../src/models/navigation.ts";
+import { orderFlatWorkspaceSessions, sessionMove, workspaceLabels } from "../src/models/navigation.ts";
 
 class FakeClassList {
   #el;
@@ -1247,6 +1247,7 @@ test("directory pages sparse archives separately and refreshes them after a fail
 
 function historyDirectory(archivedFilter = "default") {
   return {
+    labels: (workspaces = []) => workspaceLabels(workspaces),
     getViewOptions: () => ({ archivedFilter }),
     setViewOptions(options) { archivedFilter = options.archivedFilter; },
   };
@@ -1370,6 +1371,49 @@ test("a new authorized directory retires prior search results without interrupti
   }
 });
 
+test("search identifies equal paths by execution target and follows a rename without another query", async () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const local = {id:"local",name:"Local",path:"/same",location:{kind:"local"}};
+  const remote = {...local,id:"ssh",name:"Remote",location:{kind:"ssh",target:"server"}};
+  const sessions = [local,remote,local].map((workspace, i) => ({
+    sessionId:"id"+i,title:"Note",cwd:"/same",workspaceCoordinates:workspace,
+    workspaceId:i===2?local.id:undefined,
+  }));
+  const store = createStore({workspaces:[local,remote],sessions});
+  let reads = 0, streams = 0;
+  const controller = {
+    store, directorySnapshot:{revision:"12"},
+    async searchConversations() { reads++; return {entries:[],next:null}; },
+    mux:{subscribe() { streams++; return () => {}; }},
+  };
+  const search = createHistorySearch(doc,controller,() => {},historyDirectory());
+  doc.body.append(search.element);
+  try {
+    const rows = () => search.element.querySelectorAll(".rsi-search-result-row");
+    const hints = () => [...rows()].map(row=>row.getAttribute("aria-description"));
+    assert.deepEqual(hints(),["Local","Remote · server","Local"]);
+    const form = search.element.querySelector("form");
+    form.querySelector("input").value = "note";
+    form.dispatchEvent({type:"submit"});
+    await Promise.resolve();
+    const current = rows()[0];
+    current.focus();
+    store.setState(s=>({...s,workspaces:[{...local,name:"Renamed"},remote]}));
+    search.syncDirectory();
+    assert.equal(doc.activeElement,current);
+    assert.deepEqual(hints(),["Renamed","Remote · server","Renamed"]);
+    store.setState(s=>({...s,workspaces:[remote]}));
+    search.syncDirectory();
+    assert.deepEqual(hints(),["same","Remote · server","same"]);
+    assert.deepEqual([reads,streams],[1,1]);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
 test("private SSH drafts follow their exact workspace grant even without a Session publication", () => {
   const {doc, win} = createFakeEnv();
   const previous = globalThis.window;
@@ -1385,7 +1429,12 @@ test("private SSH drafts follow their exact workspace grant even without a Sessi
   doc.body.append(search.element);
   try {
     const row = id => search.element.querySelector(`[data-session-id='${id}']`);
-    assert.ok(row("one"));
+    const original = row("one");
+    original.focus();
+    controller.store.setState({sessions,workspaces:[{...remote,name:"Renamed"},local]});
+    search.syncDirectory();
+    assert.ok(row("one") === original && doc.activeElement === original);
+    assert.equal(original.getAttribute("aria-description"),"Renamed · target");
     controller.store.setState({sessions,workspaces:[local]});
     search.syncDirectory();
     assert.ok(!row("one"),"unavailable SSH draft should leave the results");
@@ -1514,7 +1563,7 @@ test("saved results preserve visible title work and apply just the changed metad
     assert.equal(mask.mock.callCount(),1);
     assert.ok(doc.activeElement === target && target.querySelector("mark") === mark);
     assert.equal(target.title,"/new");
-    assert.equal(target.dataset.workspaceHint,"new");
+    assert.equal(target.getAttribute("aria-description"),"new");
     assert.equal(form.querySelector("[data-session-id='row2']").textContent,"Find changed");
     target.click();
     assert.equal(selected.cwd,"/new");

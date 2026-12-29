@@ -1,10 +1,11 @@
 import type { createWorkspaceBrowser } from "./workspace-browser.ts";
 import { t } from "../kernel/i18n.ts";
 import { HISTORY_API } from "../kernel/wire-contracts.ts";
-import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
+import { sameWorkspace, type ConversationLabel, type SessionSummaryItem, type WorkbenchController, type WorkspaceItem } from "../models/session-store.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
-import { conversationTitle, matchesTitle, navigationRow, workspaceLabels } from "../models/navigation.ts";
+import { conversationTitle, matchesTitle, navigationRow } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
+import { pathLeaf } from "../primitives/path-label.ts";
 
 interface Coverage {
   discovery_complete: boolean;
@@ -93,7 +94,7 @@ export function createHistorySearch(
   doc: Document,
   controller: WorkbenchController,
   close: (selected: boolean) => void,
-  directory: Pick<ReturnType<typeof createWorkspaceBrowser>, "getViewOptions" | "setViewOptions">,
+  directory: Pick<ReturnType<typeof createWorkspaceBrowser>, "getViewOptions" | "setViewOptions" | "labels">,
 ) {
   const element = doc.createElement("search");
   element.className = "rsi-history-search";
@@ -182,15 +183,15 @@ export function createHistorySearch(
   }
   const privateRemote = (item: SessionSummaryItem) =>
     item.draftKind === "local" && item.workspaceCoordinates?.location.kind === "ssh";
-  let sourceSessions: SessionSummaryItem[] | undefined;
-  let sessions: SessionSummaryItem[] = [];
+  let sourceSessions: SessionSummaryItem[] = [];
+  let sessions = sourceSessions;
   let hasRemoteDrafts = false;
   let publication = controller.directorySnapshot;
   let composing = false;
   let index: ReturnType<typeof indexSessions> | undefined;
-  let cachedWsSource: readonly unknown[] | undefined;
-  let cachedWsMap: ReturnType<typeof workspaceLabels> | undefined;
-  let cachedWsPathMap: Map<string, string> | undefined;
+  let workspaces: WorkspaceItem[];
+  let workspaceNames: ReturnType<typeof directory.labels>;
+  let refreshWorkspaceHints: () => void;
   let titleTimer: number | undefined;
   let searchingTitles = false;
   let searchingMessages = false;
@@ -342,6 +343,14 @@ export function createHistorySearch(
     };
   }
 
+  function updateWorkspaceHint(row: HTMLButtonElement, item: SessionSummaryItem) {
+    const coordinates = item.workspaceCoordinates;
+    const id = item.workspaceId ?? (coordinates?.location && workspaces.find(ws => sameWorkspace(ws, coordinates))?.id);
+    const hint = (id && workspaceNames.get(id)?.name) || (item.cwd && pathLeaf(item.cwd.replace(/[\\/]+$/, "")));
+    if (!hint) row.removeAttribute("aria-description");
+    else if (row.getAttribute("aria-description") !== hint) row.setAttribute("aria-description", hint);
+  }
+
   function filterRecent(mode: "typing" | "composing" | "submit" = "typing") {
     scroll.scrollTop = 0;
     cancel();
@@ -353,20 +362,14 @@ export function createHistorySearch(
     clearResults();
     const snapshot = controller.store.getSnapshot();
     canRestore = snapshot.canArchive;
-    const foldersChanged = cachedWsSource !== snapshot.workspaces;
-    if (foldersChanged || !cachedWsMap || !cachedWsPathMap) {
-      cachedWsSource = snapshot.workspaces;
-      const list = snapshot.workspaces ?? [];
-      cachedWsMap = workspaceLabels(list);
-      cachedWsPathMap = new Map(list.map(ws => [ws.path.replace(/[\\/]+$/, ""), cachedWsMap!.get(ws.id)?.name ?? ws.name]));
-    }
-    const wsMap = cachedWsMap;
-    const wsPathMap = cachedWsPathMap;
+    const foldersChanged = workspaces !== snapshot.workspaces;
+    workspaces = snapshot.workspaces;
+    workspaceNames = directory.labels(workspaces);
     if (sourceSessions !== snapshot.sessions || (hasRemoteDrafts && foldersChanged)) {
       sourceSessions = snapshot.sessions;
       hasRemoteDrafts = sourceSessions.some(privateRemote);
       sessions = hasRemoteDrafts ? sourceSessions.filter(item =>
-        !privateRemote(item) || item.workspaceId && wsMap.has(item.workspaceId)) : sourceSessions;
+        !privateRemote(item) || item.workspaceId && workspaceNames.has(item.workspaceId)) : sourceSessions;
       index = undefined;
     }
     let found: SessionSummaryItem[] = [];
@@ -388,17 +391,19 @@ export function createHistorySearch(
       if (!prior || prior.title !== item.title || prior.draftKind !== item.draftKind) {
         markTitle(row, conversationTitle(item.title, item.draftKind), terms);
       }
-      if (prior && prior.cwd === item.cwd && prior.workspaceId === item.workspaceId) return;
-      row.title = item.cwd;
-      const wsId = item.workspaceId;
-      const normCwd = item.cwd ? item.cwd.replace(/[\\/]+$/, "") : "";
-      const wsHint = (wsId ? wsMap.get(wsId)?.name : undefined)
-        || (normCwd ? wsPathMap.get(normCwd) : undefined)
-        || (normCwd.endsWith("/default-workspace") || normCwd.endsWith("\\default-workspace") ? t("workspace.default") : "")
-        || (normCwd ? normCwd.split(/[\\/]/).pop() || normCwd : "");
-      if (wsHint) row.dataset.workspaceHint = wsHint;
-      else delete row.dataset.workspaceHint;
+      if (!prior || prior.cwd !== item.cwd) row.title = item.cwd;
+      if (!prior || prior.workspaceId !== item.workspaceId || !item.workspaceId || prior.cwd !== item.cwd) {
+        updateWorkspaceHint(row, item);
+      }
     }
+    refreshWorkspaceHints = () => {
+      const end = Math.min(start + 32, found.length);
+      for (let i = start; i < end; i++) {
+        const item = found[i]!;
+        const row = recentRows.get(item.sessionId);
+        if (row) updateWorkspaceHint(row, item);
+      }
+    };
     function page(focusRow?: string, offset = start) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
       if (offset !== start) {
@@ -429,9 +434,9 @@ export function createHistorySearch(
           row.className = "rsi-btn rsi-search-result-row" + (id === activeId ? " is-active" : "");
           row.dataset.sessionId = id;
           updateTitle(row, item);
+          recentRows.set(id, row);
           if (merging || item.archived) {
             // Leave room for a late excerpt or restore control. Moving a button cancels a held click.
-            recentRows.set(id, row);
             const group = doc.createElement("div");
             const card = doc.createElement("div");
             card.append(row);
@@ -624,7 +629,7 @@ export function createHistorySearch(
         row.parentElement!.dataset.history = "messages";
         open.className = "rsi-btn";
         open.onclick = activate;
-        delete open.dataset.workspaceHint;
+        open.removeAttribute("aria-description");
       } else {
         row = doc.createElement("div");
         row.append(open);
@@ -702,8 +707,18 @@ export function createHistorySearch(
   }
   function syncDirectory() {
     const next = controller.directorySnapshot;
-    if ((!next || publication === next) &&
-        (!hasRemoteDrafts || cachedWsSource === controller.store.getSnapshot().workspaces)) return;
+    if (!next || publication === next) {
+      const source = controller.store.getSnapshot().workspaces;
+      if (source === workspaces) return;
+      const names = directory.labels(source);
+      if (!hasRemoteDrafts || !sourceSessions.some(item => privateRemote(item) && item.workspaceId &&
+          names.has(item.workspaceId) !== workspaceNames.has(item.workspaceId))) {
+        workspaces = source;
+        workspaceNames = names;
+        refreshWorkspaceHints();
+        return;
+      }
+    }
     const restoreFocus = scroll.contains(doc.activeElement);
     filterRecent(composing ? "composing" : "typing");
     if (restoreFocus) input.focus({preventScroll:true});

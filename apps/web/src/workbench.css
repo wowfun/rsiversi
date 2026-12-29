@@ -4490,9 +4490,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-workspace-group .rsi-session-item:has(> .rsi-badge-attention, > [data-slot="sidebar.session.row.leading"]) {
   padding-inline-start: 9px;
 }
-.rsi-search-result-row[data-workspace-hint]::after {
-  content: attr(data-workspace-hint);
-  content: attr(data-workspace-hint) / "";
+.rsi-search-result-row[aria-description]::after {
+  content: attr(aria-description);
+  content: attr(aria-description) / "";
   display: block;
   font-size: 12px;
   line-height: 17px;

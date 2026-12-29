@@ -1845,11 +1845,16 @@ before the results, keeping the archive selector visible. The search section
 fills the sidebar viewport even with no matches, so refining a query preserves
 the field's position. Enter submits the query. Closing the sidebar releases
 search text, results and pending requests.
-An empty search shows the loaded directory in order. Typing filters recent
-conversation titles and paths locally. Saved title matches merge into that
-order by session identity when Navigation returns them. An empty first
-response with no continuation leaves the local results and their focus
-intact. After a
+An empty search shows the loaded directory in order. A title result uses
+its workspace's directory label as both its visible hint and accessible
+description. Match by registration or, for an unregistered Session,
+by original folder and execution target. Fall back to the working
+directory's final folder when there is no match. A workspace rename
+updates visible hints without restarting the query or moving focus.
+Typing filters recent conversation titles and paths locally. Saved title
+matches merge into that order by session identity when Navigation returns
+them. An empty first response with no continuation leaves the local
+results and their focus intact. After a
 150 ms pause in typing, Navigation searches saved titles, identities and workspace
 paths, including available pins. Older matches load on request, even when the
 preceding scan returned no visible rows. In that case, put the continuation
