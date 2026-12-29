@@ -147,9 +147,11 @@ their descendants. Each lane accepts a fresh contract key string or
 `{ key = "contract.key", label = "shared-label" }`. Fresh and named entries
 share one uniqueness check per group. The same key may appear in different
 lanes and at most once within each lane. Contract keys and labels obey the
-identifier bound. The complete resulting tree has at most
-`maximum_isolation_bindings` declarations
-(16,384 by default), including disabled groups. After patches, only enabled
+identifier bound. Each group's declaration must fit
+`maximum_isolation_bindings` (16,384 by default) before registering its
+keys. The same bound applies to the final tree including disabled groups.
+Patches may shrink an intermediate excess. The final check skips the
+tree walk when no group declared any keys. After patches, only enabled
 branches contribute executable leaves. The full tree remains available for
 inspection and identity. Compiled leaves and target
 snapshots share immutable lane storage; fanout does not duplicate every key and

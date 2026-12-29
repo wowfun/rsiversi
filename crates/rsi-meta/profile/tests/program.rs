@@ -501,6 +501,45 @@ plugin = "probe"
 }
 
 #[test]
+fn isolation_admission_counts_the_final_disabled_subtree_after_patches() {
+    use rsi_meta_profile::IsolationSpec;
+    let key = || IsolationSpec::new(["key".into()], [], []);
+    let nested = ProfileNode::Group(ProfileGroup::new("nested", []).isolation(key()));
+    let parent = ProfileGroup::new("parent", [nested])
+        .isolation(key())
+        .enabled(false);
+    let program = ProfileProgram::from_profile(Profile::program([ProfileStep::Node(
+        ProfileNode::Group(parent),
+    )]));
+    let compiler = ProfileCompiler::new(
+        ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+        ProfileLimits {
+            maximum_isolation_bindings: 1,
+            ..ProfileLimits::default()
+        },
+    );
+    let replace = |isolation| ProfilePatch::ReplaceIsolation {
+        target: "parent".into(),
+        isolation,
+    };
+    let shrink = replace(IsolationSpec::default());
+    assert!(
+        compiler
+            .compile(&program.clone().with_launch_patches([shrink.clone()]))
+            .unwrap()
+            .leaves()
+            .is_empty()
+    );
+    assert!(matches!(
+        compiler.compile(&program.with_launch_patches([shrink, replace(key())])),
+        Err(ProfileError::CapacityExceeded {
+            resource: "isolation bindings",
+            maximum: 1
+        })
+    ));
+}
+
+#[test]
 fn rhai_defines_accept_exact_i64_and_reject_every_inexact_json_number() {
     let temp = tempfile::tempdir().unwrap();
     for value in [

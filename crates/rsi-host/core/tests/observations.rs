@@ -7,7 +7,9 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, Context, LocalContract, PluginFactory, PreparedActivation,
     UpdateMode,
 };
-use rsi_meta_profile::{ProfileBundle, ProfileLimits};
+use rsi_meta_profile::{
+    IsolationSpec, ProfileBundle, ProfileGroup, ProfileLimits, ProfileNode, ProfileStep,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -94,6 +96,18 @@ async fn host_and_profile_work_reaches_the_application_counters() {
     assert_eq!(host.preview(profile).unwrap().leaves.len(), 3);
     let [_, _, _, serialized, _, _, counted, _] = rsi_counters::snapshot(true);
     assert_eq!((serialized, counted), (2, 0));
+
+    let group_budgets = |isolation| {
+        let group = ProfileGroup::new("group", []).isolation(isolation);
+        let profile = Profile::program([ProfileStep::Node(ProfileNode::Group(group))]);
+        rsi_counters::snapshot(true);
+        assert!(host.preview(profile).unwrap().leaves.is_empty());
+        rsi_counters::snapshot(true)[rsi_counters::Category::Budgets as usize]
+    };
+    let empty = group_budgets(IsolationSpec::default());
+    let declared = group_budgets(IsolationSpec::new(["key".into()], [], []));
+    // Group width, key bytes and the final tree bound.
+    assert_eq!(declared, empty + 3);
 
     let program = ProfileProgram::from_bundle(
         ProfileBundle::new(

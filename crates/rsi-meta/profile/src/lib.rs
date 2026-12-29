@@ -640,11 +640,7 @@ impl IsolationSpec {
     }
 
     fn len(&self) -> usize {
-        self.local
-            .len()
-            .saturating_add(self.events.len())
-            .saturating_add(self.portable.len())
-            .saturating_add(self.named.len())
+        self.local.len() + self.events.len() + self.portable.len() + self.named.len()
     }
 
     /// Stable Local contract keys receiving a fresh group identity.
@@ -1104,6 +1100,7 @@ struct CompileState<'a> {
     instance_ids: HashSet<Cow<'a, str>>,
     remaining_nodes: usize,
     live_config_bytes: usize,
+    has_isolation: bool,
     expression_engine: std::cell::OnceCell<Engine>,
     source_fingerprints: BTreeMap<PathBuf, [u8; 32]>,
     #[cfg(not(target_family = "wasm"))]
@@ -1296,6 +1293,7 @@ impl<'a> CompileState<'a> {
             instance_ids: HashSet::new(),
             remaining_nodes: compiler.limits.maximum_nodes,
             live_config_bytes: 0,
+            has_isolation: false,
             expression_engine: std::cell::OnceCell::new(),
             source_fingerprints: BTreeMap::new(),
             #[cfg(not(target_family = "wasm"))]
@@ -2012,20 +2010,13 @@ impl<'a> CompileState<'a> {
                 hash_patch(digest, patch);
             }
         }
-        let mut isolation_bindings = 0_usize;
-        visit_nodes(&self.tree, &mut |node| {
-            if let TreeNode::Group(group) = node {
-                rsi_counters::observe!(Budgets);
-                isolation_bindings = isolation_bindings.saturating_add(group.isolation.len());
-                if isolation_bindings > self.compiler.limits.maximum_isolation_bindings {
-                    return Err(ProfileError::CapacityExceeded {
-                        resource: "isolation bindings",
-                        maximum: self.compiler.limits.maximum_isolation_bindings,
-                    });
-                }
-            }
-            Ok(())
-        })?;
+        let maximum = self.compiler.limits.maximum_isolation_bindings;
+        if self.has_isolation && remaining_isolation(&self.tree, maximum).is_none() {
+            return Err(ProfileError::CapacityExceeded {
+                resource: "isolation bindings",
+                maximum,
+            });
+        }
         rsi_counters::observe!(Budgets);
         if self.live_config_bytes > self.compiler.limits.maximum_config_bytes {
             return Err(ProfileError::CapacityExceeded {
@@ -2153,7 +2144,7 @@ struct RawNamedIsolation {
 }
 
 impl RawIsolation {
-    fn validate(self, state: &CompileState<'_>) -> Result<IsolationSpec> {
+    fn validate(self, state: &mut CompileState<'_>) -> Result<IsolationSpec> {
         let mut isolation = IsolationSpec::default();
         for (lane, values) in [
             (IsolationLane::Local, self.local),
@@ -2182,8 +2173,13 @@ impl RawIsolation {
     }
 }
 
-fn validate_isolation(isolation: &IsolationSpec, state: &CompileState<'_>) -> Result<()> {
-    if isolation.len() > state.compiler.limits.maximum_isolation_bindings {
+fn validate_isolation(isolation: &IsolationSpec, state: &mut CompileState<'_>) -> Result<()> {
+    let count = isolation.len();
+    if count == 0 {
+        return Ok(());
+    }
+    rsi_counters::observe!(Budgets);
+    if count > state.compiler.limits.maximum_isolation_bindings {
         return Err(ProfileError::CapacityExceeded {
             resource: "isolation bindings",
             maximum: state.compiler.limits.maximum_isolation_bindings,
@@ -2200,7 +2196,7 @@ fn validate_isolation(isolation: &IsolationSpec, state: &CompileState<'_>) -> Re
     let duplicate = || {
         ProfileError::InvalidProgram("group isolation keys must be unique within each lane".into())
     };
-    let mut keys = HashSet::with_capacity(isolation.len());
+    let mut keys = HashSet::with_capacity(count);
     for (lane, values) in [
         (IsolationLane::Local, &isolation.local),
         (IsolationLane::Event, &isolation.events),
@@ -2219,6 +2215,7 @@ fn validate_isolation(isolation: &IsolationSpec, state: &CompileState<'_>) -> Re
             return Err(duplicate());
         }
     }
+    state.has_isolation = true;
     Ok(())
 }
 
@@ -2313,17 +2310,15 @@ fn expression_engine(limits: &ProfileLimits) -> Engine {
     engine
 }
 
-fn visit_nodes(
-    nodes: &[TreeNode],
-    visitor: &mut impl FnMut(&TreeNode) -> Result<()>,
-) -> Result<()> {
+fn remaining_isolation(nodes: &[TreeNode], mut remaining: usize) -> Option<usize> {
     for node in nodes {
-        visitor(node)?;
         if let TreeNode::Group(group) = node {
-            visit_nodes(&group.children, visitor)?;
+            rsi_counters::observe!(Budgets);
+            remaining = remaining.checked_sub(group.isolation.len())?;
+            remaining = remaining_isolation(&group.children, remaining)?;
         }
     }
-    Ok(())
+    Some(remaining)
 }
 
 fn toml_to_json(value: toml::Value, field: &'static str) -> Result<Value> {
