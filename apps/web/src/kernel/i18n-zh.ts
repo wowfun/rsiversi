@@ -1528,6 +1528,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.queued": "已加入关联对话的队列。",
     "schedule.deleted": "任务已删除。",
     "schedule.disconnected": "任务更新已停止。",
+    "schedule.loadFailed": "无法刷新任务列表。",
     "schedule.empty.active": "没有已开启的自动化任务",
     "schedule.empty.paused": "没有已暂停的自动化任务",
     "schedule.empty.ended": "没有已结束的自动化任务",

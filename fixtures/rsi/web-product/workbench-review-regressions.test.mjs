@@ -3773,6 +3773,14 @@ Object.assign(window.__E2E__, {
       await touchTargets(schedules.locator('header').getByRole('button'), 4);
       await touchTargets(schedules.locator('.rsi-schedule-filters button, .rsi-list-search'), 5);
       const scheduleQuery = schedules.getByRole('searchbox');
+      await touchPage.evaluate(()=>{
+        const streams=window.__E2E__.streams;
+        [...streams.values()].find(s=>s.path.endsWith("/scheduled-tasks-observe/6/stream")).handlers.onEnd();
+      });
+      const retryTasks = schedules.locator('[data-action=retry-schedules]');
+      await touchTargets(retryTasks, 1);
+      await retryTasks.tap();
+      assert(await scheduleQuery.evaluate(el => el === document.activeElement));
       await scheduleQuery.fill('Check-in');
       const clearQuery = schedules.locator('[data-action=clear-reminder-search]');
       await touchTargets(clearQuery, 1);
@@ -4488,7 +4496,8 @@ Object.assign(window.__E2E__, {
         const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'));
         stream.handlers.onError(new Error('Disconnected in detail'));
       });
-      assert(await reminderDetail.getByText('Disconnected in detail').isVisible());
+      const unavailable = locale === "en" ? "Couldn’t refresh the task list." : "无法刷新任务列表。";
+      assert(await reminderDetail.getByText(unavailable).isVisible());
       const reconnect = action('retry-schedules');
       assert(await reconnect.isVisible());
       assert(await action('save-reminder').isDisabled());
@@ -4548,7 +4557,7 @@ Object.assign(window.__E2E__, {
       assert(await reminderDetail.isHidden(), 'a retired row cannot reopen a removed task');
       await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'))
         .handlers.onError(new Error('Catalog disconnected')));
-      await catalog.getByText('Catalog disconnected').waitFor();
+      await catalog.getByText(unavailable).waitFor();
       await action('retry-schedules').click();
       await row.getByText('Paused review').waitFor();
       await searchReminders.fill('');
@@ -27283,6 +27292,33 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await check.isDisabled(),"wait for both current catalogs");
     await page.evaluate(()=>window.publishCatalog());
     assert(await check.evaluate(el => el === document.activeElement));
+    await page.evaluate(()=>{
+      window.holdCatalog=false;
+      const {streams}=window.__E2E__;
+      [...streams.values()].find(s=>s.path.endsWith("/schedule/observe/2/stream")).handlers.onEnd();
+    });
+    const retry=action("retry-schedules");
+    assert(await check.isDisabled());
+    assert(await action("save-reminder").isDisabled());
+    assert(await retry.isVisible());
+    assert.equal(await page.evaluate(()=>[...window.__E2E__.streams.values()].filter(s=>
+      s.path.endsWith("/scheduled-tasks-observe/6/stream") || s.path.endsWith("/schedule/observe/2/stream")).length),0);
+    await inBothLanguages(async code=>{
+      const error = code === "en" ? "Couldn’t refresh the task list." : "无法刷新任务列表。";
+      assert(await page.locator("aside").getByText(error).isVisible());
+      assert(await retry.evaluate((button,error)=>{
+        const label=document.getElementById(button.getAttribute("aria-describedby"));
+        if(label?.textContent!==error)return false;
+        const a=label.getBoundingClientRect(), b=button.getBoundingClientRect();
+        return a.right < b.left && a.top < b.bottom && a.bottom > b.top;
+      },error));
+    });
+    await shot("retry-creation");
+    await retry.press("Enter");
+    assert(await page.locator("#rsi-selected-reminder").evaluate(el=>el===document.activeElement));
+    assert.equal(await field("task").inputValue(),"Check the saved catalog first");
+    assert(await check.isEnabled());
+    await check.focus();
     await page.keyboard.press("Enter");
     await action("reminder-options").click();
     await action("manual-reminder").click();

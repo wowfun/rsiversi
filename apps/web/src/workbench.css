@@ -11912,7 +11912,8 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-list-search input { width: 100%; height: 24px; min-width: 0; background: transparent; color: inherit; border: 0; outline: none; font: inherit; font-size: 14px; }
 .rsi-list-search:focus-within { border-color: var(--rsi-accent); }
 .rsi-list-search .rsi-icon, .rsi-schedule-row .rsi-icon { flex: none; color: var(--rsi-text-tertiary); }
-.rsi-schedule-column > [role="status"] { margin: 28px 0 12px; color: var(--rsi-text-muted); }
+.rsi-schedule-column > [role="status"],
+.rsi-schedule-column > .rsi-schedule-feedback { margin: 28px 0 12px; color: var(--rsi-text-muted); }
 .rsi-schedule-rows { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .rsi-schedule-row { display: flex; width: 100%; align-items: flex-start; gap: 12px; padding: 12px; border: 0; border-radius: var(--rsi-radius-md); background: transparent; color: inherit; text-align: start; font: inherit; cursor: pointer; }
 .rsi-schedule-row:is(:hover, [aria-current="true"], [aria-expanded="true"]) { background: var(--rsi-hover-bg); }
@@ -12081,7 +12082,11 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-delivery-history .rsi-icon { grid-area: 1 / 2 / span 2; color: var(--rsi-text-tertiary); }
 .rsi-schedule-empty-box { display: flex; flex-direction: column; align-items: center; padding: 48px 20px; text-align: center; }
 .rsi-schedule-empty-glyph { display: block; width: 110px; height: 110px; margin: 0 auto 12px; }
-.rsi-schedule-empty { margin: 0 0 8px; text-align: center; font-size: 14px; font-weight: 400; line-height: 1.6; color: var(--rsi-text-tertiary); }
+.rsi-schedule-feedback { display: flex; align-items: center; gap: 12px; color: var(--rsi-text-muted); overflow-wrap: anywhere; }
+.rsi-schedule-feedback > p { margin: 0; }
+.rsi-schedule-feedback > button { flex: none; }
+.rsi-schedule-detail-body > .rsi-schedule-feedback { font-size: 13px; margin-bottom: 12px; }
+.rsi-schedule-empty-box .rsi-schedule-feedback { margin-bottom: 8px; font-size: 14px; font-weight: 400; line-height: 1.6; color: var(--rsi-text-tertiary); }
 .rsi-schedule-rows:empty { display: none; }
 .rsi-schedule-column [data-action="create-reminder"] {
   display: inline-flex;
@@ -12249,7 +12254,8 @@ button.rsi-history-notice { cursor: pointer; }
     .rsi-schedule-calendar button:first-of-type { grid-column-start: auto; }
     .rsi-schedule-calendar button::before { content: attr(data-weekday); font-size: 11px; }
   }
-  .rsi-schedule-column [data-action="clear-completed"] { min-height: 44px; }
+  .rsi-schedule-feedback > button,
+  .rsi-schedule-column [data-action="clear-completed"] { min-width: 44px; min-height: 44px; }
   .rsi-schedule-column header > button {
     box-sizing: border-box;
     min-width: 44px;

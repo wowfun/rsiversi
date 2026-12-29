@@ -1533,6 +1533,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.queued": "Queued in the linked conversation.",
     "schedule.deleted": "Task deleted.",
     "schedule.disconnected": "Task updates stopped.",
+    "schedule.loadFailed": "Couldn’t refresh the task list.",
     "schedule.empty.active": "No active automation tasks",
     "schedule.empty.paused": "No paused automation tasks",
     "schedule.empty.ended": "No ended automation tasks",

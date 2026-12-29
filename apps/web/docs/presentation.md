@@ -2606,8 +2606,13 @@ A disconnected catalog keeps its last published rows, detail and unsent
 edits. Reconnecting the same device resumes the catalogs after navigation
 has confirmed the current role. A confirmed loss of owner access retires
 Workspace details and drafts. A change of device closes the panel.
-The visible pane shows connection status and Retry, including on narrow
-screens. A retry dismisses any pending delete confirmation. Only current
+Both catalogs contribute to one task list. If either stream ends, release
+the other until a fresh pair can supply current data. Pair a localized
+explanation with Retry in the visible pane and use it as the button’s
+accessible description. On touch screens Retry has a 44 px minimum
+target in the list and the editor. Keep existing rows readable during
+refresh. Retry dismisses pending delete confirmation and focuses the
+detail heading, including during creation, or Search in the list. Only current
 catalogs enable mutations or checking the outcome of a lost creation
 receipt. Reconnection never replays a mutation. While a request is pending,
 only that reminder's mutations are disabled. Pause and Resume stay focusable

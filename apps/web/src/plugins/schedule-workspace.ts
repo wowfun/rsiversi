@@ -117,18 +117,21 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   label.append(icon(doc, "search"), search);
   field.append(label, clearQuery);
   searchTools.append(field);
+  const catalogStatus = doc.createElement("div");
+  catalogStatus.className = "rsi-schedule-feedback";
   const notice = doc.createElement("p");
-  notice.className = "rsi-schedule-empty";
+  notice.id = "rsi-schedule-status";
   notice.setAttribute("role", "status");
-  notice.hidden = true;
   const retry = button("retry-schedules", () => {
     confirming.hidden = true;
     actionsMenu.trigger.hidden = false;
-    if (!reconnecting) observe();
+    if (catalog !== "offline") observe();
     else if (mux.connected) void controller.refreshRecentSessions();
     else void mux.connect().catch(() => { /* The connection indicator offers Retry. */ });
-    (selected ? name : search).focus();
+    (detail.hidden ? search : name).focus();
   });
+  retry.setAttribute("aria-describedby", notice.id);
+  catalogStatus.append(notice, retry);
   const list = doc.createElement("ul");
   list.className = "rsi-schedule-rows";
   let suggestions: HTMLElement | undefined;
@@ -164,8 +167,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const clearStatus = doc.createElement("p");
   clearStatus.setAttribute("role", "status");
   clearStatus.hidden = true;
-  emptyBox.append(emptyGlyph, notice, setup);
-  column.append(header, filters, searchTools, clearStatus, emptyBox, retry, list);
+  emptyBox.append(emptyGlyph, catalogStatus, setup);
+  column.append(header, filters, searchTools, clearStatus, emptyBox, list);
   pane.append(column);
 
   const detail = doc.createElement("aside");
@@ -296,9 +299,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   let entries: Entry[] = [];
   let stop: (() => void) | undefined;
   let stopWorkspace:(()=>void)|undefined;
-  let reconnecting = false;
-  let ready = false;
-  let failure = "";
+  let catalog: "loading" | "ready" | "offline" | "failed" = "loading";
   type Row = ReturnType<typeof makeRow>;
   let selected: Row | null = null;
   type TaskAction = "delete" | "run" | "toggle";
@@ -505,12 +506,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
   }
   function placeFeedback() {
-    const before = (selected||creating) && !ready ? feedback : list;
-    if (retry.parentNode !== before.parentNode) before.before(retry);
-    const anchor = emptyBox.hidden ? before : setup;
-    if (notice.parentNode !== anchor.parentNode) anchor.before(notice);
+    const before = !emptyBox.hidden ? setup : !detail.hidden && catalog !== "ready" ? feedback : list;
+    if (catalogStatus.parentNode !== before.parentNode) before.before(catalogStatus);
   }
   function syncActions(opening=false) {
+    const ready = catalog === "ready";
     clear.toggleAttribute("disabled",!ready || clearing || !canClear);
     actionsMenu.trigger.toggleAttribute("hidden",!selected || !confirming.hidden);
     if(!selected) {
@@ -580,12 +580,12 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       if (tab.ariaPressed !== pressed) tab.ariaPressed = pressed;
     }
     renderRows(relabel);
-    const busy=String(!ready && !failure);
+    const busy=String(catalog === "loading");
     if (list.ariaBusy!==busy) list.ariaBusy=busy;
-    retry.toggleAttribute("hidden",!failure || controller.store.getSnapshot().signInRequired);
+    retry.toggleAttribute("hidden",(catalog !== "failed" && catalog !== "offline") || controller.store.getSnapshot().signInRequired);
     options.toggleAttribute("hidden",!canArchive);
     setup.toggleAttribute("hidden",!canArchive);
-    manual.toggleAttribute("disabled",!ready);
+    manual.toggleAttribute("disabled",catalog !== "ready");
     cleanup.trigger.toggleAttribute("hidden",!canArchive || filter==="active" || !canClear);
     syncActions();
   }
@@ -638,17 +638,16 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       cursor = next;
     }
     if (selected && !selected.li.isConnected) updateDetail(null);
-    const message = failure || (!ready ? t("files.loading") : list.childElementCount ? ""
-      : needle ? t("composer.noMatches") : t("schedule.empty." + filter));
+    const message = catalog === "offline" ? t("schedule.disconnected")
+      : catalog === "failed" ? t("schedule.loadFailed")
+      : list.childElementCount ? "" : catalog === "loading" ? t("files.loading")
+      : needle ? t("composer.noMatches") : t("schedule.empty." + filter);
     if (notice.textContent !== message) {
       notice.textContent = message;
-      notice.hidden = !message;
+      catalogStatus.hidden = !message;
     }
-    const offerPresets = ready && !needle && !list.childElementCount && (filter === "active" || filter === "all");
-    if (emptyBox.hidden === offerPresets) {
-      emptyBox.hidden = !offerPresets;
-      notice.classList.toggle("rsi-schedule-empty", offerPresets);
-    }
+    const offerPresets = catalog === "ready" && !needle && !list.childElementCount && (filter === "active" || filter === "all");
+    if (emptyBox.hidden === offerPresets) emptyBox.hidden = !offerPresets;
     placeFeedback();
     if (offerPresets) {
       suggestions ??= schedulePresets(doc, create);
@@ -741,7 +740,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       message:t("schedule.clearEndedDesc"),confirm:t("schedule.clearEndedConfirm"),
     }, async confirmed => {
       clearDialog = undefined;
-      if (!confirmed || !ready || !canArchive || disposed) return;
+      if (!confirmed || catalog !== "ready" || !canArchive || disposed) return;
       clearing = true;
       clearStatus.hidden = true;
       syncActions();
@@ -764,31 +763,32 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       }
     });
   }
-  function interrupted() {
-    if (reconnecting) return;
-    reconnecting = true;
-    ready = false;
-    failure = t("schedule.disconnected");
-    confirming.hidden = true;
+  function stopCatalog() {
+    stop?.();
+    stopWorkspace?.();
+    stop = stopWorkspace = undefined;
+  }
+  function interrupted(reason: "failed" | "offline") {
+    if (catalog === reason) return;
+    catalog = reason;
+    stopCatalog();
+    if (reason === "offline") confirming.hidden = true;
     clearDialog?.close();
     renderList();
   }
   function observe() {
-    if (!mux.connected) return interrupted();
-    reconnecting = false;
-    stop?.();
-    stopWorkspace?.();
+    if (!mux.connected) return interrupted("offline");
+    stopCatalog();
     let catalogReady=false;
     let workspaceReady=!canArchive;
-    ready=false;
-    failure = "";
+    catalog = "loading";
     renderList();
     function received(previousWorkspace?:WorkspaceTask[]) {
-      if (!catalogReady || !workspaceReady || failure) return;
-      if (!ready || previousWorkspace) for (const [key,draft] of drafts) {
+      if (!catalogReady || !workspaceReady) return;
+      if (catalog !== "ready" || previousWorkspace) for (const [key,draft] of drafts) {
         if (draft.saving==="catalog" && !catalogStillAtBase(draft)) drafts.delete(key);
       }
-      ready=true;
+      catalog = "ready";
       entries = orderedTasks(pages, workspaceTasks);
       reflectCatalog(controller, entries, previousWorkspace);
       renderList();
@@ -799,12 +799,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       }
     }
     const changes = new Map<number, ScheduleGroup[]>();
-    function failed(message: string) {
-      changes.clear();
-      if (!mux.connected) return interrupted();
-      failure = message;
-      ready = false;
-      renderList();
+    function failed() {
+      interrupted(mux.connected ? "failed" : "offline");
     }
     try {
       if(!workspaceReady) stopWorkspace=mux.subscribe<WorkspaceTask[]>(workspaceSchedule+"observe/2/stream",{},{
@@ -821,8 +817,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           workspaceReady = true;
           received(previous);
         },
-        onError:error=>failed(error.message),
-        onEnd:()=>failed(t("schedule.disconnected")),
+        onError:failed,
+        onEnd:failed,
       });
       stop = mux.subscribe<Update>(api + "scheduled-tasks-observe/6/stream", null, {
         onItem(update) {
@@ -834,13 +830,13 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           catalogReady=true;
           received();
         },
-        onError: error => failed(error.message),
-        onEnd: () => failed(t("schedule.disconnected")),
+        onError:failed,
+        onEnd:failed,
       });
-    } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
+    } catch { failed(); }
   }
   async function mutate(action: TaskAction) {
-    if (!selected || !ready || pending.has(selected.key)) return;
+    if (!selected || catalog !== "ready" || pending.has(selected.key)) return;
     const {key, entry} = selected;
     pending.set(key,action);
     syncActions();
@@ -935,16 +931,16 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const stopDirectory=controller.store.subscribe(()=>{
     const state=controller.store.getSnapshot();
     if (!state.connected) {
-      interrupted();
+      interrupted("offline");
       if (state.signInRequired) retry.hidden = true;
       return;
     }
-    if (reconnecting) {
+    if (catalog === "offline") {
       if (deviceId && mux.deviceId !== deviceId) return close();
       // While offline, canArchive is false regardless of the last known role.
       if (!state.canArchive && controller.hostOwner.getSnapshot() !== false) return;
     }
-    if(reconnecting || canArchive!==state.canArchive) {
+    if(catalog === "offline" || canArchive!==state.canArchive) {
       if(canArchive && !state.canArchive) {
         workspaceTasks = [];
         entries = entries.filter(task => !task.workspace);
@@ -971,8 +967,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     historyRequest?.abort();
     clearDialog?.close();
     editor?.dispose();
-    stopWorkspace?.();
-    stop?.();
+    stopCatalog();
     stopLocale();
     stopDirectory();
     root.replaceChildren();
