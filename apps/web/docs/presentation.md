@@ -4069,7 +4069,9 @@ languages, falling back to English. The workbench loads the Chinese dictionary
 only when the active preference or Automatic selects it. Keep the launcher’s
 language until the workbench can present its selected language. If the
 dictionary fails to load, use English for this window and show a reload hint.
-Keep the saved preference. A late load cannot override a newer choice.
+Keep the saved preference. Dismissing the hint or switching to English
+clears only the hint, leaving unrelated errors intact. A late load cannot
+override a newer choice.
 Both dictionaries cover the same active controls and dynamic messages,
 including messages selected by Host status codes.
 A language change updates the open General

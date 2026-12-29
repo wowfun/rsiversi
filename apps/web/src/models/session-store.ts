@@ -714,6 +714,7 @@ export interface WorkbenchModelState {
   terminalCatalog: TerminalCatalogView | null;
   terminalTabs: TerminalTabView[];
   lastError: string | null;
+  languageUnavailable?: boolean;
 }
 
 export { SESSION_API, SESSION_SURFACES_API, WORKSPACE_PLUGINS_API };

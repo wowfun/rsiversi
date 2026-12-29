@@ -184,8 +184,12 @@ export interface MountedWorkbench {
 }
 
 export function syncWorkbenchLocale(controller: WorkbenchController) {
-  return setLocale(controller.preferences.store.getSnapshot().locale ?? deviceLocale, () => {
-    controller.store.setState(s => ({...s, lastError:t("settings.languageUnavailable")}));
+  const locale = controller.preferences.store.getSnapshot().locale ?? deviceLocale;
+  if (locale === "en" && controller.store.getSnapshot().languageUnavailable) {
+    controller.store.setState(s => ({...s, languageUnavailable:false}));
+  }
+  return setLocale(locale, () => {
+    controller.store.setState(s => ({...s, languageUnavailable:true}));
   });
 }
 
@@ -2918,8 +2922,9 @@ export function mountWorkbenchApp(
   }
 
   const renderErrorBanner = () => {
-    const {lastError, signInRequired} = controller.store.getSnapshot();
-    const err = signInRequired ? t("status.signInRequired") : lastError;
+    const {lastError, signInRequired, languageUnavailable} = controller.store.getSnapshot();
+    const err = signInRequired ? t("status.signInRequired")
+      : lastError || (languageUnavailable && t("settings.languageUnavailable"));
     errorBanner.replaceChildren();
     if (!err) {
       errorBanner.hidden = true;
@@ -2942,7 +2947,10 @@ export function mountWorkbenchApp(
     dismissBtn.type = "button";
     dismissBtn.className = "rsi-btn-ghost";
     dismissBtn.textContent = t("status.dismissError");
-    dismissBtn.addEventListener("click", () => controller.clearError());
+    dismissBtn.addEventListener("click", () => {
+      if (lastError) controller.clearError();
+      else controller.store.setState(s => ({...s, languageUnavailable:false}));
+    });
     errorBanner.append(dismissBtn);
   };
 
@@ -5609,7 +5617,8 @@ export function mountWorkbenchApp(
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason) {
       renderModelOptions();
     }
-    if (next.lastError !== prevModel.lastError || next.signInRequired !== prevModel.signInRequired) {
+    if (next.lastError !== prevModel.lastError || next.signInRequired !== prevModel.signInRequired ||
+        (next.languageUnavailable !== prevModel.languageUnavailable && !next.lastError && !next.signInRequired)) {
       renderErrorBanner();
     }
     const switchView = !sessionChanged && next.viewMode !== prevModel.viewMode;
