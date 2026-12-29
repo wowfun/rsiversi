@@ -116,7 +116,7 @@ export function mountWorkspaceFiles(
   type FileSelection = WorkspaceFileSelection & {button?: HTMLButtonElement; toggle: HTMLButtonElement};
   const selected: FileSelection | undefined = initialFile && {...initialFile, toggle:button(navigatorLabel,"folder")};
   let documentView: ReturnType<typeof mountDocument> | undefined;
-  type Reader = {abort():void; displayed:boolean; pending?:Preview};
+  type Reader = {abort():void; state:"reading" | "displayed" | "missing"; pending?:Preview};
   let reader: Reader | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
   let retained: PreviewRead | Blob | undefined;
@@ -129,19 +129,24 @@ export function mountWorkspaceFiles(
     previewWatch = retained = undefined;
   }
 
+  function invalidatePreview() {
+    if (content.closest("[hidden]")) releaseReader();
+    else void open(true);
+  }
+
   function observePreview(signal: AbortSignal) {
     if (previewWatch || !selected?.textPath || !controller.localSessionWorkspace || !mux.connected) return;
-    const watch = files.observeEntry(selected.textPath, () => {
-      if (content.closest("[hidden]")) releaseReader();
-      else void open(true);
-    }, () => {
+    const watch = files.observeEntry(selected.textPath, invalidatePreview, () => {
       previewWatch = retained = undefined;
       if (reader?.pending) releaseReader();
     });
     if (!watch.active) return;
     previewWatch = watch;
     signal.addEventListener("abort", stopPreviewWatch, {once:true});
-    void watch.ready.then(() => signal.removeEventListener("abort", stopPreviewWatch));
+    void watch.ready.then(version => {
+      signal.removeEventListener("abort", stopPreviewWatch);
+      if (version && previewWatch === watch && reader?.state === "missing") invalidatePreview();
+    });
     return watch;
   }
 
@@ -522,7 +527,7 @@ export function mountWorkspaceFiles(
     previewStatus.hidden = !reply.changing;
     if (reply.changing) previewStatus.textContent = t("files.changing");
     selected.line = undefined;
-    active.displayed = true;
+    active.state = "displayed";
     controls.ready();
     revealActions();
   };
@@ -534,11 +539,14 @@ export function mountWorkspaceFiles(
   }
 
   function fail(active: Reader, error: unknown) {
-    active.abort();
-    reader = undefined;
-    if (viewerFrame?.pending) teardownFrame();
     const domain = error instanceof MuxCallError && error.kind === "domain";
     const missing = domain && error.detail === "missing";
+    if (missing && previewWatch) active.state = "missing";
+    else {
+      active.abort();
+      reader = undefined;
+    }
+    if (viewerFrame?.pending) teardownFrame();
     if (domain) showStatus(t(missing ? "files.missing" : "files.previewFailed"));
     else if (error instanceof DOMException && error.name === "TimeoutError") showStatus(t("files.previewTimeout"));
     else showStatus(`${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
@@ -558,8 +566,8 @@ export function mountWorkspaceFiles(
   const open = async (forceReload = false) => {
     const {line} = selected;
 
-    if (!forceReload && (documentView?.covered || (reader && (!reader.displayed || previewWatch)))) {
-      if (line && reader?.displayed) {
+    if (!forceReload && (documentView?.covered || reader?.state === "reading" || (reader?.state === "displayed" && previewWatch))) {
+      if (line && reader?.state === "displayed") {
         if (inlineView) inlineView.renderer.revealLine(line);
         else viewerFrame?.frame.contentWindow?.postMessage({type:"line",line},"*");
         selected.line = undefined;
@@ -591,7 +599,7 @@ export function mountWorkspaceFiles(
       return entry;
     }, lifetime.signal);
     // The tab owns the raw result only until its first visible display.
-    const active: Reader = {abort:task.abort, displayed:false};
+    const active: Reader = {abort:task.abort, state:"reading"};
     reader = active;
     const current = () => reader === active && !lifetime.signal.aborted;
     const loading = setTimeout(() => {
@@ -1197,7 +1205,7 @@ export function mountWorkspaceFiles(
   }
 
   function refreshUnwatched() {
-    if (documentView && !documentView.covered && !previewWatch && (!reader || reader.displayed)) void open(true);
+    if (documentView && !documentView.covered && !previewWatch && reader?.state !== "reading") void open(true);
   }
 
   return {

@@ -928,7 +928,10 @@ the new entry observation. Compare the read version with `Ready`. On mismatch
 repeat the read at most twice. If the file keeps changing, show the last
 successful body and a localized notice, leave the body out of the cache
 and wait for changes. Subsequent invalidations never reuse the opening
-stamp. Listings and images wait for readiness. Unwatchable and unavailable
+stamp. Show a missing-file failure immediately and keep the tab's entry
+observation. If pending readiness then reports the file exists, apply the
+same invalidation as for recreation. A missing entry at readiness needs no
+retry. Listings and images wait for readiness. Unwatchable and unavailable
 paths support direct reads. When a file stream ends, the pane drops its cached
 bytes immediately, including bytes held by the viewer. The displayed
 document stays visible. A later selection, drag or download cannot reuse

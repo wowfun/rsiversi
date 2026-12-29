@@ -3397,6 +3397,7 @@ const mockMux = {
       const watches = window.__E2E__.fileWatches ??= new Set();
       const subscription = {
         input:req.input,
+        ready:version => handlers.onItem({type:"ready", path:req.input.path, version}),
         invalidate:() => handlers.onItem({type:"changes", events:[], rescan_required:true}),
         disconnect() {
           watches.delete(subscription);
@@ -3405,7 +3406,7 @@ const mockMux = {
       };
       watches.add(subscription);
       if (window.__E2E__.stallWatch !== req.input.path) {
-        queueMicrotask(() => handlers.onItem({type:"ready", path:req.input.path, version:"first"}));
+        queueMicrotask(() => subscription.ready("first"));
       }
       return () => watches.delete(subscription);
     }
@@ -13794,6 +13795,7 @@ async function checkDocumentActions(context, origin, locale) {
       env.addDoc("unpreviewable",undefined,locale==="en"?"Retry preview":"重新预览");
       env.failFileRead="missing";
       const textPath="docs/notes.txt",path=new TextEncoder().encode(textPath).toHex();
+      env.stallWatch=textPath;
       env.app.dock.openDocument({type:"file",id:"file-"+path,path,name:"notes.txt",textPath});
     },locale);
     const note=page.getByRole("button",{name:"notes.txt",exact:true});
@@ -13803,8 +13805,14 @@ async function checkDocumentActions(context, origin, locale) {
     const toggle=page.locator('#rsi-inspector-content button[aria-controls^="rsi-file-navigator"]');
     await retry.waitFor();
     assert.equal(await requests("/directory/open-targets/2/read"),0,"a missing file needs no app lookup");
-    await page.evaluate(()=>{window.__E2E__.failFileRead=true;});
-    await retry.press("Enter");
+    assert(await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const watch=[...env.fileWatches].find(w=>w.input.path===env.stallWatch);
+      delete env.stallWatch;
+      env.failFileRead=true;
+      watch?.ready("first");
+      return !!watch;
+    }),"a missing read keeps the pending watch for a file created before readiness");
     await page.locator('.rsi-file-viewer [role="status"]').filter({hasText:"File read interrupted"}).waitFor();
     assert(await page.locator('.rsi-file-viewer [data-action="open-in-app"]').isVisible(),
       "a direct file link offers the current launcher beside Retry");
