@@ -18,7 +18,7 @@ use rsi_tools_protocol::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -138,22 +138,6 @@ impl Default for ProviderInner {
 }
 
 #[derive(Debug)]
-struct CatalogLife {
-    provider: Weak<ProviderState>,
-    retirement: Arc<CancellationToken>,
-}
-
-impl Drop for CatalogLife {
-    fn drop(&mut self) {
-        let Some(provider) = self.provider.upgrade() else {
-            return;
-        };
-        let mut inner = lock_provider(&provider);
-        inner.active_catalogs -= 1;
-    }
-}
-
-#[derive(Debug)]
 struct Stage {
     state: Option<Arc<StageState>>,
 }
@@ -172,7 +156,7 @@ struct StageState {
 
 #[derive(Debug)]
 struct StageInner {
-    life: Option<CatalogLife>,
+    retirement: Option<Arc<CancellationToken>>,
     next_registration: u64,
     output_bytes: usize,
     definitions: BTreeMap<String, Arc<Entry>>,
@@ -188,18 +172,20 @@ struct Entry {
 #[derive(Debug)]
 struct Registry {
     provider: Arc<ProviderState>,
-    life: CatalogLife,
+    retirement: Arc<CancellationToken>,
     definitions: BTreeMap<String, Arc<Entry>>,
 }
 
 impl Drop for Registry {
     fn drop(&mut self) {
-        self.life.retirement.cancel();
-        lock_provider(&self.provider).retained.retain(|_, slot| {
+        self.retirement.cancel();
+        let mut inner = lock_provider(&self.provider);
+        inner.active_catalogs -= 1;
+        inner.retained.retain(|_, slot| {
             if slot
                 .catalog
                 .as_ref()
-                .is_some_and(|catalog| Arc::ptr_eq(catalog, &self.life.retirement))
+                .is_some_and(|catalog| Arc::ptr_eq(catalog, &self.retirement))
             {
                 slot.catalog = None;
                 return slot.result.is_none();
@@ -211,7 +197,7 @@ impl Drop for Registry {
 
 impl ToolCatalogProvider for Provider {
     fn begin_stage(&self) -> Result<Box<dyn ToolCatalogStage>> {
-        let (catalog_id, life) = {
+        let catalog_id = {
             let mut inner = lock_provider(&self.state);
             if !inner.accepting {
                 return Err(ToolError::ShuttingDown);
@@ -225,17 +211,13 @@ impl ToolCatalogProvider for Provider {
                 .checked_add(1)
                 .ok_or_else(|| ToolError::Execution("Tool catalog identity exhausted".into()))?;
             inner.active_catalogs += 1;
-            let life = CatalogLife {
-                provider: Arc::downgrade(&self.state),
-                retirement: Arc::new(CancellationToken::new()),
-            };
-            (inner.next_catalog, life)
+            inner.next_catalog
         };
         let state = Arc::new(StageState {
             provider: Arc::clone(&self.state),
             catalog_id,
             inner: Mutex::new(StageInner {
-                life: Some(life),
+                retirement: Some(Arc::new(CancellationToken::new())),
                 next_registration: 0,
                 output_bytes: 0,
                 definitions: BTreeMap::new(),
@@ -253,23 +235,23 @@ impl ToolCatalogStage for Stage {
     }
 
     fn seal(mut self: Box<Self>) -> Result<Arc<dyn ToolRuntime>> {
-        let state = self.state.take().ok_or(ToolError::Sealed)?;
+        let state = self.state.take().expect("unconsumed catalog stage");
         if !lock_provider(&state.provider).accepting {
             abandon_stage(&state);
             return Err(ToolError::ShuttingDown);
         }
-        let (definitions, life) = {
+        let (definitions, retirement) = {
             let mut inner = lock_stage(&state);
             let definitions = std::mem::take(&mut inner.definitions);
-            let life = inner
-                .life
+            let retirement = inner
+                .retirement
                 .take()
                 .expect("open Tool catalog stage owns its capacity permit");
-            (definitions, life)
+            (definitions, retirement)
         };
         Ok(Arc::new(Registry {
             provider: Arc::clone(&state.provider),
-            life,
+            retirement,
             definitions,
         }))
     }
@@ -287,8 +269,12 @@ fn abandon_stage(state: &StageState) {
     // Unpublished entries have no callers. Drop executors outside the lock.
     let _abandoned = {
         let mut inner = lock_stage(state);
-        (std::mem::take(&mut inner.definitions), inner.life.take())
+        (
+            std::mem::take(&mut inner.definitions),
+            inner.retirement.take(),
+        )
     };
+    lock_provider(&state.provider).active_catalogs -= 1;
 }
 
 impl ToolRegistrar for Registrar {
@@ -319,7 +305,7 @@ impl ToolRegistrar for Registrar {
         }
 
         let mut inner = lock_stage(&self.state);
-        let life = inner.life.as_ref().ok_or(ToolError::Sealed)?;
+        let retirement = inner.retirement.as_ref().ok_or(ToolError::Sealed)?;
         if !lock_provider(&self.state.provider).accepting {
             return Err(ToolError::ShuttingDown);
         }
@@ -341,7 +327,7 @@ impl ToolRegistrar for Registrar {
         {
             return Err(ToolError::Capacity);
         }
-        let retirement = Arc::clone(&life.retirement);
+        let retirement = Arc::clone(retirement);
         let first = inner.next_registration;
         inner.next_registration = first
             .checked_add(registrations.len() as u64)
@@ -375,7 +361,7 @@ impl ToolRegistrar for Registrar {
 
 fn withdraw_batch(state: &StageState, members: &[String], output_bytes: usize) {
     let mut inner = lock_stage(state);
-    if inner.life.is_none() {
+    if inner.retirement.is_none() {
         return;
     }
     // This single-use lease is the only way to remove or reuse its exact names.

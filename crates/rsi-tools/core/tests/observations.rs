@@ -46,12 +46,20 @@ async fn refused_admissions_do_not_start_hashes_or_bypass_catalog_limits() {
     );
     let fiber = root.apply(factory, serde_json::Value::Null).await.unwrap();
     let provider = root.lookup_local::<ToolCatalogProviderContract>().unwrap();
-    let stages: Vec<_> = (0..MAXIMUM_TOOL_CATALOGS)
+    let mut stages: Vec<_> = (0..MAXIMUM_TOOL_CATALOGS)
         .map(|_| provider.begin_stage().unwrap())
         .collect();
     snapshot(true);
     assert!(matches!(provider.begin_stage(), Err(ToolError::Capacity)));
     assert_eq!(snapshot(true), [1, 0, 0, 0, 0, 0, 0, 1]);
+    let catalog = stages.pop().unwrap().seal().unwrap();
+    assert!(matches!(provider.begin_stage(), Err(ToolError::Capacity)));
+    snapshot(true);
+    drop(catalog);
+    assert_eq!(snapshot(true), [1, 0, 0, 0, 0, 0, 0, 0]);
+    let replacement = provider.begin_stage().unwrap();
+    assert!(matches!(provider.begin_stage(), Err(ToolError::Capacity)));
+    drop(replacement);
     drop(stages);
     drop(provider);
     assert!(fiber.dispose().await.is_clean());

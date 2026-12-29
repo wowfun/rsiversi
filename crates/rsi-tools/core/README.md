@@ -22,6 +22,10 @@ their chosen deadlines; automatic unbounded Tools still retain bounded invocatio
 ownership and cooperative shutdown semantics. Preparation remains bounded by
 30 seconds or the shorter declared deadline, independently of execution.
 
+A stage holds one catalog slot until abandonment or transfer to its sealed
+runtime. Dropping that runtime releases the slot while withdrawing its
+result ownership. Stale registrars cannot keep a slot allocated.
+
 Registration leases support activation rollback by withdrawing their exact
 batch while the stage is open. Once the stage is sealed, dropping or retiring
 a contributor lease cannot change definitions, invalidate prepared calls, or
