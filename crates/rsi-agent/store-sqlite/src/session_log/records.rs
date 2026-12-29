@@ -106,6 +106,7 @@ pub(crate) fn claim_line(fact: &SessionFact, accepted_control_seq: u64) -> Resul
     Ok(line)
 }
 
+const FACT_PREFIX: &[u8] = br#"{"k":"f","s":"#;
 const CONTROL_PREFIX: &[u8] = br#"{"k":"c","s":"#;
 
 #[derive(Clone, Copy)]
@@ -168,7 +169,7 @@ impl<'a> FrameRecord<'a> {
     fn parse(line: &'a [u8]) -> Option<Self> {
         rsi_counters::observe!(Serialization);
         rsi_counters::observe!(Verification);
-        let (rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
+        let (rest, control) = if let Some(rest) = line.strip_prefix(FACT_PREFIX) {
             (rest, false)
         } else {
             (line.strip_prefix(CONTROL_PREFIX)?, true)
@@ -193,17 +194,24 @@ impl<'a> FrameRecord<'a> {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Selection {
+    All,
+    Controls,
+    // Zero means this Fact interval needs no more controls.
+    FactsWithControlsThrough(u64),
+}
+
 pub(super) fn frame_records(
     raw: &[u8],
 ) -> Result<impl Iterator<Item = Result<(usize, FrameRecord<'_>)>>> {
-    frame_records_after(raw, 0, None)
+    frame_records_after(raw, 0, Selection::All)
 }
 
 pub(super) fn frame_records_after(
     raw: &[u8],
     skip: usize,
-    // No cutoff for a full scan. Zero means this Fact interval needs no more controls.
-    mut controls_through: Option<u64>,
+    mut selection: Selection,
 ) -> Result<impl Iterator<Item = Result<(usize, FrameRecord<'_>)>>> {
     if !raw.is_empty() && raw.last() != Some(&b'\n') {
         return Err(StoreError::Corrupt(
@@ -229,16 +237,22 @@ pub(super) fn frame_records_after(
         {
             return Some(Err(error));
         }
-        if controls_through == Some(0) && line.starts_with(CONTROL_PREFIX) {
-            return None;
+        match selection {
+            Selection::Controls if line.starts_with(FACT_PREFIX) => return None,
+            Selection::FactsWithControlsThrough(0) if line.starts_with(CONTROL_PREFIX) => {
+                return None;
+            }
+            _ => {}
         }
         let Some(record) = FrameRecord::parse(line) else {
             return Some(Err(StoreError::Corrupt(
                 "invalid compact session record".into(),
             )));
         };
-        if record.fact_watermark.is_some() && controls_through == Some(record.seq) {
-            controls_through = Some(0);
+        if record.fact_watermark.is_some()
+            && selection == Selection::FactsWithControlsThrough(record.seq)
+        {
+            selection = Selection::FactsWithControlsThrough(0);
         }
         Some(Ok((start, record)))
     }))

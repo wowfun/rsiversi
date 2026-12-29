@@ -329,6 +329,40 @@ async fn history_can_resolve_a_later_acceptance_in_the_same_frame() {
 }
 
 #[tokio::test]
+async fn later_acceptance_reads_only_the_requested_tail_interval() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (header, expected) = seed_claim(&store, true, "inline".into()).await;
+    let id = header.session_id();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let damage = |prefix: &[u8]| {
+        super::log_tamper::mutate_index_blob(&db, id, |tail, index| {
+            let mut raw = session_log::decompress_frame(tail, index.tail.raw_len as usize).unwrap();
+            let at = memchr::memmem::find(&raw, prefix).unwrap();
+            raw[at + 2] = b'x';
+            super::log_tamper::catalog_blob(&session_log::compress_frame(&raw).unwrap(), &index)
+        });
+    };
+    // Fact 3 refers to control 1 after the Facts of the same commit.
+    damage(br#"{"k":"f","s":1,"#);
+    damage(br#":4,"ms":"#);
+    damage(br#"{"k":"c","s":2,"#);
+    let limit = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    let page = store.read_facts(id, 2, 1, limit).await.unwrap();
+    assert_eq!(page.facts, expected[2..3]);
+    let mut history = store
+        .read_history_fact_windows(vec![(id.clone(), 2)], 1, limit)
+        .await
+        .unwrap();
+    assert_eq!(history.pop().unwrap().unwrap().facts, page.facts);
+    damage(br#"{"k":"c","s":1,"#);
+    assert!(matches!(
+        store.read_facts(id, 2, 1, limit).await,
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
 async fn a_physical_tail_acceptance_still_needs_an_indexed_coordinate() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

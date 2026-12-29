@@ -98,10 +98,13 @@ each frame. In the open tail, Fact coordinates and control anchors locate
 the first required line. Readers can pass over unrelated earlier lines
 without parsing their envelopes. A Fact read can also pass over a line
 with the control discriminator once no remaining claim needs a control
-in that tail. The selected records must still match their physical
+in that tail. Control pages and acceptance lookups pass over lines with
+the Fact discriminator. The selected records must still match their physical
 coordinates and byte lengths, including Facts omitted from a projection.
 Claim references resolve their acceptance even when it precedes the page
-or follows the claim.
+or follows the claim. For a later acceptance in the open tail, continue
+from the claim through the last required control. Unrelated envelopes
+outside the selected interval cannot block the page.
 The frame's size, checksum and final line terminator apply to the whole
 frame. Full replay and offline verification inspect all records.
 Multi-source History scans reuse one open-tail decode buffer within the

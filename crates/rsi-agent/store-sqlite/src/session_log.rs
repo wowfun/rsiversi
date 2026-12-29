@@ -15,7 +15,7 @@ use super::{
     MAXIMUM_STORE_CONTROL_PAGE_BYTES, Path, PathBuf, Result, SessionFact, SessionFactBody,
     SessionId, StepId, StoreError, TurnId, cas, fs, io_error, params, sql_error,
 };
-use records::{FACT_LINE_OVERHEAD, FrameRecord, frame_records};
+use records::{FACT_LINE_OVERHEAD, FrameRecord, Selection, frame_records, frame_records_after};
 pub(super) use records::{LogRecord, claim_line};
 use rsi_agent_session_protocol::{
     AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
@@ -2683,7 +2683,7 @@ struct ControlLocation {
 struct FrameControls<T = std::ops::Range<usize>> {
     first_seq: u64,
     lines: Vec<T>,
-    scanned_full: bool,
+    complete: bool,
 }
 
 impl<T> FrameControls<T> {
@@ -2704,13 +2704,26 @@ impl<T> FrameControls<T> {
         let mut controls = Self {
             first_seq: 0,
             lines: Vec::new(),
-            scanned_full: true,
+            complete: false,
         };
-        for entry in frame_records(raw)? {
+        controls.finish(raw, 0, None, select)?;
+        Ok(controls)
+    }
+
+    // Inline capture already covers the prefix through offset. A later
+    // acceptance only needs the remaining controls through the last claim.
+    fn finish(
+        &mut self,
+        raw: &[u8],
+        offset: usize,
+        through: Option<u64>,
+        select: impl Fn(ControlLocation) -> T,
+    ) -> Result<()> {
+        for entry in frame_records_after(&raw[offset..], 0, Selection::Controls)? {
             let (end, record) = entry?;
             if let Some(fact_seq) = record.fact_watermark {
-                let body_end = end - 2; // closing envelope brace and LF
-                controls.push_control(
+                let body_end = offset + end - 2; // closing envelope brace and LF
+                self.push_control(
                     record.seq,
                     select(ControlLocation {
                         body: body_end - record.body.len()..body_end,
@@ -2719,15 +2732,23 @@ impl<T> FrameControls<T> {
                         line_bytes: record.line_bytes,
                     }),
                 )?;
+                if through == Some(record.seq) {
+                    break;
+                }
             }
         }
-        Ok(controls)
+        self.complete = true;
+        Ok(())
     }
 
-    fn get(&self, seq: u64) -> Result<&T> {
+    fn get(&self, seq: u64) -> Option<&T> {
         seq.checked_sub(self.first_seq)
             .and_then(|index| usize::try_from(index).ok())
             .and_then(|index| self.lines.get(index))
+    }
+
+    fn require(&self, seq: u64) -> Result<&T> {
+        self.get(seq)
             .ok_or_else(|| StoreError::Corrupt("missing control in frame".into()))
     }
 }
@@ -2738,27 +2759,33 @@ impl FrameControls {
     }
 
     fn record_inline(&mut self, end: usize, record: FrameRecord<'_>) -> Result<()> {
-        if !self.scanned_full {
+        if !self.complete {
             let body_end = end - 2; // closing envelope brace and LF
             self.push_control(record.seq, body_end - record.body.len()..body_end)?;
         }
         Ok(())
     }
 
-    fn body<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a [u8]> {
-        let range = match self.get(seq) {
-            Ok(range) => range.clone(),
-            Err(_) if !self.scanned_full => {
-                *self = Self::scan(raw)?;
-                self.get(seq)?.clone()
+    fn body<'a>(
+        &mut self,
+        raw: &'a [u8],
+        seq: u64,
+        offset: usize,
+        through: Option<u64>,
+    ) -> Result<&'a [u8]> {
+        let range = if let Some(range) = self.get(seq) {
+            range
+        } else {
+            if !self.complete {
+                self.finish(raw, offset, through, |control| control.body)?;
             }
-            Err(error) => return Err(error),
+            self.require(seq)?
         };
-        Ok(&raw[range])
+        Ok(&raw[range.clone()])
     }
 
-    fn acceptance<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a [u8]> {
-        let body = self.body(raw, seq)?;
+    fn acceptance<'a>(&mut self, raw: &'a [u8], seq: u64, offset: usize) -> Result<&'a [u8]> {
+        let body = self.body(raw, seq, offset, None)?;
         if rsi_counters::observe!(Budgets, body.len() > MAXIMUM_SESSION_FACT_BYTES) {
             return Err(StoreError::Corrupt(
                 "claim acceptance control exceeds byte bound".into(),
@@ -3103,7 +3130,7 @@ impl FactFrames {
             let source = group[0].0;
             let (raw, mut controls) = self.take(reader, session_id, state, cache, source)?;
             for &(_, seq) in group {
-                let text = controls.acceptance(&raw, seq)?;
+                let text = controls.acceptance(&raw, seq, 0)?;
                 claims.insert(seq, decode_claim(text)?);
             }
             if positions
@@ -3179,9 +3206,9 @@ pub(super) fn read_fact_positions(
     }
     let tail = &state.index.tail;
     let mut claims = if tail.first_fact_seq == 1 && tail.first_control_seq == 1 {
-        None
+        BTreeMap::new()
     } else {
-        Some(frames.cross_frame_claims(reader, session_id, state, cache, positions)?)
+        frames.cross_frame_claims(reader, session_id, state, cache, positions)?
     };
 
     let mut out = Vec::with_capacity(match mode {
@@ -3194,13 +3221,13 @@ pub(super) fn read_fact_positions(
     for group in positions.chunk_by(|a, b| a.source == b.source) {
         let (raw, mut controls) = frames.take(reader, session_id, state, cache, group[0].source)?;
         let mut wanted = group.iter().peekable();
-        let (skip, controls_through) = if group[0].source == SegmentSource::Tail {
+        let (skip, selection) = if group[0].source == SegmentSource::Tail {
             let (skip, last) = tail.fact_span(group)?;
-            (skip, Some(last))
+            (skip, Selection::FactsWithControlsThrough(last))
         } else {
-            (0, None)
+            (0, Selection::All)
         };
-        for entry in records::frame_records_after(&raw, skip, controls_through)? {
+        for entry in frame_records_after(&raw, skip, selection)? {
             let (end, record) = entry?;
             if record.fact_watermark.is_some() {
                 controls.record_inline(end, record)?;
@@ -3211,18 +3238,17 @@ pub(super) fn read_fact_positions(
             };
             let meta = position.meta;
             let claim = if let Some(seq) = meta.acceptance_control_seq() {
-                let claim = if let Some(claims) = &mut claims {
-                    match claims.remove(&seq) {
-                        Some(claim) => claim,
-                        None => decode_claim(controls.acceptance(&raw, seq)?)?,
-                    }
-                } else {
+                let claim = if let Some(claim) = claims.remove(&seq) {
+                    claim
+                } else if let Selection::FactsWithControlsThrough(last) = selection {
                     // The admitted tail bounds every control and its indexed length.
                     const { assert!(SESSION_LOG_SEAL_BYTES <= MAXIMUM_SESSION_FACT_BYTES) };
-                    if seq > tail.controls.len() as u64 {
+                    if seq < tail.first_control_seq || seq > state.control_seq {
                         return Err(StoreError::Corrupt("missing canonical control".into()));
                     }
-                    decode_claim(controls.body(&raw, seq)?)?
+                    decode_claim(controls.body(&raw, seq, end, Some(last))?)?
+                } else {
+                    decode_claim(controls.acceptance(&raw, seq, end)?)?
                 };
                 Some((seq, claim))
             } else {
@@ -3402,7 +3428,7 @@ impl<'a> ControlReader<'a> {
             } else {
                 0
             };
-            for entry in records::frame_records_after(&raw, skip, None)? {
+            for entry in frame_records_after(&raw, skip, Selection::Controls)? {
                 let (_, record) = entry?;
                 if let Some(anchor) = record.fact_watermark
                     && let Some(position) = selected.next_if(|p| p.seq == record.seq)
@@ -3447,7 +3473,7 @@ impl<'a> ControlReader<'a> {
             (None, Some(TailView::Active(tail))) => tail,
             _ => unreachable!("only the active tail can supply borrowed controls"),
         };
-        let line = controls.get(seq)?;
+        let line = controls.require(seq)?;
         decode_admitted_control(
             FrameRecord {
                 seq,
@@ -3583,7 +3609,7 @@ impl ControlSegmentLru {
             self.entries.push_back((source, raw.into_owned(), controls));
         }
         let (_, raw, controls) = self.entries.back_mut().expect("frame loaded");
-        controls.acceptance(raw, seq)
+        controls.acceptance(raw, seq, 0)
     }
 }
 
@@ -3688,7 +3714,7 @@ fn decode_streamed_fact_frame(
                     ));
                 }
                 let body = if ctrl_source == source {
-                    controls.acceptance(raw, acc_seq)?
+                    controls.acceptance(raw, acc_seq, end)?
                 } else {
                     ctrl_lru.acceptance(
                         root,
@@ -4429,22 +4455,25 @@ mod frame_tests {
     fn resolves_out_of_order_claims_against_the_same_frame() {
         let raw = controls(&[(31, r#"{"first":1}"#), (32, r#"{"second":2}"#)]);
         let mut frame = FrameControls::default();
-        assert_eq!(frame.acceptance(&raw, 32).unwrap(), br#"{"second":2}"#);
-        assert_eq!(frame.acceptance(&raw, 31).unwrap(), br#"{"first":1}"#);
-        assert!(frame.acceptance(&raw, 30).is_err());
-        assert!(frame.acceptance(&raw, u64::MAX).is_err());
-        // Inline control capture resolves seen controls without a second scan,
-        // and lazily scans the full frame if a later control is requested.
+        assert_eq!(frame.acceptance(&raw, 32, 0).unwrap(), br#"{"second":2}"#);
+        assert_eq!(frame.acceptance(&raw, 31, 0).unwrap(), br#"{"first":1}"#);
+        assert!(frame.acceptance(&raw, 30, 0).is_err());
+        assert!(frame.acceptance(&raw, u64::MAX, 0).is_err());
+        // A later control must not disturb the inline prefix already captured.
         let mut inline = FrameControls::default();
         for entry in frame_records(&raw).unwrap() {
             let (end, record) = entry.unwrap();
             if record.seq == 31 {
                 inline.record_inline(end, record).unwrap();
-                assert!(!inline.scanned_full);
-                assert_eq!(inline.acceptance(&raw, 31).unwrap(), br#"{"first":1}"#);
-                assert!(!inline.scanned_full);
-                assert_eq!(inline.acceptance(&raw, 32).unwrap(), br#"{"second":2}"#);
-                assert!(inline.scanned_full);
+                assert!(!inline.complete);
+                assert_eq!(inline.acceptance(&raw, 31, end).unwrap(), br#"{"first":1}"#);
+                assert!(!inline.complete);
+                assert_eq!(
+                    inline.acceptance(&raw, 32, end).unwrap(),
+                    br#"{"second":2}"#
+                );
+                assert!(inline.complete);
+                assert_eq!(inline.acceptance(&raw, 31, end).unwrap(), br#"{"first":1}"#);
             }
         }
         for invalid in [32, 34] {

@@ -579,6 +579,24 @@ async fn ordered_facts_pass_over_unreferenced_interleaved_controls() {
 }
 
 #[tokio::test]
+async fn ordered_controls_pass_over_unreferenced_interleaved_facts() {
+    // Keep the Fact tag intact but break the comma after Fact 2's sequence.
+    let (root, store, id) = damaged_envelope(br#":2,"ms":"#).await;
+    let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    let controls = store.read_controls(&id, 0, 3, bytes).await.unwrap();
+    assert_eq!(controls.fact_cursors, [1, 1, 2]);
+    assert!(matches!(
+        store.read_facts(&id, 1, 1, bytes).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    drop(store);
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
 async fn ordered_pages_stop_before_an_unselected_envelope_in_the_same_frame() {
     let (root, store, id) = damaged_envelope(br#"{"k":"c","s":3,"#).await;
     let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
