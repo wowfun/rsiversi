@@ -132,16 +132,18 @@ export function workspaceFiles(mux: MuxClient, target: string, location: Workspa
         const reply = await mux.callRaw(`/api/v2/${FILES_API}/files/workspace-image/1/read`, {target, input:path}, signal);
         return {mime:parseFrameJson<string>(reply), bytes:reply.binaryBytes};
       }
-      // The watch is already running. Dispatch the read before waiting for Ready.
+      // Only the first read races Ready. A later read can confirm a newer version.
       const read = () => windowRequest(path, kind === "document" ? "read-lines" : "read-bytes", undefined, signal);
       let reply = await read();
-      const version = opening && await opening.ready;
+      const openingVersion = opening && await opening.ready;
+      let previousVersion: string | undefined;
       for (let rereads = 0; ; rereads++) {
         const meta = parseFrameJson<{mime:string; version:string | null}>(reply);
-        const mismatch = opening?.active && meta.version !== version;
+        const mismatch = opening?.active && meta.version !== openingVersion && meta.version !== previousVersion;
         if (!mismatch || rereads === 2) {
           return {mime:meta.mime, bytes:reply.binaryBytes, changing:mismatch};
         }
+        previousVersion = meta.version ?? undefined;
         reply = await read();
       }
     },

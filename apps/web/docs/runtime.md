@@ -925,10 +925,12 @@ its own entry. Changes and `rescan_required` invalidate just that observation.
 Opening a file from an existing navigator starts its read during the
 selection event. Start `files/read-lines/1` or `files/read-bytes/1` alongside
 the new entry observation. Compare the read version with `Ready`. On mismatch
-repeat the read at most twice. If the file keeps changing, show the last
-successful body and a localized notice, leave the body out of the cache
-and wait for changes. Subsequent invalidations never reuse the opening
-stamp. Show a missing-file failure immediately and keep the tab's entry
+repeat the read at most twice. Use the latest body when its version
+matches the opening stamp or two consecutive reads return the same
+non-null version. If the file keeps changing, show the last successful
+body and a localized notice, leave it out of the cache and wait for changes.
+Subsequent invalidations never reuse the opening stamp.
+Show a missing-file failure immediately and keep the tab's entry
 observation. If pending readiness then reports the file exists, apply the
 same invalidation as for recreation. A missing entry at readiness needs no
 retry. Listings and images wait for readiness. Unwatchable and unavailable

@@ -132,9 +132,12 @@ test("a definite rejection reaches only the file action that sent it", async () 
 
 test("start display reads beside Ready and stop reconciling after two rereads", async () => {
   for (const kind of ["body","document"]) {
-    for (const [versions, count, changing] of [
-      [["a"],1,false], [["a","b"],2,false], [["a","b","c"],3,false], [["a","b","c","d"],3,true],
+    for (const [ready, versions, changing] of [
+      ["a",["a"],false], ["b",["a","b"],false], ["c",["a","b","c"],false],
+      ["old",["a","a"],false], ["old",["a","b","b"],false], [null,["a","a"],false],
+      ["d",["a","b","c"],true], ["old",["a","b","a"],true], ["old",[null,null,null],true],
     ]) {
+      const count = versions.length;
       let reads = 0;
       let watch;
       const files = workspaceFiles({
@@ -143,13 +146,13 @@ test("start display reads beside Ready and stop reconciling after two rereads", 
           assert.equal(path,"/api/v2/"+FILES_API+"/files/"+(kind==="document"?"read-lines/1":"read-bytes/1")+"/read");
           assert.deepEqual(payload,{target:"id",input:{path:"ff",location:{kind:"local"}}});
           const mime = kind === "body" ? "application/octet-stream" : "text/plain";
-          return {jsonText:JSON.stringify({mime,version:versions[reads++]}), binaryBytes:Uint8Array.of(reads)};
+          return {jsonText:JSON.stringify({mime,version:versions[reads++] ?? null}), binaryBytes:Uint8Array.of(reads)};
         },
       },"id");
       const opening=files.observeEntry("key",()=>{});
       const pending=files.readDisplay("ff",kind,new AbortController().signal,opening);
       assert.equal(reads,1);
-      watch.onItem({type:"ready",path:"key",version:versions.at(-1)});
+      watch.onItem({type:"ready",path:"key",version:ready});
       const reply = await pending;
       assert.equal(reads,count);
       assert.equal(reply.changing,changing);
