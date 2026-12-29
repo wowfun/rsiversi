@@ -12464,6 +12464,13 @@ async function checkRightbar(context, origin, locale) {
     const close=page.locator('#rsi-inspector [data-action="close-inspector"]');
     const search=page.locator("#rsi-file-navigator").getByRole("searchbox");
     await root.waitFor();
+    assert(await root.evaluate(button=>{
+      const body=button.closest(".rsi-rightbar");
+      const pane=body.parentElement;
+      const bounds=body.getBoundingClientRect();
+      return Math.abs(bounds.top-pane.querySelector(".rsi-dock-header").getBoundingClientRect().bottom)<1 &&
+        Math.abs(bounds.bottom-pane.getBoundingClientRect().bottom)<1;
+    }),"a replacement fills the inspector below its header");
     assert.equal(await session.count(),0);
     const height=(await root.boundingBox()).height;
     if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(height>=44);

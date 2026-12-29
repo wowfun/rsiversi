@@ -1373,7 +1373,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   flex-shrink: 0;
   display: grid;
   grid-template-columns: minmax(0,1fr);
-  grid-template-rows: auto minmax(0,1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   background: var(--rsi-bg);
   border-left: 1px solid var(--rsi-border);
   overflow-y: auto;
@@ -1646,9 +1646,9 @@ button.rsi-float-title:hover {
   grid-column: 2;
   grid-row: 1 / -1;
 }
+.rsi-dock-host, .rsi-rightbar { grid-row: 3; }
 .rsi-dock-host {
   grid-column: 1;
-  grid-row: 2;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1656,25 +1656,21 @@ button.rsi-float-title:hover {
   overflow: hidden;
 }
 .rsi-dock-host.rsi-dock-secondary { grid-column: 3; }
-.rsi-pane-right:has(> .rsi-dock-split-divider) {
-  grid-template-rows: auto auto minmax(0, 1fr);
-  & > .rsi-dock-host { grid-row: 3; }
-  & > .rsi-dock-header {
-    container: dock-strip / inline-size;
-    height: auto;
-    flex-wrap: wrap;
-    align-content: start;
-    & .rsi-dock-tablist { flex: 1 1 136px; }
-    & .rsi-dock-fill { display: none; }
-    & [data-dock-action="split"], & .rsi-dock-chrome { margin-inline-start: auto; }
-    & .rsi-dock-chrome { max-width: 100%; flex-wrap: wrap; }
-    @media (pointer: coarse) {
-      /* Clear the divider's 4px hit area, including fractional scroll positions. */
-      padding-inline: 5px;
-      & .rsi-dock-tablist { flex-basis: 156px; }
-      & .rsi-dock-tablist:has(> .rsi-dock-tab + .rsi-dock-tab) { flex-basis: 232px; }
-      & .rsi-dock-chrome { gap: 0; }
-    }
+:is(.rsi-dock-secondary-header, .rsi-dock-header:has(> [data-dock-action="split"][aria-pressed="true"])) {
+  container: dock-strip / inline-size;
+  height: auto;
+  flex-wrap: wrap;
+  align-content: start;
+  & .rsi-dock-tablist { flex: 1 1 136px; }
+  & .rsi-dock-fill { display: none; }
+  & [data-dock-action="split"], & .rsi-dock-chrome { margin-inline-start: auto; }
+  & .rsi-dock-chrome { max-width: 100%; flex-wrap: wrap; }
+  @media (pointer: coarse) {
+    /* Clear the divider's 4px hit area, including fractional scroll positions. */
+    padding-inline: 5px;
+    & .rsi-dock-tablist { flex-basis: 156px; }
+    & .rsi-dock-tablist:has(> .rsi-dock-tab + .rsi-dock-tab) { flex-basis: 232px; }
+    & .rsi-dock-chrome { gap: 0; }
   }
 }
 @container dock-strip (width < 144px) {
