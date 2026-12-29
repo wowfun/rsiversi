@@ -721,18 +721,33 @@ impl PluginFactory for Setup {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
-        plan.defer("ordinary undo", Box::new(|| async { Ok(()) }.boxed()))?;
+        let drops = Arc::new(AtomicUsize::new(0));
+        let check = |expected| -> rsi_meta::Cleanup {
+            let drops = Arc::clone(&drops);
+            Box::new(move || {
+                async move {
+                    assert_eq!(drops.load(Ordering::Acquire), expected);
+                    Ok(())
+                }
+                .boxed()
+            })
+        };
+        plan.defer("after withdrawal", check(usize::from(self.0)))?;
         if self.0 {
             plan.context().provide_local::<Self>(Arc::new(()))?;
-            plan.context()
-                .provide("setup", "portable.setup", V1, Arc::new(Echo))?;
+            plan.context().provide(
+                "setup",
+                "portable.setup",
+                V1,
+                Arc::new(DropTrackedEndpoint(Arc::clone(&drops))),
+            )?;
         }
-        Ok(())
+        plan.defer("before withdrawal", check(0))
     }
 }
 
 #[tokio::test]
-async fn generation_withdrawal_reuses_the_owned_effect_driver_for_both_supply_lanes() {
+async fn generation_retires_supplies_in_effect_order_without_an_extra_driver() {
     async fn retirement_tasks(supply: bool) -> usize {
         let (runtime, backend) = support::clock::ManualClock::runtime(RuntimeLimits::default());
         let fiber = runtime

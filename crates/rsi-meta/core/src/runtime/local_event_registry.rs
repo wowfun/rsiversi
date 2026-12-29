@@ -195,7 +195,10 @@ impl Runtime {
             cleanup_label.clone(),
         );
         let effect = if let Some(setup) = context.setup_effect.as_ref().filter(|s| s.is_open()) {
-            RegistrationEffect::Setup(setup.defer_owned(self, cleanup_label, removal.cleanup())?)
+            RegistrationEffect::Setup(setup.defer_owned(
+                self,
+                effects::EffectCleanup::Callback(Some(cleanup_label), removal.cleanup()),
+            )?)
         } else {
             RegistrationEffect::Dynamic(self.defer_active(
                 owner,

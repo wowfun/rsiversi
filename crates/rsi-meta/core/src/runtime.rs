@@ -244,8 +244,8 @@ struct GenerationData {
 
 struct ClaimedCleanup {
     retirement: Option<CancellationToken>,
-    services: Vec<(ServiceSlot, Arc<ProviderBinding>)>,
-    local_services: Vec<Arc<LocalBinding>>,
+    services: BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
+    local_services: BTreeMap<LocalSlot, Arc<LocalBinding>>,
     has_listeners: bool,
     lease: Arc<AdmissionLease>,
     children: Vec<Arc<Fiber>>,

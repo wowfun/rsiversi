@@ -136,7 +136,10 @@ impl RegistrationContext {
             let published = data.state == FiberState::Active;
             let active = data.active.as_mut().expect("live Fiber has a generation");
             let effect = if let Some(setup) = self.setup.upgrade().filter(|setup| setup.is_open()) {
-                RegistrationEffect::Setup(setup.defer_owned(&runtime, label, removal.cleanup())?)
+                RegistrationEffect::Setup(setup.defer_owned(
+                    &runtime,
+                    super::effects::EffectCleanup::Callback(Some(label), removal.cleanup()),
+                )?)
             } else if published {
                 let effect =
                     runtime.install_single_effect(owner, active, label, removal.cleanup())?;

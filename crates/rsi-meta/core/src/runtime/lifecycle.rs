@@ -52,12 +52,8 @@ impl Runtime {
             }
             let claimed = ClaimedCleanup {
                 retirement: active.retirement.take(),
-                services: active
-                    .services
-                    .iter()
-                    .map(|(slot, service)| (slot.clone(), Arc::clone(service)))
-                    .collect::<Vec<_>>(),
-                local_services: active.local_services.values().cloned().collect::<Vec<_>>(),
+                services: std::mem::take(&mut active.services),
+                local_services: std::mem::take(&mut active.local_services),
                 has_listeners: !active.local_listeners.is_empty(),
                 lease: Arc::clone(&active.lease),
                 children: std::mem::take(&mut active.children),
@@ -105,11 +101,13 @@ impl Runtime {
         report
     }
 
-    async fn run_claimed_cleanup(
+    fn run_claimed_cleanup(
         &self,
         fiber: &Arc<Fiber>,
         claimed: ClaimedCleanup,
-    ) -> CleanupReport {
+    ) -> impl Future<Output = CleanupReport> {
+        // Capture the fields directly. An async fn also reserves a full
+        // ClaimedCleanup parameter across every suspension.
         let ClaimedCleanup {
             retirement,
             services,
@@ -117,71 +115,76 @@ impl Runtime {
             has_listeners,
             lease,
             children,
-            retired_owned_report,
+            retired_owned_report: mut report,
             effects,
         } = claimed;
-        let maximum_entries = self.inner.limits.payloads.maximum_diagnostic_entries;
-        let maximum_bytes = self.inner.limits.payloads.maximum_diagnostic_bytes;
-        let mut report = retired_owned_report;
-        if let Some(signal) = retirement {
-            signal.cancel();
-        }
-        let reconciliation =
-            self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
-        if has_listeners {
-            // Final handler destructors can block on dependents. The worker
-            // must remain able to poll them during withdrawal.
-            let owner = Arc::clone(fiber);
-            let runtime = self.clone();
-            let withdrawal = self.execution().spawn(async move {
-                runtime.withdraw_local_listeners(&owner);
-            });
-            self.yield_reconciliation_slot(withdrawal)
-                .await
-                .expect("listener withdrawal task failed");
-        }
-        if !reconciliation.is_empty() {
-            fiber.set_cleanup_phase(CleanupPhase::WaitingForDependents);
-            self.join_reconciliation_requests(reconciliation).await;
-        }
-        // Keep the cleanup future in this frame. Passing it by value would
-        // reserve it twice in every transition, even on first activation.
-        self.yield_reconciliation_slot(std::pin::pin!(async {
-            if !children.is_empty() {
-                fiber.set_cleanup_phase(CleanupPhase::DisposingChildren);
-                for child in children.into_iter().rev() {
+        async move {
+            let maximum_entries = self.inner.limits.payloads.maximum_diagnostic_entries;
+            let maximum_bytes = self.inner.limits.payloads.maximum_diagnostic_bytes;
+            if let Some(signal) = retirement {
+                signal.cancel();
+            }
+            let reconciliation =
+                self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
+            if has_listeners {
+                // Final handler destructors can block on dependents. The worker
+                // must remain able to poll them during withdrawal.
+                let owner = Arc::clone(fiber);
+                let runtime = self.clone();
+                let withdrawal = self.execution().spawn(async move {
+                    runtime.withdraw_local_listeners(&owner);
+                });
+                self.yield_reconciliation_slot(withdrawal)
+                    .await
+                    .expect("listener withdrawal task failed");
+            }
+            if !reconciliation.is_empty() {
+                fiber.set_cleanup_phase(CleanupPhase::WaitingForDependents);
+                self.join_reconciliation_requests(reconciliation).await;
+            }
+            // Keep the cleanup future in this frame. Passing it by value would
+            // reserve it twice in every transition, even on first activation.
+            self.yield_reconciliation_slot(std::pin::pin!(async {
+                if !children.is_empty() {
+                    fiber.set_cleanup_phase(CleanupPhase::DisposingChildren);
+                    for child in children.into_iter().rev() {
+                        report.extend_bounded(
+                            self.dispose_fiber_instance(&child).await,
+                            maximum_entries,
+                            maximum_bytes,
+                        );
+                    }
+                }
+                if !services.is_empty() {
+                    fiber.set_cleanup_phase(CleanupPhase::DrainingAdmissions);
+                    for binding in services.values() {
+                        binding.lease.close();
+                    }
+                    for binding in services.values() {
+                        binding.lease.wait_drained().await;
+                    }
+                }
+                fiber.set_cleanup_phase(CleanupPhase::RunningEffects);
+                for effect in effects.into_values().rev() {
                     report.extend_bounded(
-                        self.dispose_fiber_instance(&child).await,
+                        effect.retire(self).await,
                         maximum_entries,
                         maximum_bytes,
                     );
                 }
-            }
-            if !services.is_empty() {
-                fiber.set_cleanup_phase(CleanupPhase::DrainingAdmissions);
-                for (_, binding) in &services {
-                    binding.lease.close();
+                if lease.close() {
+                    lease.wait_drained().await;
                 }
-                for (_, binding) in &services {
-                    binding.lease.wait_drained().await;
-                }
-            }
-            fiber.set_cleanup_phase(CleanupPhase::RunningEffects);
-            for effect in effects.into_values().rev() {
-                report.extend_bounded(effect.retire(self).await, maximum_entries, maximum_bytes);
-            }
-            if lease.close() {
-                lease.wait_drained().await;
-            }
-        }))
-        .await;
-        report
+            }))
+            .await;
+            report
+        }
     }
 
     fn withdraw_generation_services(
         &self,
-        services: &[(ServiceSlot, Arc<ProviderBinding>)],
-        locals: &[Arc<LocalBinding>],
+        services: &BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
+        locals: &BTreeMap<LocalSlot, Arc<LocalBinding>>,
         except: Option<FiberId>,
     ) -> Vec<ReconciliationTicket> {
         if services.is_empty() && locals.is_empty() {
@@ -204,7 +207,7 @@ impl Runtime {
                     }
                 }
             }
-            for binding in locals {
+            for binding in locals.values() {
                 if let std::collections::hash_map::Entry::Occupied(entry) =
                     state.local_providers.entry(binding.slot)
                     && Arc::ptr_eq(&entry.get().binding, binding)

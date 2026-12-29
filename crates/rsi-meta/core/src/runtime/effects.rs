@@ -85,10 +85,21 @@ impl<const TRANSACTION: bool> Drop for EffectReservation<TRANSACTION> {
     }
 }
 
-struct EffectEntry {
+pub(super) enum EffectCleanup {
     // A single active undo uses its transaction label.
-    label: Option<Cow<'static, str>>,
-    cleanup: Cleanup,
+    Callback(Option<Cow<'static, str>>, Cleanup),
+    SetupSupply(&'static str, Arc<supplies::SetupSupply>),
+    ActiveSupply(Box<supplies::Supplied>),
+}
+
+impl From<Cleanup> for EffectCleanup {
+    fn from(callback: Cleanup) -> Self {
+        Self::Callback(None, callback)
+    }
+}
+
+struct EffectEntry {
+    cleanup: EffectCleanup,
     _reservation: EntryReservation,
 }
 
@@ -185,23 +196,23 @@ impl EffectRecord {
         cleanup: Cleanup,
     ) -> Result<()> {
         runtime.validate_effect_label(&label)?;
-        self.append(runtime, label, cleanup).map(|_| ())
+        self.append(runtime, EffectCleanup::Callback(Some(label), cleanup))
+            .map(|_| ())
     }
 
     pub(super) fn defer_owned(
         self: &Arc<Self>,
         runtime: &Runtime,
-        label: Cow<'static, str>,
-        cleanup: Cleanup,
+        cleanup: EffectCleanup,
     ) -> Result<OwnedEffect> {
-        let id = self.append(runtime, label, cleanup)?;
+        let id = self.append(runtime, cleanup)?;
         Ok(OwnedEffect {
             record: Arc::downgrade(self),
             id,
         })
     }
 
-    fn append(&self, runtime: &Runtime, label: Cow<'static, str>, cleanup: Cleanup) -> Result<u64> {
+    fn append(&self, runtime: &Runtime, cleanup: EffectCleanup) -> Result<u64> {
         let mut state = self.state.lock().expect("effect record poisoned");
         if !self.is_open() {
             return Err(MetaError::InvalidInput(
@@ -223,7 +234,6 @@ impl EffectRecord {
         let first = id == 1 && state.activation;
         let reservation = EntryReservation::reserve(&transaction.generation, runtime, first)?;
         let effect = EffectEntry {
-            label: Some(label),
             cleanup,
             _reservation: reservation,
         };
@@ -243,14 +253,13 @@ impl EffectRecord {
         mut self,
         active: &mut GenerationData,
         reservation: EntryReservation,
-        cleanup: Cleanup,
+        cleanup: impl Into<EffectCleanup>,
     ) -> Arc<Self> {
         let state = self.state.get_mut().expect("new effect record");
         state.effects = vec![(
             1,
             Some(EffectEntry {
-                label: None,
-                cleanup,
+                cleanup: cleanup.into(),
                 _reservation: reservation,
             }),
         )];
@@ -327,13 +336,26 @@ impl EffectRecord {
         let mut report = CleanupReport::default();
         while let Some(effect) = pop_effect(&mut effects) {
             let EffectEntry {
-                label,
-                cleanup,
+                mut cleanup,
                 _reservation,
             } = effect;
-            let error = match std::panic::AssertUnwindSafe(async move { cleanup().await })
-                .catch_unwind()
-                .await
+            let label = match &mut cleanup {
+                EffectCleanup::Callback(name, _) => name.take(),
+                EffectCleanup::SetupSupply(name, _) => Some(Cow::Borrowed(*name)),
+                EffectCleanup::ActiveSupply(_) => None,
+            };
+            let error = match std::panic::AssertUnwindSafe(async move {
+                match cleanup {
+                    EffectCleanup::Callback(_, run) => run().await,
+                    EffectCleanup::SetupSupply(_, service) => service.run_from_effect().await,
+                    EffectCleanup::ActiveSupply(service) if owner.is_none() => service.retire(),
+                    EffectCleanup::ActiveSupply(service) => {
+                        Box::pin(service.withdraw(runtime)).await
+                    }
+                }
+            })
+            .catch_unwind()
+            .await
             {
                 Ok(Ok(())) => continue,
                 Ok(Err(error)) => Cow::Owned(error),
@@ -692,7 +714,7 @@ impl Runtime {
         owner: Owner,
         active: &mut GenerationData,
         label: Cow<'static, str>,
-        cleanup: Cleanup,
+        cleanup: impl Into<EffectCleanup>,
     ) -> Result<EffectHandle> {
         let record = self.prepare_effect(owner, label, active)?;
         let entry = EntryReservation::reserve(&active.effect_budget, self, false)?;
@@ -837,7 +859,9 @@ impl Context {
                 if cancellation.is_cancelled() {
                     return Err(stale());
                 }
-                return setup.append(&self.runtime, label, cleanup).map(|_| ());
+                return setup
+                    .append(&self.runtime, EffectCleanup::Callback(Some(label), cleanup))
+                    .map(|_| ());
             }
 
             let active = data.active.as_mut().expect("active Fiber has a generation");

@@ -10,9 +10,25 @@ use std::sync::{Arc, OnceLock};
 
 #[path = "support/resolver.rs"]
 mod resolver;
+mod support;
 
 #[derive(Debug, Default)]
-struct Provider(OnceLock<(LocalSupplyHandle, Context)>);
+struct Provider {
+    capture: OnceLock<(LocalSupplyHandle, Context)>,
+    setup: usize,
+}
+
+fn provide(context: &Context, count: usize) -> Result<()> {
+    for i in 0..count {
+        context.provide(
+            format!("echo-{i}"),
+            "test.echo",
+            rsi_meta::ContractVersion(1),
+            Arc::new(support::Echo),
+        )?;
+    }
+    Ok(())
+}
 
 impl LocalContract for Provider {
     const KEY: &'static str = "test.disposal";
@@ -27,7 +43,8 @@ impl PluginFactory for Provider {
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
         if plan.config().is_null() {
             let supply = plan.context().provide_local::<Self>(Arc::new(()))?;
-            self.0.set((supply, plan.context().clone())).unwrap();
+            provide(plan.context(), self.setup)?;
+            self.capture.set((supply, plan.context().clone())).unwrap();
         }
         rsi_counters::snapshot(true);
         Ok(())
@@ -48,16 +65,38 @@ impl EmitEventHandler<Notice> for Notice {
     fn handle(&self, (): &()) {}
 }
 
-async fn retirement_locks(records: u64, listeners: u64) -> u64 {
+#[derive(Clone, Copy, Default)]
+struct Effects {
+    records: u64,
+    listeners: u64,
+    setup: usize,
+    active: usize,
+}
+
+async fn retirement_locks(effects: Effects) -> u64 {
     use rsi_counters::{Category::Locking, snapshot};
+    let Effects {
+        records,
+        listeners,
+        setup,
+        active,
+    } = effects;
     let runtime = Runtime::default();
-    let provider = Arc::new(Provider::default());
+    let provider = Arc::new(Provider {
+        setup,
+        ..Provider::default()
+    });
     let fiber = runtime
         .root()
         .apply(resolver::resolved(provider.clone()), Value::Null)
         .await
         .unwrap();
-    let (_, context) = provider.0.get().unwrap();
+    let (_, context) = provider.capture.get().unwrap();
+    provide(context, active).unwrap();
+    assert_eq!(
+        runtime.resource_snapshot().services.current,
+        1 + setup + active
+    );
     let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
     for _ in 0..records {
         let calls = Arc::clone(&calls);
@@ -84,6 +123,7 @@ async fn retirement_locks(records: u64, listeners: u64) -> u64 {
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), records);
     assert_eq!(runtime.resource_snapshot().effects.current, 0);
     assert_eq!(runtime.resource_snapshot().listeners.current, 0);
+    assert_eq!(runtime.resource_snapshot().services.current, 0);
     assert!(runtime.shutdown().await.is_clean());
     locks
 }
@@ -91,19 +131,41 @@ async fn retirement_locks(records: u64, listeners: u64) -> u64 {
 #[tokio::test]
 async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
     use rsi_counters::{Category::Locking, snapshot};
-    let baseline = retirement_locks(0, 0).await;
-    let one = retirement_locks(0, 1).await;
-    let eight = retirement_locks(0, 8).await;
+    let empty = Effects::default();
+    let baseline = retirement_locks(empty).await;
+    let one = retirement_locks(Effects {
+        listeners: 1,
+        ..empty
+    })
+    .await;
+    let eight = retirement_locks(Effects {
+        listeners: 8,
+        ..empty
+    })
+    .await;
     eprintln!("Retirement locks for 0/1/8 listeners {baseline}/{one}/{eight}");
     assert_eq!(
         eight - one,
         7,
         "one effect record guard per additional listener"
     );
-    assert_eq!(
-        retirement_locks(8, 0).await - baseline,
-        8,
-        "one record guard per cleanup"
+    let eight = retirement_locks(Effects {
+        records: 8,
+        ..empty
+    })
+    .await;
+    assert_eq!(eight - baseline, 8, "one record guard per cleanup");
+    let one = retirement_locks(Effects { setup: 1, ..empty }).await;
+    let eight = retirement_locks(Effects { setup: 8, ..empty }).await;
+    assert!(
+        eight <= one + 7,
+        "only the endpoint guard scales for setup supplies, got {one} and {eight}"
+    );
+    let one = retirement_locks(Effects { active: 1, ..empty }).await;
+    let eight = retirement_locks(Effects { active: 8, ..empty }).await;
+    assert!(
+        eight <= one + 14,
+        "only the effect and endpoint guards scale for active supplies, got {one} and {eight}"
     );
     let runtime = Runtime::default();
     let control = runtime
@@ -123,7 +185,7 @@ async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
         .await
         .unwrap();
     let publishing = snapshot(true)[Locking as usize];
-    let (supply, context) = provider.0.get().unwrap();
+    let (supply, context) = provider.capture.get().unwrap();
     assert!(runtime.root().lookup_local::<Provider>().is_some());
     assert!(supply.dispose().await.is_clean());
     snapshot(true);

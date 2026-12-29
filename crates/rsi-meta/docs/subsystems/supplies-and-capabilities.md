@@ -76,13 +76,19 @@ effects and calls retain their original bindings and cannot withdraw a
 replacement. An Active registration uses one committed cleanup entry. A
 Loading registration joins the activation's setup record.
 
-A dormant supply cleanup retains its exact slot, binding and cleanup
-reservations with a weak Runtime reference. A strong reference here would
-form a cycle through the owning effect record. The Runtime-owned effect
-driver performs withdrawal inline. If an explicit withdrawal of a single
-setup supply wins the claim first, an independent driver lets the cleanup
-survive waiter cancellation. Both retain the Runtime until result publication.
-After the Runtime drops there is no registry left to reconcile.
+At retirement the driver takes the generation’s supply maps. Inspection
+reports only the remaining staged and published supplies. The driver withdraws the
+claimed bindings together, fences dependents and drains Portable calls
+before running effects. Each service releases its endpoint at its
+original place in reverse cleanup order. An explicit disposal that won
+the same claim remains responsible for its own withdrawal and drain.
+
+A dormant supply cleanup holds its slot, binding and cleanup reservations
+without keeping the Runtime alive through the effect record. An explicit
+withdrawal of a single setup supply uses a weak Runtime link to start an
+independent driver. An Active supply uses the Runtime driving its effect.
+Both claims survive waiter cancellation and retain the Runtime until
+publication. After the Runtime drops there is no registry left to reconcile.
 
 
 

@@ -765,3 +765,44 @@ async fn injected_slices_keep_their_nominal_identity_and_declaration_order() {
     assert!(owner.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[tokio::test]
+async fn explicit_withdrawal_contains_a_local_service_destructor_panic() {
+    struct FailingService;
+    impl LocalContract for FailingService {
+        const KEY: &'static str = "test.failing";
+        type Service = Self;
+    }
+    impl Drop for FailingService {
+        fn drop(&mut self) {
+            panic!("local destructor");
+        }
+    }
+
+    let runtime = Runtime::default();
+    let context = Arc::new(Mutex::new(None));
+    let owner = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(DynamicOwner {
+                context: Arc::clone(&context),
+            })),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let context = context.lock().unwrap().take().unwrap();
+    let supply = context
+        .provide_local::<FailingService>(Arc::new(FailingService))
+        .unwrap();
+    let report = supply.dispose().await;
+    assert_eq!(report.total_failures(), 1);
+    assert_eq!(report.failures()[0].label, "withdraw Local service");
+    assert_eq!(report.failures()[0].error, "cleanup panicked");
+    assert_eq!(supply.dispose().await, report);
+    context
+        .provide_local::<CounterContract>(Arc::new(Counter(2)))
+        .unwrap();
+    assert_eq!(owner.dispose().await, report);
+    assert!(runtime.shutdown().await.is_complete());
+}

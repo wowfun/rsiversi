@@ -188,26 +188,23 @@ impl Supplied {
     pub(super) fn publish(self, context: &Context) -> Result<SupplyEffect> {
         let runtime = &context.runtime;
         let limits = &runtime.inner.limits.payloads;
-        let label = Cow::Borrowed(self.cleanup_label());
-        let weak = Arc::downgrade(&runtime.inner);
+        let label = self.cleanup_label();
         if let Some(setup) = context
             .setup_effect
             .as_ref()
             .filter(|setup| setup.is_open())
         {
             let disposal = Arc::new(SetupSupply {
-                runtime: weak,
+                runtime: Arc::downgrade(&runtime.inner),
                 supplied: self,
                 maximum_diagnostic_entries: limits.maximum_diagnostic_entries,
                 maximum_diagnostic_bytes: limits.maximum_diagnostic_bytes,
                 withdrawal: SharedRun::default(),
             });
             let effect = disposal.supplied.register(runtime, |_, _| {
-                let cleanup = Arc::clone(&disposal);
                 setup.defer_owned(
                     runtime,
-                    label,
-                    Box::new(move || cleanup.run_from_effect().boxed()),
+                    effects::EffectCleanup::SetupSupply(label, Arc::clone(&disposal)),
                 )
             })?;
             return Ok(SupplyEffect::Setup { disposal, effect });
@@ -217,27 +214,27 @@ impl Supplied {
             if !active.published {
                 return Err(owner.stale());
             }
-            let cleanup = self.clone();
             runtime
                 .install_single_effect(
                     owner,
                     active,
-                    label,
-                    Box::new(move || {
-                        async move {
-                            let Some(inner) = weak.upgrade() else {
-                                return Ok(());
-                            };
-                            cleanup.withdraw(&Runtime { inner }).await
-                        }
-                        .boxed()
-                    }),
+                    Cow::Borrowed(label),
+                    effects::EffectCleanup::ActiveSupply(Box::new(self.clone())),
                 )
                 .map(SupplyEffect::Dynamic)
         })
     }
 
-    async fn withdraw(&self, runtime: &Runtime) -> std::result::Result<(), String> {
+    // The generation withdrew its provisions and drained calls before retiring effects.
+    // Endpoint destruction stays in the effect's original cleanup position.
+    pub(super) fn retire(&self) -> std::result::Result<(), String> {
+        match self {
+            Self::Local(_) => Ok(()),
+            Self::Portable(_, binding) => binding.release_endpoint(),
+        }
+    }
+
+    pub(super) async fn withdraw(&self, runtime: &Runtime) -> std::result::Result<(), String> {
         let outcome = match self {
             Self::Local(binding) => {
                 std::panic::AssertUnwindSafe(runtime.withdraw_local_supply(self.owner(), binding))
@@ -283,17 +280,14 @@ impl SupplyEffect {
 }
 
 impl SetupSupply {
-    async fn run_from_effect(self: Arc<Self>) -> std::result::Result<(), String> {
+    pub(super) async fn run_from_effect(self: Arc<Self>) -> std::result::Result<(), String> {
         if self.withdrawal.try_start() {
-            if let Some(inner) = self.runtime.upgrade() {
-                let runtime = Runtime { inner };
-                self.withdrawal
-                    .finish(self.supplied.withdraw(&runtime).await);
-            } else {
-                self.withdrawal.finish(Ok(()));
-            }
+            let result = self.supplied.retire();
+            self.withdrawal.finish(result.clone());
+            result
+        } else {
+            Box::pin(self.withdrawal.join()).await
         }
-        self.withdrawal.join().await
     }
 
     fn start_explicit(self: &Arc<Self>, effect: &OwnedEffect) {
@@ -465,7 +459,13 @@ impl Runtime {
         self.join_reconciliation_requests(tickets).await;
         binding.lease.close();
         binding.lease.wait_drained().await;
-        let endpoint = binding
+        binding.release_endpoint()
+    }
+}
+
+impl ProviderBinding {
+    fn release_endpoint(&self) -> std::result::Result<(), String> {
+        let endpoint = self
             .endpoint
             .lock()
             .expect("service endpoint state poisoned")
