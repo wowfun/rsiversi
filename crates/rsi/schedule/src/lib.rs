@@ -999,6 +999,19 @@ impl ScheduleService {
         self.inner.changed.notify_one();
     }
 
+    async fn restore_delivery(
+        &self,
+        session: &SessionId,
+        task: &DomainRequestId,
+        message: &MessageId,
+    ) {
+        match self.delivery_active(session, message).await {
+            Ok(true) => self.hold_delivery(session, task),
+            Ok(false) => {}
+            Err(problem) => self.record_failure(session, &problem),
+        }
+    }
+
     async fn restore(&self) -> Result<(), String> {
         const PAGE_SIZE: usize = 64;
         let mut after = None;
@@ -1027,11 +1040,8 @@ impl ScheduleService {
                                     .as_ref()
                                     .is_none_or(|r| r.input.message_id != last.message_id)
                             {
-                                match self.delivery_active(&session, &last.message_id).await {
-                                    Ok(true) => self.hold_delivery(&session, &reminder.id),
-                                    Ok(false) => {}
-                                    Err(problem) => self.record_failure(&session, &problem),
-                                }
+                                self.restore_delivery(&session, &reminder.id, &last.message_id)
+                                    .await;
                             }
                         }
                         self.schedule(&session, &state);
@@ -1042,7 +1052,7 @@ impl ScheduleService {
                 after = Some(session);
             }
             if !page.has_more {
-                return Ok(());
+                return self.restore_workspace_deliveries().await;
             }
         }
     }

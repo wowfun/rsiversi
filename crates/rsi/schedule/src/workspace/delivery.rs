@@ -8,6 +8,7 @@ use crate::{
 use rsi_agent_session_protocol::{
     ApprovalPromptPolicy, MessageDelivery, SessionHeader, SessionPermission,
 };
+use rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ;
 use rsi_api_protocol::{ApiError, CallOrigin, Result as ApiResult};
 use rsi_session_protocol::{
     AgentSettingsContract, CreateSession, SessionContract, SessionDraftControlContract,
@@ -29,6 +30,54 @@ impl Suspension {
 }
 
 impl ScheduleService {
+    pub(crate) async fn restore_workspace_deliveries(&self) -> Result<(), String> {
+        let table = self.inner.workspace.table.snapshot().map_err(display)?;
+        if table.entries().all(|(_, task)| task.last().is_none()) {
+            return Ok(());
+        }
+        let store = &self.inner.store;
+        // A queued message claimed during recovery moves into the open Turn index.
+        for queued in [true, false] {
+            let mut after = None;
+            loop {
+                let page = if queued {
+                    store
+                        .list_ready_roots(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
+                        .await
+                } else {
+                    store
+                        .list_open_sessions(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
+                        .await
+                }
+                .map_err(display)?;
+                page.validate(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
+                    .map_err(display)?;
+                if page.sessions.is_empty() {
+                    break;
+                }
+                for (_, task) in table.entries() {
+                    let Some(last) = task.last() else { continue };
+                    let session = last
+                        .target_session_id
+                        .as_ref()
+                        .expect("validated Workspace delivery");
+                    if page.sessions.binary_search(session).is_err()
+                        || task.running(&self.inner.delivery_holds.borrow())
+                    {
+                        continue;
+                    }
+                    self.restore_delivery(session, &task.reminder.id, &last.message_id)
+                        .await;
+                }
+                if !page.has_more {
+                    break;
+                }
+                after = page.sessions.into_iter().next_back();
+            }
+        }
+        Ok(())
+    }
+
     async fn require_workspace(&self, id: &WorkspaceId) -> Result<WorkspaceRecord, Suspension> {
         self.inner
             .context

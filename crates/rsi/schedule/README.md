@@ -114,6 +114,11 @@ before Session submission. Each retry checks the canonical Store inbox.
 A matching application message is sufficient to confirm delivery even after
 restart. A missing destination permits initial creation at the reserved ID.
 An occupied unrelated ID or conflicting message never authorizes reuse.
+At startup, the Host also restores the running status of a confirmed
+delivery that is still queued or executing. Only the latest receipt for
+each task can hold it. The owner checks the ready and open indexes before
+reading an exact message. Unrelated Turns do not hold a task. The existing
+idle wait releases it without changing the task revision or sending input.
 An absent registration suspends the task with `workspace_not_found`.
 Archived targets hold the original deadline. Manual runs share admission
 without advancing timing. An automatic run settles only the latest due

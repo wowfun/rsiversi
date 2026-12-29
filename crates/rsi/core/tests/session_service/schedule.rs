@@ -2071,6 +2071,86 @@ async fn workspace_schedule_bulk_delete_publishes_once_and_observes_the_next_cre
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_holds_a_queued_follow_up_through_restart() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post({
+            let (calls, entered, release) = (calls.clone(), entered.clone(), release.clone());
+            move |_: Bytes| {
+                let index = calls.fetch_add(1, Ordering::SeqCst);
+                let (entered, release) = (entered.clone(), release.clone());
+                async move {
+                    if index == 1 {
+                        entered.notify_one();
+                        return std::future::pending().await;
+                    }
+                    if index == 2 {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    response(None)
+                }
+            }
+        }),
+    );
+    let wait = || tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified());
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let (_, id) = schedule_in_workspace(&running, &fixture, "new_once", 60_000).await;
+    let mut stream = workspace_stream(&running).await;
+    workspace_change(&running, json!({"action":"run","id":id,"revision":1})).await;
+    let first = workspace_update(&mut stream, workspace_idle).await;
+    let session = SessionId::new(first[0]["reused_session_id"].as_str().unwrap()).unwrap();
+    let target = running
+        .session_service()
+        .unwrap()
+        .attach(&session)
+        .await
+        .unwrap();
+    tokio::select! {
+        () = run_message_to_terminal(&target, "blocker") => panic!("the blocker must remain active"),
+        result = wait() => result.unwrap(),
+    }
+    clock.advance(60_000);
+    let queued =
+        workspace_update(&mut stream, |rows| rows[0]["reminder"]["consumed"] == true).await;
+    assert_eq!(queued[0]["running"], true);
+    assert_eq!(target.inspect().await.unwrap().pending.len(), 1);
+    drop((stream, target));
+    assert!(running.shutdown().await.is_clean());
+
+    let restarted = boot_with_clock(&fixture, clock.clone()).await;
+    wait()
+        .await
+        .expect("the queued follow-up reaches the provider");
+    let mut stream = workspace_stream(&restarted).await;
+    let current = workspace_update(&mut stream, |_| true).await;
+    assert_eq!(current, queued);
+    let revision = &current[0]["revision"];
+    let clear = json!({"action":"clear_ended","tasks":[{"id":id,"revision":revision}]});
+    clock.advance(60_000);
+    for change in [
+        clear.clone(),
+        json!({"action":"run","id":id,"revision":revision}),
+    ] {
+        assert!(matches!(
+            try_workspace_change(&restarted, change).await,
+            Err(rsi_api_protocol::ApiError::Invalid(_))
+        ));
+    }
+    release.notify_one();
+    workspace_update(&mut stream, workspace_idle).await;
+    workspace_change(&restarted, clear).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    drop(stream);
+    assert!(restarted.shutdown().await.is_clean());
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_publication_failure_blocks_only_its_current_revision() {
     for recover in [false, true] {
         let app = Router::new().route(
