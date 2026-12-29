@@ -13876,6 +13876,7 @@ button.rsi-history-notice { cursor: pointer; }
   color: var(--rsi-text-muted);
 }
 .rsi-goal-command code {
+  display: inline-block;
   padding: 2px 5px;
   border-radius: 5px;
   color: var(--rsi-accent-ink);

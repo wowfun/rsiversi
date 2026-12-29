@@ -4828,8 +4828,9 @@ The dock aligns its left and right edges with the composer in both empty
 and active conversations. The Goal editor and the queue share that width.
 A single-line Goal bar shows the phase, literal objective and labelled edit,
 clear and pause or resume controls. The command bubble uses a leading
-`/goal` chip where space permits. The smallest dock widths prioritize the
-objective over the chip. Keep further mentions as plain text. The editor
+`/goal` chip where space permits. Include the full chip and its padding in
+the line box while ellipsizing the objective. The smallest dock widths
+prioritize the objective over the chip. Keep further mentions as plain text. The editor
 exposes the full objective and round limit. A completed Goal leaves the bar.
 The bar creates no transcript entry. The collapsed Todo panel shows the
 active task and nonzero status counts, yielding space to the task in narrow

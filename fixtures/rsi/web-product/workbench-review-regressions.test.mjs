@@ -5497,9 +5497,11 @@ Object.assign(window.__E2E__, {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const text=el.querySelector('.rsi-goal-command');
         const {y,height}=text.getBoundingClientRect();
+        const chip=text.querySelector('code').getBoundingClientRect();
         return {oneLine:text.clientHeight >= text.scrollHeight && text.clientWidth < text.scrollWidth,
           fits:el.scrollWidth <= el.clientWidth + 1,
           oneChip:el.querySelectorAll('code').length===1,
+          chipFits:!chip.height || (chip.top>=y && chip.bottom<=y+height),
           legible:text.getBoundingClientRect().right - text.querySelector('span').getBoundingClientRect().x > 80,
           controls:[...el.querySelectorAll("button:not([hidden])")].every(button => {
             const r=button.getBoundingClientRect();
@@ -5507,7 +5509,7 @@ Object.assign(window.__E2E__, {
               button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
           })};
       });
-      assert.deepEqual(fit,{oneLine:true,fits:true,oneChip:true,legible:true,controls:true},JSON.stringify({width,fit}));
+      assert.deepEqual(fit,{oneLine:true,fits:true,oneChip:true,chipFits:true,legible:true,controls:true},JSON.stringify({width,fit}));
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'goal-active-'+width+'-'+locale+'.png')});
     }
     await page.setViewportSize(priorSize);
