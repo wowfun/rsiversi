@@ -156,7 +156,9 @@ def main():
     def run_case(case, captures):
         return measure(case, directory, reference, binary, assets, captures, ceremony=ceremony)
 
+    native_revision = None
     try:
+        native_revision = checkout_revision(root)
         revision = reference_revision(reference, source)
         if revision != SCOPE["revision"]:
             raise ValueError(f"expected reference {SCOPE['revision']}, got {revision}")
@@ -189,7 +191,7 @@ def main():
         else:
             result = run_case(name, args.screenshots)
         result.update(identity)
-    result["native_checkout_revision"] = checkout_revision(root)
+    result["native_checkout_revision"] = native_revision
     report = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

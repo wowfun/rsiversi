@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -316,10 +317,22 @@ class SuiteTest(unittest.TestCase):
     def test_cli_returns_failure_and_writes_result_if_build_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            output = root / "all.json"
-            result = subprocess.run([sys.executable, str(Path(__file__).with_name("run.py")), "--all",
-                                     "--reference", str(root / "missing"), "--assets", str(root),
-                                     "--binary", str(root / "missing-binary"), "--output", str(output)],
-                                    capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["status"], "failed")
+            for option in ("--all", "--ceremony-only"):
+                with self.subTest(option=option):
+                    output = root / f"{option}.json"
+                    env = os.environ.copy()
+                    if option == "--ceremony-only":
+                        env["GIT_DIR"] = str(root / "missing-repository")
+                    result = subprocess.run([
+                        sys.executable, str(Path(__file__).with_name("run.py")), option,
+                        "--reference", str(root / "missing"), "--assets", str(root),
+                        "--binary", str(root / "missing-binary"), "--output", str(output),
+                    ], env=env, capture_output=True)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    report = json.loads(output.read_text(encoding="utf-8"))
+                    self.assertEqual(report["status"], "failed")
+                    self.assertFalse(report["passed"])
+                    self.assertEqual(report["phase"], "build inputs")
+                    if option == "--ceremony-only":
+                        self.assertIsNone(report["native_checkout_revision"])
+                        self.assertEqual(report["mode"], "ceremony_only")

@@ -49,9 +49,11 @@ rendering and protocol processing stay in the product measurement.
 
 Run `python fixtures/rsi/parity-bench/run.py` from either platform with Node
 and the browser dependencies installed for the Web product fixture. The runner
-records the reference checkout revision and checks its generated client build
-record before launching either product. Rebuild the reference after updating
-its source. Set
+reads both checkout revisions and checks the reference client build record
+before launching either product. If a checkout or build is unavailable,
+`--all` and `--ceremony-only` still emit a failed build-input report and exit
+unsuccessfully. A missing native revision appears as `null`. Rebuild the
+reference after updating its source. Set
 `RSI_PLAYWRIGHT_EXECUTABLE_PATH` to select an installed Chromium executable.
 Use `--output FILE` to keep the JSON measurements. A measured ratio below the
 plan target returns a failing exit status.
