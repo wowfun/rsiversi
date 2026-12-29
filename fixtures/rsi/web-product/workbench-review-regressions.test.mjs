@@ -20817,9 +20817,14 @@ async function checkStreamingMarkdown(page) {
       range.setEnd(text, text.length);
       selection.removeAllRanges();
       selection.addRange(range);
-      const extended = source + " while streaming 中文";
-      const body = show(extended);
+      const partial = source + " while streaming 中文 **now";
+      const body = show(partial);
       if (selection.toString() !== "Select this") throw Error("Appending cleared selected prose after " + lead);
+      const extended = partial + "**";
+      show(extended);
+      if (!body.querySelector("strong") || selection.toString() !== "Select this") {
+        throw Error("Resolving emphasis cleared selected prose after " + lead);
+      }
       renderSafeMarkdown(body, extended + "\n\n[Extra][article]\n\n[article]: https://example.invalid/", undefined, undefined, "settle");
       if (selection.toString() !== "Select this") throw Error("Settlement cleared selected prose after " + lead);
       selection.removeAllRanges();

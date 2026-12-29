@@ -78,7 +78,10 @@ Each parse owns its lexer and tokens. The loaded module holds no previous
 document. After block parsing, a plain line can become a single text token
 under the same rule used for plain messages. Possible formatting, links,
 raw HTML, escapes and line breaks go through the full inline grammar.
-It decodes character references consistently from the first render. Only
+It decodes character references consistently from the first render. Append
+plain text as strings. Extending a rendered run preserves its text node and
+the reader’s selection in the existing prefix, including when closing a
+Markdown delimiter changes the suffix. Only
 a complete formula in settled content imports the separate KaTeX module,
 external HTTP links lazily import the site-glyph chunk, and browser documents
 lazily import the multi-gradient code-file artwork table on first code-file

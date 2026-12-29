@@ -163,7 +163,7 @@ function decoded(text: string): string {
 
 function image(doc: Document, token: Tokens.Image, linked: boolean) {
   const src = sanitizeImageSrc(decoded(token.href));
-  if (!src) return doc.createTextNode(token.raw);
+  if (!src) return token.raw;
   const alt = decoded(token.text);
   const img = markdownImage(doc, src, alt);
   if (token.title) img.title = decoded(token.title);
@@ -203,7 +203,7 @@ function link(doc: Document, token: Tokens.Link, view: Rendering, previous?: HTM
   } else {
     const files = view.files;
     const file = files && workspaceLink(destination, files.root);
-    if (!file) return doc.createTextNode(token.raw);
+    if (!file) return token.raw;
     const button = doc.createElement("button");
     button.type = "button";
     button.className = "rsi-md-file";
@@ -310,12 +310,12 @@ function table(doc: Document, token: Tokens.Table, view: Rendering, previous?: H
 
 type MarkdownToken = MarkedToken | {type:"footnote-reference"; raw:string; id:string} | {type:"math"; raw:string; text:string; display:boolean};
 
-function element(doc: Document, token: MarkdownToken, view: Rendering, linked: boolean, old?: MarkdownToken, node?: HTMLElement): Node {
+function element(doc: Document, token: MarkdownToken, view: Rendering, linked: boolean, old?: MarkdownToken, node?: HTMLElement): Node | string {
   const previous = !old || old.type === token.type ? node : undefined;
   switch (token.type) {
     case "footnote-reference": {
       const note = view.notes?.byId.get(token.id);
-      if (!note) return doc.createTextNode(token.raw);
+      if (!note) return token.raw;
       note.number ??= view.notes!.order.push(note);
       note.references++;
       const sup = doc.createElement("sup");
@@ -364,11 +364,11 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
         p.textContent = token.text;
         return p;
       }
-      return doc.createTextNode(token.text);
+      return token.text;
     case "hr": case "br": return doc.createElement(token.type);
-    case "escape": return doc.createTextNode(token.text);
+    case "escape": return token.text;
     case "text":
-      if (!token.tokens) return doc.createTextNode(decoded(token.text));
+      if (!token.tokens) return decoded(token.text);
   }
   const tag = token.type === "list" ? token.ordered ? "ol" : "ul"
     : token.type === "list_item" ? "li" : token.type === "text" ? "span"
@@ -394,13 +394,14 @@ function content(
 ) {
   const doc = parent.ownerDocument;
   let batch: DocumentFragment | undefined;
+  const children = parent.firstChild ? parent.childNodes : undefined;
   let prior = 0;
   for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
     const token = tokens[tIdx]!;
     if (token.type === "space" || token.type === "def" || token.type === "footnote") continue;
     while (before?.[prior]?.type === "space" || before?.[prior]?.type === "def") prior++;
     const old = before?.[prior++];
-    const current = batch ? undefined : parent.childNodes[index];
+    const current = children?.[index];
     index++;
     if (old?.type === token.type && old.raw === token.raw) continue;
     if (current?.nodeType === 3 && token.type === "text" && !token.tokens) {
@@ -408,9 +409,14 @@ function content(
       const value = decoded(token.text);
       const prior = node.data;
       if (value === prior) continue;
-      // Replacing character data collapses live selection ranges in the prefix.
       if (value.startsWith(prior)) node.appendData(value.slice(prior.length));
-      else node.data = value;
+      else {
+        // A closing delimiter can turn the end of a text run into markup.
+        // Replacing the entire node data would collapse selections in its prefix.
+        let prefix = 0;
+        while (prefix < value.length && value.charCodeAt(prefix) === prior.charCodeAt(prefix)) prefix++;
+        node.replaceData(prefix, prior.length - prefix, value.slice(prefix));
+      }
       continue;
     }
     const next = element(doc, token as MarkdownToken, view, linked,
@@ -425,7 +431,7 @@ function content(
     }
   }
   if (batch) parent.append(batch);
-  else while (parent.childNodes.length > index) parent.lastChild!.remove();
+  else if (children) while (children.length > index) parent.lastChild!.remove();
 }
 
 function parse(source: string, streaming: boolean): Token[] {

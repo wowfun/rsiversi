@@ -134,6 +134,9 @@ class FakeTextNode {
   appendData(text) {
     this.data += text;
   }
+  replaceData(offset, count, text) {
+    this.data = this.data.slice(0, offset) + text + this.data.slice(offset + count);
+  }
   remove() {
     if (!this.parentNode) return;
     const idx = this.parentNode.childNodes.indexOf(this);
@@ -3316,6 +3319,25 @@ test("plain runs in streamed and settled Markdown preserve GFM tokens and link s
     const expected = grammar.lexer(source);
     for (const streaming of [true, false]) assert.deepEqual(lexMarkdown(source, streaming), expected);
   }
+});
+
+test("streamed text keeps its selected node as entities and emphasis complete", async () => {
+  await loadMarkdownGrammar();
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = appendStream(host);
+  update("Ready");
+  const paragraph = host.firstChild;
+  const text = paragraph.firstChild;
+  assert.equal(text.nodeType, 3);
+  update("Ready &amp; waiting **now");
+  assert.equal(text.textContent, "Ready & waiting **now");
+  update("Ready &amp; waiting **now** <b>yes</b>");
+  assert.equal(host.firstChild, paragraph);
+  assert.equal(paragraph.firstChild, text);
+  assert.equal(paragraph.textContent, "Ready & waiting now <b>yes</b>");
+  assert.equal(paragraph.querySelector("b"), null);
+  assert.equal(paragraph.querySelector("strong").textContent, "now");
 });
 
 test("GFM nested structure, CJK punctuation, escapes and literal HTML stay safe", () => {
