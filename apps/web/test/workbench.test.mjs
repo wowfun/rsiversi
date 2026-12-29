@@ -55,7 +55,9 @@ test("upload completion cannot recreate released image previews", async t => {
     bootstrapIdentity: async () => ({hostEpoch:"fixture", deviceId:"device"}), onStatusChange() {}, close() {},
   });
   const draft = controller.store.getSnapshot().draft;
-  await controller.attachFile(new File(["one"], first.name));
+  const published = await controller.attachFile(new File(["one"], first.name));
+  assert.equal(controller.getAttachmentPreviewUrl(first.id), null, "a receipt alone needs no URL");
+  assert.equal(controller.draftImageUrl(published), "blob:local/0");
   assert.equal(controller.getAttachmentPreviewUrl(first.id), "blob:local/0");
   const late = controller.attachFile(new File(["two"], second.name));
   assert.equal(controller.draftImageUrl(draft.media.getSnapshot().files[1]), "blob:local/1");
@@ -123,7 +125,9 @@ test("draft images share one preview until the last removal or a successful subm
   controller.store.setState(s => ({...s,activeSessionId:"session",historyLoaded:true}));
   const media = controller.store.getSnapshot().draft.media;
   const upload = () => controller.attachFile(new File(["one"],file.name));
-  const first = await upload(), second = await upload();
+  const first = await upload();
+  assert.equal(controller.draftImageUrl(first),"blob:draft/1");
+  const second = await upload();
   controller.removePendingAttachment(first);
   assert.equal(controller.getAttachmentPreviewUrl(file.id),"blob:draft/1");
   assert.equal(media.getSnapshot().files[0],second);
@@ -139,6 +143,7 @@ test("draft images share one preview until the last removal or a successful subm
   controller.removePendingAttachment(third);
   assert.equal(controller.getAttachmentPreviewUrl(file.id),null);
   const accepted = await upload();
+  assert.equal(controller.getAttachmentPreviewUrl(accepted.id),null);
   fail = false;
   await controller.submitPrompt("Send");
   assert.equal(media.getSnapshot().files.length,0);
@@ -169,6 +174,7 @@ test("a delayed command consumes only its submitted files and cannot retain newe
   const pending = controller.executeSessionCommand("save","draft",null,media.getSnapshot().files);
   status(false);
   const after = await upload();
+  assert.equal(controller.draftImageUrl(after),"blob:command/2");
   receipt.resolve();
   assert(await pending);
   assert.equal(media.getSnapshot().files.length,1);
@@ -1493,9 +1499,12 @@ test("discarding an old preview URL leaves the published attachment ready to sub
     bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),onStatusChange() {},close() {},
   });
   const files = controller.store.getSnapshot().draft.media;
-  for (let i = 0; i < 64; i++) await controller.attachFile(new File(["one"],"sample.png"));
+  for (let i = 0; i < 64; i++) {
+    const file = await controller.attachFile(new File(["one"],"sample.png"));
+    assert.equal(controller.draftImageUrl(file,"if-room"),"blob:draft/" + (i + 1));
+  }
   const last = await controller.attachFile(new File(["one"],"sample.png"));
-  assert.equal(controller.draftImageUrl(last,"defer"), undefined);
+  assert.equal(controller.draftImageUrl(last,"if-room"), undefined);
   assert.equal(created,64);
   assert.equal(controller.draftImageUrl(last), "blob:draft/65");
   assert.deepEqual(revoked, ["blob:draft/1"]);

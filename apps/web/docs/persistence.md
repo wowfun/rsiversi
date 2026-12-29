@@ -82,13 +82,17 @@ on submission, removal, disconnection or disposal. A rejected file keeps its
 name, size and reason without file contents.
 Removing an attachment from a draft removes the selected occurrence. Other
 attachments with the same bytes or filename remain available to send.
-Image previews use document-local object URLs. A visible upload owns its
-temporary URL by draft occurrence. Its receipt transfers the preview to the
-published content ID or reuses that ID's existing preview. Cancellation
-and failure release the temporary URL. Pending and published previews share
-a limit of 64 URLs. At capacity, a new thumbnail waits until visible before
-displacing another preview. A receipt alone never forces eviction. Opening
-a draft image renews its URL if needed from the local file.
+Image previews use document-local object URLs. A single image can show
+immediately. When several cards appear together, each image waits for
+its card to enter the visible row or open in the viewer. A visible upload
+owns its temporary URL by draft occurrence. Its receipt transfers the
+preview to the published content ID or reuses that ID's existing preview.
+An unseen image keeps its local file without creating a URL at receipt.
+Cancellation and failure release the temporary URL. Pending and published
+previews share a limit of 64 URLs. Only a visible card or the viewer can
+displace another preview. Opening a draft image renews its URL if needed
+from the local file. Sending a message or command prepares any remaining
+image previews that fit for display in the conversation.
 Before submission, removing the last draft occurrence releases its URL.
 Drafts sharing the same content share the preview. A successful message or
 command transfers it to the document cache until eviction or teardown.

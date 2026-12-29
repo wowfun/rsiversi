@@ -18736,6 +18736,16 @@ async function checkDraftPreviews(context, origin) {
       const thumbs = page.locator(".rsi-attachments .rsi-attachment-thumb");
       await thumbs.last().scrollIntoViewIfNeeded();
       await page.waitForFunction(() => document.querySelector('.rsi-attachments img[alt="64.svg"]')?.naturalWidth > 0);
+      assert.equal(await thumbs.first().locator("img").getAttribute("src"),null,
+        "the offscreen end of a batch waits for visibility");
+      await thumbs.first().scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => document.querySelector('.rsi-attachments img[alt="0.svg"]')?.naturalWidth > 0);
+      await page.evaluate(() => {
+        const {controller} = window.__E2E__;
+        const [first,...others] = controller.store.getSnapshot().draft.media.getSnapshot().files;
+        for (const file of others) controller.draftImageUrl(file);
+        if (controller.draftImageUrl(first,"if-room")) throw Error("The first preview was not evicted");
+      });
       await thumbs.first().press("Enter");
       assert.equal(await page.locator(".rsi-lightbox-image").evaluate(async image => {
         await image.decode();

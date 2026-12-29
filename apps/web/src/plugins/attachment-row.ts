@@ -76,7 +76,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
 
   function upgradePendingCard(card: HTMLElement, file: PublishedFileRef, renamed: boolean) {
     const image = card.querySelector("img");
-    const url = controller.draftImageUrl(file, "defer");
+    const url = controller.draftImageUrl(file, image && !image.src ? "defer" : "if-room");
     if (image && url !== null) {
       if (url && image.src !== url) image.src = url;
       if (renamed) {
@@ -90,7 +90,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     return true;
   }
 
-  function fileCard(file: DraftFile) {
+  function fileCard(file: DraftFile, batch: boolean) {
     const card = doc.createElement("div");
     card.className = "rsi-file-card";
     const published = isPublished(file);
@@ -103,7 +103,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       file.report = bytes => { progress.value = bytes; };
       progress.setAttribute("aria-label", t("composer.progress", {name:file.name}));
     }
-    const url = controller.draftImageUrl(file, "defer");
+    const url = controller.draftImageUrl(file, batch ? "defer" : "if-room");
     const size = formatSize(file.bytes);
     if (url !== null) {
       const thumb = attachmentThumbnail(doc, url, file.name);
@@ -191,7 +191,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     }
     const next = strip.children.item(start);
     for (let i = start; i < newEnd; i++) {
-      strip.insertBefore(fileCard(files[i]!), next);
+      strip.insertBefore(fileCard(files[i]!, newEnd - start > 1), next);
     }
     if (focusIndex !== -1) {
       (strip.children[focusIndex]?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
