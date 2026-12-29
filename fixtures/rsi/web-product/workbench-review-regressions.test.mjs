@@ -881,8 +881,8 @@ async function checkGuestChords(context,origin) {
       const busy = () => read(".rsi-browser-content").getAttribute("aria-busy");
       const start = busy();
       const singleRow = read("form").offsetHeight <= 46 && address.offsetWidth >= 128;
-      const report = (url,failed=false) => dispatchEvent(new CustomEvent("rsi-browser", {detail:{
-        tab, url, back:true, forward:false, busy:false, failed,
+      const report = (url,failed=false,back=true) => dispatchEvent(new CustomEvent("rsi-browser", {detail:{
+        tab, url, back, forward:false, busy:false, failed,
       }}));
       guest.focusAddress();
       report("https://two.example/");
@@ -900,7 +900,9 @@ async function checkGuestChords(context,origin) {
       const restored = address.value === shown && read('[role="alert"]').hidden;
       const viewport = read(".rsi-browser-viewport");
       const reload = read('[data-browser-action="reload"]');
-      viewport.focus();
+      read('[data-browser-action="back"]').focus();
+      report(shown,false,false);
+      const atStart = document.activeElement === viewport;
       report(undefined,true);
       const withdrawn = viewport.hidden && document.activeElement === reload &&
         read('[role="alert"]').textContent.includes(reload.getAttribute("aria-label"));
@@ -911,7 +913,7 @@ async function checkGuestChords(context,origin) {
       report(shown);
       const recovered = withdrawn && hiddenUntilReady && !viewport.hidden;
       const result = {
-        addresses, start, finish:busy(), shown, singleRow, selected, edited, rejected, restored, recovered,
+        addresses, start, finish:busy(), shown, singleRow, selected, edited, rejected, restored, atStart, recovered,
         back:!read('[data-browser-action="back"]').disabled,
         iframeControls:!!read('[data-browser-action="sandbox"],.rsi-browser-warning,.rsi-browser-guidance,.rsi-browser-changed'),
       };
@@ -921,7 +923,7 @@ async function checkGuestChords(context,origin) {
     assert.deepEqual(state,{
       addresses:["https://one.example/","https://two.example/","https://two.example/"], start:"true", finish:"false",
       shown:"https://two.example/", back:true, iframeControls:false, singleRow:true,
-      selected:true, edited:"still typing", rejected:true, restored:true, recovered:true,
+      selected:true, edited:"still typing", rejected:true, restored:true, atStart:true, recovered:true,
     });
   } finally {await page.close();}
 }
@@ -2093,7 +2095,13 @@ async function checkSidebarBrowser(browser, origin, locale) {
     }
     await page.locator(".rsi-browser-guidance").waitFor();
     assert.ok(await page.locator(".rsi-browser-guidance").textContent());
-    for (const name of ["back","forward","reload"]) await action(name).click();
+    const focusedPage = () => page.locator("#rsi-inspector-content .rsi-browser-viewport")
+      .evaluate(el => el === document.activeElement);
+    for (const name of ["back","forward"]) {
+      await action(name).press("Enter");
+      assert(await focusedPage(),name);
+    }
+    await action("reload").click();
     for (const off of [true,false]) {
       await action("sandbox").click();
       assert.equal(await action("sandbox").getAttribute("aria-pressed"),String(off));
@@ -2204,7 +2212,8 @@ async function checkSidebarBrowser(browser, origin, locale) {
     }
     assert.equal((await page.locator("#rsi-inspector").boundingBox()).width,320);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`browser-restore-${locale}.png`)});
-    await action("restore").click();
+    await action("restore").press("Enter");
+    assert(await focusedPage(),"restore");
     await page.frameLocator("#rsi-inspector-content .rsi-browser-frame").getByText("Local fixture").waitFor();
     assert.deepEqual(requests.slice(before),["three.example"]);
     await page.locator('#rsi-inspector-content .rsi-browser-content[aria-busy="false"]').waitFor();

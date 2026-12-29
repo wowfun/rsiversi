@@ -127,6 +127,7 @@ export function mountSidebarBrowserPane(
 
   function showAddress(target: BrowserTarget) {
     if (overlay) {
+      if (overlay.contains(doc.activeElement)) viewport.focus({preventScroll:true});
       overlay.remove();
       overlay = undefined;
       restoreTarget = undefined;
@@ -249,18 +250,23 @@ export function mountSidebarBrowserPane(
     viewport.replaceChildren(frame);
   }
 
+  function setDisabled(button: HTMLButtonElement, disabled: boolean) {
+    if (button.disabled === disabled) return;
+    if (disabled && doc.activeElement === button) {
+      (loadFailed || viewport.hidden ? reloadBtn : viewport).focus({preventScroll:true});
+    }
+    button.disabled = disabled;
+  }
+
   function syncUi() {
     const status = nav.status;
     const unknown = status === "unknown";
     const target = page ?? nav.current;
-    const nextBackDisabled = !(native ? canBack : nav.canGoBack);
-    if (backBtn.disabled !== nextBackDisabled) backBtn.disabled = nextBackDisabled;
-    const nextForwardDisabled = !(native ? canForward : nav.canGoForward);
-    if (forwardBtn.disabled !== nextForwardDisabled) forwardBtn.disabled = nextForwardDisabled;
-    const nextReloadDisabled = !target && !restoreTarget;
-    if (reloadBtn.disabled !== nextReloadDisabled) reloadBtn.disabled = nextReloadDisabled;
-    const nextExternalDisabled = unknown || nextReloadDisabled;
-    if (externalBtn.disabled !== nextExternalDisabled) externalBtn.disabled = nextExternalDisabled;
+    const empty = !target && !restoreTarget;
+    setDisabled(backBtn, !(native ? canBack : nav.canGoBack));
+    setDisabled(forwardBtn, !(native ? canForward : nav.canGoForward));
+    setDisabled(reloadBtn, empty);
+    setDisabled(externalBtn, unknown || empty);
 
     const nextFailure = addressFailure
       ? t(`browser.error.${addressFailure}`)

@@ -424,11 +424,14 @@ assuming the user entered the app’s own address.
 Touch controls in the browser toolbar and tab strip have a 44 px target.
 On touch devices the address uses 16 px type while editing and returns
 to its compact display on blur. After successful submission it yields focus to
-the page and shows the leading scheme and host. A rejected address keeps
-focus for correction. Link the rejection to the invalid field until the
-user edits it or returns to a known address. If a native redirect changes a focused address,
-the replacement stays selected so typing still replaces it. The tab
-strip reveals the selected tab after navigation.
+the page and shows the leading scheme and host. Restoring a saved page
+or reaching the end of history also returns focus to that page if the
+focused action disappears or becomes unavailable. Preserve focus in
+other controls and panes. A rejected address keeps focus for correction.
+Link the rejection to the invalid field until the user edits it or returns
+to a known address. If a native redirect changes a focused address, the
+replacement stays selected so typing still replaces it. The tab strip
+reveals the selected tab after navigation.
 
 While plugin generations overlap, the first
 contribution in slot order for each plugin and tab ID supplies both the menu
