@@ -444,6 +444,23 @@ fn startup_coordinator_is_independent_from_child_owner_leases() {
 }
 
 #[test]
+fn owner_snapshot_size_includes_trailing_bytes() {
+    let root = TempDir::new().unwrap();
+    let paths = paths(&root);
+    let _lease = HostOwnerLease::try_acquire(paths.clone()).unwrap();
+    let mut bytes = serde_json::to_vec(&daemon_metadata(&paths)).unwrap();
+    bytes.resize(16 * 1024, b' ');
+    std::fs::write(paths.owner_metadata(), &bytes).unwrap();
+    assert!(paths.read_metadata().unwrap().is_some());
+    bytes.push(b' ');
+    std::fs::write(paths.owner_metadata(), bytes).unwrap();
+    assert!(matches!(
+        paths.read_metadata(),
+        Err(ServiceHostError::Invalid(_))
+    ));
+}
+
+#[test]
 fn owner_snapshots_reject_symbolic_links_and_non_files() {
     let root = TempDir::new().unwrap();
     let paths = paths(&root);

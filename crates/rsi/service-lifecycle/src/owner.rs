@@ -17,6 +17,7 @@ pub const SERVICE_HOST_PROTOCOL_EPOCH: u32 = 11;
 const OWNER_DIRECTORY: &str = "session-host";
 const OWNER_LOCK_FILE: &str = "owner.lock";
 const OWNER_METADATA_FILE: &str = "owner.json";
+const MAX_OWNER_BYTES: u64 = 16 * 1024;
 const OWNER_LOG_FILE: &str = "owner.log";
 const FALLBACK_RUNTIME_DIRECTORY: &str = "runtime";
 #[cfg(unix)]
@@ -273,8 +274,10 @@ pub(crate) fn process_generation_is_current(
             Err(error) if error.raw_os_error() == Some(87) => return Ok(false),
             Err(error) => return Err(io_error(error)),
         };
-        Ok(process.identity().start_token == process_start_token && process.identity().user_sid
-                == rsi_process_native::current_user_sid().map_err(io_error)? && process.is_running().map_err(io_error)?)
+        Ok(process.identity().start_token == process_start_token
+            && process.identity().user_sid
+                == rsi_process_native::current_user_sid().map_err(io_error)?
+            && process.is_running().map_err(io_error)?)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -626,16 +629,23 @@ impl ServiceHostPaths {
         // Atomic publication may already have replaced this name. Windows checks
         // the opened file type during no-follow acquisition.
         #[cfg(not(windows))]
-        if !file.metadata().map_err(io_error)?.is_file() {
-            return Err(ServiceHostError::Invalid(
-                "owner metadata is not a regular file".into(),
-            ));
-        }
-        let mut bytes = Vec::new();
-        file.take(16 * 1024 + 1)
+        let capacity = {
+            let metadata = file.metadata().map_err(io_error)?;
+            if !metadata.is_file() {
+                return Err(ServiceHostError::Invalid(
+                    "owner metadata is not a regular file".into(),
+                ));
+            }
+            // Leave room for the EOF probe without growing a complete record.
+            metadata.len().min(MAX_OWNER_BYTES) as usize + 1
+        };
+        #[cfg(windows)]
+        let capacity = 1024;
+        let mut bytes = Vec::with_capacity(capacity);
+        file.take(MAX_OWNER_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(io_error)?;
-        if bytes.len() > 16 * 1024 {
+        if bytes.len() as u64 > MAX_OWNER_BYTES {
             return Err(ServiceHostError::Invalid(
                 "owner metadata exceeds 16 KiB".into(),
             ));
@@ -892,9 +902,7 @@ impl Drop for HostOwnerLease {
                 .read_lifecycle_identity()
                 .ok()
                 .flatten()
-                .is_some_and(|metadata| {
-                    metadata.host_epoch == *epoch
-                })
+                .is_some_and(|metadata| metadata.host_epoch == *epoch)
         {
             let _ = fs::remove_file(self.paths.owner_metadata());
         }
@@ -1118,9 +1126,6 @@ fn atomic_private_write(path: &Path, bytes: &[u8]) -> Result<(), ServiceHostErro
         #[cfg(unix)]
         set_file_mode(&file, 0o600)?;
         fs::rename(&temporary, path).map_err(io_error)?;
-        #[cfg(windows)]
-        return rsi_files_native_fs::sync_absolute_directory_no_follow(parent).map_err(io_error);
-        #[cfg(not(windows))]
         File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(io_error)

@@ -95,31 +95,34 @@ fn create_private_runtime_directory(path: &Path) -> Result<(), ServiceHostError>
         let runtime_root = parent.parent().ok_or_else(|| {
             ServiceHostError::Invalid("Service Host runtime root is missing".into())
         })?;
-        fs::create_dir_all(runtime_root).map_err(io_error)?;
-        validate_effective_user_directory(runtime_root, "Service Host runtime root")?;
-        create_directory(parent)?;
-        validate_effective_user_directory(parent, "Service Host runtime parent")?;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
-        create_directory(path)?;
-    } else {
-        fs::create_dir_all(parent).map_err(io_error)?;
-        create_directory(path)?;
+        owned_directory(runtime_root, "Service Host runtime root")?;
+        private_directory(parent, "Service Host runtime parent")?;
     }
-    validate_effective_user_directory(path, "Service Host runtime path")?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)
+    private_directory(path, "Service Host runtime path")
 }
 
-fn create_directory(path: &Path) -> Result<(), ServiceHostError> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(io_error(error)),
+fn private_directory(path: &Path, label: &str) -> Result<(), ServiceHostError> {
+    let metadata = owned_directory(path, label)?;
+    if metadata.mode() & 0o7777 != 0o700 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
     }
+    Ok(())
 }
 
-fn validate_effective_user_directory(path: &Path, label: &str) -> Result<(), ServiceHostError> {
-    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+fn owned_directory(path: &Path, label: &str) -> Result<fs::Metadata, ServiceHostError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path)
+                .map_err(io_error)?;
+            fs::symlink_metadata(path).map_err(io_error)?
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    if !metadata.is_dir() {
         return Err(ServiceHostError::Invalid(format!(
             "{label} is not a real directory"
         )));
@@ -129,7 +132,7 @@ fn validate_effective_user_directory(path: &Path, label: &str) -> Result<(), Ser
             "{label} is not owned by the effective user"
         )));
     }
-    Ok(())
+    Ok(metadata)
 }
 
 pub(crate) fn remove_stale_socket_after_failed_probe(path: &Path) -> Result<(), ServiceHostError> {
@@ -194,6 +197,30 @@ fn probe_socket(path: &Path) -> io::Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    #[test]
+    fn private_runtime_repairs_its_modes_but_preserves_the_supplied_root() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("external");
+        let parent = root.join("rsi");
+        let runtime = parent.join("example");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o750)).unwrap();
+        create_private_runtime_directory(&runtime).unwrap();
+        for dir in [&parent, &runtime] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        create_private_runtime_directory(&runtime).unwrap();
+        for dir in [&parent, &runtime] {
+            assert_eq!(fs::symlink_metadata(dir).unwrap().mode() & 0o7777, 0o700);
+        }
+        assert_eq!(fs::symlink_metadata(&root).unwrap().mode() & 0o7777, 0o750);
+
+        fs::remove_dir(&runtime).unwrap();
+        std::os::unix::fs::symlink(&root, &runtime).unwrap();
+        assert!(create_private_runtime_directory(&runtime).is_err());
+        assert_eq!(fs::symlink_metadata(&root).unwrap().mode() & 0o7777, 0o750);
+    }
+
     #[tokio::test]
     async fn a_long_state_home_has_a_private_connectable_socket() {
         let home = tempfile::tempdir().unwrap();

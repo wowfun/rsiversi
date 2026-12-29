@@ -115,8 +115,8 @@ failed liveness probe and unchanged device/inode.
 The probe is nonblocking: a full connection backlog still means a live owner.
 A socket that disappears during stale cleanup needs no removal; a replacement
 with a different identity is preserved and rejected.
-Socket mode is 0600 and its private directory is 0700. Runtime roots and parents must be real directories
-owned by the effective user. Cleanup rechecks the published inode and preserves
+Socket mode is 0600. The [lifecycle owner](../service-lifecycle/README.md)
+checks the private runtime directory at bind. Cleanup rechecks the published inode and preserves
 a replacement. At most 128 connection tasks remain live; completed tasks are
 joined during ordinary serving. Meta cleanup cancels transport waiters, drains
 or aborts their tasks within one minute, and removes the socket. The API registry
