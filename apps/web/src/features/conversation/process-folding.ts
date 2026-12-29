@@ -75,7 +75,7 @@ export interface StepDisclosure {
 
 export function stepLabel(step: StepDisclosure) {
   switch (step.activity) {
-    case "": return t(step.isStreaming ? "fold.working" : "fold.think");
+    case "": return t(step.isStreaming ? "fold.working" : "fold.analysis");
     case "context": return t("fold.context");
     case "work": return t("fold.activityWork");
     case "read": return t("fold.activityReadFiles");

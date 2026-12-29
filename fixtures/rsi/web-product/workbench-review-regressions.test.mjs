@@ -21757,6 +21757,9 @@ async function checkLiveReasoning(page, locale, touch) {
     assert.equal(await row.locator(".rsi-entry-body").innerText(),"Report ready.");
     assert.equal(await row.locator(".rsi-entry-actions").count(),1);
     await shot('open');
+    const group = page.locator('#rsi-conversation-transcript [data-action="toggle-step-fold"]');
+    assert.equal(await group.innerText(),locale === "en" ? "Analysis" : "分析过程");
+    assert.equal(await summary.innerText(),locale === "en" ? "Think" : "思考");
     const annotated = "**Settled**\nA finding[^1].\n\n[^1]: [Source][ref]\n\n[ref]: https://example.invalid/evidence";
     await update(annotated);
     await update(annotated,true);

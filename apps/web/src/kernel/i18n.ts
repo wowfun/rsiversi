@@ -2128,7 +2128,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "duration.ms": "ms",
     "duration.s": "s",
     "fold.context": "Context",
-    "fold.think": "Think",
+    "fold.analysis": "Analysis",
     "turnRail.label": "Turn navigation",
     "turnRail.jump": "Jump to turn {turn}",
     "turnRail.turn": "Turn {turn}",

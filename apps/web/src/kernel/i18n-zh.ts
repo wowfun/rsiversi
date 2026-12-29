@@ -2122,7 +2122,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "duration.ms": " 毫秒",
     "duration.s": " 秒",
     "fold.context": "上下文",
-    "fold.think": "思考",
+    "fold.analysis": "分析过程",
     "turnRail.label": "轮次导航",
     "turnRail.jump": "跳转到第 {turn} 轮",
     "turnRail.turn": "第 {turn} 轮",

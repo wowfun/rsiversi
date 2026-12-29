@@ -1282,8 +1282,10 @@ keep that action visible after the output. The same controls work for
 nested calls. On touch screens reserve an independent 44 px target for each
 group, reasoning, context, system and tool disclosure and its Inspect action.
 Keep these targets clear of adjacent rows and message actions.
-Step groups lead with a disclosure chevron. A group
-containing context and one kind of tool names the tool activity.
+Step groups lead with a disclosure chevron. A group containing context
+and one kind of tool names the tool activity. For a settled group with
+only reasoning, label the group Analysis and the individual disclosure
+Think. The group name conveys no completion outcome.
 Chat groups Program subcalls beneath their coordinator in admission
 order. The header shows the common activity or Tool call for mixed actions,
 the count for several calls, and the authored description. One Inspect
