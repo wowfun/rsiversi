@@ -25139,6 +25139,30 @@ async function checkTrajectoryRequests(context, origin, locale) {
     await toggle(typing).press("Enter");
     assert(await reply.isVisible());
     assert.equal(await reply.innerText(), "first word 31");
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      activeSessionRunning:false, liveEntries:[], modelRequests:[], entries:[
+        {id:"archive-user",role:"user",text:"Question",factSeq:1,imported:"question"},
+        {id:"archive-answer",role:"assistant",text:"Answer",factSeq:2,imported:"answer"},
+      ],
+    })));
+    const sourceName = locale === "en" ? "Imported from DeepSeek" : "从 DeepSeek 导入";
+    for (const width of [320, 1100]) {
+      await page.setViewportSize({width,height:720});
+      for (const id of ["archive-user", "archive-answer"]) {
+        const row = toggle(page.locator('[data-entry-id="'+id+'"]'));
+        assert(await row.evaluate((el, sourceName) => {
+          const source = el.querySelector(".rsi-imported-source");
+          if (source?.textContent !== sourceName) return false;
+          const role = el.firstElementChild.getBoundingClientRect();
+          const label = source.getBoundingClientRect();
+          const preview = document.createRange();
+          preview.selectNode(el.lastElementChild.lastChild);
+          const text = preview.getBoundingClientRect();
+          return label.width > 0 && label.left > role.right && text.left > role.right &&
+            text.width > 0 && text.top >= label.bottom && label.right <= el.getBoundingClientRect().right;
+        },sourceName), "Imported origin must leave the role and preview readable at "+width);
+      }
+    }
   } finally { await page.close(); }
 }
 

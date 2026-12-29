@@ -1320,7 +1320,10 @@ when the corresponding measurements are available. Exclude the initial delay
 from generation time. Never extrapolate missing timings or read a parent's
 intent through a child Session.
 The compact table includes the role, Turn boundary,
-elapsed time when known and a short preview. Show a recorded unsuccessful
+elapsed time when known and a short preview. Show an imported message’s
+source above its preview, including when the role collapses to an icon.
+Keep the role, source and masked preview legible independently.
+Show a recorded unsuccessful
 Turn outcome once at its boundary, even when the first message is the only
 record and the model never ran. Expanding a record keeps that status visible.
 Label System records by their

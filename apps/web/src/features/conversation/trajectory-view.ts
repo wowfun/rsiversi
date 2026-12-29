@@ -846,10 +846,16 @@ function createRow(
     }
     const label = doc.createElement("span");
     label.className = "rsi-record-role-label";
-    label.textContent = roleLabel(entry) + (entry.role !== "request" && entry.imported ? " · " + t("history.imported") : "");
+    label.textContent = roleLabel(entry);
     badge.append(label);
     preview = doc.createElement("span");
     preview.textContent = recordPreview(entry,summarize);
+    if (entry.role !== "request" && entry.imported) {
+      const source = doc.createElement("small");
+      source.className = "rsi-imported-source";
+      source.textContent = t("history.imported");
+      preview.prepend(source);
+    }
     toggle.append(badge,preview);
     main.append(toggle);
     show(entry.role !== "request" && expanded.has(entry));
