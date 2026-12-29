@@ -24741,12 +24741,12 @@ async function checkSideProcess(context, origin, locale) {
 
 async function checkNarrowSideSplit(page, primary, locale) {
   await page.setViewportSize({width:1440,height:900});
-  await page.evaluate(async () => {
-    const {app,controller} = window.__E2E__;
-    await controller.preferences.save("appearance","content_font_size",20);
-    app.dock.openChatTab({id:"usage-fixture",title:"Usage"},{split:true});
-  });
+  await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"usage-fixture",title:"Usage"},{split:true}));
   const secondary = page.locator('[data-sidebar-chat="usage-fixture"]');
+  const speed = secondary.locator('[data-composer-stat="activity"] button > span > span');
+  assert(await speed.evaluate(el => el.getBoundingClientRect().bottom <= el.parentElement.getBoundingClientRect().bottom + 0.5),
+    "the default split shows speed as well as turns");
+  await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",20));
   const input = secondary.locator("textarea");
   await input.fill("Keep this side draft");
   const handle = page.locator(".rsi-dock-split-divider");

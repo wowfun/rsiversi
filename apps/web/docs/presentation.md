@@ -4064,8 +4064,10 @@ readings with at least 4.5 to 1 contrast. A long replacement for Activity
 must still leave room for Usage and Context.
 Each detailed control has a full accessible label. On narrow layouts the activity
 button prioritizes turns and speed, keeping the model attempt count in
-the breakdown. Give speed first use of spare space before the cache hit
-rate. Let controls wrap onto additional lines if necessary to keep
+the breakdown. Size the gaps and padding by the reading row's available
+width, so a split pane and phone can show the same readings. Give speed
+first use of spare space before the cache hit rate. Let controls wrap
+onto additional lines if necessary to keep
 primary readings and touch targets intact, including in narrow side
 chats or with enlarged text.
 On phones with visible usage controls, keep the text editor,
