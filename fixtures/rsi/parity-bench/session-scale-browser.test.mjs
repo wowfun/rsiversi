@@ -3,6 +3,7 @@ import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
 import {referenceSelection} from './shell-process.mjs';
+import {searchSavedTitle} from './cold-turn.mjs';
 import {seedNativeSessions, hydrateNativeDirectory, measureSearch, openNewestSession, openSearchMatch, resetHistoryIndex, verifyFlatListOrder} from './session-scale-browser.mjs';
 
 const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -157,6 +158,29 @@ test('a single native match still fails work equivalence when indexing is incomp
   });
   const {complete} = await measureSearch(page, page.locator('input'), 'native', {id:'one',title:'First'}, 'needle');
   assert.equal(complete, false);
+});
+
+test('cold title searches select the highlighted result over the current row or recent', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  for (const native of [true, false]) {
+    const result = native ? '<button data-session-id="one"><mark>Saved</mark> title</button>'
+      : '<div role="tree" aria-label="搜索结果"><div role="treeitem"><mark>Saved</mark> title</div></div>';
+    await page.setContent(`
+      <button data-action="search-history">搜索会话</button>
+      <div role="treeitem" data-row-key="session:one" aria-selected="true"
+        class="rsi-session-item" data-session-id="one" aria-current="page">Saved title</div>
+      <search class="rsi-history-search"><input type="search" placeholder="搜索会话">
+        <button data-session-id="one">Saved title</button>
+        ${result}
+      </search>`);
+    await page.locator('mark').evaluate(el => {
+      el.parentElement.onclick = () => document.body.dataset.opened = document.querySelector('input').value;
+    });
+    await searchSavedTitle(page, native, native ? 'one' : 'session:one', 'Saved title');
+    assert.equal(await page.locator('body').getAttribute('data-opened'), 'Saved title');
+  }
 });
 
 test('search timing requires the right identity, a body match and an actionable row on both clients', async t => {

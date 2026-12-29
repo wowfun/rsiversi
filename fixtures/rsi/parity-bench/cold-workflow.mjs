@@ -8,7 +8,7 @@ import { measureWorkflowFloor, startWorkflowFloor } from './workflow-floor.mjs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { reviewedToolReply, startService, waitUntil } from '../web-product/service.mjs';
-import { acknowledgeDurableTurn } from './cold-turn.mjs';
+import { acknowledgeDurableTurn, searchSavedTitle } from './cold-turn.mjs';
 import { chooseConversationAction, launchBrowserOptions, fixtureDefaultWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider, presentFile } from './messages-provider.mjs';
 import { observeBrowserOperations, readBrowserCalls, startCollector } from './browser-operations.mjs';
@@ -150,15 +150,7 @@ try {
   await page.getByText(savedAnswer,{exact:true}).last().waitFor();
   await mark('opened');
   phase = 'search';
-  const searchButton = native ? page.locator('[data-action="search-history"]')
-    : page.getByRole('button', {name: 'Search sessions', exact: true});
-  await searchButton.click();
-  const search = native ? page.locator('search.rsi-history-search').getByRole('searchbox')
-    : page.getByPlaceholder('Search sessions', {exact: true});
-  await search.fill(seed);
-  const result = native ? page.locator('search.rsi-history-search [data-session-id='+JSON.stringify(session)+']')
-    : page.getByRole('treeitem').filter({hasText:seed});
-  await result.click();
+  await searchSavedTitle(page, native, session, seed);
   await page.getByText(savedAnswer,{exact:true}).last().waitFor();
   await mark('searched');
   phase = 'stream';

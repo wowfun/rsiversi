@@ -526,7 +526,7 @@ try:
                 open_seed()
                 click('[data-action="search-history"]')
                 fill('search.rsi-history-search [role=searchbox]', case['seed'])
-                click(f'search.rsi-history-search [data-session-id="{saved}"]')
+                click(f'search.rsi-history-search button[data-session-id="{saved}"]:has(mark)')
                 until(lambda: shown(case['answer']) and script("""
                     return document.querySelector('.rsi-session-item[aria-current=page]')?.dataset.sessionId === arguments[0]
                         && !document.querySelector('search.rsi-history-search [role=searchbox]:focus')""", [saved]))

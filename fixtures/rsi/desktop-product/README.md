@@ -32,8 +32,9 @@ Linux driver selects the full text range of the search input or message
 editor before inserting text in a single browser edit, matching Playwright's
 `fill` in Electron. It checks that WebKit delivered one trusted input
 event with the requested text. This applies to the real
-window and the blank page. Separate keyboard and IME scenarios exercise
-per-key input.
+window and the blank page. Pick the [matched title](../parity-bench/README.md)
+in search before continuing with the next prompt. Separate keyboard and
+IME scenarios exercise per-key input.
 After the last shutdown, the window driver repeats the interaction sequence
 once on the [benchmark's blank page](../parity-bench/README.md). Linux uses
 WebKitWebDriver's built-in MiniBrowser. Windows installs the supplied

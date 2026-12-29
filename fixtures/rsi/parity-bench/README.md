@@ -514,6 +514,11 @@ finding it by title, the first visible reply fragment, previewing a workspace
 text file during that reply, and final settlement. Each sample starts from
 a stopped product and a fresh browser process. One seeded conversation and
 one preview file are prepared outside the timed interval in isolated homes.
+For Web and Desktop the title search must activate a highlighted title in
+the search results and restore selection of the saved row. A recent or
+already selected row and a reply that was visible before searching cannot
+prove that step. A local title match suffices without waiting for a
+message-body index.
 Both local providers hold the same reply open until the preview shows the
 expected file contents. The runner records elapsed milestones, alternates
 product order across three complete pairs and measures two endpoints from launch.

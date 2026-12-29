@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { inspectBrowser } from './browser-guest.mjs';
 import { probe } from './sandbox-probe.mjs';
-import { acknowledgeDurableTurn } from '../parity-bench/cold-turn.mjs';
+import { acknowledgeDurableTurn, searchSavedTitle } from '../parity-bench/cold-turn.mjs';
 import { measureMemoryFloor, measureWorkflowFloor } from '../parity-bench/workflow-floor.mjs';
 import { join } from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
@@ -161,11 +161,7 @@ async function coldWorkflow(page) {
     await page.screenshot({path:join(reportDir,'reopened.png')});
     return {reopened:true};
   }
-  await page.locator('[data-action="search-history"]').click();
-  const search = page.locator('search.rsi-history-search');
-  await search.getByRole('searchbox').fill(corpus.seed);
-  await search.locator('[data-session-id="'+sessionIdArg+'"]').click();
-  await page.locator('.rsi-session-item[aria-current=page][data-session-id="'+sessionIdArg+'"]').waitFor();
+  await searchSavedTitle(page, true, sessionIdArg, corpus.seed);
   await page.getByText(corpus.answer,{exact:true}).last().waitFor();
   await heldPreview(page,corpus,stop);
   await settle(page,corpus,stop);

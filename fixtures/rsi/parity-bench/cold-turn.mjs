@@ -3,6 +3,23 @@ import { liveTurnTerminal } from '../web-product/evidence.mjs';
 import { waitUntil } from '../web-product/service.mjs';
 import { readSessionHistory } from '../web-product/workbench-browser.mjs';
 
+export async function searchSavedTitle(page, native, session, title) {
+  const label = /^(Search sessions|搜索会话)$/;
+  const button = native ? page.locator('[data-action="search-history"]') : page.getByRole('button', {name:label});
+  await button.click();
+  const search = native ? page.locator('search.rsi-history-search').getByRole('searchbox') : page.getByPlaceholder(label);
+  await search.fill(title);
+  const id = JSON.stringify(session);
+  const result = native
+    ? page.locator('search.rsi-history-search button[data-session-id='+id+']:has(mark)')
+    : page.getByRole('tree', {name:/^(Search results|搜索结果)$/}).getByRole('treeitem')
+        .filter({hasText:title, has:page.locator('mark')});
+  await result.click();
+  await page.locator(native
+    ? '.rsi-session-item[data-session-id='+id+'][aria-current="page"]'
+    : '[data-row-key='+id+'][aria-selected="true"]').waitFor();
+}
+
 export async function acknowledgeDurableTurn(page,native,session,prompt) {
   if (native) {
     let sequence;

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { waitForDefaultWorkspace } from './idle-workbench.mjs';
 import { closeReferenceDesktop } from './shell-process.mjs';
 import { waitUntil } from '../web-product/service.mjs';
-import { acknowledgeDurableTurn } from './cold-turn.mjs';
+import { acknowledgeDurableTurn, searchSavedTitle } from './cold-turn.mjs';
 import {
   prepareDesktop, withDesktopFloor, desktopPage, fitDesktopView, electron, seedWorkspace, heldPreview, settle, stop
 } from './desktop-workbench.mjs';
@@ -60,10 +60,7 @@ try {
   const started = performance.now();
   const {measuredView,fit} = await launch();
   phase = 'search';
-  await page.getByRole('button',{name:/^(Search sessions|搜索会话)$/}).click();
-  await page.getByPlaceholder(/^(Search sessions|搜索会话)$/).fill(corpus.seed);
-  await page.getByRole('treeitem').filter({hasText:corpus.seed}).click();
-  await page.locator('[data-row-key='+JSON.stringify(session)+'][aria-selected="true"]').waitFor();
+  await searchSavedTitle(page, false, session, corpus.seed);
   await visible(corpus.answer);
   phase = 'held preview';
   const from = provider.requests.length;
