@@ -250,7 +250,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await output.press("Control+f");
     const field = page.locator(".rsi-terminal-search input");
     await field.fill("isolated-restored");
-    await page.locator(".rsi-terminal-search mark").waitFor();
+    assert.equal(await field.evaluate(() =>
+      CSS.highlights.get("rsi-terminal-match")?.values().next().value?.toString()), "isolated-restored");
     await page.screenshot({path:join(directory,"terminal-find.png")});
     await field.press("Escape");
     assert(await output.locator(".rsi-term-ime").evaluate(field => field === document.activeElement));

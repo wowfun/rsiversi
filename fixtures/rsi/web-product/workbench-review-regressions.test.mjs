@@ -726,6 +726,7 @@ async function checkTerminalKeyboard(context, origin) {
     assert.equal(await active(), "after-screen");
 
     await page.keyboard.press("Shift+Tab");
+    await page.evaluate(() => window.__E2E__.controller.getActiveTerminalScreen().writeText("hit\r\nnext hit"));
     await page.keyboard.press("Control+f");
     const find = page.locator(".rsi-terminal-search input");
     await find.waitFor();
@@ -735,7 +736,23 @@ async function checkTerminalKeyboard(context, origin) {
     assert(await find.evaluate(field => field === document.activeElement));
     assert(await find.evaluate(field => ["Enter","Escape"].every(key =>
       field.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,cancelable:true,isComposing:true,key})))));
+    const log = await page.locator(".rsi-terminal-search pre").evaluateHandle(el => el.firstChild);
+    const match = () => log.evaluate(text => {
+      const range = CSS.highlights.get("rsi-terminal-match")?.values().next().value;
+      return range?.startContainer === text && [range.startOffset, range.toString()];
+    });
+    await find.fill("hit");
+    assert.deepEqual(await match(), [0, "hit"]);
+    await find.press("Shift+Enter");
+    assert.deepEqual(await match(), [9, "hit"]);
+    await find.press("Enter");
+    assert.deepEqual(await match(), [0, "hit"]);
+    await find.fill("absent");
+    assert.equal(await match(), false);
+    await find.fill("next");
+    assert.deepEqual(await match(), [4, "next"]);
     await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("rsi-terminal-match")), false);
     assert.equal(await active(), "rsi-term-ime");
     await page.keyboard.insertText("后");
     assert.deepEqual(await page.evaluate(() => window.terminalWrites), ["你好","后"]);
@@ -6288,7 +6305,8 @@ Object.assign(window.__E2E__, {
     await screen.press("Control+f");
     const terminalSearch = terminalPane.locator(".rsi-terminal-search input");
     await terminalSearch.fill("actual");
-    await terminalPane.locator(".rsi-terminal-search mark").waitFor();
+    assert.equal(await terminalSearch.evaluate(() =>
+      CSS.highlights.get("rsi-terminal-match")?.values().next().value?.toString()), "actual");
     await terminalSearch.press("Escape");
     assert(await screen.evaluate(el => el === document.activeElement));
     await screen.press("Tab");

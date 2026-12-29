@@ -192,6 +192,14 @@ export function mountTerminalPane(
   }
 
   let search: HTMLElement | undefined;
+  let match: Range | undefined;
+  function clearMatch() {
+    if (!match) return;
+    const matches = CSS.highlights.get("rsi-terminal-match");
+    matches?.delete(match);
+    if (!matches?.size) CSS.highlights.delete("rsi-terminal-match");
+    match = undefined;
+  }
   function showFind() {
     const screen = controller.getActiveTerminalScreen(key);
     if (!screen) return;
@@ -210,30 +218,46 @@ export function mountTerminalPane(
     const log = doc.createElement("pre");
     log.tabIndex = 0;
     const text = screen.readTranscript();
-    log.textContent = text;
+    const source = doc.createTextNode(text);
+    log.append(source);
     let start = -1;
     const seek = (back = false) => {
       const term = field.value;
-      if (!term) {
-        result.textContent = "";
-        log.textContent = text;
-        start = -1;
-        return;
-      }
-      const offset = back && start > 0 ? start - 1 : start + 1;
-      start = back ? text.lastIndexOf(term, start <= 0 ? text.length : offset) : text.indexOf(term, offset);
-      if (start < 0) start = back ? text.lastIndexOf(term) : text.indexOf(term);
-      result.textContent = start < 0 ? t("terminal.noMatch") : "";
+      const previous = start;
+      start = !term ? -1 : back
+        ? text.lastIndexOf(term, previous <= 0 ? text.length : previous - 1)
+        : text.indexOf(term, previous + 1);
+      if (term && start < 0 && previous >= 0) start = back ? text.lastIndexOf(term) : text.indexOf(term);
+      result.textContent = term && start < 0 ? t("terminal.noMatch") : "";
       if (start < 0) {
-        log.textContent = text;
+        clearMatch();
+        if (log.firstChild !== source) log.replaceChildren(source);
         return;
       }
-      const match = doc.createElement("mark");
-      match.textContent = term;
-      log.replaceChildren(text.slice(0, start), match, text.slice(start + term.length));
-      match.scrollIntoView({block:"center", inline:"nearest"});
+      if (!CSS.highlights) {
+        const mark = doc.createElement("mark");
+        mark.textContent = term;
+        log.replaceChildren(text.slice(0, start), mark, text.slice(start + term.length));
+        mark.scrollIntoView({block:"center", inline:"nearest"});
+        return;
+      }
+      if (!match) {
+        match = doc.createRange();
+        let matches = CSS.highlights.get("rsi-terminal-match");
+        if (!matches) CSS.highlights.set("rsi-terminal-match", matches = new Highlight());
+        matches.add(match);
+      }
+      match.setStart(source, start);
+      match.setEnd(source, start + term.length);
+      const bounds = match.getBoundingClientRect();
+      const view = log.getBoundingClientRect();
+      const left = bounds.left - view.left;
+      const room = Math.max(0, log.clientWidth - bounds.width);
+      log.scrollBy(left < 0 ? left : Math.max(0, left - room),
+        bounds.top - view.top - (log.clientHeight - bounds.height) / 2);
     };
     const close = () => {
+      clearMatch();
       search?.remove();
       search = undefined;
       viewport.focus();
@@ -346,6 +370,7 @@ export function mountTerminalPane(
     sync,
     fit: viewport.measure,
     dispose() {
+      clearMatch();
       pending?.dialog.close();
       pending = undefined;
       statusBtn.remove();

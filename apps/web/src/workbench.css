@@ -6727,6 +6727,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   margin: 0;
 }
 .rsi-terminal-search mark { color: var(--rsi-bg); background: var(--rsi-text); }
+.rsi-terminal-search pre::highlight(rsi-terminal-match) { color: var(--rsi-bg); background: var(--rsi-text); }
 .rsi-terminal-recovery { padding: 6px 8px; flex-wrap: wrap; }
 .rsi-terminal-recovery .rsi-terminal-authority { margin-inline-end: 6px; color: var(--rsi-text-muted); }
 .rsi-terminal-details:popover-open {
