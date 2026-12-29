@@ -98,11 +98,11 @@ pub(super) fn initial(source: ReferenceSource) -> Coverage {
 const STATE_META_KEY: &str = "m";
 
 fn catalog_key(source_key: &str) -> String {
-    format!("c:{source_key}")
+    ["c:", source_key].concat()
 }
 
 fn source_state_key(source_key: &str) -> String {
-    format!("s:{source_key}")
+    ["s:", source_key].concat()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -272,24 +272,7 @@ pub(super) fn decode_scope(text: &str) -> Result<Scope> {
 
 fn encode_coverage(coverage: &Coverage) -> String {
     use std::fmt::Write as _;
-    let mut out = String::with_capacity(144);
-    out.push_str("v1\n");
-    match &coverage.source {
-        ReferenceSource::Native { binding } => {
-            out.push_str("n\n");
-            out.push_str(binding.session_id.as_str());
-            out.push('\n');
-            out.push_str(&binding.header_sha256);
-        }
-        ReferenceSource::Observed { owner, id, epoch } => {
-            out.push_str("o\n");
-            out.push_str(owner);
-            out.push('\n');
-            out.push_str(id);
-            out.push('\n');
-            let _ = write!(out, "{epoch}");
-        }
-    }
+    let mut out = super::source::encode_source(&coverage.source, 0);
     let _ = write!(
         out,
         "\n{}\n{}\n{}\n{}",

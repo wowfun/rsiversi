@@ -199,6 +199,25 @@ fn decode_kind(tag: &str) -> Result<ReferenceContentKind> {
     }
 }
 
+pub(super) fn encode_source(source: &ReferenceSource, digest_len: usize) -> String {
+    use std::fmt::Write as _;
+    // Most line separators and decimal fields fit in 40 bytes. Wider values grow normally.
+    let spare = 40 + digest_len;
+    match source {
+        ReferenceSource::Native { binding } => {
+            let id = binding.session_id.as_str();
+            let mut out = String::with_capacity(id.len() + binding.header_sha256.len() + spare);
+            let _ = write!(out, "v1\nn\n{id}\n{}", binding.header_sha256);
+            out
+        }
+        ReferenceSource::Observed { owner, id, epoch } => {
+            let mut out = String::with_capacity(owner.len() + id.len() + spare);
+            let _ = write!(out, "v1\no\n{owner}\n{id}\n{epoch}");
+            out
+        }
+    }
+}
+
 pub(super) fn document(
     source: &ReferenceSource,
     record: &ReferenceRecord,
@@ -206,37 +225,19 @@ pub(super) fn document(
     through: u64,
     encoded: usize,
 ) -> Document {
+    use std::fmt::Write as _;
     let text = text.into();
     let digest = (text.len() > 4096).then(|| text_digest(&text));
-    let digest_str = digest.as_deref().unwrap_or("");
-    let kind_str = encode_kind(record.kind);
-    let metadata_json = match source {
-        ReferenceSource::Native { binding } => format!(
-            "v1\nn\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            binding.session_id.as_str(),
-            binding.header_sha256,
-            record.sequence,
-            kind_str,
-            record.content_index,
-            through,
-            text.len(),
-            encoded,
-            digest_str,
-        ),
-        ReferenceSource::Observed { owner, id, epoch } => format!(
-            "v1\no\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            owner,
-            id,
-            epoch,
-            record.sequence,
-            kind_str,
-            record.content_index,
-            through,
-            text.len(),
-            encoded,
-            digest_str,
-        ),
-    };
+    let digest = digest.as_deref().unwrap_or("");
+    let mut metadata_json = encode_source(source, digest.len());
+    let _ = write!(
+        metadata_json,
+        "\n{}\n{}\n{}\n{through}\n{}\n{encoded}\n{digest}",
+        record.sequence,
+        encode_kind(record.kind),
+        record.content_index,
+        text.len(),
+    );
     Document {
         metadata_json,
         text,
@@ -248,87 +249,40 @@ pub(super) fn indexed_selection(
     text: &str,
     expected: &ReferenceSource,
 ) -> Result<(ReferenceSource, ReferenceSelection)> {
-    let (source, record, through_seq, end, scanned_bytes, digest) = if let Some(rest) =
-        metadata.strip_prefix(b"v1\n")
-    {
-        let raw = std::str::from_utf8(rest).map_err(invalid)?;
-        let mut parts = raw.split('\n');
-        let source = match parts.next().ok_or_else(|| invalid("truncated metadata"))? {
-            "n" => {
-                let sid = parts.next().ok_or_else(|| invalid("missing session_id"))?;
-                let sha = parts
-                    .next()
-                    .ok_or_else(|| invalid("missing header_sha256"))?;
-                let binding = ReferenceBinding {
-                    session_id: rsi_agent_session_protocol::SessionId::new(sid).map_err(invalid)?,
-                    header_sha256: sha.to_owned(),
-                };
-                binding.validate().map_err(invalid)?;
-                ReferenceSource::Native { binding }
-            }
-            "o" => {
-                let owner = parts
-                    .next()
-                    .ok_or_else(|| invalid("missing owner"))?
-                    .to_owned();
-                let id = parts
-                    .next()
-                    .ok_or_else(|| invalid("missing id"))?
-                    .to_owned();
-                let epoch: u64 = parts
-                    .next()
-                    .ok_or_else(|| invalid("missing epoch"))?
-                    .parse()
-                    .map_err(invalid)?;
-                let src = ReferenceSource::Observed { owner, id, epoch };
-                src.validate().map_err(invalid)?;
-                src
-            }
-            _ => return Err(invalid("unknown metadata source tag")),
-        };
-        let sequence: u64 = parts
-            .next()
-            .ok_or_else(|| invalid("missing sequence"))?
-            .parse()
-            .map_err(invalid)?;
-        let kind = decode_kind(parts.next().ok_or_else(|| invalid("missing kind"))?)?;
-        let content_index: usize = parts
-            .next()
-            .ok_or_else(|| invalid("missing content_index"))?
-            .parse()
-            .map_err(invalid)?;
-        let record = ReferenceRecord {
-            sequence,
-            kind,
-            content_index,
-        };
-        record.validate().map_err(invalid)?;
-        let through_seq: u64 = parts
-            .next()
-            .ok_or_else(|| invalid("missing through_seq"))?
-            .parse()
-            .map_err(invalid)?;
-        let end: usize = parts
-            .next()
-            .ok_or_else(|| invalid("missing length"))?
-            .parse()
-            .map_err(invalid)?;
-        let scanned_bytes: usize = parts
-            .next()
-            .ok_or_else(|| invalid("missing scanned_bytes"))?
-            .parse()
-            .map_err(invalid)?;
-        let digest_raw = parts.next().ok_or_else(|| invalid("missing digest"))?;
-        if parts.next().is_some() {
-            return Err(invalid("trailing metadata fields"));
+    let rest = metadata
+        .strip_prefix(b"v1\n")
+        .ok_or_else(|| invalid("obsolete history metadata encoding"))?;
+    let raw = std::str::from_utf8(rest).map_err(invalid)?;
+    let mut parts = raw.split('\n');
+    let matches = match (parts.next(), expected) {
+        (Some("n"), ReferenceSource::Native { binding }) => {
+            parts.next() == Some(binding.session_id.as_str())
+                && parts.next() == Some(binding.header_sha256.as_str())
         }
-        let digest = (!digest_raw.is_empty()).then(|| digest_raw.to_owned());
-        (source, record, through_seq, end, scanned_bytes, digest)
-    } else {
-        return Err(invalid("obsolete history metadata encoding"));
+        (Some("o"), ReferenceSource::Observed { owner, id, epoch }) => {
+            parts.next() == Some(owner.as_str())
+                && parts.next() == Some(id.as_str())
+                && parts.next().and_then(|value| value.parse().ok()) == Some(*epoch)
+        }
+        _ => false,
     };
-    if &source != expected {
+    if !matches {
         return Err(invalid("cached source identity mismatch"));
+    }
+    expected.validate().map_err(invalid)?;
+    let mut field = |error| parts.next().ok_or_else(|| invalid(error));
+    let record = ReferenceRecord {
+        sequence: field("missing sequence")?.parse().map_err(invalid)?,
+        kind: decode_kind(field("missing kind")?)?,
+        content_index: field("missing content_index")?.parse().map_err(invalid)?,
+    };
+    record.validate().map_err(invalid)?;
+    let through_seq = field("missing through_seq")?.parse().map_err(invalid)?;
+    let end = field("missing length")?.parse().map_err(invalid)?;
+    let scanned_bytes = field("missing scanned_bytes")?.parse().map_err(invalid)?;
+    let digest_raw = field("missing digest")?;
+    if parts.next().is_some() {
+        return Err(invalid("trailing metadata fields"));
     }
     if end != text.len() {
         return Err(invalid("invalid cached body length"));
@@ -338,10 +292,14 @@ pub(super) fn indexed_selection(
         through_seq,
         start: 0,
         end,
-        text_sha256: digest.unwrap_or_else(|| text_digest(text)),
+        text_sha256: if digest_raw.is_empty() {
+            text_digest(text)
+        } else {
+            digest_raw.to_owned()
+        },
         scanned_bytes,
     };
-    Ok((source, selection))
+    Ok((expected.clone(), selection))
 }
 
 fn observed(source: &ReferenceSource) -> Result<(ConversationId, u64)> {
@@ -703,6 +661,51 @@ impl ProductHistorySearch {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn field_metadata_binds_every_source_coordinate() {
+        let native = ReferenceSource::Native {
+            binding: ReferenceBinding {
+                session_id: rsi_agent_session_protocol::SessionId::new("saved").unwrap(),
+                header_sha256: "a".repeat(64),
+            },
+        };
+        let observed = ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "saved".into(),
+            epoch: 12,
+        };
+        let record = ReferenceRecord {
+            sequence: 7,
+            kind: ReferenceContentKind::Human,
+            content_index: 2,
+        };
+        let metadata = |source| document(source, &record, "夜", 9, 111).metadata_json;
+        let local = metadata(&native);
+        let external = metadata(&observed);
+        assert_eq!(
+            local,
+            format!("v1\nn\nsaved\n{}\n7\nh\n2\n9\n3\n111\n", "a".repeat(64))
+        );
+        assert_eq!(external, "v1\no\nacp\nsaved\n12\n7\nh\n2\n9\n3\n111\n");
+        for (source, encoded) in [(&native, &local), (&observed, &external)] {
+            let (matched, selection) = indexed_selection(encoded.as_bytes(), "夜", source).unwrap();
+            assert_eq!(&matched, source);
+            assert_eq!(selection.record, record);
+        }
+        for (source, changed) in [
+            (&native, local.replace("saved", "other")),
+            (&native, local.replace("aaaa", "bbbb")),
+            (&native, external.clone()),
+            (&observed, external.replace("acp", "other")),
+            (&observed, external.replace("saved", "other")),
+            (&observed, external.replace("12", "13")),
+            (&observed, local),
+        ] {
+            assert!(indexed_selection(changed.as_bytes(), "夜", source).is_err());
+        }
+    }
+
     #[tokio::test]
     #[expect(
         clippy::too_many_lines,

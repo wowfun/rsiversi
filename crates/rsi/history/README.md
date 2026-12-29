@@ -63,10 +63,13 @@ ROWID for generation/revision, catalog scopes and source coverage alongside the
 `documents` FTS5 table, `user_version = 8`, 20 total SQLite columns including
 FTS5 hidden and shadow tables); no second writer or database is permitted in its
 dedicated directory.
-The index stores each field once in the FTS body. Each row binds the source
-identity, record coordinate, observed cutoff, UTF-8 byte length and encoded
-original size. Search and Query construct a full-field selection for an admitted
-match. Fields up to 4096 bytes need no stored digest. The reader computes it
+The index stores each field once in the FTS body. Coverage and field metadata
+share the same versioned source prefix. The writer appends each field's
+record coordinate, observed cutoff, UTF-8 byte length and encoded original
+size to that prefix. The reader compares borrowed identity fields with
+the admitted source before copying it into a reply. Search and Query
+construct a full-field selection for an admitted match. Fields up to 4096
+bytes need no stored digest. The reader computes it
 from the complete field. Larger fields carry their digest from indexing to
 avoid repeatedly hashing up to 1 MiB per result. Query selects
 up to 240 characters of plain text around the strongest phrase in the admitted
