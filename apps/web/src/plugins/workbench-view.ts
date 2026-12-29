@@ -648,6 +648,12 @@ export function mountWorkbenchApp(
     const image = trigger?.querySelector("img");
     if (image) showImage(image.src, image.alt);
   });
+  shell.addEventListener("error", event => {
+    const image = event.target;
+    if (image instanceof HTMLImageElement && image.closest(".rsi-message-images")) {
+      controller.discardFailedPreview(image.src);
+    }
+  }, true);
 
   let activeTelemetry: SessionMetrics | null = null;
   let panelDetails: SessionPanelDetails | undefined;

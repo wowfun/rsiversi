@@ -45,17 +45,24 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     return card.parentElement === strip ? listed[Array.prototype.indexOf.call(strip.children, card)] : undefined;
   }
 
-  function refreshImage(card: Element) {
+  function refreshImage(card: Element, failed?: HTMLImageElement) {
     deferred?.unobserve(card);
     const file = fileFor(card);
     if (!file) return;
-    const url = controller.draftImageUrl(file);
-    const image = card.querySelector("img")!;
-    if (url && image.src !== url) image.src = url;
+    const image = failed ?? card.querySelector("img");
+    if (!image) return;
+    if (failed) controller.discardFailedPreview(failed.src);
+    // A deferred copy can lose its shared preview before it comes into view.
+    const url = controller.draftImageUrl(file, failed ? "defer" : "visible");
+    if (url === null) {
+      const active = doc.activeElement;
+      keepFileFocus(active, replaceThumbnail(card, file, active));
+    } else if (url && image.src !== url) image.src = url;
+    return url;
   }
 
-  function openThumbnail(this: HTMLButtonElement) {
-    refreshImage(this.parentElement!);
+  function openThumbnail(this: HTMLButtonElement, event: MouseEvent) {
+    if (!refreshImage(this.parentElement!)) event.stopPropagation();
   }
 
   function removeCard(this: HTMLButtonElement) {
@@ -90,7 +97,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     return true;
   }
 
-  function showFileLabel(card: HTMLElement, file: DraftFile, progress?: HTMLProgressElement | null) {
+  function showFileLabel(card: Element, file: DraftFile, progress?: HTMLProgressElement | null) {
     const text = doc.createElement("span");
     const name = doc.createElement("bdi");
     name.textContent = name.title = file.name;
@@ -102,6 +109,25 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     return info;
   }
 
+  function replaceThumbnail(card: Element, file: DraftFile, active: Element | null) {
+    const thumb = card.firstElementChild!;
+    thumb.remove();
+    card.classList.remove("rsi-thumb-card");
+    showFileLabel(card, file, card.querySelector("progress"));
+    return thumb === active ? card.querySelector<HTMLButtonElement>(".rsi-chip-remove") : null;
+  }
+
+  function keepFileFocus(active: Element | null, fallback: HTMLButtonElement | null) {
+    if (fallback) fallback.focus();
+    else if (active && strip.contains(active)) active.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
+
+  strip.addEventListener("error", event => {
+    const image = event.target as HTMLImageElement;
+    const card = image.closest(".rsi-thumb-card");
+    if (card) refreshImage(card, image);
+  }, true);
+
   function releasePreviews() {
     deferred?.disconnect();
     const active = doc.activeElement;
@@ -109,14 +135,9 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     for (const [index, file] of listed.entries()) {
       const card = strip.children[index] as HTMLElement;
       if (!card.classList.contains("rsi-thumb-card")) continue;
-      const thumb = card.firstElementChild!;
-      if (thumb === active) fallback = card.querySelector(".rsi-chip-remove");
-      thumb.remove();
-      card.classList.remove("rsi-thumb-card");
-      showFileLabel(card, file, card.querySelector("progress"));
+      fallback = replaceThumbnail(card, file, active) ?? fallback;
     }
-    if (fallback) fallback.focus();
-    else if (active && strip.contains(active)) active.scrollIntoView({block:"nearest",inline:"nearest"});
+    keepFileFocus(active, fallback);
   }
 
   function fileCard(file: DraftFile, batch: boolean) {

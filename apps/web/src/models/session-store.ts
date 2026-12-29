@@ -1892,6 +1892,10 @@ export class SessionViewController {
     return this.#owner.draftImageUrl(file, mode);
   }
 
+  discardFailedPreview(url: string) {
+    this.#owner.discardFailedPreview(url);
+  }
+
   async send() {
     const {draft} = this.store.getSnapshot();
     if (!this.writable || draft.submitting) return false;
@@ -3958,6 +3962,17 @@ export class WorkbenchController {
 
   getAttachmentPreviewUrl(fileId: string): string | null {
     return this.#attachmentPreviews?.get(fileId)?.url ?? null;
+  }
+
+  discardFailedPreview(url: string) {
+    if (!this.#attachmentPreviews) return;
+    for (const [key, preview] of this.#attachmentPreviews) {
+      if (preview.url !== url) continue;
+      if (typeof key !== "string") this.#draftImages?.delete(key);
+      if (preview.drafts) for (const file of preview.drafts) this.#draftImages?.delete(file);
+      this.#dropAttachmentPreview(key, preview);
+      return;
+    }
   }
 
   onAttachmentPreviewRelease(refresh: (expired: ReadonlySet<string>) => void) {

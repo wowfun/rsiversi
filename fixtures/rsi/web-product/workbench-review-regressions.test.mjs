@@ -18653,6 +18653,46 @@ async function checkDraftPreviews(context, origin) {
     });
     await openWorkbench(page, origin);
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>';
+    const attachment = page.locator(".rsi-file-card");
+    await page.evaluate(async () => {
+      const {controller} = window.__E2E__;
+      const pending = controller.attachFile(new File(["notes"],"diagram.png",{type:"image/png"}));
+      document.querySelector(".rsi-attachment-thumb").focus();
+      if (!await pending) throw Error("The file was not published");
+    });
+    await attachment.locator("bdi").waitFor();
+    assert(await attachment.evaluate(card => {
+      const {controller} = window.__E2E__;
+      return card.querySelector("bdi").textContent === "diagram.png" &&
+        card.querySelector(".rsi-chip-remove") === document.activeElement &&
+        card.dataset.fileId && !controller.getAttachmentPreviewUrl(card.dataset.fileId) &&
+        !document.querySelector('[data-action="send-prompt"]').disabled;
+    }),"an unavailable image keeps its filename, receipt, Remove and Send");
+    await attachment.locator(".rsi-chip-remove").press("Enter");
+    await page.evaluate(async svg => {
+      const {controller} = window.__E2E__;
+      const copy = name => new File([svg],name,{type:"image/svg+xml"});
+      await controller.attachFile(copy("original.svg"));
+      controller.attachFiles(Array.from({length:12},(_,i) => copy(i + ".svg")));
+    },svg);
+    await page.locator(".rsi-file-card[data-file-id]").nth(12).waitFor();
+    const alias = attachment.nth(1);
+    assert.equal(await alias.locator("img").getAttribute("src"),null);
+    await attachment.first().locator("img").dispatchEvent("error");
+    const fastOpen = await attachment.nth(2).evaluate(card => {
+      const button = card.querySelector(".rsi-attachment-thumb");
+      button.focus();
+      button.click();
+      return document.activeElement === card.querySelector(".rsi-chip-remove") && !document.querySelector(".rsi-image-lightbox");
+    });
+    assert(fastOpen,"activating a copy before the visibility callback moves focus to Remove");
+    await alias.scrollIntoViewIfNeeded();
+    await alias.locator("bdi").waitFor();
+    assert.equal(await alias.locator("bdi").textContent(),"0.svg","an offscreen copy loses the failed preview");
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      for (const file of controller.store.getSnapshot().draft.media.getSnapshot().files) controller.removePendingAttachment(file);
+    });
     const states = await page.evaluate(async svg => {
       const {controller, app} = window.__E2E__;
       const upload = name => controller.attachFile(new File([svg],name,{type:"image/svg+xml"}));

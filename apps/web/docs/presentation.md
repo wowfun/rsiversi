@@ -4647,6 +4647,10 @@ appear twice. When a local preview expires, retain the filename and remove
 its Open action from Chat, Trajectory and Side Chat. Other images remain
 available in their original order. When the focused gallery is removed,
 move focus to Copy message. Text alone never opens a local preview.
+If the browser cannot load an attachment as an image, release that
+preview and display an ordinary file card for each copy, including
+those that come into view later. Keep each upload, its progress and
+its receipt. The file can still be sent with its original bytes.
 In both chats, message thumbnails wrap in a separate row above the
 bubble with a gap between controls. Each thumbnail has at least a 44 by
 44 pixel target, including tiny images. Long filenames in the composer
