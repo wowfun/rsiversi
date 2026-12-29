@@ -4421,8 +4421,12 @@ setting.
 Active Chat sessions expose a topbar `SessionPanel` toggle
 (`[data-action="toggle-session-panel"]`). A [Chat aside](renderers.md)
 can supply the panel body. The built-in details action and its meter give
-way to that body while it is visible. Panel buttons provide at least
-44 by 44 pixels on touch screens. Keep the Environment heading visible
+way to that body while it is visible. Opening the overlay by keyboard
+moves focus to the panel so Tab reaches its controls first. Escape from
+the panel closes the overlay and returns focus to the toggle. Moving
+focus into the transcript dismisses an overlay that could cover it.
+On touch screens provide at least 44 by 44 pixels for every panel button,
+including actions supplied by extensions. Keep the Environment heading visible
 above the workspace and folder in a touch overlay. The two lines share
 one details button beside Edit workspace. Align the edit icon with the
 workspace name even where its touch area is taller than the name row.

@@ -157,6 +157,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   toggleButton.setAttribute("aria-controls", panel.id);
   panel.className = "rsi-session-panel";
   panel.dataset.sessionPanel = "true";
+  panel.tabIndex = -1;
   panel.hidden = true;
 
   const sandboxVal = doc.createElement("span");
@@ -721,8 +722,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     applyLayout(lastData.sessionId, next);
   }
 
-  const toggle = () => setOpen(layoutMode === "closed");
-  toggleButton.addEventListener("click", toggle);
+  toggleButton.addEventListener("click", event => {
+    setOpen(layoutMode === "closed");
+    if (layoutMode === "overlay" && event.detail === 0 && doc.activeElement === toggleButton) {
+      panel.focus({preventScroll:true});
+    }
+  });
 
   function dismissOverlay() {
     if (layoutMode === "overlay") setOpen(false);

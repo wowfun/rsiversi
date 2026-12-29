@@ -4447,6 +4447,7 @@ export function mountWorkbenchApp(
     if (primaryHost()?.controls?.tab === "guide") renderRightDock();
   }
 
+  transcript.addEventListener("focusin", sessionPanel.dismissOverlay);
   transcript.addEventListener("click", event => {
     if (!browserFeatureEnabled || !panelArea.hidden || event.defaultPrevented || event.button ||
         event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||

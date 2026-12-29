@@ -14485,7 +14485,6 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-panel-head-toggle:is(:hover, :focus-visible) .rsi-panel-head-chevron { opacity: 1; }
 }
 @media (pointer: coarse) {
-  .rsi-panel-head-toggle { min-height: 44px; min-width: 44px; }
   .rsi-panel-head-chevron { opacity: 1; }
   .rsi-session-panel[data-mode="overlay"] { padding-block: 0; }
   .rsi-session-panel[data-mode="overlay"] [data-panel-section="environment"] {
@@ -14701,11 +14700,6 @@ button.rsi-history-notice { cursor: pointer; }
     align-content: start;
     padding-block-start: 6px;
   }
-  .rsi-session-environment > button,
-  .rsi-session-details button:is([data-action], [data-fold-mode]) {
-    min-width: 44px;
-    min-height: 44px;
-  }
 }
 .rsi-session-panel-section {
   display: flex;
@@ -14819,11 +14813,6 @@ button.rsi-history-notice { cursor: pointer; }
   cursor: pointer;
   text-decoration: underline;
 }
-@media (pointer: coarse) {
-  .rsi-session-panel .rsi-shared-tasks li > button,
-  .rsi-session-panel :is(.rsi-team-owner-link, [data-team-fold], [data-team-retry]) { min-width: 44px; min-height: 44px; }
-  .rsi-session-panel .rsi-panel-subagents button { min-width: 44px; min-height: 44px; }
-}
 .rsi-activity-fold {
   display: inline-flex;
   align-items: center;
@@ -14927,11 +14916,11 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-panel-subagents .rsi-open-subagent .rsi-icon { width: 14px; height: 14px; }
 .rsi-panel-subagents .rsi-open-subagent:is(:hover, :focus-visible) { color: var(--rsi-text); background: transparent; }
 @media (pointer: coarse) {
-  .rsi-activity-fold, .rsi-panel-subagents :is(button, .rsi-subagent-open, summary) {
+  .rsi-session-panel :is(button, [role="button"], summary) {
     min-width: 44px;
     min-height: 44px;
-    align-content: center;
   }
+  .rsi-activity-fold, .rsi-panel-subagents :is(button, summary) { align-content: center; }
 }
 .rsi-panel-subagents details {
   grid-column: 1 / -1;

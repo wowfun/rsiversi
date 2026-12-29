@@ -3778,6 +3778,7 @@ Object.assign(window.__E2E__, {
       await checkChildFollowUp(touch,serverOrigin,locale,true);
       await checkSideProcess(touch,serverOrigin,locale);
       await checkSideRootQuestion(touch,serverOrigin,locale,true);
+      await checkChatAside(touch,serverOrigin,locale);
       await checkTeamBoard(touch,serverOrigin,locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkHeroOptions(touch, serverOrigin, locale);
@@ -16069,8 +16070,13 @@ async function checkChatAside(context, origin, locale) {
     await toggle.press("Space");
     await check.waitFor();
     assert.equal(await check.getAttribute("data-showing"),"overlay");
-    await check.press("Tab");
+    await page.keyboard.press("Tab");
+    assert(await check.evaluate(el=>el===document.activeElement),"Tab enters the contributed overlay");
+    // The last button can also be the last tab stop in the document.
     await page.keyboard.press("Shift+Tab");
+    assert(await panel.evaluate(el => document.activeElement !== document.body && !el.contains(document.activeElement)),
+      "Shift+Tab reaches the preceding control outside the overlay");
+    await page.keyboard.press("Tab");
     assert(await check.evaluate(el=>{
       const style = getComputedStyle(el);
       const ring = parseFloat(style.outlineWidth);
@@ -16117,6 +16123,17 @@ async function checkChatAside(context, origin, locale) {
     await details.waitFor();
     assert(!(await page.evaluate(()=>window.__failedAside.isActionValid())));
     assert.equal(await page.evaluate(()=>window.__E2E__.panelReads),2);
+    const transcript = page.locator("#rsi-conversation-transcript");
+    await transcript.focus();
+    assert(await transcript.evaluate(el=>el===document.activeElement));
+    assert(await panel.isHidden(),"moving focus to the transcript removes the covering overlay");
+    await toggle.press("Enter");
+    await page.keyboard.press("Tab");
+    assert(await panel.locator('[data-section-collapse="environment"]').evaluate(el=>el===document.activeElement),
+      "Tab reaches the first native section without traversing the transcript");
+    await page.keyboard.press("Escape");
+    assert(await panel.isHidden());
+    assert(await toggle.evaluate(el=>el===document.activeElement));
   } finally { await page.close(); }
 }
 
