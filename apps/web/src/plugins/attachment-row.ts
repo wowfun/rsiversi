@@ -203,7 +203,10 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     if (extension.contains(doc.activeElement)) promptInput.focus();
     outlet?.update();
   }
-  return {element, strip, localize, update};
+  function releaseProgress() {
+    for (const file of listed) if (!isPublished(file)) file.report = undefined;
+  }
+  return {element, strip, localize, update, releaseProgress};
 }
 
 export function installFileDrop(shell: HTMLElement, available: () => boolean,

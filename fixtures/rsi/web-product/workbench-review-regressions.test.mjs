@@ -18446,7 +18446,32 @@ async function checkDraftPreviews(context, origin) {
     },svg);
     assert.deepEqual(readable,[true,true,false],"Side Chat history never claims a draft preview");
     const side = page.locator('[data-sidebar-chat="usage-fixture"] .rsi-child-composer');
+    await page.evaluate(() => {
+      const send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function(file) {
+        if (!(file instanceof File)) return send.call(this,file);
+        XMLHttpRequest.prototype.send = send;
+        window.__E2E__.upload = {
+          progress:loaded => this.upload.onprogress({loaded}),
+          resume:() => send.call(this,file),
+        };
+      };
+    });
     await side.locator('input[type="file"]').setInputFiles({name:"side.svg",mimeType:"image/svg+xml",buffer:Buffer.from(svg)});
+    const first = await side.locator('progress').elementHandle();
+    await page.evaluate(() => {
+      const {app,upload} = window.__E2E__;
+      upload.progress(1);
+      app.dock.closeChatTabs("usage-fixture");
+    });
+    await side.waitFor({state:"detached"});
+    assert.equal(await first.evaluate(bar => {
+      window.__E2E__.upload.progress(2);
+      return bar.value;
+    }),1,"an unmounted reply no longer receives upload progress");
+    await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"usage-fixture",title:"Review"}));
+    assert.equal(await side.locator("progress").evaluate(bar => bar.value),2);
+    await page.evaluate(() => window.__E2E__.upload.resume());
     await side.locator(".rsi-file-card.rsi-chip img[alt='side.svg']").waitFor();
     assert(await side.locator(".rsi-send").isEnabled());
     await side.locator(".rsi-chip-remove").press("Enter");

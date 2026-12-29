@@ -1002,6 +1002,8 @@ order before identity lookup or transfer. The draft retains no bytes for
 this refusal.
 Browser file publication sends the original Blob via same-origin
 XMLHttpRequest. Browser progress updates only the active upload control.
+Unmounting the composer releases its progress callbacks. Reopening a draft
+shows the last reported byte count without starting another transfer.
 Completion and failure update the owning draft even after a Session switch.
 Cancelling an upload does not retract a Host publication that already completed.
 
