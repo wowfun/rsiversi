@@ -1204,9 +1204,11 @@ elapsed time from the same attempt as its token counts. Do not infer
 attempt timing from adjacent conversation rows.
 The Trajectory tab owns its virtualized table, toolbar and disclosures. Mount
 the toolbar and timeline only in the selected native view. Preserve the current
-Session’s choices when switching to Chat and back. The toolbar clears the
-selected-tab indicator by one CSS pixel. Keep the inspector action in its own
-column so it never obscures a preview or elapsed time. Reveal it on focus or
+Session’s choices when switching to Chat and back. A record disclosure controls
+only its content cell. That cell keeps new reply text hidden while collapsed.
+The toolbar clears the selected-tab indicator by one CSS pixel. Keep the
+inspector action in its own column so it never obscures a preview or elapsed
+time. Reveal it on focus or
 hover and leave it visible on touch. On coarse pointers, toolbar controls,
 record disclosures and inspector buttons have independent 44 px targets.
 The timeline sits

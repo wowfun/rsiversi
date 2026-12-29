@@ -23918,7 +23918,17 @@ async function checkTrajectoryRequests(context, origin, locale) {
     });
     assert.equal(await page.evaluate(()=>window.turnLookups),0,"no re-reading settled turns on each delta");
     assert(await handle.evaluate(el=>el.isConnected && document.activeElement===el));
-    assert.equal(await typing.locator(".rsi-entry-body").innerText(),"first word 30");
+    const reply = typing.locator(".rsi-entry-body");
+    assert.equal(await reply.innerText(),"first word 30");
+    await toggle(typing).press("Space");
+    assert(await reply.isHidden());
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      liveEntries:[{...s.liveEntries[0],text:"first word 31"}],
+    })));
+    assert(await reply.isHidden(), "an appended reply stays inside the closed disclosure");
+    await toggle(typing).press("Enter");
+    assert(await reply.isVisible());
+    assert.equal(await reply.innerText(), "first word 31");
   } finally { await page.close(); }
 }
 
