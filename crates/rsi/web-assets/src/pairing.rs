@@ -10,7 +10,7 @@ use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedAc
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Read as _, path::Path, sync::Mutex};
 
-const RECEIPT: &str = "rsi-build.json";
+pub(super) const RECEIPT: &str = "rsi-build.json";
 const MAXIMUM_RECEIPT_BYTES: u64 = 32 * 1024;
 const REBUILD: &str = "Install Web with `rsi plugin install web`, then run `rsi web`; explicitly built local bundles can be selected with `rsi web --assets PATH`";
 
@@ -322,7 +322,7 @@ fn build_receipt(
     config
         .validate()
         .map_err(|e| AssetError::Invalid(e.to_string()))?;
-    let files = super::load(config, None, &super::SharedAssetPool::new())?;
+    let files = super::load(config, None, &super::SharedAssetPool::new(), None)?;
     if bootstrap_files
         .iter()
         .any(|name| !files.files.contains_key(&format!("/{name}")))

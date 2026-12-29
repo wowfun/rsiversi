@@ -393,8 +393,14 @@ fn load(
     mut config: Config,
     stop: Option<&CancellationToken>,
     shared_pool: &SharedAssetPool,
+    mut inputs: Option<&mut publication::Inputs>,
 ) -> AssetResult<LoadedAssets> {
     let directory = Arc::new(open_directory(&config.directory).map_err(io_error)?);
+    if config.pairing.is_some()
+        && let Some(watch) = &mut inputs
+    {
+        watch.observe(&directory, pairing::RECEIPT);
+    }
     let receipt = config
         .pairing
         .as_ref()
@@ -424,6 +430,9 @@ fn load(
         }
         next += 1;
         let path = format!("/{name}");
+        if let Some(watch) = &mut inputs {
+            watch.observe(&directory, name);
+        }
         let file = reader.open(&directory, name, deferred::cold(name), stop)?;
         let asset = StoredAsset {
             policy: workbench_policy(name, config.trusted_inline_styles),
@@ -569,7 +578,13 @@ fn alias_stamp(metadata: &std::fs::Metadata) -> Option<FileStamp> {
         return None;
     }
     rsi_counters::observe!(Fingerprinting);
-    Some(FileStamp {
+    Some(file_stamp(metadata))
+}
+
+#[cfg(unix)]
+fn file_stamp(metadata: &std::fs::Metadata) -> FileStamp {
+    use std::os::unix::fs::MetadataExt as _;
+    FileStamp {
         dev: metadata.dev(),
         ino: metadata.ino(),
         size: metadata.len(),
@@ -577,7 +592,7 @@ fn alias_stamp(metadata: &std::fs::Metadata) -> Option<FileStamp> {
         mtime_nsec: metadata.mtime_nsec(),
         ctime: metadata.ctime(),
         ctime_nsec: metadata.ctime_nsec(),
-    })
+    }
 }
 
 #[cfg(not(unix))]

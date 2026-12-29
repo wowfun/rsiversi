@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const MANIFEST: &str = "ui-renderers.json";
@@ -142,7 +142,7 @@ struct State {
     current: Option<Arc<Bundle>>,
     retiring: Option<Weak<Bundle>>,
     candidate: Option<(u64, Arc<Bundle>)>,
-    pending: Option<u64>,
+    loading: bool,
     next: u64,
 }
 /// The same ordinary plugin owner serves HTTP bytes and renderer publication.
@@ -226,13 +226,24 @@ impl WebAssetControl {
         self.shared_pool.clone()
     }
     pub(super) async fn initialize(self: &Arc<Self>, config: Config) -> AssetResult<()> {
-        let watch = if config.watch {
-            Some((config.clone(), self.stamp(config.clone()).await?))
-        } else {
-            None
-        };
         let directory = config.directory.clone();
-        let bundle = self.read(config).await?;
+        let token = self.tasks.token();
+        let owner = self.clone();
+        let (bundle, watch) = self
+            .execution
+            .prepare(move || {
+                let _token = token;
+                let mut watch = config.watch.then(|| {
+                    Box::new(Watch {
+                        config: config.clone(),
+                        inputs: Inputs::default(),
+                    })
+                });
+                let bundle = owner.read(config, watch.as_mut().map(|watch| &mut watch.inputs))?;
+                Ok::<_, AssetError>((bundle, watch))
+            })
+            .await
+            .map_err(|_| AssetError::Invalid("bundle reader stopped".into()))??;
         let mut state = self.state.lock().expect("Web assets poisoned");
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
@@ -241,26 +252,19 @@ impl WebAssetControl {
         state.directory = Some(directory);
         state.current = Some(bundle);
         drop(state);
-        if let Some((config, stamp)) = watch {
-            self.start_watch(config, stamp);
+        if let Some(watch) = watch {
+            self.start_watch(watch);
         }
         Ok(())
     }
-    async fn read(self: &Arc<Self>, config: Config) -> AssetResult<Arc<Bundle>> {
-        let token = self.tasks.token();
-        let owner = self.clone();
-        self.execution
-            .prepare(move || {
-                let _token = token;
-                let files = load(config, Some(&owner.stop), &owner.shared_pool)?;
-                Bundle::new(
-                    files.files,
-                    files.desktop_bridge,
-                    files.requires_application,
-                )
-            })
-            .await
-            .map_err(|_| AssetError::Invalid("bundle reader stopped".into()))?
+
+    fn read(&self, config: Config, inputs: Option<&mut Inputs>) -> AssetResult<Arc<Bundle>> {
+        let files = load(config, Some(&self.stop), &self.shared_pool, inputs)?;
+        Bundle::new(
+            files.files,
+            files.desktop_bridge,
+            files.requires_application,
+        )
     }
     /// Current verified asset directory, or Closed after retirement.
     ///
@@ -392,53 +396,56 @@ impl WebAssetControl {
         config
             .validate()
             .map_err(|error| AssetError::Invalid(error.to_string()))?;
+        let token = self.tasks.token();
+        self.reserve_stage()?;
+        let owner = self.clone();
+        Ok(StageTicket(self.execution.prepare(move || {
+            let _token = token;
+            owner.read_stage(config, None)
+        })))
+    }
+
+    fn reserve_stage(&self) -> AssetResult<()> {
         let mut state = self.state.lock().expect("Web assets poisoned");
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
         }
-        if state.pending.is_some() || state.candidate.is_some() {
+        if state.loading || state.candidate.is_some() {
             return Err(AssetError::Capacity);
         }
-        state.next = state.next.checked_add(1).ok_or(AssetError::Capacity)?;
-        let id = state.next;
-        state.pending = Some(id);
-        let token = self.tasks.token();
-        let (send, receive) = oneshot::channel();
-        let owner = self.clone();
-        drop(state);
-        self.execution.spawn_detached(async move {
-            let _token = token;
-            let result = owner.read(config).await.and_then(|bundle| {
-                let mut state = owner.state.lock().expect("Web assets poisoned");
-                if owner.stop.is_cancelled() || state.pending != Some(id) {
-                    return Err(AssetError::Closed);
-                }
-                state.candidate = Some((id, bundle));
-                Ok(AssetCandidate {
-                    owner: Arc::downgrade(&owner),
-                    id,
-                })
-            });
-            {
-                let mut state = owner.state.lock().expect("Web assets poisoned");
-                if state.pending == Some(id) {
-                    state.pending = None;
-                }
-            }
-            let _ = send.send(result);
-        });
-        Ok(StageTicket(receive))
+        state.loading = true;
+        Ok(())
     }
+
+    fn read_stage(
+        self: &Arc<Self>,
+        config: Config,
+        inputs: Option<&mut Inputs>,
+    ) -> AssetResult<AssetCandidate> {
+        let result = self.read(config, inputs);
+        let mut state = self.state.lock().expect("Web assets poisoned");
+        state.loading = false;
+        if self.stop.is_cancelled() {
+            return Err(AssetError::Closed);
+        }
+        let bundle = result?;
+        let id = state.next.checked_add(1).ok_or(AssetError::Capacity)?;
+        state.next = id;
+        state.candidate = Some((id, bundle));
+        Ok(AssetCandidate {
+            owner: Arc::downgrade(self),
+            id,
+        })
+    }
+
     pub(super) async fn close(&self) {
-        {
+        let retired = {
             let mut state = self.state.lock().expect("Web assets poisoned");
             self.stop.cancel();
-            state.current.take();
-            state.candidate.take();
-            state.pending.take();
-            state.retiring.take();
             self.tasks.close();
-        }
+            std::mem::take(&mut *state)
+        };
+        drop(retired);
         self.tasks.wait().await;
     }
 }
@@ -522,7 +529,7 @@ impl BundleLease {
 }
 /// Completion waiter for one owned preparation. Its Drop does not cancel reading.
 #[derive(Debug)]
-pub struct StageTicket(oneshot::Receiver<AssetResult<AssetCandidate>>);
+pub struct StageTicket(rsi_meta::Task<AssetResult<AssetCandidate>>);
 impl StageTicket {
     /// Receives one prepared candidate after complete digest and manifest validation.
     pub async fn wait(self) -> AssetResult<AssetCandidate> {
@@ -559,7 +566,8 @@ impl AssetCandidate {
             .ok_or(AssetError::Conflict)?;
         if candidate.revision == current.revision {
             let result = current.revision.clone();
-            state.candidate.take();
+            let _duplicate = state.candidate.take();
+            drop(state);
             return Ok(result);
         }
         let retiring_is_leased = state
@@ -596,22 +604,21 @@ impl AssetCandidate {
         }
         let (_, candidate) = state.candidate.take().expect("validated candidate");
         let revision = candidate.revision.clone();
-        state.current = Some(candidate);
+        let _old = state.current.replace(candidate);
         owner.changed.send_replace(revision.clone());
+        drop(state);
         Ok(revision)
     }
 }
 impl Drop for AssetCandidate {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.upgrade() {
-            let mut state = owner.state.lock().expect("Web assets poisoned");
-            if state
+            let _retired = owner
+                .state
+                .lock()
+                .expect("Web assets poisoned")
                 .candidate
-                .as_ref()
-                .is_some_and(|(id, _)| *id == self.id)
-            {
-                state.candidate.take();
-            }
+                .take_if(|(id, _)| *id == self.id);
         }
     }
 }
@@ -627,82 +634,119 @@ impl WebAssetControl {
             .expect("Web diagnostic poisoned")
             .clone()
     }
-    fn start_watch(self: &Arc<Self>, config: Config, stamp: Vec<(u64, std::time::SystemTime)>) {
+    fn start_watch(self: &Arc<Self>, mut watch: Box<Watch>) {
         let owner = self.clone();
         let token = self.tasks.token();
         self.execution.spawn_detached(async move {
             let _token = token;
-            let mut previous = Some(stamp);
             loop {
                 tokio::select! { biased;
                     () = owner.stop.cancelled() => break,
                     () = owner.execution.sleep(std::time::Duration::from_millis(250)) => {}
                 }
-                let result = async {
-                    let next = owner.stamp(config.clone()).await?;
-                    if previous.as_ref() == Some(&next) {
-                        return Ok(());
-                    }
-                    previous = Some(next);
-                    let expected = owner.revision()?;
-                    owner
-                        .stage_config(config.clone())?
-                        .wait()
-                        .await?
-                        .publish(&expected)?;
-                    *(owner.diagnostic.lock()).expect("Web diagnostic poisoned") = None;
-                    Ok::<(), AssetError>(())
-                }
-                .await;
-                if let Err(error) = result {
-                    let message: String = error.to_string().chars().take(1024).collect();
-                    *(owner.diagnostic.lock()).expect("Web diagnostic poisoned") = Some(message);
-                }
+                let reader = owner.clone();
+                let Ok(next) = owner
+                    .execution
+                    .prepare(move || {
+                        if watch.inputs.changed(&watch.config.directory) {
+                            let error = watch
+                                .reload(&reader)
+                                .err()
+                                .map(|e| e.to_string().chars().take(1024).collect());
+                            *reader.diagnostic.lock().expect("Web diagnostic poisoned") = error;
+                        }
+                        watch
+                    })
+                    .await
+                else {
+                    break;
+                };
+                watch = next;
             }
         });
     }
-    async fn stamp(
-        self: &Arc<Self>,
-        mut config: Config,
-    ) -> AssetResult<Vec<(u64, std::time::SystemTime)>> {
+}
+
+struct Watch {
+    config: Config,
+    inputs: Inputs,
+}
+
+impl Watch {
+    fn reload(&mut self, owner: &Arc<WebAssetControl>) -> AssetResult<()> {
+        let expected = owner.revision()?;
+        owner.reserve_stage()?;
+        let mut inputs = Inputs::default();
+        let candidate = owner.read_stage(self.config.clone(), Some(&mut inputs))?;
+        candidate.publish(&expected)?;
+        self.inputs = inputs;
+        Ok(())
+    }
+}
+
+// Only a successful publication replaces the observed set.
+#[derive(Default)]
+pub(super) struct Inputs {
+    files: Vec<(String, FileState)>,
+}
+
+impl Inputs {
+    pub(super) fn observe(&mut self, directory: &super::AssetDirectory, name: &str) {
+        self.files
+            .push((name.to_owned(), file_state(directory, name)));
+    }
+
+    fn changed(&mut self, root: &std::path::Path) -> bool {
         rsi_counters::observe!(Fingerprinting);
-        if config.discover_renderers {
-            let state = self.state.lock().expect("Web assets poisoned");
-            if let Some(current) = &state.current {
-                config.files = current
-                    .files
-                    .keys()
-                    .map(|name| name[1..].to_owned())
-                    .collect();
+        let directory = super::open_directory(root);
+        let mut changed = false;
+        for (name, previous) in &mut self.files {
+            let next = match &directory {
+                Ok(directory) => file_state(directory, name),
+                Err(error) => Err(error.kind()),
+            };
+            if next != *previous {
+                changed = true;
+                *previous = next;
             }
         }
-        let token = self.tasks.token();
-        self.execution
-            .prepare(move || {
-                let _token = token;
-                let directory =
-                    super::open_directory(&config.directory).map_err(super::io_error)?;
-                config
-                    .files
-                    .iter()
-                    .map(|name| {
-                        let file = super::open_file(&directory, name).map_err(super::io_error)?;
-                        let metadata = file.metadata().map_err(super::io_error)?;
-                        if !metadata.is_file() {
-                            return Err(AssetError::Invalid(
-                                "Web watch input is not a regular file".into(),
-                            ));
-                        }
-                        Ok((
-                            metadata.len(),
-                            metadata.modified().map_err(super::io_error)?,
-                        ))
-                    })
-                    .collect()
-            })
-            .await
-            .map_err(|_| AssetError::Closed)?
+        changed
     }
+}
+
+#[cfg(unix)]
+type FileState = Result<super::FileStamp, std::io::ErrorKind>;
+#[cfg(not(unix))]
+type FileState =
+    Result<(u64, std::time::SystemTime, Option<std::time::SystemTime>), std::io::ErrorKind>;
+
+fn file_state(directory: &super::AssetDirectory, name: &str) -> FileState {
+    // statat can refuse links only at the final component.
+    #[cfg(target_os = "linux")]
+    if !name.contains('/') {
+        let stat = rustix::fs::statat(directory, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|err| std::io::Error::from(err).kind())?;
+        return Ok(super::FileStamp {
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+            size: stat.st_size.cast_unsigned(),
+            mtime: stat.st_mtime,
+            mtime_nsec: stat.st_mtime_nsec.cast_signed(),
+            ctime: stat.st_ctime,
+            ctime_nsec: stat.st_ctime_nsec.cast_signed(),
+        });
+    }
+    let stat = super::open_file(directory, name)
+        .and_then(|file| file.metadata())
+        .map_err(|err| err.kind())?;
+    #[cfg(unix)]
+    return Ok(super::file_stamp(&stat));
+    #[cfg(not(unix))]
+    Ok((
+        stat.len(),
+        stat.modified().map_err(|err| err.kind())?,
+        stat.created().ok(),
+    ))
 }
 
 #[cfg(test)]

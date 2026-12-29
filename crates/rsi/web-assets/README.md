@@ -147,13 +147,18 @@ Staging owns its worker even if the waiter is dropped. Retirement fences
 stage/publish/get, joins readers, and releases current/candidate storage; escaped
 response bytes and complete leases retain their own original charges.
 
-The explicit development option `watch = true` polls metadata of the configured
-files every 250 ms. One owned worker stages and validates the complete candidate
-and publishes by expected revision, retaining the original verified or paired
-receipt policy. Invalid or incomplete writes retain the
-current bundle and a bounded diagnostic; another observed edit retries. Changes
-to bootstrap files report RestartRequired. Production defaults to no watcher.
-Watch tasks and preparation readers share this activation's cleanup owner.
+The explicit development option `watch = true` follows the files selected by
+admission. This includes files discovered from the bundle and the receipt
+when pairing is enabled. The initial observation precedes the corresponding
+read, so a concurrent edit is visible to the watcher. Explicit requests and
+the watcher share one staging slot. An explicit ticket owns a single
+preparation even if its waiter leaves. In watch mode the same worker that
+observes the edit reuses its admitted configuration, validates the
+complete candidate and publishes by expected revision, retaining the
+original verified or paired receipt policy. Invalid or incomplete writes
+keep the current bundle and a bounded diagnostic. Another observed edit retries.
+Changes to bootstrap files report RestartRequired. Production defaults to no
+watcher. Watch tasks and preparation readers share this activation’s cleanup owner.
 
 Unchanged files are checked against their exact retained bytes in bounded chunks
 and reuse the same last-reader allocation and charge across generations, including

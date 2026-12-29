@@ -644,10 +644,7 @@ async fn paired_renderer_updates_retire_and_restart_without_changing_receipt() {
     );
 }
 
-#[tokio::test]
-async fn verified_watch_publishes_renderer_edits_and_keeps_bootstrap_fence() {
-    let root = bundle();
-    renderer(root.path(), b"initial renderer");
+async fn watch(root: &Path, explicit: bool) -> rsi_host::RunningHost {
     let mut host = HostBuilder::without_paths("verified-watch");
     host.register_local_contract::<HttpAssetsContract>()
         .unwrap();
@@ -660,16 +657,61 @@ async fn verified_watch_publishes_renderer_edits_and_keeps_bootstrap_fence() {
         Arc::new(rsi_web_assets::VerifiedWebAssetsFactory),
     )
     .unwrap();
-    let running = host
-        .build()
+    let mut config = serde_json::json!({"directory":root,"watch":true});
+    if explicit {
+        config["files"] = serde_json::json!(files(root));
+    }
+    host.build()
         .unwrap()
         .start(Profile::new(vec![ProfileEntry::new(
-            "assets",
-            "assets",
-            serde_json::json!({"directory":root.path(),"files":files(root.path()),"watch":true}),
+            "assets", "assets", config,
         )]))
         .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn verified_watch_starts_with_the_discovered_files_and_observes_receipt_edits() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("index.html"), "workbench").unwrap();
+    renderer(root.path(), b"initial renderer");
+    let running = watch(root.path(), false).await;
+    let control = running.lookup_local::<WebAssetControlContract>().unwrap();
+    let mut changes = control.changes();
+    renderer(root.path(), b"changed while watching the selected files");
+    tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed())
+        .await
+        .unwrap()
         .unwrap();
+    let updated = control.revision().unwrap();
+
+    let receipt = root.path().join("rsi-build.json");
+    std::fs::write(&receipt, b"{").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while control.diagnostic().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(control.revision().unwrap(), updated);
+    std::fs::remove_file(receipt).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while control.diagnostic().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(control.revision().unwrap(), updated);
+    assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn verified_watch_publishes_renderer_edits_and_keeps_bootstrap_fence() {
+    let root = bundle();
+    renderer(root.path(), b"initial renderer");
+    let running = watch(root.path(), true).await;
     let control = running.lookup_local::<WebAssetControlContract>().unwrap();
     let before = control.revision().unwrap();
     renderer(root.path(), b"updated renderer with different length");
