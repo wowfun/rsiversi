@@ -654,14 +654,17 @@ pub struct ToolEnforcement {
 }
 
 impl ToolEnforcement {
-    /// Moves every recorded stamp into the settled Tool result.
+    /// Attaches all host-collected stamps as of settlement.
     pub fn attach(self, mut result: ToolResult) -> Result<ToolResult> {
-        result.enforcement.clone_from(
-            &self
-                .enforcement
-                .lock()
+        result.enforcement = match Arc::try_unwrap(self.enforcement) {
+            Ok(stamps) => stamps
+                .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+            Err(shared) => shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        };
         result.validate()?;
         Ok(result)
     }

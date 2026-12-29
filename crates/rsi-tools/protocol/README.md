@@ -248,6 +248,11 @@ Coordinator permits the outer program to request such calls. This metadata is
 never a model-authored field, and it does not extend the Portable ABI. Policy,
 approval, durable provenance and run ownership remain Agent responsibilities.
 
+Settlement transfers the enforcement stamps to the result when the collector
+has sole ownership. If an execution handle survives the body, settlement takes
+one snapshot. The surviving handle keeps its original stamp limit and cannot
+change evidence already attached to the result.
+
 Process-producing Tools implement a bounded preparation callback. The orchestrator
 runs it after policy admission and before Approval. Preparation resolves the exact
 program and complete environment, fixes one opaque process plan, and returns

@@ -107,10 +107,32 @@ async fn reviewed_process_is_consumed_once_across_execution_clones() {
     let (execution, stamps) = preparation.start("call".into(), start).unwrap();
     let plan = execution.clone().take_prepared_process().unwrap();
     assert_eq!(execution.take_prepared_process().unwrap_err(), exhausted);
+    drop(execution);
     let result = stamps
         .attach(ToolResult::new(json!({}), Vec::new(), false).unwrap())
         .unwrap();
     assert_eq!(result.enforcement, [plan.enforcement().clone()]);
+}
+
+#[tokio::test]
+async fn settling_with_a_retained_execution_preserves_stamp_capacity_and_evidence() {
+    use rsi_tools_protocol::MAXIMUM_TOOL_ENFORCEMENT_STAMPS;
+
+    let (execution, stamps) =
+        ToolExecution::from_start("call".into(), tool_start(CancellationToken::new())).unwrap();
+    let confine = || execution.confine("/fixture".into(), Vec::new());
+    for _ in 1..MAXIMUM_TOOL_ENFORCEMENT_STAMPS {
+        confine().await.unwrap();
+    }
+    let result = stamps
+        .attach(ToolResult::new(json!({}), Vec::new(), false).unwrap())
+        .unwrap();
+    confine().await.unwrap();
+    assert!(matches!(confine().await, Err(ToolError::Execution(_))));
+    assert_eq!(
+        result.enforcement.len(),
+        MAXIMUM_TOOL_ENFORCEMENT_STAMPS - 1
+    );
 }
 
 #[async_trait]
