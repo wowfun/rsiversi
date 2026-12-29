@@ -70,16 +70,39 @@ impl<const TRANSACTION: bool> Drop for EffectReservation<TRANSACTION> {
 }
 
 struct EffectEntry {
-    label: String,
+    // A single active undo uses its transaction label.
+    label: Option<String>,
     cleanup: Cleanup,
     _reservation: EntryReservation,
 }
+
+type EffectEntries = Vec<(u64, Option<EffectEntry>)>;
 
 struct EffectRecordState {
     claimed: bool,
     transaction_reservation: Option<TransactionReservation>,
     next_entry: u64,
-    effects: BTreeMap<u64, EffectEntry>,
+    effects: EffectEntries,
+    queued: usize,
+}
+
+fn pop_effect(entries: &mut EffectEntries) -> Option<EffectEntry> {
+    while let Some((_, entry)) = entries.pop() {
+        if entry.is_some() {
+            return entry;
+        }
+    }
+    None
+}
+
+impl EffectRecordState {
+    fn drain(&mut self) -> (EffectEntries, Option<TransactionReservation>) {
+        self.queued = 0;
+        (
+            std::mem::take(&mut self.effects),
+            self.transaction_reservation.take(),
+        )
+    }
 }
 
 pub(super) struct EffectRecord {
@@ -87,7 +110,6 @@ pub(super) struct EffectRecord {
     owner: Owner,
     label: String,
     run: SharedRun<CleanupReport>,
-    effect_budget: Arc<GenerationEffects>,
     open: AtomicBool,
     state: Mutex<EffectRecordState>,
     closed: Notify,
@@ -110,7 +132,7 @@ impl EffectRecord {
                 InspectedCleanupState::Unclaimed
             },
             cleanup_failures: result.map(CleanupReport::total_failures),
-            queued_entries: state.effects.len(),
+            queued_entries: state.queued,
         }
     }
 
@@ -118,7 +140,6 @@ impl EffectRecord {
         id: u64,
         owner: Owner,
         label: String,
-        effect_budget: Arc<GenerationEffects>,
         transaction_reservation: TransactionReservation,
     ) -> Self {
         Self {
@@ -126,13 +147,13 @@ impl EffectRecord {
             owner,
             label,
             run: SharedRun::default(),
-            effect_budget,
             open: AtomicBool::new(true),
             state: Mutex::new(EffectRecordState {
                 claimed: false,
                 transaction_reservation: Some(transaction_reservation),
                 next_entry: 0,
-                effects: BTreeMap::new(),
+                effects: Vec::new(),
+                queued: 0,
             }),
             closed: Notify::new(),
         }
@@ -158,11 +179,6 @@ impl EffectRecord {
     }
 
     fn append(&self, runtime: &Runtime, label: String, cleanup: Cleanup) -> Result<u64> {
-        let effect = EffectEntry {
-            label,
-            cleanup,
-            _reservation: self.reserve_entry(runtime)?,
-        };
         let mut state = self.state.lock().expect("effect record poisoned");
         if !self.is_open() {
             return Err(MetaError::InvalidInput(
@@ -175,17 +191,24 @@ impl EffectRecord {
             .ok_or(MetaError::CapacityExhausted {
                 resource: "effect identities",
             })?;
+        let transaction = state
+            .transaction_reservation
+            .as_ref()
+            .expect("open transaction owns its reservation");
+        let reservation = EntryReservation::reserve(&transaction.generation, runtime)?;
+        let effect = EffectEntry {
+            label: Some(label),
+            cleanup,
+            _reservation: reservation,
+        };
         state.next_entry = id;
-        state.effects.insert(id, effect);
+        state.effects.push((id, Some(effect)));
+        state.queued += 1;
         Ok(id)
     }
 
     pub(super) fn is_open(&self) -> bool {
         self.open.load(Ordering::Acquire)
-    }
-
-    fn reserve_entry(&self, runtime: &Runtime) -> Result<EntryReservation> {
-        EntryReservation::reserve(&self.effect_budget, runtime)
     }
 
     // The owner has admitted the entire operation. No other task can see
@@ -197,14 +220,15 @@ impl EffectRecord {
         cleanup: Cleanup,
     ) -> Arc<Self> {
         let state = self.state.get_mut().expect("new effect record");
-        state.effects.insert(
+        state.effects = vec![(
             1,
-            EffectEntry {
-                label: self.label.clone(),
+            Some(EffectEntry {
+                label: None,
                 cleanup,
                 _reservation: reservation,
-            },
-        );
+            }),
+        )];
+        state.queued = 1;
         self.open = AtomicBool::new(false);
         let record = Arc::new(self);
         active.effects.insert(record.id, Arc::clone(&record));
@@ -222,12 +246,16 @@ impl EffectRecord {
             self.closed.notify_waiters();
             return true;
         }
-        if let Some(generation) = setup
-            && state.effects.is_empty()
-        {
-            // A captured Context can outlive this passive activation.
-            state.transaction_reservation.take();
-            generation.effects.remove(&self.id);
+        if let Some(generation) = setup {
+            // No more appends. Release spare storage from temporary registrations.
+            if state.next_entry > state.queued as u64 {
+                state.effects.shrink_to_fit();
+            }
+            if state.queued == 0 {
+                // A captured Context can outlive this passive activation.
+                state.transaction_reservation.take();
+                generation.effects.remove(&self.id);
+            }
         }
         false
     }
@@ -263,10 +291,7 @@ impl EffectRecord {
             {
                 let mut state = self.state.lock().expect("effect record poisoned");
                 if !self.is_open() {
-                    break (
-                        std::mem::take(&mut state.effects),
-                        state.transaction_reservation.take(),
-                    );
+                    break state.drain();
                 }
             }
             closed.await;
@@ -274,19 +299,20 @@ impl EffectRecord {
         let maximum_entries = runtime.inner.limits.payloads.maximum_diagnostic_entries;
         let maximum_bytes = runtime.inner.limits.payloads.maximum_diagnostic_bytes;
         let mut report = CleanupReport::default();
-        while let Some((_id, effect)) = effects.pop_last() {
+        while let Some(effect) = pop_effect(&mut effects) {
             let EffectEntry {
                 label,
                 cleanup,
                 _reservation,
             } = effect;
+            let label = || label.unwrap_or_else(|| self.label.clone());
             match std::panic::AssertUnwindSafe(async move { cleanup().await })
                 .catch_unwind()
                 .await
             {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
-                    report.push_bounded(label, error, maximum_entries, maximum_bytes);
+                    report.push_bounded(label(), error, maximum_entries, maximum_bytes);
                 }
                 Err(payload) => {
                     let error = if drop_catching_unwind(payload) {
@@ -294,7 +320,7 @@ impl EffectRecord {
                     } else {
                         "cleanup panicked"
                     };
-                    report.push_bounded(label, error, maximum_entries, maximum_bytes);
+                    report.push_bounded(label(), error, maximum_entries, maximum_bytes);
                 }
             }
         }
@@ -311,10 +337,7 @@ impl EffectRecord {
     ) {
         let (effects, transaction_reservation) = {
             let mut state = self.state.lock().expect("effect record poisoned");
-            (
-                std::mem::take(&mut state.effects),
-                state.transaction_reservation.take(),
-            )
+            state.drain()
         };
         let mut report = CleanupReport::default();
         report.push_bounded(
@@ -433,12 +456,21 @@ pub(super) struct EffectRetention {
 impl OwnedEffect {
     pub(super) fn detach(&self) -> Option<EffectRetention> {
         let record = self.record.upgrade()?;
-        let entry = record
-            .state
-            .lock()
-            .expect("effect record poisoned")
+        let mut state = record.state.lock().expect("effect record poisoned");
+        let index = state
             .effects
-            .remove(&self.id)?;
+            .binary_search_by_key(&self.id, |(id, _)| *id)
+            .ok()?;
+        let entry = state.effects[index].1.take()?;
+        // Keep keys ordered for lookup. Reclaim gaps in batches so out-of-order
+        // withdrawal neither shifts the tail each time nor pins past entries.
+        state.queued -= 1;
+        if state.queued <= state.effects.len() / 2 {
+            state.effects.retain(|(_, entry)| entry.is_some());
+            if !record.is_open() {
+                state.effects.shrink_to_fit();
+            }
+        }
         Some(EffectRetention { _entry: entry })
     }
 }
@@ -608,13 +640,7 @@ impl Runtime {
                 resource: "effect identities",
             })?
             + 1;
-        Ok(EffectRecord::new(
-            id,
-            owner,
-            label,
-            Arc::clone(&active.effect_budget),
-            reservation,
-        ))
+        Ok(EffectRecord::new(id, owner, label, reservation))
     }
 
     // The outer operation owns Runtime admission and the bounded label.
@@ -638,7 +664,7 @@ impl Runtime {
         cleanup: Cleanup,
     ) -> Result<EffectHandle> {
         let record = self.prepare_effect(owner, label, active)?;
-        let entry = record.reserve_entry(self)?;
+        let entry = EntryReservation::reserve(&active.effect_budget, self)?;
         Ok(EffectHandle {
             runtime: self.clone(),
             record: record.install_single(active, entry, cleanup),
@@ -785,7 +811,7 @@ impl Context {
 
             let active = data.active.as_mut().expect("active Fiber has a generation");
             let record = self.runtime.prepare_effect(owner, label, active)?;
-            let entry = record.reserve_entry(&self.runtime)?;
+            let entry = EntryReservation::reserve(&active.effect_budget, &self.runtime)?;
             if cancellation.is_cancelled() {
                 return Err(stale());
             }

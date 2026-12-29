@@ -205,7 +205,9 @@ Every activation attempt begins with an `EffectTxn` record already installed
 in the Fiber's cleanup ownership. Plugin code never runs in the gap before the
 wrapper exists. `defer` appends a bounded exact undo; explicit effect disposal
 and Fiber retirement claim the same idempotent record. Cleanup runs last-in,
-first-out and continues after returned errors, cleanup unwinds, and caught
+first-out. Early withdrawal removes just that registration, preserving
+the order and identities of the remaining entries and later appends.
+Cleanup continues after returned errors, cleanup unwinds, and caught
 panic-payload destructor unwinds while retaining bounded evidence. Cleanup
 invocation and caught payload destruction use separate unwind boundaries, so a
 hostile payload cannot skip sibling undos. The activation owner releases an

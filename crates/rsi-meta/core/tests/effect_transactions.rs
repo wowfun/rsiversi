@@ -192,12 +192,17 @@ impl PluginFactory for RootLifoFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
         plan.defer("root first", record_cleanup(&self.order, "root-first"))?;
+        let registrar = plan.context().registration_context()?;
+        let (_, early) = registrar.register("early", || Ok(()), Ok)?;
+        let (_, middle) = registrar.register("short-lived", || Ok(()), Ok)?;
         let _supply = plan.context().provide(
             "root-lifo",
             "test.root-lifo",
             V1,
             Arc::new(OrderedEndpoint(Arc::clone(&self.order))),
         )?;
+        assert!(middle.dispose().await.is_clean());
+        assert!(early.dispose().await.is_clean());
         plan.defer("root last", record_cleanup(&self.order, "root-last"))?;
         Ok(())
     }
@@ -555,6 +560,22 @@ async fn retirement_joins_an_explicit_driver_and_records_its_failure_once() {
         assert_eq!(report.total_failures(), 1);
         assert_eq!(report.failures()[0].error, "failed during retirement");
     }
+    assert!(runtime.shutdown().await.is_complete());
+}
+
+#[tokio::test]
+async fn a_failed_active_cleanup_reports_its_original_label() {
+    let runtime = Runtime::default();
+    let (fiber, context) = active_context(&runtime, "single-failure").await;
+    context
+        .defer(
+            "close stream",
+            Box::new(|| async { Err("closed".to_owned()) }.boxed()),
+        )
+        .unwrap();
+    let report = fiber.dispose().await;
+    assert_eq!(report.total_failures(), 1);
+    assert_eq!(report.failures()[0].label, "close stream");
     assert!(runtime.shutdown().await.is_complete());
 }
 
