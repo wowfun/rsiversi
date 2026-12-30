@@ -775,6 +775,161 @@ async fn a_later_error_does_not_erase_a_durable_receipt_or_allow_more_work() {
 }
 
 #[tokio::test]
+async fn fresh_and_cold_admission_count_the_same_mixed_capacity() {
+    let (kernel, header, pin) = session_fixture("candidate").await;
+    let (_, resident, active_pin) = session_fixture("installed").await;
+    {
+        let mut state = lock_state(&kernel.inner);
+        state.sessions.insert(
+            resident.session_id().clone(),
+            fresh_session(resident, active_pin),
+        );
+        state.loading_sessions.insert(
+            SessionId::new("load").unwrap(),
+            Arc::new(SessionLoad::pending()),
+        );
+        for i in 2..MAXIMUM_ACTIVE_SESSIONS {
+            state
+                .fresh_reservations
+                .insert(SessionId::new(format!("fresh-{i}")).unwrap());
+        }
+    }
+    #[cfg(feature = "parity-counters")]
+    let budgets = || rsi_counters::snapshot(false)[rsi_counters::Category::Budgets as usize];
+    #[cfg(feature = "parity-counters")]
+    let before = budgets();
+    assert!(matches!(
+        kernel.reserve_fresh_session(&header, true).await,
+        Err(TurnError::Capacity)
+    ));
+    #[cfg(feature = "parity-counters")]
+    assert!(budgets() > before);
+
+    let admission = kernel
+        .inner
+        .submission_admission
+        .acquire(header.session_id())
+        .await
+        .unwrap();
+    let prepared = kernel
+        .inner
+        .resume_issuer
+        .issue(header.clone(), pin, None)
+        .unwrap();
+    #[cfg(feature = "parity-counters")]
+    let before = budgets();
+    assert!(matches!(
+        kernel
+            .ensure_prepared_session_loaded(&prepared, admission)
+            .await,
+        Err(TurnError::Capacity)
+    ));
+    #[cfg(feature = "parity-counters")]
+    assert!(budgets() > before);
+
+    lock_state(&kernel.inner).fresh_reservations.pop_first();
+    let _reservation = kernel.reserve_fresh_session(&header, true).await.unwrap();
+}
+
+use std::task::{Context, Wake, Waker};
+struct Reader<F> {
+    sample: F,
+    seen: AtomicU64,
+}
+impl<F: Fn() -> u64 + Send + Sync> Wake for Reader<F> {
+    fn wake(self: Arc<Self>) {
+        self.seen.store((self.sample)(), Ordering::Relaxed);
+    }
+}
+fn sample_at_wake<F: Fn() -> u64 + Send + Sync + 'static>(
+    changed: std::pin::Pin<&mut impl Future>,
+    sample: F,
+) -> Arc<Reader<F>> {
+    let reader = Arc::new(Reader {
+        sample,
+        seen: AtomicU64::new(0),
+    });
+    let waker = Waker::from(reader.clone());
+    assert!(changed.poll(&mut Context::from_waker(&waker)).is_pending());
+    reader
+}
+
+#[tokio::test]
+async fn resuming_a_completed_session_does_not_schedule_the_mailbox() {
+    let (kernel, header, pin) = session_fixture("cold-resume").await;
+    let id = header.session_id().clone();
+    let workers = kernel.start_workers();
+    let _executor = TurnExecution::register(&kernel, "cold".into()).unwrap();
+    kernel
+        .submit(SubmitTurn {
+            session: SubmitSession::Fresh(PreparedFreshSession::new(header, pin).unwrap()),
+            turn_id: TurnId::new("first").unwrap(),
+            text: "work".into(),
+            model: None,
+            sandbox: None,
+            reasoning_effort: None,
+        })
+        .await
+        .unwrap();
+    let claim = kernel
+        .claim("cold", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    kernel
+        .finish_turn(&claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    assert!(!lock_state(&kernel.inner).sessions.contains_key(&id));
+
+    let idle = kernel.inner.claim_changed.notified();
+    let prepared = kernel.prepare_resume_session(&id, None).await.unwrap();
+    let admission = kernel
+        .inner
+        .submission_admission
+        .acquire(&id)
+        .await
+        .unwrap();
+    // Join at the first Store read, then sample the registry synchronously
+    // when the completed hydration wakes followers.
+    let reads = &kernel.inner.store_read_admission;
+    let held = reads
+        .acquire_many(u32::try_from(reads.available_permits()).unwrap())
+        .await
+        .unwrap();
+    let mut resume = std::pin::pin!(kernel.reserve_resume_submission(&prepared, admission));
+    assert!(resume.as_mut().now_or_never().is_none());
+    let load = Arc::clone(&lock_state(&kernel.inner).loading_sessions[&id]);
+    let mut joined = std::pin::pin!(load.wait());
+    let slots = sample_at_wake(joined.as_mut(), {
+        let inner = Arc::clone(&kernel.inner);
+        move || {
+            let state = inner.state.try_lock().unwrap();
+            (state.loading_sessions.len() + state.sessions.len()) as u64
+        }
+    });
+    drop(held);
+    let reservation = resume.await.unwrap();
+    joined.await.unwrap();
+    {
+        let state = lock_state(&kernel.inner);
+        assert!(state.sessions[&id].turns.is_empty());
+        assert!(state.loading_sessions.is_empty());
+    }
+    assert_eq!(
+        (
+            slots.seen.load(Ordering::Relaxed),
+            idle.now_or_never().is_some()
+        ),
+        (1, false),
+        "idle hydration must occupy one slot without waking a claim waiter"
+    );
+    drop(reservation);
+    assert!(!lock_state(&kernel.inner).sessions.contains_key(&id));
+    kernel.shutdown(workers).await.unwrap();
+}
+
+#[tokio::test]
 async fn captured_durability_survives_resident_sender_eviction() {
     let (status, receiver) = watch::channel(FlushStatus {
         durable_seq: 0,
@@ -1479,29 +1634,6 @@ async fn write_behind_stops_at_the_first_terminal_and_before_the_next_overflow()
 
 #[tokio::test]
 async fn fact_only_flush_publishes_the_resident_receipt_before_history_wakes() {
-    use std::task::{Context, Wake, Waker};
-    struct Reader<F> {
-        sample: F,
-        seen: AtomicU64,
-    }
-    impl<F: Fn() -> u64 + Send + Sync> Wake for Reader<F> {
-        fn wake(self: Arc<Self>) {
-            self.seen.store((self.sample)(), Ordering::Relaxed);
-        }
-    }
-    fn sample_at_wake<F: Fn() -> u64 + Send + Sync + 'static>(
-        changed: std::pin::Pin<&mut impl Future>,
-        sample: F,
-    ) -> Arc<Reader<F>> {
-        let reader = Arc::new(Reader {
-            sample,
-            seen: AtomicU64::new(0),
-        });
-        let waker = Waker::from(reader.clone());
-        assert!(changed.poll(&mut Context::from_waker(&waker)).is_pending());
-        reader
-    }
-
     let (kernel, header, pin) = session_fixture("history").await;
     let id = header.session_id().clone();
     let workers = kernel.start_workers();

@@ -117,7 +117,9 @@ the terminal correlation record's temporary encoding only when its
 exact size is needed. The Store admits the resulting append separately.
 Count one budget for each live Turn limit check during admission or replay,
 including a refusal. Reading the resident count and pending terminal position
-requires no counting pass.
+requires no counting pass. Count one budget when a new or cold Session
+checks capacity across installed Sessions, hydration leaders and fresh
+reservations, including a refusal. Joining a load needs no new reservation.
 Count a strict Tool argument decode when the caller supplies JSON text.
 Canonical serialization into the request hash counts once for each attempt.
 The bounded sink enforces one byte budget across chunks. Encoding solely to

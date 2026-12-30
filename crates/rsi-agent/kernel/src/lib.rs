@@ -519,7 +519,7 @@ struct KernelState {
 }
 
 struct SessionLoad {
-    result: Mutex<Option<TurnResult<()>>>,
+    result: std::sync::OnceLock<TurnResult<()>>,
     completed: Notify,
 }
 
@@ -574,57 +574,36 @@ impl Drop for FreshReservationGuard {
 struct SessionLoadGuard {
     inner: Arc<KernelInner>,
     session_id: SessionId,
-    load: Arc<SessionLoad>,
-    armed: bool,
+    load: Option<Arc<SessionLoad>>,
 }
 
 impl SessionLoadGuard {
-    fn new(inner: &Arc<KernelInner>, session_id: SessionId, load: Arc<SessionLoad>) -> Self {
-        Self {
-            inner: Arc::clone(inner),
-            session_id,
-            load,
-            armed: true,
-        }
-    }
-
-    fn complete(mut self, result: TurnResult<()>) {
-        self.load.complete(result);
-        let mut state = lock_state(&self.inner);
-        if state
-            .loading_sessions
-            .get(&self.session_id)
-            .is_some_and(|current| Arc::ptr_eq(current, &self.load))
-        {
-            state.loading_sessions.remove(&self.session_id);
-        }
-        self.armed = false;
+    fn finish(mut self, state: &mut KernelState) -> Arc<SessionLoad> {
+        // Only this leader or shutdown may withdraw the entry. Shutdown
+        // closes admission before taking the outstanding loads.
+        state.loading_sessions.remove(&self.session_id);
+        self.load.take().expect("active hydration owns the load")
     }
 }
 
 impl Drop for SessionLoadGuard {
     fn drop(&mut self) {
-        if !self.armed {
+        let Some(load) = self.load.take() else {
             return;
-        }
-        self.load.complete(Err(TurnError::Invariant(
+        };
+        load.complete(Err(TurnError::Invariant(
             "session hydration owner was cancelled before completion".into(),
         )));
-        let mut state = lock_state(&self.inner);
-        if state
+        lock_state(&self.inner)
             .loading_sessions
-            .get(&self.session_id)
-            .is_some_and(|current| Arc::ptr_eq(current, &self.load))
-        {
-            state.loading_sessions.remove(&self.session_id);
-        }
+            .remove(&self.session_id);
     }
 }
 
 impl SessionLoad {
     fn pending() -> Self {
         Self {
-            result: Mutex::new(None),
+            result: std::sync::OnceLock::new(),
             completed: Notify::new(),
         }
     }
@@ -632,25 +611,15 @@ impl SessionLoad {
     async fn wait(&self) -> TurnResult<()> {
         loop {
             let completed = self.completed.notified();
-            if let Some(result) = self
-                .result
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-            {
-                return result;
+            if let Some(result) = self.result.get() {
+                return result.clone();
             }
             completed.await;
         }
     }
 
     fn complete(&self, result: TurnResult<()>) {
-        let mut slot = self
-            .result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot.is_none() {
-            *slot = Some(result);
+        if self.result.set(result).is_ok() {
             self.completed.notify_waiters();
         }
     }

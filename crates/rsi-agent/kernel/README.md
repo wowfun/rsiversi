@@ -763,9 +763,10 @@ Waiting activation settlement is retried by the Kernel worker after an
 in-process settlement failure and by a bounded five-second fallback scan, so a
 durable descendant terminal does not require process restart to settle its
 ancestors.
-Resident capacity
-counts both installed sessions and distinct in-flight hydration leaders before
-Store I/O; followers for the same session share the leader's reservation.
+Installed Sessions, hydration leaders and fresh reservations share a
+256-Session limit. Fresh creation reserves capacity before any outstanding
+Store identity check. Cold admission reserves before loading control state.
+Followers for the same Session share the leader's reservation.
 Submission admission is likewise keyed by Session identity: retries for one
 Session serialize across their Store checks, while independent Sessions may
 progress concurrently under a process-wide bound of 256 admission slots. Slot
@@ -789,13 +790,13 @@ acquired. A controls-only Agent commit that loses its Fact-tail compare to that
 exact resident suffix waits for the suffix to become durable, refreshes only
 the affected Fact-less append cursor, and retries once. Other Store conflicts
 retain their ordinary failure meaning.
-Fresh-session reservations use that same capacity before checking durable
-identity, so fresh/resume races cannot overbook the process through header I/O.
-Both fresh reservations and hydration leadership are cancellation-safe: owner
-drop releases the exact capacity reservation, and a cancelled hydration leader
-settles all followers before removing the shared load. Resume submissions pin
-their hydrated session through admission; once the last pin is released, a
-failed admission immediately evicts an otherwise idle session. Fact publication
+Dropping a reservation releases its capacity. A cancelled hydration leader
+settles all followers before removing the shared load. Installing a hydrated
+Session releases its load reservation under the same state lock. Joined
+readers observe one completion, even if shutdown races the leader. Only a
+load with open Turns wakes claim waiters. Resume submissions pin the loaded
+Session through admission. After a failed admission the last pin's release
+immediately evicts an otherwise idle Session. Fact publication
 consumes owned bodies and reserves aggregate process bytes before installing
 any turn control or pending Fact. Closing Kernel admission fences publication
 before it can install live or pending state. A candidate batch that cannot fit

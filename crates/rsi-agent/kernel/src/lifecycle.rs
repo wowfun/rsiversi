@@ -44,6 +44,16 @@ enum ResumeState {
     Cold,
 }
 
+impl KernelState {
+    fn at_session_capacity(&self) -> bool {
+        rsi_counters::observe!(
+            Budgets,
+            self.sessions.len() + self.loading_sessions.len() + self.fresh_reservations.len()
+                >= MAXIMUM_ACTIVE_SESSIONS
+        )
+    }
+}
+
 impl AgentKernel {
     pub(super) async fn workspace_environment(
         &self,
@@ -881,13 +891,7 @@ impl AgentKernel {
                     "fresh submission selected an existing or reserved session".into(),
                 ));
             }
-            if state
-                .sessions
-                .len()
-                .saturating_add(state.loading_sessions.len())
-                .saturating_add(state.fresh_reservations.len())
-                >= MAXIMUM_ACTIVE_SESSIONS
-            {
+            if state.at_session_capacity() {
                 return Err(TurnError::Capacity);
             }
             state.fresh_reservations.insert(session_id.clone());
@@ -1049,13 +1053,7 @@ impl AgentKernel {
             if let Some(load) = state.loading_sessions.get(session_id) {
                 (Arc::clone(load), false)
             } else {
-                if state
-                    .sessions
-                    .len()
-                    .saturating_add(state.loading_sessions.len())
-                    .saturating_add(state.fresh_reservations.len())
-                    >= MAXIMUM_ACTIVE_SESSIONS
-                {
+                if state.at_session_capacity() {
                     return Err(TurnError::Capacity);
                 }
                 let load = Arc::new(SessionLoad::pending());
@@ -1069,7 +1067,11 @@ impl AgentKernel {
             load.wait().await?;
             return Ok(admission);
         }
-        let load_guard = SessionLoadGuard::new(&self.inner, session_id.clone(), Arc::clone(&load));
+        let load_guard = SessionLoadGuard {
+            inner: Arc::clone(&self.inner),
+            session_id: session_id.clone(),
+            load: Some(load),
+        };
         let (commit, _) = self
             .prepare_cold_generation(header, composition, prepared.domain_control_seq())
             .await?;
@@ -1089,22 +1091,20 @@ impl AgentKernel {
         let composition = composition.clone();
         let kernel = self.clone();
         let install = async move {
-            let session_id = header.session_id();
+            let session_id = &load_guard.session_id;
+            let queued = !loaded.order.is_empty();
             let published = match commit {
                 Some(commit) => kernel.publish_cold_generation(commit).await,
                 None => Ok(()),
             };
-            let result = {
+            let (load, result) = {
                 let mut state = lock_state(&kernel.inner);
-                if !state.accepting {
+                let result = if !state.accepting {
                     Err(TurnError::ShuttingDown)
-                } else if state.sessions.contains_key(session_id) {
-                    Ok(())
                 } else if let Err(error) = published {
                     Err(error)
                 } else {
-                    let mut session =
-                        SessionRuntime::new(header.clone(), composition.clone(), loaded.fact_seq);
+                    let mut session = SessionRuntime::new(header, composition, loaded.fact_seq);
                     session.working_directory = working_directory;
                     session.workspace_environment = workspace;
                     session.turns = loaded.turns;
@@ -1114,13 +1114,15 @@ impl AgentKernel {
                     }
                     state.sessions.insert(session_id.clone(), session);
                     Ok(())
-                }
+                };
+                (load_guard.finish(&mut state), result)
             };
-            load_guard.complete(result.clone());
-            if result.is_ok() {
+            load.complete(result.clone());
+            result?;
+            if queued {
                 kernel.inner.claim_changed.notify_waiters();
             }
-            result.map(|()| admission)
+            Ok(admission)
         };
         if publishing {
             self.owned_commit(install).await
