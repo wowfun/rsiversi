@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { checkSettingsSwitch, connectWithDeviceReceipt, openSidebarSettings, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
+import { checkSettingsSwitch, connectWithLocalLaunch, connectWithDeviceReceipt, openSidebarSettings, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report, {recursive:true});
@@ -22,14 +22,14 @@ const origin = 'http://127.0.0.1:' + endpoint.address().port;
 const desktop = {width:1280,height:850};
 const phone = {width:390,height:780};
 const shots = [];
-async function exercise(locale) {
+async function exercise(locale, owner) {
   const zh = locale === 'zh-CN';
   const page = await browser.newPage({locale,viewport:desktop,hasTouch:true,ignoreHTTPSErrors:true});
   page.setDefaultTimeout(12_000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.name));
-  const receipt = service.register('Settings ' + locale);
-  await connectWithDeviceReceipt(page,service.origin,receipt);
+  if (owner) await connectWithLocalLaunch(page, owner.launchUrl);
+  else await connectWithDeviceReceipt(page,service.origin,service.register('Settings ' + locale));
   const api = (domain,name,op,payload) => rsiApi(page,
     domain === 'settings' ? protocols.settings : protocols.configuration,domain,name,
     name === 'describe' ? 3 : name === 'set_fields' ? 2 : 1,op,payload);
@@ -42,6 +42,8 @@ async function exercise(locale) {
   const shortcuts = page.locator('.rsi-mine-rail');
   const button = name => detail.getByRole('button',{name,exact:true});
   const input = name => detail.locator('[name="' + name + '"]');
+  const fieldHint = name => input(name).evaluate(el =>
+    document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
   const focused = locator => locator.evaluate(el => document.activeElement === el);
   async function checkActionTarget(button) {
     assert(await button.evaluate(el=>{
@@ -97,7 +99,7 @@ async function exercise(locale) {
     const viewport = page.viewportSize();
     for (const width of [320,390,768]) {
       await page.setViewportSize({width,height:844});
-      const targets = detail.locator('.rsi-plugin-form :is(input[type=number],select,.rsi-plugin-help-btn,.rsi-field-reset):visible');
+      const targets = detail.locator('.rsi-plugin-form :is(input[type=number],select,.rsi-plugin-help-btn,.rsi-field-reset,[data-section="subagent-models"] input,.rsi-subagent-group-head button):visible');
       await targets.first().waitFor();
       const failures = await targets.evaluateAll(nodes => nodes.filter(el => {
         const target = el.tagName === 'SELECT' ? el : el.closest('label') ?? el;
@@ -109,6 +111,160 @@ async function exercise(locale) {
       assert.deepEqual(failures,[], 'Independent field targets at ' + width);
     }
     await page.setViewportSize(viewport);
+  }
+  if (owner) {
+    await page.locator('[data-action=open-plugins]').click();
+    const route = {deployment:'fixture',model:'fixture-model'};
+    await open('subagent');
+    await fieldTargets();
+    assert.match(await fieldHint('default_model'), zh ? /父智能体未指定.*角色模型优先/ : /agent.*without choosing.*role.*keeps that model/i);
+    await input('max_depth').fill(zh ? '2' : '0');
+    await input('max_live').fill(zh ? '3' : '2');
+    await save();
+    const limits = {max_depth:zh ? 2:0,max_live:zh ? 3:2};
+    assert.deepEqual((await read('rsi.subagent')).value,{...limits,enabled:false});
+    await fieldTargets();
+    const help = detail.locator('.rsi-plugin-help-btn').first();
+    await help.evaluate(node => node.scrollIntoView({block:'center',behavior:'instant'}));
+    const helpBox = await help.boundingBox();
+    await page.touchscreen.tap(helpBox.x + helpBox.width / 2, helpBox.y + helpBox.height - 2);
+    assert.equal(await help.getAttribute('aria-expanded'),'true');
+    const numberBox = await detail.locator('label:has([name=max_depth])').boundingBox();
+    await page.touchscreen.tap(numberBox.x + numberBox.width / 2, numberBox.y + 2);
+    assert(await focused(input('max_depth')));
+    assert.equal(await help.getAttribute('aria-expanded'),'true');
+    await help.click();
+    const master = input('enabled');
+    const parent = input('allow_parent_model');
+    const childRoute = 'fixture / fixture-model';
+    const allow = detail.locator('[data-subagent-model="fixture / fixture-model"]');
+    const group = detail.getByRole('group',{name:'fixture',exact:true});
+    const all = group.getByRole('button',{name:zh?'全选':'Select all'});
+    const clear = group.getByRole('button',{name:zh?'清空':'Clear'});
+    const provider = group.locator('[aria-controls]');
+    const submitButton = detail.locator('button[type=submit]');
+    async function toggle(on) {
+      await master.setChecked(on);
+      await waitUntil(async () => (await read('rsi.subagent')).value.enabled === on, 'live selection switch');
+      await detail.locator('input[name=enabled]:enabled').waitFor();
+      assert(await focused(master));
+    }
+    await toggle(true);
+    assert(await parent.isChecked() && await parent.isDisabled());
+    assert.deepEqual((await read('rsi.subagent')).value,{...limits,enabled:true,allow_parent_model:false});
+    await provider.press('Enter');
+    assert.equal(await provider.getAttribute('aria-expanded'),'false');
+    assert(await allow.isHidden());
+    await provider.press('Space');
+    await all.click();
+    assert(await allow.isChecked());
+    await clear.click();
+    assert(!await allow.isChecked());
+    assert(await parent.isChecked());
+    assert(await submitButton.isDisabled());
+    await input('default_model').selectOption(childRoute);
+    assert(!await parent.isChecked() && await parent.isEnabled());
+    assert(await allow.isChecked() && await allow.isDisabled());
+    await clear.click();
+    assert(await allow.isChecked());
+    await parent.check();
+    await toggle(false);
+    assert(await allow.isHidden());
+    await toggle(true);
+    assert(await parent.isChecked() && await allow.isChecked());
+    await input('default_model').selectOption('');
+    assert(!await allow.isChecked());
+    await all.click();
+    await input('default_model').selectOption(childRoute);
+    const selectedChild = await input('default_model').evaluateHandle(el => el.selectedOptions[0]);
+    await save();
+    assert(await selectedChild.evaluate(option => option.isConnected && option.selected));
+    await selectedChild.dispose();
+    const child = await read('rsi.subagent');
+    const policy = {enabled:true,allowed_models:[route],allow_parent_model:true};
+    assert.deepEqual(child.value,{...limits,...policy,default_model:route});
+    await back();
+    await open('subagent');
+    await allow.waitFor();
+    assert(await allow.isChecked() && await allow.isDisabled());
+    const retainedChoice = await allow.elementHandle();
+    assert.equal(await input('default_model').inputValue(),childRoute);
+    await fieldTargets();
+    await capture('subagent');
+    await input('default_model').selectOption('');
+    assert(await allow.isChecked() && await allow.isEnabled());
+    await input('max_depth').fill('1');
+    await save();
+    const mixed = await read('rsi.subagent');
+    assert.equal(mixed.revision,child.revision + 1);
+    assert.deepEqual(mixed.value,{...limits,max_depth:1,...policy});
+    await input('default_model').selectOption(childRoute);
+    await input('max_depth').fill(String(child.value.max_depth));
+    await save();
+    assert(await retainedChoice.evaluate(box => box.isConnected && box.checked));
+    await retainedChoice.dispose();
+    await toggle(false);
+    assert.deepEqual((await read('rsi.subagent')).value,{...child.value,enabled:false});
+    await toggle(true);
+    await detail.locator('[data-action="reset-field-allowed_models"]').click();
+    await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
+    assert(await allow.isChecked() && await allow.isDisabled());
+    assert.equal((await read('rsi.subagent')).value.allowed_models,undefined);
+    await detail.locator('[data-action="reset-field-max_depth"]').click();
+    await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
+    for (const expanded of [false, true]) {
+      if (expanded) await help.click();
+      const depth = await input('max_depth').boundingBox();
+      const live = await input('max_live').boundingBox();
+      assert.equal(depth.y,live.y,'align both limits when only one has Reset');
+    }
+    await help.click();
+    await page.setViewportSize(phone);
+    await checkBackFocus();
+    await capture('subagent-phone');
+    await page.setViewportSize({width:320,height:684});
+    await clear.scrollIntoViewIfNeeded();
+    await capture('subagent-compact');
+    await fieldTargets();
+    const required = detail.locator('[data-action="reset-field-allow_parent_model"]');
+    const firstPolicy = await read('rsi.subagent');
+    assert.equal(await required.innerText(),zh ? '关闭并重置' : 'Turn off and reset');
+    await input('max_live').fill('6');
+    await required.click();
+    await waitUntil(async () => !(await read('rsi.subagent')).value.enabled,'selection reset');
+    const stopped = await read('rsi.subagent');
+    assert.equal(stopped.revision,firstPolicy.revision + 1);
+    assert.equal(stopped.value.allow_parent_model,undefined);
+    assert.equal(stopped.value.max_live,limits.max_live);
+    assert.equal(await input('max_live').inputValue(),'6');
+    assert(await focused(master));
+    await toggle(true);
+    const current = await read('rsi.subagent');
+    const unavailable = {deployment:'absent',model:'old/fixed'};
+    const external = await api('settings','set_fields','mutation',{
+      namespace:'rsi.subagent',fields:{default_model:unavailable,allowed_models:[unavailable]},
+      expected:{scope_id:current.scope_id,revision:current.revision},
+    });
+    assert.equal(external.status,200);
+    await master.press("Space");
+    const reload = button(zh ? '刷新':'Reload');
+    await reload.waitFor();
+    assert(await focused(reload) && await master.isChecked() && await master.isDisabled());
+    assert.equal(await input('max_live').inputValue(),'6');
+    await reload.click();
+    const retained = detail.locator('[data-subagent-model="absent / old/fixed"]');
+    await retained.waitFor();
+    assert.equal(await input('default_model').inputValue(),'absent / old/fixed');
+    assert(await retained.isChecked() && await retained.isDisabled());
+    assert(!await submitButton.isEnabled());
+    await input('default_model').selectOption('');
+    await retained.uncheck();
+    await save();
+    assert.equal(await retained.count(),0);
+    assert.deepEqual((await read('rsi.subagent')).value.allowed_models,[]);
+    assert.deepEqual(errors,[]);
+    await page.close();
+    return;
   }
   phase = locale + ' shared auxiliary model';
   await openSidebarSettings(page);
@@ -134,16 +290,16 @@ async function exercise(locale) {
   await shared.waitFor({state:'detached'});
   await page.locator('[data-action=open-plugins]').click();
   await shortcuts.waitFor();
-  assert.equal(await shortcuts.locator('[data-settings-page]').count(),10);
+  assert.equal(await shortcuts.locator('[data-settings-page]').count(),11);
   phase = locale + ' Installed group order and task filtering';
   const groupPages = group => shortcuts.locator('[data-mine-group="' + group + '"] [data-settings-page]')
     .evaluateAll(rows => rows.map(row => row.dataset.settingsPage));
   assert.deepEqual(await groupPages('builtin'),['subagent','search','loop','shell','titles']);
-  assert.deepEqual(await groupPages('experimental'),['diagnostics','auto-review','mcp','timeline','translation']);
+  assert.deepEqual(await groupPages('experimental'),['diagnostics','auto-review','mcp','timeline','translation','session-search']);
   const experimental = shortcuts.locator('[data-mine-group=experimental]');
   const experimentalMore = experimental.locator('.rsi-mine-more-btn');
   assert(await experimental.locator('[data-settings-page=timeline]').isHidden());
-  assert.match(await experimentalMore.innerText(),/3/);
+  assert.match(await experimentalMore.innerText(),/10/);
   const search = shortcuts.getByRole('searchbox');
   await page.setViewportSize(phone);
   phase = locale + ' Add plugin menu navigation';
@@ -220,7 +376,7 @@ async function exercise(locale) {
   await page.locator('[data-plugin-tab=installed]').click();
   await shortcuts.waitFor();
   assert.equal(await shortcuts.evaluate(width),railWidth,'a hidden enhancement must not shrink the list');
-  for (const key of ['auto-review','timeline','translation']) {
+  for (const key of ['auto-review','timeline','translation','session-search']) {
     await search.fill(key);
     assert(await experimentalMore.isHidden());
     await search.press('Enter');
@@ -294,8 +450,6 @@ async function exercise(locale) {
   assert.equal(await page.locator('.rsi-mine-entry-icon ' + terminalArtwork).evaluate(el => el.getBoundingClientRect().width), 22);
   assert.equal(await detail.locator(terminalArtwork).evaluate(el => el.getBoundingClientRect().width), 36);
   const shell = await read('rsi.shell');
-  const fieldHint = name => input(name).evaluate(el =>
-    document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
   assert.match(await fieldHint('output_bytes'), zh ? /末尾.*完整输出.*可能.*文件/ : /most recent bytes.*full output may.*file/i);
   assert.match(await fieldHint('timeout_ms'), zh ? /超时后.*直接执行的命令.*后台.*run_code.*命令.*停止/ :
     /direct commands.*background.*in run_code stop/i);
@@ -397,84 +551,17 @@ async function exercise(locale) {
   await capture('loop');
   await back();
   await open('subagent');
-  await fieldTargets();
-  assert.match(await fieldHint('default_model'), zh ? /父智能体未指定.*角色模型优先/ : /agent.*without choosing.*role.*keeps that model/i);
-  await input('max_depth').fill(zh ? '2' : '0');
-  await input('max_live').fill(zh ? '3' : '2');
-  await input('allowed_models_mode').selectOption('disallow');
-  await save();
-  assert.deepEqual((await read('rsi.subagent')).value,{max_depth:zh ? 2:0,max_live:zh ? 3:2,allowed_models:[]});
-  await fieldTargets();
-  const help = detail.locator('.rsi-plugin-help-btn').first();
-  await help.evaluate(node => node.scrollIntoView({block:'center',behavior:'instant'}));
-  const helpBox = await help.boundingBox();
-  await page.touchscreen.tap(helpBox.x + helpBox.width / 2, helpBox.y + helpBox.height - 2);
-  assert.equal(await help.getAttribute('aria-expanded'),'true');
-  const numberBox = await detail.locator('label:has([name=max_depth])').boundingBox();
-  await page.touchscreen.tap(numberBox.x + numberBox.width / 2, numberBox.y + 2);
-  assert(await focused(input('max_depth')));
-  assert.equal(await help.getAttribute('aria-expanded'),'true');
-  await help.click();
-  await detail.locator('[data-action="reset-field-allowed_models"]').click();
-  await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
-  assert.deepEqual((await read('rsi.subagent')).value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
-  const childRoute = 'fixture / fixture-model';
-  await input('default_model').selectOption(childRoute);
-  const selectedChild = await input('default_model').evaluateHandle(el => el.selectedOptions[0]);
-  await input('allowed_models_mode').selectOption('allowlist');
-  assert(await detail.locator('button[type=submit]').isDisabled());
-  const allow = detail.locator('[data-subagent-model="fixture / fixture-model"]');
-  await allow.check();
-  await save();
-  assert(await selectedChild.evaluate(option => option.isConnected && option.selected));
-  await selectedChild.dispose();
-  const child = await read('rsi.subagent');
-  assert.deepEqual(child.value.default_model,route);
-  assert.deepEqual(child.value.allowed_models,[route]);
-  await back();
-  await open('subagent');
-  await allow.waitFor();
-  assert(await allow.isChecked());
-  const retainedChoice = await allow.elementHandle();
-  assert.equal(await input('default_model').inputValue(),childRoute);
-  await input('default_model').selectOption('');
-  await input('max_depth').fill('1');
-  await save();
-  const mixed = await read('rsi.subagent');
-  assert.equal(mixed.revision,child.revision + 1);
-  assert.deepEqual(mixed.value,{max_depth:1,max_live:child.value.max_live,allowed_models:[route]});
-  await input('default_model').selectOption(childRoute);
-  await input('max_depth').fill(String(child.value.max_depth));
-  await save();
-  assert(await retainedChoice.evaluate(box => box.isConnected && box.checked),
-    'limit and default edits must keep unaffected model choices');
-  await retainedChoice.dispose();
-  const clearsList = zh ? /保存.*清空.*列表/ : /saving clears.*list/i;
-  await input('allowed_models_mode').selectOption('disallow');
-  assert.match(await fieldHint('allowed_models_mode'),clearsList);
-  await input('allowed_models_mode').selectOption('allowlist');
-  assert.doesNotMatch(await fieldHint('allowed_models_mode'),clearsList);
-  assert(await allow.isChecked());
-  await input('default_model').selectOption('');
-  await input('allowed_models_mode').selectOption('inherit');
-  assert.match(await fieldHint('allowed_models_mode'),clearsList);
-  await save();
-  assert.doesNotMatch(await fieldHint('allowed_models_mode'),clearsList);
-  const inherited = await read('rsi.subagent');
-  assert.equal(inherited.revision,mixed.revision + 2);
-  assert.deepEqual(inherited.value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
-  await detail.locator('[data-action="reset-field-max_depth"]').click();
-  await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
-  for (const expanded of [false, true]) {
-    if (expanded) await help.click();
-    const depth = await input('max_depth').boundingBox();
-    const live = await input('max_live').boundingBox();
-    assert.equal(depth.y,live.y,'align both limits when only one has Reset');
-  }
-  await help.click();
-  await page.setViewportSize(phone);
-  await checkBackFocus();
-  await capture('subagent-phone');
+  await input('enabled').waitFor();
+  assert(await input('enabled').isDisabled());
+  assert(await input('max_live').isDisabled());
+  assert(await input('default_model').isDisabled());
+  const childPolicy = await read('rsi.subagent');
+  const refused = await api('settings','set_fields','mutation',{
+    namespace:'rsi.subagent',fields:{enabled:true,allow_parent_model:true},
+    expected:{scope_id:childPolicy.scope_id,revision:childPolicy.revision},
+  });
+  assert.equal(refused.status,401);
+  assert.deepEqual(await read('rsi.subagent'),childPolicy);
   await back();
   await open('search');
   await input('web_fetch').waitFor();
@@ -788,12 +875,14 @@ try {
   service = await startService({binary:paired.binary,assets:paired.assets,report});
   browser = await launchWorkbenchBrowser();
   for (const locale of ['en','zh-CN']) {
+    const owner = await startService({binary:paired.binary,assets:paired.assets,report:join(report,locale),localWeb:true});
+    try { await exercise(locale,owner); } finally { await owner.close(); }
     await exercise(locale);
     phase = locale + ' managed editor';
     await verifyManagedMcp(browser,paired,locale,origin,report,shots);
   }
   await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,shots,
-    settingsPages:10,sharedModel:true,auxiliaryTasks:4,discardedCredentials:true,staleDraftKept:true,probeAfterSecret:true,managedScan:true,stdioCancelled:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true});
+    settingsPages:11,sharedModel:true,auxiliaryTasks:4,discardedCredentials:true,staleDraftKept:true,probeAfterSecret:true,managedScan:true,stdioCancelled:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true});
 } catch(error) {
   const line = error.stack?.match(/plugin-settings-verify.mjs:(\d+)/)?.[1];
   throw Error('Plugin settings failed in ' + phase + ' at line ' + line + ' (' + error.name + ')');

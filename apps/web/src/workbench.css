@@ -13205,6 +13205,7 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-inline-row > [data-slot^="plugins.detail."] > div:empty { display: none; }
 .rsi-plugin-detail [data-slot="plugins.detail.section"] > div:not(:empty) { margin-top: 16px; }
 .rsi-plugin-detail {
+  container: plugin-detail / inline-size;
   position: relative;
   width: 100%;
   max-width: none;
@@ -13312,8 +13313,8 @@ button.rsi-history-notice { cursor: pointer; }
 }
 #rsi-plugins-features .rsi-plugin-heading { flex-wrap: nowrap; }
 #rsi-plugins-features .rsi-plugin-hero > button { align-self: flex-start; margin-top: 16px; }
-@media (width >= 768px) {
-  .rsi-plugin-hero-desc { max-width: 60ch; }
+@container plugin-detail (width > 740px) {
+  .rsi-plugin-hero-desc { max-width: max(260px, (100% - 64px) * .36); }
 }
 .rsi-plugin-summary .rsi-plugin-heading { justify-content: flex-start; gap: 12px; }
 .rsi-plugin-summary h2 { font-size: 20px; font-weight: 600; line-height: 1.3; }
@@ -13530,61 +13531,39 @@ button.rsi-history-notice { cursor: pointer; }
   flex-direction: column;
   gap: 6px;
 }
-.rsi-subagent-permission {
+:where(.rsi-plugin-section[data-section="subagent-models"]) .rsi-plugin-hint { color: var(--rsi-text-hint); }
+.rsi-subagent-permission { padding-block: 12px; }
+.rsi-subagent-permission .rsi-preference-switch {
   display: grid;
-  gap: 6px;
-  padding: 12px 0;
-}
-.rsi-subagent-toggle-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 16px;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--rsi-text);
+  cursor: pointer;
 }
-.rsi-subagent-toggle-row > .rsi-plugin-field-head {
-  flex: 1 1 auto;
-  min-width: 0;
-}
+.rsi-subagent-permission .rsi-field-text { display: contents; }
+.rsi-subagent-permission .rsi-plugin-hint { grid-area: 2 / 1 / auto / -1; }
+.rsi-subagent-permission input { grid-area: 1 / 2; height: 20px; }
+.rsi-subagent-permission > .rsi-plugin-field-meta { display: flex; }
 .rsi-plugin-status-slot:empty {
   display: none;
 }
 .rsi-subagent-select {
-  flex: 0 1 auto;
+  flex: none;
+  field-sizing: content;
   width: auto;
-  max-width: 60%;
+  max-width: 52%;
+  text-overflow: ellipsis;
   height: 34px;
   min-height: 34px;
-  padding: 0 28px 0 12px;
+  padding: 0 12px;
   border: 0.5px solid var(--rsi-border-l4);
   border-radius: var(--rsi-radius-md);
   background-color: light-dark(#ffffff, #353638);
   font-size: 13px;
 }
-@media (width >= 520px) {
-  .rsi-subagent-row .rsi-subagent-select { min-width: min(190px, 45%); }
-}
-:where(.rsi-subagent-toggle-row) .rsi-subagent-select {
-  min-height: 24px;
-  height: 24px;
-  margin-block: -2px;
-  font-size: 12px;
-}
-@media (width < 520px) {
-  .rsi-subagent-row, .rsi-subagent-toggle-row { gap: 12px; }
-  .rsi-subagent-select {
-    field-sizing: content;
-    flex: none;
-    max-width: 42%;
-    padding-inline: 8px;
-    text-overflow: ellipsis;
-  }
-}
 @media (width < 350px) {
-  .rsi-subagent-row,
-  .rsi-subagent-toggle-row {
+  .rsi-subagent-row {
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
@@ -13670,28 +13649,70 @@ button.rsi-history-notice { cursor: pointer; }
   color: light-dark(var(--rsi-link), #7aaaff);
 }
 .rsi-subagent-allowlist {
-  display: grid;
-  gap: 8px;
-  border: 0.5px solid var(--rsi-border-l4);
-  border-radius: var(--rsi-radius-lg);
-  padding: 10px 12px;
+  border: 0;
   margin: 8px 0 0;
+  padding: 0;
   min-width: 0;
+  font-size: 13px;
 }
 .rsi-subagent-allowlist legend {
-  font-size: 12px;
-  padding: 0 4px;
-}
-.rsi-subagent-group {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-.rsi-subagent-group-title {
-  font-size: 11px;
   font-weight: 500;
-  color: var(--rsi-text-tertiary);
+  width: 100%;
+  padding: 0;
 }
+.rsi-subagent-allowlist legend .rsi-plugin-field-meta {
+  margin-inline-start: 8px;
+  vertical-align: middle;
+}
+.rsi-subagent-parent,
+.rsi-subagent-choice,
+.rsi-subagent-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rsi-subagent-parent { flex-wrap: wrap; gap: 0 8px; }
+.rsi-subagent-choice {
+  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 32px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.rsi-subagent-choice input { margin: 0; accent-color: var(--rsi-accent); flex: none; }
+.rsi-subagent-choice .rsi-pill { font-size: 11px; }
+.rsi-subagent-choice:has(input:disabled) { cursor: default; }
+.rsi-subagent-group {
+  border-top: .5px solid var(--rsi-border-l2);
+  margin-top: 6px;
+  padding-top: 6px;
+}
+.rsi-subagent-group-head {
+  gap: 0;
+  color: var(--rsi-text-muted);
+}
+.rsi-subagent-group-head .rsi-btn {
+  font-size: 12px;
+  min-height: 28px;
+  padding: 2px 6px;
+  flex: none;
+}
+.rsi-subagent-group-head .rsi-subagent-provider {
+  justify-content: flex-start;
+  gap: 4px;
+  margin-inline-end: auto;
+  font-weight: 500;
+  color: var(--rsi-text);
+  padding-inline-start: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: start;
+}
+.rsi-subagent-provider .rsi-icon { width: 12px; height: 12px; }
+.rsi-subagent-provider[aria-expanded="true"] .rsi-icon { transform: rotate(90deg); }
 .rsi-plugin-field .rsi-input,
 .rsi-plugin-field .rsi-select {
   min-width: 0;
@@ -13906,6 +13927,8 @@ button.rsi-history-notice { cursor: pointer; }
   #rsi-plugins-profile { padding-block: 8px; }
 }
 @media (pointer: coarse) {
+  .rsi-subagent-group-head .rsi-btn { min-width: 44px; }
+  .rsi-subagent-choice,
   .rsi-plugin-toggle,
   .rsi-plugins :is(
     button:not(.rsi-plugin-save, .rsi-plugin-help-btn, .rsi-field-reset),
@@ -13957,14 +13980,6 @@ button.rsi-history-notice { cursor: pointer; }
     border-radius: var(--rsi-radius-md) / calc(var(--rsi-radius-md) + 5px);
     background-clip: padding-box;
     box-shadow: inset 0 0 0 var(--rsi-coarse-hairline, 0.5px) var(--rsi-border-l4);
-  }
-  @media (width >= 350px) {
-    .rsi-subagent-permission { padding-top: 6px; }
-    .rsi-subagent-toggle-row .rsi-subagent-select {
-      border-block-width: 10px;
-      border-radius: var(--rsi-radius-md) / calc(var(--rsi-radius-md) + 10px);
-      margin-block: -12px -6px;
-    }
   }
   @media (forced-colors: active) {
     .rsi-plugins .rsi-subagent-select,

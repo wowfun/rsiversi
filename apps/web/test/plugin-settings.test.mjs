@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readHostPlugins } from "../src/models/plugin-catalog.ts";
 import { SetupController } from "../src/models/setup-store.ts";
+import { createStore } from "../src/kernel/store.ts";
 import { setLocale } from "../src/kernel/i18n.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import { mountPluginSettings } from "../src/plugins/plugin-settings.ts";
@@ -348,13 +349,13 @@ test("shell settings shows Overridden badge and resets one field without disturb
   view.dispose();
 });
 
-test("subagent settings saves default_model and allowed_models and resets them cleanly when returned to inherit", async () => {
+test("Subagent toggles live, keeps drafts, enforces the manual limit and preserves the automatic default", async () => {
   setLocale("en");
   const doc = makeDoc();
   const host = doc.createElement("div");
   doc.body.append(host);
   let rev = 1;
-  let state = { max_depth: 8, max_live: 4095 };
+  let state = { max_depth: 8, max_live: 4095, enabled:false };
   let overridden = [];
   const calls = [];
   const mux = {
@@ -366,6 +367,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
             { deployment: "lab", model: "vendor/chat" },
             { deployment: "lab/vendor", model: "chat" },
           ],
+          display_names: {lab:{"vendor/chat":"Fast chat"}},
           has_more: false,
         };
       }
@@ -399,98 +401,110 @@ test("subagent settings saves default_model and allowed_models and resets them c
     },
   };
 
-  const view = mountPluginSettings(host, "subagent", {mux,setup:new SetupController(mux)}, new SlotRegistry());
+  const hostOwner = createStore(true);
+  const view = mountPluginSettings(host, "subagent", {mux,setup:new SetupController(mux),hostOwner}, new SlotRegistry());
   await flush();
 
   const defaultSelect = host.find(el => el.name === "default_model");
-  const policySelect = host.find(el => el.name === "allowed_models_mode");
+  const master = host.find(el => el.name === "enabled");
+  const parent = host.find(el => el.name === "allow_parent_model");
   const form = host.find(el => el.tagName === "FORM");
-  const saveBtn = host.find(el => el.type === "submit");
-
-  const options = defaultSelect.findAll(el => el.tagName === "OPTION");
-  const help = host.find(el => el.id === policySelect.getAttribute("aria-describedby"));
-  assert.match(help.textContent,/any available model/i);
-  assert.deepEqual(options.map(opt => opt.value),["","lab / vendor/chat","lab/vendor / chat"]);
-  defaultSelect.value = "lab/vendor / chat";
-  defaultSelect.dispatchEvent({ type: "change" });
-  policySelect.value = "allowlist";
-  policySelect.dispatchEvent({ type: "change" });
-  // Empty allowlist must block save.
-  assert.equal(saveBtn.disabled, true);
-
-  assert.equal(defaultSelect.selectedOptions[0],options[2]);
-  const allowed = () => host.find(el => el.dataset.subagentModel === "lab / vendor/chat");
-  const old = allowed();
-  assert.ok(old);
-  policySelect.value = "disallow";
-  policySelect.dispatchEvent({ type: "change" });
-  assert.match(help.textContent,/cannot override/i);
-  assert.doesNotMatch(help.textContent,/saving clears/i);
-  policySelect.value = "allowlist";
-  policySelect.dispatchEvent({ type: "change" });
-  assert.match(help.textContent,/only.*selected/i);
-  old.checked = true;
-  old.dispatchEvent({type:"change"});
-  assert.equal(saveBtn.disabled,true);
-  allowed().checked = true;
-  allowed().dispatchEvent({ type: "change" });
-  assert.equal(saveBtn.disabled, false);
-  const extra = host.find(el => el.dataset.subagentModel === "lab/vendor / chat");
-  extra.checked = true;
-  extra.dispatchEvent({type:"change"});
-  assert.equal(saveBtn.disabled,true);
-  assert.match(host.find(el => el.getAttribute("role") === "alert" && !el.hidden).textContent,/1/);
-  assert.equal(allowed().checked,true);
-  extra.checked = false;
-  extra.dispatchEvent({type:"change"});
-  assert.equal(saveBtn.disabled,false);
-
-  form.dispatchEvent({ type: "submit" });
-  await flush();
-
-  assert.equal(defaultSelect.selectedOptions[0],options[2]);
-  assert.deepEqual(state.default_model, { deployment: "lab/vendor", model: "chat" });
-  assert.deepEqual(state.allowed_models, [{ deployment: "lab", model: "vendor/chat" }]);
-  assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, false);
-  assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, false);
-
-  const current = allowed();
+  const save = host.find(el => el.type === "submit");
   const limit = host.find(el => el.name === "max_live");
+  const toggle = box => {
+    box.checked = !box.checked;
+    box.dispatchEvent({type:"change"});
+  };
+  const choose = value => {
+    defaultSelect.value = value;
+    defaultSelect.dispatchEvent({type:"change"});
+  };
+  const options = defaultSelect.findAll(el => el.tagName === "OPTION");
+  assert.deepEqual(options.map(opt => opt.value),["","lab / vendor/chat","lab/vendor / chat"]);
+  assert.equal(master.getAttribute("role"),"switch");
+  assert.equal(master.checked,false);
   limit.value = "2";
+  limit.dispatchEvent({type:"input"});
+  toggle(master);
+  await flush();
+  assert.deepEqual(calls.at(-1)[1].fields,{enabled:true,allow_parent_model:false});
+  assert.equal(limit.value,"2");
+  assert.equal(parent.disabled,true);
+  assert.equal(parent.checked,true);
+  const allowed = host.find(el => el.dataset.subagentModel === "lab / vendor/chat");
+  const other = host.find(el => el.dataset.subagentModel === "lab/vendor / chat");
+  assert.notEqual(allowed,other);
+  assert(allowed.parentNode.find(el => el.textContent === "Fast chat"));
+  const group = allowed.parentNode.parentNode.parentNode;
+  group.find(el => el.textContent === "Select all").click();
+  assert(allowed.checked && !other.checked);
+  group.find(el => el.textContent === "Clear").click();
+  assert(!allowed.checked && !other.checked);
+  toggle(allowed);
+  toggle(other);
+  assert.equal(save.disabled,true);
+  assert.match(host.find(el => el.getAttribute("role") === "alert" && !el.hidden).textContent,/1/);
+  toggle(other);
+  choose(options[2].value);
+  assert.equal(save.disabled,false);
+  assert(other.checked && other.disabled);
+  assert(!parent.checked && !parent.disabled);
+  toggle(parent);
+
+  toggle(master);
+  await flush();
+  assert.deepEqual(calls.at(-1)[1].fields,{enabled:false});
+  assert.equal(state.default_model,undefined);
+  toggle(master);
+  await flush();
+  assert.deepEqual(calls.at(-1)[1].fields,{enabled:true});
+  assert.equal(defaultSelect.selectedOptions[0],options[2]);
+  assert(parent.checked && allowed.checked);
+  form.dispatchEvent({type:"submit"});
+  await flush();
+  assert.deepEqual(calls.at(-1)[1].fields,{
+    max_live:2,default_model:{deployment:"lab/vendor",model:"chat"},
+    allowed_models:[{deployment:"lab",model:"vendor/chat"}],allow_parent_model:true,
+  });
+  assert.equal(save.disabled,true);
+  choose(options[1].value);
+  assert(allowed.checked && allowed.disabled && !other.checked && !other.disabled);
+  choose(options[2].value);
+  assert(allowed.checked && !allowed.disabled);
+  assert.equal(save.disabled,true);
+  limit.value = "3";
   limit.dispatchEvent({type:"input"});
   form.dispatchEvent({type:"submit"});
   await flush();
-  assert.deepEqual(calls.at(-1)[1].fields, {max_live:2});
-  assert.ok(allowed() === current, "saving limits must preserve the loaded model choices");
-  assert.equal(saveBtn.disabled,true);
+  assert.deepEqual(calls.at(-1)[1].fields,{max_live:3});
+  assert.equal(host.find(el => el.dataset.subagentModel === allowed.dataset.subagentModel),allowed);
+  for (const field of ["default_model","allowed_models","allow_parent_model","enabled"]) {
+    assert.equal(host.find(el => el.dataset.overriddenField === field).hidden,false);
+  }
 
-  // A saved list survives a local policy switch until the new setting is saved.
-  policySelect.value = "disallow";
-  policySelect.dispatchEvent({ type: "change" });
-  assert.match(help.textContent,/saving clears.*list/i);
-  policySelect.value = "allowlist";
-  policySelect.dispatchEvent({ type: "change" });
-  assert.doesNotMatch(help.textContent,/saving clears/i);
-  assert.equal(allowed().checked,true);
-  assert.equal(saveBtn.disabled,true);
-
-  // Returning both to Inherit should publish only one revision.
-  defaultSelect.value = "";
-  defaultSelect.dispatchEvent({ type: "change" });
-  policySelect.value = "inherit";
-  policySelect.dispatchEvent({ type: "change" });
-  assert.match(help.textContent,/saving clears.*list/i);
-  assert.equal(saveBtn.disabled, false);
-  form.dispatchEvent({ type: "submit" });
+  hostOwner.setState(false);
+  assert.equal(master.disabled,true);
+  assert.equal(limit.disabled,true);
+  hostOwner.setState(true);
+  assert.equal(master.disabled,false);
+  choose("");
+  form.dispatchEvent({type:"submit"});
   await flush();
-
-  assert.deepEqual(calls.filter(([path]) => path.endsWith("/settings/reset_fields/1/mutation"))
-    .map(([, body]) => body.fields), [["default_model", "allowed_models"]]);
-  assert.equal("default_model" in state, false);
-  assert.equal("allowed_models" in state, false);
-  assert.doesNotMatch(help.textContent,/saving clears/i);
-  assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, true);
-  assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, true);
+  assert.deepEqual(calls.at(-1)[1].fields,["default_model"]);
+  assert.equal(parent.disabled,true);
+  assert.equal(allowed.checked,true);
+  host.find(el => el.dataset.action === "reset-field-allowed_models").click();
+  await flush();
+  assert.equal(state.allowed_models,undefined);
+  assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden,true);
+  assert(!allowed.checked);
+  const linked = host.find(el => el.dataset.action === "reset-field-allow_parent_model");
+  assert.equal(linked.textContent,"Turn off and reset");
+  linked.click();
+  await flush();
+  assert.deepEqual(calls.at(-1)[1].fields,["allow_parent_model","enabled"]);
+  assert.equal(master.checked,false);
+  assert.equal(state.max_live,3);
   view.dispose();
 });
 
@@ -510,7 +524,7 @@ test("Subagent shares startup reads and only cancels a first catalog it started"
   }};
   const open = setup => {
     const host = makeDoc().body;
-    const view = mountPluginSettings(host, "subagent", {mux,setup}, new SlotRegistry());
+    const view = mountPluginSettings(host, "subagent", {mux,setup,hostOwner:createStore(true)}, new SlotRegistry());
     const choices = () => host.find(el => el.name === "default_model")
       .findAll(el => el.tagName === "OPTION").map(el => el.value);
     return {choices,dispose:view.dispose};
@@ -571,13 +585,13 @@ test("Subagent keeps saved routes reversible while a missing catalog is retried"
     }
     if (path.endsWith("/settings/describe/3/read")) return {
       namespace:"rsi.subagent",version:{scope_id:"sub1",revision:1},writable:true,
-      value:{max_depth:1,max_live:2,default_model:saved,allowed_models:[other]},
+      value:{enabled:true,max_depth:1,max_live:2,default_model:saved,allowed_models:[other]},
       overridden:["default_model","allowed_models"],
     };
     throw Error(path);
   }};
   const host = doc.body;
-  const view = mountPluginSettings(host,"subagent",{mux,setup:new SetupController(mux)},new SlotRegistry());
+  const view = mountPluginSettings(host,"subagent",{mux,setup:new SetupController(mux),hostOwner:createStore(true)},new SlotRegistry());
   await flush();
   const select = host.find(el => el.name === "default_model");
   assert.equal(select.value,"lab/vendor / chat");
@@ -586,11 +600,8 @@ test("Subagent keeps saved routes reversible while a missing catalog is retried"
   const otherRoute = () => host.find(el => el.dataset.subagentModel === "lab / vendor/chat");
   otherRoute().checked = false;
   otherRoute().dispatchEvent({type:"change"});
-  const policy = host.find(el => el.name === "allowed_models_mode");
-  for (const mode of ["inherit","allowlist"]) {
-    policy.value = mode;
-    policy.dispatchEvent({type:"change"});
-  }
+  const hint = host.find(el => el.id === "rsi-pluginSettings-subagent-modelPolicy-hint");
+  assert.doesNotMatch(hint.textContent,/saved list/);
   assert.equal(otherRoute().checked,false);
   const retry = host.find(el => el.dataset.action === "retry-subagent-models");
   retry.focus();
@@ -603,11 +614,13 @@ test("Subagent keeps saved routes reversible while a missing catalog is retried"
   assert.equal(reads,2);
   assert.equal(select.selectedOptions.length,1);
   assert.equal(select.selectedOptions[0].textContent,"lab/vendor / chat");
-  assert.equal(host.find(el => el.dataset.subagentModel === "lab/vendor / chat").checked,false);
+  const locked = host.find(el => el.dataset.subagentModel === "lab/vendor / chat");
+  assert(locked.checked && locked.disabled);
   assert.equal(otherRoute().checked,false);
   assert(host.find(el => el.textContent === "Currently unavailable"));
   otherRoute().checked = true;
   otherRoute().dispatchEvent({type:"change"});
+  assert.match(hint.textContent,/saved list/);
   assert.equal(host.find(el => el.type === "submit").disabled,true);
   view.dispose();
 });

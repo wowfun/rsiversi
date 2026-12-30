@@ -1,6 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 
-export function preferenceSwitch(host: HTMLElement, key: string, name?: string, description?: string) {
+export function preferenceSwitch(host: HTMLElement, key: string, name?: string, description?: string | HTMLElement) {
   const doc = host.ownerDocument;
   const label = doc.createElement("label");
   label.className = "rsi-field rsi-preference-switch";
@@ -13,9 +13,9 @@ export function preferenceSwitch(host: HTMLElement, key: string, name?: string, 
   input.setAttribute("aria-label", text.textContent);
   if (name) input.name = name;
   if (description) {
-    const hint = doc.createElement("small");
+    const hint = typeof description === "string" ? doc.createElement("small") : description;
     hint.id = "rsi-" + key.replaceAll(".", "-") + "-hint";
-    hint.textContent = t(description);
+    if (typeof description === "string") hint.textContent = t(description);
     text.append(hint);
     input.setAttribute("aria-describedby", hint.id);
   }

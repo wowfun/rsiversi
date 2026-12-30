@@ -4217,9 +4217,14 @@ Follow the [selection policy](../../../crates/rsi-agent/turn-protocol/README.md#
 Lock the checked **Default** row to the fixed model, or to **Follow the
 parent conversation** if there is no fixed model. When a fixed model
 is selected, the parent is a separate choice. Keep an inherited exact
-manual list intact until an explicit policy edit.
+manual list intact until an explicit policy edit. When enabling an
+empty list without a parent preference, grant just the automatic
+default. Explain when a saved exact list still controls explicit choices.
+A locked checkmark never changes the underlying manual choice. Moving
+the default restores that choice.
 
-Group exact routes by provider in collapsible sections. **Select all**
+Group exact routes by provider in collapsible sections. Show the model ID
+and any distinct display name together so similar names stay unambiguous. **Select all**
 and **Clear** affect the current group and keep the default checked.
 Distinguish unavailable saved routes from pending or failed discovery.
 Keep them editable and retain keyboard focus when the catalog arrives.
@@ -4227,7 +4232,10 @@ A retry restores focus to the default model selector without losing the
 draft. Show the Host limit when a manual selection exceeds it. Limit
 edits and changing the master switch leave the model list alone. Resetting
 the fixed model restores inheritance. Save the parent preference and
-manual routes together when editing the allowlist.
+manual routes together when editing the allowlist. Enabled selection
+needs a parent preference or a nonempty manual list. When Reset would
+remove the only one, offer **Turn off and reset**. That action also
+restores the switch to its inherited off value in the same revision.
 
 Web search and fetch presents two provider sections (`Web search provider` and
 `Web fetch provider`) whose provider selectors map onto `rsi.retrieval`

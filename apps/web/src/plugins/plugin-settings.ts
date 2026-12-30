@@ -6,9 +6,9 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { preferenceSwitch } from "../primitives/preference-switch.ts";
-import { SETTINGS_API, changeSettings, isModelRef, modelRouteKey, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
+import { SETTINGS_API, changeSettings, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
 import { pluginArtwork } from "./plugin-artwork.ts";
-import { modelOption, selectedModel } from "./model-option.ts";
+import { subagentModels, type ModelPolicy } from "./subagent-models.ts";
 import { icon, type Illustration, type WorkbenchIcon } from "../primitives/icon.ts";
 import {
   credentialEditor,
@@ -93,20 +93,12 @@ export function mountPluginSettings(
   };
 }
 
-type FieldValue = number | string | ModelRefWire | ModelRefWire[];
-type Fields = Record<string, FieldValue | undefined>;
-type AllowPolicy = "inherit" | "disallow" | "allowlist";
-
-type ModelCheckbox = HTMLInputElement & {route: ModelRefWire};
-
-function sameModelRef(a: ModelRefWire | undefined, b: ModelRefWire | undefined): boolean {
-  if (!a || !b) return a === b;
-  return a.deployment === b.deployment && a.model === b.model;
-}
+type FieldValue = number | string | boolean | ModelRefWire | ModelRefWire[];
+type Fields = Record<string, FieldValue | undefined> & ModelPolicy;
 
 function options(
   panel: HTMLElement,
-  {mux,setup}: Pick<WorkbenchController,"mux"|"setup">,
+  {mux,setup,hostOwner}: Pick<WorkbenchController,"mux"|"setup"|"hostOwner">,
   slots: SlotRegistry,
   { namespace, fields }: { namespace: string; fields: [string, number, number?][] },
 ) {
@@ -125,18 +117,17 @@ function options(
   const controls = element("fieldset", "", "rsi-plugin-form");
   if (isRetrieval) controls.dataset.section = "retrieval-providers";
 
-  const fieldMeta = new Map<string, { badge: HTMLElement; resetBtn: HTMLButtonElement }>();
+  const fieldMeta = new Map<string, { badge: HTMLElement; resetBtn: HTMLButtonElement; field:string }>();
   function makeOverrideMeta(fieldName: string, labelText: string) {
     const meta = element("span", "", "rsi-plugin-field-meta");
     const badge = element("span", t("pluginSettings.overridden"), "rsi-pill rsi-overridden-badge");
     badge.dataset.overriddenField = fieldName;
     badge.hidden = true;
-    const resetBtn = button(t("pluginSettings.resetField"), () => void resetOneField(fieldName), "rsi-btn-ghost rsi-field-reset");
+    const resetBtn = button(t("pluginSettings.resetField"), () => void editOneField(fieldName), "rsi-btn-ghost rsi-field-reset");
     resetBtn.dataset.action = `reset-field-${fieldName}`;
-    resetBtn.setAttribute("aria-label", t("pluginSettings.resetFieldLabel", { field: labelText }));
     resetBtn.hidden = true;
     meta.append(badge, resetBtn);
-    fieldMeta.set(fieldName, { badge, resetBtn });
+    fieldMeta.set(fieldName, { badge, resetBtn, field:labelText });
     return meta;
   }
 
@@ -329,97 +320,8 @@ function options(
     return input;
   });
 
-  // Subagent child model selection section (default_model & allowed_models)
-  let catalog: {groups: Map<string, ModelRefWire[]>; keys: Set<string>} | undefined;
-  let savedGroup: HTMLOptGroupElement | undefined;
-  let draftDefaultModel: ModelRefWire | undefined;
-  let draftAllowPolicy: AllowPolicy = "inherit";
-  const draftAllowedSet = new Map<string, ModelRefWire>();
-  let policyEdited = false;
-  let allowedLimit = Infinity;
-  let defaultModelSelect: HTMLSelectElement | undefined;
-  let allowPolicySelect: HTMLSelectElement | undefined;
-  let policyHint: HTMLElement | undefined;
-  let allowlistBox: HTMLFieldSetElement | undefined;
-  let allowlistError: HTMLElement | undefined;
-  let catalogFeedback: HTMLElement | undefined;
-
-  if (isSubagent) {
-    const modelsSection = element("section", "", "rsi-plugin-section");
-    modelsSection.dataset.section = "subagent-models";
-    modelsSection.append(element("h3", t("pluginSettings.subagent.modelsSection"), "rsi-plugin-section-title"));
-
-    const defWrap = element("div", "", "rsi-subagent-row");
-    const defCopy = element("div", "", "rsi-subagent-row-copy");
-    const defHead = element("div", "", "rsi-plugin-field-head");
-    const defLabelText = t("pluginSettings.subagent.defaultModel");
-    const defLbl = element("label", defLabelText);
-    defLbl.htmlFor = "rsi-subagent-default-model";
-    defHead.append(defLbl, makeOverrideMeta("default_model", defLabelText));
-    const modelHint=element("p", t("pluginSettings.subagent.defaultModelHint"), "rsi-plugin-hint");
-    modelHint.id = "rsi-subagent-default-hint";
-    defCopy.append(defHead, modelHint);
-    defaultModelSelect = element("select", "", "rsi-select rsi-subagent-select");
-    defaultModelSelect.id = "rsi-subagent-default-model";
-    defaultModelSelect.name = "default_model";
-    defaultModelSelect.setAttribute("aria-describedby",modelHint.id);
-    const inherit = element("option", t("pluginSettings.subagent.defaultModelInherit"));
-    inherit.value = "";
-    defaultModelSelect.append(inherit);
-    defaultModelSelect.addEventListener("change", () => {
-      draftDefaultModel = selectedModel(defaultModelSelect!) ?? undefined;
-      changed();
-    }, {signal});
-    defWrap.append(defCopy, defaultModelSelect);
-
-    const policyWrap = element("div", "", "rsi-subagent-permission");
-    const policyTop = element("div", "", "rsi-subagent-toggle-row");
-    const policyHead = element("div", "", "rsi-plugin-field-head");
-    const policyLabelText = t("pluginSettings.subagent.modelPolicy");
-    const policyLbl = element("label", policyLabelText);
-    policyLbl.htmlFor = "rsi-subagent-model-policy";
-    policyHead.append(policyLbl, makeOverrideMeta("allowed_models", policyLabelText));
-    allowPolicySelect = element("select", "", "rsi-select rsi-subagent-select");
-    allowPolicySelect.id = "rsi-subagent-model-policy";
-    allowPolicySelect.name = "allowed_models_mode";
-    for (const [val, key] of [
-      ["inherit", "pluginSettings.subagent.policyInherit"],
-      ["disallow", "pluginSettings.subagent.policyDisallow"],
-      ["allowlist", "pluginSettings.subagent.policyAllowlist"],
-    ] as const) {
-      const opt = element("option", t(key));
-      opt.value = val;
-      allowPolicySelect.append(opt);
-    }
-    allowPolicySelect.addEventListener("change", () => {
-      draftAllowPolicy = allowPolicySelect!.value as AllowPolicy;
-      renderAllowlist();
-      policyChanged();
-    }, {signal});
-    policyTop.append(policyHead, allowPolicySelect);
-    policyHint = element("p", "", "rsi-plugin-hint");
-    policyHint.id = "rsi-subagent-policy-hint";
-    policyHint.setAttribute("role", "status");
-    allowPolicySelect.setAttribute("aria-describedby", policyHint.id);
-    policyWrap.append(policyTop,policyHint);
-
-    catalogFeedback = element("div", "", "rsi-plugin-status-slot");
-    allowlistBox = element("fieldset", "", "rsi-subagent-allowlist");
-    allowlistBox.hidden = true;
-    allowlistBox.addEventListener("change", event => {
-      const input = event.target as ModelCheckbox;
-      const key = modelRouteKey(input.route);
-      if (input.checked) draftAllowedSet.set(key, input.route);
-      else draftAllowedSet.delete(key);
-      policyChanged();
-    }, {signal});
-    allowlistError = element("p", "", "rsi-plugin-hint is-error");
-    allowlistError.setAttribute("role", "alert");
-    allowlistError.hidden = true;
-
-    modelsSection.append(defWrap, policyWrap, catalogFeedback, allowlistBox, allowlistError);
-    controls.append(modelsSection);
-  }
+  const models = isSubagent ? subagentModels(controls, setup, signal, makeOverrideMeta, changed,
+    fields => void editOneField("enabled", fields)) : undefined;
 
   const save = element("button", t("pluginSettings.save"), "rsi-btn rsi-btn-primary rsi-plugin-save");
   save.type = "submit";
@@ -443,142 +345,13 @@ function options(
   let writable = true;
   let busy = false;
 
-  function renderDefaultModel() {
-    if (!defaultModelSelect) return;
-    const saved = savedDefault();
-    savedGroup?.remove();
-    savedGroup = undefined;
-    if (saved && !catalog?.keys.has(modelRouteKey(saved))) {
-      savedGroup = doc.createElement("optgroup");
-      savedGroup.label = t("pluginSettings.subagent.savedGroup");
-      const opt = modelOption(doc, saved);
-      if (catalog) opt.textContent = `${opt.value} (${t("pluginSettings.unavailableBadge")})`;
-      savedGroup.append(opt);
-      defaultModelSelect.append(savedGroup);
+  let providerWritable = false;
+  function syncAccess() {
+    writable = providerWritable && (!isSubagent || hostOwner.getSnapshot() === true);
+    if (accepted && !busy) {
+      if (reload.hidden) notice.textContent = writable ? "" : t("pluginSettings.readOnly");
+      setBusy(false);
     }
-    defaultModelSelect.value = draftDefaultModel ? modelRouteKey(draftDefaultModel) : "";
-  }
-
-  function renderAllowlist() {
-    if (!allowlistBox || !policyHint || !allowPolicySelect) return;
-    allowPolicySelect.value = draftAllowPolicy;
-    const showList = draftAllowPolicy === "allowlist";
-    const saved = accepted?.value.allowed_models;
-    const help = t("pluginSettings.subagent.modelPolicyHint." + draftAllowPolicy);
-    const message = !showList && Array.isArray(saved) && saved.length
-      ? help + " " + t("pluginSettings.subagent.clearsList") : help;
-    if (policyHint.textContent !== message) policyHint.textContent = message;
-    allowlistBox.hidden = !showList;
-    if (showList) {
-      const focused = allowlistBox.contains(doc.activeElement)
-        ? (doc.activeElement as HTMLElement).dataset.subagentModel : undefined;
-      let restore: HTMLInputElement | undefined;
-      allowlistBox.replaceChildren(element("legend", t("pluginSettings.subagent.allowedModels")));
-      const unlisted = Array.isArray(saved)
-        ? saved.filter((route): route is ModelRefWire => isModelRef(route) && !catalog?.keys.has(modelRouteKey(route)))
-        : [];
-      if (!catalog?.groups.size && unlisted.length === 0) {
-        if (catalog) {
-          allowlistBox.append(element("p", t("pluginSettings.subagent.catalogEmpty"), "rsi-muted-note"));
-        }
-      } else {
-        const addGroup = (title: string, routes: ModelRefWire[], isUnavailable: boolean) => {
-          const groupEl = element("div", "", "rsi-subagent-group");
-          groupEl.append(element("div", title, "rsi-subagent-group-title"));
-          for (const route of routes) {
-            const key = modelRouteKey(route);
-            const lbl = element("label", "", "rsi-plugin-toggle");
-            const cb = element("input") as ModelCheckbox;
-            cb.type = "checkbox";
-            cb.route = route;
-            cb.dataset.subagentModel = key;
-            cb.checked = draftAllowedSet.has(key);
-            if (key === focused) restore = cb;
-            lbl.append(cb, element("span", key));
-            if (isUnavailable) {
-              lbl.append(element("span", t("pluginSettings.unavailableBadge"), "rsi-pill"));
-            }
-            groupEl.append(lbl);
-          }
-          allowlistBox!.append(groupEl);
-        };
-        for (const [deployment, routes] of catalog?.groups ?? []) addGroup(deployment, routes, false);
-        if (unlisted.length > 0) addGroup(t("pluginSettings.subagent.savedGroup"), unlisted, !!catalog);
-        restore?.focus();
-      }
-    } else {
-      allowlistBox.replaceChildren();
-    }
-  }
-
-  async function loadSubagentCatalog() {
-    if (!defaultModelSelect || !catalogFeedback) return;
-    const loading = element("p", t("pluginSettings.subagent.catalogLoading"), "rsi-muted-note");
-    loading.setAttribute("role", "status");
-    catalogFeedback.replaceChildren(loading);
-    try {
-      await setup.ensureConfiguredModels(signal);
-      if (signal.aborted) return;
-      const groups = new Map<string, ModelRefWire[]>();
-      const keys = new Set<string>();
-      for (const route of setup.store.getSnapshot().configuredModels) {
-        const list = groups.get(route.deployment);
-        if (list) list.push(route);
-        else groups.set(route.deployment, [route]);
-      }
-      for (const [deployment, routes] of groups) {
-        const group = doc.createElement("optgroup");
-        group.label = deployment;
-        for (const route of routes) {
-          const option = modelOption(doc, route);
-          keys.add(option.value);
-          group.append(option);
-        }
-        defaultModelSelect.append(group);
-      }
-      catalog = {groups, keys};
-    } catch {
-      if (signal.aborted) return;
-      const row = element("div", "", "rsi-inline-row");
-      row.setAttribute("role", "alert");
-      const msg = element("span", t("pluginSettings.subagent.catalogFailed"), "rsi-muted-note");
-      const retryBtn = button(t("pluginSettings.subagent.catalogRetry"), () => {
-        defaultModelSelect?.focus();
-        void loadSubagentCatalog();
-      }, "rsi-btn-ghost");
-      retryBtn.dataset.action = "retry-subagent-models";
-      row.append(msg, retryBtn);
-      catalogFeedback.replaceChildren(row);
-      return;
-    }
-    catalogFeedback.replaceChildren();
-    if (accepted) {
-      renderDefaultModel();
-      renderAllowlist();
-    }
-  }
-
-  function savedDefault() {
-    const model = accepted?.value.default_model;
-    return isModelRef(model) ? model : undefined;
-  }
-
-  function defaultChanged() {
-    return isSubagent && !sameModelRef(draftDefaultModel, savedDefault());
-  }
-
-  function policyDiffers() {
-    const saved = accepted?.value.allowed_models;
-    if (draftAllowPolicy === "inherit") return Array.isArray(saved) || overridden.has("allowed_models");
-    if (!Array.isArray(saved)) return true;
-    if (draftAllowPolicy === "disallow") return saved.length !== 0;
-    return draftAllowedSet.size !== saved.length ||
-      saved.some(route => !isModelRef(route) || !draftAllowedSet.has(modelRouteKey(route)));
-  }
-
-  function policyChanged() {
-    policyEdited = policyDiffers();
-    changed();
   }
 
   function syncSaveState() {
@@ -587,15 +360,9 @@ function options(
       save.disabled = true;
       return;
     }
-    const invalid = draftAllowPolicy === "allowlist" && (!draftAllowedSet.size || draftAllowedSet.size > allowedLimit);
-    if (allowlistError) {
-      allowlistError.hidden = !invalid;
-      if (invalid) allowlistError.textContent = draftAllowedSet.size
-        ? t("pluginSettings.subagent.allowlistLimit", {limit:allowedLimit})
-        : t("pluginSettings.subagent.allowlistRequired");
-    }
-    const hasChanges = invalid || policyEdited ||
-      inputs.some(input => readScalar(input) !== saved[input.name]) || defaultChanged();
+    const modelState = models?.sync(!writable || !reload.hidden);
+    const invalid = modelState?.invalid;
+    const hasChanges = modelState?.dirty || inputs.some(input => readScalar(input) !== saved[input.name]);
     save.disabled = busy || !writable || !reload.hidden || invalid || !hasChanges;
     discard.hidden = !writable || !reload.hidden || !hasChanges;
   }
@@ -608,11 +375,15 @@ function options(
     discard.disabled = busy;
     controls.disabled = !isRetrieval && disabled;
     for (const input of inputs) input.disabled = disabled;
-    if (defaultModelSelect) defaultModelSelect.disabled = disabled;
-    if (allowPolicySelect) allowPolicySelect.disabled = disabled;
-    for (const [name, { badge, resetBtn }] of fieldMeta) {
+    for (const [name, { badge, resetBtn, field }] of fieldMeta) {
       resetBtn.disabled = disabled || !reload.hidden;
-      if (!busy) badge.hidden = resetBtn.hidden = !overridden.has(name);
+      if (busy) continue;
+      badge.hidden = resetBtn.hidden = !overridden.has(name);
+      if (!resetBtn.hidden) {
+        const action = models?.requiredField === name ? "pluginSettings.subagent.stopReset" : "pluginSettings.resetField";
+        resetBtn.textContent = t(action);
+        resetBtn.setAttribute("aria-label", t(action + "Label",{field}));
+      }
     }
     if (busy) save.disabled = true;
     else syncSaveState();
@@ -632,30 +403,13 @@ function options(
     };
   }
 
-  function syncAllowedDraft() {
-    const saved = accepted?.value.allowed_models;
-    policyEdited = false;
-    draftAllowedSet.clear();
-    if (Array.isArray(saved)) {
-      for (const route of saved) {
-        if (isModelRef(route)) draftAllowedSet.set(modelRouteKey(route), route);
-      }
-      draftAllowPolicy = draftAllowedSet.size ? "allowlist" : "disallow";
-    } else draftAllowPolicy = "inherit";
-    renderAllowlist();
-  }
-
   function show(snapshot: Configuration<Fields>) {
     if (!accepted && isRetrieval) form.append(actions, notice);
     accepted = snapshot;
     for (const input of inputs) {
       writeScalar(input, snapshot.value[input.name]);
     }
-    if (isSubagent) {
-      draftDefaultModel = savedDefault();
-      renderDefaultModel();
-      if (draftAllowPolicy !== "allowlist" || policyEdited || policyDiffers()) syncAllowedDraft();
-    }
+    models?.restore(snapshot.value);
     controls.hidden = false;
     save.hidden = false;
     reload.hidden = true;
@@ -671,27 +425,25 @@ function options(
       && (error.detail as {code?: string})?.code === "invalid_input";
   }
 
-  async function resetOneField(fieldName: string) {
-    if (!accepted || busy || !writable) return;
+  async function editOneField(fieldName: string, patch?:ModelPolicy) {
+    if (!accepted || busy || !writable || !reload.hidden) return;
     const scalar = inputs.find(input => input.name === fieldName);
-    const finish = beginRequest(scalar ?? (fieldName === "default_model" ? defaultModelSelect : allowPolicySelect));
+    const turnOff = fieldName === models?.requiredField;
+    const fields = patch ?? (turnOff ? [fieldName,"enabled"] : [fieldName]);
+    const finish = beginRequest(scalar ?? models?.target(turnOff ? "enabled" : fieldName));
     notice.textContent = t("pluginSettings.saving");
     try {
-      const snapshot = await changeSettings<Fields>(mux, namespace, accepted, {fields:[fieldName]}, signal);
+      const snapshot = await changeSettings<Fields>(mux, namespace, accepted, {fields}, signal);
       if (signal.aborted) return;
       accepted = snapshot;
-      overridden.delete(fieldName);
-      if (scalar) {
-        writeScalar(scalar, snapshot.value[fieldName]);
-      } else if (isSubagent && fieldName === "default_model") {
-        draftDefaultModel = savedDefault();
-        renderDefaultModel();
-      } else if (isSubagent && fieldName === "allowed_models") {
-        syncAllowedDraft();
-      }
-      reload.hidden = true;
-      notice.textContent = t("pluginSettings.resetDone");
+      if (Array.isArray(fields)) for (const name of fields) overridden.delete(name);
+      else for (const name of Object.keys(fields)) overridden.add(name);
+      if (scalar) writeScalar(scalar, snapshot.value[fieldName]);
+      else models?.restore(snapshot.value, fieldName);
+      notice.textContent = t(patch ? "pluginSettings.saved" : "pluginSettings.resetDone");
     } catch (error) {
+      if (signal.aborted) return;
+      if (patch) models?.restore(accepted.value,fieldName);
       editRejected(error);
     } finally {
       finish();
@@ -705,12 +457,10 @@ function options(
       const response = await describeSettings<Fields>(mux, namespace, signal);
       if (signal.aborted) return;
       overridden = new Set(response.overridden);
-      writable = response.writable;
-      if (isSubagent) {
-        const schema = response.metadata?.schema;
-        const max = typeof schema === "object" ? schema?.properties?.allowed_models?.maxItems : undefined;
-        allowedLimit = typeof max === "number" && Number.isSafeInteger(max) && max >= 0 ? max : Infinity;
-      }
+      providerWritable = response.writable;
+      syncAccess();
+      const schema = response.metadata?.schema;
+      if (typeof schema === "object") models?.setLimit(schema?.properties?.allowed_models?.maxItems);
       notice.textContent = "";
       show({...response.version, value:response.value});
     } catch (error) {
@@ -741,14 +491,7 @@ function options(
       const value = readScalar(input);
       if (value !== accepted.value[input.name]) setFields[input.name] = value;
     }
-    if (defaultChanged()) {
-      if (draftDefaultModel) setFields.default_model = draftDefaultModel;
-      else resetFields.push("default_model");
-    }
-    if (policyEdited) {
-      if (draftAllowPolicy === "inherit") resetFields.push("allowed_models");
-      else setFields.allowed_models = draftAllowPolicy === "disallow" ? [] : [...draftAllowedSet.values()];
-    }
+    models?.edit(setFields,resetFields);
     const finish = beginRequest();
     notice.textContent = t("pluginSettings.saving");
     try {
@@ -776,9 +519,10 @@ function options(
   controls.hidden = !isRetrieval;
   reload.hidden = save.hidden = true;
   void load();
-  if (isSubagent) void loadSubagentCatalog();
+  const stopOwner = isSubagent ? hostOwner.subscribe(syncAccess) : undefined;
+  void models?.loadCatalog();
   const dismiss = retrieval?.dismiss;
-  return { dismiss, dispose() { dismiss?.(); lifetime.abort(); } };
+  return { dismiss, dispose() { stopOwner?.(); dismiss?.(); lifetime.abort(); } };
 }
 
 function liveSwitches(
