@@ -167,9 +167,10 @@ The terminal card has adjacent controls for starting the default shell and
 choosing a different one. All card titles use the same type and line spacing.
 Center the terminal title and chooser in a row at least 20 pixels high.
 Each control owns its full hit area and focus ring. Browser and More tools
-share the final row from 320 pixels wide. In narrower split panes, reduce
-the gutters and omit captions, then decorative icons, to make room for
-the titles. Keep each action at least 44 pixels wide, including both
+share the final row from 320 pixels wide. Below 320 pixels, stack these
+actions, align their titles with the other cards and omit captions.
+Reduce the gutters before hiding decorative icons and centering the
+titles. Keep each action at least 44 pixels wide, including both
 terminal controls, without scrolling sideways. Choosing
 a card replaces Start unless the user has pinned it. A destination chosen
 from the secondary pane opens in that pane, preserving the primary view.

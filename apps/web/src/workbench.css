@@ -2154,7 +2154,7 @@ button.rsi-float-title {
   justify-content: safe center;
   gap: 14px;
   min-height: 0;
-  padding: 14px clamp(6px, 50% - 136px, 24px);
+  padding: 14px clamp(6px, 50% - 130px, 24px);
 }
 @media (pointer: coarse) {
   .rsi-dock-body.rsi-inspector-start { padding-block-start: 8px; }
@@ -2225,19 +2225,20 @@ button.rsi-float-title {
   line-height: 1.4;
   color: var(--rsi-text);
 }
-.rsi-guide-tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  width: min(380px,100%);
-}
-.rsi-guide-tools > .rsi-guide-card {
-  flex: 1 1 130px;
-  width: auto;
-  min-width: 0;
-  gap: 8px;
-  padding: 12px;
-  overflow-wrap: anywhere;
+.rsi-guide-tools { display: contents; }
+@container guide (width >= 272px) {
+  .rsi-guide-tools {
+    display: flex;
+    gap: 12px;
+    width: min(380px,100%);
+  }
+  .rsi-guide-tools > .rsi-guide-card {
+    flex: 1;
+    min-width: 0;
+    gap: 8px;
+    padding: 12px;
+    overflow-wrap: anywhere;
+  }
 }
 .rsi-guide-shell {
   display: flex;

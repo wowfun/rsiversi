@@ -26711,6 +26711,10 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     const [left,right] = await Promise.all([browserCard.boundingBox(),moreCard.boundingBox()]);
     assert(left.y + left.height < right.y && left.height >= 44 && right.height >= 44,
       "the narrow dock stacks its tools without overlap");
+    assert.equal(await start.locator(".rsi-guide-desc:visible").count(), 0);
+    const titleStarts = await start.locator('.rsi-guide-title').evaluateAll(rows =>
+      rows.map(row => row.getBoundingClientRect().left));
+    assert.equal(new Set(titleStarts).size, 1, 'stacked Start actions align their titles');
     await moreCard.press("Enter");
     await page.locator('[data-menu-action=tasks]').waitFor({timeout:2000});
     assert.equal(await page.locator('[data-menu-action=browser]').count(),0);
