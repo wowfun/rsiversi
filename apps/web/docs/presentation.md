@@ -572,8 +572,12 @@ line in the inspector after the ordinary workspace path check.
 
 Fenced code groups its language label, Copy and Wrap lines controls in a
 header above the snippet. Once the opening line ends, the source and controls
-stay mounted as the code arrives and when the fence closes. A settled
-parse for formulas, footnotes or delivered files keeps the same code block,
+stay mounted as the code arrives and when the fence closes. A selected
+prefix survives the removal of a partial closing marker. Direct appends
+apply only to a final unindented top-level fence. For indented, quoted or
+listed fences the parser decides which characters belong to the code
+and where prose resumes. A settled parse for formulas, footnotes or
+delivered files keeps the same code block,
 its keyboard focus, wrapping and language controls when the block remains
 at its position with the same language and source. Copy uses the code
 displayed at activation. Lines wrap initially. Turning wrapping off scrolls

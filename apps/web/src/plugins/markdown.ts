@@ -224,14 +224,29 @@ function link(doc: Document, token: Tokens.Link, view: Rendering, previous?: HTM
   return node;
 }
 
+// A closing delimiter can turn the end of a text run into markup.
+// Replacing all the data would collapse selections in the unchanged prefix.
+function replaceSuffix(node: Text, prior: string, value: string) {
+  let prefix = 0;
+  while (prefix < value.length && value.charCodeAt(prefix) === prior.charCodeAt(prefix)) prefix++;
+  node.replaceData(prefix, prior.length - prefix, value.slice(prefix));
+}
+
+function fenceState(raw: string) {
+  const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/.exec(raw)?.[1];
+  if (!opening) return;
+  // Marked accepts extra backticks or tildes after the matching run.
+  const closing = /\n {0,3}([`~]{3,}) *\n*\r?$/.exec(raw)?.[1];
+  return closing?.startsWith(opening) ? "closed" : "open";
+}
+
 function fence(doc: Document, token: Tokens.Code, view: Rendering, node?: HTMLElement) {
   const language = token.lang ?? "";
   if (!view.stream && /^(?:math|tex|latex)$/i.test(language)) {
     return formula(doc, token.text, token.raw, true, view);
   }
-  const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/.exec(token.raw)?.[1];
-  const closing = opening && /\n {0,3}(`{3,}|~{3,})[ \t]*\n*$/.exec(token.raw)?.[1];
-  const open = !!opening && !(closing && opening[0] === closing[0] && closing.length >= opening.length);
+  const state = fenceState(token.raw);
+  const open = state === "open";
   const text = open && token.raw.endsWith("\n") && token.raw.indexOf("\n") < token.raw.length - 1
     ? token.text + "\n" : token.text;
   let block = node && "codeInfo" in node && node.codeInfo === language ? node as FenceBlock : undefined;
@@ -243,9 +258,9 @@ function fence(doc: Document, token: Tokens.Code, view: Rendering, node?: HTMLEl
         const appended = text.slice(prior.length);
         code.appendData(appended);
         block.highlight?.(appended);
-      } else if (view.stream || (closing && prior.startsWith(text) && /^\r?\n? {0,3}[`~]*$/.test(prior.slice(text.length)))) {
+      } else if (view.stream || (state === "closed" && prior.startsWith(text) && /^\r?\n? {0,3}[`~]*$/.test(prior.slice(text.length)))) {
         // A closing fence can arrive across chunks after its newline or first markers.
-        code.data = text;
+        replaceSuffix(code, prior, text);
         block.highlight?.("");
       } else {
         block = undefined;
@@ -472,13 +487,7 @@ function content(
       const prior = node.data;
       if (value === prior) continue;
       if (value.startsWith(prior)) node.appendData(value.slice(prior.length));
-      else {
-        // A closing delimiter can turn the end of a text run into markup.
-        // Replacing the entire node data would collapse selections in its prefix.
-        let prefix = 0;
-        while (prefix < value.length && value.charCodeAt(prefix) === prior.charCodeAt(prefix)) prefix++;
-        node.replaceData(prefix, prior.length - prefix, value.slice(prefix));
-      }
+      else replaceSuffix(node, prior, value);
       continue;
     }
     const next = element(doc, token as MarkdownToken, view, linked,
@@ -507,7 +516,7 @@ function parse(source: string, streaming: boolean, plain = isPlainSingleLinePros
     const tail = tokens.at(-1);
     if (source.endsWith("\r") && tail?.type === "code" && tail.raw.endsWith("\n")) {
       tail.raw = tail.raw.slice(0, -1) + "\r";
-      if (tail.raw.includes("\n") && !/\n *(?:`{3,}|~{3,}) *\r$/.test(tail.raw)) tail.text += "\r";
+      if (tail.raw.includes("\n") && fenceState(tail.raw) !== "closed") tail.text += "\r";
     }
     return tokens;
   } catch (error) {
@@ -630,9 +639,13 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       return;
     }
     fallback = undefined;
-    if (append && stream.open && !/[`~\r]/.test(markdown.charAt(from - 1))) {
-      const delta = markdown.slice(from);
-      if (!/[`~\r]/.test(delta)) {
+    if (append && stream.open) {
+      const tail = before?.at(-1);
+      // Direct growth requires a final top-level fence with no indent to strip.
+      // Include the preceding character for a split closing line or CRLF.
+      if (tail?.type === "code" && tail.raw[0] !== " " &&
+          !/\r|(?:^[ `~]|\n) {0,3}[`~]+ *(?:\n|$)/.test(markdown.slice(from - 1))) {
+        const delta = markdown.slice(from);
         const block = stream.open;
         block.source.appendData(delta);
         block.highlight?.(delta);

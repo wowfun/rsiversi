@@ -3753,6 +3753,45 @@ test("workspace file links resolve only within the selected root and preserve so
   assert.deepEqual(opened, [["docs/a b.md",11],["src/app.rs",3]]);
 });
 
+test("streaming fences retain the parser's indentation, quotation and list boundaries", () => {
+  const {doc} = createFakeDoc();
+  for (const [start, more] of [
+    ["  ```ts\n  a", "bc\n  def"],
+    ["> ```ts\n> a", "bc\n> def"],
+    ["- ```ts\n  a", "bc\n  def"],
+    ["> ```ts\n> a", "bc\n\nAfter"],
+    ["- ```ts\n  a", "bc\n\nAfter"],
+    ["> ```ts\n> a\n\nAfter", " remains prose"],
+    ["~~~js\nabc\n~~~``\n", "\nAfter"],
+  ]) {
+    const host = doc.createElement("div");
+    const fresh = doc.createElement("div");
+    const stream = appendStream(host);
+    stream(start);
+    const code = host.querySelector("code");
+    stream(start + more);
+    renderSafeMarkdown(fresh, start + more);
+    assert.equal(code.textContent, fresh.querySelector("code").textContent);
+    assert.equal(host.textContent, fresh.textContent);
+    assert(code === host.querySelector("code"));
+  }
+});
+
+test("inline backticks and tildes extend a streaming fence without reading its prefix", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const stream = appendStream(host);
+  const start = "# Preview\n\n```js\nconst path = ";
+  stream(start);
+  const code = host.querySelector("code").firstChild;
+  const appended = [];
+  code.appendData = delta => appended.push(delta);
+  Object.defineProperty(code, "data", {get: () => assert.fail("read the whole program")});
+  stream(start + "`~/file`");
+  stream(start + "`~/file`\nconsole.log(`path: ${path}`)");
+  assert.deepEqual(appended, ["`~/file`", "\nconsole.log(`path: ${path}`)"]);
+});
+
 test("GFM stream treats an invalid closing fence as code and leaves incomplete math alone", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");

@@ -22400,6 +22400,9 @@ async function checkStreamingMarkdown(page) {
       renderSafeMarkdown(fresh, fence, () => {});
       if (fresh.innerHTML !== live.innerHTML) mismatch ??= fence;
       if (open !== live.querySelector('pre code') || openCopy !== document.activeElement) fenceReplacements++;
+      const selection = window.getSelection();
+      if (!copies.length) selection.setBaseAndExtent(open.firstChild, 3, open.firstChild, 0);
+      if (selection.toString() !== 'one') throw Error("Streaming or closing a code fence cleared its selection");
       if (openCopy) {
         openCopy.click();
         copies.push(window.__E2E__.copied === expected);
