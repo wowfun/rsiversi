@@ -239,6 +239,9 @@ or Files beside Diff Review; tab drags to the trailing split zone and Session
 row drops onto the dock can also place any `RightDockTab` into the secondary
 split pane with its own tab strip header. Split styling belongs to those
 headers so moving focus inside a pane does not restyle its neighbors.
+The last header owns the inspector’s single group of Float, Fullscreen
+and Collapse controls. Float acts on that header’s selected tab. Reopening
+a split inspector by keyboard places focus on Collapse.
 Split headers wrap their controls when the tab and actions cannot share
 one row. On touch screens, reserve space for the divider's hit area only
 along the adjacent edge of side-by-side headers. Size a single tab to its

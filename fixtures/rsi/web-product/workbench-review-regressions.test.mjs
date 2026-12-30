@@ -13818,6 +13818,11 @@ async function checkInspectorLayoutReload(context, origin) {
       dock.openInSplit({kind:"builtin",tab:"files"});
     });
     await page.locator("#rsi-inspector-secondary input[type=search]").waitFor();
+    const collapse = page.locator('#rsi-inspector [data-action="close-inspector"]');
+    await collapse.filter({visible:true}).press("Enter");
+    await page.locator("[data-action=open-inspector]").press("Enter");
+    assert(await collapse.evaluateAll(buttons => buttons.length === 1 && buttons[0] === document.activeElement &&
+      buttons[0].closest(".rsi-dock-secondary-header") !== null), "reopening a split focuses its one Collapse button");
     await page.reload();
     await search.waitFor();
     const restored = await page.evaluate(() => {

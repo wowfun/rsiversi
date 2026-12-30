@@ -1675,9 +1675,6 @@ button.rsi-float-title:hover {
   .rsi-dock-header [data-dock-action="split"][aria-pressed="false"] { display: none; }
 }
 .rsi-pane-right > .rsi-dock-header { grid-column: 1; grid-row: 1; min-width: 0; }
-.rsi-dock-header > [data-dock-action="split"][aria-pressed="true"] + .rsi-dock-chrome {
-  display: none;
-}
 .rsi-pane-right > .rsi-dock-secondary-header { grid-column: 3; }
 .rsi-pane-right > .rsi-dock-split-divider {
   grid-column: 2;

@@ -4565,7 +4565,28 @@ export function mountWorkbenchApp(
     },{signal});
   }
 
-  function buildDockHeader(dockState: DockLayoutState, secondary = false) {
+  function buildDockActions() {
+    const splitBtn = iconButton("split", t("dock.split"), dock.toggleSplit);
+    splitBtn.className = "rsi-dock-icon-btn";
+    splitBtn.dataset.dockAction = "split";
+    const floatBtn = iconButton("float", t("dock.float"), () => {
+      const state = dock.store.getSnapshot();
+      moveInspectorTab(state.secondaryTab ?? state.rightTab, dock.floatTab);
+    });
+    floatBtn.className = "rsi-dock-icon-btn";
+    const fullscreenBtn = iconButton("fullscreen", t("dock.fullscreen"), dock.toggleFullscreen);
+    fullscreenBtn.className = "rsi-dock-icon-btn";
+    fullscreenBtn.dataset.dockAction = "fullscreen";
+    const closeBtn = inspectorClose();
+    closeBtn.className = "rsi-dock-icon-btn";
+    const chrome = doc.createElement("div");
+    chrome.className = "rsi-dock-chrome";
+    chrome.append(floatBtn,fullscreenBtn,closeBtn);
+    return {splitBtn,floatBtn,fullscreenBtn,closeBtn,chrome};
+  }
+
+  function buildDockHeader(dockState: DockLayoutState, shared?: ReturnType<typeof buildDockActions>) {
+    const secondary = !!shared;
     const header = doc.createElement("div");
     header.className = "rsi-dock-header";
     if (secondary) header.classList.add("rsi-dock-secondary-header");
@@ -4591,24 +4612,8 @@ export function mountWorkbenchApp(
     pin.dataset.dockAction = "pin-guide";
     const fill = doc.createElement("div");
     fill.className = "rsi-dock-fill";
-    const splitBtn = iconButton("split", t("dock.split"), dock.toggleSplit);
-    splitBtn.className = "rsi-dock-icon-btn";
-    splitBtn.dataset.dockAction = "split";
-    const floatBtn = iconButton("float", t("dock.float"), () => {
-      const state = dock.store.getSnapshot();
-      moveInspectorTab(secondary && state.secondaryTab || state.rightTab, dock.floatTab);
-    });
-    floatBtn.className = "rsi-dock-icon-btn";
-    floatBtn.dataset.dockAction = secondary ? "float-secondary" : "float";
-    const fullscreenBtn = iconButton("fullscreen", t("dock.fullscreen"), dock.toggleFullscreen);
-    fullscreenBtn.className = "rsi-dock-icon-btn";
-    fullscreenBtn.dataset.dockAction = "fullscreen";
-    const closeBtn = inspectorClose();
-    closeBtn.className = "rsi-dock-icon-btn";
-    const chrome = doc.createElement("div");
-    chrome.className = "rsi-dock-chrome";
-    chrome.append(floatBtn);
-    chrome.append(fullscreenBtn,closeBtn);
+    const actions = shared ?? buildDockActions();
+    const {splitBtn,floatBtn,fullscreenBtn,chrome} = actions;
     header.append(tabs.strip,pin,addTabBtn,fill);
     if (!secondary) header.append(splitBtn);
     header.append(chrome);
@@ -4627,11 +4632,13 @@ export function mountWorkbenchApp(
       addTabBtn.toggleAttribute("hidden",state.openTabs.some(isGuideTab));
       pin.toggleAttribute("hidden",!isGuideTab(rightTab));
       setToggle(pin,state.guidePinned,state.guidePinned ? "dock.unpinGuide" : "dock.pinGuide");
-      if (setToggle(splitBtn,!!state.secondaryTab,state.secondaryTab ? "dock.unsplit" : "dock.split") && resize) {
+      if (!resize) return;
+      if (setToggle(splitBtn,!!state.secondaryTab,state.secondaryTab ? "dock.unsplit" : "dock.split")) {
+        floatBtn.dataset.dockAction = state.secondaryTab ? "float-secondary" : "float";
         if (state.secondaryTab) resize.observe(rightAside);
         else resize.unobserve(rightAside);
       }
-      floatBtn.toggleAttribute("hidden",!isTabClosable(state,rightTab));
+      floatBtn.toggleAttribute("hidden",!isTabClosable(state,state.secondaryTab ?? rightTab));
       if (setToggle(fullscreenBtn,state.fullscreen,state.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen")) {
         fullscreenBtn.replaceChildren(icon(doc,state.fullscreen ? "exit-fullscreen" : "fullscreen"));
       }
@@ -4651,7 +4658,7 @@ export function mountWorkbenchApp(
     });
     resize?.observe(tabs.strip);
     syncControls(dockState);
-    return { header, closeBtn, update:syncControls, dispose() { resize?.disconnect(); tabs.dispose(); header.remove(); } };
+    return { header, actions, update:syncControls, dispose() { resize?.disconnect(); tabs.dispose(); header.remove(); } };
   }
 
   let secondaryHeader: ReturnType<typeof buildDockHeader> | undefined;
@@ -5146,7 +5153,7 @@ export function mountWorkbenchApp(
       host.custom = !!layer;
       const layout = dock.store.getSnapshot();
       const pane = layer ?? mountNativePane(host,{...layout,rightTab:tab},controller.store.getSnapshot(),
-        dockTabs!.closeBtn);
+        dockTabs!.actions.closeBtn);
       pane.classList.add("rsi-dock-body");
       pane.setAttribute("role","tabpanel");
       if (before) before.replaceWith(pane);
@@ -5264,12 +5271,13 @@ export function mountWorkbenchApp(
     dockTabs.header.hidden = !layout.rightOpen;
     if (layout.rightOpen && layout.secondaryTab) {
       if (!secondaryHeader) {
-        secondaryHeader = buildDockHeader(layout,true);
+        secondaryHeader = buildDockHeader(layout,dockTabs.actions);
         splitSize.divider.setAttribute("aria-label",t("dock.resizeSplit"));
         splitSize.sync(layout.splitRatio);
         rightAside.append(splitSize.divider,secondaryHeader.header);
       } else secondaryHeader.update(layout);
     } else if (secondaryHeader) {
+      dockTabs.header.append(dockTabs.actions.chrome);
       secondaryHeader.dispose();
       secondaryHeader = undefined;
       splitSize.divider.remove();
