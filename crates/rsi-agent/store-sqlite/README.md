@@ -180,6 +180,8 @@ descending page range for membership and one for versions and the generation,
 independent of the number of selected names. A cold historical cut can
 require examining all pages.
 
+The index omits initial control sequences and revisions of one and
+zero-based update slots of zero. All later values are explicit.
 State pages resolve the indexed update slot in its canonical control.
 They compare the selected name, version, revision, sequence and snapshot
 length to the typed update before returning its identity. Metadata-only
@@ -878,8 +880,15 @@ in the same transaction. Between them, events use the validated index and change
 from earlier Facts in this batch. They need no separate SQL membership read.
 ModelIntent, ModelStarted and ModelAttemptSettled must have unique
 Session/Turn/effect/role coordinates across the open Turn's current and
-spilled effects. A duplicate invalidates the entire transaction. Bounded Turn-scoped segment reads answer Kernel's
-pre-publication durable intent lookup.
+spilled effects. A duplicate invalidates the entire transaction.
+A closed Turn accepts no more stages. At closure the writer replaces
+its stage map with sorted intent IDs for exact lookup, unless effects
+already span pages or may need spilling. Closure never rewrites an
+immutable page. The canonical Fact stream retains all stages.
+Verification checks the entire map or the exact ordered intent set
+against those Facts independently of the writer's spill threshold.
+Spilled effects must be reachable through their indexed Turn.
+Verification releases the reconstructed map at each terminal.
 
 Public Store preparation and open require native filesystem protection on Unix
 or a [fixed Windows volume with persistent ACLs](../../rsi-files/native-fs/README.md).

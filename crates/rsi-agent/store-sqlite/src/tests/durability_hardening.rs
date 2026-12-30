@@ -1419,6 +1419,113 @@ pub(super) fn conversation_intent(turn: &TurnId, seq: u64) -> (SessionFact, Effe
     (intent, eff_id)
 }
 
+#[test]
+fn domain_index_only_writes_non_initial_positions() {
+    use crate::session_log::IndexedDomainVersion;
+    let initial = IndexedDomainVersion {
+        control_seq: 1,
+        update_index: 0,
+        codec_version: 7,
+        revision: 1,
+        snapshot_bytes: 18,
+    };
+    let saved = serde_json::to_value(initial).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!({"codec_version": 7, "snapshot_bytes": 18})
+    );
+    assert_eq!(
+        serde_json::from_value::<IndexedDomainVersion>(saved).unwrap(),
+        initial
+    );
+    let changed = IndexedDomainVersion {
+        control_seq: 11,
+        revision: 3,
+        update_index: 2,
+        ..initial
+    };
+    let saved = serde_json::to_value(changed).unwrap();
+    assert_eq!(
+        serde_json::from_value::<IndexedDomainVersion>(saved).unwrap(),
+        changed
+    );
+}
+
+#[tokio::test]
+async fn terminal_retires_stage_masks_and_preserves_exact_intent_lookup() {
+    let root = private_tempdir();
+    let header = test_header("closed-intent");
+    let id = header.session_id().clone();
+    let turn = TurnId::new("turn-1").unwrap();
+    let (intent, effect) = conversation_intent(&turn, 2);
+    let other = EffectId::new("other").unwrap();
+    let started = SessionFact::new(
+        3,
+        3,
+        SessionFactBody::ModelStarted {
+            turn_id: turn.clone(),
+            effect_id: other.clone(),
+        },
+    )
+    .unwrap();
+    let terminal = SessionFact::new(
+        4,
+        4,
+        SessionFactBody::TurnTerminal {
+            turn_id: turn.clone(),
+            outcome: TurnOutcome::Cancelled,
+            result: None,
+        },
+    )
+    .unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    rsi_agent_testkit::append_history_fixture(
+        &store,
+        AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![
+                test_fact(1).into(),
+                intent.into(),
+                started.into(),
+                terminal.into(),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    assert!(
+        store
+            .contains_model_intent(&id, &turn, &effect)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .contains_model_intent(&id, &turn, &other)
+            .await
+            .unwrap()
+    );
+    drop(store);
+    {
+        let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+        log_tamper::mutate_index(&db, &id, |index| {
+            let row = &mut index.turns[0];
+            assert!(row.model_effects.is_empty());
+            assert_eq!(&*row.model_intents, &[effect.as_str()]);
+            row.model_intents[0] = other.to_string();
+        });
+    }
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
 async fn append_model_without_replaying_tools(
     store: &SqliteStore,
     id: &SessionId,

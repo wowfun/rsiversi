@@ -202,8 +202,42 @@ pub(super) struct IndexedTurn {
     pub terminal_control_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_effects: BTreeMap<String, u8>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub model_intents: Box<[String]>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub has_spilled_effects: bool,
+}
+
+fn intent_ids(stages: BTreeMap<String, u8>) -> impl Iterator<Item = String> {
+    stages
+        .into_iter()
+        .filter_map(|(id, mask)| (mask & MODEL_EFFECT_INTENT != 0).then_some(id))
+}
+
+impl IndexedTurn {
+    pub const SPILL_EFFECTS_ABOVE: usize = 2048;
+
+    pub fn finish(&mut self, seq: u64, interrupted: bool) {
+        self.terminal_seq = Some(seq);
+        self.interrupted = interrupted;
+        if !self.has_spilled_effects && self.model_effects.len() <= Self::SPILL_EFFECTS_ABOVE {
+            self.model_intents = intent_ids(std::mem::take(&mut self.model_effects)).collect();
+        }
+    }
+
+    pub fn verify_effects(&self, stages: BTreeMap<String, u8>) -> Result<()> {
+        let matches = if self.terminal_seq.is_some() && self.model_effects.is_empty() {
+            intent_ids(stages).eq(self.model_intents.iter().map(String::as_str))
+        } else {
+            self.model_intents.is_empty() && stages == self.model_effects
+        };
+        if !matches {
+            return Err(StoreError::Corrupt(
+                "turn model effects index differs from canonical Fact stream".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Settled (claimed or discarded) mailbox entry retained per session.
@@ -231,12 +265,29 @@ impl SettledMessageEntry {
     }
 }
 
+fn initial_position() -> u64 {
+    1
+}
+
+fn is_initial_position(value: &u64) -> bool {
+    *value == initial_position()
+}
+
 /// Historical domain version metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct IndexedDomainVersion {
+    #[serde(
+        default = "initial_position",
+        skip_serializing_if = "is_initial_position"
+    )]
     pub control_seq: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub update_index: usize,
     pub codec_version: u32,
+    #[serde(
+        default = "initial_position",
+        skip_serializing_if = "is_initial_position"
+    )]
     pub revision: u64,
     pub snapshot_bytes: usize,
 }

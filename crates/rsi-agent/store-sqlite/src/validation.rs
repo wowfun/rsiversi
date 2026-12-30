@@ -1318,6 +1318,11 @@ fn validate_canonical_facts(
                         "TurnTerminal disagrees with turn index".into(),
                     ));
                 }
+                StoreFactTurnRole::Terminal => {
+                    turn.verify_effects(
+                        observed_turn_effects.remove(&turn_ord).unwrap_or_default(),
+                    )?;
+                }
                 StoreFactTurnRole::Event
                     if fact.seq() <= turn.accepted_seq
                         || turn.terminal_seq.is_some_and(|tseq| fact.seq() >= tseq) =>
@@ -1406,11 +1411,8 @@ fn validate_canonical_facts(
         return Err(intent_mismatch());
     }
     for (ord, turn) in state.index.turns.iter().enumerate() {
-        let effects = observed_turn_effects.remove(&ord).unwrap_or_default();
-        if effects != turn.model_effects {
-            return Err(StoreError::Corrupt(
-                "turn model_effects index differs from canonical Fact stream".into(),
-            ));
+        if turn.terminal_seq.is_none() {
+            turn.verify_effects(observed_turn_effects.remove(&ord).unwrap_or_default())?;
         }
     }
     if state.meta.t != prompt_title {

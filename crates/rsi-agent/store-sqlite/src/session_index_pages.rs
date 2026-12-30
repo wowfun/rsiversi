@@ -235,7 +235,7 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
 
     let mut turn_model_effects = BTreeMap::new();
     for (local_idx, turn) in index.turns.iter_mut().enumerate() {
-        if turn.model_effects.len() > 2048 {
+        if turn.model_effects.len() > IndexedTurn::SPILL_EFFECTS_ABOVE {
             let global_ord = index.first_turn_ord + u32::try_from(local_idx).unwrap();
             turn_model_effects.insert(global_ord, std::mem::take(&mut turn.model_effects));
             turn.has_spilled_effects = true;
@@ -1056,6 +1056,13 @@ pub(super) fn turn_contains_model_effect(
     effect_id: &str,
     bit: u8,
 ) -> Result<bool> {
+    if !turn.model_intents.is_empty() {
+        return Ok(bit == super::session_log::MODEL_EFFECT_INTENT
+            && turn
+                .model_intents
+                .binary_search_by(|id| id.as_str().cmp(effect_id))
+                .is_ok());
+    }
     if (turn.model_effects.get(effect_id).copied().unwrap_or(0) & bit) != 0 {
         return Ok(true);
     }
@@ -1651,6 +1658,52 @@ fn spill_test_segment(db: &Connection, id: &SessionId, index: &mut SessionIndex,
 }
 
 #[test]
+fn closing_a_spilled_turn_preserves_lookup_across_the_split() {
+    use crate::session_log::{MODEL_EFFECT_INTENT, MODEL_EFFECT_STARTED};
+    let db = page_database();
+    let id = SessionId::new("split-turn").unwrap();
+    let mut hot = SessionIndex::default();
+    let mut turn: IndexedTurn =
+        serde_json::from_str(r#"{"turn_id":"t","accepted_seq":1}"#).unwrap();
+    for i in 0..=IndexedTurn::SPILL_EFFECTS_ABOVE {
+        turn.model_effects
+            .insert(format!("m{i}"), MODEL_EFFECT_INTENT);
+    }
+    hot.turns.push(turn);
+    spill_test_segment(&db, &id, &mut hot, 0);
+    let turn = &mut hot.turns[0];
+    assert!(turn.model_effects.is_empty());
+    turn.model_effects.insert("m0".into(), MODEL_EFFECT_STARTED);
+    turn.model_effects
+        .insert("last".into(), MODEL_EFFECT_INTENT);
+    turn.finish(3, false);
+    for name in ["m0", "last"] {
+        assert!(
+            turn_contains_model_effect(
+                &db,
+                &id,
+                hot.page_count,
+                0,
+                turn,
+                name,
+                MODEL_EFFECT_INTENT
+            )
+            .unwrap()
+        );
+    }
+    let merged = load_merged_session_index(&db, &id, Arc::new(hot.clone())).unwrap();
+    assert_eq!(
+        merged.turns[0].model_effects["m0"],
+        MODEL_EFFECT_INTENT | MODEL_EFFECT_STARTED
+    );
+    hot.turns[0].has_spilled_effects = false;
+    assert!(matches!(
+        load_merged_session_index(&db, &id, Arc::new(hot)),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[test]
 fn feedback_cannot_be_hidden_on_a_fact_only_page() {
     let db = page_database();
     let id = SessionId::new("misplaced-feedback").unwrap();
@@ -1988,6 +2041,11 @@ pub(super) fn load_merged_session_index(
         let turn = merged.turns.get_mut(ord as usize).ok_or_else(|| {
             StoreError::Corrupt("spilled turn effect ordinal out of range".into())
         })?;
+        if !turn.has_spilled_effects {
+            return Err(StoreError::Corrupt(
+                "turn omits its spilled model effects".into(),
+            ));
+        }
         for (eff_id, mask) in effects {
             let slot = turn.model_effects.entry(eff_id).or_insert(0);
             if (*slot & mask) != 0 {

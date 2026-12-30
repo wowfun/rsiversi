@@ -113,7 +113,11 @@ async fn cached_domain_controls_still_require_exact_indexed_identity_and_positio
                 versions.insert("aa".to_owned(), previous);
             } else {
                 let value = &mut index["domain_versions"]["a"][0][field];
-                *value = (value.as_u64().unwrap() + 1).into();
+                *value = match field {
+                    "revision" => 2.into(),
+                    "update_index" => 1.into(),
+                    _ => (value.as_u64().unwrap() + 1).into(),
+                };
             }
         });
         let result = store.read_domain_states(&id, Some(1), None).await;

@@ -1348,6 +1348,7 @@ fn index_fact(
                 interrupted: false,
                 terminal_control_seq: None,
                 model_effects: BTreeMap::new(),
+                model_intents: Box::default(),
                 has_spilled_effects: false,
             });
             ord
@@ -1374,8 +1375,7 @@ fn index_fact(
                 if changed != 1 {
                     return Err(StoreError::Corrupt(role.rejected_message().into()));
                 }
-                turn.terminal_seq = Some(fact.seq());
-                turn.interrupted = matches!(fact.body(), rsi_agent_session_protocol::SessionFactBody::TurnTerminal {outcome, ..} if !outcome.branchable());
+                turn.finish(fact.seq(), matches!(fact.body(), rsi_agent_session_protocol::SessionFactBody::TurnTerminal {outcome, ..} if !outcome.branchable()));
             } else if let Some(attempt) = attempt {
                 let bit = session_log::model_effect_bit(attempt.stage);
                 let effect_id = attempt.effect.as_str();
