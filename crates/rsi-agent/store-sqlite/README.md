@@ -620,8 +620,9 @@ decoding. A page moves each cross-frame acceptance's source and content
 directly into its unique claim. Cross-frame replay keeps control locations
 with the existing bounded control-frame cache.
 
-Point reads of controls within a Session snapshot keep only the current
-decoded frame and its control offsets. A mailbox read or atomic append
+The first control read in a frame uses its sequence and Fact watermark
+to locate one line without decoding neighbours. Further point reads in
+the same frame share line offsets. A mailbox read or atomic append
 shares that reader across its selections. Canonical replay and point reads
 derive the initial mailbox entry from the same typed acceptance. Only the
 inspection page tracks remaining bytes under the
@@ -651,8 +652,10 @@ durable tail metadata when loading the catalog row.
 Sealing transfers the frame's metadata into the index.
 
 All Fact reads return self-contained logical values. Internal selections supply
-increasing Fact coordinates. The reader scans adjacent selections from each log
-frame or catalog tail in order, including gaps in filtered pages. An absent or
+increasing Fact coordinates. The first selected Fact and earliest required
+acceptance determine where to start in a catalog tail, sealed frame or paged
+frame. The reader scans adjacent selections in order, including gaps in
+filtered pages. An absent or
 out-of-order selected Fact is corruption. The reader groups required acceptances
 by frame and decompresses each touched segment once per batch. The acceptance
 may physically follow its claim in a shared append. The reader selects it by

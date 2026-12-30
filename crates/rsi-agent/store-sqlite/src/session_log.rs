@@ -3,6 +3,8 @@
 //! projections.
 
 mod records;
+#[cfg(test)]
+pub(super) use records::PARSED;
 
 use std::borrow::Cow;
 
@@ -145,23 +147,48 @@ impl TailMeta {
     pub fn is_empty(&self) -> bool {
         self.raw_len == 0 && self.facts.is_empty() && self.controls.is_empty()
     }
+}
 
+// Both counters advance monotonically through an interleaved frame.
+#[derive(Clone, Copy)]
+struct FrameStart {
+    first_fact_seq: u64,
+    first_control_seq: u64,
+    facts: usize,
+}
+
+impl FrameStart {
     // Every append writes its Facts first. Its controls follow the last
     // Fact in the batch, including when that Fact is in an earlier frame.
     fn before_control(&self, seq: u64, anchor: u64) -> Result<usize> {
         rsi_counters::observe!(Verification);
-        let facts = anchor
-            .checked_sub(self.first_fact_seq - 1)
-            .filter(|&count| count <= self.facts.len() as u64)
-            .ok_or_else(|| StoreError::Corrupt("control anchor outside session tail".into()))?;
-        Ok(usize::try_from(facts + (seq - self.first_control_seq)).expect("bounded tail"))
+        // An anchor in an earlier frame contributes no local line.
+        let facts = if anchor < self.first_fact_seq {
+            0
+        } else {
+            let index = anchor - self.first_fact_seq;
+            if index >= self.facts as u64 {
+                return Err(StoreError::Corrupt(
+                    "control anchor outside session frame".into(),
+                ));
+            }
+            index + 1
+        };
+        Ok(usize::try_from(facts + (seq - self.first_control_seq)).expect("bounded frame"))
     }
+}
 
+struct FrameIndex<'a> {
+    start: FrameStart,
+    controls: &'a [ControlEntryMeta],
+}
+
+impl FrameIndex<'_> {
     // Claims need not consume controls in acceptance order. Seek far enough
     // back for the earliest reference and retain controls through the latest.
     fn fact_span(&self, group: &[FactPosition]) -> Result<(usize, u64)> {
         let first_fact = group[0].seq;
-        let facts = usize::try_from(first_fact - self.first_fact_seq).expect("bounded tail");
+        let facts = usize::try_from(first_fact - self.start.first_fact_seq).expect("bounded frame");
         if self.controls.is_empty() {
             return Ok((facts, 0));
         }
@@ -172,17 +199,19 @@ impl TailMeta {
         let (mut first, mut last) = (u64::MAX, 0);
         for item in group {
             if let Some(seq) = item.meta.acceptance_control_seq()
-                && seq >= self.first_control_seq
+                && seq >= self.start.first_control_seq
             {
                 first = first.min(seq);
                 last = last.max(seq);
             }
         }
         if last != 0
-            && let Ok(index) = usize::try_from(first - self.first_control_seq)
+            && let Ok(index) = usize::try_from(first - self.start.first_control_seq)
             && index < earlier
         {
-            let start = self.before_control(first, self.controls[index].fact_seq())?;
+            let start = self
+                .start
+                .before_control(first, self.controls[index].fact_seq())?;
             return Ok((start, last));
         }
         Ok((facts + earlier, last))
@@ -2642,22 +2671,24 @@ impl<'a> WindowReader<'a> {
     }
 }
 
-fn read_decompressed_segment<'a>(
+fn read_decompressed_segment<'a, 'i>(
     reader: &mut FactReader<'_>,
     session_id: &SessionId,
     state: LogView<'a>,
-    cache: &mut PagedIndexCache,
+    cache: &'i mut PagedIndexCache,
     source: SegmentSource,
     log_file: &mut Option<(File, u64)>,
-) -> Result<Cow<'a, [u8]>> {
-    let root = reader.root;
-    let connection = reader.connection;
-    match source {
+) -> Result<(Cow<'a, [u8]>, FrameIndex<'i>)>
+where
+    'a: 'i,
+{
+    let segments = match source {
         SegmentSource::Tail => {
+            let tail = &state.index.tail;
             let frame = state
                 .tail
                 .ok_or_else(|| StoreError::Corrupt("missing session tail_frame blob".into()))?;
-            match frame {
+            let raw = match frame {
                 TailView::Stored(bytes) => {
                     let (decoders, scratch) = match reader.scan.as_mut() {
                         Some(scan) => {
@@ -2665,42 +2696,53 @@ fn read_decompressed_segment<'a>(
                         }
                         None => (None, Vec::new()),
                     };
-                    decode_frame_with(
+                    Cow::Owned(decode_frame_with(
                         bytes,
-                        state.index.tail.raw_len as usize,
+                        tail.raw_len as usize,
                         0,
                         decoders,
                         scratch,
-                    )
-                    .map(Cow::Owned)
+                    )?)
                 }
-                TailView::Active(bytes) => Ok(Cow::Borrowed(bytes)),
-            }
+                TailView::Active(bytes) => Cow::Borrowed(bytes),
+            };
+            return Ok((
+                raw,
+                FrameIndex {
+                    start: FrameStart {
+                        first_fact_seq: tail.first_fact_seq,
+                        first_control_seq: tail.first_control_seq,
+                        facts: tail.facts.len(),
+                    },
+                    controls: &tail.controls,
+                },
+            ));
         }
-        SegmentSource::Sealed(seg_idx) => {
-            let seg = state
-                .index
-                .segments
-                .get(seg_idx)
-                .ok_or_else(|| StoreError::Corrupt("missing sealed segment metadata".into()))?;
-            read_sealed_segment_bytes(root, session_id, state.log_bytes, seg, log_file)
-                .map(Cow::Owned)
-        }
-        SegmentSource::Paged { page_seq, seg_idx } => {
-            let seg = cache
-                .get_or_load_page_by_seq(
-                    connection,
-                    session_id,
-                    &state.index.page_bounds,
-                    page_seq,
-                )?
-                .segments
-                .get(seg_idx)
-                .ok_or_else(|| StoreError::Corrupt("missing paged segment metadata".into()))?;
-            read_sealed_segment_bytes(root, session_id, state.log_bytes, seg, log_file)
-                .map(Cow::Owned)
-        }
-    }
+        SegmentSource::Sealed(idx) => state.index.segments.get(idx),
+        SegmentSource::Paged { page_seq, seg_idx } => cache
+            .get_or_load_page_by_seq(
+                reader.connection,
+                session_id,
+                &state.index.page_bounds,
+                page_seq,
+            )?
+            .segments
+            .get(seg_idx),
+    };
+    let seg =
+        segments.ok_or_else(|| StoreError::Corrupt("missing sealed segment metadata".into()))?;
+    let raw = read_sealed_segment_bytes(reader.root, session_id, state.log_bytes, seg, log_file)?;
+    Ok((
+        Cow::Owned(raw),
+        FrameIndex {
+            start: FrameStart {
+                first_fact_seq: seg.first_fact_seq,
+                first_control_seq: seg.first_control_seq,
+                facts: seg.facts.len(),
+            },
+            controls: &seg.controls,
+        },
+    ))
 }
 
 fn read_sealed_segment_bytes(
@@ -2758,22 +2800,15 @@ fn read_sealed_segment_bytes(
     decompress_frame(&compressed, seg.raw_len as usize)
 }
 
-struct ControlLocation {
-    body: std::ops::Range<usize>,
-    ms: u64,
-    fact_seq: u64,
-    line_bytes: usize,
-}
-
 #[derive(Default)]
-struct FrameControls<T = std::ops::Range<usize>> {
+struct FrameControls {
     first_seq: u64,
-    lines: Vec<T>,
+    lines: Vec<std::ops::Range<usize>>,
     complete: bool,
 }
 
-impl<T> FrameControls<T> {
-    fn push_control(&mut self, seq: u64, value: T) -> Result<()> {
+impl FrameControls {
+    fn push_control(&mut self, seq: u64, value: std::ops::Range<usize>) -> Result<()> {
         if self.lines.is_empty() {
             self.first_seq = seq;
         }
@@ -2786,38 +2821,20 @@ impl<T> FrameControls<T> {
         Ok(())
     }
 
-    fn index(raw: &[u8], select: impl Fn(ControlLocation) -> T) -> Result<Self> {
-        let mut controls = Self {
-            first_seq: 0,
-            lines: Vec::new(),
-            complete: false,
-        };
-        controls.finish(raw, 0, None, select)?;
+    fn scan(raw: &[u8]) -> Result<Self> {
+        let mut controls = Self::default();
+        controls.finish(raw, 0, None)?;
         Ok(controls)
     }
 
     // Inline capture already covers the prefix through offset. A later
     // acceptance only needs the remaining controls through the last claim.
-    fn finish(
-        &mut self,
-        raw: &[u8],
-        offset: usize,
-        through: Option<u64>,
-        select: impl Fn(ControlLocation) -> T,
-    ) -> Result<()> {
+    fn finish(&mut self, raw: &[u8], offset: usize, through: Option<u64>) -> Result<()> {
         for entry in frame_records_after(&raw[offset..], 0, Selection::Controls)? {
             let (end, record) = entry?;
-            if let Some(fact_seq) = record.fact_watermark {
+            if record.fact_watermark.is_some() {
                 let body_end = offset + end - 2; // closing envelope brace and LF
-                self.push_control(
-                    record.seq,
-                    select(ControlLocation {
-                        body: body_end - record.body.len()..body_end,
-                        ms: record.ms,
-                        fact_seq,
-                        line_bytes: record.line_bytes,
-                    }),
-                )?;
+                self.push_control(record.seq, body_end - record.body.len()..body_end)?;
                 if through == Some(record.seq) {
                     break;
                 }
@@ -2827,21 +2844,15 @@ impl<T> FrameControls<T> {
         Ok(())
     }
 
-    fn get(&self, seq: u64) -> Option<&T> {
+    fn get(&self, seq: u64) -> Option<&std::ops::Range<usize>> {
         seq.checked_sub(self.first_seq)
             .and_then(|index| usize::try_from(index).ok())
             .and_then(|index| self.lines.get(index))
     }
 
-    fn require(&self, seq: u64) -> Result<&T> {
+    fn require(&self, seq: u64) -> Result<&std::ops::Range<usize>> {
         self.get(seq)
             .ok_or_else(|| StoreError::Corrupt("missing control in frame".into()))
-    }
-}
-
-impl FrameControls {
-    fn scan(raw: &[u8]) -> Result<Self> {
-        Self::index(raw, |control| control.body)
     }
 
     fn record_inline(&mut self, end: usize, record: FrameRecord<'_>) -> Result<()> {
@@ -2863,7 +2874,7 @@ impl FrameControls {
             range
         } else {
             if !self.complete {
-                self.finish(raw, offset, through, |control| control.body)?;
+                self.finish(raw, offset, through)?;
             }
             self.require(seq)?
         };
@@ -3199,7 +3210,7 @@ impl FactFrames {
         needed_acceptances.sort_unstable_by_key(|&(source, _)| source);
         for group in needed_acceptances.chunk_by(|a, b| a.0 == b.0) {
             let source = group[0].0;
-            let (raw, mut controls) = self.take(reader, session_id, state, cache, source)?;
+            let (raw, mut controls, _) = self.take(reader, session_id, state, cache, source)?;
             for &(_, seq) in group {
                 let text = controls.acceptance(&raw, seq, 0)?;
                 claims.insert(seq, decode_claim(text)?);
@@ -3214,18 +3225,18 @@ impl FactFrames {
         Ok(claims)
     }
 
-    fn take(
+    fn take<'i>(
         &mut self,
         reader: &mut FactReader<'_>,
         session_id: &SessionId,
-        state: LogView<'_>,
-        cache: &mut PagedIndexCache,
+        state: LogView<'i>,
+        cache: &'i mut PagedIndexCache,
         source: SegmentSource,
-    ) -> Result<(Vec<u8>, FrameControls)> {
-        if let Some(frame) = self.cached.remove(&source) {
-            return Ok(frame);
+    ) -> Result<(Vec<u8>, FrameControls, Option<FrameIndex<'i>>)> {
+        if let Some((raw, controls)) = self.cached.remove(&source) {
+            return Ok((raw, controls, None));
         }
-        let raw =
+        let (raw, index) =
             read_decompressed_segment(reader, session_id, state, cache, source, &mut self.file)?;
         let mut controls = FrameControls::default();
         if source == SegmentSource::Tail
@@ -3233,7 +3244,7 @@ impl FactFrames {
         {
             controls.lines = std::mem::take(&mut scan.tail_controls);
         }
-        Ok((raw.into_owned(), controls))
+        Ok((raw.into_owned(), controls, Some(index)))
     }
 }
 
@@ -3290,14 +3301,15 @@ pub(super) fn read_fact_positions(
         }
     });
     for group in positions.chunk_by(|a, b| a.source == b.source) {
-        let (raw, mut controls) = frames.take(reader, session_id, state, cache, group[0].source)?;
+        let (raw, mut controls, index) =
+            frames.take(reader, session_id, state, cache, group[0].source)?;
         let mut wanted = group.iter().peekable();
-        let (skip, selection) = if group[0].source == SegmentSource::Tail {
-            let (skip, last) = tail.fact_span(group)?;
-            (skip, Selection::FactsWithControlsThrough(last))
-        } else {
-            (0, Selection::All)
+        // Cross-frame acceptance reads have already captured their controls.
+        let (skip, last) = match index {
+            Some(index) => index.fact_span(group)?,
+            None => (0, 0),
         };
+        let selection = Selection::FactsWithControlsThrough(last);
         for entry in frame_records_after(&raw, skip, selection)? {
             let (end, record) = entry?;
             if record.fact_watermark.is_some() {
@@ -3311,7 +3323,7 @@ pub(super) fn read_fact_positions(
             let claim = if let Some(seq) = meta.acceptance_control_seq() {
                 let claim = if let Some(claim) = claims.remove(&seq) {
                     claim
-                } else if let Selection::FactsWithControlsThrough(last) = selection {
+                } else if group[0].source == SegmentSource::Tail {
                     // The admitted tail bounds every control and its indexed length.
                     const { assert!(SESSION_LOG_SEAL_BYTES <= MAXIMUM_SESSION_FACT_BYTES) };
                     if seq < tail.first_control_seq || seq > state.control_seq {
@@ -3396,6 +3408,13 @@ pub(super) struct ControlPosition {
     source: SegmentSource,
 }
 
+struct ControlFrame {
+    source: SegmentSource,
+    owned: Option<Vec<u8>>,
+    start: FrameStart,
+    offsets: Vec<usize>,
+}
+
 /// One Session and one snapshot. Appending control indexes does not change
 /// the published frames until the writer finishes staging the suffix.
 pub(super) struct ControlReader<'a> {
@@ -3404,11 +3423,7 @@ pub(super) struct ControlReader<'a> {
     pub(super) session_id: &'a SessionId,
     pub(super) pages: PagedIndexCache,
     file: Option<(File, u64)>,
-    frame: Option<(
-        SegmentSource,
-        Option<Vec<u8>>,
-        FrameControls<ControlLocation>,
-    )>,
+    frame: Option<ControlFrame>,
     #[cfg(test)]
     pub(super) loads: usize,
 }
@@ -3458,11 +3473,11 @@ impl<'a> ControlReader<'a> {
         Ok(ControlPosition { seq, meta, source })
     }
 
-    fn load_frame<'s>(
-        &mut self,
+    fn load_frame<'s: 'i, 'i>(
+        &'i mut self,
         state: LogView<'s>,
         source: SegmentSource,
-    ) -> Result<Cow<'s, [u8]>> {
+    ) -> Result<(Cow<'s, [u8]>, FrameIndex<'i>)> {
         let raw = read_decompressed_segment(
             &mut FactReader::new(self.root, self.connection),
             self.session_id,
@@ -3488,17 +3503,12 @@ impl<'a> ControlReader<'a> {
         let mut records = Vec::with_capacity(admitted.len());
         let mut fact_cursors = Vec::with_capacity(admitted.len());
         for group in admitted.chunk_by(|a, b| a.source == b.source) {
-            let raw = self.load_frame(state, group[0].source)?;
+            let (raw, index) = self.load_frame(state, group[0].source)?;
             let mut selected = group.iter().peekable();
             let first = &group[0];
-            let skip = if first.source == SegmentSource::Tail {
-                state
-                    .index
-                    .tail
-                    .before_control(first.seq, first.meta.fact_seq())?
-            } else {
-                0
-            };
+            let skip = index
+                .start
+                .before_control(first.seq, first.meta.fact_seq())?;
             for entry in frame_records_after(&raw, skip, Selection::Controls)? {
                 let (_, record) = entry?;
                 if let Some(anchor) = record.fact_watermark
@@ -3524,37 +3534,37 @@ impl<'a> ControlReader<'a> {
         position: &ControlPosition,
     ) -> Result<AgentControlRecord> {
         let &ControlPosition { seq, meta, source } = position;
-        if self
+        let repeat = self
             .frame
             .as_ref()
-            .is_none_or(|(current, ..)| *current != source)
-        {
+            .is_some_and(|frame| frame.source == source);
+        if !repeat {
             self.frame = None;
-            let raw = self.load_frame(state, source)?;
-            let controls = FrameControls::index(&raw, std::convert::identity)?;
-            let owned = match raw {
-                Cow::Owned(bytes) => Some(bytes),
-                Cow::Borrowed(_) => None,
-            };
-            self.frame = Some((source, owned, controls));
+            let (raw, index) = self.load_frame(state, source)?;
+            self.frame = Some(ControlFrame {
+                source,
+                owned: match raw {
+                    Cow::Owned(bytes) => Some(bytes),
+                    Cow::Borrowed(_) => None,
+                },
+                start: index.start,
+                offsets: Vec::new(),
+            });
         }
-        let (_, owned, controls) = self.frame.as_ref().expect("frame loaded");
-        let raw = match (owned, state.tail) {
-            (Some(bytes), _) => bytes,
+        let frame = self.frame.as_mut().expect("frame loaded");
+        let raw = match (&frame.owned, state.tail) {
+            (Some(bytes), _) => bytes.as_slice(),
             (None, Some(TailView::Active(tail))) => tail,
             _ => unreachable!("only the active tail can supply borrowed controls"),
         };
-        let line = controls.require(seq)?;
-        decode_admitted_control(
-            FrameRecord {
-                seq,
-                ms: line.ms,
-                line_bytes: line.line_bytes,
-                fact_watermark: Some(line.fact_seq),
-                body: &raw[line.body.clone()],
-            },
-            meta,
-        )
+        let skip = frame.start.before_control(seq, meta.fact_seq())?;
+        let record = records::record_at(raw, skip, repeat.then_some(&mut frame.offsets))?;
+        if record.seq != seq {
+            return Err(StoreError::Corrupt(
+                "control sequence differs from frame".into(),
+            ));
+        }
+        decode_admitted_control(record, meta)
     }
 }
 
@@ -3591,7 +3601,7 @@ pub(super) fn stream_merged_controls(
         if metas.is_empty() {
             continue;
         }
-        let raw = read_decompressed_segment(
+        let (raw, _) = read_decompressed_segment(
             &mut FactReader::new(root, connection),
             session_id,
             state.view(),
@@ -3658,7 +3668,7 @@ impl ControlSegmentLru {
             let item = self.entries.remove(pos).expect("present entry");
             self.entries.push_back(item);
         } else {
-            let raw = read_decompressed_segment(
+            let (raw, _) = read_decompressed_segment(
                 &mut FactReader::new(root, connection),
                 session_id,
                 state.view(),
@@ -3714,7 +3724,7 @@ pub(super) fn stream_merged_facts(
         if metas.is_empty() {
             continue;
         }
-        let raw = read_decompressed_segment(
+        let (raw, _) = read_decompressed_segment(
             &mut FactReader::new(root, connection),
             session_id,
             state.view(),

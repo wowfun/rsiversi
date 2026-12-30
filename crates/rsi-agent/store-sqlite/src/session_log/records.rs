@@ -147,6 +147,11 @@ pub(super) fn decimal(digits: &[u8]) -> Option<u64> {
 pub(super) const FACT_LINE_OVERHEAD: usize =
     br#"{"k":"f","s":,"ms":,"d":}"#.len() + 1 - br#""seq":,"timestamp_ms":,"#.len();
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> FrameRecord<'a> {
     pub(super) fn check_direct_length(self, logical: usize) -> Result<()> {
         rsi_counters::observe!(Verification);
@@ -167,6 +172,8 @@ impl<'a> FrameRecord<'a> {
     }
 
     fn parse(line: &'a [u8]) -> Option<Self> {
+        #[cfg(test)]
+        PARSED.set(PARSED.get() + 1);
         rsi_counters::observe!(Serialization);
         rsi_counters::observe!(Verification);
         let (rest, control) = if let Some(rest) = line.strip_prefix(FACT_PREFIX) {
@@ -202,6 +209,37 @@ pub(super) enum Selection {
     FactsWithControlsThrough(u64),
 }
 
+// A single point read needs no line table. For repeated selections extend
+// the same frame's offsets just far enough to reach the requested row.
+pub(super) fn record_at<'a>(
+    mut raw: &'a [u8],
+    mut skip: usize,
+    offsets: Option<&mut Vec<usize>>,
+) -> Result<FrameRecord<'a>> {
+    if skip > 0
+        && let Some(offsets) = offsets
+    {
+        if skip > offsets.len() {
+            rsi_counters::observe!(Counting);
+            let base = offsets.last().copied().unwrap_or(0);
+            offsets.extend(
+                memchr::memchr_iter(b'\n', &raw[base..])
+                    .take(skip - offsets.len())
+                    .map(|end| base + end + 1),
+            );
+        }
+        let start = *offsets
+            .get(skip - 1)
+            .ok_or_else(|| StoreError::Corrupt("missing indexed record in session frame".into()))?;
+        raw = &raw[start..];
+        skip = 0;
+    }
+    let (_, record) = frame_records_after(raw, skip, Selection::All)?
+        .next()
+        .ok_or_else(|| StoreError::Corrupt("missing control in frame".into()))??;
+    Ok(record)
+}
+
 pub(super) fn frame_records(
     raw: &[u8],
 ) -> Result<impl Iterator<Item = Result<(usize, FrameRecord<'_>)>>> {
@@ -226,7 +264,7 @@ pub(super) fn frame_records_after(
         rsi_counters::observe!(Counting);
         lines
             .nth(skip - 1)
-            .ok_or_else(|| StoreError::Corrupt("missing indexed record in session tail".into()))?
+            .ok_or_else(|| StoreError::Corrupt("missing indexed record in session frame".into()))?
             + 1
     };
     Ok(lines.filter_map(move |newline| {

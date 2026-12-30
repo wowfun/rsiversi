@@ -394,6 +394,56 @@ async fn a_physical_tail_acceptance_still_needs_an_indexed_coordinate() {
 }
 
 #[tokio::test]
+async fn sealed_history_reads_begin_at_the_requested_coordinates() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (header, expected) = seed(&store, true).await;
+    let id = header.session_id();
+    let path = store.inner.root.clone();
+    store
+        .with_writer(move |db| session_log::seal_all_open_tails(db, &path))
+        .await
+        .unwrap();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let state = session_log::load_live_session_log_state(&db, id).unwrap();
+    assert!(state.index.tail.is_empty());
+    session_log::PARSED.set(0);
+    let facts = session_log::read_facts_admitted(
+        root.path(),
+        &db,
+        id,
+        &state,
+        &mut crate::session_index_pages::PagedIndexCache::default(),
+        &[4],
+    )
+    .unwrap();
+    assert_eq!(facts, expected[3..]);
+    assert_eq!(session_log::PARSED.get(), 1);
+    let mut reader = session_log::ControlReader::new(root.path(), &db, id);
+    let last = reader
+        .locate(
+            state.view(),
+            state.control_seq,
+            MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .unwrap();
+    let (page, _) = reader.read_page(state.view(), &[last]).unwrap();
+    assert_eq!(page[0].seq(), state.control_seq);
+    assert_eq!(session_log::PARSED.get(), 2);
+    assert_eq!(
+        reader
+            .read(
+                state.view(),
+                state.control_seq,
+                MAXIMUM_STORE_FACT_PAGE_BYTES
+            )
+            .unwrap(),
+        page[0]
+    );
+    assert_eq!(session_log::PARSED.get(), 3);
+}
+
+#[tokio::test]
 async fn sparse_fact_selection_respects_the_physical_frame_order() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
