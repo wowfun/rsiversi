@@ -23,7 +23,10 @@ pub struct DiscoveredNode {
 }
 
 impl DiscoveredNode {
-    /// A different caller may exclude a previously eligible selection.
+    /// Reuse the probe for a caller's current workspace set.
+    ///
+    /// # Errors
+    /// Fails if the selected directory or executable is now inside a workspace.
     pub fn configuration(
         &self,
         roots: &[PathBuf],
@@ -112,22 +115,25 @@ impl StartupPath {
     }
 
     /// Select and probe once. The caller owns sharing, retry and retirement.
+    ///
+    /// # Errors
+    /// Fails if the search cannot run, finds no eligible binary, or its
+    /// first eligible candidate fails the bounded compatibility probe.
     pub async fn discover(
         self: Arc<Self>,
         excluded: Vec<PathBuf>,
     ) -> Result<DiscoveredNode, String> {
-        let (directory, node) = tokio::task::spawn_blocking({
-            let search = self.clone();
-            move || search.candidate(excluded)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        #[cfg(windows)]
+        let environment = self.environment.clone();
+        let (directory, node) = tokio::task::spawn_blocking(move || self.candidate(excluded))
+            .await
+            .map_err(|e| e.to_string())??;
         let configuration = NodeRuntimeConfiguration {
             node,
             #[cfg(unix)]
             environment: Vec::new(),
             #[cfg(windows)]
-            environment: self.environment.clone(),
+            environment,
         };
         let runtime = NodeRuntime::probe(configuration, NODE_PROBE_TIMEOUT).await?;
         Ok(DiscoveredNode { directory, runtime })

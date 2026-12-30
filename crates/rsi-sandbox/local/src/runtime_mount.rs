@@ -1,6 +1,7 @@
 //! Restore only runtime identities hidden by the private tmpfs.
 use rsi_sandbox::{Result, SandboxError};
 use std::ffi::OsString;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,6 @@ pub(super) fn current(installation: Option<&Path>) -> Option<PathBuf> {
     if !temporary(&exe) {
         return None;
     }
-    use std::io::Read;
     // The kernel may report unrelated mounts with non-UTF8 paths. Only
     // complete records can identify a runtime. A miss still restores the executable.
     let mut bytes = Vec::new();
