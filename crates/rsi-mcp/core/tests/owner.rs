@@ -166,10 +166,6 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     let temporary = tempfile::tempdir().unwrap();
     let private = temporary.path().join("private");
     let stdio = json!({"servers":[{"id":"private-local","enabled":false,"transport":{"kind":"stdio","program":private.join("local-program"),"cwd":private.join("local-cwd"),"arguments":["private-launch-argument"],"environment":{"TOKEN":private_slot('a')}}}]});
-    serde_json::from_value::<rsi_mcp::McpConfig>(stdio.clone())
-        .unwrap()
-        .validate()
-        .unwrap();
     let mcp = activate(&runtime, "mcp", McpFactory, stdio.clone()).await;
     let owner = runtime.root().lookup_local::<McpOwnerContract>().unwrap();
     assert!(owner.seed().is_ok());
@@ -235,7 +231,9 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     managed["servers"][0]["id"] = "editable".into();
     managed["servers"][0]["enabled"] = true.into();
     let config = serde_json::from_value(managed).unwrap();
-    let version = owner.save(&saved.version(), &config).await.unwrap();
+    let (version, config) = owner.save(&saved.version(), config).await.unwrap();
+    assert_eq!(config.servers.len(), 1);
+    assert_eq!(config.servers[0].id, "editable");
     assert!(owner.is_stdio("editable"));
     assert_eq!(owner.http_transport("editable").unwrap(), None);
     assert_eq!(owner.saved().await.unwrap(), (version, config));
@@ -281,7 +279,7 @@ async fn check_bulk_refresh(owner: &rsi_mcp::McpOwner, healthy: &HttpFixture) {
         server.id = id.into();
         input.servers.push(server);
     }
-    let version = owner.save(&version, &input).await.unwrap();
+    let (version, _) = owner.save(&version, input).await.unwrap();
     let stop = CancellationToken::new();
     owner
         .refresh(
@@ -354,6 +352,18 @@ async fn check_remote_rejection_and_abandonment(
     };
     owner.set_remote_stdio(remote("remote-good")).await.unwrap();
     check_superseded_credentials(owner);
+    let (version, original) = owner.saved().await.unwrap();
+    for id in ["private-local", "remote-good"] {
+        let conflict = serde_json::from_value(json!({"servers":[{
+            "id":id,"transport":{"kind":"streamable_http","url":"https://example.invalid"}
+        }]}))
+        .unwrap();
+        assert!(matches!(
+            owner.save(&version, conflict).await,
+            Err(rsi_settings_protocol::SettingsError::InvalidInput(_))
+        ));
+    }
+    assert_eq!(owner.saved().await.unwrap(), (version, original));
     assert!(!owner.settings_pending());
     check_unchanged_remote_keeps_seed(owner, remote("remote-good"));
     assert_eq!(

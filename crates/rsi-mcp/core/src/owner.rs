@@ -153,15 +153,16 @@ impl McpOwner {
             .map_err(|_| SettingsError::Corrupt("Invalid managed MCP configuration".into()))?;
         Ok((current.version(), config))
     }
-    /// Commits authorized inputs. The caller separately applies the returned version.
+    /// Commits authorized managed inputs and returns them with the new Settings
+    /// version. The caller applies the committed version separately.
     ///
     /// # Panics
     /// Panics if an earlier panic poisoned the SSH configuration lock.
     pub async fn save(
         &self,
         expected: &SettingsVersion,
-        config: &McpConfig,
-    ) -> Result<SettingsVersion, SettingsError> {
+        mut config: McpConfig,
+    ) -> Result<(SettingsVersion, McpConfig), SettingsError> {
         let _permit = self
             .refresh
             .acquire()
@@ -170,24 +171,19 @@ impl McpOwner {
         if self.settings.get()?.scope_id != expected.scope_id {
             return Err(SettingsError::StaleRegistration(SETTINGS_NAMESPACE.into()));
         }
-        let value = serde_json::to_value(config)
-            .map_err(|_| SettingsError::InvalidInput("Invalid managed MCP configuration".into()))?;
-        {
-            let remote = self.remote.lock().expect("MCP SSH configuration");
-            if !remote.is_empty() || !self.stdio.is_empty() {
-                self.merged(&value, &remote)
-                    .map_err(|_| {
-                        SettingsError::InvalidInput("Invalid managed MCP configuration".into())
-                    })?
-                    .validate()
-                    .map_err(SettingsError::InvalidInput)?;
-            }
+        let managed_count = config.servers.len();
+        self.append_fixed(
+            &mut config,
+            &self.remote.lock().expect("MCP SSH configuration"),
+        );
+        if config.servers.len() != managed_count {
+            config.validate().map_err(SettingsError::InvalidInput)?;
+            config.servers.truncate(managed_count);
         }
-        Ok(self
-            .settings
-            .replace(expected.revision, value)
-            .await?
-            .version())
+        let value = serde_json::to_value(&config)
+            .map_err(|_| SettingsError::InvalidInput("Invalid managed MCP configuration".into()))?;
+        let saved = self.settings.replace(expected.revision, value).await?;
+        Ok((saved.version(), config))
     }
     /// Superseded secrets eligible for deletion after a committed edit.
     ///
@@ -278,11 +274,15 @@ impl McpOwner {
         remote: &[SshServer],
     ) -> std::result::Result<McpConfig, McpError> {
         let mut config = managed(settings)?;
+        self.append_fixed(&mut config, remote);
+        Ok(config)
+    }
+    fn append_fixed(&self, config: &mut McpConfig, remote: &[SshServer]) {
+        config.servers.reserve(self.stdio.len() + remote.len());
         config.servers.extend_from_slice(&self.stdio);
         config
             .servers
             .extend(remote.iter().cloned().map(ServerConfig::from));
-        Ok(config)
     }
     /// Preflights the complete configuration before its product owner commits a document.
     pub fn validate_remote_stdio(&self, config: &[SshServer]) -> std::result::Result<(), McpError> {

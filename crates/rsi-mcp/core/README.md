@@ -129,6 +129,8 @@ entries and shares the Runtime's original configuration with activation.
 The [configuration API](../../rsi/configuration-api/README.md#connector-management)
 supplies the caller tier and staged owner-local credential references. A write
 checks the exact registration and revision and validates the merged catalog.
+The owner uses the typed edit for this check. Only the managed entries
+reach Settings and return to the caller with the committed revision.
 The owner determines which superseded slots can be released across all three
 configuration sources without reading secret values.
 The owner applies the committed snapshot under the same admission used by

@@ -244,8 +244,8 @@ async fn discard(admin: &dyn CredentialsAdmin, staged: &[CredentialRef]) -> Resu
 async fn publish(
     admin: &dyn CredentialsAdmin,
     staged: Stage,
-    commit: impl Future<Output = std::result::Result<SettingsVersion, SettingsError>>,
-) -> Result<SettingsVersion> {
+    commit: impl Future<Output = std::result::Result<(SettingsVersion, McpConfig), SettingsError>>,
+) -> Result<(SettingsVersion, McpConfig)> {
     let mut stored = Vec::with_capacity(staged.len());
     for (reference, secret) in staged {
         if let Err(error) = admin.set(&reference, secret).await {
@@ -264,7 +264,7 @@ async fn publish(
         stored.push(reference);
     }
     match commit.await {
-        Ok(version) => Ok(version),
+        Ok(saved) => Ok(saved),
         // The visible settings may refer to the new keys. Never delete or replay an uncertain publication.
         Err(SettingsError::OutcomeUnknown(_)) => Err(ApiError::OutcomeUnknown),
         Err(error) => {
@@ -295,7 +295,7 @@ async fn save(
         staged,
         previous,
     } = edit(&mut config, request.change, can_manage_stdio)?;
-    let version = publish(admin, staged, owner.save(&version, &config)).await?;
+    let (version, config) = publish(admin, staged, owner.save(&version, config)).await?;
     let credentials_retained = if let Some(previous) = previous {
         let retired = owner.retired_credentials(&previous, &config);
         discard(admin, &retired).await.is_err()
