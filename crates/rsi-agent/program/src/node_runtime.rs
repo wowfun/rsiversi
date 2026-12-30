@@ -28,9 +28,9 @@ impl ProgramRuntimeSource {
     /// Rejects invalid direct configuration or `shared_node_runtime: false`.
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Auto => Ok(()),
             Self::Direct(configuration) => configuration.validate(),
-            Self::Shared {
+            Self::Auto
+            | Self::Shared {
                 shared_node_runtime: true,
             } => Ok(()),
             Self::Shared {
