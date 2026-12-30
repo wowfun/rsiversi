@@ -54,8 +54,10 @@ libc.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 rustix = { workspace = true, features = ["net", "process", "fs"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 
 [target.'cfg(windows)'.dependencies]
 rsi-api-local-transport = { path = "../../rsi-api/local-transport" }

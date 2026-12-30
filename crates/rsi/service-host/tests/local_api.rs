@@ -129,7 +129,7 @@ async fn connect(runtime: &Runtime, paths: &ServiceHostPaths) -> UdsClient {
             #[cfg(windows)]
             process_id: std::process::id(),
             #[cfg(windows)]
-            process_start_token: rsi_process_native::current_process_start_token().unwrap(),
+            process_start_token: rsi_service_lifecycle::current_process_start_token().unwrap(),
         },
     )
     .await
@@ -148,7 +148,7 @@ async fn connect_stream(paths: &ServiceHostPaths) -> rsi_api_local_transport::Lo
     rsi_api_local_transport::connect(
         &name,
         std::process::id(),
-        &rsi_process_native::current_process_start_token().unwrap(),
+        &rsi_service_lifecycle::current_process_start_token().unwrap(),
     )
     .await
     .unwrap()
