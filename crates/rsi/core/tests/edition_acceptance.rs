@@ -7,7 +7,7 @@ use rsi::{
     ApplicationCatalogMetadata, BuildEdition, COMPILED_CAPABILITIES, ENHANCEMENTS,
     PresetVisibility, StandardComposition, product_protocols, shipped_presets,
 };
-#[cfg(not(feature = "full"))]
+#[cfg(any(target_os = "linux", not(feature = "full")))]
 use rsi::{HostProfileDocument, HostProfileId, ProfileSource};
 use rsi_host::HostPaths;
 use std::collections::{BTreeMap, BTreeSet};
