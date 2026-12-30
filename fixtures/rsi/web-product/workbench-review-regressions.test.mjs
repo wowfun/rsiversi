@@ -24846,8 +24846,10 @@ async function checkModelExtensions(context, origin, locale) {
     await page.keyboard.press('ArrowDown');
     assert(await choose.evaluate(el => el === document.activeElement));
     await choose.click();
-    const names = menu.locator('.rsi-model-candidate-title > span:first-child');
+    const names = menu.locator('.rsi-model-candidate-title');
     assert.deepEqual(await names.allTextContents(), ['chat:v1','★ chat:v1']);
+    assert.equal(await names.evaluateAll(items => new Set(items.map(el => el.offsetWidth)).size),1,
+      "selection keeps the same width for both contributed labels");
     assert.deepEqual(await renderedOptions(), [true,true]);
     await page.keyboard.press('Escape');
     assert.deepEqual(await renderedOptions(), [false,false], "returning to the root retires option labels");
@@ -27438,7 +27440,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await trigger.click();
     const selected = editor.getByRole("option",{selected:true});
     assert.equal(await selected.textContent(),"Release reasoning");
-    assert(await selected.locator(".rsi-model-check svg").isVisible());
+    assert(await selected.locator('[data-icon="check"]').isVisible());
     const search = editor.getByRole("combobox");
     assert(await search.isVisible());
     await (compact ? selected : search).and(editor.locator(":focus")).waitFor();

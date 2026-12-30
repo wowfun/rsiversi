@@ -6000,6 +6000,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 .rsi-model-cell,
 .rsi-model-option,
+.rsi-model-candidate,
 .rsi-model-configure,
 .rsi-model-plugin-options button {
   box-sizing: border-box;
@@ -6027,6 +6028,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 .rsi-model-cell:is(:hover, :focus-visible),
 .rsi-model-option:is(:hover, :focus-visible),
+.rsi-model-candidate:is(:hover, :focus-visible, [data-highlighted="true"]),
 .rsi-model-configure:is(:hover, :focus-visible),
 .rsi-model-plugin-options button:is(:hover, :focus-visible) {
   background: var(--rsi-hover-bg);
@@ -6038,6 +6040,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   cursor: default;
 }
 .rsi-model-cell-label,
+.rsi-model-candidate-title,
 .rsi-model-option-label {
   min-width: 0;
   overflow: hidden;
@@ -6045,7 +6048,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   white-space: nowrap;
 }
 .rsi-model-cell-label { flex: none; }
-.rsi-model-option-label { flex: 1; }
 .rsi-model-cell-value {
   flex: 1;
   min-width: 0;
@@ -6061,15 +6063,17 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   height: 12px;
   color: var(--rsi-text-muted);
 }
-.rsi-model-check {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
-  color: var(--rsi-text);
+.rsi-model-option,
+.rsi-model-candidate {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px;
 }
-.rsi-model-check svg {
+.rsi-model-candidate {
+  gap: 8px;
+  line-height: 18px;
+}
+.rsi-model-option > .rsi-icon,
+.rsi-model-candidate > .rsi-icon {
   width: 14px;
   height: 14px;
 }
@@ -15477,47 +15481,9 @@ button.rsi-history-notice { cursor: pointer; }
   overflow-x: hidden;
   overflow-y: auto;
 }
-.rsi-model-candidate {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-height: 34px;
-  gap: 3px;
-  width: 100%;
-  padding: 5px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--rsi-text);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 18px;
-  text-align: start;
-  cursor: pointer;
-  outline: none;
-}
 @media (pointer: coarse) {
   .rsi-model-menu :is(.rsi-model-search, button) { min-width: 44px; min-height: 44px; }
   .rsi-model-menu .rsi-model-search-clear { min-width: 32px; min-height: 32px; }
-}
-.rsi-model-candidate:is(:hover, :focus-visible, [data-highlighted="true"]) {
-  background: var(--rsi-hover-bg);
-}
-.rsi-model-candidate-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-.rsi-model-candidate-title > span:first-child {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .rsi-model-candidates [role="group"] { flex: none; }
 .rsi-model-candidate-provider {

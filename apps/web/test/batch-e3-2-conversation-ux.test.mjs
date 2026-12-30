@@ -2700,7 +2700,9 @@ test("selection, search and label updates keep matching options and one selected
   show(0);
   const rows = () => picker.listbox.querySelectorAll(".rsi-model-candidate");
   const [first, second] = rows();
-  assert(first.querySelector(".rsi-model-check").firstChild);
+  const checked = () => rows().filter(row => row.querySelector('[data-icon="check"]'));
+  assert.deepEqual(checked(), [first]);
+  assert.equal(second.querySelectorAll("span").length, 1, "an unchecked option only needs its label");
   show(1);
   picker.searchInput.value = "lab";
   picker.searchInput.dispatchEvent({type:"input"});
@@ -2711,8 +2713,8 @@ test("selection, search and label updates keep matching options and one selected
   names = {"lab / x":"Fast model"};
   show(1);
   assert.equal(first.title, "Fast model");
-  assert(!first.querySelector(".rsi-model-check").firstChild);
-  assert.equal(second.querySelector(".rsi-model-check").childElementCount, 1);
+  assert.deepEqual(checked(), [second]);
+  assert.equal(first.childElementCount, 1);
   assert.equal(rows()[0], first);
   assert.equal(rows()[1], second);
   picker.dispose();

@@ -594,7 +594,7 @@ and enforce the complete client composition contract:
   actions without remounting peers. Removing the focused action returns
   focus to the workspace button while the row remains visible.
 - The model menu appends `conversation.input.model.options` to the shared
-  catalog, scope and teamwork controls for a Session. An option can call
+  catalog, effort and teamwork controls for a Session. An option can call
   `openPane({key, title})` to present `conversation.input.model.pane` for
   that key. Set `data-model-menu-pane` on its button for focus return.
   Both receive `dismiss` and `reportFailure(message)`. `locked` follows

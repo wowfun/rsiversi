@@ -869,8 +869,7 @@ composer share the extra space so the card keeps its height and the empty
 conversation stays centered. The docked editor can collapse to one line.
 On narrow touchscreens the attachment and send controls keep the same
 32 pixel circles inside 44 pixel touch targets before and after the first
-message. The model button opens the model, reasoning effort and
-scope controls together. It shows the selected model and, when known, its
+message. The model button shows the selected model and, when known, its
 reasoning effort. Only show the effort when both labels fit on one line. In a
 narrow composer the permission control uses its mode-specific icon. The
 model control keeps its name when the remaining space can show useful text
@@ -3430,23 +3429,24 @@ Build the menu controls on first open. Only the visible model list
 groups the catalog and owns option rows. Returning to the root keeps
 the search and keyboard position for a return to the list. Reopening
 the list uses the current catalog. Closing the menu clears the search.
-Selecting a model or effort in the
-composer updates the active Session and, when settings writes are permitted,
-synchronizes that choice as the default for new conversations. In a contributed
+Choosing a model or effort in the composer updates the active Session.
+When settings writes are permitted, the same choice becomes the default
+for new conversations. In a contributed
 detail pane, Escape or Shift+Tab returns to the invoking option and preserves
 the search. A second Escape closes the menu. Switching composers closes the
 menu. Retired choices cannot change a model. In search, the current matching
-deployment and model start highlighted. Otherwise the first match does. Arrow
-navigation stays
-with that exact pair across catalog updates. If it leaves the results the
+deployment and model start highlighted. Otherwise the first match does.
+Arrow navigation stays with that exact pair across catalog updates. If it leaves the results the
 highlight returns to the current selection or the first match. Keep the
-active option in view. Enter in model
-search selects the highlighted route or does nothing with no match. It
+active option in view. Enter in model search selects the highlighted route
+or does nothing with no match. It
 never sends the draft. IME composition keeps its own confirmation keys.
-Model choices are at least 34 CSS pixels high. The choice list scrolls
-independently. When the menu fits above the trigger, its effort and scope
-settings remain fully visible without scrolling the surrounding menu.
-The picker reuses visible options while changing effort, scope or selection.
+Model choices are at least 34 CSS pixels high. Only the selected choice
+shows a checkmark. Reserve the same space beside each model or effort
+label so selection leaves text alignment and truncation stable.
+The choice list scrolls independently. When the menu fits above the
+trigger, keep the root controls fully visible. The picker reuses visible
+options when the selection changes.
 Filtering the current catalog uses no Host requests. On touchscreens the
 list opens with the active option focused so search summons the keyboard
 only on request. The search field uses at least 16 px type, and both the

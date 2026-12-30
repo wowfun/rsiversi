@@ -121,7 +121,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
 
   function labelOption(index: number, entry: ModelRefWire, selected: boolean) {
     const button = buttons[index]!;
-    const name = button.querySelector<HTMLElement>(".rsi-model-candidate-title > span")!;
+    const name = button.firstElementChild as HTMLElement;
     labels![index] = mountModelLabel(options.labels!.handle, name, entry, "option", selected, button.title);
   }
 
@@ -167,15 +167,10 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     btn.dataset.model = entry.model;
     btn.title = label;
 
-    const topRow = doc.createElement("span");
-    topRow.className = "rsi-model-candidate-title";
     const name = doc.createElement("span");
+    name.className = "rsi-model-candidate-title";
     name.textContent = label;
-    const check = doc.createElement("span");
-    check.className = "rsi-model-check";
-    check.setAttribute("aria-hidden", "true");
-    topRow.append(name, check);
-    btn.append(topRow);
+    btn.append(name);
     btn.onclick = () => {
       if (buttons[index] === btn) choose(entry);
     };
@@ -258,10 +253,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       const labelChanged = !fresh && btn.title !== entryLabel;
       if (labelChanged) {
         btn.title = entryLabel;
-        if (!labels) {
-          const nameSpan = btn.querySelector<HTMLElement>(".rsi-model-candidate-title > span");
-          if (nameSpan) nameSpan.textContent = entryLabel;
-        }
+        if (!labels) btn.firstElementChild!.textContent = entryLabel;
       }
       const selectionChanged = fresh || btn.getAttribute("aria-selected") !== String(active);
       if (labels && (selectionChanged || labelChanged)) {
@@ -270,8 +262,8 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       }
       if (selectionChanged) {
         btn.setAttribute("aria-selected", String(active));
-        if (active) btn.querySelector(".rsi-model-check")!.append(icon(doc, "check"));
-        else if (!fresh) btn.querySelector(".rsi-model-check")!.replaceChildren();
+        if (active) btn.append(icon(doc, "check"));
+        else if (!fresh) btn.lastElementChild!.remove();
       }
     });
     if (cursor === undefined) navigated = undefined;
@@ -650,11 +642,8 @@ export function createModelMenu(opts: ModelMenuOptions) {
       const label = doc.createElement("span");
       label.className = "rsi-model-option-label";
       label.textContent = level ?? t("composer.effort.default");
-      const check = doc.createElement("span");
-      check.className = "rsi-model-check";
-      check.setAttribute("aria-hidden", "true");
-      if (checked) check.append(icon(doc, "check"));
-      choice.append(label, check);
+      choice.append(label);
+      if (checked) choice.append(icon(doc, "check"));
       choice.onclick = () => {
         if (!choice.isConnected) return;
         closeMenu(true, true);
