@@ -1,8 +1,7 @@
 use super::{Cleanup, ConfigValue, PreparedState};
 use crate::runtime::LocalBindings;
-use crate::{Capability, Context, LocalContract, MetaError, Result, ServiceKey};
+use crate::{Capability, Context, LocalContract, MetaError, Result};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -11,7 +10,7 @@ use std::sync::Arc;
 pub struct ActivationPlan {
     context: Context,
     config: Arc<ConfigValue>,
-    inject: BTreeMap<ServiceKey, Capability>,
+    inject: Vec<Capability>,
     local_inject: LocalBindings,
     state: Option<PreparedState>,
 }
@@ -22,7 +21,10 @@ impl fmt::Debug for ActivationPlan {
             .debug_struct("ActivationPlan")
             .field("owner", &self.context.owner())
             .field("lineage_call_id", &self.lineage_call_id())
-            .field("inject", &self.inject.keys().collect::<Vec<_>>())
+            .field(
+                "inject",
+                &self.inject.iter().map(Capability::key).collect::<Vec<_>>(),
+            )
             .field("local_inject", &self.local_inject)
             .field("state", &self.state.as_ref().map(|_| "<redacted>"))
             .finish_non_exhaustive()
@@ -33,7 +35,7 @@ impl ActivationPlan {
     pub(crate) fn new(
         context: Context,
         config: Arc<ConfigValue>,
-        inject: BTreeMap<ServiceKey, Capability>,
+        inject: Vec<Capability>,
         local_inject: LocalBindings,
         state: Option<PreparedState>,
     ) -> Self {
@@ -67,7 +69,12 @@ impl ActivationPlan {
 
     /// Returns one exact injected service capability.
     pub fn inject(&self, key: impl AsRef<str>) -> Option<&Capability> {
-        self.inject.get(key.as_ref())
+        let key = key.as_ref();
+        let index = self
+            .inject
+            .binary_search_by(|entry| entry.key().as_str().cmp(key))
+            .ok()?;
+        Some(&self.inject[index])
     }
 
     /// Clones the exact safe-Rust Local object selected for this activation.

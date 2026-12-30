@@ -226,7 +226,7 @@ type LocalSupplies = smallvec::SmallVec<[Arc<LocalBinding>; 1]>;
 
 struct GenerationData {
     attempt_id: u64,
-    bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
+    bindings: Arc<[Arc<ProviderBinding>]>,
     local_bindings: LocalBindings,
     activation_cancellation: CancellationToken,
     retirement: Option<CancellationToken>,

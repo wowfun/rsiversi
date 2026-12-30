@@ -97,6 +97,25 @@ impl CapabilityEntry {
 }
 
 impl Runtime {
+    pub(super) fn inject_capabilities(
+        &self,
+        context: &Context,
+        owner: Owner,
+        issuer: &Arc<AdmissionLease>,
+        bindings: &[Arc<ProviderBinding>],
+    ) -> Result<Vec<Capability>> {
+        let mut inject = Vec::with_capacity(bindings.len());
+        for binding in bindings {
+            inject.push(self.mint_capability(
+                context,
+                owner,
+                Arc::clone(issuer),
+                Arc::clone(binding),
+            )?);
+        }
+        Ok(inject)
+    }
+
     pub(super) fn mint_capability(
         &self,
         context: &Context,

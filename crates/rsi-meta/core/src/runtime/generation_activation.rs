@@ -10,9 +10,19 @@ pub(super) struct Loading {
     config: Arc<RetainedConfig>,
     prepared_state: Option<crate::plugin::PreparedState>,
     issuer: Arc<AdmissionLease>,
-    bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
+    bindings: Arc<[Arc<ProviderBinding>]>,
     local_bindings: LocalBindings,
     transaction: EffectTxn,
+}
+
+impl GenerationData {
+    pub(super) fn injected(&self, key: &str) -> Option<&Arc<ProviderBinding>> {
+        let index = self
+            .bindings
+            .binary_search_by(|entry| entry.key.as_str().cmp(key))
+            .ok()?;
+        Some(&self.bindings[index])
+    }
 }
 
 impl Runtime {
@@ -22,7 +32,7 @@ impl Runtime {
         fiber: &Arc<Fiber>,
         state: MutexGuard<'_, RuntimeState>,
         mut data: MutexGuard<'_, FiberData>,
-        bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
+        bindings: Arc<[Arc<ProviderBinding>]>,
         local_bindings: LocalBindings,
     ) -> Result<Loading> {
         let owner = Owner {
@@ -67,7 +77,7 @@ impl Runtime {
             .as_ref()
             .expect("registered Fiber retains its factory")
             .clone();
-        let bindings = active.bindings.clone();
+        let bindings = Arc::clone(&active.bindings);
         let local_bindings = active.local_bindings.clone();
         data.generation = owner.generation;
         data.state = FiberState::Loading;
@@ -132,13 +142,7 @@ impl Runtime {
         let mut context = fiber.context(generation);
         context.install_activation_lineage(fiber.id, activation_lineage);
         context.setup_effect = Some(activation_transaction.setup_record());
-        let inject = bindings
-            .into_iter()
-            .map(|(key, binding)| {
-                self.mint_capability(&context, owner, Arc::clone(&issuer), binding)
-                    .map(|capability| (key, capability))
-            })
-            .collect::<Result<BTreeMap<_, _>>>();
+        let inject = self.inject_capabilities(&context, owner, &issuer, &bindings);
         // Plugin code may synchronously await another scheduler-backed
         // operation through a service or a spawned task. It owns no registry
         // mutation while awaiting, so transfer the slot until its result is
@@ -282,11 +286,11 @@ impl Runtime {
     pub(super) fn bindings_remain_active(
         state: &RuntimeState,
         fiber: &Fiber,
-        bindings: &BTreeMap<ServiceKey, Arc<ProviderBinding>>,
+        bindings: &[Arc<ProviderBinding>],
         local_bindings: &LocalBindings,
     ) -> bool {
-        let portable = bindings.iter().all(|(key, binding)| {
-            let slot = fiber.base_context.service_slot(key);
+        let portable = bindings.iter().all(|binding| {
+            let slot = fiber.base_context.service_slot(&binding.key);
             state.providers.get(&slot).is_some_and(|entry| {
                 entry.visibility == SupplyVisibility::Active && Arc::ptr_eq(&entry.binding, binding)
             })

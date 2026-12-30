@@ -134,7 +134,7 @@ mod tests {
         let plan = ActivationPlan::new(
             context,
             Arc::new(ConfigValue::Null),
-            BTreeMap::new(),
+            Vec::new(),
             LocalBindings::default(),
             Some(crate::plugin::PreparedState::new_for_test(CountState(
                 Arc::clone(&drops),

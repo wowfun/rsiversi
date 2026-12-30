@@ -132,7 +132,6 @@ mod tests {
     use crate::{CallId, FiberId, MetaError, Runtime};
     use std::any::type_name;
     use std::cell::Cell;
-    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     struct RecursivePanicPayload;
@@ -164,7 +163,7 @@ mod tests {
         let mut plan = ActivationPlan::new(
             context,
             Arc::new(Value::Null),
-            BTreeMap::new(),
+            Vec::new(),
             crate::runtime::LocalBindings::default(),
             Some(state),
         );

@@ -20,14 +20,14 @@ impl PendingReportBuilder {
     }
 
     // Registration lends the declaration key. The worker has already built
-    // an owned lookup key, reusable in either its binding or a retained reason.
-    pub(super) fn portable<'a, K: Into<ServiceKey>>(
+    // an owned lookup key, reusable in a retained reason.
+    pub(super) fn portable<'a>(
         &mut self,
         requirement: &Requirement,
         isolation: IsolationId,
         supply: Option<&'a SupplyEntry<ProviderBinding>>,
-        key: K,
-    ) -> Option<(K, &'a Arc<ProviderBinding>)> {
+        key: impl Into<ServiceKey>,
+    ) -> Option<&'a Arc<ProviderBinding>> {
         let key_bytes = requirement.key.as_str().len();
         let Some(entry) = supply.filter(|entry| entry.visibility == SupplyVisibility::Active)
         else {
@@ -51,7 +51,7 @@ impl PendingReportBuilder {
             });
             return None;
         }
-        Some((key, binding))
+        Some(binding)
     }
 
     pub(super) fn local<'a>(

@@ -220,6 +220,65 @@ impl PluginFactory for ShadowingConsumer {
     }
 }
 
+#[derive(Debug)]
+struct OrderedServices(bool);
+
+const ORDERED_KEYS: [&str; 5] = ["z", "aba", "ab", "a", "za"];
+
+#[async_trait]
+impl PluginFactory for OrderedServices {
+    fn prepare(&self, _: &ConfigValue) -> Result<PreparedActivation> {
+        let mut prepared = PreparedActivation::unchanged();
+        if self.0 {
+            for key in ORDERED_KEYS.into_iter().rev() {
+                prepared = prepared.requiring(Requirement::new(key, key, V1));
+            }
+        }
+        Ok(prepared)
+    }
+    async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+        for key in ORDERED_KEYS {
+            if self.0 {
+                let injected = plan.inject(key).unwrap();
+                assert_eq!(injected.contract().0.as_str(), key);
+                assert_eq!(plan.context().service(key)?.contract(), injected.contract());
+            } else {
+                let _supply = plan.context().provide(key, key, V1, Arc::new(Echo))?;
+            }
+        }
+        assert!(plan.inject("abx").is_none());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn injected_portable_services_match_by_exact_name_and_inspect_in_requirement_order() {
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    let provider = root
+        .apply(resolved(Arc::new(OrderedServices(false))), Value::Null)
+        .await
+        .unwrap();
+    let consumer = root
+        .apply(resolved(Arc::new(OrderedServices(true))), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(consumer.snapshot().state, FiberState::Active);
+    let view = runtime
+        .inspect(rsi_meta::InspectionRequest::default())
+        .unwrap();
+    let dependencies = &view.fibers[1].dependencies.items;
+    assert_eq!(dependencies.len(), ORDERED_KEYS.len());
+    for (index, dependency) in dependencies.iter().rev().enumerate() {
+        let binding = dependency.provider.as_ref().unwrap();
+        assert_eq!(binding.owner.fiber, provider.id());
+        assert_eq!(binding.supply_token, 1 + index as u64);
+    }
+    assert!(provider.dispose().await.is_clean());
+    assert!(matches!(consumer.snapshot().state, FiberState::Pending(_)));
+    assert!(runtime.shutdown().await.is_clean());
+}
+
 #[tokio::test]
 async fn selected_self_supply_does_not_redirect_an_injected_binding() {
     let runtime = Runtime::default();

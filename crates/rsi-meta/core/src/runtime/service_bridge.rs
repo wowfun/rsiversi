@@ -24,7 +24,7 @@ impl Runtime {
                 active.services.get(&context.scope.service_slot(key))
             };
             let binding = own
-                .or_else(|| active.bindings.get(key))
+                .or_else(|| active.injected(key))
                 .ok_or_else(unavailable)?;
             (Arc::clone(binding), Arc::clone(&active.lease))
         };

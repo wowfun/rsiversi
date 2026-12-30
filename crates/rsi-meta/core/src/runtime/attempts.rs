@@ -159,17 +159,17 @@ impl Runtime {
             return Reconcile::Prepare { replacing: false };
         }
         let mut pending = PendingReportBuilder::new(&self.inner.limits.payloads);
-        let mut bindings = BTreeMap::new();
-        for requirement in &attempt.requirements {
-            let slot = fiber.base_context.service_slot(&requirement.key);
-            let supply = state.providers.get(&slot);
-            if let Some((key, binding)) =
-                pending.portable(requirement, slot.isolation, supply, slot.key)
-            {
-                bindings.insert(key, Arc::clone(binding));
+        let (bindings, local_bindings) = {
+            let mut bindings = smallvec::SmallVec::<[&Arc<ProviderBinding>; 4]>::new();
+            for requirement in &attempt.requirements {
+                let slot = fiber.base_context.service_slot(&requirement.key);
+                let supply = state.providers.get(&slot);
+                if let Some(binding) =
+                    pending.portable(requirement, slot.isolation, supply, slot.key)
+                {
+                    bindings.push(binding);
+                }
             }
-        }
-        let local_bindings = {
             let mut selected = smallvec::SmallVec::<[&Arc<LocalBinding>; 4]>::new();
             for requirement in &attempt.local_requirements {
                 let slot = fiber.base_context.local_slot(requirement.contract);
@@ -186,7 +186,13 @@ impl Runtime {
                 fiber.set_state_locked(&mut data, FiberState::Pending(report));
                 return Reconcile::Done;
             }
-            LocalBindings::selected(&mut selected)
+            bindings.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+            let bindings = if bindings.is_empty() {
+                Arc::default()
+            } else {
+                bindings.into_iter().cloned().collect()
+            };
+            (bindings, LocalBindings::selected(&mut selected))
         };
         Reconcile::Activate(self.install_loading(fiber, state, data, bindings, local_bindings))
     }

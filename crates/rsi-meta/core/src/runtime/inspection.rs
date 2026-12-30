@@ -408,7 +408,7 @@ fn dependencies(
                     .service_isolation(requirement.key.as_str()),
             },
             provider: active
-                .and_then(|active| active.bindings.get(&requirement.key))
+                .and_then(|active| active.injected(requirement.key.as_str()))
                 .map(|binding| InspectedProvider {
                     owner: InspectedOwner {
                         fiber: binding.provider,
