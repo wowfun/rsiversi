@@ -717,20 +717,90 @@ async fn reference_audit_is_shared_across_gc_and_strict_appends_but_not_untracke
     ));
     assert_eq!(store.inner.reference_audits.load(Ordering::Relaxed), 2);
 }
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn retiring_index_pages_deletes_one_admitted_prefix_and_resumes_before_the_header() {
+    static DELETES: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement
+                .sql()
+                .starts_with("DELETE FROM session_index_pages")
+        {
+            DELETES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "page-prefix", 1).await;
+    let operation = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    // These rows exercise page retirement after all canonical bodies.
+    store
+        .with_writer(|db| {
+            db.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<519)
+             INSERT INTO session_index_pages SELECT 'page-prefix',i,zeroblob(3) FROM n",
+            )
+            .unwrap();
+            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count))
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let first = store.purge_batch(operation.as_str()).await.unwrap();
+    assert!(!first.complete);
+    assert_eq!(first.deleted_records, 512);
+    let (remaining, header_bytes) = store
+        .with_reader(|db| {
+            db.query_row(
+                "SELECT count(*),octet_length(s.header_json)
+             FROM sessions s JOIN session_index_pages p USING(session_id)
+             WHERE session_id='page-prefix'",
+                [],
+                |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)),
+            )
+            .map_err(sql_error)
+        })
+        .await
+        .unwrap();
+    assert_eq!(remaining, 11);
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    let last = store.purge_batch(operation.as_str()).await.unwrap();
+    assert!(last.complete);
+    assert_eq!(
+        last.deleted_records - first.deleted_records,
+        u64::from(remaining) + 1
+    );
+    assert_eq!(
+        last.deleted_payload_bytes - first.deleted_payload_bytes,
+        u64::from(3 * remaining + header_bytes)
+    );
+    assert_eq!(DELETES.load(Ordering::Relaxed), 1);
+}
+
 #[test]
 fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
     let connection = slot.connection.as_mut().unwrap();
-    for (kind, multi, alias, expected) in [
-        ("dh:", true, "r", "USING PRIMARY KEY"),
-        ("pm:", true, "r", "USING PRIMARY KEY"),
-        ("ot:", true, "r", "USING PRIMARY KEY"),
-        ("aa:", false, "r", "USING PRIMARY KEY"),
-        ("session_index_pages", true, "p", "USING PRIMARY KEY"),
-    ] {
-        let sql = crate::maintenance::secondary_deletion_sql(kind, multi);
+    let plans = [
+        ("dh:", true),
+        ("pm:", true),
+        ("ot:", true),
+        ("aa:", false),
+        ("an:", false),
+    ]
+    .into_iter()
+    .map(|(kind, multi)| (crate::maintenance::secondary_deletion_sql(kind, multi), "r"))
+    .chain([(
+        crate::maintenance::INDEX_PAGES.to_owned(),
+        "session_index_pages",
+    )]);
+    for (sql, alias) in plans {
         let mut statement = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap();
@@ -741,10 +811,12 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
             .unwrap()
             .join("\n");
         assert!(
-            plan.contains(&format!("SEARCH {alias} {expected}")),
+            plan.contains(&format!("SEARCH {alias} USING PRIMARY KEY")),
             "{plan}"
         );
-        assert!(plan.contains("operation_tombstones"), "{plan}");
+        if alias == "r" {
+            assert!(plan.contains("operation_tombstones"), "{plan}");
+        }
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
     }
 }

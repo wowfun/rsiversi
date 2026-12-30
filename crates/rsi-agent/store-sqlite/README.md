@@ -782,6 +782,9 @@ edge charges before decoding bodies. Only records with outgoing edges
 need an individual comparison. Each required edge must match at its own
 source. Deleting the admitted prefix in the same transaction must remove
 exactly that many rows, so an extra edge at any position aborts the batch.
+Only a Session whose Fact and control records are gone can release its
+index pages. Select that Session's next primary-key prefix and remove the
+admitted pages together, before deleting its Header.
 The last Header delete also checks for any leftover edges from that Session. Corruption in a
 later batch prevents that batch, without undoing earlier completed batches.
 Transactional append rejects new references to tombstoned Sessions. Batches do not

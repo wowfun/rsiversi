@@ -741,19 +741,7 @@ fn delete_edges(
 
 /// Authoritative secondary-table selection query shared between `delete_batch` and query-plan tests.
 pub(super) fn secondary_deletion_sql(kind: &str, multi: bool) -> String {
-    if kind == "session_index_pages" {
-        "SELECT p.session_id, p.page_seq, octet_length(p.page_blob)
-         FROM store_records t
-         JOIN sessions s ON s.session_id = substr(t.record_key, 4)
-         JOIN session_index_pages p ON p.session_id = s.session_id
-         WHERE substr(t.record_key, 1, 3) = 'st:'
-           AND json_extract(t.payload, '$.op') = ?1
-           AND json_extract(t.payload, '$.st') = 'retiring'
-           AND COALESCE(json_extract(t.payload, '$.pf'), 0) = COALESCE(json_extract(s.meta_json, '$.fs'), 0)
-           AND COALESCE(json_extract(t.payload, '$.pc'), 0) = COALESCE(json_extract(s.meta_json, '$.cs'), 0)
-         LIMIT ?2"
-            .into()
-    } else if multi {
+    if multi {
         format!(
             "SELECT r.record_key, '', octet_length(r.record_key) + octet_length(r.payload)
              FROM store_records t
@@ -824,24 +812,23 @@ fn drain_secondary_records(
     Ok(full || *removed == MAXIMUM_BATCH_RECORDS)
 }
 
+pub(super) const INDEX_PAGES: &str = "SELECT page_seq, octet_length(page_blob)
+     FROM session_index_pages WHERE session_id=?1 ORDER BY page_seq LIMIT ?2";
+
 fn drain_index_pages(
     transaction: &Transaction<'_>,
-    operation: &str,
+    session: &str,
     removed: &mut u32,
     bytes: &mut i64,
 ) -> Result<bool> {
-    if *removed >= MAXIMUM_BATCH_RECORDS {
-        return Ok(true);
-    }
-    let select_sql = secondary_deletion_sql("session_index_pages", true);
-    let mut stmt = transaction.prepare(&select_sql).map_err(sql_error)?;
-    let mut rows = stmt
-        .query(params![operation, MAXIMUM_BATCH_RECORDS - *removed])
+    let mut statement = transaction.prepare_cached(INDEX_PAGES).map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![session, MAXIMUM_BATCH_RECORDS - *removed])
         .map_err(sql_error)?;
-    let mut keys = Vec::new();
+    let mut through = None;
     let mut full = false;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let row_len = row.get::<_, i64>(2).map_err(sql_error)?;
+        let row_len = row.get::<_, i64>(1).map_err(sql_error)?;
         if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&row_len) {
             return Err(StoreError::Corrupt(
                 "purge record exceeds stored payload bound".into(),
@@ -851,22 +838,18 @@ fn drain_index_pages(
             full = true;
             break;
         }
-        let sid = bounded_text(row, 0, 256).map_err(sql_error)?;
-        let pseq: i64 = row.get(1).map_err(sql_error)?;
-        let _ = decode_u64("page_seq", pseq)?;
-        keys.push((sid, pseq));
+        let page: i64 = row.get(0).map_err(sql_error)?;
+        decode_u64("page_seq", page)?;
+        through = Some(page);
         *bytes += row_len;
         *removed += 1;
     }
     drop(rows);
-    drop(stmt);
-    if !keys.is_empty() {
-        let mut del = transaction
-            .prepare_cached("DELETE FROM session_index_pages WHERE session_id=?1 AND page_seq=?2")
+    if let Some(last) = through {
+        transaction
+            .prepare_cached("DELETE FROM session_index_pages WHERE session_id=?1 AND page_seq<=?2")
+            .and_then(|mut statement| statement.execute(params![session, last]))
             .map_err(sql_error)?;
-        for (sid, pseq) in keys {
-            del.execute(params![sid, pseq]).map_err(sql_error)?;
-        }
     }
     Ok(full || *removed == MAXIMUM_BATCH_RECORDS)
 }
@@ -892,9 +875,6 @@ fn delete_batch(
         )? {
             return Ok((removed, bytes));
         }
-    }
-    if drain_index_pages(transaction, operation, &mut removed, &mut bytes)? {
-        return Ok((removed, bytes));
     }
 
     let mut full = false;
@@ -1036,79 +1016,59 @@ fn delete_batch(
                 .map_err(sql_error)?;
         }
 
-        if purged_fact == state.durable_seq
-            && purged_control == state.control_seq
-            && removed < MAXIMUM_BATCH_RECORDS
-            && !full
-            && drain_index_pages(transaction, operation, &mut removed, &mut bytes)?
+        if full
+            || removed == MAXIMUM_BATCH_RECORDS
+            || drain_index_pages(transaction, id_str, &mut removed, &mut bytes)?
         {
-            full = true;
+            break;
         }
-
-        if purged_fact == state.durable_seq
-            && purged_control == state.control_seq
-            && removed < MAXIMUM_BATCH_RECORDS
-            && !full
-        {
-            let pages_left: bool = transaction
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM session_index_pages WHERE session_id=?1)",
-                    [id_str],
-                    |row| row.get(0),
-                )
-                .map_err(sql_error)?;
-            if !pages_left {
-                let header = session_log::read_header_json(transaction, &id)?;
-                let header_source = ReferenceSource::Header.key(id_str);
-                let header_bytes = i64::try_from(header.len())
-                    .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-                    .saturating_add(edge_charges(&mut charges, &header_source, &header_source)?(
-                        0,
-                    )?);
-                if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
-                    return Err(StoreError::Corrupt(
-                        "purge header exceeds stored payload bound".into(),
-                    ));
-                }
-                if bytes + header_bytes > MAXIMUM_BATCH_PAYLOAD {
-                    full = true;
-                } else {
-                    let expected =
-                        reference_index::verify_stored_header(transaction, &id, &header)?;
-                    let (src_lower, src_upper) = ref_source_session_bounds(id_str);
-                    let extra: bool = transaction
-                        .query_row(
-                            "SELECT EXISTS(
+        let header = session_log::read_header_json(transaction, &id)?;
+        let header_source = ReferenceSource::Header.key(id_str);
+        let header_bytes = i64::try_from(header.len())
+            .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
+            .saturating_add(edge_charges(&mut charges, &header_source, &header_source)?(
+                0,
+            )?);
+        if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
+            return Err(StoreError::Corrupt(
+                "purge header exceeds stored payload bound".into(),
+            ));
+        }
+        if bytes + header_bytes > MAXIMUM_BATCH_PAYLOAD {
+            break;
+        }
+        let expected = reference_index::verify_stored_header(transaction, &id, &header)?;
+        let (src_lower, src_upper) = ref_source_session_bounds(id_str);
+        let extra: bool = transaction
+            .query_row(
+                "SELECT EXISTS(
                                 SELECT 1 FROM reference_edges
                                 WHERE source_key >= ?1 AND source_key < ?2 AND source_key != ?3
                              )",
-                            params![&src_lower, &src_upper, &header_source],
-                            |row| row.get(0),
-                        )
-                        .map_err(sql_error)?;
-                    if extra {
-                        return Err(StoreError::Corrupt(
-                            "extra retiring reference coverage".into(),
-                        ));
-                    }
-                    delete_edges(transaction, &header_source, &header_source, expected)?;
-                    transaction
-                        .execute("DELETE FROM sessions WHERE session_id=?1", [id_str])
-                        .map_err(sql_error)?;
-                    transaction
-                        .execute(
-                            "INSERT OR IGNORE INTO store_records (record_key, payload)
-                             VALUES (?1, ?2)",
-                            params![fr_key(id_str, 0), operation],
-                        )
-                        .map_err(sql_error)?;
-                    bytes += header_bytes;
-                    removed += 1;
-                }
-            }
+                params![&src_lower, &src_upper, &header_source],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        if extra {
+            return Err(StoreError::Corrupt(
+                "extra retiring reference coverage".into(),
+            ));
         }
+        delete_edges(transaction, &header_source, &header_source, expected)?;
+        transaction
+            .execute("DELETE FROM sessions WHERE session_id=?1", [id_str])
+            .map_err(sql_error)?;
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO store_records (record_key, payload)
+                             VALUES (?1, ?2)",
+                params![fr_key(id_str, 0), operation],
+            )
+            .map_err(sql_error)?;
+        bytes += header_bytes;
+        removed += 1;
 
-        if full || removed == MAXIMUM_BATCH_RECORDS {
+        if removed == MAXIMUM_BATCH_RECORDS {
             break;
         }
     }
