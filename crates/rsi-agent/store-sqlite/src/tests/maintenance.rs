@@ -781,43 +781,120 @@ async fn retiring_index_pages_deletes_one_admitted_prefix_and_resumes_before_the
     assert_eq!(DELETES.load(Ordering::Relaxed), 1);
 }
 
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn purge_selects_all_active_kinds_in_one_bounded_operation_scan() {
+    static SELECTIONS: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement.sql().starts_with("SELECT r.record_key,")
+        {
+            SELECTIONS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "target", 1).await;
+    let sibling = seed(&store, "target2", 1).await;
+    let operation = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    store.begin_purge(sibling).await.unwrap().unwrap();
+    // Isolate key selection. Jobs and inbox entries would block real admission.
+    store
+        .with_writer(|db| {
+            for session in ["target", "target2"] {
+                for key in [
+                    catalog_records::an_key(session),
+                    catalog_records::aa_key(session),
+                    catalog_records::ot_key(session, 1),
+                    catalog_records::pm_key(session, "message"),
+                    catalog_records::dh_key(session, "domain"),
+                ] {
+                    db.execute("INSERT INTO store_records VALUES(?1,'{}')", [key])
+                        .unwrap();
+                }
+            }
+            db.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<509)
+             INSERT INTO store_records SELECT 'dh:target'||char(1)||i,'{}' FROM n",
+            )
+            .unwrap();
+            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count))
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let first = store.purge_batch(operation.as_str()).await.unwrap();
+    assert!(!first.complete);
+    assert_eq!(first.deleted_records, 512);
+    let last = store.purge_batch(operation.as_str()).await.unwrap();
+    assert!(last.complete);
+    assert_eq!(last.deleted_records, 514 + 4);
+    let active: i64 = store
+        .with_reader(|db| {
+            db.query_row(
+                "SELECT COUNT(*) FROM store_records
+                     WHERE substr(record_key,1,3) IN ('aa:','an:','dh:','pm:','ot:')
+                       AND substr(record_key,4,7)='target2'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)
+        })
+        .await
+        .unwrap();
+    assert_eq!(active, 5);
+    assert_eq!(SELECTIONS.load(Ordering::Relaxed), 2);
+}
+
 #[test]
 fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
+    use rusqlite::StatementStatus::RePrepare;
+
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
     let connection = slot.connection.as_mut().unwrap();
-    let plans = [
-        ("dh:", true),
-        ("pm:", true),
-        ("ot:", true),
-        ("aa:", false),
-        ("an:", false),
-    ]
-    .into_iter()
-    .map(|(kind, multi)| (crate::maintenance::secondary_deletion_sql(kind, multi), "r"))
-    .chain([(
-        crate::maintenance::INDEX_PAGES.to_owned(),
-        "session_index_pages",
-    )]);
-    for (sql, alias) in plans {
-        let mut statement = connection
-            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-            .unwrap();
-        let plan = statement
-            .query_map(params!["operation", 512], |row| row.get::<_, String>(3))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
-            .join("\n");
-        assert!(
-            plan.contains(&format!("SEARCH {alias} USING PRIMARY KEY")),
-            "{plan}"
-        );
-        if alias == "r" {
-            assert!(plan.contains("operation_tombstones"), "{plan}");
+    for analyzed in [false, true] {
+        if analyzed {
+            connection.execute_batch("ANALYZE").unwrap();
         }
-        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        let plan = |sql: &str, args: &[&dyn rusqlite::ToSql]| {
+            connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map(args, |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("\n")
+        };
+        let active = plan(&crate::maintenance::ACTIVE_RECORDS, &[&"operation"]);
+        assert!(active.contains("operation_tombstones"), "{active}");
+        assert_eq!(
+            active.matches("SEARCH r USING PRIMARY KEY").count(),
+            5,
+            "{active}"
+        );
+        let pages = plan(crate::maintenance::INDEX_PAGES, &[&"session", &512]);
+        assert!(
+            pages.contains("SEARCH session_index_pages USING PRIMARY KEY"),
+            "{pages}"
+        );
+        for sql in [active, pages] {
+            assert!(!sql.contains("TEMP B-TREE"), "{sql}");
+        }
+        let mut active = connection
+            .prepare(&crate::maintenance::ACTIVE_RECORDS)
+            .unwrap();
+        let mut pages = connection.prepare(crate::maintenance::INDEX_PAGES).unwrap();
+        for id in ["a", "b", "c"] {
+            assert!(!active.exists([id]).unwrap());
+            assert!(!pages.exists(params![id, 512]).unwrap());
+        }
+        assert_eq!(active.get_status(RePrepare), 0);
+        assert_eq!(pages.get_status(RePrepare), 0);
     }
 }
 

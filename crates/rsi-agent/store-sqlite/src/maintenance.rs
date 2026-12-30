@@ -682,14 +682,6 @@ fn mark_operation_tombstones_purged(transaction: &Transaction<'_>, operation: &s
 const MAXIMUM_BATCH_RECORDS: u32 = 512;
 const MAXIMUM_BATCH_PAYLOAD: i64 = 64 * 1024 * 1024 + 256 + 2 * 64;
 
-const ACTIVE_SECONDARY_PREFIXES: &[(&str, bool)] = &[
-    (DH_PREFIX, true),
-    (PM_PREFIX, true),
-    (AA_PREFIX, false),
-    (OT_PREFIX, true),
-    (AN_PREFIX, false),
-];
-
 // Source keys sort in stream order. Only read ahead to the next nonempty
 // source, even when a byte limit stops the batch before its record limit.
 const EDGE_CHARGES: &str =
@@ -739,53 +731,40 @@ fn delete_edges(
     Ok(())
 }
 
-/// Authoritative secondary-table selection query shared between `delete_batch` and query-plan tests.
-pub(super) fn secondary_deletion_sql(kind: &str, multi: bool) -> String {
-    if multi {
-        format!(
-            "SELECT r.record_key, '', octet_length(r.record_key) + octet_length(r.payload)
-             FROM store_records t
-             JOIN store_records r
-               ON r.record_key >= '{kind}' || substr(t.record_key, 4) || char(1)
-              AND r.record_key < '{kind}' || substr(t.record_key, 4) || char(2)
-             WHERE substr(t.record_key, 1, 3) = 'st:'
-               AND json_extract(t.payload, '$.op') = ?1
-               AND json_extract(t.payload, '$.st') = 'retiring'
-             LIMIT ?2"
-        )
-    } else {
-        format!(
-            "SELECT r.record_key, '', octet_length(r.record_key) + octet_length(r.payload)
-             FROM store_records t
-             JOIN store_records r ON r.record_key = '{kind}' || substr(t.record_key, 4)
-             WHERE substr(t.record_key, 1, 3) = 'st:'
-               AND json_extract(t.payload, '$.op') = ?1
-               AND json_extract(t.payload, '$.st') = 'retiring'
-             LIMIT ?2"
-        )
-    }
-}
+// The binding check already authenticated all tombstones in this operation.
+// Keep them on the outside of the five disjoint primary-key probes. The unary
+// plus avoids recompiling the expression-index lookup for every binding.
+pub(super) static ACTIVE_RECORDS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT r.record_key, octet_length(r.record_key) + octet_length(r.payload)
+         FROM store_records t CROSS JOIN store_records r ON
+             (r.record_key >= '{DH_PREFIX}' || substr(t.record_key, 4) || char(1)
+              AND r.record_key < '{DH_PREFIX}' || substr(t.record_key, 4) || char(2))
+          OR (r.record_key >= '{PM_PREFIX}' || substr(t.record_key, 4) || char(1)
+              AND r.record_key < '{PM_PREFIX}' || substr(t.record_key, 4) || char(2))
+          OR (r.record_key >= '{OT_PREFIX}' || substr(t.record_key, 4) || char(1)
+              AND r.record_key < '{OT_PREFIX}' || substr(t.record_key, 4) || char(2))
+          OR r.record_key = '{AA_PREFIX}' || substr(t.record_key, 4)
+          OR r.record_key = '{AN_PREFIX}' || substr(t.record_key, 4)
+         WHERE substr(t.record_key, 1, 3) = 'st:' AND json_extract(t.payload, '$.op') = +?1
+         LIMIT {MAXIMUM_BATCH_RECORDS}"
+    )
+});
 
 fn drain_secondary_records(
     transaction: &Transaction<'_>,
     operation: &str,
-    prefix: &str,
-    multi: bool,
     removed: &mut u32,
     bytes: &mut i64,
 ) -> Result<bool> {
-    if *removed >= MAXIMUM_BATCH_RECORDS {
-        return Ok(true);
-    }
-    let select_sql = secondary_deletion_sql(prefix, multi);
-    let mut stmt = transaction.prepare(&select_sql).map_err(sql_error)?;
-    let mut rows = stmt
-        .query(params![operation, MAXIMUM_BATCH_RECORDS - *removed])
+    let mut stmt = transaction
+        .prepare_cached(&ACTIVE_RECORDS)
         .map_err(sql_error)?;
+    let mut rows = stmt.query([operation]).map_err(sql_error)?;
     let mut keys = Vec::new();
     let mut full = false;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let row_len = row.get::<_, i64>(2).map_err(sql_error)?;
+        let row_len = row.get::<_, i64>(1).map_err(sql_error)?;
         if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&row_len) {
             return Err(StoreError::Corrupt(
                 "purge record exceeds stored payload bound".into(),
@@ -813,7 +792,7 @@ fn drain_secondary_records(
 }
 
 pub(super) const INDEX_PAGES: &str = "SELECT page_seq, octet_length(page_blob)
-     FROM session_index_pages WHERE session_id=?1 ORDER BY page_seq LIMIT ?2";
+     FROM session_index_pages WHERE session_id=?1 ORDER BY page_seq LIMIT +?2";
 
 fn drain_index_pages(
     transaction: &Transaction<'_>,
@@ -864,19 +843,9 @@ fn delete_batch(
     let mut removed = 0_u32;
     let mut bytes = 0_i64;
 
-    for &(prefix, multi) in ACTIVE_SECONDARY_PREFIXES {
-        if drain_secondary_records(
-            transaction,
-            operation,
-            prefix,
-            multi,
-            &mut removed,
-            &mut bytes,
-        )? {
-            return Ok((removed, bytes));
-        }
+    if drain_secondary_records(transaction, operation, &mut removed, &mut bytes)? {
+        return Ok((removed, bytes));
     }
-
     let mut full = false;
     let mut charges = transaction
         .prepare_cached(EDGE_CHARGES)

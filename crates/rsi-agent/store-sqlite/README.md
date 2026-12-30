@@ -777,6 +777,12 @@ contention remains a pre-admission refusal. Domain snapshots carry their canonic
 reference sets; maintenance and reference rebuilding need no executable plugin.
 Subsequent batches authenticate that operation's immutable binding and only the
 canonical records selected for deletion, in the same bounded writer transaction.
+Before releasing any selected Session, the batch visits the operation’s
+tombstones once for active records. Each selected ID supplies three
+primary-key ranges for domain heads, pending messages and open turns,
+and two point lookups for activation and Agent-node state. Both the row
+and byte limits apply across these kinds. The batch collects only admitted
+keys before mutating that table.
 A forward scan of each selected Fact and control range supplies the stored
 edge charges before decoding bodies. Only records with outgoing edges
 need an individual comparison. Each required edge must match at its own
