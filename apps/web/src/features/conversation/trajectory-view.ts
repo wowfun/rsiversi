@@ -389,14 +389,13 @@ export function createTrajectoryView(
     const button = doc.createElement("button");
     button.type = "button";
     button.dataset.trajectory = id;
-    const isActionGlyph = id === "turns" || id === "calls" || id === "subcalls";
-    const actionGlyph = isActionGlyph ? doc.createElement("span") : undefined;
+    const actionGlyph = id === "duration" ? undefined : doc.createElement("span");
     if (actionGlyph) {
       actionGlyph.className = "rsi-trajectory-action-icon";
       actionGlyph.setAttribute("aria-hidden", "true");
       button.append(actionGlyph, t("trajectory." + id));
     } else {
-      button.append(icon(doc, id === "duration" ? "clock" : "keyboard"), t("trajectory." + id));
+      button.append(icon(doc, "clock"), t("trajectory.duration"));
     }
     function reflect(pressed:boolean) {
       if (button.getAttribute("aria-pressed") === String(pressed)) return;
@@ -432,12 +431,28 @@ export function createTrajectoryView(
   const mounted = new Map<HTMLElement,LedgerRow>();
   const expanded = new WeakSet<Entry>();
   let active:LedgerRow | undefined;
+  let wrapped = false;
   function inspect(row:LedgerRow) {
     const previous = active;
     previous?.close();
     active = previous === row ? undefined : row;
-    active?.open();
-    transcript.closest(".rsi-pane-main")?.toggleAttribute("data-open-inspector",!!active);
+    if (!active) return;
+    const body = active.open();
+    const wrap = doc.createElement("button");
+    wrap.type = "button";
+    wrap.dataset.trajectory = "wrap";
+    wrap.setAttribute("aria-controls", body.id);
+    wrap.append(icon(doc, "wrap"), t("review.wrap"));
+    function reflect() {
+      wrap.setAttribute("aria-pressed", String(wrapped));
+      wrap.title = t(wrapped ? "review.nowrap" : "review.wrap");
+    }
+    reflect();
+    wrap.onclick = () => {
+      wrapped = !wrapped;
+      reflect();
+    };
+    body.before(wrap);
   }
   let parent:readonly Entry[] = [], local:readonly Entry[] = [];
   let parentInput:readonly Entry[] | undefined, localInput:readonly Entry[] | undefined;
@@ -471,9 +486,6 @@ export function createTrajectoryView(
     subcallsHidden = value;
     revealedTools = undefined;
     if (!searching) refresh("fold");
-  });
-  toggle("wrap","wrap","nowrap",value => {
-    transcript.classList.toggle("rsi-wrap-json",value);
   });
   const searchBox = doc.createElement("label");
   searchBox.className = "rsi-trajectory-search";
@@ -620,8 +632,6 @@ export function createTrajectoryView(
       else host.remove();
       track.setActive(selected);
       transcript.classList.toggle("rsi-actual-time",selected && duration);
-      transcript.classList.toggle("rsi-wrap-json",selected &&
-        toolbar.querySelector('[data-trajectory="wrap"]')?.getAttribute("aria-pressed") === "true");
     },
     dispose() {
       this.showAfter();
@@ -632,21 +642,22 @@ export function createTrajectoryView(
   };
 }
 
-function program(doc:Document, args:Record<string,unknown>) {
+function program(body:HTMLElement, args:Record<string,unknown>) {
+  const doc = body.ownerDocument;
   const section = doc.createElement("div");
   section.className = "rsi-record-program";
   const control = doc.createElement("button");
   control.type = "button";
+  control.dataset.trajectory = "program";
+  control.setAttribute("aria-controls", body.id);
+  body.before(control);
   const code = recordedCode(doc, args.code as string, "ts");
   let raw: HTMLElement | undefined;
   function show(json:boolean) {
     control.textContent = json ? t("trajectory.code") : "{} " + t("trajectory.raw");
-    section.replaceChildren(control, json ? (raw ??= jsonTree(doc,args)) : code);
+    section.replaceChildren(json ? (raw ??= jsonTree(doc,args)) : code);
   }
-  control.onclick = () => {
-    show(!!code.parentNode);
-    control.focus({preventScroll:true});
-  };
+  control.onclick = () => show(!!code.parentNode);
   show(false);
   return section;
 }
@@ -668,7 +679,7 @@ async function showFact(
     if (entry.role === "tool") {
       if (source.type !== "tool_intent" || source.effect_id !== entry.effectId) throw new Error();
       const args = source.arguments as Record<string,unknown>;
-      const input = script && typeof args?.code === "string" ? program(doc,args) : jsonTree(doc,args);
+      const input = script && typeof args?.code === "string" ? program(targetBody,args) : jsonTree(doc,args);
       const label = doc.createElement("strong");
       label.textContent = t("trajectory.arguments");
       targetBody.replaceChildren(label,input);
@@ -792,7 +803,7 @@ interface LedgerRow {
   entry:Entry;
   update(data:Row|undefined, folded?:boolean):void;
   updateStream(previous:ConversationEntry, refreshPreview:boolean):void;
-  open():void;
+  open():HTMLElement;
   close():void;
   readonly tool:HTMLDetailsElement|undefined;
   dispose():void;
@@ -952,6 +963,7 @@ function createRow(
       inspector!.append(details);
       if (entry.role === "request") renderRequest(body,entry,controller,request.signal);
       else void showFact(body,entry,controller,inherited,request.signal);
+      return body;
     },
     close() {
       request?.abort();

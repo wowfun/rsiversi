@@ -26117,11 +26117,16 @@ async function checkTouchTranscript(context, origin, locale) {
       await page.keyboard.press('Backspace');
       assert(await search.evaluate(visible) && await search.evaluate(el => el === document.activeElement));
       await page.setViewportSize({width, height:700});
+      const closed = await search.boundingBox();
       await details.tap();
       const code = page.locator('.rsi-record-program');
       await code.waitFor();
-      await touchTargets(code.getByRole('button'), 1);
-      await touchTargets(toolbar.locator('button:visible, .rsi-trajectory-search'), 6);
+      const opened = await search.boundingBox();
+      assert(Math.abs(opened.x - closed.x) <= 1 && Math.abs(opened.y - closed.y) <= 1,
+        "opening record details must not displace Trajectory search");
+      const inspector = page.locator('[data-entry-id=call] .rsi-record-inspector');
+      await touchTargets(inspector.locator('button[data-trajectory]'), 2);
+      await touchTargets(toolbar.locator('button:visible, .rsi-trajectory-search'), 5);
       assert(await page.locator('.rsi-scroll-body').evaluate(el => {
         el.scrollTop = el.scrollHeight;
         return el.querySelector('.rsi-surface-strip').getBoundingClientRect().bottom <=
@@ -26281,7 +26286,15 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await page.waitForFunction(()=>CSS.highlights.get("rsi-md-kw")?.size);
     assert.equal(await readCount(),1);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-code-"+locale+".png")});
-    await call.locator(".rsi-record-program > button").click();
+    const wrap = call.locator("[data-trajectory=wrap]");
+    const format = call.locator("[data-trajectory=program]");
+    await inspect.press("Tab");
+    assert(await wrap.evaluate(el => el === document.activeElement &&
+      document.getElementById(el.getAttribute("aria-controls"))?.contains(el.closest("div").querySelector("pre"))));
+    await page.keyboard.press("Tab");
+    assert(await format.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Enter");
+    assert(await format.evaluate(el => el === document.activeElement), "switching to JSON keeps the focused control");
     const tree = call.locator(".rsi-json");
     await tree.locator('.rsi-json-key').filter({hasText:"nested"}).waitFor();
     assert.equal(await tree.locator('.rsi-json-key').count(),2);
@@ -26294,7 +26307,7 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await action("subcalls").click();
     await action("wrap").press("Enter");
     assert.equal(await tree.evaluate(el=>getComputedStyle(el).whiteSpace), "pre-wrap");
-    await call.locator(".rsi-record-program > button").click();
+    await format.click();
     await source.waitFor();
     assert.equal(await readCount(),1);
     await inspect.click();
@@ -26311,9 +26324,14 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await timeline.waitFor();
     assert.equal(await search.inputValue(),"");
     assert.equal(await action("duration").getAttribute("aria-pressed"),"true");
-    assert.equal(await action("wrap").getAttribute("aria-pressed"),"true");
+    assert.equal(await action("wrap").count(),0);
     await timeline.press("End");
     assert(await result.evaluate(el => el.open), "the override survives the virtual window and Chat");
+    await inspect.click();
+    await source.waitFor();
+    assert.equal(await action("wrap").getAttribute("aria-pressed"),"true");
+    assert.equal(await source.evaluate(el => getComputedStyle(el).whiteSpace), "pre-wrap");
+    await inspect.click();
     await timeline.press("Home");
     await table.locator('[data-entry-id=u0]').waitFor();
     assert.equal(await call.count(), 0);

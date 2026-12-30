@@ -1434,7 +1434,10 @@ uses admission and normal completion. Never attribute a gap between
 settlements to a single operation.
 
 Search includes the loaded records in collapsed Turns. Controls can fold
-Turns, tool results and subcalls and wrap long JSON strings. A row disclosure
+Turns, tool results and subcalls. Keep Wrap lines with the inspected
+code or JSON. Opening or closing an inspector leaves the search field
+in place. The wrap choice applies to the next inspector in this Session
+view, including after a switch to Chat and back. A row disclosure
 reveals the full message and its actions. Tool rows open their existing result
 disclosure as compact rows (24 px with a fine pointer) with a leading tool
 glyph (swapping to a down chevron on hover while collapsed and an up chevron when expanded, without a

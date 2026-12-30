@@ -4013,11 +4013,12 @@ small.rsi-turn-trigger-head { cursor: default; }
   background: var(--rsi-hover-bg);
   color: var(--rsi-text);
 }
-.rsi-trajectory-toolbar button[aria-pressed=true], .rsi-record-inspector button[aria-expanded=true] {
+:is(.rsi-trajectory-toolbar, .rsi-record-inspector) button[aria-pressed=true],
+.rsi-record-inspector button[aria-expanded=true] {
   background: var(--rsi-hover-bg);
   color: var(--rsi-text);
 }
-.rsi-trajectory-toolbar svg { width: 12px; height: 12px; }
+.rsi-trajectory-toolbar svg, .rsi-record-inspector button[data-trajectory] svg { width: 12px; height: 12px; }
 .rsi-timeline {
   position: relative;
   box-sizing: content-box;
@@ -4061,9 +4062,6 @@ small.rsi-turn-trigger-head { cursor: default; }
 }
 .rsi-timeline canvas { touch-action: none; display: block; width: 100%; height: 50px; cursor: crosshair; }
 .rsi-timeline canvas:focus-visible { outline-offset: -2px; }
-.rsi-pane-main:not([data-open-inspector]) .rsi-trajectory-toolbar [data-trajectory="wrap"] {
-  display: none;
-}
 .rsi-tracing .rsi-transcript {
   --record-height: 29px;
   --turn-width: 36px;
@@ -4282,7 +4280,10 @@ small.rsi-turn-trigger-head { cursor: default; }
 .rsi-record-inspector summary { cursor: pointer; }
 .rsi-json { white-space: pre; tab-size: 2; }
 .rsi-json-fields { padding-inline-start: 1.5em; }
-.rsi-wrap-json :is(.rsi-json,.rsi-record-inspector pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-trajectory="wrap"][aria-pressed=true] ~ .rsi-record-detail :is(.rsi-json, pre) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .rsi-json-key { color: var(--rsi-accent-ink); }
 .rsi-json-string { color: var(--rsi-success); }
 .rsi-json-number, .rsi-json-boolean { color: light-dark(#6741d9, #b197fc); }
