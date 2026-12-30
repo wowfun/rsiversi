@@ -71,10 +71,11 @@ Activation failure therefore permits a bounded visible-add/visible-remove
 sequence and then awaits deterministic rollback.
 
 Active add and withdrawal notify only consumers of the complete lane-specific
-slot and exact supply identity. Publication checks every staged binding before
-making any of them visible. It queues interested consumers in that same
-registry transaction and starts or wakes the scheduler after releasing the
-registry. Withdrawal removes external visibility and, in
+slot and exact supply identity. Registration and withdrawal update the
+generation and registry together. After rechecking the attempt and its
+dependencies, publication makes that generation's remaining supplies visible
+across both lanes and queues interested consumers in one registry transaction.
+It starts or wakes the scheduler after releasing the registry. Withdrawal removes external visibility and, in
 the same registry transaction, fences every exact dependent Loading attempt and
 queues its reconciliation. Local withdrawal joins that convergence and then
 drops Runtime ownership without waiting for escaped objects. Portable

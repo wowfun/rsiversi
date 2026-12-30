@@ -20,6 +20,14 @@ pub(super) struct SupplyEntry<B> {
     _reservation: ResourceReservation,
 }
 
+impl<B> SupplyEntry<B> {
+    pub(super) fn publish(&mut self, binding: &Arc<B>) {
+        debug_assert_eq!(self.visibility, SupplyVisibility::Loading);
+        debug_assert!(Arc::ptr_eq(&self.binding, binding));
+        self.visibility = SupplyVisibility::Active;
+    }
+}
+
 /// Cloneable generation-fenced ownership handle for one dynamic service supply.
 #[derive(Clone)]
 pub struct SupplyHandle {

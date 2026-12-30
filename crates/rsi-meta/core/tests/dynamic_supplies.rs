@@ -19,6 +19,12 @@ use support::{Echo, PassiveFactory};
 
 const V1: ContractVersion = ContractVersion(1);
 
+struct LocalCount;
+impl rsi_meta::LocalContract for LocalCount {
+    const KEY: &'static str = "test.local-count";
+    type Service = usize;
+}
+
 #[derive(Debug)]
 struct BlockingDynamicProvider {
     _identity: FactoryIdentity,
@@ -37,6 +43,12 @@ impl PluginFactory for BlockingDynamicProvider {
 
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
         let context = plan.context();
+        let retired = context.provide("dynamic", "test.dynamic", V1, Arc::new(Echo))?;
+        let original = context.provide_local::<LocalCount>(Arc::new(1))?;
+        assert!(retired.dispose().await.is_clean());
+        assert!(original.dispose().await.is_clean());
+
+        plan.provide_local::<LocalCount>(Arc::new(2))?;
         let (supply, self_service) =
             context.provide_and_capture("dynamic", "test.dynamic", V1, Arc::new(Echo))?;
         let self_response = self_service
@@ -556,9 +568,10 @@ async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_whe
     });
     entered.notified().await;
     assert!(matches!(consumer.snapshot().state, FiberState::Pending(_)));
-    assert_eq!(runtime.resource_snapshot().services.current, 1);
+    assert!(runtime.root().lookup_local::<LocalCount>().is_none());
+    assert_eq!(runtime.resource_snapshot().services.current, 2);
     assert_eq!(runtime.resource_snapshot().effect_transactions.current, 1);
-    assert_eq!(runtime.resource_snapshot().effects.current, 1);
+    assert_eq!(runtime.resource_snapshot().effects.current, 2);
     assert_eq!(
         self_response
             .lock()
@@ -591,6 +604,10 @@ async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_whe
     let provider = provider_apply.await.unwrap().unwrap();
     support::wait_active(&consumer).await;
     support::wait_active(&during_setup).await;
+    assert_eq!(
+        runtime.root().lookup_local::<LocalCount>().as_deref(),
+        Some(&2)
+    );
     let captured_service = self_service
         .lock()
         .expect("service capture poisoned")
@@ -607,12 +624,18 @@ async fn loading_supply_occupies_the_slot_is_self_visible_and_publishes_only_whe
     wait_pending(&during_setup).await;
     assert!(matches!(provider.snapshot().state, FiberState::Active));
     assert!(captured_service.open().is_err());
-    assert_eq!(runtime.resource_snapshot().services.current, 0);
+    assert_eq!(runtime.resource_snapshot().services.current, 1);
+    assert_eq!(
+        runtime.root().lookup_local::<LocalCount>().as_deref(),
+        Some(&2)
+    );
     drop(captured_service);
     drop(captured_supply);
 
     assert!(contender.dispose().await.is_clean());
     assert!(provider.dispose().await.is_clean());
+    assert!(runtime.root().lookup_local::<LocalCount>().is_none());
+    assert_eq!(runtime.resource_snapshot().services.current, 0);
     assert!(during_setup.dispose().await.is_clean());
     assert!(consumer.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_complete());

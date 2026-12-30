@@ -224,7 +224,21 @@ impl Runtime {
             return Err(owner.stale());
         }
         activation_transaction.commit_setup(active)?;
-        Self::activate_loading_supplies(&mut state, active, owner)?;
+        // Registration and withdrawal update both collections under these locks.
+        for (slot, service) in &active.services {
+            state
+                .providers
+                .get_mut(slot)
+                .expect("generation owns the Portable slot")
+                .publish(service);
+        }
+        for service in &active.local_services {
+            state
+                .local_providers
+                .get_mut(&service.slot)
+                .expect("generation owns the Local slot")
+                .publish(service);
+        }
         active.published = true;
         let wake = Self::request_appearances_locked(
             &mut state,
@@ -237,49 +251,6 @@ impl Runtime {
         drop(data);
         drop(state);
         self.start_reconciliation_requests(wake);
-        Ok(())
-    }
-
-    fn activate_loading_supplies(
-        state: &mut RuntimeState,
-        active: &GenerationData,
-        owner: Owner,
-    ) -> Result<()> {
-        // Check the entire generation before exposing either lane.
-        for (slot, service) in &active.services {
-            if !state.providers.get(slot).is_some_and(|entry| {
-                entry.visibility == SupplyVisibility::Loading
-                    && Arc::ptr_eq(&entry.binding, service)
-            }) {
-                return Err(owner.stale());
-            }
-        }
-        for service in &active.local_services {
-            if !state
-                .local_providers
-                .get(&service.slot)
-                .is_some_and(|entry| {
-                    entry.visibility == SupplyVisibility::Loading
-                        && Arc::ptr_eq(&entry.binding, service)
-                })
-            {
-                return Err(owner.stale());
-            }
-        }
-        for slot in active.services.keys() {
-            state
-                .providers
-                .get_mut(slot)
-                .expect("checked under registry lock")
-                .visibility = SupplyVisibility::Active;
-        }
-        for service in &active.local_services {
-            state
-                .local_providers
-                .get_mut(&service.slot)
-                .expect("checked under registry lock")
-                .visibility = SupplyVisibility::Active;
-        }
         Ok(())
     }
 
