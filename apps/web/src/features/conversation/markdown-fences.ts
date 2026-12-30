@@ -1,11 +1,13 @@
 import type { SlotAuthorityHandle } from "../../kernel/slots.ts";
 import type { FenceBlock } from "../../primitives/syntax-highlight.ts";
+import type { MessageRow } from "./message-slots.ts";
 
-export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, current?: HTMLElement) {
-  let releases: Map<HTMLElement, () => void> | undefined;
-  let active: ((open: boolean) => void) | undefined;
+export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, row: Pick<MessageRow, "stream">) {
+  type Layer = ReturnType<typeof attach>;
+  let layers: Map<FenceBlock, Layer | null> | undefined;
+  let active: Layer | undefined;
 
-  function add(block: FenceBlock, open: boolean) {
+  function attach(block: FenceBlock, open: boolean) {
     const bar = block.firstElementChild!;
     const pre = block.lastElementChild!;
     const source = block.source;
@@ -21,7 +23,7 @@ export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, curre
         get code() { return valid() ? source.data : ""; },
         get streaming() { return open && valid(); },
         subscribe(listener: () => void) {
-          if (!open || !valid()) return () => {};
+          if (!row.stream || !valid()) return () => {};
           (listeners ??= new Set()).add(listener);
           return () => listeners!.delete(listener);
         },
@@ -34,42 +36,69 @@ export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, curre
       host.replaceWith(pre);
       if (focused) bar.querySelector("button")?.focus({preventScroll:true});
     };
-    (releases ??= new Map()).set(block, release);
-    if (open) active = next => {
-      open = next;
-      if (!listeners?.size) return;
-      try {
-        for (const listener of listeners) listener();
-      } catch {
-        active = undefined;
-        releases?.delete(block);
-        release();
-      }
+    return {
+      release,
+      update(next: boolean) {
+        open = next;
+        if (!listeners?.size) return;
+        try {
+          for (const listener of listeners) listener();
+        } catch {
+          // This wrapper chain failed. Keep native code through subsequent appends.
+          active = undefined;
+          layers?.set(block, null);
+          release();
+        }
+      },
     };
   }
 
-  function update(open: boolean) {
-    active?.(open);
-    if (!open) active = undefined;
+  function finish() {
+    const last = active;
+    active = undefined;
+    last?.update(false);
+  }
+
+  function remove(block: FenceBlock, layer: Layer | null) {
+    layers!.delete(block);
+    if (active === layer) active = undefined;
+    layer?.release();
+  }
+
+  function render(block: FenceBlock, open: boolean) {
+    const layer = layers?.get(block);
+    if (active && active !== layer) finish();
+    if (layer === null) return;
+    // An incomplete language header can still change. A closing line
+    // can also consume the last characters of a previously nonempty block.
+    if (!block.source.length) {
+      if (layer) remove(block, layer);
+      return;
+    }
+    if (layer) {
+      active = open ? layer : undefined;
+      layer.update(open);
+      return;
+    }
+    const next = attach(block, open);
+    (layers ??= new Map()).set(block, next);
+    if (open) active = next;
   }
 
   function reset() {
     active = undefined;
-    releases?.forEach(release => release());
-    releases = undefined;
+    layers?.forEach(layer => layer?.release());
+    layers = undefined;
   }
 
   function mount() {
-    if (releases) for (const [block, release] of releases) {
-      if (block.parentNode === body) continue;
-      releases.delete(block);
-      release();
+    if (layers) for (const [block, layer] of layers) {
+      if (!body.contains(block) || !block.source.length) remove(block, layer);
     }
-    for (const block of body.querySelectorAll<FenceBlock>(":scope > .rsi-md-codeblock")) {
-      if (!releases?.has(block)) add(block, block === current);
+    for (const block of body.querySelectorAll<FenceBlock>(".rsi-md-codeblock:not(:scope [data-slot] *)")) {
+      if (!layers?.has(block)) render(block, block === row.stream?.open);
     }
-    current = undefined;
   }
   mount();
-  return {body, update, reset, add, mount};
+  return {body, render, finish, reset, mount};
 }

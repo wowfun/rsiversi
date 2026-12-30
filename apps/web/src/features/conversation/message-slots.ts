@@ -298,9 +298,9 @@ export function createMessageSlots(
     if (row.fences && (!owner || row.fences.body !== row.bodyEl)) releaseFences(row);
     if (!owner || !row.bodyEl) return;
     if (!row.fences) {
-      row.fences = mountFences(row.bodyEl, owner, row.stream?.open);
+      row.fences = mountFences(row.bodyEl, owner, row);
       if (row.stream) row.stream.fences = row.fences;
-    } else if (!row.stream) row.fences.update(false);
+    } else if (!row.stream) row.fences.finish();
   }
 
   const nodeName = "conversation.chat.node";

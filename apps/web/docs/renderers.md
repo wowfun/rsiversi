@@ -486,17 +486,22 @@ and enforce the complete client composition contract:
   Chat or changing Sessions closes the action. Quote text is the native
   selection fallback. Unclaimed context menus stay with the browser.
 - In native Chat, `conversation.chat.markdown.fence` wraps the source of
-  each assistant code block. The key is the lower-case language token
-  (default `text`). Layers can call `renderChildren` to retain the literal
-  block. They read `lang`, current `code` and `streaming`, and return the
-  cleanup from `subscribe(listener)` for changes to an unfinished block.
-  The native bar always copies the original code and remains available
-  when a layer replaces the body. Closing the fence or settling a reply
-  ends the live updates. Fences remain eligible on the first formatted
-  reply, including one that settles before the Markdown parser loads.
-  A corrected reply, unmount or view change
-  revokes the old source. Copy and standard layer buttons are at least
-  44 px on touch.
+  each nonempty assistant code block, including blocks in quotes and
+  lists. Empty blocks keep the native controls while the language header
+  can still change. The key is the lower-case language token (default
+  `text`). Layers can call `renderChildren` to retain the literal block.
+  They read `lang`, current `code` and `streaming`, and return the cleanup
+  from `subscribe(listener)` for changes during an unfinished reply.
+  Only a growing final block is streaming. Leaving a quote or list ends
+  its block. Appending text to an apparent closing marker can make it code
+  again, which updates the same layer. A settled reply takes no new
+  subscriptions. A listener failure restores that block's native code
+  through further appends. The native bar always copies the original code
+  and remains available when a layer replaces the body. Fences remain
+  eligible on the first formatted reply, including one that settles before
+  the Markdown parser loads. Emptying a block, correcting a reply,
+  unmounting or changing views revokes the old source. Copy and standard
+  layer buttons are at least 44 px on touch.
 - An open, mounted Tool result in the native transcript offers
   `tool.call.toolview` keyed by the recorded Tool name. Its default
   presents `tool.call.images` for image content with `images` in

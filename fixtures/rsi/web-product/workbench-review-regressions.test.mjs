@@ -15516,6 +15516,36 @@ async function checkFenceLayers(context, origin, locale) {
     assert(await wrap.evaluate(el=>el===document.activeElement));
     assert.equal(await wrap.getAttribute("aria-pressed"),"false");
     assert.equal(await size.count(),0);
+    const startCount=(await traces()).length;
+    await grow("```ts");
+    await grow("```tsx\nconst n = 3;");
+    assert.equal((await traces()).length,startCount,"an incomplete language header grants no layer");
+    await grow("```ts\n``");
+    await size.focus();
+    await grow("```ts\n```");
+    assert.equal(await size.count(),0,"a completed empty fence restores native code");
+    assert.deepEqual((await traces()).at(-1),[false,0]);
+    assert(await copy.evaluate(el=>el===document.activeElement));
+    await grow("```ts\n");
+    await grow("```ts\none\n```");
+    assert.equal(await size.innerText(),title+"3");
+    await size.focus();
+    await grow("```ts\none\n```ignored");
+    assert.equal(await size.innerText(),title+"14…");
+    assert(await size.evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("snippet@1"));
+    const quote="Intro\n\n> ```ts\n> one";
+    await grow(quote);
+    await page.evaluate(()=>window.__E2E__.addLayer());
+    assert.deepEqual(await size.allTextContents(),[title+"3…"],"a late layer sees the open quote");
+    const exit=quote+"\n\nOutside";
+    await grow(exit);
+    assert.deepEqual(await size.allTextContents(),[title+"3"]);
+    const nested=exit+"\n\n- ```ts\n  two";
+    await grow(nested);
+    assert.deepEqual(await size.allTextContents(),[title+"3",title+"3…"]);
+    await grow(nested,false);
+    assert.deepEqual(await size.allTextContents(),[title+"3",title+"3"]);
     await grow("```ts\nold",true);
     await grow("```ts\nrevised",true);
     assert.deepEqual((await traces()).slice(-2),[[false,0],[true,7]]);
@@ -15533,6 +15563,10 @@ async function checkFenceLayers(context, origin, locale) {
     await grow("```ts\nrevised source",true);
     assert.equal(await pre.innerText(),"revised source");
     assert.equal(await page.evaluate(()=>window.__E2E__.failedLayer.isActionValid()),false);
+    await page.evaluate(()=>{window.__E2E__.failedLayer=undefined;});
+    await grow("```ts\nrevised source again",true);
+    assert.equal(await pre.innerText(),"revised source again");
+    assert(await page.evaluate(()=>!window.__E2E__.failedLayer),"a failed layer stays retired on the same block");
   } finally { await page.close(); }
 }
 

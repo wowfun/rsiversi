@@ -138,8 +138,8 @@ export interface MarkdownStream {
   open?: FenceBlock;
   fences?: {
     reset(): void;
-    add(block: FenceBlock, open: boolean): void;
-    update(open: boolean): void;
+    render(block: FenceBlock, open: boolean): void;
+    finish(): void;
   };
 }
 
@@ -266,7 +266,6 @@ function fence(doc: Document, token: Tokens.Code, view: Rendering, node?: HTMLEl
         block = undefined;
       }
     }
-    view.stream?.fences?.update(open);
   }
   if (!block) {
     const code = doc.createTextNode(text);
@@ -297,9 +296,11 @@ function fence(doc: Document, token: Tokens.Code, view: Rendering, node?: HTMLEl
     source.append(code);
     pre.append(source);
     block.append(bar, pre);
-    view.stream?.fences?.add(block, open);
   }
-  if (view.stream) view.stream.open = open ? block : undefined;
+  if (view.stream) {
+    view.stream.open = open ? block : undefined;
+    view.stream.fences?.render(block, open);
+  }
   return block;
 }
 
@@ -650,7 +651,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
         const block = stream.open;
         block.source.appendData(delta);
         block.highlight?.(delta);
-        stream.fences?.update(true);
+        stream.fences?.render(block, true);
         return;
       }
     }
@@ -672,6 +673,15 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
     const tokens = parse(source, true, plain);
     content(container, tokens, {stream, copy, files}, before, false, container.childNodes.length - retained);
     const tail = tokens.at(-1);
+    if (stream.open && tail?.type !== "code") {
+      // A list or quote can end without an explicit closing fence.
+      let end: Node | null = stream.open;
+      while (end && end !== container && !end.nextSibling) end = end.parentNode;
+      if (end !== container) {
+        stream.open = undefined;
+        stream.fences?.finish();
+      }
+    }
     if (tail?.type === "paragraph" && (plain || isPlainSingleLineProse(tail.raw))) {
       // List markers are relative to this line. Keep the usual parser context
       // in case the next append turns it into a list, link or other markup.
