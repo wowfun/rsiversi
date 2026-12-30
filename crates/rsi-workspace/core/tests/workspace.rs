@@ -1993,7 +1993,9 @@ async fn installation_consent_is_exact_per_mutation_and_rechecks_physical_paths(
     let second = install.join("two");
     fs::create_dir_all(&first).unwrap();
     fs::create_dir(&second).unwrap();
-    let runtime = storage_runtime(&root.join("store.sqlite3")).await;
+    let state = root.join("state");
+    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+    let runtime = storage_runtime(&state.join("store.sqlite3")).await;
     runtime
         .root()
         .apply(
