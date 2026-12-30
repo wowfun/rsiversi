@@ -137,7 +137,10 @@ registration. Readiness compares that revision with the live Settings scope
 and the SSH pending flag. A save verifies only the edited enabled server.
 A failed or busy application leaves durable intent visible. Refresh checks
 transport authority against the snapshot it will actually use. Startup performs
-one bounded refresh attempt. A refresh never replays a previously started Tool
+one bounded refresh attempt. A named refresh waits only for its selected
+endpoint. Bulk refresh uses the ordered live entries, settles every eligible
+connection and reports the first error in server ID order. Only startup
+includes Local commands in bulk discovery. SSH uses separate authorization. A refresh never replays a previously started Tool
 call. A connection test uses one unpublished endpoint and the same discovery
 and retirement path. It closes the trial connection before returning without
 changing the active catalog or saving the input.

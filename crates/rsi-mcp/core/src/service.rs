@@ -426,7 +426,43 @@ impl McpService {
         execution: Option<rsi_execution::ExecutionLease>,
         cancellation: CancellationToken,
     ) -> Result<Arc<FrozenServer>> {
-        let entry = self.entry(id)?;
+        self.refresh_entry(self.entry(id)?, execution, cancellation)
+            .await
+    }
+
+    pub(crate) async fn refresh_enabled(
+        &self,
+        include_stdio: bool,
+        cancellation: CancellationToken,
+    ) -> Result<()> {
+        let refreshes = {
+            let entries = self.entries.read().expect("MCP entries poisoned");
+            let enabled = entries.iter().filter(|entry| {
+                entry.config.enabled
+                    && match entry.config.transport {
+                        TransportConfig::StreamableHttp { .. } => true,
+                        TransportConfig::Stdio { .. } => include_stdio,
+                        TransportConfig::SshStdio(_) => false,
+                    }
+            });
+            // Collect the exact selected entries before releasing the catalog.
+            // Each endpoint owns its own cancellation and settlement.
+            futures_util::future::join_all(
+                enabled.map(|entry| self.refresh_entry(entry.clone(), None, cancellation.clone())),
+            )
+        };
+        refreshes
+            .await
+            .into_iter()
+            .try_for_each(|result| result.map(drop))
+    }
+
+    async fn refresh_entry(
+        &self,
+        entry: Arc<Entry>,
+        execution: Option<rsi_execution::ExecutionLease>,
+        cancellation: CancellationToken,
+    ) -> Result<Arc<FrozenServer>> {
         if let TransportConfig::SshStdio(ssh) = &entry.config.transport {
             let lease = execution.as_ref().ok_or(McpError::ProcessUnavailable)?;
             if lease.binding().location()

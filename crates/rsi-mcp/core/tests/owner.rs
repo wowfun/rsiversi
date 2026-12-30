@@ -251,6 +251,7 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
             .await,
         Err(rsi_mcp::McpError::ProcessUnavailable)
     );
+    check_bulk_refresh(&owner, &fixture).await;
     assert!(mcp.dispose().await.is_clean());
     drop(owner);
     assert!(capabilities.dispose().await.is_clean());
@@ -258,6 +259,60 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     assert!(provider.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
     fixture.shutdown().await;
+}
+
+async fn check_bulk_refresh(owner: &rsi_mcp::McpOwner, healthy: &HttpFixture) {
+    use rsi_mcp::{McpError, Refresh};
+    let oversize = HttpFixture::start(Mode {
+        oversize: true,
+        ..Mode::default()
+    })
+    .await;
+    let malformed = HttpFixture::start(Mode {
+        wrong_id: true,
+        ..Mode::default()
+    })
+    .await;
+    let (version, mut input) = owner.saved().await.unwrap();
+    // This catalog already contains an enabled local command. Bulk refresh
+    // cannot launch it, even for a caller allowed to name a command.
+    for (id, fixture) in [("z", &malformed), ("healthy", healthy), ("a", &oversize)] {
+        let mut server = fixture.config().servers.remove(0);
+        server.id = id.into();
+        input.servers.push(server);
+    }
+    let version = owner.save(&version, &input).await.unwrap();
+    let stop = CancellationToken::new();
+    owner
+        .refresh(
+            Refresh::Saved {
+                version: &version,
+                server: None,
+            },
+            stop.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(owner.status().iter().all(|status| status.epoch == "0"));
+    let result = owner
+        .refresh(
+            Refresh::Explicit {
+                server: None,
+                allow_stdio: true,
+            },
+            stop.clone(),
+        )
+        .await;
+    assert_eq!(result, Err(McpError::Capacity));
+    assert!(!stop.is_cancelled());
+    let statuses = owner.status();
+    let get = |id: &str| statuses.iter().find(|status| status.id == id).unwrap();
+    assert_eq!(get("a").error, Some(McpError::Capacity));
+    assert_eq!(get("z").error, Some(McpError::Protocol));
+    assert!(get("healthy").ready);
+    assert_eq!(get("editable").epoch, "0");
+    oversize.shutdown().await;
+    malformed.shutdown().await;
 }
 
 fn check_unchanged_remote_keeps_seed(owner: &rsi_mcp::McpOwner, config: Vec<rsi_mcp::SshServer>) {

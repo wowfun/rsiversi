@@ -282,7 +282,6 @@ impl McpOwner {
         config
             .servers
             .extend(remote.iter().cloned().map(ServerConfig::from));
-        config.servers.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(config)
     }
     /// Preflights the complete configuration before its product owner commits a document.
@@ -364,73 +363,47 @@ impl McpOwner {
             &snapshot.value,
             &self.remote.lock().expect("MCP SSH configuration"),
         )?;
-        let mut targets = Vec::new();
-        match request {
-            Refresh::Saved { server: None, .. } => {}
-            Refresh::Saved {
-                server: Some(id), ..
-            }
-            | Refresh::Explicit {
-                server: Some(id), ..
-            } => {
-                let server = config
-                    .servers
-                    .iter()
-                    .find(|s| s.id == id && s.enabled)
-                    .ok_or(McpError::NotFound)?;
-                match server.transport {
-                    TransportConfig::SshStdio(_) => return Err(McpError::ProcessUnavailable),
-                    TransportConfig::Stdio { .. }
-                        if matches!(
-                            request,
-                            Refresh::Explicit {
-                                allow_stdio: false,
-                                ..
-                            }
-                        ) =>
-                    {
-                        return Err(McpError::ProcessUnavailable);
-                    }
-                    _ => targets.push(id.to_owned()),
+        let named = match request {
+            Refresh::Explicit { server, .. } | Refresh::Saved { server, .. } => server,
+            Refresh::Startup => None,
+        };
+        if let Some(id) = named {
+            let server = config
+                .servers
+                .iter()
+                .find(|s| s.id == id && s.enabled)
+                .ok_or(McpError::NotFound)?;
+            match server.transport {
+                TransportConfig::SshStdio(_) => return Err(McpError::ProcessUnavailable),
+                TransportConfig::Stdio { .. }
+                    if matches!(
+                        request,
+                        Refresh::Explicit {
+                            allow_stdio: false,
+                            ..
+                        }
+                    ) =>
+                {
+                    return Err(McpError::ProcessUnavailable);
                 }
-            }
-            Refresh::Startup | Refresh::Explicit { server: None, .. } => {
-                targets.extend(
-                    config
-                        .servers
-                        .iter()
-                        .filter(|s| {
-                            s.enabled
-                                && match s.transport {
-                                    TransportConfig::Stdio { .. } => {
-                                        matches!(request, Refresh::Startup)
-                                    }
-                                    TransportConfig::StreamableHttp { .. } => true,
-                                    TransportConfig::SshStdio(_) => false,
-                                }
-                        })
-                        .map(|server| server.id.clone()),
-                );
+                _ => {}
             }
         }
         self.service.configure(config).await?;
         self.applied_revision
             .store(snapshot.revision, Ordering::Release);
         self.remote_pending.store(false, Ordering::Release);
-        let mut failure = None;
-        // Per-endpoint service work owns cancellation and retirement; all eight may progress independently.
-        let results = futures_util::future::join_all(
-            targets
-                .iter()
-                .map(|id| self.service.refresh(id, None, cancellation.child_token())),
-        )
-        .await;
-        for result in results {
-            if let Err(error) = result {
-                failure.get_or_insert(error);
+        if let Some(id) = named {
+            return self.service.refresh(id, None, cancellation).await.map(drop);
+        }
+        match request {
+            Refresh::Saved { .. } => Ok(()),
+            Refresh::Startup | Refresh::Explicit { .. } => {
+                self.service
+                    .refresh_enabled(matches!(request, Refresh::Startup), cancellation)
+                    .await
             }
         }
-        failure.map_or(Ok(()), Err)
     }
     /// Retires startup refresh and all protocol/process ownership.
     pub async fn shutdown(&self) -> crate::error::Result<()> {
@@ -535,9 +508,7 @@ impl PluginFactory for McpFactory {
         if enabled {
             let active = owner.clone();
             owner.tasks.spawn(async move {
-                let _ = active
-                    .refresh(Refresh::Startup, active.stop.child_token())
-                    .await;
+                let _ = active.refresh(Refresh::Startup, active.stop.clone()).await;
             });
         }
         Ok(())
