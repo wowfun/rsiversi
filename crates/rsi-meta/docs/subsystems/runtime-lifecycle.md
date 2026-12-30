@@ -77,7 +77,9 @@ requirements and at most one opaque `Send + 'static` state value. Configuration
 and requirements are immutable after preparation. Each attempt owns its
 requirements. Portable keys and Local marker types must be unique within
 their respective declarations. The first invalid declaration in each lane
-determines its diagnostic. Distinct Local types may share a catalog key.
+determines its diagnostic. Check short declarations against earlier entries
+in place. Larger lists use a temporary ordered set to bound comparisons.
+Distinct Local types may share a catalog key.
 On initial registration, the Runtime indexes dependents directly
 from those requirements in the same registry revision as the new Fiber.
 If a required supply is missing or incompatible, registration publishes

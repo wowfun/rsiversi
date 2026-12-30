@@ -213,27 +213,31 @@ fn every_accepted_boundary_policy_constructs_without_panicking() {
     }
 }
 
-#[test]
-fn duplicate_prepared_requirement_diagnostic_names_the_service() {
-    let executor = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _entered = executor.enter();
-    let runtime = Runtime::default();
-    let spec = FactorySpec::new(FactoryIdentity::linked("duplicate-detail", "7"))
-        .requiring(Requirement::new("same", "one", V1))
-        .requiring(Requirement::new("same", "two", V1));
+#[tokio::test]
+async fn duplicate_prepared_requirement_names_the_service_before_a_later_oversized_key() {
+    let limits = RuntimeLimits::default();
+    let oversized = "x".repeat(limits.payloads.maximum_identifier_bytes + 1);
+    let runtime = Runtime::new(limits).unwrap();
+    for preceding in [0, 5, 6, 32] {
+        let mut spec = FactorySpec::new(FactoryIdentity::linked("duplicate-detail", "7"))
+            .requiring(Requirement::new("same", "one", V1));
+        for n in 0..preceding {
+            spec = spec.requiring(Requirement::new(format!("other-{n}"), "one", V1));
+        }
+        let spec = spec
+            .requiring(Requirement::new("same", "two", V1))
+            .requiring(Requirement::new(oversized.as_str(), "one", V1));
 
-    let error = runtime
-        .prepare(crate::resolved(Arc::new(PassiveFactory(spec))), Value::Null)
-        .expect_err("duplicate requirements must fail preparation");
-    assert_eq!(
-        error,
-        MetaError::InvalidInput(
-            "prepared activation requires service same more than once".to_owned()
-        )
-    );
+        let error = runtime
+            .prepare(crate::resolved(Arc::new(PassiveFactory(spec))), Value::Null)
+            .expect_err("duplicate requirements must fail preparation");
+        assert_eq!(
+            error,
+            MetaError::InvalidInput(
+                "prepared activation requires service same more than once".to_owned()
+            )
+        );
+    }
 }
 
 #[test]

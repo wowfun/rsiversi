@@ -400,6 +400,21 @@ fn validate_factory_identity(identity: &FactoryIdentity, maximum: usize) -> Resu
     Ok(plugin.len() + revision.len())
 }
 
+fn repeats_requirement<K: Ord>(
+    count: usize,
+    seen: &mut BTreeSet<K>,
+    key: K,
+    mut prior: impl ExactSizeIterator<Item = K>,
+) -> bool {
+    // Short declarations need at most 28 comparisons and no scratch tree.
+    if count <= 8 {
+        prior.len() != 0
+            && rsi_counters::observe!(Verification, prior.any(|earlier| earlier == key))
+    } else {
+        rsi_counters::observe!(Verification, !seen.insert(key))
+    }
+}
+
 fn validate_requirements(
     requirements: &[Requirement],
     local: &[LocalRequirement],
@@ -407,7 +422,7 @@ fn validate_requirements(
 ) -> Result<usize> {
     let mut retained_bytes = 0;
     let mut keys = BTreeSet::new();
-    for requirement in requirements {
+    for (index, requirement) in requirements.iter().enumerate() {
         let key = requirement.key.as_str();
         let contract = requirement.contract.as_str();
         if rsi_counters::observe!(Budgets, key.len() > maximum)
@@ -417,7 +432,12 @@ fn validate_requirements(
                 "prepared service identifier exceeds the configured byte limit".to_owned(),
             ));
         }
-        if requirements.len() > 1 && rsi_counters::observe!(Verification, !keys.insert(key)) {
+        if repeats_requirement(
+            requirements.len(),
+            &mut keys,
+            key,
+            requirements[..index].iter().map(|req| req.key.as_str()),
+        ) {
             return Err(MetaError::InvalidInput(format!(
                 "prepared activation requires service {key} more than once",
             )));
@@ -432,19 +452,12 @@ fn validate_requirements(
                 "prepared Local contract identifier exceeds the configured byte limit".to_owned(),
             ));
         }
-        // Short declarations need at most 28 marker comparisons and no scratch tree.
-        let duplicate = if local.len() <= 8 {
-            index != 0
-                && rsi_counters::observe!(
-                    Verification,
-                    local[..index]
-                        .iter()
-                        .any(|prior| prior.contract == requirement.contract),
-                )
-        } else {
-            rsi_counters::observe!(Verification, !contracts.insert(requirement.contract))
-        };
-        if duplicate {
+        if repeats_requirement(
+            local.len(),
+            &mut contracts,
+            requirement.contract,
+            local[..index].iter().map(|req| req.contract),
+        ) {
             return Err(MetaError::InvalidInput(format!(
                 "prepared activation requires Local contract {key} more than once",
             )));
