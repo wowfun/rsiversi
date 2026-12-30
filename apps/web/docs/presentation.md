@@ -3176,10 +3176,14 @@ hint contrast in both themes. The reply field follows the conversation
 font size and line height, with the same 16px minimum text size on touch
 screens as the main editor. The model uses the compact secondary text
 style. Long labels truncate before the attachment and send controls.
-Narrow split panes give up empty transcript gutters before wrapping
-messages, notifications and actions. Preserve list markers and starting
-numbers in side replies, including nested lists. In a narrow side
-conversation the source of a context record can continue below its label.
+Narrow panes give up empty transcript gutters before wrapping messages,
+notifications and actions. On touch screens leave room for the larger
+reply actions. At 320 px and the default text size, a short usage
+reading and the current time fit beside the reply actions. Wrap the
+readings together if space runs out.
+Preserve list markers and starting numbers in side replies, including
+nested lists. In a narrow side conversation the source of a context
+record can continue below its label.
 Keep both readable. Wrap the side composer controls and footer readings
 as needed to keep every action reachable. If their minimum heights and
 the draft exceed the available space, the side chat scrolls vertically.

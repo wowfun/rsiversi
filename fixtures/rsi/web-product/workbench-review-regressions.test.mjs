@@ -27465,12 +27465,16 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     const helpful = pane.locator('[data-message-action="thumb-up"]');
     assert.deepEqual(await ratings(),[]);
     if (compact) {
-      await page.setViewportSize({width:320,height:844});
-      await checkMessageTargets(pane.locator(".rsi-entry-assistant"));
-      const meter = await usage.boundingBox();
-      assert(meter.y >= (await helpful.boundingBox()).y + 44);
-      const stamp = await pane.locator(".rsi-entry-assistant time").boundingBox();
-      assert(Math.abs(stamp.y + stamp.height/2 - meter.y - meter.height/2) <= 1);
+      for (const width of [280, 320]) {
+        await page.setViewportSize({width,height:844});
+        await checkMessageTargets(pane.locator(".rsi-entry-assistant"));
+        const meter = await usage.boundingBox();
+        const offset = meter.y - (await helpful.boundingBox()).y;
+        if (width === 320) assert(Math.abs(offset) <= 1, "short readings fit beside the reply actions");
+        else assert(offset >= 44, "readings wrap below the actions in a narrower pane");
+        const stamp = await pane.locator(".rsi-entry-assistant time").boundingBox();
+        assert(Math.abs(stamp.y + stamp.height/2 - meter.y - meter.height/2) <= 1);
+      }
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
         `child-actions-${locale}-320.png`)});
     }
