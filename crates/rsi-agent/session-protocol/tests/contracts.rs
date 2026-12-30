@@ -1142,6 +1142,71 @@ fn decoded_identifiers_and_nested_model_snapshot_cannot_bypass_validation() {
 }
 
 #[test]
+fn review_segments_admit_the_exact_edge_without_evicting_the_head() {
+    use auto_review::{Head, MAX_BYTES, MAX_RECORDS, MAX_SEGMENT, MAX_SEGMENTS};
+    let head = Head {
+        segments: MAX_SEGMENTS - 1,
+        bytes: MAX_BYTES - MAX_SEGMENT,
+        records: MAX_RECORDS - 1,
+        ..Head::default()
+    };
+    assert!(head.admits(1, MAX_SEGMENT));
+    assert!(!head.admits(2, 1));
+    assert!(!head.admits(1, MAX_SEGMENT + 1));
+    assert!(!Head::default().admits(1, MAX_SEGMENT + 1));
+    assert!(
+        !Head {
+            segments: MAX_SEGMENTS,
+            ..head
+        }
+        .admits(1, 1)
+    );
+}
+
+#[test]
+fn withholding_detail_preserves_coordinates_code_and_partial_outputs() {
+    let media = MediaRef {
+        id: MediaId::new("c".repeat(64)).unwrap(),
+        mime: "image/png".into(),
+        bytes: 123,
+        width: 2,
+        height: 3,
+    };
+    let terminal = |partial, message: &str| {
+        let code = "provider.failed".to_owned();
+        let message = message.to_owned();
+        let outcome = if partial {
+            TurnOutcome::PartialFailed {
+                media: vec![media.clone()],
+                code,
+                message,
+            }
+        } else {
+            TurnOutcome::Failed { code, message }
+        };
+        SessionFact::new(
+            42,
+            99,
+            SessionFactBody::TurnTerminal {
+                turn_id: TurnId::new("turn").unwrap(),
+                outcome,
+                result: None,
+            },
+        )
+        .unwrap()
+    };
+    for partial in [false, true] {
+        let original = terminal(partial, "invalid second response");
+        let public = original.without_failure_detail().unwrap().unwrap();
+        let expected = terminal(partial, rsi_ai_protocol::WITHHELD_DIAGNOSTIC);
+        assert_eq!(public, expected);
+        assert_eq!(public.encoded_body(), expected.encoded_body());
+        assert!(public.without_failure_detail().unwrap().is_none());
+        assert_eq!(original, terminal(partial, "invalid second response"));
+    }
+}
+
+#[test]
 fn image_request_intent_outputs_and_partial_failure_are_bounded_refs_only() {
     let turn_id = TurnId::new("turn-image").unwrap();
     let effect_id = EffectId::new("effect-image").unwrap();

@@ -11,7 +11,7 @@ pub const MAX_INSTRUCTIONS: usize = 8 * 1024;
 /// Maximum size of an enforcement checkpoint.
 pub const MAX_CHECKPOINT: usize = 16 * 1024;
 /// Maximum immutable outcome segment size.
-pub const MAX_SEGMENT: usize = 256 * 1024;
+pub const MAX_SEGMENT: u32 = 256 * 1024;
 /// Maximum outcomes retained per Session.
 pub const MAX_SEGMENTS: u16 = 256;
 /// Maximum aggregate segment bytes.
@@ -172,7 +172,7 @@ impl Head {
     pub fn admits(&self, calls: u32, bytes: u32) -> bool {
         self.segments < MAX_SEGMENTS
             && calls > 0
-            && bytes <= MAX_SEGMENT as u32
+            && bytes <= MAX_SEGMENT
             && self.bytes < MAX_BYTES
             && bytes <= MAX_BYTES - self.bytes
             && self.records <= MAX_RECORDS
@@ -250,7 +250,7 @@ impl Head {
                     && outcome.calls > 0
                     && outcome.calls <= self.records
                     && outcome.badge.fact_anchor == self.fact_anchor
-                    && outcome.byte_len <= MAX_SEGMENT as u32
+                    && outcome.byte_len <= MAX_SEGMENT
                     && outcome.byte_len <= self.bytes =>
             {
                 ReferenceCollector::check_cas(

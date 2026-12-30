@@ -70,7 +70,7 @@ provider owns its wire formats and authentication. Task-specific routing
 belongs to the product layer.
 
 A language profile carries the provider's `ReviewCalibration`. Standard is
-the default. DeepSeek profiles use Strict. This describes how a reviewer
+the default and is omitted on the wire. DeepSeek profiles use Strict. This describes how a reviewer
 should be prompted and how to interpret its verdict. It grants no execution
 authority and does not select the model.
 

@@ -3578,27 +3578,42 @@ impl SessionFact {
 
     /// Drop optional diagnostic text for a reader other than the Host owner.
     pub fn without_failure_detail(&self) -> Result<Option<Self>> {
+        use rsi_ai_protocol::WITHHELD_DIAGNOSTIC;
         let SessionFactBody::TurnTerminal {
-            outcome:
-                TurnOutcome::Failed { message, .. } | TurnOutcome::PartialFailed { message, .. },
-            ..
+            turn_id, outcome, ..
         } = &self.body
         else {
             return Ok(None);
         };
-        if message == rsi_ai_protocol::WITHHELD_DIAGNOSTIC {
-            return Ok(None);
-        }
-        let mut body = self.body.clone();
-        if let SessionFactBody::TurnTerminal {
-            outcome:
-                TurnOutcome::Failed { message, .. } | TurnOutcome::PartialFailed { message, .. },
-            ..
-        } = &mut body
-        {
-            *message = rsi_ai_protocol::WITHHELD_DIAGNOSTIC.to_owned();
-        }
-        Self::new(self.seq, self.timestamp_ms, body).map(Some)
+        let outcome = match outcome {
+            TurnOutcome::Failed { code, message } if message != WITHHELD_DIAGNOSTIC => {
+                TurnOutcome::Failed {
+                    code: code.clone(),
+                    message: WITHHELD_DIAGNOSTIC.into(),
+                }
+            }
+            TurnOutcome::PartialFailed {
+                media,
+                code,
+                message,
+            } if message != WITHHELD_DIAGNOSTIC => TurnOutcome::PartialFailed {
+                media: media.clone(),
+                code: code.clone(),
+                message: WITHHELD_DIAGNOSTIC.into(),
+            },
+            _ => return Ok(None),
+        };
+        Self::encode_validated(
+            self.seq,
+            self.timestamp_ms,
+            SessionFactBody::TurnTerminal {
+                turn_id: turn_id.clone(),
+                outcome,
+                result: None,
+            },
+            None,
+        )
+        .map(Some)
     }
 
     fn check_coordinates(seq: u64, timestamp_ms: u64) -> Result<()> {
@@ -3615,6 +3630,15 @@ impl SessionFact {
         Self::check_coordinates(seq, timestamp_ms)?;
         let body_limit = body.validate_at(Some((seq, timestamp_ms)))?;
         Self::scrub_failure(&mut body);
+        Self::encode_validated(seq, timestamp_ms, body, body_limit)
+    }
+
+    fn encode_validated(
+        seq: u64,
+        timestamp_ms: u64,
+        body: SessionFactBody,
+        body_limit: Option<BodyBudget>,
+    ) -> Result<Self> {
         let encoded = Encoded::new(
             &body,
             seq,

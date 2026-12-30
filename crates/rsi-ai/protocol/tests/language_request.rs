@@ -3,8 +3,8 @@ use rsi_ai_protocol::{
     LanguageProfile, LanguageRequest, LanguageSettings, MAX_EXTENSION_BYTES,
     MAX_LANGUAGE_MEDIA_BYTES, MAX_LANGUAGE_MEDIA_OCCURRENCES, MAX_REQUEST_BYTES, MeasuredMessages,
     MediaDescriptor, MediaKind, Message, MessageContent, ProviderExtension,
-    ProviderExtensionFormat, ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind, ToolChoice,
-    ToolDefinition, validate_json_structure, validated_compact_json_fits,
+    ProviderExtensionFormat, ReasoningEffortId, ResponseFormat, ReviewCalibration, ToolCall,
+    ToolCallKind, ToolChoice, ToolDefinition, validate_json_structure, validated_compact_json_fits,
     validated_compact_json_len,
 };
 use std::collections::BTreeMap;
@@ -293,7 +293,7 @@ fn language_profile_and_extension_formats_revalidate_during_deserialization() {
 }
 
 #[test]
-fn profile_extension_uniqueness_and_prepared_effort_survive_decode() {
+fn prepared_profiles_preserve_review_calibration_and_check_effort_and_extension_uniqueness() {
     let mut profile = json!({
         "context_window_tokens": 4096,
         "default_output_reserve_tokens": 128,
@@ -306,6 +306,21 @@ fn profile_extension_uniqueness_and_prepared_effort_survive_decode() {
         ],
         "reasoning_efforts": {"supported":["off","low"],"default":"low"}
     });
+    let decoded: LanguageProfile = serde_json::from_value(profile.clone()).unwrap();
+    assert_eq!(decoded.review_calibration(), ReviewCalibration::Standard);
+    assert!(
+        serde_json::to_value(&decoded)
+            .unwrap()
+            .get("review_calibration")
+            .is_none()
+    );
+    let strict = decoded.with_review_calibration(ReviewCalibration::Strict);
+    let wire = serde_json::to_value(&strict).unwrap();
+    assert_eq!(wire["review_calibration"], "strict");
+    assert_eq!(
+        serde_json::from_value::<LanguageProfile>(wire).unwrap(),
+        strict
+    );
     let mut settings = json!({
         "requested_reasoning_effort":null,
         "effective_reasoning_effort":"low",

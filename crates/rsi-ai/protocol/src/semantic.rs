@@ -315,6 +315,10 @@ pub enum ReviewCalibration {
 }
 
 impl ReviewCalibration {
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde borrows the field for skip_serializing_if"
+    )]
     fn standard(&self) -> bool {
         *self == Self::Standard
     }

@@ -998,4 +998,6 @@ and Blocked. Open and Interrupted Turns do not define a settled cut.
 The [provider error policy](../../rsi-ai/README.md) also applies to failed
 Turn and activation messages. A withheld diagnostic retains a neutral
 nonempty placeholder to satisfy the durable message contract. Clients
-receive the code independently of detail availability.
+receive the code independently of detail availability. A non-owner's
+projection copies the terminal identity, category and any completed media
+without copying the original message.
