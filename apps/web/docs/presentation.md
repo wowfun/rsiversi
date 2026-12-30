@@ -1668,7 +1668,11 @@ error leaves the Session available for a fresh attachment.
 
 The selected Session observes pending interactions. Its initial snapshot and
 subsequent changes supply the approval and question cards. An approval shows
-the requested action and reason. Where the Host supplies a prepared review,
+the requested action and reason. For a descendant's request, identify the
+subagent visibly and in the decision group's accessible name. Use its
+Session ID and any task name already available in the roster or an open tab.
+Explain that saving the decision applies only to that subagent.
+Where the Host supplies a prepared review,
 the operator can inspect its arguments, working directory, requested sandbox
 and supplied execution location before deciding. For Bash and PowerShell
 the prepared command appears in a terminal block with its literal line breaks

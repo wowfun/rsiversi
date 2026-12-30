@@ -406,6 +406,8 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "terminal.handBackHint": "智能体可以向此终端中正在运行的程序输入内容。请先检查终端画面，再交还控制权。",
     "composer.permission.autoShort": "自动",
     "approval.remember": "在本会话中记住此操作",
+    "approval.child": "子代理 {agent}",
+    "approval.rememberChild": "仅为此子代理记住此操作",
     "approval.rememberAllow": "允许并记住",
     "approval.rememberDeny": "拒绝并记住",
     "approval.unsaved": "回答已生效。无法确认规则是否已保存。{error}",

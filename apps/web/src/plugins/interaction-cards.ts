@@ -1,10 +1,11 @@
-import type { PendingPlan } from "../kernel/dockkit.ts";
+import type { ChatDockTab, PendingPlan } from "../kernel/dockkit.ts";
 import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
 import { icon } from "../primitives/icon.ts";
 import { createTerminalPreview } from "../primitives/terminal-block.ts";
 import { recordedCode } from "../primitives/syntax-highlight.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
+import type { SubagentCatalog } from "../models/session-observations.ts";
 import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController, SessionViewController } from "../models/session-store.ts";
 
 const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i;
@@ -28,13 +29,24 @@ async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, se
   }
 }
 
-function approvalCard(doc: Document, controller: WorkbenchController | SessionViewController, approval: PendingApprovalItem, tool?: string) {
+function childIdentity(owner: string, roster?: SubagentCatalog["byParent"], tabs?: readonly ChatDockTab[]) {
+  if (roster) for (const branch of roster.values()) {
+    const child = branch.find(agent => agent.sessionId === owner);
+    if (child?.taskName) return `${child.taskName} (${owner})`;
+  }
+  const title = tabs?.find(tab => tab.id === owner && tab.parentId)?.title;
+  return title && title !== owner ? `${title} (${owner})` : owner;
+}
+
+function approvalCard(doc: Document, controller: WorkbenchController | SessionViewController, approval: PendingApprovalItem, tool?: string, child?: string) {
   const card = doc.createElement("div");
   card.className = "rsi-interaction-card";
   card.dataset.approvalId = approval.id;
   const title = doc.createElement("strong");
   const reason = doc.createElement("p");
   card.append(title, reason);
+  const actor = child ? doc.createElement("span") : undefined;
+  if (actor) card.append(actor);
   if (approval.review) {
     const review = approval.review;
     const details = doc.createElement("dl");
@@ -131,7 +143,7 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
     remember.type = "checkbox";
     remember.dataset.action = "remember-tool";
     const caption = doc.createElement("span");
-    caption.dataset.label = "approval.remember";
+    caption.dataset.label = child ? "approval.rememberChild" : "approval.remember";
     label.append(remember, caption);
     bar.append(label);
   }
@@ -161,6 +173,8 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
     if (!guarded) (event.key === "Enter" ? approve : deny).click();
   };
   function label() {
+    if (actor && child) actor.textContent = t("approval.child", {agent:child});
+    bar.setAttribute("aria-label", actor ? `${title.textContent} · ${actor.textContent}` : title.textContent!);
     if (remember) {
       const owner = controller.hostOwner.getSnapshot() === true;
       remember.parentElement!.hidden = !owner;
@@ -528,8 +542,9 @@ export function createInteractionCards(
     zone.hidden = true;
   }
 
-  function render(localeChanged = false) {
-    const { approvals, questions, activeSessionId } = controller.store.getSnapshot();
+  function render(localeChanged = false, roster?: SubagentCatalog["byParent"], tabs?: readonly ChatDockTab[]) {
+    const state = controller.store.getSnapshot();
+    const { approvals, questions, activeSessionId } = state;
     if (!approvals.length && !questions.length) {
       if (previous.size) clear();
       return;
@@ -544,11 +559,13 @@ export function createInteractionCards(
       let card = existing;
       if (!card || card.revision !== revision) {
         if (approval.review?.can_remember) controller.requestHostOwner(activeSessionId!);
-        const {element, label} = approvalCard(doc, controller, approval, tool);
+        const ownerSessionId = approval.subject.session_id;
+        const child = ownerSessionId === activeSessionId ? undefined
+          : childIdentity(ownerSessionId, roster ?? ("lineage" in state ? state.lineage?.tree : undefined), tabs);
+        const {element, label} = approvalCard(doc, controller, approval, tool, child);
         const requestKey = String(++serial);
         const frame = doc.createElement("div");
         const callId = approval.id;
-        const ownerSessionId = approval.subject.session_id;
         element.tabIndex = -1;
         card = {element, label, frame, requestKey, revision};
         if (detail && approval.review) supplement(card, detail, {callId, ownerSessionId});
@@ -567,14 +584,12 @@ export function createInteractionCards(
       const title = tool === "run_code" ? `${t("tool.activity.program")} (run_code)`
         : tool === "read" ? `${t("tool.activity.read")} (read)`
         : tool ? t("approval.runTool", {tool}) : approval.action;
-      if (el.firstChild!.textContent !== title) {
-        el.firstChild!.textContent = title;
-        el.lastElementChild!.setAttribute("aria-label", title);
-      }
+      const renamed = el.firstChild!.textContent !== title;
+      if (renamed) el.firstChild!.textContent = title;
       const reason = el.children[1]!;
       const explanation = approval.reason === "Required by the execution policy" ? t("approval.executionPolicy") : approval.reason;
       if (reason.textContent !== explanation) reason.textContent = explanation;
-      if (card !== existing || localeChanged) {
+      if (card !== existing || localeChanged || renamed) {
         card.label?.();
         for (const label of el.querySelectorAll<HTMLElement>(":scope > :is(dl, fieldset, aside) [data-label]")) {
           label.textContent = t(label.dataset.label!);

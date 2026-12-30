@@ -4335,7 +4335,7 @@ export function mountWorkbenchApp(
         composition.handles["conversation.approval.detail"],
         composition.handles["conversation.plan-review.actions"],
       );
-      return realInteractions.render(localeChanged);
+      return realInteractions.render(localeChanged, panelDetails?.subagents?.byParent ?? agentLocation?.tree, dock.store.getSnapshot().chatTabs);
     },
     dispose() {
       realInteractions?.dispose();

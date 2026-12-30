@@ -23465,7 +23465,7 @@ async function checkToolApproval(page, locale) {
       id:"prepared", subject:{session_id:"child", turn_id:"turn", effect_id:"effect"},
       action:tool ? "run tool " + tool : digest[0] === "a" ? "run tool read_file" : "Read file",
       reason:digest[0] === "a" ? "Required by the execution policy" : "Check release notes",
-      review:{request_sha256:digest, arguments:args ?? {path:"<em>release</em>.md", revision:digest[0]},
+      review:{request_sha256:digest, can_remember:digest[0] === "c", arguments:args ?? {path:"<em>release</em>.md", revision:digest[0]},
         cwd:"/work/docs", sandbox:tool === "bash" ? "danger-full-access" : "read-only", execution:{binding:{location:{kind:"ssh",target:"docs-host"}},workspace:"/work"}},
     }}]}});
   }, {digest, tool, args});
@@ -23474,10 +23474,25 @@ async function checkToolApproval(page, locale) {
   const extra = {timeout_ms:30000, run_in_background:true};
   await publish("c".repeat(64), "bash", {command, foreground_wait_ms:0, hard_execution_limit_ms:1732, ...extra});
   const blocks = card.locator("pre");
+  const actor = locale === "en" ? "Subagent child" : "子代理 child";
+  assert(await card.getByText(actor, {exact:true}).isVisible());
+  assert(await card.getByRole("group", {name:/child/}).isVisible());
+  const save = locale === "en" ? "Remember this exact action for this subagent only" : "仅为此子代理记住此操作";
+  const checkbox = card.getByRole("checkbox", {name:save});
+  await checkbox.waitFor();
   assert.equal(await card.locator("[data-terminal] .rsi-terminal-command").textContent(),command);
   assert.equal(await card.locator("[data-terminal] [data-terminal-state-label]").count(),0);
   assert(await card.locator(".rsi-approval-warning").isVisible());
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'approval-shell-'+locale+'.png')});
+  if (await page.evaluate(() => matchMedia("(pointer:coarse)").matches)) {
+    await checkbox.scrollIntoViewIfNeeded();
+    const label = card.locator(".rsi-approval-remember");
+    assert((await label.boundingBox()).height >= 44);
+    await label.tap();
+    assert(await checkbox.isChecked());
+    await label.tap();
+    assert(!await checkbox.isChecked());
+  }
   assert.equal(await card.locator("b").count(), 0);
   assert.deepEqual(JSON.parse(await blocks.nth(1).textContent()), extra);
   await card.locator(".rsi-approval-details").press("End");
@@ -28230,6 +28245,8 @@ async function checkSavedApproval(page, locale, compact) {
   },scope);
   const remember = page.locator('[data-action=remember-tool]');
   await remember.check();
+  assert(await page.getByRole("checkbox", {name:locale === "en"
+    ? "Remember this exact action in this session" : "在本会话中记住此操作"}).isVisible());
   const allow = page.locator('[data-action=approve-tool]');
   assert.equal(await allow.textContent(),locale === 'en' ? "Allow and save" : "允许并记住");
   await report("rule-action");

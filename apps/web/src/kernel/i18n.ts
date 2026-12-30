@@ -411,6 +411,8 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "terminal.handBackHint": "The agent can type into the program currently running in this terminal. Check the screen before you return control.",
     "composer.permission.autoShort": "Auto",
     "approval.remember": "Remember this exact action in this session",
+    "approval.child": "Subagent {agent}",
+    "approval.rememberChild": "Remember this exact action for this subagent only",
     "approval.rememberAllow": "Allow and save",
     "approval.rememberDeny": "Deny and save",
     "approval.unsaved": "Answer accepted. Couldn’t confirm the saved rule. {error}",
