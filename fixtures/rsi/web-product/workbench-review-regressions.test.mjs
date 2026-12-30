@@ -13655,6 +13655,14 @@ async function checkRightbar(context, origin, locale) {
     assert(selected[3]>0 && selected[3]<=selected[4]);
     assert(await close.evaluate(el=>el===document.activeElement));
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"rightbar-"+locale+".png")});
+    await page.setViewportSize({width:1120,height:796});
+    await page.waitForFunction(()=>!window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    const prompt=page.locator("[data-composer-input]");
+    await prompt.focus();
+    assert(await prompt.evaluate(el=>el===document.activeElement));
+    await page.setViewportSize({width:390,height:796});
+    await page.waitForFunction(()=>window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    assert(await close.evaluate(el=>el===document.activeElement), "an inspector replacement also covers the focused draft");
     const covered=await work();
     assert.deepEqual(covered,[0,0,0]);
     await session.press("Enter");
@@ -27756,7 +27764,11 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     if (await panel.getAttribute("aria-expanded")==="true") await panel.click();
     await panel.click();
     const activity=page.locator('[data-panel-section=activity]');
-    await activity.locator('.rsi-open-subagent').first().click();
+    await activity.locator('.rsi-open-subagent').first().press('Enter');
+    if (compact) {
+      assert(await page.locator('[data-action=close-inspector]').evaluate(el => el === document.activeElement),
+        "a side chat opens with keyboard focus inside the drawer");
+    }
     const streamTargets = () => page.evaluate(() => [...window.__E2E__.streams.values()]
       .filter(s=>s.path.endsWith("/session/surface-observe/10/stream") && s.req.input.chat).map(s=>s.req.target).sort());
     const pane = page.locator('.rsi-child-chat');

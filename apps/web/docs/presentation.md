@@ -854,9 +854,11 @@ allows at least 300 pixels, caps the inspector at 70% of the frame and reserves
 400 pixels for the conversation when the inspector shares its row (at
 1100 pixels and above). Only visible navigation uses space in this row.
 The divider exposes the same limits for dragging, arrow keys, Home and End.
-Below 768 pixels the open inspector fills the viewport. Crossing that
-breakpoint keeps the primary tab mounted, including any draft and its
-focus. Floating and split layouts end on entering the drawer. Floating
+Below 768 pixels the open inspector fills the viewport. If opening it
+or resizing makes the focused control inert, focus Collapse inside the
+drawer. Keep focus already inside the inspector. Crossing that breakpoint
+keeps the primary tab mounted, including any draft and its focus.
+Floating and split layouts end on entering the drawer. Floating
 and manual fullscreen controls are omitted at that width. User
 messages use a right-aligned bubble. The conversation and composer share a
 centered reading column. In Chat the text width follows 64% of the conversation

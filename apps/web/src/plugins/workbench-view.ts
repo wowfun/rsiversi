@@ -4446,6 +4446,11 @@ export function mountWorkbenchApp(
     openBrowser(options)?.focusAddress?.();
   }
 
+  function focusDrawer() {
+    const active = doc.activeElement;
+    if (active === doc.body || active?.closest("[inert]")) recoverRightbarFocus();
+  }
+
   function focusAfterTabRemoval() {
     if (doc.activeElement !== doc.body) return;
     if (dock.store.getSnapshot().rightOpen) selectedTab()?.focus();
@@ -5877,8 +5882,14 @@ export function mountWorkbenchApp(
     const sidebarChanged = next.leftOpen !== previous.leftOpen || next.sidebarMode !== previous.sidebarMode;
     const primaryChanged = next.rightOpen !== previous.rightOpen || next.rightTab !== previous.rightTab;
     const orderChanged = next.openTabs !== previous.openTabs;
-    // Closing the last tab can replace it with Start. Check focus at removal, after any terminal acknowledgement.
-    const restoreFocus = orderChanged && next.openTabs.length <= previous.openTabs.length && rightAside.contains(doc.activeElement);
+    const enteringDrawer = next.rightOpen && next.isCompactViewport && (compactChanged || !previous.rightOpen);
+    let restoreFocus;
+    if (enteringDrawer && panelArea.hidden && !rightAside.contains(doc.activeElement)) {
+      restoreFocus = focusDrawer;
+    } else if (orderChanged && next.openTabs.length <= previous.openTabs.length && rightAside.contains(doc.activeElement)) {
+      // Removal can replace the last tab with Start. Check focus after any terminal acknowledgement.
+      restoreFocus = focusAfterTabRemoval;
+    }
     const renamedBrowser = !orderChanged && next.browserTabs !== previous.browserTabs
       ? next.browserTabs.find((tab, i) => tab.target?.title !== previous.browserTabs[i]?.target?.title)
       : undefined;
@@ -5892,12 +5903,12 @@ export function mountWorkbenchApp(
     if (next.chatTabs !== previous.chatTabs) realSideChat?.syncTabs(previous.chatTabs);
 
     const hidden = !panelArea.hidden || (!next.rightOpen && !next.floating.length && !next.eagerTab);
-    if (hidden !== rightAside.hidden || (!hidden && !dockTabs && !rightbar?.covered)) {
-      renderRightDock();
-      if (restoreFocus) focusAfterTabRemoval();
+    const remount = hidden !== rightAside.hidden || (!hidden && !dockTabs && !rightbar?.covered);
+    if (remount) renderRightDock();
+    if (remount || hidden || rightbar?.covered) {
+      restoreFocus?.();
       return;
     }
-    if (hidden || rightbar?.covered) return;
     const splitChanged = next.secondaryTab !== previous.secondaryTab;
     const floatChanged = next.floating !== previous.floating;
     if (primaryChanged || splitChanged || compactChanged || next.fullscreen !== previous.fullscreen) {
@@ -5911,7 +5922,7 @@ export function mountWorkbenchApp(
       const secondary = splitChanged && next.secondaryTab;
       const reviewStarted = secondary && prepareReviewOpen(secondary, true);
       syncInspectorPanes(next);
-      if (restoreFocus) focusAfterTabRemoval();
+      restoreFocus?.();
       if (primaryChanged || splitChanged ||
           (next.rightTab.kind === "browser" && next.rightTab.id === renamedBrowser?.id) ||
           (orderChanged && next.openTabs.indexOf(next.rightTab) !== previous.openTabs.indexOf(next.rightTab))) {
