@@ -146,6 +146,9 @@ itself negotiates the service connection.
   disclosure, tab and page boundaries while retaining ordinary fields.
   It covers all ten Installed shortcuts, including stale drafts, live
   scope reads, explicit HTTP MCP refresh and in-memory diagnostics.
+  Submit a Shell value outside the Host range, correct the rejected
+  draft in place and check that a revision conflict blocks both Save
+  and Reset until Reload.
   Check that Session titles stays in Built-in, the three experimental
   task selectors remain searchable by keyboard and Connectors is visible
   on a phone before scrolling. Tap the Session titles chevron on a phone,

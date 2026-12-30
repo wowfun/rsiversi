@@ -4119,7 +4119,10 @@ of complete, non-secret fields. Inherited limits stay absent. Read-only
 settings providers disable editing and reset controls. Settings saves apply only
 edited fields under their original registration and revision. Discard restores
 the last accepted values locally. One accepted reply updates the displayed
-values and controls together. A stale draft stays available until reloaded.
+values and controls together. If the Host rejects the values, keep the
+draft and edit version so the user can correct or discard it without
+reloading. A conflict or uncertain outcome keeps the draft visible and
+prevents both Save and Reset until Reload establishes the current version.
 When disabling a focused control drops keyboard focus, return it to the
 saved field or confirmation after a save, to the affected control after
 a reset, and to Reload after a conflict. Reload returns focus to the first

@@ -4,7 +4,7 @@ import { isTaskPage, mountAuxiliaryModels, type TaskPage } from "./auxiliary-mod
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
-import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
+import { LocalDiagnostics, MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { changeSettings, isModelRef, modelRouteKey, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
 import { pluginArtwork } from "./plugin-artwork.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
@@ -608,7 +608,7 @@ function options(
     if (defaultModelSelect) defaultModelSelect.disabled = disabled;
     if (allowPolicySelect) allowPolicySelect.disabled = disabled;
     for (const [name, { badge, resetBtn }] of fieldMeta) {
-      resetBtn.disabled = disabled;
+      resetBtn.disabled = disabled || !reload.hidden;
       if (!busy) badge.hidden = resetBtn.hidden = !overridden.has(name);
     }
     if (busy) save.disabled = true;
@@ -661,6 +661,13 @@ function options(
     }
   }
 
+  function editRejected(error: unknown) {
+    if (signal.aborted) return;
+    notice.textContent = settingsError(error);
+    reload.hidden = error instanceof MuxCallError && error.kind === "domain"
+      && (error.detail as {code?: string})?.code === "invalid_input";
+  }
+
   async function resetOneField(fieldName: string) {
     if (!accepted || busy || !writable) return;
     const scalar = inputs.find(input => input.name === fieldName);
@@ -682,9 +689,7 @@ function options(
       reload.hidden = true;
       notice.textContent = t("pluginSettings.resetDone");
     } catch (error) {
-      if (signal.aborted) return;
-      notice.textContent = settingsError(error);
-      reload.hidden = false;
+      editRejected(error);
     } finally {
       finish();
     }
@@ -760,9 +765,7 @@ function options(
       show(current);
       notice.textContent = t("pluginSettings.saved");
     } catch (error) {
-      if (signal.aborted) return;
-      notice.textContent = settingsError(error);
-      reload.hidden = false;
+      editRejected(error);
     } finally {
       finish();
     }

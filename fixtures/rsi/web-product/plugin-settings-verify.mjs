@@ -307,6 +307,26 @@ async function exercise(locale) {
   assert.deepEqual(await read('rsi.shell'),shell);
   await input('timeout_ms').fill('0');
   assert(!(await input('timeout_ms').evaluate(el => el.checkValidity())));
+  // Exercise the actual Host rejection independently of the browser's range check.
+  const shellSave = detail.locator('button[type=submit]');
+  await shellSave.evaluate(button => {
+    button.formNoValidate = true;
+    button.click();
+    button.formNoValidate = false;
+  });
+  await detail.getByText(zh ? '请检查输入的值后重试。' : 'Check the values and try again.', {exact:true}).waitFor();
+  assert.equal(await input('timeout_ms').inputValue(), '0');
+  assert.deepEqual(await read('rsi.shell'), shell);
+  await capture('shell-rejected');
+  await input('timeout_ms').fill('4111');
+  assert(await shellSave.isEnabled(), 'Correcting rejected values should allow Save without Reload');
+  await shellSave.press('Enter');
+  await detail.locator('[data-action="reset-field-timeout_ms"]:visible').waitFor();
+  const shellReceipt = detail.getByText(zh ? '已保存更改。':'Changes saved.',{exact:true});
+  await shellReceipt.waitFor();
+  const corrected = await read('rsi.shell');
+  assert.equal(corrected.revision, shell.revision + 1);
+  assert.equal(corrected.value.timeout_ms, 4111);
   await input('timeout_ms').fill('3271');
   const listSize = page.getByRole('separator', {name:zh ? '调整插件列表宽度':'Resize plugin list'});
   await listSize.press('End');
@@ -320,21 +340,23 @@ async function exercise(locale) {
   await listSize.press('Home');
   const outputBytes = zh ? 8102 : 8101;
   const changed = await api('settings','set_fields','mutation',{
-    namespace:'rsi.shell',expected:{scope_id:shell.scope_id,revision:shell.revision},fields:{output_bytes:outputBytes},
+    namespace:'rsi.shell',expected:{scope_id:corrected.scope_id,revision:corrected.revision},fields:{output_bytes:outputBytes},
   });
   assert.equal(changed.status,200);
-  const shellSave = detail.locator('button[type=submit]');
   await shellSave.press('Enter');
   await detail.getByText(zh ? /草稿已保留/ : /draft is still here/).waitFor();
   assert.equal(await input('timeout_ms').inputValue(),'3271');
   const reload = button(zh ? '刷新':'Reload');
   assert(await focused(reload), 'A conflict should focus Reload');
+  assert(await shellSave.isDisabled());
+  assert(await detail.locator('[data-action="reset-field-timeout_ms"]').isDisabled(),
+    'Reset shares the stale revision and must wait for Reload');
+  await capture('shell-conflict');
   await reload.press('Enter');
   await waitUntil(async () => await input('output_bytes').inputValue() === String(outputBytes),'reload accepted values');
   assert(await focused(input('timeout_ms')));
   await input('timeout_ms').fill(zh ? '9000':'8000');
   await shellSave.press('Enter');
-  const shellReceipt = detail.getByText(zh ? '已保存更改。':'Changes saved.',{exact:true});
   await shellReceipt.waitFor();
   assert(await focused(shellReceipt), 'The receipt should take focus when Save disables itself');
   assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:outputBytes});
