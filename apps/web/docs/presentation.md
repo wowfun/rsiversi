@@ -2368,6 +2368,12 @@ one creation attempt, and a first send while creation is pending joins the same
 request. Switching away keeps the prior
 conversation's composer. Sending directly from a workspace draft also carries
 it into its new Session.
+After reload, navigation identifies shared blanks without projecting their
+mode. New Session asks the Host to [open the workspace conversation](../../../crates/rsi/session-api/README.md)
+and uses the returned ID. This resolves eligibility and the current default
+in one call, including when another device started the candidate. An explicit
+mode only reuses a matching blank. Direct submission from a private workspace
+draft and manual forks keep their own fresh IDs.
 The composer submits to the newly created Session ID and opens history and
 subscriptions after acceptance. Stop can address the new session while its
 history is opening. Editors of a shared draft submit to its current preset.

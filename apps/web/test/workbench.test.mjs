@@ -3709,6 +3709,58 @@ test("shared options write only changes and remove the override when restored", 
   ]);
 });
 
+test("New Session lets the Host resolve shared blanks without a mode after reload", async () => {
+  const workspace = {id:"ws", name:"Notes", location:{kind:"local"}, path:"/notes", extraPaths:[]};
+  const workspaceCoordinates = {location:workspace.location, path:workspace.path};
+  const shared = {sessionId:"shared", title:null, draftKind:"shared", cwd:workspace.path, workspaceId:workspace.id, workspaceCoordinates};
+  const requests = [];
+  const reply = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    connected:true,
+    onStatusChange: () => () => {},
+    subscribe() { return () => {}; },
+    close() {},
+    async call(path, req) {
+      if (path.endsWith("/session/workspace-conversation/1/mutation")) {
+        requests.push(req);
+        return {session_id:await reply.promise, coordinates:workspaceCoordinates, agent_preset_id:req.agent_preset_id ?? "chat"};
+      }
+      if (path.includes("/session/conversation-history/")) {
+        return {target:req.target, body:{durable_control_seq:1, durable_seq:0, running:false, entries:[]}};
+      }
+      if (path.includes("/session/create/")) assert.fail("an unresolved shared blank is not a missing workspace");
+      return {body:null};
+    },
+  });
+  try {
+    controller.setup.presetRoster.setState({default:"chat"});
+    controller.store.setState(s => ({...s, sessions:[shared], workspaces:[workspace], activeWorkspaceId:workspace.id,
+      activeWorkspace:workspaceCoordinates}));
+    const draft = controller.store.getSnapshot().draft;
+    draft.text = "keep this draft";
+    const open = controller.startNewSession("ws");
+    const join = controller.startNewSession("ws");
+    reply.resolve("shared");
+    await Promise.all([open, join]);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].workspace_id, "ws");
+    assert.equal(requests[0].agent_preset_id, null);
+    const state = controller.store.getSnapshot();
+    assert.equal(state.activeSessionId, "shared");
+    assert.equal(state.draft, draft);
+    assert.equal(state.sessions.length, 1);
+    assert.equal(state.activeSummary.agentPresetId, "chat");
+    assert.equal(state.activeSummary.draftKind, "shared");
+
+    // A stale row can lead to a different Host-selected blank.
+    controller.store.setState(s => ({...s, sessions:[{...shared,sessionId:"old"}], activeSessionId:null}));
+    await controller.startNewSession("ws", {agentPreset:"ptc"});
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].agent_preset_id, "ptc");
+    assert.equal(controller.store.getSnapshot().activeSessionId, "shared");
+  } finally { controller.dispose(); }
+});
+
 test("New Session reuses an eligible workspace blank, coalesces concurrent clicks, and hides non-current blanks", async () => {
   const created = [];
   const started = new Set();

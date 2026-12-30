@@ -78,11 +78,12 @@ type ConversationFork = {
   point: {kind: "through_turn"; turn_id: string};
   turns: "all";
 };
+type NewSessionRequest = { agentPreset?: string | null; shared?: boolean };
 type CreatedConversation = {
   creation: {workspace_id: string; session_id: string};
   draft: {revision: number; header: {
     session_id: string; coordinates: WorkspaceCoordinates; creation_cwd?: string;
-    agent_preset_id: string; execution_owner?: unknown;
+    agent_preset_id: string; execution_owner?: unknown; protection?: unknown;
     fork_origin: {kind: string; history?: {
       parent_session_id: string; point: ConversationFork["point"]; requested_turns: string;
     }} | null;
@@ -3221,10 +3222,8 @@ export class WorkbenchController {
     } else if ((this.#inactiveComposers.get(`session:${item.sessionId}`)?.submitting ?? 0) > 0) {
       return false;
     }
-    if (requestedPreset !== null) {
-      return item.agentPresetId === requestedPreset;
-    }
-    return true;
+    return requestedPreset === null || item.agentPresetId === requestedPreset ||
+      (item.draftKind === "shared" && !item.agentPresetId);
   }
 
   #findReusableBlank(workspaceId: string, requestedPreset: string | null): SessionSummaryItem | undefined {
@@ -3317,7 +3316,9 @@ export class WorkbenchController {
     }
 
     const reusable = this.#findReusableBlank(workspaceId, requestedPreset ?? this.setup.presetRoster.getSnapshot()?.default ?? null);
-    if (reusable) {
+    // Only the Host knows the effective mode of a shared blank after reload.
+    const shared = reusable?.draftKind === "shared" && !reusable.agentPresetId;
+    if (reusable && !shared) {
       if (reusable.sessionId !== current.activeSessionId &&
           fromWindowBlank && current.draft.retained && !current.draft.creating && !current.draft.submitting) {
         const targetKey = `session:${reusable.sessionId}`;
@@ -3338,8 +3339,7 @@ export class WorkbenchController {
       await draft.creating;
       return;
     }
-    const presetOverride = options?.agentPreset !== undefined ? options.agentPreset : undefined;
-    const attempt = this.#materializeDraft(workspaceId, draft, presetOverride).finally(() => {
+    const attempt = this.#materializeDraft(workspaceId, draft, {agentPreset:options?.agentPreset, shared}).finally(() => {
       if (this.#startingBlank.get(workspaceId)?.attempt === attempt) {
         this.#startingBlank.delete(workspaceId);
       }
@@ -3354,10 +3354,20 @@ export class WorkbenchController {
   #materializeDraft(
     workspaceId: string | undefined,
     draft: ComposerDraft,
-    presetIdOverride?: string | null,
+    request?: NewSessionRequest,
   ): Promise<string | null> {
-    return draft.creating ??= this.createSession(workspaceId, undefined, draft, presetIdOverride)
+    return draft.creating ??= this.createSession(workspaceId, undefined, draft, request)
       .finally(() => { draft.creating = null; });
+  }
+
+  async #openSharedBlank(workspace_id: string, fresh: string, agent_preset_id: string | null) {
+    const header = await this.mux.call<CreatedConversation["draft"]["header"]>(
+      `/api/v2/${SESSION_API}/session/workspace-conversation/1/mutation`, {workspace_id, fresh, agent_preset_id});
+    const cwd = header?.creation_cwd ?? header?.coordinates?.path;
+    if (!header?.session_id || !cwd || header.execution_owner != null || header.fork_origin != null || header.protection != null) {
+      throw Error("Shared conversation target mismatch");
+    }
+    return {header, cwd, revision:undefined};
   }
 
   async #createDraft(wsId: string, sessionId: string, presetId: string | null, fork?: ConversationFork | null) {
@@ -3396,8 +3406,9 @@ export class WorkbenchController {
     workspaceIdOverride?: string,
     fork?: ConversationFork | null,
     inherit?: ComposerDraft,
-    presetIdOverride?: string | null,
+    request?: NewSessionRequest,
   ): Promise<string | null> {
+    const presetIdOverride = request?.agentPreset;
     const selection = this.#selectionSeq;
     const opening = this.store.getSnapshot();
     let wsId = workspaceIdOverride ?? opening.activeWorkspaceId;
@@ -3412,23 +3423,26 @@ export class WorkbenchController {
       this.store.setState(s => ({ ...s, lastError: t("composer.chooseWorkspace") }));
       return null;
     }
-    const sessionId = `sess_${randomHex(16)}`;
+    const fresh = `sess_${randomHex(16)}`;
     try {
-      const {header, cwd, revision} = await this.#createDraft(wsId, sessionId, presetId, fork);
+      const {header, cwd, revision} = request?.shared
+        ? await this.#openSharedBlank(wsId, fresh, presetId)
+        : await this.#createDraft(wsId, fresh, presetId, fork);
+      const sessionId = header.session_id;
       const draftItem: SessionSummaryItem = {
-        sessionId, title:null, draftKind:"local",
+        sessionId, title:null, draftKind:request?.shared ? "shared" : "local",
         ...(header.agent_preset_id ? { agentPresetId: header.agent_preset_id } : {}),
         ...(fork ? { isFork: true } : {}),
         cwd, workspaceId:wsId, workspaceCoordinates:header.coordinates,
       };
-      this.#localDrafts.set(sessionId, draftItem);
+      if (!request?.shared) this.#localDrafts.set(sessionId, draftItem);
       const draft = inherit && selection === this.#selectionSeq
         ? this.#selectComposer(`session:${sessionId}`, inherit) : undefined;
       if (draft) {
         ++this.#selectionSeq;
         this.#disposeSessionStreams();
         this.#primary = new SessionViewController(this, sessionId, this.store, this.#turnUsage);
-        this.#primary.observeRevision({kind:"draft", revision});
+        if (revision !== undefined) this.#primary.observeRevision({kind:"draft", revision});
       }
       if (header.agent_preset_id === "chat") this.preferences.rememberChat();
       if (preset && opening.draft.preset === preset) opening.draft.preset = null;
