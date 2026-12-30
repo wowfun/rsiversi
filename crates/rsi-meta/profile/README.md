@@ -294,8 +294,11 @@ selected by the caller's instance/plugin predicate. This check borrows entries
 and frozen factory registrations without constructing an activation candidate
 or computing its source digest. A resolver can also supply an owned registration.
 Activation retains its own resolved factories for the generation.
-Native sources still have to agree across repeated includes. Ordinary optional leaf
-preparation belongs to Profile convergence, where its failure remains local.
+The native root counts toward the file limit and stays on the include stack
+throughout preflight. Only included files can recur outside an active cycle,
+so only those need fingerprints for source agreement. Compiled candidates
+retain fingerprints for all native sources, including the root.
+Ordinary optional leaf preparation belongs to Profile convergence, where its failure remains local.
 Preflight contains preparation
 and prepared-state destruction panics on unwind targets. With `panic=abort`
 (including the browser WASM build), a panic terminates the process or Worker.

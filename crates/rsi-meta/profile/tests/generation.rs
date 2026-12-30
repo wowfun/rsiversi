@@ -527,6 +527,48 @@ async fn preparation_failure_retains_cause_before_wrapper_mutation() {
 }
 
 #[test]
+fn linked_preflight_counts_the_root_once_and_detects_an_include_back_to_it() {
+    use rsi_meta_profile::ProfileError;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root.toml");
+    let include = "[[steps]]\nkind = \"include\"\npath = \"child.toml\"\n";
+    std::fs::write(&root, "format = 1\n").unwrap();
+    let preflight = |maximum_source_files| {
+        ProfileInput::new(
+            Arc::new(MissingResolver),
+            ProfileProgram::from_file(&root),
+            ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+            ProfileLimits {
+                maximum_source_files,
+                ..ProfileLimits::default()
+            },
+        )
+        .preflight_linked(&BTreeSet::new(), |_, _| false)
+    };
+    preflight(1).unwrap();
+    let child = dir.path().join("child.toml");
+    std::fs::write(&child, "format = 1\n").unwrap();
+    std::fs::write(&root, format!("format = 1\n{include}{include}")).unwrap();
+    assert!(matches!(
+        preflight(1),
+        Err(ProfileError::CapacityExceeded {
+            resource: "source files",
+            ..
+        })
+    ));
+    preflight(2).unwrap();
+    std::fs::write(
+        &child,
+        "format = 1\n[[steps]]\nkind = \"include\"\npath = \"root.toml\"\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        preflight(2),
+        Err(ProfileError::IncludeCycle { .. })
+    ));
+}
+
+#[test]
 fn linked_preflight_checks_the_final_tree_before_selecting_enabled_leaves() {
     use rsi_meta_profile::{ProfileError, ProfileGroup, ProfileNode, ProfileStep};
 

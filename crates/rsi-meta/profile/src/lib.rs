@@ -1386,7 +1386,11 @@ impl<'a> CompileState<'a> {
         if self.include_stack.contains(&canonical) {
             return Err(ProfileError::IncludeCycle { path: canonical });
         }
-        if self.source_fingerprints.len() == self.compiler.limits.maximum_source_files
+        // In preflight the root stays on the stack for the entire check.
+        // Only included files can recur without triggering the cycle check.
+        let root_on_stack = digest.is_none() && depth > 1;
+        if self.source_fingerprints.len() + usize::from(root_on_stack)
+            == self.compiler.limits.maximum_source_files
             && !self.source_fingerprints.contains_key(&canonical)
         {
             return Err(ProfileError::CapacityExceeded {
@@ -1395,19 +1399,15 @@ impl<'a> CompileState<'a> {
             });
         }
         rsi_counters::observe!(Budgets);
-        self.source_bytes =
-            self.source_bytes
-                .checked_add(bytes.len())
-                .ok_or(ProfileError::CapacityExceeded {
-                    resource: "source bytes",
-                    maximum: self.compiler.limits.maximum_source_bytes,
-                })?;
-        if self.source_bytes > self.compiler.limits.maximum_source_bytes {
-            return Err(ProfileError::CapacityExceeded {
+        let maximum = self.compiler.limits.maximum_source_bytes;
+        self.source_bytes = self
+            .source_bytes
+            .checked_add(bytes.len())
+            .filter(|total| *total <= maximum)
+            .ok_or(ProfileError::CapacityExceeded {
                 resource: "source bytes",
-                maximum: self.compiler.limits.maximum_source_bytes,
-            });
-        }
+                maximum,
+            })?;
         rsi_counters::observe!(Verification);
         rsi_counters::observe!(Serialization);
         let document =
@@ -1427,7 +1427,7 @@ impl<'a> CompileState<'a> {
             );
             digest_component(digest, b"source-bytes", bytes);
         }
-        if self.bundle.is_none() {
+        if self.bundle.is_none() && (digest.is_some() || depth > 1) {
             if digest.is_some() {
                 self.source_paths
                     .insert(requested.to_owned(), canonical.clone());
