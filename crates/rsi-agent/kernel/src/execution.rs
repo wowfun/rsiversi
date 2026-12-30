@@ -23,11 +23,7 @@ impl ClaimFactRead {
             ));
         }
         let state = lock_state(&kernel.inner);
-        state.validate_claim(claim)?;
-        let session = state
-            .sessions
-            .get(claim.session_id())
-            .expect("validated claim session exists");
+        let (session, _) = state.validate_claim_with_session(claim)?;
         let claimed_index = session
             .turn_order
             .iter()
@@ -140,8 +136,8 @@ impl AgentKernel {
     pub(super) async fn flush_claim_tail(&self, claim: &TurnClaim) -> TurnResult<u64> {
         let wait = {
             let state = lock_state(&self.inner);
-            state.validate_claim(claim)?;
-            DurabilityWait::tail(&state.sessions[claim.session_id()])?
+            let (session, _) = state.validate_claim_with_session(claim)?;
+            DurabilityWait::tail(session)?
         };
         let live = wait.through_seq;
         self.wait_for_durable(wait)
@@ -157,7 +153,7 @@ impl AgentKernel {
         for_start: bool,
     ) -> TurnResult<rsi_agent_turn_protocol::ToolStartAuthorities> {
         let state = lock_state(&self.inner);
-        let turn = state.validate_claim(claim)?;
+        let (session, turn) = state.validate_claim_with_session(claim)?;
         if for_start {
             self.guard_start(claim, turn)?;
         }
@@ -200,13 +196,7 @@ impl AgentKernel {
         };
         let program = (for_start
             && *program_role == rsi_tools_protocol::ToolProgramRole::Coordinator)
-            .then(|| {
-                Arc::clone(
-                    state.sessions[claim.session_id()]
-                        .program_scope
-                        .get_or_init(Default::default),
-                )
-            });
+            .then(|| Arc::clone(session.program_scope.get_or_init(Default::default)));
         Ok(rsi_agent_turn_protocol::ToolStartAuthorities {
             caller,
             background,
@@ -297,8 +287,8 @@ impl TurnExecution for AgentKernel {
     async fn refresh_working_directory(&self, claim: &mut TurnClaim) -> TurnResult<()> {
         let directory = {
             let state = lock_state(&self.inner);
-            state.validate_claim(claim)?;
-            state.sessions[claim.session_id()].working_directory.clone()
+            let (session, _) = state.validate_claim_with_session(claim)?;
+            session.working_directory.clone()
         };
         let effective = self.ensure_coordinates(claim.header(), directory).await?;
         self.inner
@@ -637,11 +627,10 @@ impl TurnExecution for AgentKernel {
     fn composition(&self, claim: &TurnClaim) -> TurnResult<AgentCompositionPin> {
         let (composition, output) = {
             let state = lock_state(&self.inner);
-            let turn = state.validate_claim(claim)?;
+            let (session, turn) = state.validate_claim_with_session(claim)?;
             if let Some(composition) = &turn.claim_composition {
                 return Ok(composition.clone());
             }
-            let session = &state.sessions[claim.session_id()];
             (session.composition.clone(), turn.output_contract.clone())
         };
         // Provider catalog callbacks and schema construction must not hold the global lock.
@@ -702,16 +691,18 @@ impl TurnExecution for AgentKernel {
 
     #[allow(clippy::too_many_lines)] // Safe-boundary entry atomically binds ordered messages, context, and one new Step.
     async fn claim_pending_step_messages(&self, claim: &TurnClaim) -> TurnResult<usize> {
-        {
+        let key = {
             let state = lock_state(&self.inner);
-            if state.validate_claim(claim)?.activation_id.is_none() {
+            let (session, turn) = state.validate_claim_with_session(claim)?;
+            if turn.activation_id.is_none() {
                 return Ok(0);
             }
-        }
+            Arc::clone(&session.submission_key)
+        };
         let _admission = self
             .inner
             .submission_admission
-            .acquire(claim.session_id())
+            .acquire_resident(key)
             .await?;
         let scan =
             read_mailbox_selection(&self.inner, claim.session_id(), MailboxSelection::Step).await?;
@@ -722,14 +713,10 @@ impl TurnExecution for AgentKernel {
         self.flush_claim_tail(claim).await?;
         let (expected_fact_seq, activation_id, current_step, original) = {
             let state = lock_state(&self.inner);
-            let turn = state.validate_claim(claim)?;
+            let (session, turn) = state.validate_claim_with_session(claim)?;
             if turn_is_ending(turn) || turn.cancel_requested {
                 return Ok(0);
             }
-            let session = state
-                .sessions
-                .get(claim.session_id())
-                .expect("validated claim session exists");
             (
                 session.durable_seq,
                 turn.activation_id.clone().ok_or_else(|| {
@@ -1138,16 +1125,17 @@ impl TurnExecution for AgentKernel {
         let terminal_publication = bodies
             .iter()
             .any(|body| matches!(body, SessionFactBody::TurnTerminal { .. }));
-        {
+        let key = {
             let state = lock_state(&self.inner);
-            let turn = state.validate_claim(claim)?;
+            let (session, turn) = state.validate_claim_with_session(claim)?;
             validate_publication_gate(turn, terminal_publication)?;
             if terminal_publication && turn.activation_id.is_some() {
                 return Err(TurnError::Invalid(
                     "activation terminal requires finish_turn".into(),
                 ));
             }
-        }
+            Arc::clone(&session.submission_key)
+        };
         validate_executor_fact_ownership(&bodies)?;
         for body in &bodies {
             evidence::validate_references(
@@ -1170,7 +1158,7 @@ impl TurnExecution for AgentKernel {
             let admission = self
                 .inner
                 .submission_admission
-                .acquire(claim.session_id())
+                .acquire_resident(Arc::clone(&key))
                 .await?;
             validate_model_identities(self, claim, &bodies).await?;
             let attempted = try_publish_once(self, claim, bodies, terminal_publication)?;
@@ -1197,8 +1185,7 @@ impl TurnExecution for AgentKernel {
     async fn flush(&self, claim: &TurnClaim, through_seq: u64) -> TurnResult<u64> {
         let wait = {
             let state = lock_state(&self.inner);
-            state.validate_claim(claim)?;
-            let session = &state.sessions[claim.session_id()];
+            let (session, _) = state.validate_claim_with_session(claim)?;
             let live_seq = session.live_seq().map_err(turn_kernel_error)?;
             if rsi_counters::observe!(Verification, through_seq == 0 || through_seq > live_seq) {
                 return Err(TurnError::Invalid(
@@ -1374,11 +1361,10 @@ async fn validate_model_identities(
     }
     {
         let state = lock_state(&kernel.inner);
-        let turn = state.validate_claim(claim)?;
+        let (session, turn) = state.validate_claim_with_session(claim)?;
         let Some(first_seq) = turn.first_model_intent_seq else {
             return Ok(());
         };
-        let session = &state.sessions[claim.session_id()];
         if session.pending.iter().any(|fact| {
             matches!(fact.body(), SessionFactBody::ModelIntent { turn_id, effect_id, .. }
             if turn_id == claim.turn_id() && (effect_id == first || rest.contains(effect_id)))
@@ -1411,12 +1397,11 @@ fn try_publish_once(
 ) -> TurnResult<PublishAdmission> {
     let (original, base_seq) = {
         let state = lock_state(&kernel.inner);
-        let original = state.validate_claim(claim)?;
+        let (session, original) = state.validate_claim_with_session(claim)?;
         validate_publication_gate(original, terminal_publication)?;
         if !state.accepting {
             return Err(TurnError::ShuttingDown);
         }
-        let session = &state.sessions[claim.session_id()];
         if let Some(error) = &session.permanent_flush_error {
             return Err(TurnError::Flush(error.clone()));
         }

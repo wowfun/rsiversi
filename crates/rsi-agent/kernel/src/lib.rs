@@ -305,6 +305,7 @@ struct KernelInner {
 }
 
 type SubmissionSessions = Mutex<BTreeMap<SessionId, Weak<SubmissionKey>>>;
+type SubmissionKeys = SmallVec<[Arc<SubmissionKey>; 3]>;
 const MAXIMUM_PENDING_SUBMISSIONS: usize = MAXIMUM_ACTIVE_SESSIONS;
 
 struct SubmissionKey {
@@ -374,7 +375,8 @@ impl SubmissionAdmission {
         session: &SessionId,
         _proof: &mutation::AgentMutationLease,
     ) -> TurnResult<SubmissionAdmissionLease> {
-        self.reserve(&mut [session]).await
+        self.reserve(|| smallvec::smallvec![self.register(session)])
+            .await
     }
 
     async fn acquire_pair(
@@ -418,25 +420,47 @@ impl SubmissionAdmission {
         &self,
         sessions: &mut [&SessionId],
     ) -> TurnResult<SubmissionAdmissionLease> {
+        sessions.sort_unstable();
+        self.acquire_keys(|| {
+            sessions
+                .chunk_by(|a, b| a == b)
+                .map(|group| self.register(group[0]))
+                .collect()
+        })
+        .await
+    }
+
+    async fn acquire_resident(
+        &self,
+        key: Arc<SubmissionKey>,
+    ) -> TurnResult<SubmissionAdmissionLease> {
+        self.acquire_keys(|| smallvec::smallvec![key]).await
+    }
+
+    async fn acquire_keys(
+        &self,
+        keys: impl FnOnce() -> SubmissionKeys,
+    ) -> TurnResult<SubmissionAdmissionLease> {
         tokio::select! {
             biased;
             () = self.closed.cancelled() => Err(TurnError::ShuttingDown),
-            lease = self.reserve(sessions) => lease,
+            lease = self.reserve(keys) => lease,
         }
     }
 
-    async fn reserve(&self, sessions: &mut [&SessionId]) -> TurnResult<SubmissionAdmissionLease> {
+    async fn reserve(
+        &self,
+        keys: impl FnOnce() -> SubmissionKeys,
+    ) -> TurnResult<SubmissionAdmissionLease> {
         rsi_counters::observe!(Budgets);
         let _pending = self
             .pending
             .try_acquire()
             .map_err(|_| TurnError::Capacity)?;
         let mut deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
-        sessions.sort_unstable();
-        let mut guards = SmallVec::with_capacity(sessions.len());
-        for group in sessions.chunk_by(|a, b| a == b) {
-            let id = group[0];
-            let key = self.register(id);
+        let keys = keys();
+        let mut guards = SmallVec::with_capacity(keys.len());
+        for key in keys {
             rsi_counters::observe!(Locking);
             let waiting = Arc::clone(&key.mutex).lock_owned();
             tokio::pin!(waiting);
@@ -621,7 +645,7 @@ struct PendingCreation {
 }
 
 struct SessionRuntime {
-    _submission_key: Arc<SubmissionKey>,
+    submission_key: Arc<SubmissionKey>,
     review: Option<auto_review::Authority>,
     program_scope: std::sync::OnceLock<Arc<rsi_agent_turn_protocol::ProgramScope>>,
     workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
@@ -918,7 +942,7 @@ impl SessionRuntime {
             permanent_error: None,
         });
         Self {
-            _submission_key: key,
+            submission_key: key,
             header: header.into(),
             review: None,
             program_scope: std::sync::OnceLock::new(),

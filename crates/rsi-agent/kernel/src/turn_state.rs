@@ -894,6 +894,14 @@ pub(super) fn enqueue(state: &mut KernelState, session_id: SessionId, turn_id: T
 
 impl KernelState {
     pub(super) fn validate_claim(&self, claim: &TurnClaim) -> TurnResult<&TurnControl> {
+        self.validate_claim_with_session(claim)
+            .map(|(_, turn)| turn)
+    }
+
+    pub(super) fn validate_claim_with_session(
+        &self,
+        claim: &TurnClaim,
+    ) -> TurnResult<(&SessionRuntime, &TurnControl)> {
         let registration_id = self
             .executors
             .get(claim.executor_id())
@@ -922,7 +930,7 @@ impl KernelState {
                         claim.shares_header(&session.header)
                     ) =>
             {
-                Ok(turn)
+                Ok((session, turn))
             }
             _ => Err(TurnError::StaleClaim),
         }
@@ -932,9 +940,9 @@ impl KernelState {
         &self,
         caller: &AgentCallerAuthority,
     ) -> TurnResult<&TurnControl> {
-        let turn = self.validate_claim(caller.claim())?;
+        let (session, turn) = self.validate_claim_with_session(caller.claim())?;
         tool_origin::validate_caller(turn, caller)?;
-        if let Some(error) = &self.sessions[caller.session_id()].permanent_flush_error {
+        if let Some(error) = &session.permanent_flush_error {
             return Err(TurnError::Flush(error.clone()));
         }
         Ok(turn)

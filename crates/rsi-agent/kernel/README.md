@@ -472,7 +472,10 @@ the entire acquisition, including any wait behind an idle compaction.
 Proof-bearing retained settlement remains bounded but may finish after
 closure. Owned commits keep their admission until settlement.
 
-A resident Session keeps its admission key across operations. The key
+A resident Session keeps its admission key across operations. Executor
+publication and next-Step mailbox entry take the key from the validated
+claim's Session. They join the same queue as callers resolving a Session ID
+and still validate live ownership at the mutation boundary. A retained key
 holds no slot or lock while idle. The last owner removes the exact
 allocation, leaving any concurrently registered replacement intact.
 

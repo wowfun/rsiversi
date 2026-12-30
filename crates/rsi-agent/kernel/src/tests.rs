@@ -1076,9 +1076,13 @@ async fn resident_turn_reuses_its_admission_key_without_holding_a_slot() {
     lock_state(&kernel.inner)
         .sessions
         .insert(id.clone(), fresh_session(&kernel, header, pin));
+    let resident = Arc::clone(&lock_state(&kernel.inner).sessions[&id].submission_key);
+    let waiting = admission.acquire_resident(resident);
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
     drop(lease);
     assert_eq!(admission.slots.available_permits(), MAXIMUM_ACTIVE_SESSIONS);
-    let next = admission.acquire(&id).await.unwrap();
+    let next = waiting.await.unwrap();
     assert!(key.ptr_eq(&Arc::downgrade(&admission.register(&id))));
     lock_state(&kernel.inner).sessions.remove(&id);
     assert!(key.upgrade().is_some());
