@@ -478,6 +478,7 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
         .register_at(
             header.coordinates().location(),
             std::path::Path::new(header.canonical_cwd()),
+            Vec::new(),
         )
         .await
         .unwrap();

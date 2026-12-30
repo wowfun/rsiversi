@@ -312,6 +312,7 @@ mod workspaces {
             &self,
             location: &ExecutionLocation,
             path: &Path,
+            _: Vec<String>,
         ) -> Result<WorkspaceRecord> {
             panic!("unused history fixture facet")
         }
@@ -322,7 +323,7 @@ mod workspaces {
             &self,
             _: &rsi_workspace_protocol::WorkspaceId,
             _: Vec<String>,
-        ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
             unreachable!("folder checks are not used by this fixture")
         }
         async fn update(
@@ -330,6 +331,7 @@ mod workspaces {
             id: &WorkspaceId,
             name: Option<rsi_workspace_protocol::WorkspaceName>,
             _: Option<Vec<String>>,
+            _: Vec<String>,
         ) -> Result<WorkspaceRecord> {
             panic!("unused history fixture facet")
         }

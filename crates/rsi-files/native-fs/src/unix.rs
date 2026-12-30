@@ -581,15 +581,7 @@ pub fn create_relative_private_file_no_follow(
     parent: &Directory,
     name: &Path,
 ) -> std::io::Result<File> {
-    use rustix::fs::{Mode, OFlags, openat};
-    single_name(name)?;
-    Ok(openat(
-        parent,
-        name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::RUSR | Mode::WUSR,
-    )?
-    .into())
+    create_file(parent, name, rustix::fs::Mode::from_raw_mode(0o600))
 }
 
 /// Create one single-component workspace regular file exclusively without following links,
@@ -598,13 +590,17 @@ pub fn create_relative_workspace_file_no_follow(
     parent: &Directory,
     name: &Path,
 ) -> std::io::Result<File> {
-    use rustix::fs::{Mode, OFlags, openat};
+    create_file(parent, name, rustix::fs::Mode::from_raw_mode(0o644))
+}
+
+fn create_file(parent: &Directory, name: &Path, mode: rustix::fs::Mode) -> std::io::Result<File> {
+    use rustix::fs::{OFlags, openat};
     single_name(name)?;
     Ok(openat(
         parent,
         name,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH,
+        mode,
     )?
     .into())
 }

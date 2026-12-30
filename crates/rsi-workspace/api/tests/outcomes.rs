@@ -55,7 +55,7 @@ impl WorkspaceRegistry for Provider {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -63,6 +63,7 @@ impl WorkspaceRegistry for Provider {
         id: &WorkspaceId,
         name: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> Result<WorkspaceRecord> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         if self.bad_record {
@@ -111,6 +112,7 @@ impl WorkspaceRegistry for Provider {
         &self,
         _location: &rsi_workspace_protocol::ExecutionLocation,
         path: &Path,
+        _: Vec<String>,
     ) -> Result<WorkspaceRecord> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         if self.bad_record {
@@ -219,7 +221,12 @@ async fn commit_result_loss_and_invalid_registration_reply_stay_unknown_without_
         assert_eq!(provider.writes.load(Ordering::SeqCst), 2);
         assert!(matches!(
             client
-                .update(&id, Some(WorkspaceName::parse("Renamed").unwrap()), None)
+                .update(
+                    &id,
+                    Some(WorkspaceName::parse("Renamed").unwrap()),
+                    None,
+                    Vec::new()
+                )
                 .await,
             Err(WorkspaceError::Api(ApiError::OutcomeUnknown))
         ));

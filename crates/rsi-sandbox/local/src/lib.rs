@@ -21,6 +21,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 mod isolated;
+#[cfg(target_os = "linux")]
+mod runtime_mount;
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
@@ -166,6 +169,8 @@ struct SelectedBackend {
     temporary_root: PathBuf,
     pending: Mutex<Vec<u8>>,
     staged: OnceLock<StagedWrapper>,
+    #[cfg(target_os = "linux")]
+    runtime_mount: Option<PathBuf>,
 }
 
 impl SelectedBackend {
@@ -176,6 +181,8 @@ impl SelectedBackend {
             temporary_root,
             pending: Mutex::new(bytes),
             staged: OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            runtime_mount: None,
         }
     }
 
@@ -468,15 +475,15 @@ impl Service {
                 if request.stdio == rsi_sandbox::ProcessStdio::Pty {
                     arguments.retain(|argument| argument != "--new-session");
                 }
-                if !source_reader
-                    && request.program.starts_with("/tmp")
-                    && !request.program.starts_with(&workspace)
-                {
-                    arguments.extend([
-                        "--ro-bind".into(),
-                        target_program.clone(),
-                        target_program.clone(),
-                    ]);
+                #[cfg(target_os = "linux")]
+                if !source_reader {
+                    runtime_mount::append(
+                        &mut arguments,
+                        backend.runtime_mount.as_deref(),
+                        &request.program,
+                        &workspace,
+                        &extra_workspaces,
+                    )?;
                 }
                 #[cfg(target_os = "linux")]
                 if !extra_workspaces.is_empty() {
@@ -606,6 +613,7 @@ fn bubblewrap_prefix(source_reader: bool) -> Vec<OsString> {
 pub struct SandboxLocalFactory {
     probe: Arc<dyn SandboxProbe>,
     require_restricted_backend: bool,
+    installation_root: Option<Arc<Path>>,
 }
 
 impl Default for SandboxLocalFactory {
@@ -613,6 +621,7 @@ impl Default for SandboxLocalFactory {
         Self {
             probe: Arc::new(SystemSandboxProbe),
             require_restricted_backend: false,
+            installation_root: None,
         }
     }
 }
@@ -623,7 +632,15 @@ impl SandboxLocalFactory {
         Self {
             probe,
             require_restricted_backend: false,
+            installation_root: None,
         }
+    }
+
+    /// Supplies a canonical prefix admitted by the embedding installation owner.
+    #[must_use]
+    pub fn with_installation_root(mut self, root: Option<Arc<Path>>) -> Self {
+        self.installation_root = root;
+        self
     }
 
     /// Requires a verified restricted backend before activation can publish.
@@ -753,6 +770,13 @@ impl PluginFactory for SandboxLocalFactory {
             return Err(MetaError::Activation(format!(
                 "restricted sandbox backend is required but {reason}"
             )));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(backend) = selected
+            .as_mut()
+            .filter(|b| b.kind == BackendKind::Bubblewrap)
+        {
+            backend.runtime_mount = runtime_mount::current(self.installation_root.as_deref());
         }
         let sandbox: Arc<dyn Sandbox> = Arc::new(Service {
             #[cfg(windows)]

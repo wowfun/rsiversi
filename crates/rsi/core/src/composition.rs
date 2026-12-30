@@ -1962,11 +1962,13 @@ fn register_runtime_factories(
         UpdateMode::RestartRequired,
         rsi_service_host::QuestionBrokerFactory,
     )?;
+    let installation_root = rsi_installation::origin::installation_root();
     let sandbox_factory = if cfg!(target_os = "linux") && shell.is_some() {
         rsi_sandbox_local::SandboxLocalFactory::default().require_restricted_backend()
     } else {
         rsi_sandbox_local::SandboxLocalFactory::default()
-    };
+    }
+    .with_installation_root(installation_root.clone());
     register(
         builder,
         MEDIA_LOCAL_FACTORY,
@@ -2122,7 +2124,7 @@ fn register_runtime_factories(
         builder,
         WORKSPACE_FACTORY,
         UpdateMode::Replayable,
-        rsi_workspace::WorkspaceFactory,
+        rsi_workspace::WorkspaceFactory { installation_root },
     )?;
     register(
         builder,

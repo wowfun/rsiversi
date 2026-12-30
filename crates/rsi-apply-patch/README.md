@@ -20,3 +20,5 @@ or rejected effects through the ordinary result contract.
 The isolated [parser fuzz fixture](../../fixtures/rsi/parser-fuzz/README.md) uses
 the core crate's [parser test contract](core/README.md).
 It never applies patches or exposes engine types. Production builds leave it off.
+
+The [engine](core/README.md) owns file creation and permission preservation.

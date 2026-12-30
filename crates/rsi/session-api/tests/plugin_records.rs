@@ -192,7 +192,7 @@ impl WorkspaceRegistry for TestWorkspace {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -200,6 +200,7 @@ impl WorkspaceRegistry for TestWorkspace {
         _: &WorkspaceId,
         _: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         unreachable!()
     }
@@ -237,6 +238,7 @@ impl WorkspaceRegistry for TestWorkspace {
         &self,
         _: &rsi_workspace_protocol::ExecutionLocation,
         _: &Path,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         self.get(&workspace_id()).await
     }

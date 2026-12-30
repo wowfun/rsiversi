@@ -279,8 +279,8 @@ Use `create_workspace_directory_no_follow` for a user-selected workspace
 folder and `create_relative_workspace_file_no_follow` for an ordinary workspace
 file. On Windows both inherit workspace permissions and work without the
 persistent ACL capability. Private state uses `create_directory_no_follow`.
-Unix keeps owner-only directory creation and applies the process umask to
-ordinary files. Both directory creation operations take one component,
+Unix keeps owner-only directory creation and creates ordinary files with exclusive
+no-follow openat and mode `0644` subject to the process umask. Both directory creation operations take one component,
 refuse replacement and distinguish failure after creation from refusal.
 `Directory::move_workspace_child` provides atomic same-parent or cross-parent
 moves with explicit replacement control. One destination lookup enforces

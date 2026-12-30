@@ -60,11 +60,13 @@ accepts zero or more characters, and `?` accepts one Unicode scalar. A separate
 scan-budget truncation so partial coverage is never mistaken for zero matches.
 `write` and `edit` require Local execution with `SandboxMode::WorkspaceWrite` or
 `DangerFullAccess`, enforce `<= 16 MiB` output bounds before allocation, confine
-path traversal and private temporary-file staging through retained no-follow
+path traversal and temporary-file staging through retained no-follow
 [`rsi-files-native-fs`](../native-fs/README.md) directory handles, preserve
 existing file permissions and untouched CRLF/LF line endings on `edit`, sync
 staged file data and the parent directory around atomic rename, and unlink failed
-staging files on error.
+staging files on error. New files use workspace creation permissions. Unix
+replacements stage privately and restore the existing permissions before
+sync. Windows staging inherits the workspace directory permissions.
 
 `edit` counts non-overlapping literal matches and reports the exact count on
 ambiguity. Only a literal miss permits an LF-normalized search. For that

@@ -500,3 +500,34 @@ async fn native_read_write_edit_glob_and_grep_work_end_to_end_and_enforce_sandbo
     drop(tools);
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_honors_creation_mask_and_preserves_existing_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    const CHILD: &str = "RSI_WRITE_UMASK_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", "umask 027; exec \"$1\" --exact write_honors_creation_mask_and_preserves_existing_mode", "write-test"])
+            .arg(std::env::current_exe().unwrap())
+            .env(CHILD, "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let (_runtime, tools) = files_runtime().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("script");
+    for mode in [0o640, 0o755] {
+        let result = invoke(
+            tools.as_ref(),
+            "write",
+            json!({"file_path":"script","content":"body"}),
+            start(&root, SandboxMode::WorkspaceWrite),
+        )
+        .await;
+        assert!(!result.is_error, "{result:?}");
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, mode);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}

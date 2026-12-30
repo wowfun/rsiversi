@@ -46,7 +46,7 @@ async fn workspace_runtime(state: &std::path::Path) -> Runtime {
     runtime
         .root()
         .apply(
-            linked("workspaces", Arc::new(WorkspaceFactory)),
+            linked("workspaces", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"sqlite"}),
         )
         .await
@@ -79,7 +79,11 @@ async fn local_folder_check_preserves_unavailable_positions_in_a_full_batch() {
         expected[slot] = WorkspaceStatus::MissingDirectory;
     }
     assert_eq!(
-        registry.check_folders(&record.id, folders).await.unwrap(),
+        registry
+            .check_folders(&record.id, folders)
+            .await
+            .unwrap()
+            .statuses,
         expected
     );
     assert!(runtime.shutdown().await.is_clean());
@@ -111,15 +115,15 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
     let mut changes = ingress.directory_changes().unwrap();
     assert_eq!(
         registry
-            .update(first, Some(name("first")), None)
+            .update(first, Some(name("first")), None, Vec::new())
             .await
             .unwrap(),
         rows[0]
     );
     assert!(!changes.has_changed().unwrap());
     let (a, b) = tokio::join!(
-        registry.update(first, Some(name("Shared")), None),
-        registry.update(second, Some(name("Shared")), None),
+        registry.update(first, Some(name("Shared")), None, Vec::new()),
+        registry.update(second, Some(name("Shared")), None, Vec::new()),
     );
     let a = a.unwrap();
     assert_eq!(a.display_title(), b.unwrap().display_title());
@@ -134,7 +138,8 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
         registry
             .check_folders(first, vec![previous.clone(), missing.clone()])
             .await
-            .unwrap(),
+            .unwrap()
+            .statuses,
         [WorkspaceStatus::Ok, WorkspaceStatus::MissingDirectory]
     );
     for invalid in [
@@ -146,7 +151,7 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
     ] {
         assert!(matches!(
             registry
-                .update(first, Some(name("discarded")), Some(invalid))
+                .update(first, Some(name("discarded")), Some(invalid), Vec::new())
                 .await,
             Err(WorkspaceError::InvalidInput(_))
         ));
@@ -155,7 +160,12 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
     assert!(!changes.has_changed().unwrap());
     let folders = vec![path.clone(), previous.clone()];
     let updated = registry
-        .update(first, Some(name("Moved")), Some(folders.clone()))
+        .update(
+            first,
+            Some(name("Moved")),
+            Some(folders.clone()),
+            Vec::new(),
+        )
         .await
         .unwrap();
     assert_eq!(updated.id, *first);
@@ -163,7 +173,10 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
     assert_eq!(updated.environment_revision, 2);
     assert_eq!(*changes.borrow_and_update(), 5);
     assert_eq!(
-        registry.update(first, None, Some(folders)).await.unwrap(),
+        registry
+            .update(first, None, Some(folders), Vec::new())
+            .await
+            .unwrap(),
         updated
     );
     assert!(!changes.has_changed().unwrap());
@@ -239,7 +252,7 @@ async fn registration_removal_can_retry_cleanup_after_the_registry_commit() {
     runtime
         .root()
         .apply(
-            linked("workspaces", Arc::new(WorkspaceFactory)),
+            linked("workspaces", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"sqlite"}),
         )
         .await
@@ -314,7 +327,7 @@ async fn cursor_survives_deletion_of_highest_orders_and_registry_restart() {
     let mut fiber = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             config.clone(),
         )
         .await
@@ -356,7 +369,7 @@ async fn cursor_survives_deletion_of_highest_orders_and_registry_restart() {
     fiber = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             config.clone(),
         )
         .await
@@ -384,7 +397,10 @@ async fn cursor_survives_deletion_of_highest_orders_and_registry_restart() {
     assert!(fiber.dispose().await.is_clean());
     runtime
         .root()
-        .apply(linked("workspace", Arc::new(WorkspaceFactory)), config)
+        .apply(
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
+            config,
+        )
         .await
         .unwrap();
     registry = runtime
@@ -418,7 +434,7 @@ async fn display_order_survives_restart_without_changing_creation_cursors() {
     let fiber = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             config.clone(),
         )
         .await
@@ -490,7 +506,7 @@ async fn display_order_survives_restart_without_changing_creation_cursors() {
     let fiber = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             config.clone(),
         )
         .await
@@ -541,7 +557,10 @@ async fn display_order_survives_restart_without_changing_creation_cursors() {
     assert!(fiber.dispose().await.is_clean());
     runtime
         .root()
-        .apply(linked("workspace", Arc::new(WorkspaceFactory)), config)
+        .apply(
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
+            config,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -599,7 +618,7 @@ async fn registration_is_canonical_durable_and_delete_never_touches_files() {
     let workspace = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             workspace_config.clone(),
         )
         .await
@@ -629,7 +648,7 @@ async fn registration_is_canonical_durable_and_delete_never_touches_files() {
     let workspace = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             workspace_config,
         )
         .await
@@ -912,7 +931,7 @@ async fn first_use_follows_session_checks_and_survives_deletion_across_restart()
         runtime
             .root()
             .apply(
-                linked("workspace", Arc::new(WorkspaceFactory)),
+                linked("workspace", Arc::new(WorkspaceFactory::default())),
                 json!({"backend":"test"}),
             )
             .await
@@ -1015,7 +1034,7 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
     let fiber = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"test"}),
         )
         .await
@@ -1061,6 +1080,7 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
             &original.id,
             Some(rsi_workspace_protocol::WorkspaceName::parse("Renamed project").unwrap()),
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1068,7 +1088,7 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
     assert_eq!(kept.created_at_ms, original.created_at_ms);
     assert!(kept.renamed_at_ms >= original.created_at_ms);
     let unchanged = registry
-        .update(&kept.id, kept.name.clone(), None)
+        .update(&kept.id, kept.name.clone(), None, Vec::new())
         .await
         .unwrap();
     assert_eq!(unchanged, kept);
@@ -1092,7 +1112,8 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
             .update(
                 &kept.id,
                 Some(rsi_workspace_protocol::WorkspaceName::parse("Failed rename").unwrap()),
-                None
+                None,
+                Vec::new()
             )
             .await
             .is_err()
@@ -1117,7 +1138,7 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
     let restored = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"test"}),
         )
         .await
@@ -1172,7 +1193,7 @@ async fn assert_invalid_allocation(runtime: &Runtime, domain: &FaultDomain) {
         let failed = runtime
             .root()
             .apply(
-                linked("workspace", Arc::new(WorkspaceFactory)),
+                linked("workspace", Arc::new(WorkspaceFactory::default())),
                 json!({"backend":"test"}),
             )
             .await
@@ -1248,7 +1269,7 @@ async fn assert_exhaustion_and_divergence(
     let fiber = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"test"}),
         )
         .await
@@ -1347,7 +1368,7 @@ async fn version_seven_uses_the_real_consolidated_store_and_is_refused_without_r
     let refused = runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"json"}),
         )
         .await
@@ -1485,7 +1506,7 @@ async fn cold_registry_preserves_distinct_machines_without_local_remote_probes()
     runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"sqlite"}),
         )
         .await
@@ -1624,12 +1645,13 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
                 &remote.id,
                 None,
                 Some(vec![remote.coordinates.path().into()]),
+                Vec::new(),
             )
             .await
             .map(|_| ()),
         scoped.delete_registration(&remote.id).await.map(|_| ()),
         scoped
-            .register_at(&remote_location, &local_path)
+            .register_at(&remote_location, &local_path, Vec::new())
             .await
             .map(|_| ()),
     ] {
@@ -1677,7 +1699,7 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
     );
     let hidden_title = rsi_workspace_protocol::WorkspaceName::parse("313").unwrap();
     let renamed = scoped
-        .update(&local.id, Some(hidden_title), None)
+        .update(&local.id, Some(hidden_title), None, Vec::new())
         .await
         .unwrap();
     assert_eq!(renamed.display_title(), "313");
@@ -1756,7 +1778,7 @@ async fn scoped_registry(domain: Arc<FaultDomain>) -> (Runtime, Arc<access::Reso
     runtime
         .root()
         .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"test"}),
         )
         .await
@@ -1843,7 +1865,7 @@ async fn retirement_drains_abandoned_workspace_mutations_before_withdrawal() {
         let fiber = runtime
             .root()
             .apply(
-                linked("workspace", Arc::new(WorkspaceFactory)),
+                linked("workspace", Arc::new(WorkspaceFactory::default())),
                 json!({"backend":"test"}),
             )
             .await
@@ -1959,4 +1981,103 @@ fn workspace_record(
         rsi_workspace_protocol::WorkspaceId::parse(key.as_str()).unwrap(),
         coordinates,
     )
+}
+
+#[tokio::test]
+async fn installation_consent_is_exact_per_mutation_and_rechecks_physical_paths() {
+    use rsi_workspace_protocol::{ExecutionLocation, WorkspaceError, WorkspaceIngressContract};
+    let temp = tempfile::tempdir().unwrap();
+    let root = rsi_workspace_protocol::canonical_native_path(temp.path().canonicalize().unwrap());
+    let install = root.join("install");
+    let first = install.join("one");
+    let second = install.join("two");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let runtime = storage_runtime(&root.join("store.sqlite3")).await;
+    runtime
+        .root()
+        .apply(
+            linked(
+                "workspaces",
+                Arc::new(WorkspaceFactory {
+                    installation_root: Some(install.into()),
+                }),
+            ),
+            json!({"backend":"sqlite"}),
+        )
+        .await
+        .unwrap();
+    let ingress = runtime
+        .root()
+        .lookup_local::<WorkspaceIngressContract>()
+        .unwrap();
+    let a = ingress.scoped(rsi_api_protocol::CallOrigin::Local);
+    let b = ingress.scoped(rsi_api_protocol::CallOrigin::Local);
+    let first_path = first.to_str().unwrap().to_owned();
+    let second_path = second.to_str().unwrap().to_owned();
+    let reviewed = vec![first_path.clone()];
+    let error = WorkspaceError::InstallationDirectory {
+        paths: reviewed.clone(),
+    };
+    assert_eq!(a.get_or_create(&first).await.unwrap_err(), error);
+    let record = a
+        .register_at(&ExecutionLocation::Local, &first, reviewed.clone())
+        .await
+        .unwrap();
+    assert_eq!(b.get_or_create(&first).await.unwrap_err(), error);
+    let folders = vec![first_path, second_path.clone()];
+    let check = b.check_folders(&record.id, folders.clone()).await.unwrap();
+    assert_eq!(check.inside_installation_directory, folders);
+    assert_eq!(
+        b.update(&record.id, None, Some(folders.clone()), reviewed.clone())
+            .await
+            .unwrap_err(),
+        WorkspaceError::InstallationDirectory {
+            paths: folders.clone()
+        }
+    );
+    assert_eq!(a.get(&record.id).await.unwrap(), record);
+    #[cfg(any(unix, windows))]
+    {
+        let alias = root.join("selected");
+        let point = |target: &std::path::Path| {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, &alias).unwrap();
+            #[cfg(windows)]
+            assert!(
+                std::process::Command::new("cmd.exe")
+                    .args(["/D", "/C", "mklink", "/J"])
+                    .arg(&alias)
+                    .arg(target)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        point(&first);
+        let selection = vec![alias.to_str().unwrap().to_owned()];
+        let consent = b
+            .check_folders(&record.id, selection.clone())
+            .await
+            .unwrap();
+        assert_eq!(consent.inside_installation_directory, reviewed);
+        #[cfg(unix)]
+        fs::remove_file(&alias).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(&alias).unwrap();
+        point(&second);
+        assert_eq!(
+            b.update(&record.id, None, Some(selection), reviewed)
+                .await
+                .unwrap_err(),
+            WorkspaceError::InstallationDirectory {
+                paths: vec![second_path]
+            }
+        );
+    }
+    let updated = a
+        .update(&record.id, None, Some(folders.clone()), folders)
+        .await
+        .unwrap();
+    assert_eq!(updated.extra_paths.len(), 1);
 }

@@ -540,7 +540,7 @@ impl WorkspaceRegistry for RemoteWorkspace {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -548,6 +548,7 @@ impl WorkspaceRegistry for RemoteWorkspace {
         _id: &rsi_workspace_protocol::WorkspaceId,
         _name: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
         unreachable!("updates are not used by this fixture")
     }
@@ -579,6 +580,7 @@ impl WorkspaceRegistry for RemoteWorkspace {
         &self,
         _: &ExecutionLocation,
         _: &Path,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         unreachable!()
     }
@@ -887,7 +889,7 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             &self,
             _: &rsi_workspace_protocol::WorkspaceId,
             _: Vec<String>,
-        ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
             unreachable!("folder checks are not used by this fixture")
         }
         async fn update(
@@ -895,6 +897,7 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             _: &WorkspaceId,
             _: Option<rsi_workspace_protocol::WorkspaceName>,
             _: Option<Vec<String>>,
+            _: Vec<String>,
         ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
             unreachable!("updates are not used by this fixture")
         }
@@ -917,6 +920,7 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             &self,
             location: &rsi_workspace_protocol::ExecutionLocation,
             path: &Path,
+            _: Vec<String>,
         ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
             let path_str = path.to_str().unwrap_or("");
             self.records

@@ -341,6 +341,16 @@ pub enum WorkspaceStatus {
     MissingDirectory,
 }
 
+/// Current results for the submitted folder selection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceFolderCheck {
+    /// Availability in submission order.
+    pub statuses: Vec<WorkspaceStatus>,
+    /// Canonical Local paths requiring explicit confirmation.
+    pub inside_installation_directory: Vec<String>,
+}
+
 /// Closed Workspace failure taxonomy.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum WorkspaceError {
@@ -356,6 +366,12 @@ pub enum WorkspaceError {
     /// Invalid or unavailable path/identity.
     #[error("invalid workspace: {0}")]
     InvalidInput(String),
+    /// Installation folders must be reviewed for this particular mutation.
+    #[error("confirm workspace folders inside the installation directory")]
+    InstallationDirectory {
+        /// Canonical folders in selection order.
+        paths: Vec<String>,
+    },
     /// Unknown registry identity.
     #[error("workspace `{0}` is not registered")]
     Unknown(WorkspaceId),
@@ -393,13 +409,15 @@ pub trait WorkspaceRegistry: fmt::Debug + Send + Sync + 'static {
     ) -> Result<WorkspaceDisplayOrder>;
     /// Finds or durably creates the canonical directory registration.
     async fn get_or_create(&self, path: &Path) -> Result<WorkspaceRecord> {
-        self.register_at(&ExecutionLocation::Local, path).await
+        self.register_at(&ExecutionLocation::Local, path, Vec::new())
+            .await
     }
     /// Canonicalizes and registers a directory on the explicitly selected machine.
     async fn register_at(
         &self,
         location: &ExecutionLocation,
         path: &Path,
+        accepted_installation_paths: Vec<String>,
     ) -> Result<WorkspaceRecord>;
     /// Returns current filesystem status without mutating state.
     async fn status(&self, id: &WorkspaceId) -> Result<WorkspaceStatus>;
@@ -409,13 +427,14 @@ pub trait WorkspaceRegistry: fmt::Debug + Send + Sync + 'static {
         id: &WorkspaceId,
         name: Option<WorkspaceName>,
         folders: Option<Vec<String>>,
+        accepted_installation_paths: Vec<String>,
     ) -> Result<WorkspaceRecord>;
     /// Checks directory availability in order on the registration's execution host.
     async fn check_folders(
         &self,
         id: &WorkspaceId,
         folders: Vec<String>,
-    ) -> Result<Vec<WorkspaceStatus>>;
+    ) -> Result<WorkspaceFolderCheck>;
     /// Deletes only the registration and returns whether it existed.
     async fn delete_registration(&self, id: &WorkspaceId) -> Result<bool>;
 }

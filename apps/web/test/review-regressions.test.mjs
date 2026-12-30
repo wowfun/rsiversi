@@ -701,7 +701,7 @@ test("findings #41 and #44: workspace rename prefills raw stored name, delegates
   };
   const controller = {
     store: createStore({ workspaces: [sshWs, sameNameWs] }),
-    async checkWorkspaceFolders() { return ["ok"]; },
+    async checkWorkspaceFolders() { return {statuses:["ok"], inside_installation_directory:[]}; },
     async updateWorkspace(id, {name}) {
       if (nextError) throw nextError;
       renames.push([id, name]);
@@ -750,7 +750,7 @@ test("workspace edits follow saved fields until edited and only check refused fo
   let failure = new MuxCallError("disconnected", "Disconnected");
   const controller = {
     store,
-    async checkWorkspaceFolders(_id, paths) { checked.push(paths); return paths.map(() => "ok"); },
+    async checkWorkspaceFolders(_id, paths) { checked.push(paths); return {statuses:paths.map(() => "ok"), inside_installation_directory:[]}; },
     async updateWorkspace() { throw failure; },
   };
   openEditWorkspace(root, controller, workspace, () => false, choose => choose("/draft"));

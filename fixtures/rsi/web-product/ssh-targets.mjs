@@ -241,7 +241,7 @@ try {
     id: remoteId, folders: [...folders, join(service.workspace, name), join(root, 'missing'), alias],
   });
   assert.equal(checked.status, 200);
-  assert.deepEqual(checked.body, ['ok', 'ok', 'missing_directory', 'missing_directory', 'ok']);
+  assert.deepEqual(checked.body, {statuses:['ok', 'ok', 'missing_directory', 'missing_directory', 'ok'], inside_installation_directory:[]});
   const updated = await rsiApi(page, protocols.workspace, 'workspace', 'update', 7, 'mutation', { id: remoteId, folders });
   assert.equal(updated.status, 200);
   assert.deepEqual((await workspaces(page)).find(row => row.id === remoteId).extra_paths, [secondary]);

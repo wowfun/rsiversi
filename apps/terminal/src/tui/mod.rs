@@ -107,6 +107,7 @@ async fn select_workspace(
             .register_at(
                 coordinates.location(),
                 std::path::Path::new(coordinates.path()),
+                Vec::new(),
             )
             .await
         {

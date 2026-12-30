@@ -179,7 +179,10 @@ fn new_files_respect_the_helper_process_umask() {
     const CHILD: &str = "RSI_APPLY_PATCH_UMASK_CHILD";
     if std::env::var_os(CHILD).is_some() {
         let root = tempfile::tempdir().unwrap();
-        let result = patch(root.path(), "*** Add File: private.txt\n+secret");
+        let result = patch(
+            root.path(),
+            "*** Add File: private.txt\n+secret\n*** Update File: private.txt\n@@\n-secret\n+updated",
+        );
         assert_eq!(result.status, PatchStatus::Applied);
         assert_eq!(
             fs::metadata(root.path().join("private.txt"))
@@ -187,7 +190,7 @@ fn new_files_respect_the_helper_process_umask() {
                 .permissions()
                 .mode()
                 & 0o777,
-            0o600
+            0o640
         );
         return;
     }
@@ -196,7 +199,7 @@ fn new_files_respect_the_helper_process_umask() {
     let output = std::process::Command::new("/bin/sh")
         .args([
             "-c",
-            "umask 077; exec \"$1\" \"$2\" --exact --nocapture",
+            "umask 027; exec \"$1\" \"$2\" --exact --nocapture",
             "rsi-apply-patch-umask",
         ])
         .arg(current)

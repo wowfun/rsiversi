@@ -103,3 +103,10 @@ The native ingress can expose a process-local directory revision. Publishing, re
 Caller-bound location grant invalidations are independent of registration changes.
 Subscribe to both before reading a baseline. Neither stream conveys a
 registration, a grant or authority to open a directory.
+
+Local folder checks report the canonical folders inside the installation
+directory in selection order. Registration and folder changes require
+that exact ordered list as explicit consent. Each mutation resolves the
+submitted folders again. A mismatch reports the current list without
+committing. Consent is neither retained nor shared across callers.
+SSH coordinates never undergo a host installation check.

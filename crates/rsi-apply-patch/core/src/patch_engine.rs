@@ -322,7 +322,9 @@ fn truncate_utf8(mut value: String, maximum_bytes: usize) -> String {
 
 #[derive(Debug)]
 enum PreparedKind {
-    Add,
+    Add {
+        reuse_mode: bool,
+    },
     Update,
     Move {
         destination_parent: Option<DirectoryIdentity>,
@@ -335,10 +337,9 @@ struct PreparedOperation {
     index: usize,
     path: SafePath,
     expected: Option<Vec<u8>>,
-    expected_mode: Option<Mode>,
+    expected_mode: Option<FileMode>,
     expected_identity: Option<FileIdentity>,
     parent: Option<DirectoryIdentity>,
-    publish_mode: Option<Mode>,
     content: Option<Vec<u8>>,
     kind: PreparedKind,
     move_path: Option<SafePath>,
@@ -357,10 +358,17 @@ struct FileIdentity {
     inode: u64,
 }
 
-#[derive(Clone, Debug)]
+// A later operation in this patch may use the mode assigned by openat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileMode {
+    Existing(Mode),
+    Added(usize),
+}
+
+#[derive(Debug)]
 struct VirtualContent {
     bytes: Vec<u8>,
-    mode: Mode,
+    mode: FileMode,
     identity: Option<FileIdentity>,
 }
 
@@ -370,6 +378,11 @@ struct PathExpectation<'a> {
     mode: Option<Mode>,
     identity: Option<FileIdentity>,
     parent: Option<DirectoryIdentity>,
+}
+
+enum PublishMode<'a> {
+    Create(Option<&'a mut Mode>),
+    Preserve(Mode),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -414,18 +427,7 @@ pub(crate) fn apply_patch_with_budget(
         Ok(root) => root,
         Err(failure) => return PatchHelperResponse::rejected(failure.response(), Vec::new()),
     };
-    let new_file_mode = if operations
-        .iter()
-        .any(|operation| matches!(operation, ParsedOperation::Add { .. }))
-    {
-        match effective_new_file_mode() {
-            Ok(mode) => mode,
-            Err(failure) => return PatchHelperResponse::rejected(failure.response(), Vec::new()),
-        }
-    } else {
-        DEFAULT_NEW_FILE_MODE
-    };
-    let (prepared, fuzzy_matches) = match preflight(&root, operations, new_file_mode) {
+    let (prepared, fuzzy_matches) = match preflight(&root, operations) {
         Ok(preflight) => preflight,
         Err((failure, fuzzy_matches)) => {
             return PatchHelperResponse::rejected(failure.response(), fuzzy_matches);
@@ -436,33 +438,6 @@ pub(crate) fn apply_patch_with_budget(
         evidence::PatchEvidence::build(&prepared, &response.effects, evidence_bytes);
     debug_assert!(response.fits_capture());
     response
-}
-
-fn effective_new_file_mode() -> Result<Mode, EngineFailure> {
-    let mut status = String::new();
-    File::open("/proc/self/status")
-        .and_then(|file| file.take(64 * 1024).read_to_string(&mut status))
-        .map_err(|error| {
-            EngineFailure::new(
-                "umask_unavailable",
-                format!("failed to read the helper process umask: {error}"),
-            )
-        })?;
-    let umask = status
-        .lines()
-        .find_map(|line| line.strip_prefix("Umask:"))
-        .map(str::trim)
-        .and_then(|value| u32::from_str_radix(value, 8).ok())
-        .filter(|value| *value <= 0o777)
-        .ok_or_else(|| {
-            EngineFailure::new(
-                "umask_unavailable",
-                "helper process status omitted a valid umask",
-            )
-        })?;
-    Ok(Mode::from_raw_mode(
-        DEFAULT_NEW_FILE_MODE.as_raw_mode() & !umask,
-    ))
 }
 
 fn validate_patch_text(patch: &str) -> Result<(), EngineFailure> {
@@ -491,21 +466,26 @@ fn commit(
     before_operation: &mut impl FnMut(usize),
 ) -> PatchHelperResponse {
     let mut effects = Vec::new();
+    let mut created = [Mode::empty(); MAXIMUM_PATCH_OPERATIONS];
     for operation in prepared {
         before_operation(operation.index);
+        let mode = operation.expected_mode.map(|source| match source {
+            FileMode::Existing(mode) => mode,
+            FileMode::Added(index) => created[index],
+        });
         let result = match &operation.kind {
-            PreparedKind::Add => {
+            PreparedKind::Add { reuse_mode } => {
                 let mut directories = Vec::new();
                 let result = root.atomic_write(
                     &operation.path,
                     PathExpectation {
                         bytes: operation.expected.as_deref(),
-                        mode: operation.expected_mode,
+                        mode,
                         identity: operation.expected_identity,
                         parent: operation.parent,
                     },
                     operation.content.as_deref().expect("add has content"),
-                    operation.publish_mode.expect("add has a publish mode"),
+                    PublishMode::Create(reuse_mode.then_some(&mut created[operation.index])),
                     ParentCreation::Planned(&operation.prospective_directories),
                     &mut directories,
                 );
@@ -526,12 +506,12 @@ fn commit(
                     &operation.path,
                     PathExpectation {
                         bytes: operation.expected.as_deref(),
-                        mode: operation.expected_mode,
+                        mode,
                         identity: operation.expected_identity,
                         parent: operation.parent,
                     },
                     operation.content.as_deref().expect("update has content"),
-                    operation.publish_mode.expect("update has a publish mode"),
+                    PublishMode::Preserve(mode.expect("update has an existing file")),
                     ParentCreation::Forbidden,
                     &mut directories,
                 );
@@ -562,7 +542,7 @@ fn commit(
                             parent: *destination_parent,
                         },
                         operation.content.as_deref().expect("move has content"),
-                        operation.publish_mode.expect("move has a publish mode"),
+                        PublishMode::Preserve(mode.expect("move has an existing file")),
                         ParentCreation::Planned(&operation.prospective_directories),
                         &mut directories,
                     )
@@ -583,7 +563,7 @@ fn commit(
                         &operation.path,
                         PathExpectation {
                             bytes: operation.expected.as_deref(),
-                            mode: operation.expected_mode,
+                            mode,
                             identity: operation.expected_identity,
                             parent: operation.parent,
                         },
@@ -603,7 +583,7 @@ fn commit(
                     &operation.path,
                     PathExpectation {
                         bytes: operation.expected.as_deref(),
-                        mode: operation.expected_mode,
+                        mode,
                         identity: operation.expected_identity,
                         parent: operation.parent,
                     },
@@ -749,7 +729,7 @@ impl Root {
         }
         Ok(Some(VirtualContent {
             bytes,
-            mode: Mode::from_raw_mode(stat.st_mode),
+            mode: FileMode::Existing(Mode::from_raw_mode(stat.st_mode)),
             identity: Some(FileIdentity {
                 device: stat.st_dev as u64,
                 inode: stat.st_ino as u64,
@@ -817,7 +797,7 @@ impl Root {
         path: &SafePath,
         expected: PathExpectation<'_>,
         content: &[u8],
-        publish_mode: Mode,
+        publish_mode: PublishMode<'_>,
         parent_creation: ParentCreation<'_>,
         created_directories: &mut Vec<String>,
     ) -> Result<(), EngineFailure> {
@@ -841,7 +821,10 @@ impl Root {
                 &parent,
                 &name,
                 OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-                Mode::RUSR | Mode::WUSR,
+                match publish_mode {
+                    PublishMode::Create(_) => DEFAULT_NEW_FILE_MODE,
+                    PublishMode::Preserve(_) => Mode::RUSR | Mode::WUSR,
+                },
             ) {
                 Ok(file) => {
                     temporary = Some((name, File::from(file)));
@@ -851,7 +834,7 @@ impl Root {
                 Err(error) => {
                     return Err(io_failure(
                         "temporary_create_failed",
-                        "failed to allocate private temporary file",
+                        "failed to allocate temporary file",
                         error,
                     ));
                 }
@@ -860,7 +843,7 @@ impl Root {
         let (temporary_name, mut temporary_file) = temporary.ok_or_else(|| {
             EngineFailure::new(
                 "temporary_create_failed",
-                "could not allocate a private temporary file name",
+                "could not allocate a temporary file name",
             )
         })?;
         let cleanup = |name: &str| {
@@ -868,15 +851,22 @@ impl Root {
         };
         if let Err(error) = temporary_file
             .write_all(content)
-            .and_then(|()| {
-                rustix::fs::fchmod(&temporary_file, publish_mode).map_err(std::io::Error::from)
+            .and_then(|()| match publish_mode {
+                PublishMode::Create(None) => Ok(()),
+                PublishMode::Create(Some(mode)) => {
+                    *mode = Mode::from_raw_mode(rustix::fs::fstat(&temporary_file)?.st_mode);
+                    Ok(())
+                }
+                PublishMode::Preserve(mode) => {
+                    rustix::fs::fchmod(&temporary_file, mode).map_err(std::io::Error::from)
+                }
             })
             .and_then(|()| temporary_file.sync_all())
         {
             cleanup(&temporary_name);
             return Err(EngineFailure::new(
                 "temporary_write_failed",
-                format!("failed to write private temporary file: {error}"),
+                format!("failed to write temporary file: {error}"),
             ));
         }
         drop(temporary_file);
@@ -935,7 +925,7 @@ impl Root {
     ) -> Result<(), EngineFailure> {
         let current = Self::read_optional_at(parent, name)?;
         if current.as_ref().map(|current| current.bytes.as_slice()) != expected
-            || current.as_ref().map(|current| current.mode) != expected_mode
+            || current.as_ref().map(|current| current.mode) != expected_mode.map(FileMode::Existing)
             || (expected_identity.is_some()
                 && current.as_ref().and_then(|current| current.identity) != expected_identity)
         {

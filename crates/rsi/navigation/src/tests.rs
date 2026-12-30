@@ -406,7 +406,7 @@ impl WorkspaceRegistry for Workspaces {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -414,6 +414,7 @@ impl WorkspaceRegistry for Workspaces {
         _id: &rsi_workspace_protocol::WorkspaceId,
         _name: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
         unreachable!("updates are not used by this fixture")
     }
@@ -469,6 +470,7 @@ impl WorkspaceRegistry for Workspaces {
         &self,
         _location: &rsi_workspace_protocol::ExecutionLocation,
         _: &std::path::Path,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         panic!("navigation cannot register workspaces")
     }

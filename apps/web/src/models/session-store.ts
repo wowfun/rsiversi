@@ -2739,7 +2739,7 @@ export class WorkbenchController {
     }
   }
 
-  checkWorkspaceFolders(id: string, folders: string[], signal: AbortSignal): Promise<("ok" | "missing_directory")[]> {
+  checkWorkspaceFolders(id: string, folders: string[], signal: AbortSignal): Promise<{statuses: ("ok" | "missing_directory")[]; inside_installation_directory: string[]}> {
     return this.mux.call(`/api/v2/${WORKSPACE_API}/workspace/check-folders/7/read`, {id, folders}, signal);
   }
 

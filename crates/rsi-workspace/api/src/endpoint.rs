@@ -186,7 +186,17 @@ impl WorkspaceApi {
             Operation::Register.spec(),
             json_handler(move |context, input: RegisterRequest| {
                 let service = service.scoped(context.origin);
-                async move { result(service.register_at(&input.location, &input.path).await) }
+                async move {
+                    result(
+                        service
+                            .register_at(
+                                &input.location,
+                                &input.path,
+                                input.accepted_installation_paths,
+                            )
+                            .await,
+                    )
+                }
             }),
         )?);
         let service = workspace.clone();
@@ -202,7 +212,18 @@ impl WorkspaceApi {
             Operation::Update.spec(),
             json_handler(move |context, input: UpdateRequest| {
                 let service = service.scoped(context.origin);
-                async move { result(service.update(&input.id, input.name, input.folders).await) }
+                async move {
+                    result(
+                        service
+                            .update(
+                                &input.id,
+                                input.name,
+                                input.folders,
+                                input.accepted_installation_paths,
+                            )
+                            .await,
+                    )
+                }
             }),
         )?);
         let service = workspace.clone();

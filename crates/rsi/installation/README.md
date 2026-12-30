@@ -147,3 +147,8 @@ registry key and injected notifier, never the real user PATH.
 
 Run this package's deterministic unit/integration tests for changes to these
 boundaries. Tests use isolated prefixes, homes and process identities.
+
+The running executable identifies the installation directory used by
+Workspace admission and Linux runtime mounts. Only a recognized layout
+supplies a canonical installation root. A loose executable conveys no
+authority to expose its parent or unrelated temporary files.

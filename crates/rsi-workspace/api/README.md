@@ -25,10 +25,10 @@ Display-order replies validate unique bounded identities; an invalid move reply
 reports an unknown outcome. Move requests name the registration and optional
 anchor, without supplying or replacing a complete client-owned order.
 
-`workspace/update/7` takes `{id, name?, folders?}` and returns the committed
+`workspace/update/7` takes `{id, name?, folders?, accepted_installation_paths?}` and returns the committed
 record. `workspace/check-folders/7` takes `{id, folders}` and returns ordered
-directory statuses. Folder payloads and record replies allow up to 2 MiB
-including JSON escapes. A list page covers at most 256 directories within
+directory statuses. Folder checks and record replies allow up to 2 MiB
+including JSON escapes. Updates allow 4 MiB for the submitted and accepted paths. A list page covers at most 256 directories within
 32 MiB. The finite operations retain their version 7 identities and use
 the Data lane. Registration, update, moving and
 deletion transfer mutation ownership to the dispatcher.
@@ -47,3 +47,8 @@ Retiring the owner or losing the caller ends observation.
 Run package tests against an isolated real Workspace/Storage composition and HTTP
 connection. Browser production builds use only these shared protocols and plugins;
 native implementations remain outside that dependency closure.
+
+Interface 9 adds optional `accepted_installation_paths` to register and
+update. Folder checks return `inside_installation_directory`. An
+`installation_directory` failure supplies `paths` for a fresh decision.
+These lists share the folder count and path bounds.

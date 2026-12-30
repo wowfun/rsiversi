@@ -81,10 +81,12 @@ impl Operation {
             effect,
             access: rsi_api_protocol::OperationAccess::Authenticated,
             encoding: RequestEncoding::Json,
-            maximum_request_bytes: if matches!(self, Self::Update | Self::CheckFolders) {
+            maximum_request_bytes: if matches!(self, Self::Update) {
+                4 * 1024 * 1024
+            } else if matches!(self, Self::CheckFolders) {
                 2 * 1024 * 1024
             } else if matches!(self, Self::Register) {
-                128 * 1024
+                256 * 1024
             } else if matches!(self, Self::InsertBefore) {
                 256
             } else {
@@ -100,6 +102,7 @@ impl Operation {
                     | Self::Get
                     | Self::Find
                     | Self::Update
+                    | Self::CheckFolders
             ) {
                 2 * 1024 * 1024
             } else if matches!(self, Self::OrderSeed) {
@@ -133,6 +136,12 @@ pub(crate) struct ListRequest {
 pub(crate) struct RegisterRequest {
     pub location: rsi_workspace_protocol::ExecutionLocation,
     pub path: PathBuf,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "accepted_paths"
+    )]
+    pub accepted_installation_paths: Vec<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,6 +149,12 @@ pub(crate) struct UpdateRequest {
     pub id: WorkspaceId,
     pub name: Option<rsi_workspace_protocol::WorkspaceName>,
     pub folders: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "accepted_paths"
+    )]
+    pub accepted_installation_paths: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,6 +177,7 @@ pub(crate) enum Failure {
     Capacity,
     ShuttingDown,
     InvalidInput,
+    InstallationDirectory { paths: Vec<String> },
     Unknown { id: WorkspaceId },
     Corrupt,
 }
@@ -171,6 +187,9 @@ pub(crate) fn result<T>(
     Ok(match result {
         Ok(value) => Ok(value),
         Err(error) => Err(match error {
+            WorkspaceError::InstallationDirectory { paths } => {
+                Failure::InstallationDirectory { paths }
+            }
             WorkspaceError::Capacity => Failure::Capacity,
             WorkspaceError::ShuttingDown => Failure::ShuttingDown,
             WorkspaceError::InvalidInput(_) => Failure::InvalidInput,
@@ -188,6 +207,13 @@ pub(crate) fn result<T>(
 impl From<Failure> for WorkspaceError {
     fn from(failure: Failure) -> Self {
         match failure {
+            Failure::InstallationDirectory { paths } => {
+                if valid_installation_paths(&paths) {
+                    Self::InstallationDirectory { paths }
+                } else {
+                    Self::Corrupt("invalid installation folder selection".into())
+                }
+            }
             Failure::Capacity => Self::Capacity,
             Failure::ShuttingDown => Self::ShuttingDown,
             Failure::InvalidInput => Self::InvalidInput("remote workspace rejected input".into()),
@@ -198,4 +224,22 @@ impl From<Failure> for WorkspaceError {
 }
 pub(crate) fn invalid_record(_: WorkspaceError) -> WorkspaceError {
     WorkspaceError::Api(ApiError::OutcomeUnknown)
+}
+
+fn accepted_paths<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
+    let paths = Vec::deserialize(de)?;
+    if valid_installation_paths(&paths) {
+        Ok(paths)
+    } else {
+        Err(serde::de::Error::custom(
+            "invalid installation folder selection",
+        ))
+    }
+}
+
+pub(crate) fn valid_installation_paths(paths: &[String]) -> bool {
+    paths.len() <= rsi_workspace_protocol::MAXIMUM_WORKSPACE_FOLDERS
+        && paths
+            .iter()
+            .all(|p| rsi_workspace_protocol::validate_workspace_path(p.as_ref()).is_ok())
 }

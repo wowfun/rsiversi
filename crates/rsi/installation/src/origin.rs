@@ -39,3 +39,8 @@ pub fn for_executable(executable: &Path) -> Result<Option<InstallationOrigin>> {
     origin.validate().map_err(error)?;
     Ok(Some(origin))
 }
+
+/// Share the launcher's already verified canonical prefix with Local providers.
+pub fn installation_root() -> Option<std::sync::Arc<Path>> {
+    rsi_service_lifecycle::installation_origin().map(|origin| origin.prefix.as_path().into())
+}

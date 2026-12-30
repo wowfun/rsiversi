@@ -154,7 +154,7 @@ export function openEditWorkspace(
     const request = new AbortController();
     pending = request;
     try {
-      const statuses = await controller.checkWorkspaceFolders(workspace.id, paths, request.signal);
+      const {statuses} = await controller.checkWorkspaceFolders(workspace.id, paths, request.signal);
       if (request.signal.aborted) return;
       if (!missing.size && !statuses.includes("missing_directory")) return;
       missing.clear();

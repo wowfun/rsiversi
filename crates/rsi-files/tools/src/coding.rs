@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use rsi_execution::ExecutionLocation;
 use rsi_files_native_fs::{
     Directory, DirectoryCreationError, EntryKind, create_absolute_directory_and_sync_no_follow,
-    create_directory_no_follow, create_relative_private_file_no_follow, is_link_rejection,
-    open_absolute_directory_no_follow, open_relative_directory_no_follow,
+    create_relative_workspace_file_no_follow, create_workspace_directory_no_follow,
+    is_link_rejection, open_absolute_directory_no_follow, open_relative_directory_no_follow,
     open_relative_file_no_follow, resolve_absolute_root_alias,
 };
 use rsi_files_protocol::{
@@ -1057,7 +1057,7 @@ fn workspace_parent(
                 ));
             }
             Err(e) if create_parents && e.kind() == std::io::ErrorKind::NotFound => {
-                match create_directory_no_follow(&current, seg) {
+                match create_workspace_directory_no_follow(&current, seg) {
                     Ok(child) => {
                         current.sync_all().map_err(|se| {
                             (
@@ -1220,7 +1220,7 @@ impl Drop for StagedTempGuard<'_> {
     }
 }
 
-/// Remove an unpublished private staging file on every error or cancellation.
+/// Remove an unpublished staging file on every error or cancellation.
 fn stage_and_publish_in_parent(
     parent_dir: &Directory,
     file_name: &str,
@@ -1235,7 +1235,13 @@ fn stage_and_publish_in_parent(
     getrandom::fill(&mut nonce)
         .map_err(|e| ("WRITE_FAILED".into(), format!("entropy failed: {e}")))?;
     let tmp_name = format!(".rsi-tmp-{}", hex::encode(nonce));
-    let mut staged = create_relative_private_file_no_follow(parent_dir, Path::new(&tmp_name))
+    let replace = existing_perms.is_some();
+    let create = if cfg!(unix) && replace {
+        rsi_files_native_fs::create_relative_private_file_no_follow
+    } else {
+        create_relative_workspace_file_no_follow
+    };
+    let mut staged = create(parent_dir, Path::new(&tmp_name))
         .map_err(|e| ("WRITE_FAILED".into(), format!("create staging file: {e}")))?;
     let mut guard = StagedTempGuard {
         parent: parent_dir,
@@ -1267,21 +1273,21 @@ fn stage_and_publish_in_parent(
     if cancel.is_cancelled() {
         return Err(("CANCELLED".into(), "operation cancelled".into()));
     }
-    parent_dir
-        .publish_child(
-            Path::new(&tmp_name),
-            Path::new(file_name),
-            EntryKind::File,
-            true,
-        )
-        .map_err(|e| {
-            let code = if is_link_rejection(&e) {
-                "SANDBOX_SYMLINK_REJECTED"
-            } else {
-                "WRITE_FAILED"
-            };
-            (code.into(), format!("atomic rename to `{file_name}`: {e}"))
-        })?;
+    let source = Path::new(&tmp_name);
+    let destination = Path::new(file_name);
+    #[cfg(unix)]
+    let published = parent_dir.publish_child(source, destination, EntryKind::File, replace);
+    #[cfg(windows)]
+    let published =
+        parent_dir.move_workspace_child(source, parent_dir, destination, EntryKind::File, replace);
+    published.map_err(|e| {
+        let code = if is_link_rejection(&e) {
+            "SANDBOX_SYMLINK_REJECTED"
+        } else {
+            "WRITE_FAILED"
+        };
+        (code.into(), format!("atomic rename to `{file_name}`: {e}"))
+    })?;
     guard.armed = false;
 
     parent_dir

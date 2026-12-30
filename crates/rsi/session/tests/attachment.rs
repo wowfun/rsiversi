@@ -296,7 +296,7 @@ impl WorkspaceRegistry for UnavailableWorkspace {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -304,6 +304,7 @@ impl WorkspaceRegistry for UnavailableWorkspace {
         _id: &rsi_workspace_protocol::WorkspaceId,
         _name: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
         unreachable!("updates are not used by this fixture")
     }
@@ -327,6 +328,7 @@ impl WorkspaceRegistry for UnavailableWorkspace {
         &self,
         _location: &rsi_workspace_protocol::ExecutionLocation,
         _path: &Path,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         panic!("durable attachment must not register a workspace")
     }
@@ -372,7 +374,7 @@ impl WorkspaceRegistry for RejectingWorkspace {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -380,6 +382,7 @@ impl WorkspaceRegistry for RejectingWorkspace {
         _id: &rsi_workspace_protocol::WorkspaceId,
         _name: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
         unreachable!("updates are not used by this fixture")
     }
@@ -408,6 +411,7 @@ impl WorkspaceRegistry for RejectingWorkspace {
         &self,
         _location: &rsi_workspace_protocol::ExecutionLocation,
         _path: &Path,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         self.registrations.fetch_add(1, Ordering::AcqRel);
         if let Some(gate) = &self.gate {
@@ -836,7 +840,7 @@ impl WorkspaceRegistry for AvailableWorkspace {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -844,6 +848,7 @@ impl WorkspaceRegistry for AvailableWorkspace {
         _id: &rsi_workspace_protocol::WorkspaceId,
         _name: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
         unreachable!("updates are not used by this fixture")
     }
@@ -886,6 +891,7 @@ impl WorkspaceRegistry for AvailableWorkspace {
         &self,
         _location: &rsi_workspace_protocol::ExecutionLocation,
         path: &Path,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         Ok(WorkspaceRecord {
             extra_paths: Vec::new(),

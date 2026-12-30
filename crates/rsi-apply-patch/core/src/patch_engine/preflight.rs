@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use rustix::fs::Mode;
+use super::FileMode;
 
 use super::file_update::derive_update;
 use super::parser::ParsedOperation;
@@ -22,14 +22,12 @@ type PreflightResult<T> = Result<T, PreflightFailure>;
 pub(super) fn preflight(
     root: &Root,
     operations: Vec<ParsedOperation>,
-    new_file_mode: Mode,
 ) -> Result<(Vec<PreparedOperation>, Vec<PatchFuzzyMatch>), PreflightFailure> {
-    Preflight::new(root, operations.len(), new_file_mode).run(operations)
+    Preflight::new(root, operations.len()).run(operations)
 }
 
 struct Preflight<'a> {
     root: &'a Root,
-    new_file_mode: Mode,
     virtual_files: HashMap<SafePath, Option<VirtualContent>>,
     prepared: Vec<PreparedOperation>,
     fuzzy_matches: Vec<PatchFuzzyMatch>,
@@ -38,10 +36,9 @@ struct Preflight<'a> {
 }
 
 impl<'a> Preflight<'a> {
-    fn new(root: &'a Root, operation_count: usize, new_file_mode: Mode) -> Self {
+    fn new(root: &'a Root, operation_count: usize) -> Self {
         Self {
             root,
-            new_file_mode,
             virtual_files: HashMap::new(),
             prepared: Vec::with_capacity(operation_count),
             fuzzy_matches: Vec::new(),
@@ -120,7 +117,7 @@ impl<'a> Preflight<'a> {
             path.clone(),
             Some(VirtualContent {
                 bytes: content.clone(),
-                mode: self.new_file_mode,
+                mode: FileMode::Added(index),
                 identity: None,
             }),
         );
@@ -131,9 +128,8 @@ impl<'a> Preflight<'a> {
             expected_mode: None,
             expected_identity: None,
             parent,
-            publish_mode: Some(self.new_file_mode),
             content: Some(content),
-            kind: PreparedKind::Add,
+            kind: PreparedKind::Add { reuse_mode: false },
             move_path: None,
             prospective_directories,
         })
@@ -158,7 +154,6 @@ impl<'a> Preflight<'a> {
             expected_mode: Some(expected.mode),
             expected_identity: expected.identity,
             parent,
-            publish_mode: None,
             content: None,
             kind: PreparedKind::Delete,
             move_path: None,
@@ -199,7 +194,6 @@ impl<'a> Preflight<'a> {
             expected_mode: Some(expected.mode),
             expected_identity: expected.identity,
             parent,
-            publish_mode: Some(expected.mode),
             content: Some(content),
             kind,
             move_path,
@@ -213,7 +207,7 @@ impl<'a> Preflight<'a> {
         path: &SafePath,
         destination: Option<&SafePath>,
         content: &[u8],
-        mode: Mode,
+        mode: FileMode,
     ) -> PreflightResult<(PreparedKind, Vec<Arc<str>>)> {
         let Some(destination) = destination else {
             self.virtual_files.insert(
@@ -282,15 +276,21 @@ impl<'a> Preflight<'a> {
         path: &SafePath,
         index: usize,
     ) -> PreflightResult<Option<VirtualContent>> {
-        if let Some(content) = self.virtual_files.get(path) {
-            return Ok(content.clone());
+        // Each successful preflight operation replaces its input in the virtual tree.
+        if let Some(content) = self.virtual_files.remove(path) {
+            if let Some(VirtualContent {
+                mode: FileMode::Added(add),
+                ..
+            }) = &content
+                && let PreparedKind::Add { reuse_mode } = &mut self.prepared[*add].kind
+            {
+                *reuse_mode = true;
+            }
+            return Ok(content);
         }
-        let content = self
-            .root
+        self.root
             .read_optional(path)
-            .map_err(|failure| self.at(failure, index, path))?;
-        self.virtual_files.insert(path.clone(), content.clone());
-        Ok(content)
+            .map_err(|failure| self.at(failure, index, path))
     }
 
     fn account_content(
@@ -403,7 +403,7 @@ fn projected_effects(prepared: &[PreparedOperation]) -> Result<Vec<PatchEffect>,
             bytes_after,
         };
         match &operation.kind {
-            PreparedKind::Add => effects.push(effect(
+            PreparedKind::Add { .. } => effects.push(effect(
                 PatchEffectKind::Add,
                 &operation.path,
                 None,

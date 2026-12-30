@@ -132,6 +132,7 @@ impl WorkspaceRegistry for WorkspaceClient {
         &self,
         location: &rsi_workspace_protocol::ExecutionLocation,
         path: &Path,
+        accepted_installation_paths: Vec<String>,
     ) -> Result<WorkspaceRecord> {
         validate_registration_path(location, path)?;
         let record: WorkspaceRecord = self
@@ -140,6 +141,7 @@ impl WorkspaceRegistry for WorkspaceClient {
                 &RegisterRequest {
                     location: location.clone(),
                     path: path.into(),
+                    accepted_installation_paths,
                 },
             )
             .await?;
@@ -158,11 +160,13 @@ impl WorkspaceRegistry for WorkspaceClient {
         id: &WorkspaceId,
         name: Option<rsi_workspace_protocol::WorkspaceName>,
         folders: Option<Vec<String>>,
+        accepted_installation_paths: Vec<String>,
     ) -> Result<WorkspaceRecord> {
         let request = UpdateRequest {
             id: id.clone(),
             name,
             folders,
+            accepted_installation_paths,
         };
         let record: WorkspaceRecord = self.call(Operation::Update, &request).await?;
         record.validate().map_err(crate::wire::invalid_record)?;
@@ -182,9 +186,9 @@ impl WorkspaceRegistry for WorkspaceClient {
         &self,
         id: &WorkspaceId,
         folders: Vec<String>,
-    ) -> Result<Vec<WorkspaceStatus>> {
+    ) -> Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         let count = folders.len();
-        let statuses: Vec<WorkspaceStatus> = self
+        let check: rsi_workspace_protocol::WorkspaceFolderCheck = self
             .call(
                 Operation::CheckFolders,
                 &CheckFoldersRequest {
@@ -193,10 +197,13 @@ impl WorkspaceRegistry for WorkspaceClient {
                 },
             )
             .await?;
-        if statuses.len() != count {
+        if check.statuses.len() != count
+            || check.inside_installation_directory.len() > count
+            || !crate::wire::valid_installation_paths(&check.inside_installation_directory)
+        {
             return Err(WorkspaceError::Corrupt("wrong status count".into()));
         }
-        Ok(statuses)
+        Ok(check)
     }
     async fn delete_registration(&self, id: &WorkspaceId) -> Result<bool> {
         self.call(Operation::Delete, &IdRequest { id: id.clone() })

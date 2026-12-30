@@ -148,6 +148,7 @@ impl WorkspaceRegistry for StubWorkspaceRegistry {
         &self,
         location: &ExecutionLocation,
         path: &Path,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         let coords =
             ExecutionCoordinates::new(location.clone(), path.to_string_lossy().into_owned())
@@ -168,7 +169,7 @@ impl WorkspaceRegistry for StubWorkspaceRegistry {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -176,6 +177,7 @@ impl WorkspaceRegistry for StubWorkspaceRegistry {
         _id: &WorkspaceId,
         _name: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         Err(WorkspaceError::Capacity)
     }
@@ -230,7 +232,7 @@ impl WorkspaceIngress for StubWorkspaceIngress {
     ) -> rsi_workspace_protocol::Result<(WorkspaceRecord, bool)> {
         let rec = self
             .registry
-            .register_at(&ExecutionLocation::Local, path)
+            .register_at(&ExecutionLocation::Local, path, Vec::new())
             .await?;
         Ok((rec, true))
     }

@@ -166,7 +166,7 @@ async fn server_setup(
         ),
         (
             "workspace",
-            Arc::new(rsi_workspace::WorkspaceFactory),
+            Arc::new(rsi_workspace::WorkspaceFactory::default()),
             json!({"backend":"sqlite"}),
         ),
         ("api", Arc::new(rsi_api::ApiFactory), Value::Null),
@@ -248,6 +248,7 @@ async fn edit_folders(
                 first.to_str().unwrap().to_owned(),
                 second.to_str().unwrap().to_owned(),
             ]),
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -261,7 +262,8 @@ async fn edit_folders(
         workspace
             .check_folders(&one.id, one.folders().map(String::from).collect())
             .await
-            .unwrap(),
+            .unwrap()
+            .statuses,
         [WorkspaceStatus::Ok, WorkspaceStatus::Ok]
     );
     one

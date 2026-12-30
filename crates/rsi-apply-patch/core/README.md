@@ -43,9 +43,9 @@ retained directory text to 12 MiB; the response has its own encoded-byte budget.
 Fuzzy audits are bounded during discovery. Only
 directories absent during preflight are prospective `mkdir` effects; commit
 must not create an unplanned directory if the tree changes before mutation. A
-newly added regular file starts from mode `0644` filtered
-through the helper process's Linux umask; updates and moves preserve the
-preflighted source mode. Each update lazily derives its rstrip, trim, and Unicode
+new regular file is created with exclusive no-follow openat and mode
+`0644` subject to umask. Updates and moves stage with mode `0600` and
+restore the preflighted source mode before sync. Each update lazily derives its rstrip, trim, and Unicode
 source views at most once, so additional hunks do not repeatedly normalize the
 whole target file. A mutating helper invocation is never replayed automatically.
 Source line text borrows the preflight buffer; rendering writes unchanged spans

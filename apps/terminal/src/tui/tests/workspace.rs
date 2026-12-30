@@ -35,7 +35,7 @@ impl WorkspaceRegistry for WorkspaceFixture {
         &self,
         _: &rsi_workspace_protocol::WorkspaceId,
         _: Vec<String>,
-    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+    ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
         unreachable!("folder checks are not used by this fixture")
     }
     async fn update(
@@ -43,6 +43,7 @@ impl WorkspaceRegistry for WorkspaceFixture {
         _id: &rsi_workspace_protocol::WorkspaceId,
         _name: Option<rsi_workspace_protocol::WorkspaceName>,
         _: Option<Vec<String>>,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
         unreachable!("updates are not used by this fixture")
     }
@@ -65,6 +66,7 @@ impl WorkspaceRegistry for WorkspaceFixture {
         &self,
         location: &ExecutionLocation,
         path: &Path,
+        _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         let coordinates =
             ExecutionCoordinates::new(location.clone(), path.to_str().unwrap()).unwrap();

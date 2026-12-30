@@ -116,6 +116,7 @@ impl RegistryData {
 
 #[derive(Clone, Debug)]
 struct Service {
+    installation_root: Option<Arc<Path>>,
     context: rsi_meta::Context,
     resolver: Arc<dyn ExecutionResolver>,
     origin: CallOrigin,
@@ -277,8 +278,9 @@ impl WorkspaceRegistry for Service {
         &self,
         location: &ExecutionLocation,
         path: &Path,
+        accepted_installation_paths: Vec<String>,
     ) -> Result<WorkspaceRecord> {
-        self.register(location, path)
+        self.register(location, path, accepted_installation_paths)
             .await
             .map(|(record, _)| record)
     }
@@ -288,10 +290,13 @@ impl WorkspaceRegistry for Service {
         id: &WorkspaceId,
         name: Option<rsi_workspace_protocol::WorkspaceName>,
         folders: Option<Vec<String>>,
+        accepted_installation_paths: Vec<String>,
     ) -> Result<WorkspaceRecord> {
         // Slow target I/O must not hold the registry's global mutation slot.
         let environment = if let Some(folders) = folders {
-            let mut resolved = self.resolve_folders(id, folders).await?.into_iter();
+            let resolved = self.resolve_folders(id, folders).await?;
+            self.confirm_installation(resolved.iter().flatten(), &accepted_installation_paths)?;
+            let mut resolved = resolved.into_iter();
             let main = resolved.next().flatten().ok_or_else(invalid_folder)?;
             let mut extras = Vec::with_capacity(resolved.len());
             for folder in resolved {
@@ -302,8 +307,12 @@ impl WorkspaceRegistry for Service {
                 extras.push(folder.path().to_owned());
             }
             Some((main, extras))
-        } else {
+        } else if accepted_installation_paths.is_empty() {
             None
+        } else {
+            return Err(WorkspaceError::InvalidInput(
+                "unexpected folder consent".into(),
+            ));
         };
         self.commit_update(id, name, environment).await
     }
@@ -312,10 +321,13 @@ impl WorkspaceRegistry for Service {
         &self,
         id: &WorkspaceId,
         folders: Vec<String>,
-    ) -> Result<Vec<WorkspaceStatus>> {
-        Ok(self
-            .resolve_folders(id, folders)
-            .await?
+    ) -> Result<rsi_workspace_protocol::WorkspaceFolderCheck> {
+        let resolved = self.resolve_folders(id, folders).await?;
+        let inside_installation_directory = self
+            .installation_paths(resolved.iter().flatten())
+            .map(str::to_owned)
+            .collect();
+        let statuses = resolved
             .into_iter()
             .map(|folder| {
                 if folder.is_some() {
@@ -324,7 +336,11 @@ impl WorkspaceRegistry for Service {
                     WorkspaceStatus::MissingDirectory
                 }
             })
-            .collect())
+            .collect();
+        Ok(rsi_workspace_protocol::WorkspaceFolderCheck {
+            statuses,
+            inside_installation_directory,
+        })
     }
 
     async fn status(&self, id: &WorkspaceId) -> Result<WorkspaceStatus> {
@@ -427,7 +443,10 @@ impl WorkspaceRegistry for Service {
 
 /// Ordinary factory for one Workspace registry generation.
 #[derive(Clone, Debug, Default)]
-pub struct WorkspaceFactory;
+pub struct WorkspaceFactory {
+    /// Canonical installation prefix admitted by the embedding product.
+    pub installation_root: Option<Arc<Path>>,
+}
 
 #[async_trait]
 impl PluginFactory for WorkspaceFactory {
@@ -465,6 +484,7 @@ impl PluginFactory for WorkspaceFactory {
         let state =
             load_registry(&domain).map_err(|error| MetaError::Activation(error.to_string()))?;
         let service = Arc::new(Service {
+            installation_root: self.installation_root.clone(),
             context: plan.context().clone(),
             resolver: plan.local::<ExecutionResolverContract>()?,
             origin: CallOrigin::Local,
@@ -510,14 +530,10 @@ fn canonical_directory(path: &Path) -> Result<ExecutionCoordinates> {
     }
     let canonical = std::fs::canonicalize(path)
         .map_err(|error| WorkspaceError::InvalidInput(error.to_string()))?;
-    let metadata = std::fs::symlink_metadata(&canonical)
+    let canonical = rsi_workspace_protocol::canonical_native_path(canonical);
+    rsi_files_native_fs::open_absolute_directory_no_follow(&canonical)
         .map_err(|error| WorkspaceError::InvalidInput(error.to_string()))?;
-    if !metadata.is_dir() {
-        return Err(WorkspaceError::InvalidInput(
-            "workspace path must name a directory".into(),
-        ));
-    }
-    let canonical = rsi_workspace_protocol::canonical_native_path(canonical)
+    let canonical = canonical
         .into_os_string()
         .into_string()
         .map_err(|_| WorkspaceError::InvalidInput("workspace path is not UTF-8".into()))?;
@@ -634,6 +650,38 @@ fn storage_meta(error: &StorageError) -> MetaError {
 }
 
 impl Service {
+    fn installation_paths<'a>(
+        &'a self,
+        folders: impl Iterator<Item = &'a ExecutionCoordinates> + 'a,
+    ) -> impl Iterator<Item = &'a str> {
+        folders.filter_map(|folder| {
+            let root = self.installation_root.as_deref()?;
+            (matches!(folder.location(), ExecutionLocation::Local)
+                && Path::new(folder.path()).starts_with(root))
+            .then(|| folder.path())
+        })
+    }
+
+    fn confirm_installation<'a>(
+        &'a self,
+        folders: impl Iterator<Item = &'a ExecutionCoordinates> + Clone + 'a,
+        accepted: &[String],
+    ) -> Result<()> {
+        if self
+            .installation_paths(folders.clone())
+            .eq(accepted.iter().map(String::as_str))
+        {
+            Ok(())
+        } else {
+            Err(WorkspaceError::InstallationDirectory {
+                paths: self
+                    .installation_paths(folders)
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        }
+    }
+
     async fn resolve_folders(
         &self,
         id: &WorkspaceId,
@@ -773,9 +821,11 @@ impl Service {
         &self,
         location: &ExecutionLocation,
         path: &Path,
+        accepted: Vec<String>,
     ) -> Result<(WorkspaceRecord, bool)> {
         let permit = self.admit(location)?;
         let coordinates = self.registration_coordinates(location, path).await?;
+        self.confirm_installation(std::iter::once(&coordinates), &accepted)?;
         let key = WorkspaceKey::from_coordinates(&coordinates);
         let current = self.state.read().await;
         self.ensure_available()?;
@@ -811,7 +861,12 @@ impl Service {
         let coordinates = self
             .registration_coordinates(&ExecutionLocation::Local, &path)
             .await?;
-        if policy.has_sessions().await? {
+        if self
+            .installation_paths(std::iter::once(&coordinates))
+            .next()
+            .is_some()
+            || policy.has_sessions().await?
+        {
             return Ok(None);
         }
         let key = WorkspaceKey::from_coordinates(&coordinates);
@@ -987,7 +1042,7 @@ impl WorkspaceIngress for Service {
             origin,
             ..self.clone()
         }
-        .register(&ExecutionLocation::Local, path)
+        .register(&ExecutionLocation::Local, path, Vec::new())
         .await
     }
 

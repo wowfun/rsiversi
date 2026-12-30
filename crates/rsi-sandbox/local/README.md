@@ -114,9 +114,12 @@ mounts. A canonical descendant
 such as `/tmp/work` is rebound after tmpfs creation in either restricted mode.
 Root admission follows the canonical workspace's native filesystem root,
 including Windows drive roots; it does not resolve a POSIX root on Windows.
-An executable below `/tmp` outside that workspace is rebound as one read-only
-file after the private scratch mount. Its neighboring files remain hidden; this
-keeps immutable helpers usable when the Host's state home is temporary.
+After private scratch and before workspace binds, restore the running
+executable and a direct program file outside writable roots under `/tmp`
+read-only. Restore a directory there only for a canonical installation
+root or a verified FUSE or squashfs mount that contains the running
+executable. Each restored object must belong to the effective user or
+root. Shared ownership alone never exposes sibling directories.
 Landlock plans retain host scratch and therefore do not claim Bubblewrap's
 private-scratch evidence.
 
