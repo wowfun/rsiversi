@@ -165,7 +165,10 @@ fn environment_admission_counts_the_outer_map_and_checks_nested_numbers() {
                 ..ProfileLimits::default()
             })
     };
-    let defines = BTreeMap::from([("a".into(), json!({"q": ["\n", -11]}))]);
+    let defines = BTreeMap::from([
+        ("a".into(), json!({"q": ["\n", -11]})),
+        ("名\\\"\u{1f}".into(), json!(false)),
+    ]);
     let exact = serde_json::to_vec(&defines).unwrap().len();
     validate(defines.clone(), exact).unwrap();
     validate(BTreeMap::new(), 2).unwrap();
@@ -180,10 +183,12 @@ fn environment_admission_counts_the_outer_map_and_checks_nested_numbers() {
     }
     for unsupported in [json!(0.5), json!(u64::MAX)] {
         let invalid = BTreeMap::from([("a".into(), json!({"q": [unsupported]}))]);
-        assert!(matches!(
-            validate(invalid, 64),
-            Err(ProfileError::InvalidEnvironment(_))
-        ));
+        for maximum in [1, 64] {
+            assert!(matches!(
+                validate(invalid.clone(), maximum),
+                Err(ProfileError::InvalidEnvironment(_))
+            ));
+        }
     }
 }
 

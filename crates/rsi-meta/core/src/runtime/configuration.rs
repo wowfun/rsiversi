@@ -1,7 +1,7 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::*;
-use rsi_meta_contract::{fixed_json_encoding, write_bounded_compact_json};
+use rsi_meta_contract::{JsonValueError, fixed_json_encoding, inspect_json};
 use serde_json::Value;
 
 impl Runtime {
@@ -21,12 +21,23 @@ impl Runtime {
         }
         rsi_counters::observe!(Verification);
         rsi_counters::observe!(Budgets);
-        validate_json_shape(config, limits.maximum_json_depth, limits.maximum_json_nodes)
-            .map_err(MetaError::InvalidConfig)?;
-        rsi_counters::observe!(Serialization);
-        rsi_counters::observe!(Counting);
+        let depth = limits.maximum_json_depth;
+        let nodes = limits.maximum_json_nodes;
+        let (_, bytes) = inspect_json(config, depth - 1, nodes, Some(maximum), |_| {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .map_err(|error| {
+            MetaError::InvalidConfig(match error {
+                JsonValueError::TooDeep => {
+                    format!("JSON nesting exceeds the configured depth limit of {depth}")
+                }
+                JsonValueError::TooManyNodes => {
+                    format!("JSON value exceeds the configured node limit of {nodes}")
+                }
+            })
+        })?;
         rsi_counters::observe!(Budgets);
-        write_bounded_compact_json(std::io::sink(), config, maximum).map_err(|_| too_large())
+        (bytes <= maximum).then_some(bytes).ok_or_else(too_large)
     }
 }
 
@@ -94,53 +105,5 @@ fn drop_json_value_iteratively(value: Value) {
         } else {
             parents.pop();
         }
-    }
-}
-
-fn validate_json_shape(
-    mut value: &Value,
-    maximum_depth: usize,
-    maximum_nodes: usize,
-) -> std::result::Result<(), String> {
-    enum Children<'a> {
-        Array(std::slice::Iter<'a, Value>),
-        Object(serde_json::map::Values<'a>),
-    }
-
-    let mut parents = smallvec::SmallVec::<[Children<'_>; 4]>::new();
-    let mut remaining = maximum_nodes;
-    loop {
-        if parents.len() >= maximum_depth {
-            return Err(format!(
-                "JSON nesting exceeds the configured depth limit of {maximum_depth}"
-            ));
-        }
-        if remaining == 0 {
-            return Err(format!(
-                "JSON value exceeds the configured node limit of {maximum_nodes}"
-            ));
-        }
-        remaining -= 1;
-        match value {
-            Value::Array(items) if !items.is_empty() => parents.push(Children::Array(items.iter())),
-            Value::Object(items) if !items.is_empty() => {
-                parents.push(Children::Object(items.values()));
-            }
-            _ => {}
-        }
-
-        value = loop {
-            let Some(parent) = parents.last_mut() else {
-                return Ok(());
-            };
-            let next = match parent {
-                Children::Array(items) => items.next(),
-                Children::Object(items) => items.next(),
-            };
-            if let Some(child) = next {
-                break child;
-            }
-            parents.pop();
-        };
     }
 }

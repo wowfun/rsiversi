@@ -95,9 +95,9 @@ pub fn inspect_json<E>(
         check_number,
     };
     if max_bytes.is_some() {
-        walk.visit::<true>(value, 0)?;
+        walk.visit::<true>(value)?;
     } else {
-        walk.visit::<false>(value, 0)?;
+        walk.visit::<false>(value)?;
     }
     Ok((walk.nodes, walk.bytes))
 }
@@ -120,51 +120,68 @@ impl<E, F: Fn(&Number) -> Result<(), E>> JsonWalk<F> {
         }
     }
 
-    fn visit<const MEASURE: bool>(
-        &mut self,
-        value: &Value,
-        depth: usize,
-    ) -> Result<(), JsonValueError<E>> {
-        if depth > self.max_depth {
-            return Err(JsonValueError::TooDeep);
+    fn visit<const MEASURE: bool>(&mut self, mut value: &Value) -> Result<(), JsonValueError<E>> {
+        enum Children<'a> {
+            Array(std::slice::Iter<'a, Value>),
+            Object(serde_json::map::Iter<'a>),
         }
-        if self.nodes == self.max_nodes {
-            return Err(JsonValueError::TooManyNodes);
-        }
-        self.nodes += 1;
-        if let Value::Number(number) = value {
-            (self.check_number)(number).map_err(JsonValueError::Number)?;
-        }
-        if MEASURE {
-            self.bytes = self.bytes.saturating_add(match value {
-                Value::Null | Value::Bool(true) => 4,
-                Value::Bool(false) => 5,
-                Value::Number(number) => number.as_str().len(),
-                Value::String(text) => self.quoted(text),
-                Value::Array(items) => 2 + items.len().saturating_sub(1),
-                Value::Object(items) => 2 + items.len().saturating_sub(1),
-            });
-        }
-        match value {
-            Value::Array(items) => {
-                for item in items {
-                    self.visit::<MEASURE>(item, depth + 1)?;
-                }
+        // Save only siblings still to visit. Last children need no return frame.
+        let mut parents = smallvec::SmallVec::<[(usize, Children<'_>); 4]>::new();
+        let mut depth = 0;
+        loop {
+            if depth > self.max_depth {
+                return Err(JsonValueError::TooDeep);
             }
-            Value::Object(items) => {
-                for (key, item) in items {
+            if self.nodes == self.max_nodes {
+                return Err(JsonValueError::TooManyNodes);
+            }
+            self.nodes += 1;
+            if let Value::Number(number) = value {
+                (self.check_number)(number).map_err(JsonValueError::Number)?;
+            }
+            if MEASURE {
+                self.bytes = self.bytes.saturating_add(match value {
+                    Value::Null | Value::Bool(true) => 4,
+                    Value::Bool(false) => 5,
+                    Value::Number(number) => number.as_str().len(),
+                    Value::String(text) => self.quoted(text),
+                    Value::Array(items) => 2 + items.len().saturating_sub(1),
+                    Value::Object(items) => 2 + items.len().saturating_sub(1),
+                });
+            }
+            let (level, mut entries) = match value {
+                Value::Array(items) if !items.is_empty() => {
+                    (depth + 1, Children::Array(items.iter()))
+                }
+                Value::Object(items) if !items.is_empty() => {
+                    (depth + 1, Children::Object(items.iter()))
+                }
+                _ => match parents.pop() {
+                    Some(parent) => parent,
+                    None => return Ok(()),
+                },
+            };
+            let (child, more) = match &mut entries {
+                Children::Array(items) => {
+                    (items.next().expect("nonempty siblings"), items.len() != 0)
+                }
+                Children::Object(items) => {
+                    let (key, child) = items.next().expect("nonempty siblings");
                     if MEASURE {
                         self.bytes = self
                             .bytes
                             .saturating_add(self.quoted(key))
                             .saturating_add(1);
                     }
-                    self.visit::<MEASURE>(item, depth + 1)?;
+                    (child, items.len() != 0)
                 }
+            };
+            value = child;
+            depth = level;
+            if more {
+                parents.push((level, entries));
             }
-            _ => {}
         }
-        Ok(())
     }
 }
 
@@ -331,6 +348,34 @@ impl<'de> Visitor<'de> for StrictValueSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deeply_nested_inspection_keeps_the_call_stack_bounded() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                const DEPTH: usize = 2048;
+                let mut tree = Value::Null;
+                for _ in 0..DEPTH {
+                    tree = Value::Array(vec![tree, Value::Null]);
+                }
+                let measured =
+                    inspect_json(
+                        &tree,
+                        DEPTH,
+                        DEPTH * 2 + 1,
+                        Some(16384),
+                        |_| Ok::<_, ()>(()),
+                    );
+                while let Value::Array(mut children) = tree {
+                    tree = children.swap_remove(0);
+                }
+                assert_eq!(measured, Ok((DEPTH * 2 + 1, 7 * DEPTH + 4)));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn measured_values_match_wire_bytes_and_keep_structure_error_order() {

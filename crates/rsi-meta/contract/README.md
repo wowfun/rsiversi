@@ -23,7 +23,9 @@ that encoding.
 
 For an already parsed value, `inspect_json` checks the same depth and
 node conventions. The caller supplies the number policy and may ask for
-the compact UTF-8 length in the same walk. A raw string that cannot fit
+the compact UTF-8 length in the same walk. The walker visits children in
+document order and retains only iterators for open containers. Its call stack
+is independent of the input depth. A raw string that cannot fit
 needs no escape scan. Even then the walker checks the rest of the structure
 and numbers before reporting the byte decision. The string length helpers
 count quotes around a string and escapes within it.

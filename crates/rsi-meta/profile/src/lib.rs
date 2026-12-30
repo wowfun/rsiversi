@@ -10,7 +10,10 @@ use rhai::packages::{
 };
 use rhai::{Dynamic, Engine, Map, Scope};
 use rsi_meta::{ConfigValue, InstanceId, PluginId};
-use rsi_meta_contract::{fixed_json_encoding, write_bounded_compact_json};
+use rsi_meta_contract::{
+    JsonValueError, fixed_json_encoding, inspect_json, json_escaped_str_len,
+    write_bounded_compact_json,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -208,18 +211,22 @@ impl ProfileEnvironment {
                 maximum: limits.maximum_identifier_bytes,
             });
         }
-        // The defines map itself is depth one.
-        for value in self.defines.values() {
-            validate_json(value, 2, true)?;
-        }
+        // Account for the outer object at depth one and each member's colon.
         rsi_counters::observe!(Budgets);
         let maximum = limits.maximum_config_bytes;
-        let fits = if self.defines.is_empty() {
-            b"{}".len() <= maximum
-        } else {
-            encoded_size(&self.defines, maximum).is_some()
-        };
-        if !fits {
+        let mut bytes = 2 + self.defines.len().saturating_sub(1);
+        for (key, value) in &self.defines {
+            if key.len() <= maximum.saturating_sub(bytes) {
+                bytes = bytes
+                    .saturating_add(json_escaped_str_len(key))
+                    .saturating_add(1);
+            } else {
+                bytes = maximum + 1;
+            }
+            let size = inspect_config(value, true, Some(maximum.saturating_sub(bytes)))?;
+            bytes = bytes.saturating_add(size);
+        }
+        if bytes > maximum {
             return Err(ProfileError::CapacityExceeded {
                 resource: "config bytes",
                 maximum,
@@ -1809,17 +1816,15 @@ impl<'a> CompileState<'a> {
         let limit = maximum.min(2 * maximum - live);
         let bytes = if let Some(bytes) = fixed_json_encoding(value) {
             (bytes.len() <= limit).then_some(bytes.len())
+        } else if let Some(encoded) = encoded {
+            inspect_config(value, false, None)?;
+            encoded.clear();
+            encoded.reserve(limit.min(128));
+            rsi_counters::observe!(Serialization);
+            write_bounded_compact_json(encoded, value, limit).ok()
         } else {
-            rsi_counters::observe!(Verification);
-            validate_json(value, 1, false)?;
-            if let Some(encoded) = encoded {
-                encoded.clear();
-                encoded.reserve(limit.min(128));
-                rsi_counters::observe!(Serialization);
-                write_bounded_compact_json(encoded, value, limit).ok()
-            } else {
-                encoded_size(value, limit)
-            }
+            let bytes = inspect_config(value, false, Some(limit))?;
+            (bytes <= limit).then_some(bytes)
         }
         .ok_or_else(|| {
             if limit < maximum {
@@ -2340,38 +2345,27 @@ fn contains_datetime(value: &toml::Value) -> bool {
     }
 }
 
-fn encoded_size(value: &impl serde::Serialize, maximum: usize) -> Option<usize> {
-    rsi_counters::observe!(Serialization);
-    rsi_counters::observe!(Counting);
-    write_bounded_compact_json(std::io::sink(), value, maximum).ok()
-}
-
-fn validate_json(value: &Value, depth: usize, define: bool) -> Result<()> {
-    if depth > rsi_meta::MAXIMUM_JSON_DEPTH {
-        return Err(ProfileError::InvalidProgram(format!(
-            "configuration exceeds the maximum JSON depth of {}",
-            rsi_meta::MAXIMUM_JSON_DEPTH
-        )));
-    }
-    match value {
-        Value::Number(number) if define && number.as_i64().is_none() => {
+fn inspect_config(value: &Value, define: bool, limit: Option<usize>) -> Result<usize> {
+    rsi_counters::observe!(Verification);
+    let depth = rsi_meta::MAXIMUM_JSON_DEPTH - 1 - usize::from(define);
+    inspect_json(value, depth, usize::MAX, limit, |number| {
+        if define && number.as_i64().is_none() {
             return Err(ProfileError::InvalidEnvironment(
                 "Rhai defines accept only signed 64-bit integers as JSON numbers".to_owned(),
             ));
         }
-        Value::Array(values) => {
-            for child in values {
-                validate_json(child, depth + 1, define)?;
-            }
+        Ok(())
+    })
+    .map(|(_, size)| size)
+    .map_err(|error| match error {
+        JsonValueError::Number(error) => error,
+        JsonValueError::TooDeep | JsonValueError::TooManyNodes => {
+            ProfileError::InvalidProgram(format!(
+                "configuration exceeds the maximum JSON depth of {}",
+                rsi_meta::MAXIMUM_JSON_DEPTH
+            ))
         }
-        Value::Object(values) => {
-            for child in values.values() {
-                validate_json(child, depth + 1, define)?;
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
-    Ok(())
+    })
 }
 
 fn json_object_to_map(values: &BTreeMap<String, Value>) -> Result<Map> {

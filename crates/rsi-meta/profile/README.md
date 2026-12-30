@@ -190,8 +190,11 @@ configurations, including disabled leaves. A single expression result may be mat
 by the per-value and Rhai limits. The compiler admits a value against the
 smaller of its own limit and the remaining working allowance. It uses the
 [common compact JSON bytes](../contract/README.md) for fixed encodings,
-including an empty defines map. When only the length is needed, other
-values stream into a bounded counter.
+including an empty defines map. For dynamic values the compiler measures any
+required byte charge during structural validation. When computing a source
+identity for a flat entry, it charges the bytes produced for the digest.
+The outer defines object counts its braces, commas, key strings and colons
+alongside the lengths of its validated values.
 Patches may shrink an intermediate tree above the final budget within this working
 allowance. Programs exceeding that allowance reject before later patches, even if
 those patches would eventually shrink the tree. This bounds retained expansion

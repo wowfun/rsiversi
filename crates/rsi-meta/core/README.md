@@ -65,6 +65,8 @@ declares the state's retained-byte charge; this is a trusted typed-Rust resource
 contract, while configuration and requirement metadata are measured by core.
 Configuration uses the [compact JSON contract](../contract/README.md).
 Single-node values with fixed encodings require only the byte-limit check.
+Other values yield their exact compact size during structural admission.
+Byte overflow never hides a depth or node error.
 Core conservatively holds that charge until the attempt retires, even after
 activation takes the value, because the plugin may move it into
 generation-owned state; there is no byte-exact early-release claim.

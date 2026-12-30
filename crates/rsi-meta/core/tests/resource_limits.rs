@@ -349,7 +349,7 @@ fn every_one_field_boundary_candidate_is_rejected_or_constructs_without_panickin
 }
 
 #[test]
-fn json_depth_hard_ceiling_is_exact_and_precedes_recursive_encoding() {
+fn json_depth_hard_ceiling_is_exact() {
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -765,6 +765,40 @@ fn preparation_validates_identity_requirements_and_json_shape_before_retention()
         Err(MetaError::InvalidConfig(_))
     ));
     assert_eq!(runtime.resource_snapshot().fibers.current, 0);
+}
+
+#[tokio::test]
+async fn config_charge_matches_compact_bytes_and_preserves_error_order() {
+    let factory = resolved(Arc::new(PassiveFactory(FactorySpec::new(
+        FactoryIdentity::linked("probe", "1"),
+    ))));
+    let config: Value =
+        serde_json::from_str(r#"{"a\"界":[1.250e-7,false],"b":"\u0000\n"}"#).unwrap();
+    let exact = serde_json::to_vec(&config).unwrap().len();
+    for limit in [exact, exact - 1] {
+        let runtime = Runtime::new(RuntimeLimits {
+            payloads: PayloadLimits {
+                maximum_config_bytes: limit,
+                maximum_json_depth: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        let result = runtime.prepare(factory.clone(), config.clone());
+        if limit == exact {
+            drop(result.unwrap());
+        } else {
+            assert!(
+                matches!(result, Err(MetaError::InvalidConfig(reason)) if reason.contains("byte limit"))
+            );
+        }
+        let too_deep = json!(["x".repeat(exact + 1), [[true]]]);
+        assert!(matches!(runtime.prepare(factory.clone(), too_deep),
+            Err(MetaError::InvalidConfig(reason)) if reason.contains("depth limit")));
+        assert_eq!(runtime.resource_snapshot().retained_plugin_bytes.current, 0);
+        assert!(runtime.shutdown().await.is_clean());
+    }
 }
 
 #[tokio::test]

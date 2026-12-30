@@ -59,6 +59,8 @@ async fn observe_missing_requirements(
         .unwrap()
         .notify_on_change(&notify);
     let preparing = rsi_counters::snapshot(true);
+    assert_eq!(preparing[Category::Serialization as usize], 0);
+    assert_eq!(preparing[Category::Counting as usize], 0);
     let waiting = runtime.root().apply_prepared(prepared).await.unwrap();
     let counts = rsi_counters::snapshot(true);
     assert_eq!(

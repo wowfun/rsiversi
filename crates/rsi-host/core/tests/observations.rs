@@ -46,21 +46,16 @@ fn evaluated_serializations(profile: &Profile) -> u64 {
     rsi_counters::snapshot(true)[rsi_counters::Category::Serialization as usize]
 }
 
-#[tokio::test]
-async fn host_and_profile_work_reaches_the_application_counters() {
-    let mut builder = HostBuilder::without_paths("worker").execution(rsi_meta::Execution::native(
-        tokio::runtime::Handle::current(),
-    ));
-    let probe = Arc::new(Probe::default());
-    builder.register_local_contract::<Probe>().unwrap();
-    builder
-        .register_linked("probe", "1", UpdateMode::Replayable, probe.clone())
-        .unwrap();
-    let host = builder.build().unwrap();
+fn check_profile_admission(host: &rsi_host::Host) {
+    let environment = rsi_meta_profile::ProfileEnvironment::without_paths(
+        "worker",
+        BTreeMap::from([("input".to_owned(), serde_json::json!({"nested": [1,2]}))]),
+    )
+    .unwrap();
     rsi_counters::snapshot(true);
-    let identity = host.composition_digest().unwrap();
-    let composition = rsi_counters::snapshot(true);
-    assert_eq!(identity, host.composition_digest().unwrap());
+    environment.validate(&ProfileLimits::default()).unwrap();
+    let [_, _, _, serialized, _, verified, counted, _] = rsi_counters::snapshot(true);
+    assert_eq!((serialized, verified, counted), (0, 1, 0));
 
     let preflight = |profile| {
         let input = host
@@ -90,7 +85,7 @@ async fn host_and_profile_work_reaches_the_application_counters() {
         ProfileEntry::new("escaped", "probe", "界\n\"".into()),
     ]);
     assert_eq!(evaluated_serializations(&profile), 2);
-    assert_eq!(preflight(profile.clone()), (0, 0, 2, 2));
+    assert_eq!(preflight(profile.clone()), (0, 0, 0, 0));
 
     rsi_counters::snapshot(true);
     assert_eq!(host.preview(profile).unwrap().leaves.len(), 3);
@@ -108,6 +103,25 @@ async fn host_and_profile_work_reaches_the_application_counters() {
     let declared = group_budgets(IsolationSpec::new(["key".into()], [], []));
     // Group width, key bytes and the final tree bound.
     assert_eq!(declared, empty + 3);
+}
+
+#[tokio::test]
+async fn host_and_profile_work_reaches_the_application_counters() {
+    let mut builder = HostBuilder::without_paths("worker").execution(rsi_meta::Execution::native(
+        tokio::runtime::Handle::current(),
+    ));
+    let probe = Arc::new(Probe::default());
+    builder.register_local_contract::<Probe>().unwrap();
+    builder
+        .register_linked("probe", "1", UpdateMode::Replayable, probe.clone())
+        .unwrap();
+    let host = builder.build().unwrap();
+    rsi_counters::snapshot(true);
+    let identity = host.composition_digest().unwrap();
+    let composition = rsi_counters::snapshot(true);
+    assert_eq!(identity, host.composition_digest().unwrap());
+
+    check_profile_admission(&host);
 
     let program = ProfileProgram::from_bundle(
         ProfileBundle::new(

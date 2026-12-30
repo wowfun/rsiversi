@@ -17,8 +17,10 @@ The probe covers acquisition attempts and Profile input work without changing
 the Host composition identity. In-memory linked preflight resolves and prepares
 a selected plugin without building a source identity. Empty defines and
 fixed JSON literals need no serialization or length traversal. With mixed
-literal entries, preflight measures each dynamic value once and preview
-uses one encoding for both admission and the source digest.
+literal entries, preflight and Runtime admission check shape and size
+together with no serialization or separate length pass. Preview uses one
+encoding for both admission and the source digest. Each Rhai define
+that the compiler inspects contributes one structural verification.
 The test publishes a Local supply without changing
 its owner's lifecycle and checks that reading status takes no child locks
 and leaves the subscriber asleep. The [paired contract](../../../fixtures/rsi/parity-bench/ceremony-spec.md)

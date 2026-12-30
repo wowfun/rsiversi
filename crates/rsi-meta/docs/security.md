@@ -32,8 +32,9 @@ shape and compact encoded bytes. The root occupies one node at depth one.
 [Fixed encodings](../contract/README.md) already establish that shape.
 For other values the Runtime visits children in depth-first order, checking
 depth before node capacity at each value. The walk retains only parent
-iterators. Configured depth cannot exceed 128 because compact serialization
-remains recursive. Rejected,
+iterators and accounts for encoded bytes in that traversal. Structural
+errors take precedence over a byte overrun. Configured depth cannot exceed
+128 because consumers may still serialize admitted values recursively. Rejected,
 normalized, unpolled, and callback-returned owned JSON values enter an
 iterative-destruction guard before fallible work can drop them.
 
