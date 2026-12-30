@@ -548,7 +548,11 @@ or compaction, and pauses while an interaction is waiting. Keep the status
 announcement separate from the elapsed time. Leave the clock text in place
 until its displayed value changes. Settled and hidden transcripts keep no
 running timer. Standalone Turn-fold headers use a 0.5px
-bottom hairline and a 14px SVG chevron. Consecutive process rows sit 4px apart
+bottom hairline and a 14px SVG chevron. At default text size, a standalone
+header following a user message takes the same vertical space on touch and
+desktop. On touch the 44px target extends into the adjoining gaps, clear
+of message actions, reply text and the first process control.
+Consecutive process rows sit 4px apart
 while user bubbles and assistant replies retain clean vertical separation.
 Settled Markdown numbers footnote references in reading order. Repeated
 references share a number and the notes follow the reply. Unresolved references

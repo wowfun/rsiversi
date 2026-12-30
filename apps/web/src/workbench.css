@@ -15123,6 +15123,11 @@ button.rsi-history-notice { cursor: pointer; }
 }
 @media (pointer: coarse) {
   .rsi-turn-fold-toggle { min-height: 44px; }
+  /* Share the gaps on either side of the standalone 33px header. */
+  .rsi-transcript-rows > .rsi-entry-user + .rsi-turn-fold > .rsi-turn-fold-toggle:only-child {
+    min-height: max(44px, 44px + var(--rsi-content-font-delta, 0px));
+    margin-block: -5px -6px;
+  }
 }
 .rsi-turn-fold-toggle.is-error {
   border-color: var(--rsi-danger);

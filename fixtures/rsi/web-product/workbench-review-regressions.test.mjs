@@ -20562,6 +20562,20 @@ async function checkTouchDeliveries(page, locale) {
     assert.equal(await bg(),color,'touch does not leave a highlighted file');
     const {height,width} = await target.boundingBox();
     assert(height>=44 && width>=(await card.boundingBox()).width-1, JSON.stringify({height,width}));
+    await target.scrollIntoViewIfNeeded();
+    const spacing = await target.evaluate(button => {
+      const row = button.parentElement;
+      const actions = row.previousElementSibling.querySelectorAll(".rsi-message-action");
+      const bounds = button.getBoundingClientRect();
+      const last = Math.max(...[...actions].map(el=>el.getBoundingClientRect().bottom));
+      const next = row.nextElementSibling.getBoundingClientRect();
+      const corners = [bounds.left+1,bounds.right-1].every(x =>
+        [bounds.top+1,bounds.bottom-1].every(y => button.contains(document.elementFromPoint(x,y))));
+      return {corners, height:row.offsetHeight, previous:bounds.top-last, next:next.top-bounds.bottom};
+    });
+    assert(spacing.corners, 'tap target reaches the edges of the header');
+    assert(Number.isFinite(spacing.previous) && spacing.previous>=0 && spacing.next>=0,JSON.stringify(spacing));
+    assert.equal(spacing.height,33+4,JSON.stringify(spacing));
     const name = await target.getAttribute('aria-label');
     assert.match(name,locale==='en' ? /Completed in 2s · 1 step/ : /已完成.*2.* · 1 步/);
     assert.equal(await target.getAttribute('title'),name);
