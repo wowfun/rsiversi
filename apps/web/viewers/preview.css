@@ -26,7 +26,13 @@
   & .preview-bar button { min-height: 28px; border-color: transparent; }
   & .preview-bar button:where(:enabled:hover) { background: var(--bar); }
   & .preview-bar button:is([aria-pressed="true"],[aria-expanded="true"]) { background: var(--active); color: var(--bg); border-color: var(--active); }
+  & .preview-bar.code-actions { padding: 8px 16px; gap: 4px; border: none; }
+  & .code-actions button {
+    width: 28px; padding: 0; display: inline-grid; place-items: center;
+    color: var(--muted); outline-offset: -2px;
+  }
   @media (pointer: coarse) {
+    & .preview-bar.code-actions { padding: 0 8px; }
     & .preview-bar button { min-width: 44px; min-height: 44px; }
   }
   & :is(.preview-bar, .source-find) button:disabled { opacity: 0.45; cursor: default; }

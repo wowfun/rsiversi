@@ -406,8 +406,10 @@ terminal grid keep their own content inset. Plain text, including .txt,
 .log and extensionless files, uses the numbered code viewer with Wrap
 lines, Copy and Find in file. Show a language label only for recognized
 source files. Distinguish languages such as C and C++ or HTML and XML
-even when they use the same highlighting rules. Markdown source offers
-Copy beside Find. Copy uses the current decoded
+even when they use the same highlighting rules. Keep Wrap, Find and Copy
+together as named icon buttons. On touch screens the actions use the
+full height of their row. Allow them to wrap in a narrow split without
+shrinking the targets. Markdown source offers Copy beside Find. Copy uses the current decoded
 preview, including text outside the viewport, with its original line
 endings and no line numbers. Show success or failure for the requested
 copy. Leave keyboard Copy and native text selection alone. HTML source

@@ -302,6 +302,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     await page.evaluate(async locale=>{
       const {createLocalPreviewRenderer} = await import("/document/assets/vendor/local-preview.js");
       const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
+      const {icon} = await import("/document/assets/primitives/icon.js");
       const area = document.createElement("section");
       area.className = "rsi-file-viewer";
       area.style.cssText = "position:fixed;inset:0;display:flex;flex-direction:row;z-index:9999";
@@ -311,7 +312,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
         el.className = "rsi-inline-preview";
         el.style.minWidth = "0";
         area.append(el);
-        return createLocalPreviewRenderer(el, i === 0 ? {} : {sourceCopy() {
+        return createLocalPreviewRenderer(el, i === 0 ? {icon} : {icon, sourceCopy() {
           const copy = document.createElement("button");
           copy.textContent = "Copy";
           return copy;
@@ -1538,6 +1539,12 @@ async function checkPreviewRace(browser, origin, locale) {
     const toggle = page.locator('.rsi-file-preview > header [aria-controls^="rsi-file-navigator-"]');
     const focused = el => document.activeElement === el;
     assert(await toggle.evaluate(focused), "the opened file focuses its navigator toggle");
+    const toolbar = frame.locator(".preview-bar");
+    await touchTargets(toolbar.locator("button"),3);
+    assert.deepEqual(await toolbar.locator("button").evaluateAll(buttons=>buttons.map(button=>{
+      const label = button.getAttribute("aria-label");
+      return button.title === label && button.querySelector("svg") ? label : null;
+    })),locale === "en" ? ["Wrap lines","Find in file","Copy preview text"] : ["自动换行","在文件中查找","复制预览文本"]);
     await page.keyboard.press("Control+f");
     const viewport = frame.locator(".preview-stage");
     const search = frame.locator(".source-find input");
@@ -1830,6 +1837,10 @@ async function checkPreviewRace(browser, origin, locale) {
       return rect.left >= strip.left-1 && rect.right <= strip.right+1;
     });
     assert(await splitHandle.evaluate(focused));
+    const narrowBar = primary.locator(".preview-bar:visible");
+    await touchTargets(narrowBar.locator("button"),3);
+    assert(await narrowBar.evaluate(el=>el.clientWidth===el.scrollWidth && el.offsetHeight <= 96),
+      "the narrow touch pane fits the language and all actions in two rows");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"split-narrow-"+locale+".png")});
     await touchTargets(splitStrip.locator('[aria-selected="true"] .rsi-dock-tab-close'),1);
     await touchTargets(page.locator('[data-dock-action="split"][aria-pressed="true"]'),1);

@@ -1016,7 +1016,9 @@ and enforce the complete client composition contract:
     Markdown source distinguishes headings and fence markers. HTML source
     distinguishes tags, quoted attributes and comments. Keep prose in
     both formats free of programming keyword colors. Linked scripts and
-    stylesheets use their own source languages. The
+    stylesheets use their own source languages. Inline source actions
+    use the workbench icons. Keep the HTML frame's own Find control
+    independent of those assets. The
     built-in inline source reader passes its displayed source string to the
     window clipboard only on an explicit copy request. This requires no
     file read or serialization from the DOM. The opaque HTML and XLS

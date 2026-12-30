@@ -188,11 +188,11 @@ export function mountWorkspaceFiles(
   }
 
   function createInlineView(create: (host: HTMLDivElement,
-    options: {sourceCopy(text: string): HTMLButtonElement}) => InlinePreviewRenderer) {
+    options: {icon: typeof icon; sourceCopy(text: string): HTMLButtonElement}) => InlinePreviewRenderer) {
     const host = doc.createElement("div");
     host.className = "rsi-inline-preview";
     host.hidden = true;
-    const renderer = create(host, {sourceCopy:text => copyButton(doc, "source", () => text, copyText)});
+    const renderer = create(host, {icon, sourceCopy:text => copyButton(doc, "source", () => text, copyText)});
     viewer.append(host);
     inlineView = {host, renderer};
   }

@@ -69,7 +69,7 @@ export function createSourceSearch(text) {
   };
 }
 
-export function mountSource(stage, text, lang, strings, createHighlights, {bar, wrapped = false, line, restore, copyButton}) {
+export function mountSource(stage, text, lang, strings, createHighlights, {bar, wrapped = false, line, restore, findIcon, copyButton}) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
@@ -221,7 +221,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   let form;
   const trigger = doc.createElement("button");
   trigger.type = "button";
-  trigger.textContent = strings.search;
+  trigger.append(findIcon ?? strings.search);
   trigger.title = strings.find;
   trigger.setAttribute("aria-label",strings.find);
   trigger.setAttribute("aria-expanded","false");

@@ -19,7 +19,6 @@ const labels = {
     zoomOut: "Zoom out",
     source: "Source",
     find: "Find in file",
-    search: "Find",
     previous: "Previous match",
     next: "Next match",
     matchLine: (line,text) => `Line ${line}. ${text}`,
@@ -30,6 +29,7 @@ const labels = {
     re: "Regular expression",
     invalidRegex: "Invalid pattern",
     ...(__RSI_PREVIEW_FRAME__ ? {
+      search: "Find",
       timeout: "The document took too long to open.",
       staticSafe: "Static safe",
       sourceFile: "Source file",
@@ -61,7 +61,6 @@ const labels = {
     zoomOut: "缩小",
     source: "源码",
     find: "在文件中查找",
-    search: "查找",
     previous: "上一个匹配项",
     next: "下一个匹配项",
     matchLine: (line,text) => `第 ${line} 行。${text}`,
@@ -72,6 +71,7 @@ const labels = {
     re: "正则表达式",
     invalidRegex: "无效的正则表达式",
     ...(__RSI_PREVIEW_FRAME__ ? {
+      search: "查找",
       timeout: "打开文档超时。",
       staticSafe: "安全静态",
       sourceFile: "源码文件",
@@ -109,15 +109,16 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
   }
 
   function makeButton(label, onClick, pressed) {
-    const btn = node("button", "", label);
+    const btn = node("button");
+    btn.append(label);
     btn.type = "button";
     if (pressed !== undefined) btn.setAttribute("aria-pressed", String(pressed));
     btn.addEventListener("click", onClick);
     return btn;
   }
 
-  function iconButton(glyph, name, onClick) {
-    const button = makeButton(glyph, onClick);
+  function iconButton(glyph, name, onClick, pressed) {
+    const button = makeButton(glyph, onClick, pressed);
     button.title = name;
     button.setAttribute("aria-label", name);
     return button;
@@ -339,15 +340,15 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       const lang = langFromName(name);
       const shell = node("div", "preview-shell");
       const stage = node("div", "preview-stage");
-      const bar = node("div", "preview-bar");
-      const wrapBtn = makeButton(strings.wrap, () => {
+      const bar = node("div", "preview-bar code-actions");
+      const wrapBtn = iconButton(options.icon(doc, "wrap"), strings.wrap, () => {
         wrapBtn.setAttribute("aria-pressed", String(sourceView.toggleWrap()));
       }, wrapped);
       bar.append(node("span", "spacer meta-pill", lang === "text" ? undefined : lang.toUpperCase()), wrapBtn);
       shell.append(bar, stage);
       hostElement.replaceChildren(shell);
       sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{
-        bar,line,wrapped,restore,copyButton:options.sourceCopy?.(text),
+        bar,line,wrapped,restore,findIcon:options.icon(doc,"search"),copyButton:options.sourceCopy?.(text),
       });
       onRevealLine = sourceView.scrollToLine;
     }
@@ -396,7 +397,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
           renderGeneration++;
           clearArticle();
           sourceView = mountSource(stage,text,"md",strings,createCodeHighlights,{
-            bar,wrapped:true,line,restore,copyButton:options.sourceCopy?.(text),
+            bar,wrapped:true,line,restore,findIcon:options.icon(doc,"search"),copyButton:options.sourceCopy?.(text),
           });
         } else {
           sourceView?.dispose();
