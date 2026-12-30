@@ -1049,6 +1049,8 @@ still-live matching claim receives the grant after durable publication.
 
 When Auto is disabled, the Kernel withdraws all resident review authorities
 before issuing conditional permission changes. This includes idle Sessions
-with live observers even after execution residency ends. Unobserved, unloaded
-Sessions require a new selection or reactivation before execution. No background
+with live observers even after execution residency ends. For unloaded observed
+Sessions, check the current selection and, if absent, the immutable Session
+default. Only an Auto selection needs an executable composition to issue the
+permission command. Unobserved, unloaded Sessions require a new selection or reactivation before execution. No background
 scan or list of past Auto Sessions is retained.

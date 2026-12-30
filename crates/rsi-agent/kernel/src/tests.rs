@@ -888,6 +888,25 @@ fn sample_at_wake<F: Fn() -> u64 + Send + Sync + 'static>(
 }
 
 #[tokio::test]
+async fn disabling_auto_skips_cold_ordinary_sessions_without_an_executable_generation() {
+    let (kernel, header, _) = session_fixture("ordinary").await;
+    let id = header.session_id().clone();
+    kernel
+        .inner
+        .store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![accepted_fact(1, &TurnId::new("t").unwrap())],
+        })
+        .await
+        .unwrap();
+    kernel.narrow_session(&id).await.unwrap();
+    assert!(lock_state(&kernel.inner).sessions.is_empty());
+}
+
+#[tokio::test]
 async fn a_resident_stop_does_not_reauthorize_withdrawn_auto_execution() {
     let (kernel, header, pin) = session_fixture("resident-stop").await;
     let id = header.session_id().clone();

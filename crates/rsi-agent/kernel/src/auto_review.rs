@@ -170,7 +170,7 @@ impl AgentKernel {
         }
     }
 
-    async fn narrow_session(&self, id: &SessionId) -> TurnResult<()> {
+    pub(super) async fn narrow_session(&self, id: &SessionId) -> TurnResult<()> {
         let page = observation::read_domain_state_page_bounded(
             &self.inner,
             id,
@@ -186,13 +186,13 @@ impl AgentKernel {
             .transpose()
             .map_err(invalid)?
             .flatten();
-        if selected.as_ref().is_some_and(|p| !p.is_auto()) {
-            return Ok(());
-        }
-        let session = self.prepare_session(id, None, false).await?;
+        let header = match selected {
+            None => Some(self.session_header(id).await?),
+            Some(_) => None,
+        };
         let Some(current) = selected
             .as_ref()
-            .or(session.header().settings().permission())
+            .or_else(|| header.as_ref()?.settings().permission())
             .filter(|p| p.is_auto())
         else {
             return Ok(());
@@ -205,7 +205,7 @@ impl AgentKernel {
         next.approval = current.approval;
         let control_seq = page.durable_control_seq;
         self.execute(
-            session,
+            self.prepare_session(id, header, false).await?,
             SessionCommandInvocation {
                 command: ContributionId::new(SessionPermission::COMMAND).map_err(invalid)?,
                 request_id: DomainRequestId::new(format!("auto-disable-{control_seq}"))
