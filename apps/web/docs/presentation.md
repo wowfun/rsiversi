@@ -3174,9 +3174,10 @@ font size and line height, with the same 16px minimum text size on touch
 screens as the main editor. The model uses the compact secondary text
 style. Long labels truncate before the attachment and send controls.
 Narrow split panes give up empty transcript gutters before wrapping
-messages, notifications and actions. In a narrow side conversation
-the source of a context record can continue below its label. Keep
-both readable. Wrap the side composer controls and footer readings
+messages, notifications and actions. Preserve list markers and starting
+numbers in side replies, including nested lists. In a narrow side
+conversation the source of a context record can continue below its label.
+Keep both readable. Wrap the side composer controls and footer readings
 as needed to keep every action reachable. If their minimum heights and
 the draft exceed the available space, the side chat scrolls vertically.
 Interaction cards belong to their displayed

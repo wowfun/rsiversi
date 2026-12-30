@@ -3391,7 +3391,7 @@ const mockMux = {
             {fact_seq:5,timestamp_ms:start,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"completion"}},
             {fact_seq:6,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"job"}},
             {fact_seq:7,role:"system",turn_id:"work",text:"",notice:{kind:"system_prompt"}},
-            {fact_seq:8,timestamp_ms:start+2085,role:"assistant",turn_id:"work",text:"Checked the side task."},
+            {fact_seq:8,timestamp_ms:start+2085,role:"assistant",turn_id:"work",text:"Checked the side task.\\n\\n3. Check build\\n   1. Run tests\\n4. Review output"},
           ]}};
       }
       if (target === "usage-fixture") {
@@ -26600,6 +26600,9 @@ async function checkSideProcess(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"side-process",title:"Work"}));
     const pane = page.locator('[data-sidebar-chat="side-process"]');
     await pane.getByText("Checked the side task.", {exact:true}).waitFor();
+    const numbering = await pane.locator(".rsi-entry-body ol").evaluateAll(lists =>
+      lists.map(list => [list.start, getComputedStyle(list.firstElementChild).listStyleType]));
+    assert.deepEqual(numbering, [[3, "decimal"], [1, "decimal"]], "Side replies keep ordered list markers");
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith("/session/history/11/read"))
       .map(c => [c.req.target, c.req.input.before, c.req.input.limit]));
     const trigger = pane.locator(".rsi-turn-trigger-head");

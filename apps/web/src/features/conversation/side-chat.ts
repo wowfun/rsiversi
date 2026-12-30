@@ -295,6 +295,7 @@ function mountHistory(
   body.className = "rsi-child-history";
   body.tabIndex = -1;
   const scroll = doc.createElement("ol");
+  scroll.className = "rsi-child-messages";
   scroll.setAttribute("role", "list");
   const live = doc.createElement("div");
   live.className = "rsi-child-live";

@@ -3437,10 +3437,9 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-model-trigger > span { position: absolute; width: 1px; clip-path: inset(50%); }
   .rsi-child-composer .rsi-stat { justify-content: center; }
 }
-.rsi-child-chat ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.rsi-child-messages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 .rsi-child-chat .rsi-child-fold-item { margin-top: 4px; }
 .rsi-child-chat .rsi-child-fold-item > .rsi-turn-fold { padding-bottom: 0; }
-.rsi-child-chat li { padding-block: 0; }
 .rsi-child-chat .rsi-entry-user { margin-inline-start: auto; max-width: 84%; padding-block: 4px; }
 .rsi-child-chat p:empty { display: none; }
 @media (pointer: coarse) {
