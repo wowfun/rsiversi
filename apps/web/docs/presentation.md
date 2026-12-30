@@ -1616,9 +1616,11 @@ write or submit another prompt by proposing a card.
 
 The user can dismiss any proposal, including an unavailable action.
 `create_personalized_page` offers a right sidebar, Session tab, global page
-or a written placement request. A simple page renders the proposal's Markdown
-without executing code. A page in the right sidebar temporarily replaces
-the inspector and fills the workbench on compact screens. The pane
+or a written placement request. Keep a visible location label next to the
+picker, including while editing a written request. A simple page renders the
+proposal's Markdown without executing code. A page in the right sidebar
+temporarily replaces the inspector and fills the workbench on compact
+screens. The pane
 container uses this layout only while the page is open. Closing the
 page or switching Sessions restores the surrounding panes.
 A Session tab opens beside Chat or in

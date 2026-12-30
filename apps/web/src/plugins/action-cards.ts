@@ -279,7 +279,8 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
         else if (action.kind === "page") {
           const select = doc.createElement("select");
           select.className = "rsi-select";
-          select.setAttribute("aria-label", t("card.placement"));
+          const label = doc.createElement("label");
+          label.append(t("card.placement"), select);
           for (const slot of [...PAGE_SLOTS,"custom"]) {
             const option = doc.createElement("option");
             option.value = slot;
@@ -287,7 +288,7 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
             option.selected = slot === placement;
             select.append(option);
           }
-          buttons.append(select);
+          buttons.append(label);
           const create = action.name ? "card.review" : "card.create";
           const primary = button("create-page", create, () => {
             const slot = placement;

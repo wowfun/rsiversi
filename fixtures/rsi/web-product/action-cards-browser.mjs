@@ -108,7 +108,12 @@ export async function checkActionCards(context, origin, locale, compact) {
     });
     await button(first,'restore-card').click();
     assert.equal(await first.locator('select option').count(),4);
-    const picker = first.locator('select');
+    const label = locale === 'en' ? 'Page location' : '页面位置';
+    const picker = first.getByRole('combobox', {name:label});
+    assert(await first.getByText(label).isVisible(), 'the page location stays visible outside the options');
+    assert.equal((await button(first,'create-page').boundingBox()).y, (await button(first,'dismiss-card').boundingBox()).y);
+    await first.scrollIntoViewIfNeeded();
+    await shot('placement');
     const original = await picker.elementHandle();
     await picker.press('ArrowDown');
     assert.equal(await picker.inputValue(), 'custom');
@@ -120,6 +125,7 @@ export async function checkActionCards(context, origin, locale, compact) {
     const request = first.locator('textarea');
     assert(await request.evaluate(el => el === document.activeElement));
     await request.fill('Beside the calendar');
+    await shot('written');
     await picker.press('ArrowUp');
     assert.equal(await picker.inputValue(), 'sidebar-right');
     assert(await request.isHidden());

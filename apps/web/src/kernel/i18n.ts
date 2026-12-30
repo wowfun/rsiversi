@@ -2074,7 +2074,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "card.dismiss": "Dismiss",
     "card.dismissed": "Dismissed",
     "card.restore": "Restore",
-    "card.placement": "Open the page in",
+    "card.placement": "Page location",
     "card.sidebar-left": "Global page",
     "card.page": "Session tab",
     "card.sidebar-right": "Right sidebar",
