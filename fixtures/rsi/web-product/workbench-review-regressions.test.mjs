@@ -20931,6 +20931,39 @@ async function checkCompactQueue(page, locale) {
       });
       assert.deepEqual(changes, {removed:['item0','item5'], blurs:0, focused:true,
         text:'Still editing', selection:[1,7,'backward']}, 'other queue rows stay mounted while editing');
+      const mutations = await editor.evaluate(el => {
+        const {controller} = window.__E2E__;
+        const updates = new MutationObserver(() => {});
+        updates.observe(el.closest("ul"), {childList:true, subtree:true, attributes:true});
+        for (const pausedAt of [20,21]) {
+          controller.store.setState(s => ({...s, queue:{...s.queue,pausedAt}}));
+        }
+        const count = updates.takeRecords().length;
+        updates.disconnect();
+        return count;
+      });
+      const language = locale === 'en' ? 'zh-CN' : 'en';
+      await page.evaluate(code => window.__E2E__.controller.preferences.saveLocale(code), language);
+      await page.locator('html[lang="'+language+'"]').waitFor();
+      const labels = await editor.evaluate(el => {
+        const region = el.closest('.rsi-input-queue');
+        return [region.getAttribute('aria-label'), region.querySelector('strong').textContent,
+          region.querySelector('[data-action="queue.resume"]').textContent, el.getAttribute('aria-label'),
+          ...Array.from(region.querySelectorAll('footer button'), b => b.textContent)];
+      });
+      assert.deepEqual({labels,mutations}, {labels:language === 'zh-CN'
+        ? ['等待发送','队列已暂停','继续队列','排队中的消息','移出队列','取消','保存更改']
+        : ['Queued','Queue paused','Resume queue','Queued message','Remove from queue','Cancel','Save changes'],
+        mutations:0}, 'queue translation and pause-only updates');
+      assert.deepEqual(await editor.evaluate(el => [document.activeElement === el, el.value,
+        el.selectionStart, el.selectionEnd, el.selectionDirection]), [true,'Still editing',1,7,'backward']);
+      if (process.env.RSI_WEB_REPORT) {
+        await page.setViewportSize({width:390,height:844});
+        await page.locator('.rsi-input-queue').screenshot({path:join(process.env.RSI_WEB_REPORT,'edit-'+language+'.png')});
+        await page.setViewportSize({width:390,height:240});
+      }
+      await page.evaluate(code => window.__E2E__.controller.preferences.saveLocale(code), locale);
+      await page.locator('html[lang="'+locale+'"]').waitFor();
     }
     await page.keyboard.press('Escape');
     await page.locator('.rsi-queue-editor').waitFor({state:'detached'});
@@ -28530,6 +28563,12 @@ async function checkResume(context, origin, locale) {
     await snapshot(3);
     await button.click();
     assert.equal(await button.textContent(),locale === 'en' ? 'Retry resume' : '重试继续');
+    const other = locale === 'en' ? 'zh-CN' : 'en';
+    await page.evaluate(code => window.__E2E__.controller.preferences.saveLocale(code), other);
+    await page.locator('html[lang="'+other+'"]').waitFor();
+    assert.equal(await button.textContent(),other === 'en' ? 'Retry resume' : '重试继续');
+    await page.evaluate(code => window.__E2E__.controller.preferences.saveLocale(code), locale);
+    await page.locator('html[lang="'+locale+'"]').waitFor();
     await snapshot(5);
     await button.click();
     assert.equal(await button.textContent(),resume);

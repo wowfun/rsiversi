@@ -5976,7 +5976,7 @@ export function mountWorkbenchApp(
     updatePlanMode(true);
     goalBar.localize();
     updateTodos();
-    inputQueue.render(observedModel);
+    inputQueue.localize();
     teamMode.render();
     renderModelOptions();
     renderErrorBanner();

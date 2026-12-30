@@ -72,7 +72,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       render(host) { host.append(region); }});
     let queue: InputQueue;
     let expanded = false;
-    let editor: {row: QueueSlot; retire(): void} | undefined;
+    let editor: {row: QueueSlot; retire(): void; localize():void} | undefined;
     const rows = new Map<string, HTMLButtonElement>();
     toggle.onclick = () => { expanded = !expanded; renderRows(); };
 
@@ -91,17 +91,15 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       text.className = "rsi-input";
       text.rows = 2;
       text.readOnly = true;
-      text.setAttribute("aria-label", t("queue.message"));
       const status = doc.createElement("div");
       status.setAttribute("role", "status");
-      status.textContent = t("queue.loading");
+      let message = "queue.loading";
       const actions = doc.createElement("footer");
       function action(id: string, run: () => void) {
         const el = doc.createElement("button");
         el.type = "button";
         el.dataset.action = id;
         el.className = "rsi-btn";
-        el.textContent = t(id);
         el.onclick = run;
         actions.append(el);
         return el;
@@ -109,6 +107,12 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       const withdraw = action("queue.withdraw", () => void submit());
       const cancel = action("common.cancel", () => close(false));
       const save = action("queue.save", () => void submit(text.value));
+      function localize() {
+        text.setAttribute("aria-label", t("queue.message"));
+        for (const control of [withdraw, cancel, save]) control.textContent = t(control.dataset.action!);
+        if (message) status.textContent = t(message);
+      }
+      localize();
       save.classList.add("rsi-btn-primary");
       save.hidden = withdraw.disabled = true;
       const read = new AbortController();
@@ -138,6 +142,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         } catch (error) {
           busy = false;
           if (!field.isConnected) return close(true);
+          message = "";
           status.textContent = error instanceof Error ? error.message : String(error);
           cancel.disabled = withdraw.disabled = false;
           text.readOnly = Boolean(save.hidden);
@@ -154,7 +159,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         }
       };
       field.append(text, status, actions);
-      editor = {row, retire: () => close(true, true)};
+      editor = {row, localize, retire: () => close(true, true)};
       button.hidden = true;
       button.after(field);
       toggle.disabled = true;
@@ -173,21 +178,28 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         text.value = text.defaultValue = blocks.map(blockLabel).join("\n");
         withdraw.disabled = false;
         text.readOnly = save.hidden = !editable;
-        status.textContent = editable ? "" : t("queue.mixed");
+        message = editable ? "" : "queue.mixed";
+        status.textContent = message && t(message);
         text.oninput = () => { save.disabled = !changed(); };
-      }).catch(error => { status.textContent = String(error); });
+      }).catch(error => { message = ""; status.textContent = String(error); });
     }
 
-    let resume: HTMLButtonElement | undefined;
+    let resume: ReturnType<typeof resumeButton> | undefined;
     let resumedThrough: number | undefined;
     function resumeButton() {
       const button = doc.createElement("button");
       button.type = "button";
       button.className = "rsi-btn rsi-btn-primary";
       button.dataset.action = "queue.resume";
-      button.textContent = t("queue.resume");
       type Intent = {operation_id:string; expected_control_seq:number};
       let retry: Intent | undefined;
+      let notice = "queue.paused";
+      function localize(key = notice) {
+        notice = key;
+        if (notice) title.textContent = t(notice);
+        button.textContent = t(retry ? "queue.retryResume" : "queue.resume");
+      }
+      localize();
       button.onclick = async () => {
         if (queue.pausedAt === undefined || button.disabled || button.hidden) return;
         const input = retry ?? {operation_id:randomHex(), expected_control_seq:queue.pausedAt};
@@ -200,24 +212,24 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
           const receipt = reply.body;
           if (receipt.operation_id !== input.operation_id || receipt.expected_control_seq !== input.expected_control_seq) {
             retry = input;
-            title.textContent = t("queue.unknown");
+            localize("queue.unknown");
           } else {
             retry = undefined;
             if (receipt.control_seq === input.expected_control_seq + 1 && queue.pausedAt !== undefined && queue.pausedAt <= receipt.control_seq) {
               resumedThrough = receipt.control_seq;
               return; // The observed Control owns the UI transition.
             }
-            title.textContent = t("queue.newer");
+            localize("queue.newer");
           }
         } catch (error) {
           if (!button.isConnected) return;
           retry = unknownOutcome(error) ? input : undefined;
-          title.textContent = retry ? t("queue.unknown") : error instanceof Error ? error.message : String(error);
+          if (!retry) title.textContent = error instanceof Error ? error.message : String(error);
+          localize(retry ? "queue.unknown" : "");
         }
         button.disabled = false;
-        button.textContent = t(retry ? "queue.retryResume" : "queue.resume");
       };
-      return button;
+      return {button, localize};
     }
 
     function renderRows() {
@@ -283,33 +295,35 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     }
 
     function render(snapshot: InputQueue, archived: boolean) {
+      const itemsChanged = queue?.items !== snapshot.items;
       queue = snapshot;
       const focused = doc.activeElement;
       const slot = (focused as HTMLElement | null)?.dataset?.queueSlot ??
         (list.contains(focused) ? editor?.row.slot_id : undefined);
-      if (editor && !queue.items.some(row => row.message_id === editor!.row.message_id)) editor.retire();
+      if (itemsChanged && editor && !queue.items.some(row => row.message_id === editor!.row.message_id)) editor.retire();
       if (editor || slot) expanded = true;
       header.hidden = queue.items.length === 1 && queue.pausedAt === undefined;
       if (queue.pausedAt === undefined) {
         resumedThrough = undefined;
-        if (resume === focused) focusPrompt();
-        resume?.remove();
-        resume = undefined;
-        title.textContent = "";
+        if (resume) {
+          if (resume.button === focused) focusPrompt();
+          resume.button.remove();
+          resume = undefined;
+          title.textContent = "";
+        }
       } else if (!resume) {
-        title.textContent = t("queue.paused");
         resume = resumeButton();
-        header.append(resume);
+        header.append(resume.button);
       } else if (resumedThrough !== undefined && queue.pausedAt > resumedThrough) {
         resumedThrough = undefined;
-        title.textContent = t("queue.newer");
-        resume.textContent = t("queue.resume");
-        resume.disabled = false;
+        resume.localize("queue.newer");
+        resume.button.disabled = false;
       }
       if (resume) {
-        if (archived && resume === focused) focusPrompt();
-        resume.hidden = archived;
+        if (archived && resume.button === focused) focusPrompt();
+        if (resume.button.hidden !== archived) resume.button.hidden = archived;
       }
+      if (!itemsChanged) return;
       renderRows();
       if (slot && !list.contains(doc.activeElement)) {
         if (editor && focused instanceof HTMLElement && focused.isConnected) focused.focus();
@@ -324,7 +338,13 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       release();
       if (inside) focusPrompt();
     }
-    return {target, render, dispose};
+    function localize() {
+      region.setAttribute("aria-label", t("queue.waiting"));
+      editor?.localize();
+      resume?.localize();
+      renderRows();
+    }
+    return {target, render, localize, dispose};
   }
 
   function dispose() {
@@ -335,5 +355,5 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     if (target !== view?.target || !queue.items.length) dispose();
     if (target && queue.items.length) (view ??= mount(target)).render(queue, !!activeSummary?.archived);
   }
-  return {render, dispose};
+  return {render, dispose, localize: () => view?.localize()};
 }
