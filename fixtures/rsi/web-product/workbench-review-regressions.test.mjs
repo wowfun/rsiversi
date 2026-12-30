@@ -22376,6 +22376,22 @@ async function checkStreamingMarkdown(page) {
         throw Error("Appending a list item replaced an earlier focused link");
       }
     }
+    const tight = '- Stable [docs](https://example.invalid/)\n- two';
+    const list = show(tight);
+    const stable = list.querySelector('li').firstChild;
+    const docs = list.querySelector('a');
+    docs.focus();
+    selection.setBaseAndExtent(stable, 6, stable, 0);
+    const loose = tight + '\n\n- three';
+    show(loose);
+    renderSafeMarkdown(fresh, loose);
+    if (list.innerHTML !== fresh.innerHTML) mismatch ??= loose;
+    renderSafeMarkdown(list, loose + '\n\n[Note][1]\n\n[1]: https://example.invalid/', undefined, undefined, 'settle');
+    if (document.activeElement !== docs || selection.toString() !== 'Stable' ||
+        selection.anchorNode !== stable || selection.anchorOffset !== 6) {
+      throw Error("A blank line between later items lost focus or changed the selection");
+    }
+    selection.removeAllRanges();
     const header = 'Name | State | Left | Right\r\n:--- | :--: | --- | ---:\r\n';
     const firstRow = '[One](https://example.invalid/) | **ready** | `a\\|b` | 12\r\n';
     let tableSource = '';

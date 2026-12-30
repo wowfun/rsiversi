@@ -3507,6 +3507,29 @@ test("tight Markdown lists keep inline content and nested updates directly in ea
   assert.deepEqual(host.querySelectorAll("p").map(p => p.textContent), ["first", "next"]);
 });
 
+test("loose Markdown lists preserve earlier task text, links and nested lists", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = appendStream(host);
+  const start = "- [x] First [docs](https://example.org)\n  - child\n- second";
+  update(start);
+  const item = host.querySelector("li");
+  const text = item.childNodes[1];
+  const link = item.querySelector("a");
+  const nested = item.querySelector("ul");
+  const loose = start + "\n\n- third";
+  let selectionReads = 0;
+  doc.getSelection = () => { selectionReads++; return null; };
+  update(loose);
+  assert(selectionReads <= 1, "reading selection between moves can force a layout for every row");
+  assert.deepEqual(host.querySelectorAll("p").map(p => p.textContent), ["First docs", "second", "third"]);
+  const paragraph = item.firstChild;
+  assert(paragraph.firstChild.checked && paragraph.childNodes[1] === text && link.parentElement === paragraph);
+  assert(item.lastChild === nested);
+  renderSafeMarkdown(host, loose, undefined, undefined, "settle");
+  assert(paragraph.childNodes[1] === text && item.querySelector("a") === link && item.lastChild === nested);
+});
+
 test("plain prose appends only the suffix until a split marker needs the grammar", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");

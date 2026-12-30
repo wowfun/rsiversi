@@ -388,15 +388,57 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
   const el = reuse ? previous : doc.createElement(tag);
   if (token.type === "list_item") {
     el.classList.toggle("rsi-task-item", token.task);
-    content(el, listChildren(token), view, reuse && old?.type === "list_item" ? listChildren(old) : undefined, linked);
+    const prior = reuse && old?.type === "list_item" && old.loose === token.loose ? listChildren(old) : undefined;
+    content(el, listChildren(token), view, prior, linked);
   } else if (token.type === "list") {
     if (token.ordered && token.start !== 1) el.setAttribute("start", String(token.start));
     else if (reuse && token.ordered) el.removeAttribute("start");
-    content(el, token.items, view, reuse && old?.type === "list" ? old.items : undefined);
+    const prior = reuse && old?.type === "list" ? old : undefined;
+    if (reuse && token.loose && !prior?.loose) loosenList(el, token.items);
+    content(el, token.items, view, prior?.items);
   } else if ("tokens" in token && token.tokens) {
     content(el, token.tokens, view, reuse && old && "tokens" in old ? old.tokens : undefined, linked);
   }
   return el;
+}
+
+function hasNode(token: Token) {
+  return token.type !== "space" && token.type !== "def" && token.type !== "footnote";
+}
+
+// A later blank line makes earlier items loose even when their source is
+// unchanged. Move each inline run and leave following blocks in place.
+function loosenList(list: HTMLElement, items: Tokens.ListItem[]) {
+  const doc = list.ownerDocument;
+  const active = doc.activeElement as HTMLElement | null;
+  // Even an atomic move can collapse a selection. Read it once before any
+  // writes, since reading an empty selection can trigger synchronous layout.
+  const selection = doc.getSelection();
+  const anchor = selection?.anchorNode;
+  const end = selection?.focusNode;
+  const startOffset = selection?.anchorOffset ?? 0;
+  const endOffset = selection?.focusOffset ?? 0;
+  const entries = list.children;
+  for (let i = 0; i < entries.length && i < items.length; i++) {
+    const item = entries[i]!;
+    let index = 0;
+    for (const part of items[i]!.tokens) {
+      if (!hasNode(part)) continue;
+      const first = item.childNodes[index++];
+      if (!first) break;
+      if (part.type !== "paragraph" || (first as Element).tagName === "P") continue;
+      const p = doc.createElement("p");
+      item.insertBefore(p, first);
+      for (let n = part.tokens!.length; n && p.nextSibling; n--) {
+        if (p.moveBefore) p.moveBefore(p.nextSibling, null);
+        else p.append(p.nextSibling);
+      }
+    }
+  }
+  if (active && active !== doc.activeElement && list.contains(active)) active.focus({preventScroll:true});
+  if (selection && anchor?.nodeType === 3 && end?.nodeType === 3 && (list.contains(anchor) || list.contains(end))) {
+    selection.setBaseAndExtent(anchor, startOffset, end, endOffset);
+  }
 }
 
 /** Only the changing branch has previous tokens. Completed siblings keep their DOM and focus. */
@@ -410,7 +452,7 @@ function content(
   let prior = 0;
   for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
     const token = tokens[tIdx]!;
-    if (token.type === "space" || token.type === "def" || token.type === "footnote") continue;
+    if (!hasNode(token)) continue;
     while (before?.[prior]?.type === "space" || before?.[prior]?.type === "def") prior++;
     const old = before?.[prior++];
     const current = children?.[index];
