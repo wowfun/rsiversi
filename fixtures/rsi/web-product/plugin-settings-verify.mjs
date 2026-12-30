@@ -496,6 +496,30 @@ async function exercise(locale, owner) {
   assert.equal(corrected.value.timeout_ms, 4111);
   await input('timeout_ms').fill('3271');
   const listSize = page.getByRole('separator', {name:zh ? '调整插件列表宽度':'Resize plugin list'});
+  const area = await listSize.boundingBox();
+  const x = area.x + area.width/2;
+  const y = area.y + area.height/2;
+  await listSize.evaluate(el => el.addEventListener('gotpointercapture', e => {
+    el.dataset.dragPointer = String(e.pointerId);
+  }));
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x+30, y);
+  const captured = await listSize.evaluate(el => {
+    const pointer = Number(el.dataset.dragPointer);
+    el.releasePointerCapture(pointer);
+    return pointer;
+  });
+  await page.mouse.move(x+31, y);
+  await page.mouse.up();
+  assert.equal(await listSize.getAttribute('aria-valuenow'),'258');
+  await page.mouse.move(x+30,y);
+  await page.mouse.down();
+  await listSize.dispatchEvent('pointermove',{pointerId:901,clientX:x+90,clientY:y});
+  assert.equal(await listSize.getAttribute('aria-valuenow'),'258');
+  await listSize.dispatchEvent('pointerup',{pointerId:captured,clientX:x+48,clientY:y});
+  await page.mouse.up();
+  assert.equal(await listSize.getAttribute('aria-valuenow'),'276');
   await listSize.press('End');
   await resizeWorkbench(page, phone);
   assert(await listSize.isHidden());

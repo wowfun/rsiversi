@@ -6,7 +6,8 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { preferenceSwitch } from "../primitives/preference-switch.ts";
-import { SETTINGS_API, changeSettings, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
+import type { ReadableStore } from "../kernel/store.ts";
+import { changeSettings, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
 import { pluginArtwork } from "./plugin-artwork.ts";
 import { subagentModels, type ModelPolicy } from "./subagent-models.ts";
 import { icon, type Illustration, type WorkbenchIcon } from "../primitives/icon.ts";
@@ -42,11 +43,15 @@ export const pageArtwork: Record<PluginPage, WorkbenchIcon | Illustration> = {
   diagnostics: pluginArtwork.diagnostics,
 };
 
+type Snapshot = Configuration<Record<string,boolean>>;
+type SwitchSettings = ReadableStore<Snapshot | null>;
+
 export function mountPluginSettings(
   panel: HTMLElement,
   page: Exclude<PluginPage, "mcp">,
   controller: Pick<WorkbenchController,"mux"|"setup"|"hostOwner">,
   slots: SlotRegistry,
+  search: SwitchSettings,
   back?: () => void,
   handles?: InstalledWorkbenchComposition["handles"],
 ) {
@@ -81,7 +86,7 @@ export function mountPluginSettings(
   }
   const content: {dismiss?:()=>void; dispose():void} = page === "diagnostics"
     ? diagnostics(body, mux)
-    : page === "auto-review" || page === "session-search" ? liveSwitches(body, controller, page)
+    : page === "auto-review" || page === "session-search" ? liveSwitches(body, controller, page, search)
     : isTaskPage(page) ? mountAuxiliaryModels(body, controller, page)
     : options(body, controller, slots, settings[page]);
   return {
@@ -530,10 +535,12 @@ function liveSwitches(
   panel: HTMLElement,
   controller: Pick<WorkbenchController,"mux"|"setup"|"hostOwner">,
   page: "auto-review" | "session-search",
+  search: SwitchSettings,
 ) {
-  const {mux,setup,hostOwner} = controller;
+  const {mux,hostOwner} = controller;
   const {element} = pluginControls(panel.ownerDocument);
   const review = page === "auto-review";
+  const source: SwitchSettings = review ? controller.setup.autoReview : search;
   const namespace = review ? "rsi.auto-review" : "rsi.history";
   const card = element("section", "", "rsi-models-row-card rsi-plugin-switches");
   const inputs = review ? [
@@ -546,8 +553,7 @@ function liveSwitches(
   panel.append(card);
   const models = review ? mountAuxiliaryModels(panel, controller, page) : undefined;
 
-  type Snapshot = Configuration<Record<string,boolean>>;
-  let current: Snapshot | null = null;
+  let current = source.getSnapshot();
   let busy = false;
   function sync() {
     const owner = hostOwner.getSnapshot();
@@ -557,24 +563,12 @@ function liveSwitches(
     }
     notice.textContent = owner === false ? t("pluginSettings.readOnly") : current ? "" : t("pluginSettings.unsupported");
   }
-  function adopt(snapshot: Snapshot | null) {
-    current = snapshot;
-    sync();
-  }
-
   const stopOwner = hostOwner.subscribe(sync);
-  let stop: () => void;
-  if (review) {
-    setup.watchAutoReview();
-    const show = () => adopt(setup.autoReview.getSnapshot());
-    stop = setup.autoReview.subscribe(show);
-    show();
-  } else {
+  const stop = source.subscribe(() => {
+    current = source.getSnapshot();
     sync();
-    stop = mux.subscribe<Snapshot>(`/api/v2/${SETTINGS_API}/settings/observe/1/stream`, {namespace}, {
-      onItem:adopt, onError:() => adopt(null), onEnd:() => adopt(null),
-    });
-  }
+  });
+  sync();
   for (const input of inputs) {
     input.onchange = async () => {
       const expected = current;
@@ -584,7 +578,7 @@ function liveSwitches(
       for (const field of inputs) field.disabled = true;
       try {
         const saved = await changeSettings(mux,namespace,expected,{fields});
-        if (current === expected) adopt(saved);
+        if (current === expected) current = saved;
         busy = false;
         sync();
       } catch (error) {

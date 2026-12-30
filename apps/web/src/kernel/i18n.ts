@@ -692,6 +692,8 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "nav.pluginPrompt": "Create an RSIversi workspace plugin for the sidebar.",
     "nav.viewPrompt": "Create an RSIversi plugin that adds a conversation view.",
     "nav.guidePrompt": "Create an RSIversi plugin that adds an inspector tab.",
+    "pluginSettings.off": "Off · {summary}",
+    "pluginSettings.on": "On · {summary}",
     "pluginSettings.subagent.stopResetLabel": "Turn off model selection and reset {field}",
     "pluginSettings.subagent.stopReset": "Turn off and reset",
     "pluginSettings.subagent.clear": "Clear",

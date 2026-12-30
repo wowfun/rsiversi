@@ -687,6 +687,8 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "nav.pluginPrompt": "创建一个 RSIversi 工作区侧边栏插件。",
     "nav.viewPrompt": "创建一个可添加对话视图的 RSIversi 插件。",
     "nav.guidePrompt": "创建一个可在右侧面板添加标签页的 RSIversi 插件。",
+    "pluginSettings.off": "已关闭 · {summary}",
+    "pluginSettings.on": "已开启 · {summary}",
     "pluginSettings.subagent.stopResetLabel": "关闭模型选择并重置“{field}”",
     "pluginSettings.subagent.stopReset": "关闭并重置",
     "pluginSettings.subagent.clear": "清空",

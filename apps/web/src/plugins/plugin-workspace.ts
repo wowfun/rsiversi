@@ -16,6 +16,8 @@ import { slotList } from "./slot-list.ts";
 import { connectorArtwork, pluginArtwork, pluginsEmpty } from "./plugin-artwork.ts";
 import { icon, type Illustration, type WorkbenchIcon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
+import { createStore } from "../kernel/store.ts";
+import { SETTINGS_API, type Configuration } from "../models/setup-store.ts";
 import { HOST_PLUGIN_PAGE_SIZE, readHostPlugins, type HostPluginPage } from "../models/plugin-catalog.ts";
 
 const MINE_WIDTH_MIN = 228;
@@ -433,19 +435,20 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     function update(query: string) {
       const selected = rows.findIndex(entry => entry.button === currentEntry);
       // A selected service takes the final slot. Optional rows have no initial slots.
-      const pinned = selected >= initialCount;
-      const limit = pinned ? Math.max(0, initialCount - 1) : initialCount;
-      const count = rows.length - limit - Number(pinned);
+      const limit = selected >= initialCount ? Math.max(0, initialCount - 1) : initialCount;
+      let count = 0;
+      let visible = false;
+      for (const [i, entry] of rows.entries()) {
+        const pinned = i < limit || i === selected || entry.button.dataset.enabled === "true";
+        if (!pinned) count++;
+        const show = query ? matchesEntry(entry.button, query) : expanded || pinned;
+        setHidden(entry.button.parentElement!, !show);
+        visible ||= show;
+      }
       setHidden(more, !!query || !count);
       if (!more.hidden) {
         const label = expanded ? t("plugins.mineCollapse") : t("plugins.mineExpandMore", {count});
         if (more.textContent !== label) more.textContent = label;
-      }
-      let visible = false;
-      for (const [i, entry] of rows.entries()) {
-        const show = query ? matchesEntry(entry.button, query) : expanded || i < limit || i === selected;
-        setHidden(entry.button.parentElement!, !show);
-        visible ||= show;
       }
       return visible;
     }
@@ -487,12 +490,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     if (status.open && !installedPage) void loadInventory(0);
   }, {signal});
 
+  const moreExperiments = disclosure(experimentalExtras, [profileAux, timelineEntry, translationEntry, searchEntry, ...cards], 0);
   const groups = [
     {group:installedGroup, list:contributed},
     {group:builtinGroup, list:builtinGroup},
     {group:connectorsGroup, list:customList, more:disclosure(officialList, connectorEntries, 6)},
-    {group:experimentalGroup, list:experimentalMain,
-      more:disclosure(experimentalExtras, [profileAux, timelineEntry, translationEntry, searchEntry, ...cards], 0)},
+    {group:experimentalGroup, list:experimentalMain, more:moreExperiments},
   ];
   groupsScroll.append(...groups.map(row => row.group), empty);
 
@@ -505,7 +508,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   resizer.setAttribute("aria-valuemax", String(MINE_WIDTH_MAX));
   resizer.setAttribute("aria-valuenow", String(mineWidth));
   function setMineWidth(next: number) {
-    mineWidth = Math.max(MINE_WIDTH_MIN, Math.min(MINE_WIDTH_MAX, Math.round(next)));
+    const width = Math.max(MINE_WIDTH_MIN, Math.min(MINE_WIDTH_MAX, Math.round(next)));
+    if (width === mineWidth) return;
+    mineWidth = width;
     resizer.setAttribute("aria-valuenow", String(mineWidth));
     installedPanel?.style.setProperty("--mine-sidebar-width", `${mineWidth}px`);
   }
@@ -515,22 +520,26 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     else if (event.key === "ArrowLeft") { event.preventDefault(); setMineWidth(mineWidth - 12); }
     else if (event.key === "ArrowRight") { event.preventDefault(); setMineWidth(mineWidth + 12); }
   }, {signal});
+  let drag: {id:number; offset:number} | undefined;
   resizer.addEventListener("pointerdown", event => {
-    if (event.button !== 0) return;
+    if (drag || !event.isPrimary || event.button !== 0) return;
     event.preventDefault();
     resizer.setPointerCapture(event.pointerId);
-    const startX = event.clientX;
-    const startW = mineWidth;
-    const onMove = (e: PointerEvent) => setMineWidth(startW + (e.clientX - startX));
-    const onUp = () => {
-      resizer.removeEventListener("pointermove", onMove);
-      resizer.removeEventListener("pointerup", onUp);
-      resizer.removeEventListener("pointercancel", onUp);
-    };
-    resizer.addEventListener("pointermove", onMove);
-    resizer.addEventListener("pointerup", onUp);
-    resizer.addEventListener("pointercancel", onUp);
+    drag = {id:event.pointerId, offset:mineWidth - event.clientX};
   }, {signal});
+  function resize(event: PointerEvent) {
+    if (drag?.id === event.pointerId) setMineWidth(drag.offset + event.clientX);
+  }
+  function stopResize(event: PointerEvent) {
+    if (drag?.id === event.pointerId) drag = undefined;
+  }
+  resizer.addEventListener("pointermove", resize, {signal});
+  resizer.addEventListener("pointerup", event => {
+    resize(event);
+    stopResize(event);
+  }, {signal});
+  resizer.addEventListener("pointercancel", stopResize, {signal});
+  resizer.addEventListener("lostpointercapture", stopResize, {signal});
 
   rail.append(searchWrap, groupsScroll, resizer);
 
@@ -556,7 +565,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   detailInner.append(emptyState, detail, ...subPanels.values());
-  status.className = "rsi-plugin-status";
   detailPane.append(detailInner, status);
 
   let installedPanel: HTMLElement | undefined;
@@ -727,7 +735,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     syncRailSelection(entry);
     const back = () => backToList(entry);
     if (typeof page === "string") {
-      settings = {entry, ...mountPluginSettings(detail, page, controller, slots, back, handles)};
+      settings = {entry, ...mountPluginSettings(detail, page, controller, slots, searchSettings, back, handles)};
       return;
     }
 
@@ -1110,6 +1118,21 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     discoverCtrl.lastElementChild!.textContent = discoverCtrl.title;
   }
 
+  function entryHint({button,hint,page}: typeof entries[number]) {
+    const enabled = page === "auto-review" ? controller.setup.autoReview.getSnapshot()?.value.enabled
+      : page === "session-search" ? searchSettings.getSnapshot()?.value.agent_search_enabled
+      : page === "mcp" ? connectorsEnabled : undefined;
+    if (enabled === undefined) delete button.dataset.enabled;
+    else button.dataset.enabled = String(enabled);
+    const summary = t("pluginSettings." + page + ".summary");
+    button.title = hint.textContent = enabled === undefined ? summary :
+      t(enabled ? "pluginSettings.on" : "pluginSettings.off", {summary});
+  }
+
+  function syncSearch() {
+    entryHint(searchEntry);
+    moreExperiments.update(filter.value.trim().toLowerCase());
+  }
   function labels() {
     title.textContent = t("nav.plugins");
     topRefreshLabel.textContent = t("tasks.refresh");
@@ -1139,9 +1162,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     emptyHint.textContent = t("plugins.mineSelectHint");
     summaryLabel.textContent = t("settings.plugins.hostInventory");
     refresh.textContent = t("tasks.refresh");
-    for (const {page, button: btn, label, hint} of entries) {
+    for (const entry of entries) {
+      const {page, label} = entry;
       label.textContent = page === "mcp" ? t("plugins.connectors") : t("pluginSettings." + page);
-      btn.title = hint.textContent = t("pluginSettings." + page + ".summary");
+      entryHint(entry);
     }
     for (const {id,label,button} of cards) {
       label.textContent = t("enhancements.item." + id + ".title");
@@ -1180,6 +1204,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     if (connect !== connectorsEnabled || selected === undefined) {
       connectorsEnabled = connect;
+      entryHint(connectorsEntry);
       if (connect) ensureConnectors();
       else {
         if (activeSubView === "connectors") showOverview();
@@ -1192,6 +1217,16 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     if (activeSubView === "features" && featureChanged) showFeature();
   }
+  type History = Configuration<{agent_search_enabled:boolean}>;
+  const searchSettings = createStore<History | null>(null);
+  const stopSearch = controller.mux.subscribe<History>(`/api/v2/${SETTINGS_API}/settings/observe/1/stream`, {namespace:"rsi.history"}, {
+    onItem:searchSettings.setState,
+    onError:() => searchSettings.setState(null),
+    onEnd:() => searchSettings.setState(null),
+  });
+  searchSettings.subscribe(syncSearch);
+  controller.setup.watchAutoReview();
+  const stopReview = controller.setup.autoReview.subscribe(() => entryHint(reviewEntry));
   syncFeatures();
   const stopFeatures = controller.preferences.store.subscribe(syncFeatures);
   labels();
@@ -1240,6 +1275,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       lifetime.abort();
       workspaceActions?.abort();
       stopFeatures();
+      stopSearch();
+      stopReview();
       stopModel();
       stopConfigs?.();
       stopSetup();

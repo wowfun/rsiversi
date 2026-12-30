@@ -2682,8 +2682,11 @@ async function checkPermissionControls(context,origin,locale) {
     await page.keyboard.press("Escape");
     assert(await trigger.evaluate(el => el === document.activeElement));
     await page.locator("[data-action=open-plugins]").click();
+    const liveSettings = namespace => page.evaluate(name => [...window.__E2E__.streams.values()].filter(item =>
+      item.path.includes("settings/observe/") && item.req.namespace === name).length,namespace);
     const row = page.locator("[data-settings-page=auto-review]");
     await row.click();
+    assert.equal(await liveSettings("rsi.auto-review"),1);
     const enable = page.locator('[data-plugin-settings=auto-review] input[name=enabled]');
     const safe = page.locator('input[name=safe_calls]');
     await safe.waitFor();
@@ -2714,6 +2717,14 @@ async function checkPermissionControls(context,origin,locale) {
     await page.locator("[data-settings-page=session-search]").click();
     const search = page.locator("input[name=agent_search_enabled]");
     await search.check();
+    assert.equal(await liveSettings("rsi.history"),1);
+    const searchEntry = page.locator("[data-settings-page=session-search]");
+    await more.click();
+    await row.click();
+    assert(await searchEntry.isVisible());
+    assert.match(await more.innerText(), /9/);
+    await searchEntry.click();
+    assert.equal(await liveSettings("rsi.history"),1);
     await shot("plugin-session-search");
     await page.setViewportSize({width:390,height:844});
     await shot("plugin-search-mobile");
@@ -2723,7 +2734,12 @@ async function checkPermissionControls(context,origin,locale) {
     await owner(true);
     await search.uncheck();
     assert.deepEqual(await mutations("rsi.history"),[{agent_search_enabled:true},{agent_search_enabled:false}]);
+    assert(await searchEntry.isVisible());
+    await row.click();
+    assert(await searchEntry.isHidden());
+    assert.match(await more.innerText(), /10/);
     await page.locator("[data-action=close-plugins]").click();
+    assert.equal(await liveSettings("rsi.history"),0);
 
     const prompt = page.locator('[data-composer-input]');
     await prompt.fill("/permission");

@@ -67,7 +67,8 @@ Scenarios can stage files directly in the first workspace with `defaultWorkspace
 Local Web scenarios that set `cleanHome` start without a Host profile,
 `rsi.toml` or a settings document. The owner configures the provider in Models.
 `auto-review-verify.mjs <binary> <assets> <report>` exercises the owner
-switches, Agent Mode, review evidence and disabling Auto in a live Session.
+switches, the visibility of enabled Session search after reopening Plugins,
+Agent Mode, review evidence and disabling Auto in a live Session.
 The isolated provider approves or denies a response or returns an unusable
 answer twice to reach the one-shot approval. With `--live`, use the
 DeepSeek environment below and a clean home. Require actual usage, a
@@ -159,6 +160,8 @@ itself negotiates the service connection.
   disclosure, tab and page boundaries while retaining ordinary fields.
   It covers all ten Installed shortcuts, including stale drafts, live
   scope reads, explicit HTTP MCP refresh and in-memory diagnostics.
+  Verify that the list divider tracks a single pointer through release or
+  loss of capture and that dragging keeps drafts intact.
   Submit a Shell value outside the Host range, correct the rejected
   draft in place and check that a revision conflict blocks both Save
   and Reset until Reload.

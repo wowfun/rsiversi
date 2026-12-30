@@ -13028,7 +13028,7 @@ button.rsi-history-notice { cursor: pointer; }
   background: var(--rsi-accent);
 }
 .rsi-mine-groups > [role="status"] { padding: 4px 8px; }
-:is([data-mine-group="connectors"], [data-mine-group="experimental"]) .rsi-mine-entry-row:not(.is-selected) .rsi-mine-entry-label {
+:is([data-mine-group="connectors"], [data-mine-group="experimental"]) .rsi-mine-entry-row:not(.is-selected) .rsi-mine-entry-btn:not([data-enabled="true"]) .rsi-mine-entry-label {
   color: var(--rsi-text-tertiary);
 }
 .rsi-mine-detail-pane {

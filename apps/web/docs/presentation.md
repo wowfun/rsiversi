@@ -4060,6 +4060,9 @@ artwork icon, title and an update dot or enabled switch only when supported) gro
 `data-mine-group="installed"`, `"builtin"` (Subagent, Web search and fetch,
 Agent loop, Shell and Session titles), `"connectors"` (with a `+` `Add MCP
 server` header action and configured server entries), and `"experimental"`.
+The separator responds only to the captured pointer. Apply its release
+position even if the last motion was coalesced. Cancel further updates on
+capture loss or cancellation. Keyboard and pointer changes share the same bounds.
 Experimental offers Session search for the [agent history tool](../../../crates/rsi/history/README.md)
 and model selectors for Auto permission mode, Timeline reports and Translation.
 The Session search switch writes `rsi.history.agent_search_enabled` for
@@ -4082,8 +4085,12 @@ separate disclosure for Host profile, Timeline reports, Translation,
 Session search and direct links to the six built-in capability cards
 in Enhancements. A fresh profile shows **Show 10 more**. These links
 load the catalog on demand, using the same detail and review controls
-as Enhancements. The selected item stays visible and the count
-reflects the remaining choices. The two disclosures retain their state
+as Enhancements. Keep Session search in the collapsed list while enabled.
+The selected item stays visible and the count reflects the remaining choices.
+Auto permission mode and Session search share their respective live
+settings with their details. Give enabled rows regular text contrast and
+include known switch states in keyboard and screen reader descriptions.
+Open the history settings stream only while Plugins is mounted. The two disclosures retain their state
 across tab visits. A direct link reveals its target and focuses the detail,
 including Host profile opened from Enhancements. Back reveals its origin
 when needed to restore focus. While filtering, collapsed entries in an enabled group

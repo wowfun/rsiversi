@@ -122,6 +122,15 @@ try {
   await shot('search');
   const close = page.locator('[data-action=close-plugins]');
   await close.click();
+  await page.locator('[data-action=open-plugins]').click();
+  const activeSearch = page.locator('[data-settings-page=session-search]');
+  await activeSearch.waitFor({timeout:4000});
+  assert.match(await page.locator('[data-mine-group=experimental] .rsi-mine-more-btn').innerText(),/9/);
+  for (const entry of [activeSearch,page.locator('[data-settings-page=auto-review]')]) {
+    assert.match(await entry.locator('small').innerText(), /^On\b/);
+  }
+  await shot('enabled-rows');
+  await close.click();
   console.log(JSON.stringify({live,model:live?model:fixture.model,preset:header.agent_preset_id,
     hasHostSelector:existsSync(join(config,'rsi.toml')),search:await readSettings('rsi.history')}));
   const reopen = async () => {
