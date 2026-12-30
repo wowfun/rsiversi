@@ -75,7 +75,7 @@ pub(crate) fn validate_order(order: Option<&[String]>) -> ContributionResult<()>
 
 pub(crate) fn ordered_tools(
     admitted: &[String],
-    known: &[String],
+    known: &dyn Fn(&str) -> bool,
     positions: &BTreeMap<String, usize>,
 ) -> ContributionResult<Vec<String>> {
     if admitted.iter().any(|name| name == TOOL_ORDER_REST) {
@@ -88,10 +88,9 @@ pub(crate) fn ordered_tools(
         result.sort_unstable_by(|a, b| names(a, b));
         return Ok(result);
     };
-    let known: BTreeSet<_> = known.iter().collect();
     if let Some(name) = positions
         .keys()
-        .find(|&name| name != TOOL_ORDER_REST && !known.contains(name))
+        .find(|&name| name != TOOL_ORDER_REST && !known(name))
     {
         return Err(invalid(format!(
             "unregistered Tool presentation name {name}"

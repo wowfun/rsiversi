@@ -98,7 +98,7 @@ fn application_bindings_retain_only_selected_unambiguous_identities() {
         SessionFactBody::StepPrepared {
             turn_id: TurnId::new("turn").unwrap(),
             step_id: StepId::new("step").unwrap(),
-            names: vec!["read".into(), "write".into()],
+            names: vec!["read".into(), "write".into()].into(),
             prompt: Some(rsi_agent_session_protocol::StepPrompt::AppendToHeader {
                 sections: vec![],
             }),
@@ -115,6 +115,22 @@ fn application_bindings_retain_only_selected_unambiguous_identities() {
     )
     .unwrap();
     let wire = serde_json::to_value(&fact).unwrap();
+    assert_eq!(wire["names"], json!(["read", "write"]));
+    for names in [
+        json!(["read", "w rite"]),
+        json!(["read", "read"]),
+        json!(["write", "read"]),
+        json!(["_write", "read"]),
+        json!(
+            (0..=rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS)
+                .map(|i| format!("tool{i:05}"))
+                .collect::<Vec<_>>()
+        ),
+    ] {
+        let mut changed = wire.clone();
+        changed["names"] = names;
+        assert!(serde_json::from_value::<SessionFact>(changed).is_err());
+    }
     assert_eq!(
         wire["application"]["tools"][0],
         json!({"name":"read", "registration":"occurrence", "owner":"owner"})

@@ -90,7 +90,6 @@ pub fn prompt_literals<'a, 'n>(
 }
 
 /// Immutable values borrowed from one admitted request series.
-#[derive(Debug)]
 pub struct PromptInput<'a> {
     /// Canonical working directory selected for this request.
     pub cwd: &'a str,
@@ -108,8 +107,19 @@ pub struct PromptInput<'a> {
     pub external_sections: &'a [NamedPromptSection],
     /// Already admitted names; the Tool owner retains schemas and execution authority.
     pub tools: &'a [String],
-    /// Names before `BeforeStep` restrictions, used to validate configured ordering.
-    pub known_tools: &'a [String],
+    /// Checks a configured presentation name without exposing execution authority.
+    pub known_tool: &'a (dyn Fn(&str) -> bool + Sync),
+}
+
+impl fmt::Debug for PromptInput<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PromptInput")
+            .field("model", self.model)
+            .field("scope", &self.scope)
+            .field("tools", &self.tools)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Resolved output; only the existing Step and input publication persists it.

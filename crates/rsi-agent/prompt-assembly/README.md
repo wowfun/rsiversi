@@ -54,7 +54,8 @@ restore. Context retains a message position, not another copy of its text.
 Transforms use an Agent-owned consuming continuation for awaited around execution;
 they cannot mutate Tool definitions or create authority. Tool order has exactly one
 `<unlisted-tools>` marker, no duplicate names, and validates named entries against
-the pre-restriction universe. Known restricted names may be absent. Remaining admitted
+the pre-restriction universe through a borrowed [name lookup](../composition-protocol/README.md).
+Only explicitly configured names require a lookup. Known restricted names may be absent. Remaining admitted
 names sort by UTF-16 code units at the marker. Omission uses that canonical name order.
 The registry fixes the position of each configured entry at construction.
 Assembly orders only admitted names and never emits a configured but hidden name.

@@ -441,10 +441,10 @@ The first ordinary attempt asks the cursor to prepare either its request or a
 summary from one call-local projection. A returned summary enters the existing
 compaction loop; retries and post-summary emission rebuild against their current
 Fact prefix. Optional planning capacity refusal retains the ordinary emission path.
-For prompt assembly the unfiltered name list serves both presentation
-validation and execution selection until a delegation or Step filter separates
-them. The executor filters the pinned catalog before collecting shared
-[Tool definitions](../../rsi-tools/protocol/README.md). The temporary selection
+For prompt assembly the executor narrows the offered names in place. The
+[Step selection](../session-protocol/README.md#step-tool-selection) backs
+the prepared Fact, model catalog and dispatch. The executor filters the pinned
+catalog before collecting shared [Tool definitions](../../rsi-tools/protocol/README.md). The temporary selection
 contains at most the admitted catalog's handles. It retains only the validated
 options for this Step, reserving their exact encoded weight before handing
 them to planning. Omitted schemas consume no request credit. Recovery options

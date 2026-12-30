@@ -116,7 +116,7 @@ fn step_instruction_omission_and_explicit_clear_have_distinct_wire_meanings() {
     let body = |prompt| SessionFactBody::StepPrepared {
         turn_id: TurnId::new("turn").unwrap(),
         step_id: StepId::new("step").unwrap(),
-        names: vec![],
+        names: std::sync::Arc::default(),
         application: None,
         prompt,
     };

@@ -5,6 +5,7 @@ use super::{
     ModelContextState, TurnClaim, ai_failure, context_failure, failed, failure_outcome, fatal,
 };
 use rsi_agent_session_protocol::{CompactionTrigger, ModelPurpose};
+use std::sync::Arc;
 
 fn options_failure(
     error: &rsi_ai_protocol::SemanticError,
@@ -24,7 +25,7 @@ pub(super) fn admitted_options(
     composition: &AgentCompositionPin,
     model: &rsi_agent_session_protocol::ModelSelection,
     output_cap: Option<u32>,
-    selected_tools: Option<Vec<String>>,
+    selected_tools: Option<Arc<[String]>>,
 ) -> std::result::Result<
     (
         rsi_ai_protocol::LanguageRequestOptions,
@@ -126,7 +127,7 @@ impl Driver {
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
         model: &rsi_agent_session_protocol::ModelSelection,
-        selected_tools: Option<Vec<String>>,
+        selected_tools: Option<Arc<[String]>>,
     ) -> std::result::Result<PreparedRequestOptions, DriveFailure> {
         let profile = self
             .language
@@ -393,9 +394,9 @@ mod tests {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
         };
-        let selected = ["a".into(), "b".into(), "c".into()];
+        let selected: Arc<[String]> = ["a".into(), "b".into(), "c".into()].into();
         let prepare = |budget: &ContextBudget| {
-            admitted_options(budget, &pin, &model, None, Some(selected.to_vec()))
+            admitted_options(budget, &pin, &model, None, Some(Arc::clone(&selected)))
         };
         let budget = ContextBudget::new(4096).unwrap();
         let (options, credit, _) = prepare(&budget).unwrap();
@@ -454,7 +455,7 @@ mod tests {
             rsi_agent_session_protocol::REPORT_RESULT_TOOL
         );
         let (restricted, _, _) =
-            admitted_options(&budget, &pin, &model, None, Some(vec![])).unwrap();
+            admitted_options(&budget, &pin, &model, None, Some(Arc::default())).unwrap();
         let restricted = rsi_ai_protocol::LanguageRequest::new_with_options(
             vec![rsi_ai_protocol::Message::user_text("work").unwrap()],
             restricted,

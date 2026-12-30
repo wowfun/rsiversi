@@ -958,7 +958,7 @@ async fn domain_retry_replays_the_original_facts_across_store_pages() {
                 SessionFactBody::StepPrepared {
                     turn_id: run.claim.turn_id().clone(),
                     step_id: StepId::new("initial").unwrap(),
-                    names: vec![],
+                    names: std::sync::Arc::default(),
                     prompt: None,
                     application: None,
                 },

@@ -40,12 +40,12 @@ fn selected(names: Option<&[String]>, name: &str) -> bool {
 }
 
 pub(super) struct EffectiveStepCatalog {
-    names: Option<Vec<String>>,
+    names: Option<Arc<[String]>>,
     pub(super) sdk_only: bool,
 }
 
 impl EffectiveStepCatalog {
-    pub(super) fn new(composition: &AgentCompositionPin, names: Option<Vec<String>>) -> Self {
+    pub(super) fn new(composition: &AgentCompositionPin, names: Option<Arc<[String]>>) -> Self {
         Self {
             sdk_only: composition.uses_sdk_bindings(names.as_deref()),
             names,
@@ -60,7 +60,7 @@ impl EffectiveStepCatalog {
         &self,
         composition: &AgentCompositionPin,
     ) -> rsi_tools_protocol::Result<Vec<ToolDefinition>> {
-        if self.names.as_ref().is_some_and(Vec::is_empty) {
+        if self.names.as_deref().is_some_and(<[_]>::is_empty) {
             return Ok(Vec::new());
         }
         composition

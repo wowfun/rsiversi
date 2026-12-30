@@ -2778,7 +2778,8 @@ pub enum SessionFactBody {
         /// Exact open Step.
         step_id: StepId,
         /// Sorted unique subset; empty disables all Tools.
-        names: Vec<String>,
+        #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<String>"))]
+        names: std::sync::Arc<[String]>,
         /// Application names and registration identities for this request series.
         application: Option<ApplicationToolView>,
         /// Resolved ownership and sections; omission retains the current Step's prompt.
@@ -3093,7 +3094,7 @@ impl SessionFactBody {
                         "Step Tool names must be bounded, sorted and unique".into(),
                     ));
                 }
-                for name in names {
+                for name in names.iter() {
                     rsi_tools_protocol::validate_model_tool_name(name)
                         .map_err(|error| SessionError::Invalid(error.to_string()))?;
                 }

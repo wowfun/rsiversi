@@ -39,7 +39,7 @@ fn complete_prompt_replaces_header_and_survives_checkpoint() {
         SessionFactBody::StepPrepared {
             turn_id: turn.clone(),
             step_id: step.clone(),
-            names: vec![],
+            names: std::sync::Arc::default(),
             application: None,
             prompt: Some(rsi_agent_session_protocol::StepPrompt::assembled(vec![
                 rsi_agent_session_protocol::StepInstruction {
@@ -92,7 +92,7 @@ fn complete_prompt_replaces_header_and_survives_checkpoint() {
             vec![SessionFactBody::StepPrepared {
                 turn_id: turn.clone(),
                 step_id: step.clone(),
-                names: vec![],
+                names: std::sync::Arc::default(),
                 application: None,
                 prompt,
             }],
@@ -217,7 +217,7 @@ fn step_instructions_survive_checkpoint_but_do_not_leak_into_a_later_step() {
         SessionFactBody::StepPrepared {
             turn_id: turn.clone(),
             step_id: step.clone(),
-            names: vec![],
+            names: std::sync::Arc::default(),
             application: None,
             prompt: Some(rsi_agent_session_protocol::StepPrompt::AppendToHeader {
                 sections: vec![rsi_agent_session_protocol::StepInstruction {
@@ -289,7 +289,7 @@ fn step_instructions_survive_checkpoint_but_do_not_leak_into_a_later_step() {
                 vec![SessionFactBody::StepPrepared {
                     turn_id: turn.clone(),
                     step_id: step.clone(),
-                    names: vec![],
+                    names: std::sync::Arc::default(),
                     application: None,
                     prompt: instructions.map(|sections| {
                         rsi_agent_session_protocol::StepPrompt::AppendToHeader { sections }
@@ -339,7 +339,7 @@ fn step_instructions_survive_checkpoint_but_do_not_leak_into_a_later_step() {
                 SessionFactBody::StepPrepared {
                     turn_id: turn,
                     step_id: next,
-                    names: vec![],
+                    names: std::sync::Arc::default(),
                     application: None,
                     prompt: None,
                 },

@@ -193,7 +193,8 @@ admission drops only its own frozen copy; a retained draft may still retry.
 `StepPrepared` freezes narrowed Tool names before each provider retry series.
 One durable Step may contain multiple series. Replacement requires no active
 effect and no unconsumed Tool call from the preceding model response.
-Kernel carries that exact set through model-origin and nested Program Tool
+Kernel shares the [immutable selection](../session-protocol/README.md#step-tool-selection)
+from the Fact through model-origin and nested Program Tool
 intents, and through their caller authorities. New Step selection cannot widen
 an outstanding effect. A name outside the producing selection has no Tool start
 authority even if it occurs in a provider response or the full sealed catalog.

@@ -392,14 +392,14 @@ impl AgentCompositionPin {
         names
     }
 
-    /// Wider presentation vocabulary for delegated claims, including any reporting Tool.
-    pub fn pre_delegation_tool_names(&self) -> Option<Vec<String>> {
-        let original = self.binding.unrestricted_tools.as_ref()?;
-        let mut names = self.tool_names();
-        original.visit_definitions(&mut |tool| {
-            names.insert(tool.name().to_owned());
-        });
-        Some(names.into_iter().collect())
+    /// Checks presentation vocabulary, including a delegated claim's hidden names.
+    pub fn knows_tool(&self, name: &str) -> bool {
+        self.binding.tools.program_role(name).is_some()
+            || self
+                .binding
+                .unrestricted_tools
+                .as_ref()
+                .is_some_and(|tools| tools.program_role(name).is_some())
     }
 
     /// Returns the exact immutable domain definitions frozen with this generation.

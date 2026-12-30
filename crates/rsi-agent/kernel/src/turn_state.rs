@@ -227,7 +227,7 @@ fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> 
                         "Step preparation precedes outstanding Tool call settlement".into(),
                     ));
                 }
-                turn.selected_tools = Some(Arc::from(names.as_slice()));
+                turn.selected_tools = Some(Arc::clone(names));
                 turn.application = application
                     .as_ref()
                     .map(rsi_agent_session_protocol::ApplicationToolView::bindings)

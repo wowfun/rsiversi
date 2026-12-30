@@ -1915,7 +1915,7 @@ mod checkpoint_encoding_tests {
                         turn_id: turn_id.clone(),
                         step_id: rsi_agent_session_protocol::StepId::new(format!("step-{seq}"))
                             .unwrap(),
-                        names: vec![],
+                        names: std::sync::Arc::default(),
                         application: None,
                         prompt: None,
                     },

@@ -303,7 +303,7 @@ mod tests {
         let tools = vec!["echo".to_owned()];
         let filter =
             rsi_agent_composition_protocol::StepToolFilter::only(&tools, tools.clone()).unwrap();
-        let make = |step_id, names, instructions: Option<Vec<StepInstruction>>| {
+        let make = |step_id, names: Vec<String>, instructions: Option<Vec<StepInstruction>>| {
             vec![Arc::new(
                 SessionFact::new(
                     3,
@@ -311,7 +311,7 @@ mod tests {
                     SessionFactBody::StepPrepared {
                         turn_id: TurnId::new("turn").unwrap(),
                         step_id,
-                        names,
+                        names: names.into(),
                         application: None,
                         prompt: instructions.map(|sections| {
                             rsi_agent_session_protocol::StepPrompt::AppendToHeader { sections }
@@ -344,7 +344,7 @@ mod tests {
                 SessionFactBody::StepPrepared {
                     turn_id: TurnId::new("turn").unwrap(),
                     step_id: step.clone(),
-                    names: tools.clone(),
+                    names: tools.clone().into(),
                     application: None,
                     prompt: Some(rsi_agent_session_protocol::StepPrompt::assembled(vec![
                         StepInstruction {

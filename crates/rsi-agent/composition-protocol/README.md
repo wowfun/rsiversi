@@ -88,13 +88,15 @@ records contributor attribution on the resulting sections.
 
 An optional `PromptAssembler` is captured with the immutable composition generation
 and its exact scope. Its borrowed input contains the Header, actual model selection,
-ordered native guidance, admitted Tool names and the pre-restriction Tool-name
-universe. Schema payloads stay with the Tool/model-options owner; assembly needs no
+ordered native guidance, admitted Tool names and a membership check for
+presentation names. The check consults the current runtime and, on delegated
+claims, its unrestricted source. Schema payloads stay with the Tool/model-options owner; assembly needs no
 schema copy. Providers run outside framework locks with request cancellation. The result
 contains resolved sections, ordinary runtime-context inputs and a presentation order
 over admitted names. It has no domain writer, Tool executor or new Tool authority.
 Unknown or duplicate presentation names fail before publication; execution selection
-continues to use the independently intersected Tool subset. Provider retries retain
+uses the independently intersected [Step selection](../session-protocol/README.md#step-tool-selection).
+SDK routing and dispatch test membership in that same sorted set. Provider retries retain
 the same preparation and definitions, including their model-facing order.
 
 The native assembler and an explicitly configured application input source are

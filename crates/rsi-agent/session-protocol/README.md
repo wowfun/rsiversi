@@ -923,9 +923,13 @@ streaming writer enforces the same request byte limit without retaining JSON.
 ## Step Tool selection
 
 `StepPrepared` records the bounded, sorted names admitted by the complete
-BeforeStep stage within one exact open Step. A durable Step may contain multiple
-model retry series; each preparation replaces the previous one after its effects
-and Tool calls have settled. It precedes provider dispatch and is
+BeforeStep stage within one exact open Step. The encoded field is an array of
+strings. Fact admission checks count, order, uniqueness and name grammar once.
+Consumers share the immutable selection through retries and Tool dispatch.
+[Indexed reads](../store-sqlite/README.md) reuse the Fact admission checks.
+
+A durable Step may contain multiple model retry series. Each preparation replaces
+the previous one after its effects and Tool calls have settled. It precedes provider dispatch and is
 committed with that stage's context inputs and domain replacements. Absence means
 the complete frozen catalog. It is execution metadata, never model-visible text.
 Provider retries and Tools produced by that request retain its selection.

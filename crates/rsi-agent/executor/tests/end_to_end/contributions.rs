@@ -434,7 +434,7 @@ async fn before_step_receives_its_entered_input_time_after_tool_round_trip() {
                 names,
                 ..
             } => {
-                assert_eq!(names, &["echo"]);
+                assert_eq!(&names[..], &["echo"]);
                 Some(instructions)
             }
             _ => None,

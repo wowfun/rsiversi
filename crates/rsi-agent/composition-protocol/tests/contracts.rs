@@ -559,15 +559,13 @@ async fn exact_name_lookup_observes_reporting_and_delegation_authority() {
     let restricted = reporting.clone().for_delegation(Some(&policy));
     restricted.validate_tool_catalog().unwrap();
     assert!(restricted.tool_names().is_empty());
-    assert_eq!(
-        restricted.pre_delegation_tool_names().unwrap(),
-        [REPORT_RESULT_TOOL]
-    );
+    assert!(restricted.knows_tool(REPORT_RESULT_TOOL));
+    assert!(!restricted.knows_tool("absent"));
     assert_eq!(
         reporting.tool_names(),
         [REPORT_RESULT_TOOL.to_owned()].into()
     );
-    assert!(reporting.pre_delegation_tool_names().is_none());
+    assert!(reporting.knows_tool(REPORT_RESULT_TOOL));
     assert!(restricted.tools().definition(REPORT_RESULT_TOOL).is_none());
     assert_eq!(restricted.tools().program_role(REPORT_RESULT_TOOL), None);
     assert_eq!(restricted.tools().scheduling(REPORT_RESULT_TOOL), None);
@@ -630,7 +628,7 @@ fn retaining_a_pin_shares_one_binding_until_the_request_changes_it() {
 #[test]
 fn cloned_pins_admit_the_borrowed_catalog_only_once() {
     let (pin, tools) = catalog_pin(Vec::new());
-    assert!(pin.pre_delegation_tool_names().is_none());
+    assert!(!pin.knows_tool("absent"));
     pin.validate_tool_catalog().unwrap();
     pin.clone().validate_tool_catalog().unwrap();
     assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 1);

@@ -260,7 +260,12 @@ impl ManualCompactor for Driver {
             return Err(invalid("compaction prefix is beyond the current Session"));
         }
         let options = self
-            .prepare_request_options(&claim, &composition, &model, Some(Vec::new()))
+            .prepare_request_options(
+                &claim,
+                &composition,
+                &model,
+                Some(std::sync::Arc::default()),
+            )
             .map_err(drive_error)?;
         let plan = |fold: &ModelContextState| {
             fold.plan_compaction(

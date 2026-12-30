@@ -150,7 +150,8 @@ Session, even when the caller knows both coordinates.
 
 An exact started Tool caller can request a bounded, read-only durable Fact prefix. The owner revalidates its live claim and effect across the watermark read. The prefix remains clamped to that captured horizon; it grants neither Store access nor Step preparation while effects are active.
 
-Tool caller authority retains the producing Step's optional Tool subset along
+Tool caller authority shares the producing Step's optional
+[Tool selection](../session-protocol/README.md#step-tool-selection) along
 with its model selection. A Program dispatcher may narrow that set further;
 later Steps cannot widen an already issued caller's authority.
 

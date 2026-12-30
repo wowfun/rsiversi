@@ -291,6 +291,9 @@ async fn application_registration_binds_owner_without_forcing_approval() {
         Some(Callable)
     );
     let step = StepId::new("step").unwrap();
+    let names: Arc<[String]> = ["alpha", "file_read", "other", "zeta"]
+        .map(str::to_owned)
+        .into();
     flush_bodies(
         &kernel,
         &claim,
@@ -302,12 +305,7 @@ async fn application_registration_binds_owner_without_forcing_approval() {
             SessionFactBody::StepPrepared {
                 turn_id: turn.clone(),
                 step_id: step,
-                names: vec![
-                    "alpha".into(),
-                    "file_read".into(),
-                    "other".into(),
-                    "zeta".into(),
-                ],
+                names: Arc::clone(&names),
                 prompt: Some(rsi_agent_session_protocol::StepPrompt::AppendToHeader {
                     sections: vec![],
                 }),
@@ -357,12 +355,32 @@ async fn application_registration_binds_owner_without_forcing_approval() {
             Err(TurnError::Invalid(_))
         ));
     }
+    let allowed = intent("owner-file_read", "file_read", "call", Unavailable);
+    let SessionFactBody::ToolIntent {
+        ref effect_id,
+        ref identity,
+        ..
+    } = allowed
+    else {
+        unreachable!()
+    };
+    let (effect_id, identity) = (effect_id.clone(), identity.clone());
+    flush_bodies(&kernel, &claim, vec![allowed]).await;
     flush_bodies(
         &kernel,
         &claim,
-        vec![intent("owner-file_read", "file_read", "call", Unavailable)],
+        vec![SessionFactBody::ToolStarted {
+            turn_id: turn.clone(),
+            effect_id: effect_id.clone(),
+            identity,
+        }],
     )
     .await;
+    let caller = kernel.tool_caller(&claim, &effect_id).unwrap();
+    assert!(std::ptr::eq(
+        caller.source_tools().unwrap().as_ptr(),
+        names.as_ptr()
+    ));
     drop(lease);
     kernel.shutdown(workers).await.unwrap();
 }

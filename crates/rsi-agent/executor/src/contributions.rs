@@ -245,7 +245,7 @@ impl Driver {
         (
             AgentCompositionPin,
             rsi_agent_session_protocol::ModelSelection,
-            Option<Vec<String>>,
+            Option<Arc<[String]>>,
         ),
         DriveFailure,
     > {
@@ -428,7 +428,7 @@ impl Driver {
         run: StageRun<'_>,
         snapshot: StepSnapshot,
         selection: &ModelSelection,
-    ) -> std::result::Result<(Option<Vec<String>>, bool, Option<Vec<String>>), DriveFailure> {
+    ) -> std::result::Result<(Option<Arc<[String]>>, bool, Option<Vec<String>>), DriveFailure> {
         let stage = run.stage;
         let entries = composition.contributions().entries();
         let prepares_tools = entries
@@ -582,11 +582,6 @@ impl Driver {
                 }
             }
         }
-        let known_tools = native_prompt.as_ref().and_then(|_| {
-            composition
-                .pre_delegation_tool_names()
-                .or_else(|| (!filters.is_empty()).then(|| offered.clone()))
-        });
         if !filters.is_empty() {
             offered.retain(|name| filters.iter().all(|filter| filter.admits(name)));
         }
@@ -608,7 +603,7 @@ impl Driver {
                     header: claim.header(), model: selection,
                     scope: Some(scope), instructions: prompt.sections(),
                     external_sections,
-                    tools: &offered, known_tools: known_tools.as_deref().unwrap_or(&offered),
+                    tools: &offered, known_tool: &|name| composition.knows_tool(name),
                 }, run.token.clone()).await?;
                 let prompt = attributed_prompt(prepared.sections, external_sections)?;
                 let mut ordered_names: Vec<_> = prepared.tool_order.iter().map(String::as_str).collect();
@@ -661,7 +656,7 @@ impl Driver {
             }
         }
         let (mut facts, proposals) = batch.into_parts();
-        let selected = record_tools.then_some(offered);
+        let selected = record_tools.then(|| Arc::<[String]>::from(offered));
         let decision = {
             let context = rsi_agent_composition_protocol::RequestInputContext {
                 turn_id: claim.turn_id(),
@@ -706,7 +701,7 @@ impl Driver {
             facts.push(SessionFactBody::StepPrepared {
                 turn_id: claim.turn_id().clone(),
                 step_id: snapshot.step_id().clone(),
-                names: names.clone(),
+                names: Arc::clone(names),
                 application,
                 prompt: (fold.step_prompt() != &prompt).then_some(prompt),
             });
