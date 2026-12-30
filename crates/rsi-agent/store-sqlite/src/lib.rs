@@ -661,7 +661,7 @@ fn run_connection<T>(
 struct ValidatedSessionCache {
     // True after a full access read confirms an unprotected, started Local Session.
     proofs: hashlink::LruCache<SessionId, bool>,
-    pins: BTreeMap<SessionId, std::sync::Weak<()>>,
+    pins: BTreeMap<SessionId, Arc<()>>,
     #[cfg(test)]
     pin_entries_examined: usize,
 }
@@ -679,7 +679,12 @@ impl Default for ValidatedSessionCache {
 
 impl ValidatedSessionCache {
     fn has_proof(&mut self, id: &SessionId) -> bool {
-        self.has_live_pin(id) || self.touch(id)
+        self.touch(id) || self.has_live_pin(id)
+    }
+
+    fn active_pin(pin: &Arc<()>) -> bool {
+        // The registry's own reference reserves only the allocation.
+        Arc::strong_count(pin) > 1
     }
 
     fn has_live_pin(&mut self, id: &SessionId) -> bool {
@@ -688,7 +693,7 @@ impl ValidatedSessionCache {
             {
                 self.pin_entries_examined += 1;
             }
-            pin.strong_count() > 0
+            Self::active_pin(pin)
         })
     }
 

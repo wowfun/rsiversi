@@ -302,6 +302,20 @@ async fn warm_index_reads_and_appends_avoid_cloning_unrelated_turns() {
         })
         .await
         .unwrap();
+    let prepare = || async {
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        for _ in 0..64 {
+            drop(store.prepare_session(&id).await.unwrap());
+        }
+        ALLOCATIONS.load(Ordering::Relaxed) - before
+    };
+    let active = store.prepare_session(&id).await.unwrap();
+    let shared = prepare().await;
+    drop(active);
+    let renewed = prepare().await;
+    println!("validation_pin preparations=64 shared={shared} renewed={renewed}");
+    assert!(renewed < shared + 64, "one new handle per returning reader");
+
     let missing = TurnId::new("not-here").unwrap();
     let lookup = || async {
         assert!(matches!(

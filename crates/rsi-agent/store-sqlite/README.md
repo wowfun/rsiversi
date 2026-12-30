@@ -1082,7 +1082,10 @@ Pins retain proof and admission capacity. They leave the Store and writer lock
 free to close and confer no authority after that point.
 
 Preparation shares a live pin or pins a resident proof under one cache lock.
-Only misses consult compact blanks and cold validation. Once retirement starts,
+The registry reuses the handle for a returning reader. Only a reader-held
+handle protects the proof from eviction. Idle handles grant no proof, consume
+no admission capacity and are reclaimed when a new identity needs a full
+registry slot. Only misses consult compact blanks and cold validation. Once retirement starts,
 every preparation still confirms availability before admitting a lease.
 The LRU contains only catalog proofs. Indexed reads can use a hit to skip
 checking compact blanks. A live pin without a resident proof can belong to

@@ -124,7 +124,7 @@ impl SqliteStore {
             .unwrap()
             .pins
             .values()
-            .filter(|pin| pin.strong_count() > 0)
+            .filter(|pin| ValidatedSessionCache::active_pin(pin))
             .count()
     }
 
@@ -3136,8 +3136,15 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
     drop(second);
     assert_eq!(store.active_pin_count(), SESSION_PIN_CAPACITY - 1);
     drop(leases);
-    // The registry was full. The next admission must reclaim its expired entries.
-    let lease = store.prepare_session(&ids[0]).await.unwrap();
+    // The idle handle cannot stand in for the evicted proof.
+    assert!(!store.inner.touch_validated_session(&ids[0]));
+    drop(store.prepare_session(&ids[0]).await.unwrap());
+    assert_eq!(
+        store.inner.validation_runs.load(Ordering::Relaxed),
+        before + 2
+    );
+    // The registry was full. A new identity reclaims its idle entries.
+    let lease = store.prepare_session(&ids[255]).await.unwrap();
     assert_eq!(store.inner.validated_sessions.lock().unwrap().pins.len(), 1);
     drop(store);
     let reopened = SqliteStore::open(root.path()).unwrap();
@@ -3186,6 +3193,15 @@ async fn prepared_proof_reuse_examines_one_pin_regardless_of_unrelated_leases() 
         .lock()
         .unwrap()
         .pin_entries_examined = 0;
+    store.validate_session(&id).await.unwrap();
+    {
+        let mut cache = store.inner.validated_sessions.lock().unwrap();
+        assert_eq!(
+            cache.pin_entries_examined, 0,
+            "resident proof needs no pin lookup"
+        );
+        assert!(cache.proofs.remove(&id).is_some());
+    }
     for _ in 0..16 {
         store.validate_session(&id).await.unwrap();
         assert_eq!(

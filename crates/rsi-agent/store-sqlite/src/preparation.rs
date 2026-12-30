@@ -5,7 +5,7 @@ use super::{
     ValidatedSessionCache,
 };
 use rsi_agent_store_protocol::SessionValidationLease;
-use std::sync::{Weak, atomic::Ordering};
+use std::sync::atomic::Ordering;
 
 impl StoreInner {
     pub(super) fn touch_validated_session(&self, id: &SessionId) -> bool {
@@ -16,23 +16,19 @@ impl StoreInner {
 }
 
 impl ValidatedSessionCache {
-    fn live_pin(&self, id: &SessionId) -> Option<SessionValidationLease> {
-        self.pins
-            .get(id)
-            .and_then(Weak::upgrade)
-            .map(SessionValidationLease::new)
-    }
-
-    fn insert_pin(&mut self, id: &SessionId) -> Result<SessionValidationLease> {
+    fn pin(&mut self, id: &SessionId) -> Result<SessionValidationLease> {
         let pins = &mut self.pins;
+        if let Some(pin) = pins.get(id) {
+            return Ok(SessionValidationLease::new(Arc::clone(pin)));
+        }
         if rsi_counters::observe!(Budgets, pins.len() == SESSION_PIN_CAPACITY) {
-            pins.retain(|_, pin| pin.strong_count() > 0);
+            pins.retain(|_, pin| Self::active_pin(pin));
             if pins.len() == SESSION_PIN_CAPACITY {
                 return Err(StoreError::ValidationBusy);
             }
         }
         let pin = Arc::new(());
-        pins.insert(id.clone(), Arc::downgrade(&pin));
+        pins.insert(id.clone(), Arc::clone(&pin));
         Ok(SessionValidationLease::new(pin))
     }
 }
@@ -47,13 +43,12 @@ impl SqliteStore {
         };
         let cached = {
             let mut cache = lock()?;
-            let pin = cache.live_pin(id);
-            let hit = pin.is_some() || cache.touch(id);
+            let hit = cache.has_proof(id);
             if hit {
                 #[cfg(any(test, feature = "test-support"))]
                 self.inner.cold_validation.record_hit();
                 if !self.inner.retirement_started.load(Ordering::Acquire) {
-                    return pin.map_or_else(|| cache.insert_pin(id), Ok);
+                    return cache.pin(id);
                 }
             }
             hit
@@ -62,8 +57,6 @@ impl SqliteStore {
             self.validate_after_miss(id).await?;
         }
         self.ensure_not_retired(id).await?;
-        // Another preparer may have acquired a lease while we were waiting.
-        let mut cache = lock()?;
-        cache.live_pin(id).map_or_else(|| cache.insert_pin(id), Ok)
+        lock()?.pin(id)
     }
 }
