@@ -779,8 +779,8 @@ export function createModelsSettingsController(
     ) => {
       localValidationError = null;
       abortDiscovery();
+      wipeDraftSecret(d);
       if (d.customRoute && !d.baseDefinition) {
-        forgetKeyLookup(d);
         replaceDraft(switchCustomRouteProtocol(d, nextProvider));
         opts.rerender();
         return;
@@ -798,7 +798,6 @@ export function createModelsSettingsController(
         next.baseDefinition = original;
         next.deployment = d.deployment;
       }
-      wipeDraftSecret(d);
       replaceDraft(next);
       opts.rerender();
     };

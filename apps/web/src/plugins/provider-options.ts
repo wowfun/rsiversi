@@ -474,8 +474,6 @@ export function switchCustomRouteProtocol(
     ...prior,
     provider: nextProvider,
     requestPath: nextPath,
-    keyField: prior.keyField,
-    lookup: undefined,
   };
 }
 

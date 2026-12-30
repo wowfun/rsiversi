@@ -3650,6 +3650,9 @@ at the name field without truncating the draft or requesting its status.
 Discovery and Save return focus to that field, opening Advanced settings
 when necessary, and keep the unsaved key. Leaving the field checks an
 unknown valid name once.
+Changing the provider retires the previous provider's key lookup, typed key
+and staged removal. This includes changing a custom route's API protocol.
+Keep the route's endpoint, slot name and model rows across that change.
 The API key and reasoning level labels have separate help buttons. At first
 setup, put authentication help beside the API key label on the same line.
 Keep the 44px touch areas clear of the inputs and switches around them. Hover

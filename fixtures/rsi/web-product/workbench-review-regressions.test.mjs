@@ -13044,8 +13044,20 @@ async function checkProviderProtocols(context, origin, locale) {
     assert.deepEqual(await family.locator("option").evaluateAll(nodes=>nodes.map(n=>n.value)),
       ["openai","openai-compatible","anthropic","gemini"]);
     await endpoint.fill("https://gateway.invalid");
+    const clear = custom.locator('[data-action="unset-credential"]');
+    const secret = custom.locator("#rsi-prov-secret");
+    await clear.click();
+    await secret.waitFor();
+    let priorKey;
     for (const kind of ["anthropic","gemini","openai-compatible"]) {
       await family.selectOption(kind);
+      if (kind === "anthropic") {
+        await custom.locator('[data-action="replace-credential"]').click();
+        await secret.fill("fixture-only");
+        priorKey = await secret.elementHandle();
+      } else if (kind === "gemini") {
+        assert(await priorKey.evaluate(el => !el.isConnected && !el.value));
+      }
       assert.equal(await endpoint.inputValue(), "https://gateway.invalid");
       assert.equal(await custom.locator("#rsi-prov-path").count(),kind==="openai-compatible" ? 1 : 0);
       const details = custom.getByRole("button", {name:/About reasoning levels|推理等级说明/});
@@ -13135,6 +13147,17 @@ async function checkProviderProtocols(context, origin, locale) {
     await custom.locator('[data-action="reset-retry-policy"]').click();
     assert.equal(await custom.locator("#rsi-retry-mode").inputValue(),"inherit");
     assert.equal(await code.count(),0);
+    await custom.locator("#rsi-model-id-0").fill("fixture-model");
+    await clear.click();
+    await family.selectOption("anthropic");
+    await page.evaluate(()=>{window.__E2E__.providerSave=Promise.withResolvers();});
+    await custom.locator('[data-action="save-provider"]').click();
+    assert(await family.isDisabled());
+    await page.evaluate(()=>window.__E2E__.providerSave.resolve());
+    await custom.waitFor({state:"hidden"});
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      /providers\/replace|provider-credentials\/(set|unset)/.test(c.path)
+    ).map(c => c.path.split("/").at(-3))),["replace"]);
   } finally { await page.close(); }
 }
 
