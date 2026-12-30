@@ -4524,6 +4524,11 @@ An open panel or Trajectory keeps the list glyph. Completed work contributes
 no count. A running or waiting transition updates indicators without
 rebuilding an unchanged Environment section. The Jobs action opens Tasks directly.
 
+Build the Environment controls when the built-in panel first opens.
+Reuse them when reopening it in the same Session. Retiring the Session
+releases its folder labels and actions. A Chat aside can own the panel
+without constructing the built-in Environment.
+
 The built-in panel initially shows the collapsible Environment section with the
 registered workspace name and the same Edit workspace action used by navigation,
 a compact working folder row (`name · parent`), additional folders as connected

@@ -140,10 +140,10 @@ Device layout and Files search choices live in browser-local
   reset to default. Repeating a selection already in effect leaves storage
   untouched.
 - `rsi.sessionPanel.pinned` stores `"0"` when the user hides the docked panel.
-  Pinning it again removes the key. A Chat with room docks the panel by
-  default. In a narrower Chat, the toggle opens an overlay for that session
-  only. Dismissal, switching sessions or views, and gaining room to dock
-  clear the overlay in memory.
+  Pinning it again removes the key. Read the preference when a Chat first
+  has room to dock. The panel docks by default. In a narrower Chat, the
+  toggle opens an overlay for that session only. Dismissal, switching
+  sessions or views, and gaining room to dock clear the overlay in memory.
 - `rsi.sessionPanel.order` holds the ordered section IDs for this origin
   across Sessions as a JSON array. Native and currently registered sections
   keep their places when empty. New sections follow their predecessor in

@@ -810,6 +810,62 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
 // 2. SessionPanel & Context Usage Meter
 // =========================================================================
 
+test("SessionPanel: the visible native panel owns Environment controls for this Session", () => {
+  const {doc} = createFakeDoc();
+  const slots = new SlotRegistry();
+  const reads = [], edits = [], buttons = [];
+  const create = doc.createElement;
+  doc.createElement = tag => {
+    const element = create(tag);
+    if (tag === "button") buttons.push(element);
+    return element;
+  };
+  const aside = "conversation.chat.aside";
+  slots.setActiveSession("one");
+  const panelSlots = {[aside]:slots.declareSlot(aside)};
+  const withdraw = slots.register({id:"custom", pluginId:"custom", slot:aside, order:0,
+    render(host) { host.textContent = "Custom panel"; }});
+  const panel = createSessionPanel({
+    doc, slots, panelSlots,
+    storage:{getItem(key) { reads.push(key); return null; }},
+    editWorkspace: workspace => edits.push(workspace.name),
+  });
+  doc.body.append(panel.toggleButton, panel.panel);
+  const select = name => panel.update({
+    sessionId:name, viewMode:"chat", cwd:"/" + name, location:{kind:"local"},
+    workspace:{name,path:"/" + name,location:{kind:"local"},extraPaths:[]},
+    workspacePluginCount:0, activeSessionRunning:false, foldMode:"standard", telemetry:null,
+  });
+  const edit = () => panel.panel.querySelector('[data-action="edit-workspace"]');
+  const created = () => buttons.filter(button => button.dataset.action === "edit-workspace").length;
+  panel.resize(1400, 760);
+  panel.resize(900, 760);
+  select("one");
+  assert.deepEqual(reads, []);
+  assert.equal(created(), 0);
+  panel.resize(1400, 760);
+  assert.deepEqual(reads, [SESSION_PANEL_PINNED_KEY]);
+  assert.equal(panel.panel.textContent, "Custom panel");
+  assert.equal(created(), 0);
+  withdraw();
+  const first = edit();
+  assert.equal(created(), 1);
+  panel.resize(900, 760);
+  panel.toggleButton.click();
+  assert.equal(first, edit());
+  panel.releaseSession();
+  slots.setActiveSession("two");
+  select("two");
+  panel.resize(1400, 760);
+  assert.deepEqual(reads, [SESSION_PANEL_PINNED_KEY]);
+  assert.notEqual(first, edit());
+  first.click();
+  assert.deepEqual(edits, []);
+  edit().click();
+  assert.deepEqual(edits, ["two"]);
+  panel.dispose();
+});
+
 test("SessionPanel: late directory actions stay with their original local folder list", async () => {
   const { doc } = createFakeDoc();
   const offers = [];
@@ -968,6 +1024,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
       subagents: {byParent: new Map([["sess_1", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1},
     },
   };
+  panel.setSandbox("read-only");
   panel.update({...viewData, telemetry: null, details: undefined});
   panel.resize(0, 760);
   assert.equal(panel.getLayoutMode(), "closed");
@@ -999,6 +1056,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   details.click();
   await Promise.resolve();
   assert.equal(mcpReads.length, 1);
+  assert.equal(panel.panel.querySelector('[data-session-sandbox]').dataset.sessionSandbox, 'read-only');
   assert.equal(details.getAttribute('aria-expanded'), 'true');
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]').textContent, "No MCP servers configured");
   assert.equal(panel.panel.querySelector('[data-session-target]'),null);
