@@ -261,8 +261,8 @@ Process-producing Tools implement a bounded preparation callback. The orchestrat
 runs it after policy admission and before Approval. Preparation resolves the exact
 program and complete environment, fixes one opaque process plan, and returns
 non-authorizing execution review metadata separately from the request digest.
-Only a Local lease or a standalone native call materializes the contribution's
-native program and environment. A remote lease resolves its selector on the target.
+Only a Local lease or a standalone native call polls the contribution's
+native program and environment resolution future. A remote lease resolves its selector on the target.
 The prepared call retains that plan. Start rejects a changed policy, lease or
 native Sandbox. All clones of a started execution share one consumption of
 its reviewed plan and record one enforcement stamp together. Calls without

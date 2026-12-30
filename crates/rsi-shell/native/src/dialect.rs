@@ -26,10 +26,10 @@ impl ShellKind {
     pub(crate) const fn description(self) -> &'static str {
         match self {
             Self::Bash => {
-                "Run an exact Bash command. Describe the intent. A direct command still running after foreground_wait_ms moves to a background job. Set hard_execution_limit_ms to terminate it, or run_in_background for immediate return. Inside run_code the wait always ends the process."
+                "Run an exact Bash command. Describe the intent. After foreground_wait_ms a running command moves to a Session job, even inside run_code. Set hard_execution_limit_ms to terminate it, or run_in_background for immediate return."
             }
             Self::PowerShell => {
-                "Run a PowerShell command in a fresh native process. Use PowerShell syntax, native paths and $env:NAME for environment variables. Do not assign to automatic variables such as $HOME; names are case-insensitive. Describe the intent. A direct command still running after foreground_wait_ms moves to a background job. Set hard_execution_limit_ms to terminate it, or run_in_background for immediate return. Inside run_code the wait always ends the process."
+                "Run a PowerShell command in a fresh native process. Use PowerShell syntax, native paths and $env:NAME for environment variables. Do not assign to automatic variables such as $HOME; names are case-insensitive. Describe the intent. After foreground_wait_ms a running command moves to a Session job, even inside run_code. Set hard_execution_limit_ms to terminate it, or run_in_background for immediate return."
             }
         }
     }

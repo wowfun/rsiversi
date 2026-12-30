@@ -74,12 +74,11 @@ impl Config {
                 ));
             }
         }
-        if !config.review_tools {
-            config
-                .allow_tools
-                .retain(|name| name != review::WRITE && name != review::REQUEST);
-        }
-        config.allow_tools.sort();
+        config.allow_tools.retain(|name| {
+            name != "run_code"
+                && (config.review_tools || (name != review::WRITE && name != review::REQUEST))
+        });
+        config.allow_tools.sort_unstable();
         Ok(config)
     }
 }
@@ -93,7 +92,7 @@ struct PlanPolicy {
     scope: rsi_meta::Context,
     state: DomainHandle<bool>,
     review: DomainHandle<ReviewState>,
-    allowed: Vec<String>,
+    allowed: Arc<[String]>,
     review_tools: bool,
 }
 #[derive(Serialize)]
@@ -187,6 +186,9 @@ impl BeforeStepContributor for PlanPolicy {
         };
         Ok(BeforeStepOutput {
             instructions: text,
+            tools: enabled.then(|| {
+                rsi_agent_composition_protocol::StepToolFilter::intersection(self.allowed.clone())
+            }),
             ..BeforeStepOutput::default()
         })
     }
@@ -205,8 +207,10 @@ impl ToolPolicy for PlanPolicy {
         let (_, enabled) = self.state.current(&context.domains).map_err(invalid)?;
         Ok(
             if !enabled
-                || (request.name != "run_code"
-                    && self.allowed.iter().any(|name| name == request.name))
+                || self
+                    .allowed
+                    .binary_search_by(|name| name.as_str().cmp(request.name))
+                    .is_ok()
             {
                 ToolPolicyDecision::Abstain
             } else {
@@ -287,7 +291,7 @@ impl PluginFactory for PlanPolicyFactory {
             scope: plan.context().clone(),
             state,
             review,
-            allowed: config.allow_tools,
+            allowed: config.allow_tools.into(),
             review_tools: config.review_tools,
         });
         let command_id =

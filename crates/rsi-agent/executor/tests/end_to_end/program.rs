@@ -563,3 +563,125 @@ async fn sdk_bindings_run_concurrently_and_direct_model_access_is_unknown() {
         stack.dispose(language, executor).await;
     }
 }
+
+#[derive(Debug, Default)]
+struct ProgramApproval(AtomicUsize);
+#[async_trait]
+impl Approval for ProgramApproval {
+    async fn ask(
+        &self,
+        request: ApprovalRequest,
+        _: CancellationToken,
+    ) -> rsi_approval_protocol::Result<ApprovalOutcome> {
+        assert_eq!(request.action(), "run tool run_code");
+        assert!(request.reason().contains("outlive this turn"));
+        assert_eq!(request.review().unwrap().sandbox, "workspace-write");
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(ApprovalOutcome {
+            decision: ApprovalDecision::AllowOnce,
+            answerer: "test".into(),
+            reason: None,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct InspectScope;
+#[async_trait]
+impl ToolExecutor for InspectScope {
+    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+        assert!(execution.extension::<rsi_jobs::BackgroundJobs>().is_some());
+        ToolResult::new(json!(execution.policy().mode.as_str()), vec![], false)
+    }
+}
+
+#[derive(Debug)]
+struct RunScoped;
+#[async_trait]
+impl ToolExecutor for RunScoped {
+    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+        let calls = execution.extension::<ProgramToolCalls>().unwrap();
+        let call = |name: &str, args| {
+            calls
+                .0
+                .call(name.to_owned(), args, CancellationToken::new())
+        };
+        assert!(matches!(
+            call(
+                "write",
+                json!({"sandbox_permissions":"danger-full-access","justification":"escape"})
+            )
+            .await,
+            Err(ToolError::InvalidInput(_))
+        ));
+        for name in ["bash", "pwsh", "write", "edit", "apply_patch"] {
+            assert_eq!(
+                call(name, json!({})).await?.value,
+                execution.policy().mode.as_str()
+            );
+        }
+        assert_eq!(call("echo", json!({})).await?.value, "read-only");
+        ToolResult::new(json!("done"), vec![], false)
+    }
+}
+
+#[tokio::test]
+async fn approved_elevation_and_job_authority_apply_only_inside_one_coordinator() {
+    let approval = Arc::new(ProgramApproval::default());
+    let stack = BaseStack::activate_with_answerer(approval.clone()).await;
+    let mut leases = Vec::new();
+    for name in [
+        "run_code",
+        "bash",
+        "pwsh",
+        "write",
+        "edit",
+        "apply_patch",
+        "echo",
+    ] {
+        let (role, executor): (_, Arc<dyn ToolExecutor>) = if name == "run_code" {
+            (ToolProgramRole::Coordinator, Arc::new(RunScoped))
+        } else {
+            (ToolProgramRole::Callable, Arc::new(InspectScope))
+        };
+        leases.push(
+            stack
+                .tool_registrar
+                .register(ToolRegistration {
+                    output: None,
+                    definition: ToolDefinition::new(name, "scope", json!({"type":"object"}))
+                        .unwrap()
+                        .with_program_role(role),
+                    run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
+                        std::time::Duration::from_secs(5),
+                    ),
+                    executor,
+                })
+                .unwrap(),
+        );
+    }
+    let provider = Arc::new(LanguageFixture {
+        outcomes: Mutex::new(VecDeque::from([
+            StartOutcome::Stream(tool_calls_script(&[(
+                "first",
+                "run_code",
+                r#"{"sandbox_permissions":"workspace-write","justification":"write local output"}"#,
+            )])),
+            StartOutcome::Stream(tool_calls_script(&[("next", "run_code", "{}")])),
+            StartOutcome::Stream(answer_script()),
+        ])),
+        requests: Mutex::new(vec![]),
+        starts: Arc::new(AtomicUsize::new(0)),
+        store: stack.store.clone(),
+        retry_policy: RetryPolicy::default(),
+    });
+    let language = stack.activate_language("test.scoped", provider).await;
+    let executor = stack.activate_executor("scoped-executor").await;
+    let (_, outcome) = stack
+        .submit_and_wait_with_sandbox("run", Some(SandboxMode::ReadOnly))
+        .await;
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert_eq!(approval.0.load(Ordering::Relaxed), 1);
+    drop(leases);
+    stack.dispose(language, executor).await;
+}

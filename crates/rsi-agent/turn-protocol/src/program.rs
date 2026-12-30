@@ -26,7 +26,7 @@ pub struct ProgramToolCalls(pub Arc<dyn ProgramToolDispatcher>);
 pub struct ToolStartAuthorities {
     /// Authenticated exact Tool caller.
     pub caller: crate::AgentCallerAuthority,
-    /// Available only to direct model calls.
+    /// Session owner for direct and authenticated Program calls.
     pub background: Option<Arc<rsi_jobs::BackgroundJobs>>,
     /// Transient REPL bindings available only to a started coordinator.
     pub program: Option<Arc<ProgramScope>>,

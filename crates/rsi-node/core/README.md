@@ -30,3 +30,18 @@ process creation occurs.
 Actual runtime workers (`rsi-plugin-host`, `rsi-agent-program`) consume the
 verified canonical path and environment from `NodeRuntimeContract` and spawn
 workers strictly through `Process` and `Sandbox`.
+
+## Automatic discovery
+
+Capture absolute, nonempty PATH entries at Host startup without I/O. On the
+first Local preparation, canonicalize directories in order. Exclude the
+temporary home, every active workspace root and all descendants from both
+the directory and resolved executable. A user tools directory outside those
+trees is eligible. On Unix the directory must forbid group and other writes
+unless sticky and root-owned. The regular executable must belong to the
+effective user or root. Resolve only `node` (`node.exe` on Windows), with no
+batch or shell fallback. Use the same bounded version and architecture probe
+as explicit configuration, with an empty Unix environment or the Windows
+system directory variables. Check the selected directory and binary against
+each subsequent caller's roots before reuse. An unavailable runtime fails
+the Tool preparation. It does not prevent Host startup.

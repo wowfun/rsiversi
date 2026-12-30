@@ -24,23 +24,19 @@ pub(super) fn admitted_options(
     composition: &AgentCompositionPin,
     model: &rsi_agent_session_protocol::ModelSelection,
     output_cap: Option<u32>,
-    selected_tools: Option<&[String]>,
+    selected_tools: Option<Vec<String>>,
 ) -> std::result::Result<
     (
         rsi_ai_protocol::LanguageRequestOptions,
         rsi_agent_context::ContextCredit,
+        super::program::EffectiveStepCatalog,
     ),
     rsi_agent_session_protocol::TurnOutcome,
 > {
-    let mut definitions = if selected_tools.is_some_and(<[String]>::is_empty) {
-        Vec::new()
-    } else {
-        composition
-            .validate_tool_catalog()
-            .map_err(|error| failure_outcome("context.capacity", error.to_string()))?;
-        super::program::model_catalog(composition, selected_tools)
-            .map_err(|error| failure_outcome("context.capacity", error.to_string()))?
-    };
+    let catalog = super::program::EffectiveStepCatalog::new(composition, selected_tools);
+    let mut definitions = catalog
+        .model_catalog(composition)
+        .map_err(|error| failure_outcome("context.capacity", error.to_string()))?;
     let mut settings = rsi_ai_protocol::LanguageSettings::default()
         .with_optional_reasoning_effort(model.reasoning_effort.clone());
     if let Some(cap) = output_cap {
@@ -80,10 +76,11 @@ pub(super) fn admitted_options(
             "request options exceed Context capacity",
         )
     })?;
-    Ok((options, credit))
+    Ok((options, credit, catalog))
 }
 
 pub(super) struct PreparedRequestOptions {
+    pub(super) catalog: super::program::EffectiveStepCatalog,
     pub(super) profile: rsi_ai_protocol::LanguageProfile,
     pub(super) options: rsi_ai_protocol::LanguageRequestOptions,
     _credit: rsi_agent_context::ContextCredit,
@@ -129,14 +126,14 @@ impl Driver {
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
         model: &rsi_agent_session_protocol::ModelSelection,
-        selected_tools: Option<&[String]>,
+        selected_tools: Option<Vec<String>>,
     ) -> std::result::Result<PreparedRequestOptions, DriveFailure> {
         let profile = self
             .language
             .describe(&model.model)
             .map_err(|error| ai_failure(&error))?
             .into_profile();
-        let (options, credit) = admitted_options(
+        let (options, credit, catalog) = admitted_options(
             &self.context_budget,
             composition,
             model,
@@ -153,6 +150,7 @@ impl Driver {
             .validate_output_cap(options.settings())
             .map_err(|error| failed("model.settings", error.to_string()))?;
         Ok(PreparedRequestOptions {
+            catalog,
             profile,
             options,
             _credit: credit,
@@ -396,10 +394,11 @@ mod tests {
             reasoning_effort: None,
         };
         let selected = ["a".into(), "b".into(), "c".into()];
-        let prepare =
-            |budget: &ContextBudget| admitted_options(budget, &pin, &model, None, Some(&selected));
+        let prepare = |budget: &ContextBudget| {
+            admitted_options(budget, &pin, &model, None, Some(selected.to_vec()))
+        };
         let budget = ContextBudget::new(4096).unwrap();
-        let (options, credit) = prepare(&budget).unwrap();
+        let (options, credit, _) = prepare(&budget).unwrap();
         let weight = options.encoded_weight();
         assert_eq!(budget.used(), weight);
         let request = rsi_ai_protocol::LanguageRequest::new_with_options(
@@ -443,7 +442,7 @@ mod tests {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
         };
-        let (options, _) = admitted_options(&budget, &pin, &model, None, None).unwrap();
+        let (options, _, _) = admitted_options(&budget, &pin, &model, None, None).unwrap();
         let options = rsi_ai_protocol::LanguageRequest::new_with_options(
             vec![rsi_ai_protocol::Message::user_text("work").unwrap()],
             options,
@@ -454,7 +453,8 @@ mod tests {
             options.tools()[0].name(),
             rsi_agent_session_protocol::REPORT_RESULT_TOOL
         );
-        let (restricted, _) = admitted_options(&budget, &pin, &model, None, Some(&[])).unwrap();
+        let (restricted, _, _) =
+            admitted_options(&budget, &pin, &model, None, Some(vec![])).unwrap();
         let restricted = rsi_ai_protocol::LanguageRequest::new_with_options(
             vec![rsi_ai_protocol::Message::user_text("work").unwrap()],
             restricted,
@@ -474,7 +474,7 @@ mod tests {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
         };
-        let (options, credit) = admitted_options(&budget, &pin, &model, None, None).unwrap();
+        let (options, credit, _) = admitted_options(&budget, &pin, &model, None, None).unwrap();
         let weight = options.encoded_weight();
         assert_eq!(credit.bytes(), weight);
         assert_eq!(budget.used(), weight);

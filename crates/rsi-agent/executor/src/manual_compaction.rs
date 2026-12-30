@@ -152,7 +152,7 @@ impl ManualCompactor for Driver {
             .output_budgets()
             .cap(&model.model)
             .or(profile.default_output_tokens());
-        let (options, _credit) = compaction::admitted_options(
+        let (options, _credit, _) = compaction::admitted_options(
             &self.context_budget,
             lease.composition(),
             &model,
@@ -260,7 +260,7 @@ impl ManualCompactor for Driver {
             return Err(invalid("compaction prefix is beyond the current Session"));
         }
         let options = self
-            .prepare_request_options(&claim, &composition, &model, Some(&[]))
+            .prepare_request_options(&claim, &composition, &model, Some(Vec::new()))
             .map_err(drive_error)?;
         let plan = |fold: &ModelContextState| {
             fold.plan_compaction(

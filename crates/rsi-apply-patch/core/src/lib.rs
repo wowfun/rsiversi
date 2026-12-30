@@ -346,7 +346,7 @@ mod linux {
             execution
                 .prepare_process(
                     "apply_patch",
-                    || (self.helper.clone(), vec![]),
+                    async { Ok((self.helper.clone(), vec![])) },
                     vec![APPLY_PATCH_HELPER_MARKER.into()],
                 )
                 .await

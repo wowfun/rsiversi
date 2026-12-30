@@ -109,7 +109,7 @@ async fn reviewed_target_plan_is_consumed_once_by_foreground_and_jobs() {
         execution
             .prepare_process(
                 "bash",
-                || panic!("remote preparation materialized the host environment"),
+                async { panic!("remote preparation materialized the host environment") },
                 vec!["-c".into(), "exit 0".into()],
             )
             .await

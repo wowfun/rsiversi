@@ -1482,6 +1482,12 @@ impl StandardComposition {
         )?;
         #[cfg(unix)]
         self.register_native_source(&mut builder, presets, agent_addons, reserved.clone())?;
+        register(
+            &mut builder,
+            rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID,
+            UpdateMode::RestartRequired,
+            rsi_agent_program::ProgramRuntimeFactory::capture(self.paths.tmp()),
+        )?;
         register_factories(
             &mut builder,
             Arc::clone(&self.credential_store),
@@ -1545,21 +1551,13 @@ impl StandardComposition {
                 }),
             ],
         ))?;
-        builder.register_fragment(ProfileFragment::program(
+        builder.register_fragment(ProfileFragment::new(
             "rsi.standard.program",
-            [
-                rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
-                    ProfileEntry::new(
-                        "program-runtime",
-                        rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID,
-                        Value::Null,
-                    ),
-                )),
-                rsi_meta_profile::ProfileStep::Patch(rsi_meta_profile::ProfilePatch::SetEnabled {
-                    target: "program-runtime".into(),
-                    enabled: false,
-                }),
-            ],
+            [ProfileEntry::new(
+                "program-runtime",
+                rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID,
+                Value::Null,
+            )],
         ))?;
         register(
             &mut builder,
@@ -1939,12 +1937,6 @@ fn register_factories(
         rsi_node_runtime::NODE_RUNTIME_PLUGIN_ID,
         UpdateMode::RestartRequired,
         rsi_node_runtime::NodeRuntimeFactory,
-    )?;
-    register(
-        builder,
-        rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID,
-        UpdateMode::RestartRequired,
-        rsi_agent_program::ProgramRuntimeFactory,
     )?;
     register_runtime_factories(builder, shell, agent_composition)?;
     register_agent_ai_factories(builder, agent_store_factory)

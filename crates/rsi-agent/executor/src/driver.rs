@@ -427,7 +427,6 @@ impl Driver {
         let mut slot = AttemptSlot::First;
         let mut selection =
             rsi_agent_session_protocol::ModelSelection::baseline(claim.header().settings());
-        let mut selected_tools = None;
         let mut request_composition = composition.clone();
         let mut prepared_options = None;
         let mut origin = rsi_ai_protocol::LanguageCallOrigin {
@@ -501,6 +500,7 @@ impl Driver {
                     () = cancellation.cancelled() => return Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
                     result = self.refresh_composition(claim, composition, fold) => result?,
                 }
+                let selected_tools;
                 (request_composition, selection, selected_tools) = self
                     .before_step(
                         claim,
@@ -522,17 +522,18 @@ impl Driver {
                     claim,
                     &request_composition,
                     &selection,
-                    selected_tools.as_deref(),
+                    selected_tools,
                 )?);
             }
             let composition = &request_composition;
             request = ModelRequest::ToolFollowup;
+            let prepared = prepared_options
+                .as_ref()
+                .expect("a fresh request prepares options before its retry series");
             let (source_model_effect_id, attempt) = match self
                 .run_model_attempt(
                     claim,
-                    prepared_options
-                        .as_ref()
-                        .expect("a fresh request prepares options before its retry series"),
+                    prepared,
                     fold,
                     &selection,
                     &mut origin,
@@ -583,9 +584,9 @@ impl Driver {
             let tools = composition.tools();
             let mut scheduled = VecDeque::with_capacity(calls.len());
             let total_calls = calls.len();
-            let sdk_only = composition.uses_sdk_bindings();
+            let catalog = &prepared.catalog;
             for (index, call) in calls.enumerate() {
-                if sdk_only
+                if catalog.sdk_only
                     && tools.program_role(&call.name)
                         == Some(rsi_tools_protocol::ToolProgramRole::Callable)
                 {
@@ -594,10 +595,7 @@ impl Driver {
                         format!("Use tools.{} inside run_code", call.name),
                     ));
                 }
-                if selected_tools
-                    .as_ref()
-                    .is_some_and(|names| names.binary_search(&call.name).is_err())
-                {
+                if !catalog.admits(&call.name) {
                     return Err(failed(
                         "tool.not_admitted",
                         format!("Tool '{}' was not selected for this Step", call.name),
@@ -1400,10 +1398,6 @@ impl Driver {
         let combined = combine_cancellation(cancellation, stop);
         let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
             .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
-                direct_model: matches!(
-                    origin,
-                    rsi_agent_session_protocol::ToolOrigin::Model { .. }
-                ),
                 scope: rsi_spill::SpillScope::new("session", claim.session_id().as_str()),
             }))
             .map_err(fatal)?;
@@ -1470,6 +1464,14 @@ impl Driver {
             ) {
                 crate::approval::Resolution::Answer(outcome) => Some(outcome),
                 crate::approval::Resolution::Ask(reviewer) => {
+                    let reason = if program_role == rsi_tools_protocol::ToolProgramRole::Coordinator
+                    {
+                        bounded(&format!(
+                            "Includes nested tools. Background and promoted shell jobs may outlive this turn. {reason}"
+                        ))
+                    } else {
+                        reason
+                    };
                     let request = ApprovalRequest::new(
                         ApprovalSubject::new(
                             claim.session_id().as_str(),

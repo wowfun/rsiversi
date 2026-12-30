@@ -23,7 +23,7 @@ derived from one compile-time build composition manifest:
   `rsi.standard.plugin-host`, `rsi.standard.execution-access`,
   `rsi.standard.profile-leaves`, `rsi.standard.api`, and in daemon mode
   `rsi.standard.local-api`. The `rsi.standard.program` fragment supplies the
-  optional `program-runtime` leaf in both editions.
+  enabled `program-runtime` leaf with [lazy Local discovery](../../../rsi-agent/program/README.md) in both editions.
 - **`full` additional Linux fragments** include `rsi.standard.session-browser`,
   `rsi.standard.deploy-check` and `rsi.standard.ssh-targets`.
 - Both editions expose `standard`, `chat`, `ptc`, `minimal` and `creator`.

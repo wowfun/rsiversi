@@ -168,7 +168,8 @@ impl AgentCompositionPin {
         &self.binding.preset_id
     }
 
-    fn header_preset_id(&self) -> &AgentPresetId {
+    /// Session identity against which the effective preset was bound.
+    pub fn header_preset_id(&self) -> &AgentPresetId {
         self.binding
             .creation_preset
             .as_ref()
@@ -250,10 +251,18 @@ impl AgentCompositionPin {
         Arc::clone(&self.binding.tools)
     }
 
-    /// Whether this generation routes Callable Tools through its program coordinator.
-    /// Delegation and request filters may hide the coordinator without changing this mode.
-    pub fn uses_sdk_bindings(&self) -> bool {
+    /// Whether this Step routes Callable Tools through the program coordinator.
+    /// Only a Step filter or delegation may remove that requirement. An
+    /// application reservation cannot expose the underlying bindings.
+    pub fn uses_sdk_bindings(&self, selected: Option<&[String]>) -> bool {
         self.binding.sdk_bindings
+            && selected.is_none_or(|names| {
+                names
+                    .binary_search_by(|name| name.as_str().cmp("run_code"))
+                    .is_ok()
+                    || self.binding.tools.program_role("run_code")
+                        != Some(rsi_tools_protocol::ToolProgramRole::Coordinator)
+            })
     }
 
     /// Checks the immutable catalog once across all clones of this pin.
@@ -293,6 +302,7 @@ impl AgentCompositionPin {
     ) -> Self {
         if let Some(policy) = policy {
             let binding = Arc::make_mut(&mut self.binding);
+            binding.sdk_bindings &= policy.tools().contains("run_code");
             binding.unrestricted_tools = Some(Arc::clone(&binding.tools));
             binding.restrict_tools(scoped_tools::ToolScope::Only(policy.tools().clone()));
         }
@@ -543,7 +553,7 @@ impl PreparedFreshSession {
         composition: AgentCompositionPin,
         baseline: DomainBaseline,
     ) -> Result<Self> {
-        if header.agent_preset_id() != composition.preset_id() {
+        if header.agent_preset_id() != composition.header_preset_id() {
             return Err(AgentCompositionError::InvalidInput(
                 "fresh Session header and composition preset identities differ".into(),
             ));
@@ -740,7 +750,7 @@ impl AgentSessionDraft {
         composition_service: Arc<dyn AgentComposition>,
     ) -> Result<Self> {
         let composition = composition_service.pin_session(&header, None).await?;
-        if composition.preset_id() != header.agent_preset_id() {
+        if composition.header_preset_id() != header.agent_preset_id() {
             return Err(AgentCompositionError::InvalidInput(
                 "Agent composition returned a different preset identity".into(),
             ));
@@ -857,7 +867,7 @@ impl AgentSessionDraft {
                 .with_agent_preset_id(preset_id.clone())
                 .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?;
             let composition = service.pin_session(&header, None).await?;
-            if composition.preset_id() != &preset_id {
+            if composition.header_preset_id() != &preset_id {
                 return Err(AgentCompositionError::InvalidInput(
                     "Agent composition returned a different preset identity".into(),
                 ));

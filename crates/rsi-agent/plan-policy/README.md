@@ -76,7 +76,9 @@ later cancellation does not undo an already admitted commit. The broker receipt 
 that an answer was delivered; the durable domain commit is authoritative.
 Recovery does not replay human answers. ACP exposes neither handoff Tool.
 
-Plan mode denies `run_code` even if an allowlist names the coordinator.
+Plan mode removes `run_code` even if an allowlist names the coordinator.
+Its Step filter and Tool policy use the same allowlist. The model can call
+permitted tools directly, including in Agent Mode.
 
 The ACP internal preset sets `review_tools = false`; its plan command, domain,
 context and policy remain available while both human handoff Tools are absent.

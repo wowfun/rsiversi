@@ -986,10 +986,13 @@ message Turn still accepting work. The mailbox snapshot and atomic append
 remain the durable authority for pause, capacity and sequence checks.
 
 Program-origin Tool calls are children of one still-started Coordinator effect.
-Their monotonically admitted ordinals cannot be reused. Live admission looks
+Their monotonically admitted ordinals cannot be reused. The Kernel issues
+the same Session background scope as a direct shell call while that parent
+remains started. The scope never comes from arguments or serialized history. Live admission looks
 up each Local role by name in the claim's frozen catalog outside the Kernel
-state lock. In a generation with SDK bindings, a Callable Tool requires
-Program origin even if the current Step or delegation hides the coordinator.
+state lock. While the effective Step uses SDK bindings, a Callable Tool requires
+Program origin. The Kernel checks the frozen Step filter and delegation
+when enforcing that requirement.
 Recovery uses recorded provenance without consulting a replacement catalog.
 The coordinator may overlap its own nested calls. Policy capture accepts
 parallel-safe siblings of that coordinator. Only a parallel-safe Tool may

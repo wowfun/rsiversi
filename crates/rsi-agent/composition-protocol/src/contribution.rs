@@ -178,6 +178,12 @@ impl StepToolFilter {
         Ok(Self(FilterNames::Only(names.into())))
     }
 
+    /// Intersects with a contributor's already sorted allowlist. Missing
+    /// registrations are ignored, allowing one policy across preset variants.
+    pub fn intersection(names: Arc<[String]>) -> Self {
+        Self(FilterNames::Only(names))
+    }
+
     /// Hides linked Tool names without copying the whole offered catalog.
     pub const fn except(names: &'static [&'static str]) -> Self {
         Self(FilterNames::Except(names))

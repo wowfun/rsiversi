@@ -251,7 +251,7 @@ impl Fixture {
             ),
             (
                 "program",
-                Arc::new(ProgramRuntimeFactory),
+                Arc::new(ProgramRuntimeFactory::capture(&std::env::temp_dir())),
                 json!({"node":node}),
             ),
         ] {

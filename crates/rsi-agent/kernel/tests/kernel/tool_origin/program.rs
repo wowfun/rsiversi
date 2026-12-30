@@ -160,7 +160,7 @@ async fn manual_publication_cannot_start_an_sdk_binding_or_scan_the_catalog() {
             .unwrap();
         tools.visits.store(0, Ordering::Relaxed);
         if read_pin {
-            assert!(kernel.composition(&claim).unwrap().uses_sdk_bindings());
+            assert!(kernel.composition(&claim).unwrap().uses_sdk_bindings(None));
         }
         publish_model_source(&kernel, &claim, "direct", "file_read", &snapshot()).await;
         let direct = intent(
@@ -491,7 +491,11 @@ async fn nested_program_calls_bind_frozen_catalog_parent_and_ordinals_and_stay_o
         .tool_start_authorities(&claim, &EffectId::new("one").unwrap())
         .unwrap();
     assert!(outer.background.is_some() && outer.program.is_some());
-    assert!(inner.background.is_none() && inner.program.is_none());
+    assert!(std::sync::Arc::ptr_eq(
+        outer.background.as_ref().unwrap(),
+        inner.background.as_ref().unwrap()
+    ));
+    assert!(inner.program.is_none());
     let cut = outer.caller.fork_point(ForkTurnSelection::All);
     assert!(matches!(
         cut,

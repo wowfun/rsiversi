@@ -862,7 +862,7 @@ async fn scenario_6b_full_linux_partial_browser_custom_lsp_and_shared_program_mo
         &profile_path,
         format_args!(
             "\n[[steps]]\nkind = \"patch\"\ntarget = \"node-runtime\"\nconfig = {{ node = \"{escaped_node}\" }}\n\
-         \n[[steps]]\nkind = \"patch\"\ntarget = \"program-runtime\"\nconfig = {{ shared_node_runtime = true }}\n\
+         \n[[steps]]\nkind = \"patch\"\ntarget = \"program-runtime\"\nenabled = false\n\n[[steps]]\nkind = \"patch\"\ntarget = \"program-runtime\"\nconfig = {{ shared_node_runtime = true }}\n\
          \n[[steps]]\nkind = \"patch\"\ntarget = \"session-browser\"\nenabled = true\n\
          \n[[steps]]\nkind = \"plugin\"\nid = \"my-custom-lsp\"\nplugin = \"rsi.lsp\"\n\
          \n[steps.config]\nprogram = \"/bin/true\"\narguments = []\nenvironment = {{}}\nlanguages = {{ \".rs\" = \"rust\" }}\ninitialization_options = {{}}\nconfiguration = {{}}\n"

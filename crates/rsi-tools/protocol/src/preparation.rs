@@ -214,11 +214,11 @@ impl ToolPreparation {
     }
 }
 impl ToolExecution {
-    /// Prepares one process before Approval. Only local execution invokes `native`.
+    /// Prepares one process before Approval. Only local execution polls `native`.
     pub async fn prepare_process(
         &self,
         selector: &str,
-        native: impl FnOnce() -> (PathBuf, Vec<(OsString, OsString)>),
+        native: impl Future<Output = Result<(PathBuf, Vec<(OsString, OsString)>)>>,
         arguments: Vec<String>,
     ) -> Result<ToolProcess> {
         if self.cancellation.is_cancelled() {
@@ -235,7 +235,7 @@ impl ToolExecution {
         if let Some(lease) = self.execution_lease() {
             let program = if *lease.binding().location() == rsi_execution::ExecutionLocation::Local
             {
-                let (program, environment) = native();
+                let (program, environment) = native.await?;
                 lease
                     .resolve_local_program(rsi_execution::ResolvedProgram {
                         program,
@@ -255,7 +255,7 @@ impl ToolExecution {
                 plan: Plan::Target(plan),
             })
         } else {
-            let (program, mut environment) = native();
+            let (program, mut environment) = native.await?;
             let plan = self
                 .sandbox
                 .confine(request.map_program(|()| program))

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
-/// Adds the explicitly enabled foreground program coordinator to an Agent catalog.
+/// Adds the foreground program coordinator to an Agent catalog.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProgramToolsFactory;
 #[async_trait]
@@ -31,14 +31,14 @@ impl PluginFactory for ProgramToolsFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let definition = ToolDefinition::new(
             "run_code",
-            "Execute TypeScript with shell-equivalent permissions. Use top-level await tools.name(args) for the listed bindings. End with the expression to report as JSON (up to 256 KiB). Use await import() for modules. Top-level JSON bindings are local to this Agent while resident. The timeout includes nested calls and approvals.",
+            "Execute TypeScript with shell-equivalent permissions. Use top-level await tools.name(args) for the listed bindings. End with the expression to report as JSON (up to 256 KiB). Use await import() for modules. Top-level JSON bindings are local to this Agent while resident. The timeout includes nested calls and approvals. Background and promoted shell jobs can outlive this program and Turn.",
             json!({
                 "type": "object",
                 "properties": {
                     "code": {"type": "string", "maxLength": rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES},
                     "description": {"type": "string", "description": "Briefly describe what the program does."},
                     "timeout_ms": {"type": "integer", "minimum": 1, "maximum": MAXIMUM_TIMEOUT_MS, "default": DEFAULT_TIMEOUT_MS},
-                    "sandbox_permissions": {"type": "string", "enum": ["workspace-write", "danger-full-access"], "description": "A wider sandbox for this invocation. Requires approval and justification."},
+                    "sandbox_permissions": {"type": "string", "enum": ["workspace-write", "danger-full-access"], "description": "One approval and justification cover this invocation and its nested shell and workspace writes up to that access level."},
                     "justification": {"type": "string", "description": "Reason for requesting wider access, shown to the user."}
                 },
                 "required": ["code", "description"],

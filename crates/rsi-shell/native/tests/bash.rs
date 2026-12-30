@@ -185,7 +185,7 @@ async fn factories_publish_only_bash_and_preserve_foreground_and_background_beha
     assert_eq!(bash.name(), "bash");
     assert_eq!(
         bash.description(),
-        "Run an exact Bash command. Describe the intent. A direct command still running after foreground_wait_ms moves to a background job. Set hard_execution_limit_ms to terminate it, or run_in_background for immediate return. Inside run_code the wait always ends the process."
+        "Run an exact Bash command. Describe the intent. After foreground_wait_ms a running command moves to a Session job, even inside run_code. Set hard_execution_limit_ms to terminate it, or run_in_background for immediate return."
     );
     assert_eq!(
         bash.input_schema(),
@@ -333,7 +333,6 @@ fn session_extensions(owner: Option<rsi_jobs::BackgroundJobs>) -> ToolExecutionE
     let extensions = ToolExecutionExtensions::default()
         .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
             scope: rsi_spill::SpillScope::new("session", "test"),
-            direct_model: owner.is_some(),
         }))
         .unwrap();
     match owner {
@@ -343,7 +342,7 @@ fn session_extensions(owner: Option<rsi_jobs::BackgroundJobs>) -> ToolExecutionE
 }
 
 #[tokio::test]
-async fn program_shell_refuses_an_explicit_detach_and_terminates_at_the_wait_deadline() {
+async fn session_namespace_alone_cannot_authorize_detach_and_embedded_wait_is_bounded() {
     let fixture = Fixture::activate().await;
     let call = |args| {
         fixture.call_with_extensions(
@@ -359,7 +358,7 @@ async fn program_shell_refuses_an_explicit_detach_and_terminates_at_the_wait_dea
     assert!(refused.is_error);
     assert!(refused.enforcement.is_empty());
     assert!(!fixture.workspace.path().join("escaped").exists());
-    let timed_out = call(json!({"command":"exec sleep 60", "foreground_wait_ms":10, "hard_execution_limit_ms":15_000})).await.unwrap();
+    let timed_out = fixture.call(json!({"command":"exec sleep 60", "foreground_wait_ms":10, "hard_execution_limit_ms":15_000})).await.unwrap();
     assert_eq!(timed_out.value["status"], "timed_out");
     assert_eq!(fixture.jobs.active_count(), 0);
     fixture.shutdown().await;
@@ -450,5 +449,44 @@ async fn stop_while_attached_kills_the_command_without_background_notification()
     assert!(notices.recv().await.is_none());
     assert_eq!(fixture.jobs.active_count(), 0);
     assert!(fixture.jobs.roster(&resident).unwrap().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_promotion_race_leaves_no_or_one_killable_session_job() {
+    let fixture = Fixture::activate().await;
+    let id = rsi_jobs::JobScopeId::new("test", ["promote-race"]).unwrap();
+    let resident = fixture.jobs.acquire_scope(id.clone()).unwrap();
+    for delay in [0, 4, 5, 6, 25] {
+        let stop = CancellationToken::new();
+        let (tx, _notifications) = tokio::sync::mpsc::unbounded_channel();
+        let running = fixture.call_with_extensions(
+            json!({"command":"exec sleep 30", "foreground_wait_ms":5}),
+            SandboxMode::DangerFullAccess,
+            session_extensions(Some(rsi_jobs::BackgroundJobs {
+                scope: id.clone(),
+                completion: Arc::new(SessionNotices(tx)),
+            })),
+            stop.clone(),
+        );
+        let (outcome, ()) = tokio::join!(running, async {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            stop.cancel();
+        });
+        let active = fixture.jobs.active(&resident).unwrap();
+        if let [job] = &active[..] {
+            if let Ok(result) = outcome {
+                assert_eq!(result.value["job_id"], job.id);
+            }
+            fixture.jobs.kill(&resident, &job.id).await.unwrap();
+        } else {
+            assert!(active.is_empty());
+            assert!(matches!(
+                outcome,
+                Err(rsi_tools_protocol::ToolError::Cancelled)
+            ));
+        }
+        assert_eq!(fixture.jobs.active_count(), 0);
+    }
     fixture.shutdown().await;
 }

@@ -11,6 +11,7 @@ pub use node_runtime::{
 mod runtime;
 mod tool;
 use async_trait::async_trait;
+use node_runtime::LocalNode;
 use rsi_jobs::{
     JobProducerRegistration, JobRequest, JobScopeAuthority, JobSubmission, Jobs, JobsContract,
 };
@@ -22,7 +23,7 @@ use rsi_tools_protocol::{ToolExecution, ToolProcess};
 pub use runtime::ProgramRpc;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{ffi::OsString, sync::Arc};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 pub use tool::ProgramToolsFactory;
 
@@ -39,7 +40,7 @@ pub type ProgramConfiguration = NodeRuntimeConfiguration;
 /// Process-local preparation service for foreground TypeScript calls.
 #[derive(Debug)]
 pub struct ProgramRuntime {
-    configuration: Arc<ProgramConfiguration>,
+    node: LocalNode,
     jobs: Arc<dyn Jobs>,
     tasks: tokio_util::task::TaskTracker,
     cancellation: CancellationToken,
@@ -59,15 +60,13 @@ impl ProgramRuntime {
         let plan = execution
             .prepare_process(
                 "node",
-                || {
-                    (
-                        self.configuration.node.clone(),
-                        self.configuration
-                            .environment
-                            .iter()
-                            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
-                            .collect(),
-                    )
+                async {
+                    tokio::select! {
+                        biased;
+                        () = execution.cancellation.cancelled() => Err(rsi_tools_protocol::ToolError::Cancelled),
+                        () = self.cancellation.cancelled() => Err(rsi_tools_protocol::ToolError::Cancelled),
+                        result = self.node.resolve(execution, &self.tasks) => result.map_err(rsi_tools_protocol::ToolError::Execution),
+                    }
                 },
                 vec![
                     "--max-old-space-size=512".into(),
@@ -212,8 +211,15 @@ impl LocalContract for ProgramRuntimeContract {
     type Service = ProgramRuntime;
 }
 /// Registers the shared Jobs producer and runtime in a native Host generation.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ProgramRuntimeFactory;
+#[derive(Clone, Debug)]
+pub struct ProgramRuntimeFactory(Arc<rsi_node_runtime::StartupPath>);
+
+impl ProgramRuntimeFactory {
+    /// Capture the Host search path and temporary home without probing Node.
+    pub fn capture(temporary: &std::path::Path) -> Self {
+        Self(Arc::new(rsi_node_runtime::StartupPath::capture(temporary)))
+    }
+}
 #[async_trait]
 impl PluginFactory for ProgramRuntimeFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
@@ -224,7 +230,7 @@ impl PluginFactory for ProgramRuntimeFactory {
         let retained = size_of_val(&source)
             + match &source {
                 ProgramRuntimeSource::Direct(config) => config.heap_bytes(),
-                ProgramRuntimeSource::Shared { .. } => 0,
+                ProgramRuntimeSource::Auto | ProgramRuntimeSource::Shared { .. } => 0,
             };
         let mut prepared = PreparedActivation::unchanged_with_state(source, retained)
             .requiring_local::<JobsContract>()
@@ -235,14 +241,17 @@ impl PluginFactory for ProgramRuntimeFactory {
         Ok(prepared)
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let configuration = match plan.take_state::<ProgramRuntimeSource>()? {
-            ProgramRuntimeSource::Direct(configuration) => NodeRuntime::activate(configuration)
-                .await
-                .map_err(MetaError::Activation)?
-                .configuration()
-                .clone(),
+        let node = match plan.take_state::<ProgramRuntimeSource>()? {
+            ProgramRuntimeSource::Auto => LocalNode::automatic(self.0.clone()),
+            ProgramRuntimeSource::Direct(configuration) => LocalNode::Fixed(
+                NodeRuntime::activate(configuration)
+                    .await
+                    .map_err(MetaError::Activation)?
+                    .configuration()
+                    .clone(),
+            ),
             ProgramRuntimeSource::Shared { .. } => {
-                plan.local::<NodeRuntimeContract>()?.configuration().clone()
+                LocalNode::Fixed(plan.local::<NodeRuntimeContract>()?.configuration().clone())
             }
         };
         let jobs = plan.local::<JobsContract>()?;
@@ -257,7 +266,7 @@ impl PluginFactory for ProgramRuntimeFactory {
             })
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let runtime = Arc::new(ProgramRuntime {
-            configuration,
+            node,
             jobs,
             tasks,
             cancellation: CancellationToken::new(),

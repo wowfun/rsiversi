@@ -44,7 +44,7 @@ enum NodeConfigMode {
 enum ProgramConfigMode {
     Unknown,
     MissingOrInvalid,
-    DirectValid,
+    Standalone,
     Shared,
 }
 
@@ -457,8 +457,9 @@ fn classify_program_config(config: Option<&rsi_meta::ConfigValue>) -> ProgramCon
         return ProgramConfigMode::Unknown;
     };
     match rsi_agent_program::ProgramRuntimeSource::deserialize(value) {
+        Ok(rsi_agent_program::ProgramRuntimeSource::Auto) => ProgramConfigMode::Standalone,
         Ok(rsi_agent_program::ProgramRuntimeSource::Direct(cfg)) if cfg.validate().is_ok() => {
-            ProgramConfigMode::DirectValid
+            ProgramConfigMode::Standalone
         }
         Ok(rsi_agent_program::ProgramRuntimeSource::Shared {
             shared_node_runtime: true,
@@ -900,7 +901,7 @@ fn program_guidance_steps(
         steps.push("copy_writable_profile".into());
     }
     match diagnosis.program_mode {
-        ProgramConfigMode::DirectValid => {}
+        ProgramConfigMode::Standalone => {}
         ProgramConfigMode::Shared => {
             if !live.node_runtime_active {
                 if node_runtime.observed_state == ObservedState::Failed {
@@ -974,7 +975,7 @@ fn program_missing_runtime_config(
         return false;
     }
     match diagnosis.program_mode {
-        ProgramConfigMode::DirectValid => false,
+        ProgramConfigMode::Standalone => false,
         ProgramConfigMode::Shared => {
             !(live.node_runtime_active
                 || node_runtime.observed_state == ObservedState::Failed

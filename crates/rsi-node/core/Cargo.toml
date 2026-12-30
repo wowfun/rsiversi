@@ -13,6 +13,12 @@ serde.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "time"] }
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rsi-workspace-path = { path = "../../rsi-workspace/path" }
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

@@ -49,14 +49,15 @@ Execution never substitutes its program or environment after approval.
 The approval card discloses the optional one-line `description`, the resolved
 `foreground_wait_ms` and the independent `hard_execution_limit_ms`. A null
 hard limit allows the direct command to run until exit or cancellation.
-`run_in_background` starts a direct command without a foreground wait.
-A direct model call starts in the authenticated Session scope. Fast commands
+`run_in_background` starts a command without a foreground wait.
+Direct model calls and admitted Program subcalls start in the authenticated
+Session scope. Fast commands
 return only their normal Tool result. At the wait deadline a still-running
 command moves to the background roster with the same Job ID, captured output
 and single process owner. Stopping a Turn cancels an attached command.
 Only the Session owner or the hard limit can stop a promoted command after that.
-Program subcalls reject explicit background mode, remain attached to their
-Turn and terminate at the earlier of their wait and hard limit. Embedded
+Explicit background and promoted commands outlive a returning program.
+Embedded
 callers without a Session owner keep their own Jobs scope or run unscoped.
 Display labels bound and sanitize the command. The process receives it intact.
 Windows owns descendants through a Job Object and force-terminates them rather

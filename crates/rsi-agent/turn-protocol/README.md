@@ -308,8 +308,8 @@ wire decoding admits that identity once. Typed local relays trust that result; t
 client validates decoded wire pages before admitting them for presentation.
 Missing retained output is `None`, never scope reacquisition or execution.
 
-A started model Tool may receive a Session background owner from the Kernel.
-Program-origin Tools keep their enclosing execution lifetime. The background
+The Kernel supplies a Session background owner to started model Tools
+and nested Tools of a started coordinator. The background
 owner routes a settlement to the Session and immutable Header that started it.
 
 Current-Turn Jobs observation is process-local. The Executor publishes a weak

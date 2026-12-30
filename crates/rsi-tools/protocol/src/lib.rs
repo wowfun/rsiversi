@@ -1967,8 +1967,6 @@ fn execution_error(error: rsi_process::ProcessError) -> ToolError {
 /// Trusted Session namespace selected by the orchestrator, never a model argument.
 #[derive(Clone, Debug)]
 pub struct ToolExecutionSession {
-    /// A direct model call can receive Session background authority at start.
-    pub direct_model: bool,
     /// Scope fenced by the Session owner before canonical retirement.
     pub scope: rsi_spill::SpillScope,
 }

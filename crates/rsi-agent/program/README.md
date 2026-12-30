@@ -2,9 +2,12 @@
 
 The foreground `run_code` Tool runs TypeScript in a Node process with the
 calling Turn's shell-equivalent authority. Both editions use the
-[Node runtime](../../rsi-node/core/README.md). The operator supplies the
-executable and explicit environment. No Node process is started by loading
-the Tool catalog.
+[Node runtime](../../rsi-node/core/README.md). A null program runtime config selects automatic
+discovery. The program owner shares one lazy probe across Local callers,
+retains the successful selection, and retries failures after five seconds.
+Dropping an individual waiter does not cancel the shared probe. The owner
+joins it on retirement. An explicit executable or shared runtime keeps
+activation-time validation. Only Local preparation evaluates discovery.
 
 ## Execution
 
@@ -39,7 +42,9 @@ running between calls.
 It offers no security isolation. A changed execution authority or workspace,
 cancellation, worker failure, or Host restart may drop transient bindings.
 The Host never rebuilds them by rerunning earlier scripts. A completed
-subcall stays settled even if a later subcall is cancelled.
+subcall stays settled even if a later subcall is cancelled. Explicitly
+backgrounded and promoted shell jobs can outlive both the program and
+its Turn in the authenticated Session scope.
 
 ## Nested Tools
 

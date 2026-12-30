@@ -1238,13 +1238,13 @@ directly on `program-runtime`, then enable the existing leaf through preview/com
 Runtime changes require an explicit Host restart (`UpdateMode::RestartRequired`)
 and interrupt existing runs. Applications must select the same Host Profile. The
 public PTC Agent preset includes Standard and enables the existing Program
-tool group. Saving configuration never executes Node; activation verifies the
-regular executable, Node `>= 22.18.0`, and matching architecture before publishing
-the runtime contract.
+tool group. Explicit runtimes are verified on activation. The built-in
+automatic runtime resolves Node lazily as specified in
+[Program](../../rsi-agent/program/README.md).
 
 Enabling a Profile leaf prepares its evaluated saved configuration through the
-resolved factory before publication. ProgramRuntimeFactory rejects missing or
-invalid Node configuration, including for custom instance names.
+resolved factory before publication. ProgramRuntimeFactory rejects invalid explicit
+Node configuration, including for custom instance names.
 Disabled leaves may remain unconfigured until an explicit configuration edit.
 The resolved factory owns static validation for enabled and disabled leaves.
 For an explicit edit to a disabled Node or Program leaf, a factory input

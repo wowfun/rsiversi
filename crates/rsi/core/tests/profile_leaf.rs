@@ -96,7 +96,9 @@ impl Fixture {
                 "rsi.agent.program.runtime",
                 "1",
                 UpdateMode::RestartRequired,
-                Arc::new(rsi_agent_program::ProgramRuntimeFactory),
+                Arc::new(rsi_agent_program::ProgramRuntimeFactory::capture(
+                    &std::env::temp_dir(),
+                )),
             )
             .unwrap();
         Self {
@@ -276,10 +278,10 @@ async fn program_runtime_preview_validates_configuration_by_plugin_identity_not_
             "format=1\n[[steps]]\nkind='plugin'\nid='custom-node'\nplugin='rsi.agent.program.runtime'\nenabled=false\n",
         );
         let before = fs::read(&unconfigured.path).unwrap();
-        assert!(matches!(
-            unconfigured.edit("custom-node", HostLeafEdit::Enabled(true)),
-            Err(ProfileEditError::Preview(_))
-        ));
+        let preview = unconfigured
+            .edit("custom-node", HostLeafEdit::Enabled(true))
+            .unwrap();
+        assert!(preview.is_prepared());
         assert_eq!(fs::read(&unconfigured.path).unwrap(), before);
         assert!(unconfigured.observed.lock().unwrap().is_empty());
         unconfigured.runtime.shutdown().await;

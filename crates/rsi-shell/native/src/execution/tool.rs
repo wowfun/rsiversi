@@ -62,10 +62,7 @@ struct ShellArguments {
 }
 
 impl ShellArguments {
-    fn invalid_reason(
-        &self,
-        session: Option<&rsi_tools_protocol::ToolExecutionSession>,
-    ) -> Option<String> {
+    fn invalid_reason(&self) -> Option<String> {
         if self.command.is_empty()
             || self.command.len() > MAXIMUM_SHELL_COMMAND_BYTES
             || self.command.contains('\0')
@@ -90,8 +87,6 @@ impl ShellArguments {
             ))
         } else if self.run_in_background && self.foreground_wait_ms.is_some() {
             Some("background shell does not accept foreground_wait_ms".into())
-        } else if self.run_in_background && session.is_some_and(|session| !session.direct_model) {
-            Some("program shell calls must finish in the foreground".into())
         } else {
             None
         }
@@ -126,7 +121,7 @@ impl ToolExecutor for ShellTool {
             return Ok(None);
         };
         let session = execution.extension::<rsi_tools_protocol::ToolExecutionSession>();
-        if arguments.invalid_reason(session.as_deref()).is_some() {
+        if arguments.invalid_reason().is_some() {
             return Ok(None);
         }
         let (default_wait, output_bytes) = if let Some(settings) = &self.services.settings {
@@ -152,18 +147,17 @@ impl ToolExecutor for ShellTool {
         } else {
             arguments.foreground_wait_ms.unwrap_or(default_wait)
         };
-        let hard_execution_limit_ms =
-            if arguments.run_in_background || session.is_some_and(|session| session.direct_model) {
-                arguments.hard_execution_limit_ms
-            } else {
-                Some(
-                    foreground_wait_ms.min(
-                        arguments
-                            .hard_execution_limit_ms
-                            .unwrap_or(foreground_wait_ms),
-                    ),
-                )
-            };
+        let hard_execution_limit_ms = if arguments.run_in_background || session.is_some() {
+            arguments.hard_execution_limit_ms
+        } else {
+            Some(
+                foreground_wait_ms.min(
+                    arguments
+                        .hard_execution_limit_ms
+                        .unwrap_or(foreground_wait_ms),
+                ),
+            )
+        };
         let limits = rsi_tools_protocol::ProcessLimits {
             foreground_wait_ms,
             hard_execution_limit_ms,
@@ -172,11 +166,11 @@ impl ToolExecutor for ShellTool {
         execution
             .prepare_process(
                 self.services.kind.name(),
-                || {
-                    (
+                async {
+                    Ok((
                         self.services.program.clone(),
                         self.services.environment.to_vec(),
-                    )
+                    ))
                 },
                 self.services.kind.arguments(arguments.command),
             )
@@ -194,7 +188,7 @@ impl ToolExecutor for ShellTool {
             Err(result) => return Ok(*result),
         };
         let session = execution.extension::<rsi_tools_protocol::ToolExecutionSession>();
-        if let Some(reason) = arguments.invalid_reason(session.as_deref()) {
+        if let Some(reason) = arguments.invalid_reason() {
             return error_result("invalid_arguments", reason);
         }
         let background = execution.extension::<rsi_jobs::BackgroundJobs>();
@@ -206,10 +200,12 @@ impl ToolExecutor for ShellTool {
         } else {
             execution.job_scope().cloned()
         };
-        if arguments.run_in_background && scope.is_none() {
+        if (arguments.run_in_background && scope.is_none())
+            || (session.is_some() && background.is_none())
+        {
             return error_result(
                 "missing_job_scope",
-                "background shell requires live Jobs authority",
+                "shell requires a live Jobs authority for this scope",
             );
         }
         let process = execution.take_prepared_process()?;

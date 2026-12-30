@@ -148,7 +148,6 @@ impl AgentKernel {
         let turn = state.validate_claim(claim)?;
         let Some(ActiveEffect::Tool {
             started: true,
-            origin,
             source_selection,
             source_tools,
             identity,
@@ -171,9 +170,9 @@ impl AgentKernel {
                 .expect("started Tool retains its model source")
                 .model_intent_seq,
         )?;
-        let background = if for_start
-            && matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. })
-        {
+        // A started Program effect already pins a still-started Coordinator.
+        // The turn state machine forbids parent settlement until it closes.
+        let background = if for_start {
             let owner = turn.claim.as_ref().expect("validated claim has an owner");
             Some(
                 owner
@@ -1542,7 +1541,12 @@ pub(super) fn validate_tool_admission(
                 ));
             }
             if *role == rsi_tools_protocol::ToolProgramRole::Callable
-                && pin.uses_sdk_bindings()
+                && pin.uses_sdk_bindings(
+                    turn.tool_source
+                        .as_ref()
+                        .and_then(|s| s.tools())
+                        .map(AsRef::as_ref),
+                )
                 && matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. })
                 && matches!(body, SessionFactBody::ToolIntent { .. })
             {

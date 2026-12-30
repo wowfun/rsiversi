@@ -522,7 +522,6 @@ pub(super) fn tool_start_extensions(
     } = turns.tool_start_authorities(claim, effect_id)?;
     let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
         .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
-            direct_model: background.is_some(),
             scope: rsi_spill::SpillScope::new("session", claim.session_id().as_str()),
         }))
         .map_err(|error| TurnError::Invalid(error.to_string()))?

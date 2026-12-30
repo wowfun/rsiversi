@@ -100,7 +100,11 @@ async fn reviewed_process_is_consumed_once_across_execution_clones() {
     assert_eq!(context.take_prepared_process().unwrap_err(), exhausted);
 
     let process = context
-        .prepare_process("fixture", || ("/fixture".into(), Vec::new()), Vec::new())
+        .prepare_process(
+            "fixture",
+            async { Ok(("/fixture".into(), Vec::new())) },
+            Vec::new(),
+        )
         .await
         .unwrap();
     let preparation = rsi_tools_protocol::ToolPreparation::new(context, Some(process)).unwrap();

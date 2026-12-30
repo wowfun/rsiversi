@@ -7464,6 +7464,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "rsi-meta",
+ "rsi-workspace-path",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "tempfile",

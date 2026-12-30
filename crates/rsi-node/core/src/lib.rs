@@ -1,6 +1,9 @@
-//! Bounded operator-configured native Node.js executable verification and `rsi.node.runtime` contract.
+//! Bounded native Node.js executable verification and `rsi.node.runtime` contract.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
+
+mod discovery;
+pub use discovery::{DiscoveredNode, StartupPath};
 
 use async_trait::async_trait;
 use rsi_meta::{
@@ -162,6 +165,23 @@ struct NodeProbeOutput {
     arch: String,
 }
 
+fn check_executable(path: &Path, metadata: &std::fs::Metadata) -> Result<(), String> {
+    if has_batch_extension(path) {
+        return Err("Node executable must be a native binary, not a batch script".into());
+    }
+    if !metadata.is_file() {
+        return Err("Node executable is not a regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err("Node executable lacks execute permission".into());
+        }
+    }
+    Ok(())
+}
+
 async fn reap_child(child: &mut tokio::process::Child) {
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -191,23 +211,20 @@ impl NodeRuntime {
         let canonical = tokio::fs::canonicalize(&configuration.node)
             .await
             .map_err(|error| format!("Node executable is unavailable: {error}"))?;
-        if has_batch_extension(&canonical) {
-            return Err("Node executable must be a native binary, not a batch script".into());
-        }
         let metadata = tokio::fs::metadata(&canonical)
             .await
             .map_err(|error| format!("Node executable is unavailable: {error}"))?;
-        if !metadata.is_file() {
-            return Err("Node executable is not a regular file".into());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if metadata.permissions().mode() & 0o111 == 0 {
-                return Err("Node executable lacks execute permission".into());
-            }
-        }
-        let mut command = tokio::process::Command::new(&canonical);
+        check_executable(&canonical, &metadata)?;
+        configuration.node = canonical;
+        Self::probe(configuration, timeout).await
+    }
+
+    async fn probe(
+        configuration: NodeRuntimeConfiguration,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let canonical = &configuration.node;
+        let mut command = tokio::process::Command::new(canonical);
         if let Some(parent) = canonical.parent() {
             command.current_dir(parent);
         }
@@ -279,7 +296,6 @@ impl NodeRuntime {
                 probe.arch
             ));
         }
-        configuration.node = canonical;
         Ok(Self {
             configuration: Arc::new(configuration),
         })

@@ -604,7 +604,7 @@ fn reserving_the_coordinator_for_an_application_does_not_promote_sdk_bindings() 
             .with_program_role(ToolProgramRole::Callable),
     ]);
     let restricted = pin.without_preset_tools(Some(Arc::new(["run_code".to_owned()].into())));
-    assert!(restricted.uses_sdk_bindings());
+    assert!(restricted.uses_sdk_bindings(Some(&["echo".into()])));
     assert_eq!(restricted.tools().program_role("run_code"), None);
     assert_eq!(
         restricted.tools().program_role("echo"),

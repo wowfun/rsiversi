@@ -553,7 +553,14 @@ async fn prepared_instructions(
     assert!(output.contribution.inputs.is_empty());
     assert!(output.contribution.domains.is_empty());
     assert!(output.decision.is_none());
-    assert!(output.tools.is_none());
+    if output.instructions.starts_with("Plan mode is enabled.") {
+        let filter = output.tools.as_ref().unwrap();
+        assert!(filter.admits("read"));
+        assert!(!filter.admits("write"));
+        assert!(!filter.admits("run_code"));
+    } else {
+        assert!(output.tools.is_none());
+    }
     assert!(output.publications.is_empty());
     assert_eq!(
         output.instructions,

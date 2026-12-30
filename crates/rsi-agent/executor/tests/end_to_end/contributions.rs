@@ -39,7 +39,7 @@ impl rsi_agent_composition_protocol::BeforeStepContributor for ToolSubset {
 }
 
 #[tokio::test]
-async fn a_step_filter_or_delegated_role_cannot_make_sdk_bindings_direct_model_tools() {
+async fn filtered_or_delegated_steps_without_the_coordinator_call_remaining_tools_directly() {
     use rsi_agent_session_protocol::{DelegationPolicy, DelegationRole};
     use rsi_tools_protocol::ToolProgramRole;
 
@@ -113,19 +113,14 @@ async fn a_step_filter_or_delegated_role_cannot_make_sdk_bindings_direct_model_t
         let (_, outcome) = stack
             .submit_and_wait_with_header("execute", None, header)
             .await;
-        let exposed = provider.requests.lock().unwrap()[0].tools().len();
-        assert_eq!(
-            (exposed, calls.load(Ordering::Acquire)),
-            if ptc { (0, 0) } else { (1, 1) }
-        );
-        if ptc {
-            assert!(
-                matches!(&outcome, TurnOutcome::Failed { code, .. } if code == "UNKNOWN_TOOL"),
-                "{outcome:?}"
-            );
-        } else {
-            assert_eq!(outcome, TurnOutcome::Completed);
+        {
+            let requests = provider.requests.lock().unwrap();
+            let exposed = requests[0].tools();
+            assert_eq!(exposed.len(), 1);
+            assert_eq!(exposed[0].name(), "echo");
         }
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(outcome, TurnOutcome::Completed);
         drop((callable, coordinator));
         if let Some(callbacks) = callbacks {
             assert!(callbacks.dispose().await.is_clean());
