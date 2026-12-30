@@ -200,20 +200,27 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   function label(i:number) {
     const entry = records[i]!;
     const stamp = entry.timestampMs;
-    sharedClockFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
-    return [t("trajectory.record", {number:i + 1}), entry.role === "tool" ? entry.toolName : roleLabel(entry),
-      stamp !== undefined ? sharedClockFormat.format(stamp) : ""].filter(Boolean).join(" · ");
+    const labels = [t("trajectory.record", {number:i + 1}), entry.role === "tool" ? entry.toolName : roleLabel(entry)];
+    if (stamp !== undefined) {
+      sharedClockFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+      labels.push(sharedClockFormat.format(stamp));
+    }
+    return labels.filter(Boolean).join(" · ");
   }
   function announce() {
     const index = Math.max(0, selected);
     canvas.setAttribute("aria-valuenow", String(index + 1));
     canvas.setAttribute("aria-valuetext", label(index));
   }
+  const visible = (x:number) => x >= start && x < start + span;
+  function followSelection() {
+    const x = offset(selected);
+    if (!visible(x)) start = Math.max(0,Math.min(1-span,x-span/2));
+  }
   function select(i:number, focus=false) {
     if (!records.length) return;
     selected = Math.max(0,Math.min(records.length-1, i));
-    const x = offset(selected);
-    if (x < start || x >= start + span) start = Math.max(0,Math.min(1-span,x-span/2));
+    followSelection();
     announce();
     paint();
     reveal({entry:records[selected]!,inherited:selected<inherited}, focus);
@@ -224,9 +231,12 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     reset.hidden = span === 1;
     schedulePaint();
   }
-  function zoom(factor:number, anchor=.5) {
+  function zoom(factor:number, anchor?:number) {
     const next = Math.max(1 / records.length, span * factor);
-    viewport(start + anchor * (span - next),next);
+    const left = anchor === undefined && selected >= 0
+      ? offset(selected) - next/2
+      : start + (anchor ?? .5) * (span - next);
+    viewport(left,next);
   }
   const point = (e:MouseEvent) => Math.max(0,Math.min(1,e.offsetX / width));
   function resetRange() {
@@ -300,6 +310,7 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     element,
     update(parent:readonly Entry[], local:readonly Entry[], parentRows:Map<Entry,Row>, localRows:Map<Entry,Row>, duration:boolean) {
       const current = records[selected];
+      const follow = current && !drag && visible(offset(selected));
       if (current) {
         const inParent = selected < inherited;
         const lane = inParent ? parent : local;
@@ -311,16 +322,14 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
       inherited = parent.length;
       hovered = -1;
       canvas.removeAttribute("title");
-      offsets = undefined;
       if (element.hidden !== !records.length) element.hidden = !records.length;
       if (records.length < 2) {
         start = 0;
         span = 1;
         reset.hidden = true;
       }
-      if (!records.length) return;
-      if (duration) {
-        offsets = new Float64Array(records.length + 1);
+      if (duration && records.length > 1) {
+        if (offsets?.length !== records.length + 1) offsets = new Float64Array(records.length + 1);
         let total = 0;
         for (let i = 0; i < records.length; i++) {
           // Retain a selectable tick for records sharing a clock value.
@@ -328,7 +337,9 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
           offsets[i + 1] = total;
         }
         for (let i = 1; i <= records.length; i++) offsets[i] = offsets[i]! / total;
-      }
+      } else offsets = undefined;
+      if (!records.length) return;
+      if (follow && selected >= 0) followSelection();
       canvas.setAttribute("aria-valuemax",String(records.length));
       announce();
       schedulePaint();

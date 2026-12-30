@@ -1434,7 +1434,11 @@ trigger as Chat. Keep the same credential masks as Chat. Inspect in Trajectory
 selects the same message, opens it and moves keyboard focus to its row.
 The timeline separates input, model and tool activity. A click or the arrow
 keys select a recorded row. Drag to select a range and use the wheel or
-keyboard plus and minus to zoom. Pan a zoomed range with the secondary
+keyboard plus and minus to zoom. The wheel anchors at the pointer. Keyboard
+zoom keeps the selected marker in view. When a scale change or a history
+update moves a visible marker outside the plot, follow it without resetting
+the zoom. Preserve a range intentionally panned away from the selection.
+Pan a zoomed range with the secondary
 mouse button or Shift-drag. A pan never selects a record. A brush or pan
 belongs to its initiating pointer. Cancelling capture discards the brush.
 The reset control sits beside the plot so the rightmost records remain

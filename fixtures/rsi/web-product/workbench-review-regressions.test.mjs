@@ -26453,7 +26453,20 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await timeline.press('End');
     await call.waitFor();
     assert.equal(await timeline.getAttribute('aria-valuenow'), '244');
+    // Only the selected-record marker reaches the top of the canvas.
+    const markerVisible = () => timeline.evaluate(async canvas => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const pixels = canvas.getContext("2d").getImageData(0,0,canvas.width,1).data;
+      return pixels.some((value,i) => i % 4 === 3 && value !== 0);
+    });
+    await timeline.press("=");
+    await timeline.press("=");
+    assert(await markerVisible(), "keyboard zoom keeps the last record visible");
     await action("duration").click();
+    assert(await markerVisible(), "duration moves the marker without losing it from view");
+    assert(await page.locator(".rsi-timeline button").isVisible(), "scale changes preserve zoom");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-marker-"+locale+".png")});
+    await timeline.press("0");
     assert.match(await call.locator(".rsi-record-time").innerText(), /127/);
     assert.equal(await timeline.getAttribute("aria-valuenow"), "244", "same selection after changing scale");
     for (const [include, total] of [[true, "245"], [false, "244"]]) {
