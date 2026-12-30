@@ -3,22 +3,45 @@ import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { localeStore, presetName, t } from "../kernel/i18n.ts";
 import type { ReadableStore } from "../kernel/store.ts";
 import { sameCommandRevision, type SessionPreset, type WorkbenchController } from "../models/session-store.ts";
-import { isPreviewPreset, requiresCodingTools, type AgentPresetRow } from "../models/setup-store.ts";
+import { visibleModes, type AgentPresetRow } from "../models/setup-store.ts";
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 
 export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<SessionPreset | null>) {
   const doc = host.ownerDocument;
   const name = doc.createElement("span");
-  host.className = "rsi-fixed-preset";
-  host.setAttribute("role", "note");
-  host.append(icon(doc, "presets"), name);
+  const badge = doc.createElement("button");
+  badge.className = "rsi-btn-ghost rsi-fixed-preset";
+  badge.type = "button";
+  badge.append(icon(doc, "presets"), name);
+  const tip = doc.createElement("span");
+  tip.className = "rsi-mode-tip";
+  tip.setAttribute("role","tooltip");
+  tip.popover = "manual";
+  function show() {
+    if (tip.matches(":popover-open")) return;
+    const bounds = badge.getBoundingClientRect();
+    tip.style.top = bounds.bottom + 4 + "px";
+    tip.style.left = Math.max(8, Math.min(bounds.left, doc.documentElement.clientWidth - 208)) + "px";
+    tip.showPopover();
+  }
+  badge.onfocus = badge.onclick = show;
+  badge.onblur = () => tip.hidePopover();
+  badge.onpointerenter = event => { if (event.pointerType === "mouse") show(); };
+  badge.onpointerleave = event => { if (event.pointerType === "mouse") tip.hidePopover(); };
+  badge.onkeydown = event => {
+    if (event.key === "Escape" && tip.matches(":popover-open")) {
+      event.stopPropagation();
+      tip.hidePopover();
+    }
+  };
+  host.append(badge, tip);
   function update() {
     const current = preset.getSnapshot();
     const id = current?.revision ? null : current?.preset_id;
     host.hidden = !id;
-    name.textContent = id ? presetName(id) : "";
-    host.title = name.textContent;
-    host.setAttribute("aria-label", t("preset.choose"));
+    if (!id) tip.hidePopover();
+    name.textContent = tip.textContent = id ? presetName(id) : "";
+    badge.setAttribute("aria-label", t("preset.choose") + " · " + name.textContent);
   }
   update();
   const unsubscribe = preset.subscribe(update);
@@ -55,9 +78,12 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   let visible = false;
   let projected: {target:string; view:SessionPreset} | undefined;
   let tip: HTMLElement | undefined;
-  let tipRead: ReturnType<typeof controller.setup.readAgentPresets> | undefined;
+  const {setup, preferences} = controller;
+  let chat = preferences.store.getSnapshot().chat_enabled;
+  let options: AgentPresetRow[] = [];
+  let unavailable = false;
   let dismissed = false;
-  const yielded = new Set<string>();
+  const yielded = new WeakSet<object>();
   const tipKey = "rsi.composer.preset.dismissed";
   const outlet = owner?.mountOutlet(element, {visible:false, fallback() {
     bind(true);
@@ -65,13 +91,31 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   }});
   if (!outlet) element.append(picker);
 
+  function refreshOptions() {
+    const roster = setup.presetRoster.getSnapshot();
+    options = roster ? visibleModes(roster, chat) : [];
+    unavailable = false;
+    if (visible || binding) label();
+  }
+  const stopCatalog = setup.presetRoster.subscribe(refreshOptions);
+  const stopLocale = localeStore.subscribe(refreshOptions);
+  const stopPreferences = preferences.store.subscribe(() => {
+    const enabled = preferences.store.getSnapshot().chat_enabled;
+    if (chat === enabled) return;
+    chat = enabled;
+    refreshOptions();
+  });
+  refreshOptions();
+
   function label() {
     const {activeSessionId, draft} = controller.store.getSnapshot();
-    button.hidden = activeSessionId ? !binding?.view?.revision : !draft.preset && !controller.setup.store.getSnapshot().allowed;
     const selected = binding?.view;
-    title.textContent = selected ? binding?.name ?? presetName(selected.preset_id)
-      : draft.preset?.source === "system" ? presetName(draft.preset.id)
-      : draft.preset?.name ?? draft.preset?.id ?? t("preset.default");
+    const roster = setup.presetRoster.getSnapshot();
+    const current = selected?.preset_id ?? draft.preset?.id ?? roster?.default;
+    button.hidden = !setup.store.getSnapshot().allowed || (!!activeSessionId && !selected?.revision)
+      || (visible && !roster && !unavailable) || (options.length === 1 && options[0]!.id === current);
+    title.textContent = binding?.name ?? options.find(row => row.id === current)?.name
+      ?? draft.preset?.name ?? (current ? presetName(current) : t("preset.default"));
     button.title = title.textContent;
     button.setAttribute("aria-label", t("preset.choose") + " · " + title.textContent);
     menu.setAttribute("aria-label", t("preset.choose"));
@@ -95,25 +139,22 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     if (dismissed) return;
     if (permanent) {
       dismissed = true;
-      yielded.clear();
       editor.removeEventListener("input", yieldTip);
       try { globalThis.localStorage?.setItem(tipKey,"1"); } catch { /* This window still remembers. */ }
-    } else if (projected) yielded.add(projected.target);
+    } else if (projected) yielded.add(controller.store.getSnapshot().draft);
     tip?.remove();
     tip = undefined;
   }
 
-  async function offerTip(target:string, signal:AbortSignal) {
-    if (dismissed || yielded.has(target) || editor.value) return;
+  async function offerTip(signal:AbortSignal) {
+    const {draft} = controller.store.getSnapshot();
+    if (dismissed || yielded.has(draft) || editor.value) return;
     try { dismissed = globalThis.localStorage?.getItem(tipKey) === "1"; } catch { /* Use memory. */ }
     if (dismissed) return;
     editor.addEventListener("input", yieldTip, {once:true,signal});
-    tipRead = controller.setup.readAgentPresets(signal);
-    const roster = await tipRead.catch(() => null); // Only the menu reports catalog errors.
-    if (signal.aborted) return;
-    tipRead = undefined;
-    if (!roster || dismissed || yielded.has(target) || editor.value ||
-        !["standard","chat"].every(id => roster.presets.some(row => row.id === id && !row.broken))) return;
+    await setup.readAgentPresets().catch(() => {}); // Only the menu reports catalog errors.
+    if (signal.aborted || dismissed || yielded.has(draft) || editor.value ||
+        !["ptc","chat"].every(id => options.some(row => row.id === id && !row.broken))) return;
     const notice = doc.createElement("div");
     notice.className = "rsi-preset-notice";
     notice.setAttribute("role","note");
@@ -159,7 +200,6 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       if (composer.contains(doc.activeElement)) editor.focus();
       tip?.remove();
       tip = undefined;
-      tipRead = undefined;
       composer.hidden = true;
       if (outlet) picker.remove(); else element.append(picker);
       bind(false);
@@ -175,7 +215,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       binding = {...queued,read};
       composer.append(picker);
       composer.hidden = false;
-      void offerTip(queued.target,read.signal);
+      void offerTip(read.signal);
       button.disabled = false;
       label();
     } else bind(visible && picker.parentElement === element);
@@ -199,7 +239,13 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
         }, error => { if (!read.signal.aborted) report(error); }).finally(() => { current.pending = undefined; });
       }
     }
-    if (active) label();
+    if (active) {
+      if (setup.store.getSnapshot().allowed && !setup.presetRoster.getSnapshot() && !unavailable &&
+          controller.store.getSnapshot().connected) {
+        void setup.readAgentPresets().catch(() => { unavailable = true; label(); });
+      }
+      label();
+    }
   }
 
   async function setBoundPreset(current: Binding, row: AgentPresetRow) {
@@ -207,6 +253,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     button.disabled = true;
     try {
       const revision = await (current.pending = controller.selectSessionPreset(current.target, row.id, current.view.revision));
+      if (row.source === "system" && row.id === "chat") preferences.rememberChat();
       if (current !== binding) return;
       current.view = {preset_id:row.id, revision};
       if (projected?.target === current.target) projected.view = current.view;
@@ -291,25 +338,13 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     status.textContent = t("preset.loading");
     menu.append(status);
     try {
-      const { presets, default: current } = await (tipRead ?? controller.setup.readAgentPresets(request.signal));
+      const {default: current} = await setup.readAgentPresets();
       if (request.signal.aborted) return;
       let selected: HTMLButtonElement | undefined;
-      const coding = controller.preferences.store.getSnapshot().coding_tools !== false;
-      for (const row of presets) {
-        if (!coding && requiresCodingTools(row)) continue;
+      for (const row of options) {
         if (followDefault && row.id === current) followDefault.append(" · " + (row.name ?? row.id));
         const item = choice(row);
-        if (isPreviewPreset(row)) {
-          const group = doc.createElement("div");
-          group.setAttribute("role", "group");
-          group.setAttribute("aria-label", t("preset.previewGroup"));
-          const heading = doc.createElement("small");
-          heading.textContent = t("preset.previewGroup");
-          group.append(heading, item);
-          menu.append(group);
-        } else {
-          menu.append(item);
-        }
+        menu.append(item);
         if (row.id === selectedId && !item.disabled) selected = item;
       }
       status.remove();
@@ -321,5 +356,12 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     }
   });
 
-  return {element, composer, project, sync, captureBlankSelection, dispose() { projected = undefined; sync(false); outlet?.dispose(); }};
+  return {element, composer, project, sync, captureBlankSelection, dispose() {
+    stopCatalog();
+    stopPreferences();
+    stopLocale();
+    projected = undefined;
+    sync(false);
+    outlet?.dispose();
+  }};
 }

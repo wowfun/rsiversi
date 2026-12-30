@@ -17,7 +17,7 @@ interface PageNavigation {
 }
 
 export function createActionCards(panes: HTMLElement, controller: WorkbenchController,
-    copyCode: CopyText, navigation:PageNavigation, inspect: () => void, appendDraft: (text:string) => void) {
+    copyCode: CopyText, navigation:PageNavigation, inspect: () => void, startAuthoringDraft: (text:string) => void) {
   const doc = panes.ownerDocument;
   const mounted = new Map<HTMLElement, {card:ActionCard; draw:() => void; locale:string}>();
   let selection: ReturnType<typeof select> | undefined;
@@ -293,7 +293,7 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
           const primary = button("create-page", create, () => {
             const slot = placement;
             if (slot === "custom") {
-              appendDraft(t("card.request", {title:card.title, location:custom.trim(), description:card.brief}));
+              startAuthoringDraft(t("card.request", {title:card.title, location:custom.trim(), description:card.brief}));
               return;
             }
             void run(async () => {

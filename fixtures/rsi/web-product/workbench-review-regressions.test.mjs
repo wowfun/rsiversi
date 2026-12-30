@@ -2686,7 +2686,7 @@ const wsB = "2".repeat(64);
 const shaV1 = "a".repeat(64);
 
 const rpcLog = [];
-const sessionPresets = new Map([["sess_a",{preset_id:"standard", revision:{kind:"durable",control_seq:5}}]]);
+const sessionPresets = new Map([["sess_a",{preset_id:"ptc", revision:{kind:"durable",control_seq:5}}]]);
 const streams = new Map();
 const lastScheduleDelivery = {message_id:"scheduled-2",target_session_id:"sess_b",lifetime_round:2,
   occurrence_ms:1750320000000,delivered_ms:1750320000000,available_ms:1750320060000};
@@ -2710,7 +2710,7 @@ const settings = {
   "rsi.client": {scope_id:"c".repeat(32), revision:0,
   value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}},
   "rsi.auxiliary-models": {scope_id:"b".repeat(32), revision:0, value:{generate_titles:true}, overridden:[]},
-  "rsi.agent-presets": {scope_id:"a".repeat(32), revision:1, value:{default:"standard"}},
+  "rsi.agent-presets": {scope_id:"a".repeat(32), revision:1, value:{default:"ptc"}},
   "rsi.agent": {scope_id:"f".repeat(32), revision:3, value:{
     sandbox:"workspace-write",
     default_model:{deployment:"deepseek-prod", model:"deepseek-reasoner"},
@@ -2868,7 +2868,7 @@ const mockMux = {
     if (path.includes("/browser-pairing/invite/")) throw new Error("Lost invitation reply");
     if (path.endsWith("/session/chat-import-limits/1/read")) return window.__E2E__.limits?.promise ?? null;
     if (path.endsWith("/session/preset-view/1/read")) {
-      return {target:req.target, body:sessionPresets.get(req.target) ?? {preset_id:"standard", revision:null}};
+      return {target:req.target, body:sessionPresets.get(req.target) ?? {preset_id:"ptc", revision:null}};
     }
     if (path.endsWith("/session/select-published-preset/1/mutation")) {
       const view = {preset_id:req.input.preset_id, revision:{kind:"durable",control_seq:req.input.control_seq+1}};
@@ -3169,14 +3169,25 @@ const mockMux = {
     if (path.includes("configuration/status/1")) {
       return { allowed: !window.__E2E__.providerAccessDenied };
     }
+    if (path.includes("agent-presets/set-legacy/1")) {
+      const previous = settings["rsi.agent-presets"];
+      if (req.version.revision !== previous.revision || req.version.scope_id !== previous.scope_id)
+        throw new MuxCallError("domain", "conflict", {code:"conflict"});
+      previous.value.legacy_enabled = req.enabled;
+      return {scope_id:previous.scope_id,revision:++previous.revision};
+    }
     if (path.includes("agent-presets/list/3")) {
       if (window.__E2E__.presetRoster) await window.__E2E__.presetRoster.promise;
       const {scope_id, revision, value} = settings["rsi.agent-presets"];
-      return {default:value.default, version:{scope_id, revision},presets:[
-        {id:"standard",name:"Standard",description:null,source:"system",broken:null},
-        ...window.__E2E__.extraPresets ?? [],
+      return {default:value.default, legacy_enabled:!!value.legacy_enabled, version:{scope_id, revision},presets:[
+        {id:"ptc",name:"Agent Mode",description:null,source:"system",visibility:"offered"},
+        {id:"chat",name:"Chat",description:null,source:"system",visibility:"offered"},
+        {id:"standard",name:"Legacy",description:null,source:"system",visibility:"legacy"},
+        {id:"minimal",name:"Minimal",description:null,source:"system",visibility:"hidden"},
+        ...window.__E2E__.builtinOnly ? [] : [
         {id:"notes",name:"Notebook",description:window.__E2E__.notesDescription ?? "For taking notes",source:"user",broken:null},
-        {id:"broken",name:null,description:null,source:"user",broken:"Invalid preset source"},
+        {id:"broken",name:null,description:null,source:"user",broken:"Invalid preset source",visibility:"offered"},
+        ],
       ]};
     }
     if (path.includes("agent-presets/document/2")) {
@@ -3857,6 +3868,7 @@ Object.assign(window.__E2E__, {
     await checkShortcutLoading(context, serverOrigin, locale);
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkImportSelection(context, serverOrigin);
+    await checkSessionModes(context, serverOrigin, locale);
     await checkSessionPreset(context, serverOrigin, locale);
     await checkDefaultPresetSync(context, serverOrigin);
     await checkPresetGuideLoading(context, serverOrigin, locale);
@@ -4540,7 +4552,7 @@ Object.assign(window.__E2E__, {
       const choices = touchPage.locator('.rsi-blank-choices button:is(.rsi-workspace-chip, .rsi-preset-trigger)');
       assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(b => getComputedStyle(b).fontSize)), ['13px','13px']);
       assert.deepEqual(await choices.locator('span').allTextContents(), locale === 'en'
-        ? ['Default workspace', 'Default preset'] : ['默认工作区', '默认预设']);
+        ? ['Default workspace', 'Agent Mode'] : ['默认工作区', '智能体模式']);
       assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(button => {
         const label = button.querySelector('span');
         const {x,y,width,height} = button.getBoundingClientRect();
@@ -7544,7 +7556,7 @@ Object.assign(window.__E2E__, {
     },originals);
     const preset = page.locator('[data-action="choose-agent-preset"]');
     const presetReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/agent-presets/list/')).length);
-    assert.equal(await presetReads(), 0);
+    assert.equal(await presetReads(), 1);
     await preset.focus();
     await preset.press('Enter');
     const notesPreset = page.getByRole('button', {name:'Notebook',exact:true});
@@ -7565,7 +7577,7 @@ Object.assign(window.__E2E__, {
     await findWorkspace.press('Enter');
     assert.equal(await blankWorkspace.getAttribute('value'), wsB);
     assert(await blankWorkspace.evaluate(el => el === document.activeElement));
-    assert.equal(await preset.textContent(), locale === 'en' ? 'Default preset' : '默认预设');
+    assert.equal(await preset.textContent(), locale === 'en' ? 'Agent Mode' : '智能体模式');
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId), null);
     assert.equal(await prompt.evaluate(field => field.value), '');
     await prompt.fill('Draft in workspace B');
@@ -7576,7 +7588,7 @@ Object.assign(window.__E2E__, {
     assert.equal(await notesPreset.getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('Escape');
     assert(await preset.evaluate(el => el === document.activeElement));
-    assert.equal(await presetReads(), 2);
+    assert.equal(await presetReads(), 1, "the picker shares its visible roster");
     assert.equal(await prompt.evaluate(field => field.value), 'Draft in workspace A');
     await selectBlankWorkspace(page, wsB);
     assert.equal(await prompt.evaluate(field => field.value), 'Draft in workspace B');
@@ -8010,7 +8022,7 @@ async function checkContributedViews(context, origin, locale) {
     assert(await more.isVisible());
     await more.click();
     await page.locator('.rsi-view-choices [data-action="draft-plugin"]').click();
-    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.preset.id), "creator");
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.preset.id), "ptc");
     assert((await prompt.evaluate(field => field.value)).includes(locale === 'en' ? "conversation view" : "对话视图"));
     assert(await page.evaluate(() => !window.__titleContext.isActionValid()));
   } finally {
@@ -12422,10 +12434,6 @@ async function checkGeneralChoices(context, origin, locale) {
     await chooseConversationAction(page,'[data-action="toggle-web-browser"]');
     await page.evaluate(async () => {
       const f = window.__E2E__;
-      f.extraPresets = [
-        {id:"minimal",name:"Minimal",description:null,source:"system",broken:null},
-        {id:"ptc",name:"My PTC",description:null,source:"configured",broken:null},
-      ];
       const catalog = await f.controller.setup.readAgentPresets();
       await f.controller.setup.setDefaultPreset("minimal",catalog.version);
     });
@@ -12441,7 +12449,9 @@ async function checkGeneralChoices(context, origin, locale) {
     await capture("chat-choices");
     await page.locator('[data-settings-tab="agent-presets"]').click();
     const presets = page.locator(".rsi-preset-roster");
-    await presets.locator('input[value="standard"]:checked').waitFor();
+    await presets.locator('input[value="ptc"]').waitFor();
+    assert.equal(await presets.locator('input:checked').count(),0);
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.setup.presetRoster.getSnapshot().default), "minimal");
     assert.equal(await presets.locator('input[value="minimal"]').count(),0);
     assert.equal(await presets.locator('input[value="ptc"]').count(),1);
     await close();
@@ -18027,7 +18037,8 @@ async function checkQueuedPreset(context, origin, locale) {
       const f = window.__E2E__;
       localStorage.removeItem("rsi.composer.preset.dismissed");
       f.presetRoster = Promise.withResolvers();
-      f.extraPresets = [{id:"chat",name:"Chat",description:null,source:"system",broken:null}];
+      await f.controller.preferences.setChatEnabled(true);
+      f.controller.setup.forgetPresets();
       f.controller.selectWorkspace(f.wsA,"blank");
       f.controller.mux.queueFirst = true;
       await f.controller.submitPrompt("Hold for review");
@@ -18044,12 +18055,12 @@ async function checkQueuedPreset(context, origin, locale) {
     const menu = page.locator(".rsi-preset-menu:popover-open");
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes("/agent-presets/list/")).length);
     const initial = await reads();
-    await emit(5,0,"standard");
+    await emit(5,0,"ptc");
     await button.click();
     await menu.locator('[role="status"]').waitFor();
     await page.evaluate(() => window.__E2E__.presetRoster.resolve());
     const stale = await menu.locator('[data-preset="notes"]').elementHandle();
-    assert.equal(await reads(),initial+1,"opening during the tip read shares the roster");
+    assert.equal(await reads(), initial, "the queued tip and menu share the pending empty-view roster");
     assert(await tip.isHidden());
     const checkChoices = async () => assert(await menu.evaluate(el => [...el.querySelectorAll("button")].every(item => {
       const r = item.getBoundingClientRect();
@@ -18057,7 +18068,7 @@ async function checkQueuedPreset(context, origin, locale) {
     })), "the menu has room for the four choices beside the composer");
     await checkChoices();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"queued-menu-"+locale+".png")});
-    await emit(5,0,"standard");
+    await emit(5,0,"ptc");
     assert(await menu.isVisible());
     await emit(6,0,"chat");
     await stale.evaluate(el => el.click());
@@ -18087,11 +18098,11 @@ async function checkQueuedPreset(context, origin, locale) {
     await editor.fill("Keep my draft");
     await tip.waitFor({state:"hidden"});
     assert.equal(await page.evaluate(() => localStorage.getItem("rsi.composer.preset.dismissed")),null);
-    await emit(7,0,"standard");
+    await emit(7,0,"ptc");
     await button.click();
     await menu.locator('[data-preset="chat"]').waitFor();
     await checkChoices();
-    assert.equal(await reads(),initial+2,"reopening reads the current roster");
+    assert.equal(await reads(),initial,"reopening does not refetch an unchanged catalog");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"queued-menu-phone-"+locale+".png")});
     await menu.locator('[data-preset="chat"]').click();
     await page.waitForFunction(() => localStorage.getItem("rsi.composer.preset.dismissed") === "1");
@@ -18124,7 +18135,7 @@ async function checkPresetGuideLoading(context, origin, locale) {
     await openWorkbench(page, origin);
     await openSidebarSettings(page);
     await page.locator('[data-settings-tab="agent-presets"]').click();
-    const trigger = page.locator("#rsi-preset-details-standard");
+    const trigger = page.locator("#rsi-preset-details-ptc");
     const guide = page.locator(".rsi-preset-guide[open]");
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
       c.path.endsWith("/agent-presets/document/2/read")).length);
@@ -18142,7 +18153,7 @@ async function checkPresetGuideLoading(context, origin, locale) {
     await guide.waitFor({state:"detached"});
     assert(await trigger.evaluate(el => el === document.activeElement));
     assert.equal(await reads(), 0);
-    const view = page.locator("#rsi-preset-view-standard");
+    const view = page.locator("#rsi-preset-view-ptc");
     await view.press("Enter");
     await page.locator('.rsi-settings-panel [role="status"]').filter({hasText:
       locale === "en" ? /reload/ : /重新加载/}).waitFor();
@@ -18171,7 +18182,7 @@ async function checkDefaultPresetSync(context, origin) {
     await page.waitForFunction(() => document.querySelector('.rsi-preset-trigger')?.textContent === 'Notebook');
     assert.deepEqual(await calls(), [{target:'sess_a',input:{preset_id:'notes',control_seq:5}}]);
     await page.evaluate(() => { window.__E2E__.defaultWrite = Promise.withResolvers(); });
-    await roster.locator('input[value=standard]').check();
+    await roster.locator('input[value=ptc]').check();
     await page.evaluate(async () => {
       const env = window.__E2E__;
       await env.controller.selectSession('usage-fixture');
@@ -18180,6 +18191,80 @@ async function checkDefaultPresetSync(context, origin) {
     await roster.locator('input[value=notes]:enabled').waitFor();
     assert.deepEqual(await calls(), [{target:'sess_a',input:{preset_id:'notes',control_seq:5}}],
       'a pending default change must not follow a different Session');
+  } finally { await page.close(); }
+}
+
+async function checkSessionModes(context, origin, locale) {
+  const page = await context.newPage();
+  await page.setViewportSize({width:1366,height:840});
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const capture = name => process.env.RSI_WEB_REPORT && page.screenshot({
+    path:join(process.env.RSI_WEB_REPORT,name+"-"+locale+".png"),
+  });
+  try {
+    await openWorkbench(page, origin);
+    await page.evaluate(async () => {
+      const f = window.__E2E__;
+      f.builtinOnly = true;
+      await f.controller.setup.readAgentPresets(true);
+      f.controller.selectWorkspace(f.wsA, "blank");
+    });
+    const hero = page.locator(".rsi-preset-trigger");
+    assert(await hero.isHidden());
+    await openSidebarSettings(page);
+    await page.locator('[data-settings-tab="agent-presets"]').click();
+    const trigger = page.locator(".rsi-mode-heading button");
+    const panel = page.locator(".rsi-mode-advanced");
+    const chat = panel.getByRole("switch",{name:/Chat mode|聊天模式/});
+    const legacy = panel.getByRole("switch",{name:/legacy mode|传统模式/});
+    const roster = page.locator(".rsi-preset-roster");
+    await roster.locator("input[value=ptc]:checked").waitFor({state:"attached"});
+    assert.equal(await roster.getByRole("radio").count(), 1);
+    await trigger.press("Enter");
+    await panel.waitFor();
+    assert(!await legacy.isChecked());
+    assert(!await chat.isChecked());
+    await capture("advanced");
+    await legacy.check();
+    await roster.locator("input[value=standard]").waitFor({state:"attached"});
+    assert(!await roster.locator("input[value=minimal]").count());
+    await chat.check();
+    await roster.locator("input[value=chat]").waitFor({state:"attached"});
+    assert.deepEqual(await roster.locator('ul[data-source=system] li').evaluateAll(cards =>
+      cards.map(card => card.offsetWidth === card.parentElement.clientWidth)),[true,true,true]);
+    await page.keyboard.press("Escape");
+    assert(await trigger.evaluate(el => document.activeElement === el));
+    await capture("all-modes");
+    await roster.locator("input[value=chat]").check();
+    await page.waitForFunction(() => window.__E2E__.controller.setup.presetRoster.getSnapshot().default==="chat");
+    await page.setViewportSize({width:390,height:844});
+    await trigger.click();
+    await panel.waitFor();
+    assert(await chat.isChecked());
+    assert(await chat.isDisabled());
+    await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(false));
+    assert(await legacy.isDisabled());
+    await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(true));
+    assert(await legacy.isEnabled());
+    await capture("chat-default");
+    assert(await panel.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.left>=0 && rect.top>=0 && rect.right<=innerWidth && rect.bottom<=innerHeight;
+    }));
+    await legacy.uncheck();
+    await roster.locator("input[value=standard]").waitFor({state:"detached"});
+    await page.keyboard.press("Escape");
+    await page.locator('[data-action=close-settings]').click();
+    await page.setViewportSize({width:1366,height:840});
+    assert.equal(await hero.textContent(),locale === "en" ? "Chat mode" : "聊天模式");
+    await hero.click();
+    assert.equal(await page.locator(".rsi-preset-menu [data-preset=standard]").count(),0);
+    await page.locator(".rsi-preset-menu [data-preset=ptc]").click();
+    assert.equal(await hero.textContent(),locale === "en" ? "Agent Mode" : "智能体模式");
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.setup.presetRoster.getSnapshot().default),"chat");
+    assert.deepEqual(errors,[]);
   } finally { await page.close(); }
 }
 
@@ -18216,13 +18301,17 @@ async function checkSessionPreset(context, origin, locale) {
         cursor:{kind:'durable',fact_seq:2,control_seq:1},selected_preset:id,entries:[]
       }});
     },id);
-    await report('standard');
-    assert.equal(await label.textContent(),locale === 'en' ? 'Standard mode' : '标准模式');
-    assert(!await label.isVisible());
+    await report('ptc');
+    assert.equal(await label.textContent(),locale === 'en' ? 'Agent Mode' : '智能体模式');
+    assert(await label.isVisible());
+    await label.click();
+    await page.locator('.rsi-mode-tip:popover-open').waitFor();
+    await label.press('Escape');
+    assert(!await page.locator('.rsi-mode-tip').isVisible());
     await page.setViewportSize({width:1440,height:900});
     await label.waitFor();
-    assert.equal(await label.getAttribute('aria-label'), locale === 'en' ? 'Agent preset' : 'Agent 预设');
-    assert.equal(await label.evaluate(el => el.tabIndex),-1);
+    assert.equal(await label.getAttribute('aria-label'), locale === 'en' ? 'Session mode · Agent Mode' : '会话模式 · 智能体模式');
+    assert.equal(await label.evaluate(el => el.tabIndex),0);
     const heading = await page.locator('#rsi-conversation-heading').textContent();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-header-'+locale+'.png')});
     await page.evaluate(() => {
@@ -18230,7 +18319,8 @@ async function checkSessionPreset(context, origin, locale) {
       s.releaseHeader = s.app.slots.forGeneration('header@1','header').register({
         slot:'conversation.session.header.actions',id:'peer',order:10,render(host,ctx) {
           const b = document.createElement('button');
-          b.textContent = 'Header peer';
+          b.setAttribute('aria-label','Header peer');
+          b.textContent = '+';
           b.dataset.action = 'open-inspector';
           b.onclick = () => { if (ctx.isActionValid()) s.headerClicks = (s.headerClicks ?? 0) + 1; };
           host.append(b);
@@ -18243,7 +18333,12 @@ async function checkSessionPreset(context, origin, locale) {
     for (const width of [540, 541]) {
       await page.setViewportSize({width, height:844});
       await page.waitForFunction(width => document.querySelector('.rsi-pane-main').clientWidth === width, width);
-      assert.equal(await label.isVisible(), width > 540);
+      const box = await label.boundingBox();
+      assert(box);
+      if (width === 540) {
+        assert.deepEqual([box.width,box.height],[28,28]);
+        if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'header-compact-'+locale+'.png')});
+      } else assert(box.width > 28);
     }
     assert.equal(await page.locator('#rsi-conversation-heading').textContent(),heading);
     assert(await peer.evaluate(b => b === document.activeElement));
@@ -18270,11 +18365,11 @@ async function checkSessionPreset(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await picker.waitFor({timeout:4000});
     assert.deepEqual(await log('agent-presets/list'), catalog);
-    assert.equal(await picker.textContent(),locale === 'en' ? 'Standard mode' : '标准模式');
+    assert.equal(await picker.textContent(),locale === 'en' ? 'Agent Mode' : '智能体模式');
     await picker.click();
     await choice.waitFor();
     assert.equal(await page.locator('.rsi-preset-menu [data-preset=""]').count(),0);
-    assert.equal(await page.locator('[data-preset="standard"]').getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('[data-preset="ptc"]').getAttribute('aria-pressed'),'true');
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-preset-'+locale+'.png')});
     await choice.click();
     await page.waitForFunction(() => document.querySelector('.rsi-preset-trigger')?.textContent === 'Notebook');
@@ -18285,11 +18380,11 @@ async function checkSessionPreset(context, origin, locale) {
     assert.equal((await log('select-published-preset')).length,1);
     await page.evaluate(() => { window.__E2E__.presetCommit = Promise.withResolvers(); });
     await picker.click();
-    await page.locator('[data-preset="standard"]').click();
+    await page.locator('[data-preset="ptc"]').click();
     assert(await picker.isDisabled());
     await privateDraft();
     await page.evaluate(() => window.__E2E__.presetCommit.resolve());
-    assert.equal(await picker.textContent(),locale === 'en' ? 'Default preset' : '默认预设');
+    assert.equal(await picker.textContent(),locale === 'en' ? 'Agent Mode' : '智能体模式');
     assert(await picker.isEnabled());
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await picker.waitFor();
@@ -18325,12 +18420,12 @@ async function checkSessionPreset(context, origin, locale) {
     await choice.click();
     await page.evaluate(() => window.__E2E__.presetCommit.reject(new Error('Preset changed elsewhere')));
     await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().lastError === 'Preset changed elsewhere');
-    assert.equal(await picker.textContent(),locale === 'en' ? 'Standard mode' : '标准模式');
+    assert.equal(await picker.textContent(),locale === 'en' ? 'Agent Mode' : '智能体模式');
     assert(await picker.isEnabled());
     await privateDraft();
     await page.evaluate(async () => {
       const f = window.__E2E__;
-      f.sessionPresets.set('sess_a',{preset_id:'standard', revision:null});
+      f.sessionPresets.set('sess_a',{preset_id:'ptc', revision:null});
       await f.controller.selectSession('sess_a');
     });
     assert(await picker.isHidden(), 'A locked Session never gets an edit action');
@@ -18915,7 +19010,7 @@ async function checkSettingsSections(page, name) {
   await documentStatus.waitFor({state:"hidden"});
   assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
     c.path.endsWith('/directory-picker/settings-document/1/read')).length), 1);
-  const presetTab = dialog.getByRole('tab', {name:name === 'Notebook' ? 'Agent presets' : 'Agent 预设', exact:true});
+  const presetTab = dialog.getByRole('tab', {name:name === 'Notebook' ? 'Session modes' : '会话模式', exact:true});
   await page.evaluate(() => {
     window.__E2E__.notesDescription = 'Notes in ' + 'q'.repeat(1500) + '/last';
   });
@@ -18939,8 +19034,8 @@ async function checkSettingsSections(page, name) {
   await page.keyboard.press('Shift+Tab');
   assert(await custom.getByRole('button').evaluate(el => el === document.activeElement));
   assert(!await clipped());
-  const group = dialog.getByRole('group', {name:/Default preset for new conversations|新会话的默认预设/});
-  const standard = group.getByRole('radio', {name:/Standard|标准模式/});
+  const group = dialog.getByRole('group', {name:/Default mode for new conversations|新会话的默认模式/});
+  const standard = group.getByRole('radio', {name:/Agent Mode|智能体模式/});
   assert(await standard.isChecked());
   assert(await cards.last().getByRole('radio').isDisabled());
   assert.equal(await group.locator('h4').count(), 2);
@@ -19233,13 +19328,13 @@ async function checkSettingsSections(page, name) {
   const other = displayed === 'en' ? 'zh-CN' : 'en';
   assert.equal(await language.inputValue(), '');
   await language.selectOption(other);
-  assert.equal(await page.locator('html').getAttribute('lang'), other);
+  await page.locator('html[lang="'+other+'"]').waitFor();
   await page.keyboard.press('Escape');
   await openSidebarSettings(page);
   assert.equal(await language.inputValue(), other);
   assert(await dialog.locator('#rsi-theme-'+theme).isChecked());
   await language.selectOption(displayed);
-  assert.equal(await page.locator('html').getAttribute('lang'), displayed);
+  await page.locator('html[lang="'+displayed+'"]').waitFor();
   await page.evaluate(async previous => {
     window.__E2E__.themeWrite.resolve();
     delete window.__E2E__.themeWrite;
@@ -25701,7 +25796,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
       controller.selectWorkspace(wsA, 'blank');
     });
     const preset = page.locator('.rsi-preset-trigger');
-    const presetName = en ? 'Default preset' : '默认预设';
+    const presetName = en ? 'Agent Mode' : '智能体模式';
     assert.equal(await preset.getAttribute('title'),presetName);
     assert((await preset.getAttribute('aria-label')).endsWith(presetName));
     assert(await preset.locator('span').isHidden());
@@ -25807,7 +25902,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await page.keyboard.press('Tab');
     assert(await settings.evaluate(el => el.contains(document.activeElement)));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,platform+'-narrow-'+locale+'.png')});
-    await settings.getByRole('tab',{name:en?'Agent presets':'Agent 预设',exact:true}).click();
+    await settings.getByRole('tab',{name:en?'Session modes':'会话模式',exact:true}).click();
     await settings.getByRole('button',{name:/How to use|如何使用/}).first().press('Enter');
     const guide = page.locator('.rsi-preset-guide[open]');
     assert.equal(await guide.evaluate(el => getComputedStyle(el,'::backdrop').top),'40px');

@@ -948,8 +948,10 @@ The blank workspace picker and composer paint together in the scroll area.
 In an empty Session the heading, choices and composer share the same
 column and leave room for the docked Session panel. The panel must
 leave every Add and completion option visible and clickable.
-Devices with configuration access can choose an Agent preset beside the
-workspace picker. Opening the preset picker reads the current Host catalog.
+Devices with configuration access can choose a Session mode beside the
+workspace picker. Share the Host roster between the empty view and its
+picker. Hide modes marked hidden. Offer Chat and Legacy modes according
+to Advanced settings, keeping a saved or active choice intelligible.
 Each available description appears below its preset name and is available
 to assistive technologies. Touch targets are at least 44 px high. The up and
 down arrows, Home and End move between available choices and skip broken
@@ -964,8 +966,9 @@ retains a 28 px button with an accessible name and a tap tooltip.
 A fork inherits its source preset.
 
 For a selected empty Session, the Host owner with configuration access sees
-the effective preset when the Host returns an editable revision. The empty
-view reads that binding without loading the catalog. The menu offers explicit
+the effective mode when the Host returns an editable revision. The empty
+view loads the roster once and reuses it for other drafts. Reopen Settings
+to read the current Host catalog. The menu offers explicit
 presets only. Choosing another one compares the observed draft revision or
 published control sequence and shows the accepted choice. The draft retry
 stays within the draft. A published selection uses the sequence shown in
@@ -1076,10 +1079,11 @@ title for both the heading and the current sidebar row.
 The conversation header shares the conversation background. Navigation,
 the title, active Jobs, the Session panel list, More conversation actions
 and the Workspace Inspector opener share the first row. After a first Turn,
-the title can include the fixed Agent preset from the live Session projection.
+the title can include the fixed Session mode from the live Session projection.
 This read-only label uses a localized built-in name or the recorded ID.
 It requires no separate catalog or preset request. It disappears when the
-projection ends or the conversation pane is at most 540 pixels wide.
+projection ends. At 540 px or less, clip the text inside the 28 px button.
+Retain the name for assistive technologies and show it on focus or tap.
 The title can shorten to keep the controls reachable. Resizing the pane and
 changing inspector tabs preserve the title, keyboard focus on retained actions
 and the Chat and Trajectory tabs. Navigation and inspector openers appear or
@@ -3570,7 +3574,7 @@ revision. A risk confirmation still belongs to the revision that opened it.
 When listing several saved decisions, keep the SSH target revision next
 to the remote target. Include short request IDs only when they distinguish
 different requests.
-The blank view's workspace and Agent preset choices prefer the space
+The blank view's workspace and Session mode choices prefer the space
 below their buttons, 4 px from the trigger when the card fits, including
 after a short window
 returns to full height. At 384 px high or less all four pickers use the

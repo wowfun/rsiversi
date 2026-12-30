@@ -581,7 +581,7 @@ and enforce the complete client composition contract:
   observes its width only when both contributed views and menu providers
   exist.
 - `conversation.session.header.actions` is the Session list between the
-  title and Jobs. The built-in Agent preset label occupies order −10.
+  title and Jobs. The built-in Session mode label occupies order −10.
   Removing a focused contribution returns focus to More conversation actions.
   Session changes retire the outgoing mounts. Private drafts have no list.
 - `conversation.hero.workspace.mark` is an inline Session list inside the

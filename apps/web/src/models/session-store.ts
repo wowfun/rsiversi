@@ -62,7 +62,7 @@ import { clientPreferences, type ClientPreferenceSnapshot, type Delivery } from 
 import {
   CONFIG_API,
   SetupController,
-  type AgentPresetRow, requiresCodingTools,
+  type AgentPresetRow,
   type LanguageModelDescriptionWire,
   type ModelSelectionWire,
   type ModelRefWire,
@@ -2146,6 +2146,7 @@ export class WorkbenchController {
       this.#ownerRead?.abort();
       this.#ownerRead = undefined;
       this.hostOwner.setState(null);
+      this.setup.forgetPresets();
       this.preferences.disconnect();
       this.attention.disconnect();
       this.#stopWorkspaceObserve?.();
@@ -2192,14 +2193,6 @@ export class WorkbenchController {
   clearError(): void {
     this.store.getSnapshot().draft.error = null;
     this.store.setState(s => (s.lastError === null ? s : { ...s, lastError: null }));
-  }
-
-  clearCodingPresets() {
-    const clear = (draft:ComposerDraft) => {
-      if (draft.preset && requiresCodingTools(draft.preset)) draft.preset = null;
-    };
-    clear(this.store.getSnapshot().draft);
-    for (const draft of this.#inactiveComposers.values()) clear(draft);
   }
 
   #workspaceDraft(id: string | null): ComposerDraft {
@@ -3243,7 +3236,7 @@ export class WorkbenchController {
       return this.startNewSession(workspaceId, options);
     }
 
-    const reusable = this.#findReusableBlank(workspaceId, requestedPreset);
+    const reusable = this.#findReusableBlank(workspaceId, requestedPreset ?? this.setup.presetRoster.getSnapshot()?.default ?? null);
     if (reusable) {
       if (reusable.sessionId !== current.activeSessionId &&
           fromWindowBlank && current.draft.retained && !current.draft.creating && !current.draft.submitting) {
@@ -3357,6 +3350,7 @@ export class WorkbenchController {
         this.#primary = new SessionViewController(this, sessionId, this.store, this.#turnUsage);
         this.#primary.observeRevision({kind:"draft", revision});
       }
+      if (header.agent_preset_id === "chat") this.preferences.rememberChat();
       if (preset && opening.draft.preset === preset) opening.draft.preset = null;
       this.store.setState(s => ({
         ...s,
@@ -5189,8 +5183,10 @@ export class WorkbenchController {
     if (reply.target !== target || reply.body?.type !== "done") throw new Error(t("terminal.closeUnknown"));
   }
 
-  observeCommandRevision(target: string, revision: CommandRevisionWire | null | undefined): void {
-    if (!revision || target !== this.store.getSnapshot().activeSessionId) return;
+  observeCommandRevision(target: string, revision: CommandRevisionWire | null | undefined, preset?: string | null): void {
+    const state = this.store.getSnapshot();
+    if (!revision || target !== state.activeSessionId) return;
+    if (preset === "chat" || (preset === null && state.entries.at(0)?.imported)) this.preferences.rememberChat();
     this.#observeRevision(revision);
   }
 

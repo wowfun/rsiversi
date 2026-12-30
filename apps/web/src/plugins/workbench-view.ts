@@ -226,7 +226,6 @@ export function mountWorkbenchApp(
   const browserOrigin = typeof location !== "undefined" ? location.origin : undefined;
   let browserFeatureEnabled = isSidebarBrowserEnabled(bridge.isDesktop);
   let codingTools = controller.preferences.store.getSnapshot().coding_tools !== false;
-  let preferencesReady = Boolean(controller.preferences.store.getSnapshot().version);
   let cardsEnabled = controller.preferences.store.getSnapshot().action_cards_enabled !== false;
   const fileTransfers = createFileTransferManager(doc.defaultView!);
 
@@ -1574,20 +1573,20 @@ export function mountWorkbenchApp(
   function registerLazyPresetSettings() {
     const actions = {
       captureBlankSelection: preset.captureBlankSelection,
-      startCreatorDraft() {
+      startAuthoringDraft() {
         settingsDialog.close();
         const workspace = controller.store.getSnapshot().activeWorkspaceId;
         if (!workspace) return startDraftWith("", true);
         navigateToConversation();
         clearHistorySearch();
-        void controller.startNewSession(workspace, {agentPreset:"creator"});
+        void controller.startNewSession(workspace, {agentPreset:"ptc"});
         promptInput.focus();
       },
     };
     return slots.forGeneration("rsi.agent-presets", "rsi.agent-presets").register({
       slot:"settings.section", id:"agent-presets", order:20, titleKey:"preset.settings", icon:"presets",
       render:lazySection(() => import("./agent-preset-settings.ts"), (mod, host) =>
-        mod.mountPresetSettingsSection(host, controller.setup, controller.preferences.store, actions)),
+        mod.mountPresetSettingsSection(host, controller, actions)),
     });
   }
   let removePresetSettings: (() => void) | undefined;
@@ -1723,13 +1722,13 @@ export function mountWorkbenchApp(
       }, failed);
     }
   }
-  function startDraftWith(prompt: string, creator = false) {
+  function startDraftWith(prompt: string, authoring = false) {
     navigateToConversation();
     const state = controller.store.getSnapshot();
     if (state.activeSessionId) controller.selectWorkspace(state.activeWorkspaceId, "blank");
     const draft = controller.store.getSnapshot().draft;
-    if (creator) {
-      draft.preset = {id:"creator", name:t("preset.creator.name"), source:"system"};
+    if (authoring) {
+      draft.preset = {id:"ptc", name:t("preset.ptc.name"), source:"system"};
       preset.sync();
     }
     if (prompt) setDraft((draft.text ? draft.text + "\n\n" : "") + prompt);
@@ -2784,15 +2783,6 @@ export function mountWorkbenchApp(
   const unsubComposer = controller.preferences.store.subscribe(() => {
     const profile = controller.preferences.store.getSnapshot();
     const codingChanged = codingTools !== (profile.coding_tools !== false);
-    const reconcilePresets = preferencesReady && codingChanged && profile.coding_tools === false;
-    preferencesReady = Boolean(profile.version);
-    if (reconcilePresets) {
-      const stillOff = () => !workbenchDisposed && controller.setup.store.getSnapshot().allowed &&
-        controller.preferences.store.getSnapshot().coding_tools === false;
-      void controller.setup.reconcileCodingTools(stillOff).catch(error => {
-        if (stillOff()) controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
-      });
-    }
     if (codingChanged || cardsEnabled !== (profile.action_cards_enabled !== false)) {
       codingTools = profile.coding_tools !== false;
       cardsEnabled = profile.action_cards_enabled !== false;
@@ -2801,11 +2791,7 @@ export function mountWorkbenchApp(
       if (!codingTools && controller.store.getSnapshot().viewMode === "trajectory") {
         controller.store.setState(s => ({...s, viewMode:"chat"}));
       } else renderTranscript("fold");
-      if (codingChanged) {
-        if (!codingTools) controller.clearCodingPresets();
-        views?.refresh();
-        preset.sync();
-      }
+      if (codingChanged) views?.refresh();
     }
     void syncWorkbenchLocale(controller);
     syncDesktop();
@@ -2997,11 +2983,7 @@ export function mountWorkbenchApp(
   };
   const actionCards = createActionCards(panes, controller, copyText, {
     slots, openView: id => views?.open(id), openPanel:panels.open, closePanel: () => showConversation(true),
-  }, () => openPanel("plugins"), text => {
-    const draft = controller.store.getSnapshot().draft;
-    setDraft((draft.text ? draft.text + "\n\n" : "") + text);
-    promptInput.focus();
-  });
+  }, () => openPanel("plugins"), text => startDraftWith(text, true));
 
   const expandedOnEviction = new WeakSet<ConversationEntry>();
   function removeReasoning(row: TranscriptRow) {

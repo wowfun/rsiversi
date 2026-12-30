@@ -12,15 +12,23 @@ export interface AgentPresetRow {
   name: string | null;
   description: string | null;
   source: "system" | "configured" | "user";
+  visibility: "offered" | "legacy" | "hidden";
   broken: string | null;
 }
 
-export function requiresCodingTools(row: Pick<AgentPresetRow,"source" | "id">) {
-  return row.source === "system" && (row.id === "ptc" || row.id === "minimal");
-}
-
-export function isPreviewPreset(row: Pick<AgentPresetRow,"source" | "id">) {
-  return row.source === "system" && row.id === "deploy-check";
+export function visibleModes(roster: PresetRoster, chatEnabled?: boolean): AgentPresetRow[] {
+  const visible: AgentPresetRow[] = [];
+  for (const row of roster.presets) {
+    if (row.visibility === "hidden" || (row.visibility === "legacy" && !roster.legacy_enabled)) continue;
+    if (row.source !== "system") {
+      visible.push(row);
+      continue;
+    }
+    if (row.id === "chat" && !chatEnabled && roster.default !== "chat") continue;
+    visible.push({...row, name:systemPresetText(row.id, "name", row.name),
+      description:systemPresetText(row.id, "description", row.description)});
+  }
+  return visible;
 }
 
 export interface AgentPresetControl {
@@ -242,8 +250,7 @@ export async function changeSettings<T extends object>(
   return result;
 }
 
-type PresetSettings = Configuration<{ default: string }>;
-type PresetRoster = {presets: AgentPresetRow[]; default: string; version: SettingsVersionWire};
+export type PresetRoster = {presets: AgentPresetRow[]; default: string; legacy_enabled: boolean; version: SettingsVersionWire};
 
 export type SetupMessage = string | [string, Record<string, string | number>?];
 
@@ -318,8 +325,8 @@ export class SetupController {
 
   #modelRead?: AbortController;
   #catalogRead?: {signal: AbortSignal; done: Promise<void>};
-  #presetSave?: Promise<PresetSettings>;
-  #presetCorrection?: Promise<PresetRoster | undefined>;
+  readonly presetRoster = createStore<PresetRoster | null>(null);
+  #presetRead?: Promise<PresetRoster>;
   readonly #descriptions = new Map<string, LanguageModelDescriptionWire>();
   #describeInFlight = new Map<string, Promise<LanguageModelDescriptionWire | null>>();
 
@@ -539,6 +546,7 @@ export class SetupController {
   }
 
   #setModelAccess(allowed: boolean): void {
+    if (!allowed) this.forgetPresets();
     this.store.setState(s => {
       if (allowed) return s.allowed ? s : {...s, allowed};
       return s.allowed || s.loading
@@ -568,24 +576,22 @@ export class SetupController {
     }
   }
 
-  async readAgentPresets(signal?: AbortSignal) {
-    if (this.#presetCorrection) {
-      const roster = await this.#presetCorrection.catch(() => undefined);
-      if (roster) return roster;
-    }
-    return this.#readRoster(signal);
+  forgetPresets() {
+    this.#presetRead = undefined;
+    this.presetRoster.setState(null);
   }
 
-  async #readRoster(signal?: AbortSignal) {
-    const roster = await this.mux.call<PresetRoster>(
-      `/api/v2/${CONFIG_API}/agent-presets/list/3/read`, {}, signal,
-    );
-    for (const row of roster.presets) {
-      if (row.source !== "system") continue;
-      row.name = systemPresetText(row.id, "name", row.name);
-      row.description = systemPresetText(row.id, "description", row.description);
-    }
-    return roster;
+  readAgentPresets(refresh = false): Promise<PresetRoster> {
+    if (this.#presetRead) return this.#presetRead;
+    const roster = this.presetRoster.getSnapshot();
+    if (roster && !refresh) return Promise.resolve(roster);
+    const read = this.mux.call<PresetRoster>(`/api/v2/${CONFIG_API}/agent-presets/list/3/read`, {}).then(value => {
+      if (this.#presetRead === read) this.presetRoster.setState(value);
+      return value;
+    }).finally(() => {
+      if (this.#presetRead === read) this.#presetRead = undefined;
+    });
+    return this.#presetRead = read;
   }
 
   async readPresetDocument(id: string, signal: AbortSignal) {
@@ -610,33 +616,16 @@ export class SetupController {
   }
 
   async setDefaultPreset(id: string, expected: SettingsVersionWire) {
-    const save = this.#presetSave = changeSettings(this.mux, "rsi.agent-presets", expected, {fields:{default:id}});
-    try {
-      return await save;
-    } finally {
-      if (this.#presetSave === save) this.#presetSave = undefined;
-    }
+    const {scope_id, revision, value} = await changeSettings(this.mux, "rsi.agent-presets", expected, {fields:{default:id}});
+    this.presetRoster.setState(roster => roster && {...roster, default:value.default, version:{scope_id, revision}});
+    return value.default;
   }
 
-  reconcileCodingTools(stillOff: () => boolean) {
-    return this.#presetCorrection ??= this.#correctDefault(stillOff).finally(() => {
-      this.#presetCorrection = undefined;
-    });
-  }
-
-  async #correctDefault(stillOff: () => boolean) {
-    if (this.#presetSave) await this.#presetSave.catch(() => {});
-    if (!stillOff()) return;
-    const roster = await this.#readRoster();
-    const selected = roster.presets.find(row => row.id === roster.default);
-    if (!stillOff() || !selected || !requiresCodingTools(selected)) return roster;
-    if (!roster.presets.some(row => row.id === "standard" && !row.broken)) {
-      throw new Error(t("preset.standardUnavailable"));
-    }
-    const {scope_id, revision, value} = await this.setDefaultPreset("standard", roster.version);
-    roster.version = {scope_id, revision};
-    roster.default = value.default;
-    return roster;
+  async setLegacy(enabled: boolean, version: SettingsVersionWire) {
+    const saved = await this.mux.call<SettingsVersionWire>(
+      `/api/v2/${CONFIG_API}/agent-presets/set-legacy/1/mutation`, {enabled, version},
+    );
+    this.presetRoster.setState(roster => roster && {...roster, legacy_enabled:enabled, version:saved});
   }
 
   async readProviders(signal?: AbortSignal): Promise<ProvidersSnapshotWire> {

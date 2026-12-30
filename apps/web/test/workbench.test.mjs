@@ -3730,7 +3730,7 @@ test("New Session reuses an eligible workspace blank, coalesces concurrent click
             header: {
               session_id: req.session_id,
               coordinates: { location: { kind: "local" }, path: "/" + req.workspace_id },
-              agent_preset_id: req.agent_preset_id ?? "standard",
+              agent_preset_id: req.agent_preset_id ?? controller.setup.presetRoster.getSnapshot()?.default ?? "ptc",
               fork_origin: req.fork ? {
                 kind: "independent",
                 history: { parent_session_id: req.fork.source_session_id, point: req.fork.point, requested_turns: req.fork.turns },
@@ -3808,6 +3808,14 @@ test("New Session reuses an eligible workspace blank, coalesces concurrent click
     assert.equal(created.length, 2);
     assert.equal(controller.store.getSnapshot().activeSessionId, chatBlankA);
 
+    controller.setup.presetRoster.setState({default:"ptc"});
+    await controller.startNewSession("a");
+    assert.equal(controller.store.getSnapshot().activeSessionId, blankA);
+    controller.setup.presetRoster.setState({default:"chat"});
+    await controller.startNewSession("a");
+    assert.equal(controller.store.getSnapshot().activeSessionId, chatBlankA);
+    assert.equal(created.length, 2);
+
     // 5. Declined blank (started elsewhere on Host) falls back to creating a fresh blank.
     started.add(blankA);
     started.add(chatBlankA);
@@ -3836,6 +3844,17 @@ test("New Session reuses an eligible workspace blank, coalesces concurrent click
     await controller.startNewSession("b");
     assert.equal(created.length, 6);
     assert.notEqual(controller.store.getSnapshot().activeSessionId, forked);
+
+    controller.setup.presetRoster.setState({default:"notes"});
+    await controller.startNewSession("b");
+    const custom = controller.store.getSnapshot().activeSessionId;
+    assert.equal(created.at(-1).agent_preset_id,null,"the Host resolves the current custom default");
+    await controller.startNewSession("b",{agentPreset:"ptc"});
+    assert.notEqual(controller.store.getSnapshot().activeSessionId, custom);
+    assert.equal(created.at(-1).agent_preset_id,"ptc");
+    await controller.startNewSession("b");
+    assert.equal(controller.store.getSnapshot().activeSessionId, custom);
+    assert.equal(created.length,8);
   } finally {
     controller.dispose();
   }

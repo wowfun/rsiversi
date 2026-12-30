@@ -14,6 +14,12 @@ model choice stays with its side conversation even before typing. It alone
 does not trigger an unsent-work warning. Acceptance releases the reply and
 its model override, including when the pane has closed.
 
+The Host owns `rsi.client.chat_enabled` and `rsi.agent-presets.legacy_enabled`.
+Only a missing Chat preference can be enabled on first use. The window writes
+`localStorage["rsi.composer.preset.dismissed"] = "1"` after a user
+permanently dismisses the queued mode hint. Typing suppresses that hint
+for the current draft in memory.
+
 The browser tab stores only edited answers to still-open ordinary questions
 in `sessionStorage["rsi.questions.v1/<session>"]` to survive reload. A draft
 must match the Host epoch, device, Session, Turn, request and prompt count.

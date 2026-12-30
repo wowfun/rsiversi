@@ -36,7 +36,7 @@ export const clientDefaults: Readonly<ClientOptions> = {
   desktop_tray:false, coding_tools:true, action_cards_enabled:true, link_opening:"sidebar",
   connectors_enabled:false, custom_plugin_indexes:false,
 };
-type Values = Sections & Partial<ClientOptions> & {locale?: LocaleCode | null; display?: Partial<DisplayPreferences>};
+type Values = Sections & Partial<ClientOptions> & {chat_enabled?:boolean; locale?: LocaleCode | null; display?: Partial<DisplayPreferences>};
 type Profile = Values & {version: SettingsVersionWire | null};
 export type ClientPreferenceSnapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
@@ -129,6 +129,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
   const displayStore = createStore(defaultDisplayPreferences);
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
+  let chatUsed = false;
   function publishDisplay() {
     const current = displayStore.getSnapshot();
     const view = accepted.display;
@@ -169,8 +170,10 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     accepted = {...snapshot.value, appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
       version: {scope_id: snapshot.scope_id, revision: snapshot.revision}};
     publish();
+    if (!previous && chatUsed) rememberChat();
   }
   function disconnect() {
+    chatUsed = false;
     stop?.();
     stop = undefined;
     if (accepted.version) {
@@ -231,6 +234,18 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       return current[key] === value ? undefined : {[key]:value};
     });
   }
+  function setChatEnabled(enabled: boolean) {
+    return edit(undefined, ({chat_enabled}) => chat_enabled === enabled ? undefined : {chat_enabled:enabled});
+  }
+  function rememberChat() {
+    if (accepted.chat_enabled !== undefined) return;
+    if (!accepted.version) {
+      chatUsed = true;
+      return;
+    }
+    chatUsed = false;
+    void edit(undefined, ({chat_enabled}) => chat_enabled === undefined ? {chat_enabled:true} : undefined);
+  }
   function saveLocale(locale: LocaleCode) {
     if (store.getSnapshot().locale === locale) return lastSave;
     return preview("locale", {locale}, undefined, current => current.locale === locale);
@@ -264,5 +279,5 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     });
   }
   if (boot) adopt(boot);
-  return {store, displayStore, connect, disconnect, setTheme, save, saveLocale, setOption, setDisplay, adjustFontSizes};
+  return {store, displayStore, connect, disconnect, setTheme, save, saveLocale, setOption, setChatEnabled, rememberChat, setDisplay, adjustFontSizes};
 }

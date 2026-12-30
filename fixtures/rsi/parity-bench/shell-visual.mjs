@@ -222,11 +222,11 @@ try {
                 assert.equal(await devices.getByRole('listitem').count(), 1, 'Each view must use the same reference owner');
               }
             } else if (preset) {
-              await overlay.getByText(locale === 'en' ? 'Agent presets' : 'Agent 预设', {exact:true}).click();
-              const standard = overlay.getByRole('button', {name:/^(View configuration|查看配置).*?(standard|标准模式)/i});
-              await standard.waitFor();
+              await overlay.getByRole(native ? 'tab' : 'button', {name:locale === 'en' ? 'Session modes' : '会话模式', exact:true}).click();
+              const agent = overlay.getByRole('button', {name:/^(View configuration|查看配置).*?(Agent Mode|智能体模式)/});
+              await agent.waitFor();
               if (surface === 'preset-source') {
-                sourceTrigger = standard;
+                sourceTrigger = agent;
                 await sourceTrigger.press('Enter');
                 overlay = page.getByRole('dialog').filter({has:page.locator('pre')}).last();
                 const text = overlay.locator('pre');
