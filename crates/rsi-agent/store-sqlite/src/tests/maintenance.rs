@@ -1026,6 +1026,32 @@ async fn seed_checkpoint(store: &SqliteStore) -> SessionId {
 }
 
 #[tokio::test]
+async fn recovery_refuses_noncanonical_claims_before_deletion() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "selected", 1).await;
+    let id = request.targets[0].session_id.clone();
+    let operation = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    inject_claim(
+        &store,
+        &format!("fr:{}\x01000000000000000A", id.as_str()),
+        operation.as_str(),
+    );
+    let result = store.purge_batch(operation.as_str()).await;
+    assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
+    assert_eq!(
+        store
+            .purge_status(operation.as_str())
+            .await
+            .unwrap()
+            .unwrap()
+            .deleted_records,
+        0
+    );
+}
+
+#[tokio::test]
 async fn purge_recovery_preserves_a_checkpoint_outside_the_selection() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

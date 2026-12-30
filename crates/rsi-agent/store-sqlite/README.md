@@ -803,6 +803,9 @@ a Header or a checkpoint still named by its Session. Startup reclamation
 without a purge may remove only superseded checkpoint generations.
 Recovery checks the pending rows before unlinking any of their files.
 New claims come directly from the transaction that released each file.
+Reclamation generations, open-turn sequences and reference positions
+use exactly 16 lowercase hexadecimal digits. Each position must have a
+single spelling for range order and exact deletion.
 The last Header delete also checks for any leftover edges from that Session. Corruption in a
 later batch prevents that batch, without undoing earlier completed batches.
 Transactional append rejects new references to tombstoned Sessions. Batches do not

@@ -348,11 +348,7 @@ pub(super) fn ot_key(session_id: &str, accepted_seq: u64) -> String {
 
 pub(super) fn parse_ot_key(key: &str) -> Result<(&str, u64)> {
     let (session, seq_hex) = split_session_suffix(key, OT_PREFIX)?;
-    if seq_hex.len() != 16 {
-        return Err(StoreError::Corrupt("invalid open_turn key sequence".into()));
-    }
-    let seq = u64::from_str_radix(seq_hex, 16)
-        .map_err(|_| StoreError::Corrupt("invalid open_turn key hex".into()))?;
+    let seq = parse_position(seq_hex)?;
     if seq == 0 {
         return Err(StoreError::Corrupt("zero open_turn sequence".into()));
     }
@@ -389,14 +385,24 @@ pub(super) fn fr_key(session_id: &str, ckpt_gen: u64) -> String {
 
 pub(super) fn parse_fr_key(key: &str) -> Result<(&str, u64)> {
     let (session, gen_hex) = split_session_suffix(key, FR_PREFIX)?;
-    if gen_hex.len() != 16 {
-        return Err(StoreError::Corrupt(
-            "invalid file_reclamation key generation".into(),
-        ));
+    Ok((session, parse_position(gen_hex)?))
+}
+
+pub(super) fn parse_position(hex: &str) -> Result<u64> {
+    let invalid = || StoreError::Corrupt("invalid catalog key position".into());
+    if hex.len() != 16 {
+        return Err(invalid());
     }
-    let generation = u64::from_str_radix(gen_hex, 16)
-        .map_err(|_| StoreError::Corrupt("invalid file_reclamation key hex".into()))?;
-    Ok((session, generation))
+    let mut position = 0;
+    for byte in hex.bytes() {
+        let digit = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            _ => return Err(invalid()),
+        };
+        position = (position << 4) | u64::from(digit);
+    }
+    Ok(position)
 }
 
 pub(super) fn cd_key(operation_id: &str) -> String {
@@ -888,6 +894,25 @@ impl CasDeletionRecord {
 #[cfg(test)]
 mod scalar_meta_tests {
     use super::*;
+
+    #[test]
+    fn catalog_positions_match_the_exact_key_used_for_deletion() {
+        for n in [1, 10, 0x0123_4567_89ab_cdef, u64::MAX] {
+            assert_eq!(parse_ot_key(&ot_key("s", n)).unwrap(), ("s", n));
+            assert_eq!(parse_fr_key(&fr_key("s", n)).unwrap(), ("s", n));
+        }
+        assert_eq!(parse_fr_key(&fr_key("s", 0)).unwrap(), ("s", 0));
+        assert!(parse_ot_key(&ot_key("s", 0)).is_err());
+        for alias in [
+            "+000000000000001",
+            "000000000000000A",
+            "a",
+            "00000000000000000",
+        ] {
+            assert!(parse_ot_key(&format!("ot:s\x01{alias}")).is_err());
+            assert!(parse_fr_key(&format!("fr:s\x01{alias}")).is_err());
+        }
+    }
 
     #[test]
     fn the_p_key_is_only_an_inbox_pause() {

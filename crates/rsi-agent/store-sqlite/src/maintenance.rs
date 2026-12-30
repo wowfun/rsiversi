@@ -761,8 +761,7 @@ fn edge_charges<'a>(
             && let Some(row) = rows.next().map_err(sql_error)?
         {
             let suffix = super::text::borrowed_text(row, 0, 16).map_err(sql_error)?;
-            let at = u64::from_str_radix(suffix, 16)
-                .map_err(|_| StoreError::Corrupt("invalid reference position".into()))?;
+            let at = catalog_records::parse_position(suffix)?;
             next = Some((at, u64::from(row.get::<_, u32>(1).map_err(sql_error)?)));
         }
         Ok(next
