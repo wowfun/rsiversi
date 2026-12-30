@@ -7956,13 +7956,33 @@ async function checkRowPreview(page, selected) {
   assert.equal(await selected.getAttribute("title"), "Session 2");
   await page.keyboard.press("Tab");
   await page.locator('[data-action="new-session"]').focus();
+  const conversation = page.locator("[data-conversation-scroll]");
   await selected.dispatchEvent("pointerover", {pointerType:"mouse"});
-  assert.equal(await selected.getAttribute("title"), null);
+  await conversation.dispatchEvent("scroll");
+  assert.equal(await selected.getAttribute("title"), null, "following a reply keeps the pending preview");
   await selected.focus();
   assert(await tip.isVisible(), "keyboard focus describes the row without a hover delay");
   await page.keyboard.press("ArrowRight");
-  const title = tip.getByRole("button", {name:/Session 2/});
-  assert(await title.evaluate(el => el === document.activeElement));
+  const title = await tip.getByRole("button", {name:/Session 2/}).elementHandle();
+  const focused = () => title.evaluate(el => el === document.activeElement);
+  assert(await focused());
+  await conversation.dispatchEvent("scroll");
+  assert(await focused(), "following a reply keeps the same copy control focused");
+  await selected.hover();
+  await page.locator('.rsi-session-item[data-session-id="browse-3"]').hover();
+  await page.mouse.move(700, 200);
+  assert(await focused(), "passing over another row cannot take keyboard focus");
+  const source = await selected.elementHandle();
+  const start = await source.boundingBox();
+  const activity = time => page.evaluate(time => window.__E2E__.controller.store.setState(s => ({...s,
+    sessions:s.sessions.map(item => item.sessionId === "browse-4" ? {...item, lastActivityMs:time} : item),
+  })), time);
+  await activity(Date.now());
+  const moved = await source.boundingBox();
+  assert(moved.y > start.y);
+  assert.equal((await tip.boundingBox()).y, moved.y, "the card follows the same row when activity changes the order");
+  await activity(undefined);
+  assert(await focused(), "a newly active Session keeps the original preview control focused");
   await page.keyboard.press("Enter");
   assert.deepEqual(await page.evaluate(() => window.__writes), ["/repo/2", "Session 2"]);
   await page.evaluate(() => window.__copy.resolve());
@@ -8045,6 +8065,17 @@ async function checkWorkspacePreview(page) {
   assert(await card.evaluate(el => el.scrollTop > 0));
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
     `workspace-preview-${await page.evaluate(() => navigator.language)}.png`)});
+  await page.keyboard.press("Tab");
+  const last = await lines.last().elementHandle();
+  await last.focus();
+  await page.setViewportSize({width:1180, height:480});
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert(await last.evaluate(el => {
+    const path = el.getBoundingClientRect();
+    const card = el.closest(".rsi-row-preview")?.getBoundingClientRect();
+    return el === document.activeElement && card && card.bottom <= innerHeight &&
+      path.top >= card.top + 4 && path.bottom <= card.bottom - 4;
+  }), "resizing a long card keeps the focused path and its outline visible");
   await page.keyboard.press("Escape");
   assert(await card.isHidden());
   assert(await heading.evaluate(el => el === document.activeElement));

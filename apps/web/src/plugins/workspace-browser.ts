@@ -411,7 +411,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   function render() {
     if (!watchers && root.closest("[inert]")) return;
     drawDirectory();
-    if (watchers) return;
+    if (watchers) return preview.reposition();
     const owner = watchers = [preview.watch(), menu.watch(), attention.rows.subscribe(() => {
       preview.refreshStatus();
       if (flatVirtual) {

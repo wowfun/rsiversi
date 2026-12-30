@@ -47,9 +47,13 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
   let updateStatus: ((item?: SessionSummaryItem) => void) | undefined;
   let warmUntil = 0;
 
-  function close(keepWarm = false) {
+  function cancelLeave() {
     clearTimeout(leaveTimer);
     leaveTimer = undefined;
+  }
+
+  function close(keepWarm = false) {
+    cancelLeave();
     if (!active) return;
     if (keepWarm && card) warmUntil = Date.now() + 250;
     else warmUntil = 0;
@@ -71,16 +75,24 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     release?.();
   }
 
+  function keyboardInCard() {
+    return card?.contains(doc.activeElement) && doc.activeElement?.matches(":focus-visible");
+  }
+
   function onResize() {
-    close();
+    if (!card || !(active?.matches(":focus-visible") || keyboardInCard())) return close();
+    card.style.removeProperty("--rsi-preview-space");
+    reposition();
+    const focused = doc.activeElement;
+    if (focused && card?.contains(focused)) focused.scrollIntoView({block:"nearest"});
   }
 
   function onScroll(event: Event) {
-    if (!(event.target instanceof Node && card?.contains(event.target))) close();
+    if (active && event.target instanceof Node && event.target.contains(active)) close();
   }
 
   function onFocusIn(event: FocusEvent) {
-    if (event.target instanceof Node && (active?.contains(event.target) || card?.contains(event.target))) return;
+    if (event.target instanceof Node && (active?.contains(event.target) || card?.contains(event.target))) return cancelLeave();
     close();
   }
 
@@ -103,17 +115,15 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
   }
 
   function leave(event: PointerEvent) {
+    if (!active || keyboardInCard()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && (active?.parentElement?.contains(to) || card?.contains(to))) return;
     if (to instanceof Element && to.closest(anchor) && root.contains(to)) {
       close(true);
       return;
     }
+    if (!card) return close();
     clearTimeout(leaveTimer);
-    if (!card) {
-      close();
-      return;
-    }
     leaveTimer = setTimeout(() => close(), 60);
   }
 
@@ -246,11 +256,18 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     }
     doc.body.append(tip);
     row.setAttribute(session ? "aria-describedby" : "aria-details", tip.id);
-    tip.onpointerenter = () => { clearTimeout(leaveTimer); leaveTimer = undefined; };
+    tip.onpointerenter = cancelLeave;
     tip.onpointerleave = leave;
     tip.showPopover({source:row});
+    reposition();
+  }
+
+  function reposition() {
+    const tip = card;
+    if (!tip || !active) return;
     const {innerWidth, innerHeight} = doc.defaultView!;
-    const rect = row.parentElement!.getBoundingClientRect();
+    const rect = active.parentElement!.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.top >= innerHeight) return close();
     const {width, height} = tip.getBoundingClientRect();
     const gap = 8;
     const beside = rect.right + gap + width <= innerWidth - gap;
@@ -267,11 +284,10 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
   function enter(event: PointerEvent | FocusEvent) {
     const row = event.target instanceof Element && event.target.closest<HTMLButtonElement>(anchor);
     const pointer = event instanceof PointerEvent;
-    if (!row || (pointer ? event.buttons || event.pointerType === "touch" ||
+    if (!row || (pointer ? event.buttons || event.pointerType === "touch" || keyboardInCard() ||
         (doc.defaultView?.matchMedia && !doc.defaultView.matchMedia("(any-hover: hover)").matches)
       : !row.matches(":focus-visible"))) return;
-    clearTimeout(leaveTimer);
-    leaveTimer = undefined;
+    cancelLeave();
     if (row === active) {
       if (!pointer && !card) {
         clearTimeout(timer);
@@ -306,7 +322,7 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
   }
 
   return {
-    watch, get active() { return active; },
+    watch, reposition, get active() { return active; },
     refreshStatus(item?: SessionSummaryItem) { updateStatus?.(item); },
     retire(row: HTMLElement) { if (row === active) close(); },
   };

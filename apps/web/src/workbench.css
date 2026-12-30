@@ -1114,6 +1114,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
 
 .rsi-row-preview {
   overflow: auto;
+  scroll-padding-block: 4px;
   overscroll-behavior: contain;
   color-scheme: dark;
   position: fixed;

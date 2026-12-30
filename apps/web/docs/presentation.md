@@ -666,6 +666,11 @@ so row actions stay reachable, leaving an 8px gap. Show it on keyboard focus or 
 Touch and dragging do not start a preview. From a focused row, Right
 Arrow moves into the card and Tab continues to the usual row actions.
 Use Tab between copy controls and Escape to return to the row.
+Scrolling another pane leaves the hover delay and the open card alone.
+Keep the card beside its source when new activity reorders the directory.
+Once focus moves into the card by keyboard, keep the chosen control
+focused through pointer movement and visible when the window resizes.
+Dismiss the card when the directory scrolls, hides or reuses the row.
 
 The Session card uses the same display title as the row, the working
 directory, relative activity time, optional `sidebar.session.row.hover`
