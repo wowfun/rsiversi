@@ -235,34 +235,24 @@ impl QueueProjection {
     }
 }
 
-/// Verifies a saved result against every frozen request coordinate before settling it.
-pub fn validate_queue_receipt(
-    request: &QueueMutationRequest,
-    receipt: &QueueMutationReceipt,
-) -> Result<()> {
-    if receipt.validate_for(request).is_err() {
-        return Err(SessionError::QueueOutcomeUnknown {
-            operation_id: request.operation_id.clone(),
-        });
-    }
-    Ok(())
-}
-
-/// Queries first after an unknown outcome; only an explicit retry permits identical replay.
+/// Checks a lookup against the frozen edit. Only an explicit retry can replay it.
 pub async fn reconcile_queue(
     handle: &dyn SessionHandle,
-    request: QueueMutationRequest,
+    request: &QueueMutationRequest,
     retry: bool,
 ) -> Result<Option<QueueMutationReceipt>> {
-    let receipt = match handle.queue_mutation_status(&request.operation_id).await? {
-        Some(receipt) => Some(receipt),
-        None if retry => Some(handle.mutate_queue(request.clone()).await?),
-        None => None,
-    };
-    if let Some(receipt) = &receipt {
-        validate_queue_receipt(&request, receipt)?;
+    match handle.queue_mutation_status(&request.operation_id).await? {
+        Some(receipt) => {
+            receipt
+                .validate_for(request)
+                .map_err(|_| SessionError::QueueOutcomeUnknown {
+                    operation_id: request.operation_id.clone(),
+                })?;
+            Ok(Some(receipt))
+        }
+        None if retry => handle.mutate_queue(request.clone()).await.map(Some),
+        None => Ok(None),
     }
-    Ok(receipt)
 }
 
 #[cfg(test)]

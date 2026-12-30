@@ -5,7 +5,6 @@ use rsi_agent_session_protocol::{
     QueueMutationRequest, QueueOperationId,
 };
 use rsi_agent_store_protocol::StorePendingMessage;
-use std::sync::atomic::{AtomicBool, Ordering};
 use termina::event::{KeyCode, Modifiers};
 
 pub(super) struct Edit {
@@ -18,17 +17,9 @@ pub(super) struct Edit {
 #[derive(Clone)]
 pub(super) struct Pending {
     owner: Arc<dyn SessionHandle>,
-    header: String,
-    request: QueueMutationRequest,
-    busy: Arc<AtomicBool>,
+    header: Arc<SessionHeader>,
+    request: Arc<QueueMutationRequest>,
     rejected: bool,
-    session: rsi_agent_session_protocol::SessionId,
-}
-struct Working(Arc<AtomicBool>);
-impl Drop for Working {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
 }
 
 impl Client {
@@ -157,16 +148,16 @@ impl Client {
                 return true;
             }
             let edit = self.state.queue_edit.as_ref().expect("queue editor");
-            let mut content = edit.message.content.clone();
-            let text = edit.editor.text().to_owned();
-            if edit.index == content.len() {
-                if !text.is_empty() {
-                    content.push(AgentMessageContent::Text { text });
-                }
-            } else if text.is_empty() {
-                content.remove(edit.index);
-            } else {
-                content[edit.index] = AgentMessageContent::Text { text };
+            let text = edit.editor.text();
+            let mut content = Vec::with_capacity(edit.message.content.len() + 1);
+            content.extend_from_slice(&edit.message.content[..edit.index]);
+            if !text.is_empty() {
+                content.push(AgentMessageContent::Text {
+                    text: text.to_owned(),
+                });
+            }
+            if edit.index < edit.message.content.len() {
+                content.extend_from_slice(&edit.message.content[edit.index + 1..]);
             }
             match generated_cli_message_id() {
                 Ok(id) => {
@@ -228,11 +219,9 @@ impl Client {
             request.validate().map_err(error)?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Pending {
                 owner: self.handle.clone(),
-                header: self.state.header.fingerprint().to_owned(),
-                request,
-                busy: Arc::new(AtomicBool::new(false)),
+                header: self.state.header.clone(),
+                request: Arc::new(request),
                 rejected: false,
-                session: self.state.header.session_id().clone(),
             })
         })();
         match prepared {
@@ -268,7 +257,8 @@ impl Client {
         self.state.menu = Some(Menu {
             title: format!(
                 "Queue operation {} · {}",
-                pending.request.operation_id, pending.session
+                pending.request.operation_id,
+                pending.header.session_id()
             ),
             selected: 0,
             items,
@@ -278,7 +268,7 @@ impl Client {
         if self
             .queue_pending
             .as_ref()
-            .is_some_and(|pending| pending.rejected && !pending.busy.load(Ordering::Acquire))
+            .is_some_and(|pending| pending.rejected)
         {
             self.queue_pending = None;
             self.state
@@ -289,43 +279,42 @@ impl Client {
         }
     }
     pub(super) fn run_queue(&mut self, reconcile: bool, retry: bool) {
-        let Some(pending) = self.queue_pending.clone() else {
+        let Some(pending) = &mut self.queue_pending else {
             return;
         };
-        if pending.busy.swap(true, Ordering::AcqRel) {
+        if self
+            .tasks
+            .iter()
+            .any(|task| matches!(task.kind, WorkKind::Queue))
+        {
             self.state.info("Queue operation is awaiting its receipt");
             return;
         }
-        self.queue_pending
-            .as_mut()
-            .expect("pending queue edit")
-            .rejected = false;
-        let working = Working(pending.busy.clone());
+        pending.rejected = false;
+        let pending = pending.clone();
         self.spawn_as(WorkKind::Queue, async move {
-            let _working = working;
             let result = async {
-                if pending.owner.header().await?.fingerprint() != pending.header {
+                if pending.owner.header().await?.fingerprint() != pending.header.fingerprint() {
                     return Err(rsi_session_protocol::SessionError::Invalid(
                         "Original queue Session Header changed".into(),
                     ));
                 }
                 let receipt = if reconcile {
-                    rsi_client::reconcile_queue(
-                        pending.owner.as_ref(),
-                        pending.request.clone(),
-                        retry,
-                    )
-                    .await?
+                    rsi_client::reconcile_queue(pending.owner.as_ref(), &pending.request, retry)
+                        .await?
                 } else {
-                    let receipt = pending.owner.mutate_queue(pending.request.clone()).await?;
-                    rsi_client::validate_queue_receipt(&pending.request, &receipt)?;
-                    Some(receipt)
+                    Some(
+                        pending
+                            .owner
+                            .mutate_queue((*pending.request).clone())
+                            .await?,
+                    )
                 };
                 Ok(receipt)
             }
             .await;
             Ok(Update::QueueSettled(
-                pending.request.operation_id,
+                pending.request.operation_id.clone(),
                 result,
                 !reconcile,
             ))

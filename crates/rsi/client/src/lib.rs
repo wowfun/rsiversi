@@ -38,6 +38,6 @@ pub use observation::{
     ObservationFailure, ObservationKind, ObservationSink, observe_interactions, observe_models,
     observe_projections, observe_session,
 };
-pub use queue::{QueueItem, QueueProjection, reconcile_queue, validate_queue_receipt};
+pub use queue::{QueueItem, QueueProjection, reconcile_queue};
 pub use read::read_with_capacity_retry;
 pub use submission::submit_with_reconciliation;

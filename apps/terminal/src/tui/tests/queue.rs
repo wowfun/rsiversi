@@ -58,6 +58,12 @@ async fn modal_queue_editor_preserves_complete_content_and_unknown_identity_afte
         rsi_agent_session_protocol::MAXIMUM_TURN_TEXT_BYTES,
     );
     assert!(client.queue_key(KeyCode::Enter.into()));
+    client.run_queue(true, true);
+    assert_eq!(
+        client.tasks.len(),
+        1,
+        "the original dispatch is still pending"
+    );
     let Update::QueueSettled(operation, result, initial) =
         client.tasks.next().await.unwrap().result.unwrap()
     else {
@@ -84,6 +90,27 @@ async fn modal_queue_editor_preserves_complete_content_and_unknown_identity_afte
     assert_eq!(client.state.references, [reference]);
     let foreign = Arc::new(UnknownThenAcceptedHandle::default());
     client.handle = foreign.clone();
+    // The returned status can name the right operation but a different edit.
+    handle
+        .queue_receipt
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .request_fingerprint = "f".repeat(64);
+    client.run_queue(true, true);
+    let Update::QueueSettled(op, result, initial) =
+        client.tasks.next().await.unwrap().result.unwrap()
+    else {
+        panic!("unrelated status")
+    };
+    assert!(matches!(
+        result,
+        Err(SessionError::QueueOutcomeUnknown { .. })
+    ));
+    client.queue_settled(&op, result, initial);
+    assert!(client.queue_pending.is_some());
+    assert_eq!(handle.queue_requests.lock().unwrap().len(), 1);
     // An absent status retains the request; only explicit retry replays the identical envelope.
     *handle.queue_receipt.lock().unwrap() = None;
     client.run_queue(true, false);

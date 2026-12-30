@@ -1360,6 +1360,7 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         request: rsi_agent_session_protocol::QueueResumeRequest,
     ) -> Result<rsi_agent_session_protocol::QueueResumeReceipt>;
     /// Edits Human input or withdraws pending input without cancelling a claimed Turn.
+    /// Success binds the receipt to this exact request, including its fingerprint.
     async fn mutate_queue(
         &self,
         request: rsi_agent_session_protocol::QueueMutationRequest,

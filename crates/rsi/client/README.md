@@ -209,6 +209,10 @@ record. Content lives in the client until the message leaves the queue and is
 excluded from ordinary routing frames.
 
 Exact queue-slot lookup borrows its indexed entry without allocating or sorting a view.
+Reconciliation borrows the frozen request and checks a retrieved receipt
+against it. Only explicit retry after an absent receipt sends another
+mutation. A successful mutation already carries the
+[Session handle's guarantee](../session-protocol/README.md) for that request.
 
 The bounded queue projection exposes an immutable revision identity. Only a
 visible slot change replaces it; unrelated controls preserve it. Consumers must

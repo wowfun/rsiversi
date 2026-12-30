@@ -517,9 +517,10 @@ until its platform implementation exists. The terminal application owns
 rendering, signals and cleanup. An attached Session has one durable observer and
 one live-interaction observer. Child browsing uses finite reads and does not
 acquire execution. Switching rejects unresolved sends and queue mutations, including receipt queries,
-and fences prior results. A queue task owns its busy guard before admission so
-dropping even an unpolled task permits explicit reconciliation of the frozen
-request. Pending inputs use the shared QueueItem labels: Human inputs offer Edit,
+and fences prior results. One immutable edit stays with its original handle
+until resolved. A pending queue task excludes a second dispatch. Dropping
+the task, even before its first poll, permits an explicit status check or
+identical retry. Pending inputs use the shared QueueItem labels. Human inputs offer Edit,
 Withdraw and exact-displayed-Turn Steer; other sources offer read-only View.
 Stop without a current acknowledged Turn reports why no cancellation was sent.
 At most 12 client requests are outstanding, with reserved submission and
