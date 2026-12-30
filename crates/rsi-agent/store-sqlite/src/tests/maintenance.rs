@@ -778,17 +778,50 @@ async fn reference_audit_is_shared_across_gc_and_strict_appends_but_not_untracke
     ));
     assert_eq!(store.inner.reference_audits.load(Ordering::Relaxed), 2);
 }
+#[tokio::test]
+async fn retirement_refuses_a_preexisting_claim_on_the_selected_log() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "claimed-log", 1).await;
+    let operation = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    store
+        .with_writer(|db| {
+            db.execute(
+                "INSERT INTO store_records VALUES (?1, 'other-operation')",
+                [catalog_records::fr_key("claimed-log", 0)],
+            )
+            .map_err(sql_error)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let batch = store.purge_batch(operation.as_str()).await;
+    assert!(matches!(batch, Err(StoreError::Corrupt(_))), "{batch:?}");
+    assert_eq!(
+        store
+            .purge_status(operation.as_str())
+            .await
+            .unwrap()
+            .unwrap()
+            .deleted_records,
+        0
+    );
+}
+
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn retiring_index_pages_deletes_one_admitted_prefix_and_resumes_before_the_header() {
+    static RECHECKS: AtomicU64 = AtomicU64::new(0);
     static DELETES: AtomicU64 = AtomicU64::new(0);
     fn count(event: TraceEvent<'_>) {
-        if let TraceEvent::Stmt(statement, _) = event
-            && statement
-                .sql()
-                .starts_with("DELETE FROM session_index_pages")
-        {
-            DELETES.fetch_add(1, Ordering::Relaxed);
+        if let TraceEvent::Stmt(statement, _) = event {
+            let sql = statement.sql();
+            if sql.starts_with("DELETE FROM session_index_pages") {
+                DELETES.fetch_add(1, Ordering::Relaxed);
+            } else if sql.starts_with("SELECT EXISTS(") && sql.contains("JOIN sessions s") {
+                RECHECKS.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     let root = private_tempdir();
@@ -827,6 +860,7 @@ async fn retiring_index_pages_deletes_one_admitted_prefix_and_resumes_before_the
         .await
         .unwrap();
     assert_eq!(remaining, 11);
+    assert_eq!(RECHECKS.load(Ordering::Relaxed), 0);
     drop(store);
     let store = SqliteStore::open(root.path()).unwrap();
     let last = store.purge_batch(operation.as_str()).await.unwrap();

@@ -781,8 +781,10 @@ Before releasing any selected Session, the batch visits the operation’s
 tombstones once for active records. Each selected ID supplies three
 primary-key ranges for domain heads, pending messages and open turns,
 and two point lookups for activation and Agent-node state. Both the row
-and byte limits apply across these kinds. The batch collects only admitted
-keys before mutating that table.
+and byte limits apply across active records, checkpoints, Facts, controls,
+index pages and Headers. An item that fits only in the next batch stays
+uncharged until then. The batch collects only admitted keys before
+mutating that table.
 A forward scan of each selected Fact and control range supplies the stored
 edge charges before decoding bodies. Only records with outgoing edges
 need an individual comparison. Each required edge must match at its own
@@ -790,7 +792,12 @@ source. Deleting the admitted prefix in the same transaction must remove
 exactly that many rows, so an extra edge at any position aborts the batch.
 Only a Session whose Fact and control records are gone can release its
 index pages. Select that Session's next primary-key prefix and remove the
-admitted pages together, before deleting its Header.
+admitted pages together, before deleting its Header. Removing a Header
+or its selected checkpoint must queue that file for its own operation
+in the same transaction. A prior claim on that file aborts the batch.
+A batch that began with Sessions and queued no files cannot have removed
+its last Header. Reclamation confirms completion on the current snapshot
+when it returns to the writer.
 The last Header delete also checks for any leftover edges from that Session. Corruption in a
 later batch prevents that batch, without undoing earlier completed batches.
 Transactional append rejects new references to tombstoned Sessions. Batches do not

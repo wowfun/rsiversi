@@ -524,23 +524,21 @@ impl StoreMaintenance for SqliteStore {
                 }
                 let has_sessions = !targets.is_empty();
                 if has_sessions {
-                    let (records, bytes) =
-                        delete_batch(&owner.root, &transaction, &operation, targets)?;
-                    record.dr = record.dr.checked_add(u64::from(records)).ok_or_else(|| {
-                        StoreError::Corrupt("purge deleted_records overflow".into())
+                    let batch = delete_batch(&owner.root, &transaction, &operation, targets)?;
+                    record.dr =
+                        record
+                            .dr
+                            .checked_add(u64::from(batch.records))
+                            .ok_or_else(|| {
+                                StoreError::Corrupt("purge deleted_records overflow".into())
+                            })?;
+                    record.db = record.db.checked_add(batch.bytes).ok_or_else(|| {
+                        StoreError::Corrupt("purge deleted_payload_bytes overflow".into())
                     })?;
-                    record.db = record
-                        .db
-                        .checked_add(decode_u64("deleted payload bytes", bytes)?)
-                        .ok_or_else(|| {
-                            StoreError::Corrupt("purge deleted_payload_bytes overflow".into())
-                        })?;
                 }
                 let files = session_log::pending_reclamations(&transaction, Some(&operation))?;
-                record.c = u8::from(
-                    files.is_empty()
-                        && (!has_sessions || !retiring_sessions_remain(&transaction, &operation)?),
-                );
+                // Deleting the last Header always leaves a file claim for acknowledgement.
+                record.c = u8::from(!has_sessions && files.is_empty());
                 record.update(&transaction, &operation)?;
                 if files.is_empty() {
                     let receipt = record.receipt(&transaction, &operation)?;
@@ -680,7 +678,48 @@ fn mark_operation_tombstones_purged(transaction: &Transaction<'_>, operation: &s
 }
 
 const MAXIMUM_BATCH_RECORDS: u32 = 512;
-const MAXIMUM_BATCH_PAYLOAD: i64 = 64 * 1024 * 1024 + 256 + 2 * 64;
+const MAXIMUM_BATCH_PAYLOAD: u64 = 64 * 1024 * 1024 + 256 + 2 * 64;
+
+#[derive(Default)]
+struct Batch {
+    records: u32,
+    bytes: u64,
+}
+
+impl Batch {
+    fn remaining(&self) -> u32 {
+        MAXIMUM_BATCH_RECORDS - self.records
+    }
+
+    // Each cursor already stops at the remaining record count.
+    fn admit(&mut self, size: u64) -> Result<bool> {
+        if size > MAXIMUM_BATCH_PAYLOAD - self.bytes {
+            if size > MAXIMUM_BATCH_PAYLOAD {
+                return Err(StoreError::Corrupt(
+                    "purge record exceeds stored payload bound".into(),
+                ));
+            }
+            return Ok(false);
+        }
+        self.bytes += size;
+        self.records += 1;
+        Ok(true)
+    }
+}
+
+fn claim_file(
+    transaction: &Transaction<'_>,
+    id: &str,
+    generation: u64,
+    operation: &str,
+) -> Result<()> {
+    if !catalog_records::insert_if_absent(transaction, &fr_key(id, generation), operation)? {
+        return Err(StoreError::Corrupt(
+            "selected file is already pending reclamation".into(),
+        ));
+    }
+    Ok(())
+}
 
 // Source keys sort in stream order. Only read ahead to the next nonempty
 // source, even when a byte limit stops the batch before its record limit.
@@ -693,7 +732,7 @@ fn edge_charges<'a>(
     statement: &'a mut rusqlite::Statement<'_>,
     first: &str,
     last: &str,
-) -> Result<impl FnMut(u64) -> Result<i64> + 'a> {
+) -> Result<impl FnMut(u64) -> Result<u64> + 'a> {
     let mut rows = statement.query([first, last]).map_err(sql_error)?;
     let mut next = None;
     Ok(move |seq| {
@@ -703,7 +742,7 @@ fn edge_charges<'a>(
             let suffix = super::text::borrowed_text(row, 0, 16).map_err(sql_error)?;
             let at = u64::from_str_radix(suffix, 16)
                 .map_err(|_| StoreError::Corrupt("invalid reference position".into()))?;
-            next = Some((at, row.get(1).map_err(sql_error)?));
+            next = Some((at, u64::from(row.get::<_, u32>(1).map_err(sql_error)?)));
         }
         Ok(next
             .take_if(|(at, _)| *at == seq)
@@ -754,8 +793,7 @@ pub(super) static ACTIVE_RECORDS: std::sync::LazyLock<String> = std::sync::LazyL
 fn drain_secondary_records(
     transaction: &Transaction<'_>,
     operation: &str,
-    removed: &mut u32,
-    bytes: &mut i64,
+    batch: &mut Batch,
 ) -> Result<bool> {
     let mut stmt = transaction
         .prepare_cached(&ACTIVE_RECORDS)
@@ -764,19 +802,11 @@ fn drain_secondary_records(
     let mut keys = Vec::new();
     let mut full = false;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let row_len = row.get::<_, i64>(1).map_err(sql_error)?;
-        if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&row_len) {
-            return Err(StoreError::Corrupt(
-                "purge record exceeds stored payload bound".into(),
-            ));
-        }
-        if *bytes + row_len > MAXIMUM_BATCH_PAYLOAD {
+        if !batch.admit(u64::from(row.get::<_, u32>(1).map_err(sql_error)?))? {
             full = true;
             break;
         }
         keys.push(bounded_text(row, 0, 520).map_err(sql_error)?);
-        *bytes += row_len;
-        *removed += 1;
     }
     drop(rows);
     drop(stmt);
@@ -788,7 +818,7 @@ fn drain_secondary_records(
             del.execute([key]).map_err(sql_error)?;
         }
     }
-    Ok(full || *removed == MAXIMUM_BATCH_RECORDS)
+    Ok(full || batch.remaining() == 0)
 }
 
 pub(super) const INDEX_PAGES: &str = "SELECT page_seq, octet_length(page_blob)
@@ -797,31 +827,22 @@ pub(super) const INDEX_PAGES: &str = "SELECT page_seq, octet_length(page_blob)
 fn drain_index_pages(
     transaction: &Transaction<'_>,
     session: &str,
-    removed: &mut u32,
-    bytes: &mut i64,
+    batch: &mut Batch,
 ) -> Result<bool> {
     let mut statement = transaction.prepare_cached(INDEX_PAGES).map_err(sql_error)?;
     let mut rows = statement
-        .query(params![session, MAXIMUM_BATCH_RECORDS - *removed])
+        .query(params![session, batch.remaining()])
         .map_err(sql_error)?;
     let mut through = None;
     let mut full = false;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let row_len = row.get::<_, i64>(1).map_err(sql_error)?;
-        if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&row_len) {
-            return Err(StoreError::Corrupt(
-                "purge record exceeds stored payload bound".into(),
-            ));
-        }
-        if *bytes + row_len > MAXIMUM_BATCH_PAYLOAD {
+        if !batch.admit(u64::from(row.get::<_, u32>(1).map_err(sql_error)?))? {
             full = true;
             break;
         }
         let page: i64 = row.get(0).map_err(sql_error)?;
         decode_u64("page_seq", page)?;
         through = Some(page);
-        *bytes += row_len;
-        *removed += 1;
     }
     drop(rows);
     if let Some(last) = through {
@@ -830,7 +851,7 @@ fn drain_index_pages(
             .and_then(|mut statement| statement.execute(params![session, last]))
             .map_err(sql_error)?;
     }
-    Ok(full || *removed == MAXIMUM_BATCH_RECORDS)
+    Ok(full || batch.remaining() == 0)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -839,14 +860,11 @@ fn delete_batch(
     transaction: &Transaction<'_>,
     operation: &str,
     targets: Vec<(SessionId, SessionTombstoneRecord)>,
-) -> Result<(u32, i64)> {
-    let mut removed = 0_u32;
-    let mut bytes = 0_i64;
-
-    if drain_secondary_records(transaction, operation, &mut removed, &mut bytes)? {
-        return Ok((removed, bytes));
+) -> Result<Batch> {
+    let mut batch = Batch::default();
+    if drain_secondary_records(transaction, operation, &mut batch)? {
+        return Ok(batch);
     }
-    let mut full = false;
     let mut charges = transaction
         .prepare_cached(EDGE_CHARGES)
         .map_err(sql_error)?;
@@ -856,30 +874,20 @@ fn delete_batch(
         let mut purged_fact = tombstone.pf;
         let mut purged_control = tombstone.pc;
         if let Some(ck) = state.meta.ck.take() {
-            let ckpt_bytes = i64::from(ck.enc)
-                + i64::try_from(id_str.len()).expect("bounded Session ID")
-                + 2 * 64;
-            if bytes + ckpt_bytes > MAXIMUM_BATCH_PAYLOAD {
+            let ckpt_bytes = u64::from(ck.enc) + id_str.len() as u64 + 2 * 64;
+            if !batch.admit(ckpt_bytes)? {
                 break;
             }
             catalog_records::write_session_meta(transaction, id_str, &state.meta)?;
-            transaction
-                .execute(
-                    "INSERT OR IGNORE INTO store_records (record_key, payload)
-                         VALUES (?1, ?2)",
-                    params![fr_key(id_str, ck.generation), operation],
-                )
-                .map_err(sql_error)?;
-            bytes += ckpt_bytes;
-            removed += 1;
+            claim_file(transaction, id_str, ck.generation, operation)?;
         }
 
         let mut reader = session_log::ControlReader::new(root, transaction, &id);
 
-        if purged_fact < state.durable_seq && removed < MAXIMUM_BATCH_RECORDS {
+        if purged_fact < state.durable_seq && batch.remaining() != 0 {
             let end = state
                 .durable_seq
-                .min(purged_fact.saturating_add(u64::from(MAXIMUM_BATCH_RECORDS - removed)));
+                .min(purged_fact.saturating_add(u64::from(batch.remaining())));
             let first = ReferenceSource::Fact(purged_fact + 1).key(id_str);
             let last = ReferenceSource::Fact(end).key(id_str);
             let mut charge = edge_charges(&mut charges, &first, &last)?;
@@ -892,21 +900,10 @@ fn delete_batch(
                 purged_fact + 1,
                 end,
                 |position| {
-                    let item_bytes = i64::try_from(position.meta.logical_bytes())
-                        .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                        .saturating_add(charge(position.seq)?);
-                    if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
-                        return Err(StoreError::Corrupt(
-                            "purge Fact exceeds stored payload bound".into(),
-                        ));
-                    }
-                    if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
-                        full = true;
+                    if !batch.admit(position.meta.logical_bytes() as u64 + charge(position.seq)?)? {
                         return Ok(ControlFlow::Break(()));
                     }
                     admitted_facts.push(position);
-                    bytes += item_bytes;
-                    removed += 1;
                     Ok(ControlFlow::Continue(()))
                 },
             )?;
@@ -925,7 +922,7 @@ fn delete_batch(
                     expected += reference_index::verify_fact(transaction, &id, &fact)?;
                     purged_fact = fact.seq();
                 }
-                let through = if full {
+                let through = if purged_fact < end {
                     ReferenceSource::Fact(purged_fact).key(id_str)
                 } else {
                     last
@@ -934,10 +931,13 @@ fn delete_batch(
             }
         }
 
-        if purged_control < state.control_seq && removed < MAXIMUM_BATCH_RECORDS && !full {
+        if purged_fact == state.durable_seq
+            && purged_control < state.control_seq
+            && batch.remaining() != 0
+        {
             let end = state
                 .control_seq
-                .min(purged_control.saturating_add(u64::from(MAXIMUM_BATCH_RECORDS - removed)));
+                .min(purged_control.saturating_add(u64::from(batch.remaining())));
             let first = ReferenceSource::Control(purged_control + 1).key(id_str);
             let last = ReferenceSource::Control(end).key(id_str);
             let mut charge = edge_charges(&mut charges, &first, &last)?;
@@ -945,27 +945,16 @@ fn delete_batch(
             for seq in purged_control + 1..=end {
                 let position =
                     reader.locate(state.view(), seq, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
-                let item_bytes = i64::try_from(position.meta.encoded_bytes())
-                    .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                    .saturating_add(charge(seq)?);
-                if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
-                    return Err(StoreError::Corrupt(
-                        "purge control exceeds stored payload bound".into(),
-                    ));
-                }
-                if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
-                    full = true;
+                if !batch.admit(position.meta.encoded_bytes() as u64 + charge(seq)?)? {
                     break;
                 }
                 let control = reader.read_at(state.view(), &position)?;
                 expected += reference_index::verify_control(transaction, &id, &control)?;
                 purged_control = seq;
-                bytes += item_bytes;
-                removed += 1;
             }
             drop(charge);
             if purged_control != tombstone.pc {
-                let through = if full {
+                let through = if purged_control < end {
                     ReferenceSource::Control(purged_control).key(id_str)
                 } else {
                     last
@@ -985,25 +974,17 @@ fn delete_batch(
                 .map_err(sql_error)?;
         }
 
-        if full
-            || removed == MAXIMUM_BATCH_RECORDS
-            || drain_index_pages(transaction, id_str, &mut removed, &mut bytes)?
+        if purged_control != state.control_seq
+            || purged_fact != state.durable_seq
+            || batch.remaining() == 0
+            || drain_index_pages(transaction, id_str, &mut batch)?
         {
             break;
         }
         let header = session_log::read_header_json(transaction, &id)?;
         let header_source = ReferenceSource::Header.key(id_str);
-        let header_bytes = i64::try_from(header.len())
-            .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-            .saturating_add(edge_charges(&mut charges, &header_source, &header_source)?(
-                0,
-            )?);
-        if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
-            return Err(StoreError::Corrupt(
-                "purge header exceeds stored payload bound".into(),
-            ));
-        }
-        if bytes + header_bytes > MAXIMUM_BATCH_PAYLOAD {
+        let charge = edge_charges(&mut charges, &header_source, &header_source)?(0)?;
+        if !batch.admit(header.len() as u64 + charge)? {
             break;
         }
         let expected = reference_index::verify_stored_header(transaction, &id, &header)?;
@@ -1027,27 +1008,26 @@ fn delete_batch(
         transaction
             .execute("DELETE FROM sessions WHERE session_id=?1", [id_str])
             .map_err(sql_error)?;
-        transaction
-            .execute(
-                "INSERT OR IGNORE INTO store_records (record_key, payload)
-                             VALUES (?1, ?2)",
-                params![fr_key(id_str, 0), operation],
-            )
-            .map_err(sql_error)?;
-        bytes += header_bytes;
-        removed += 1;
-
-        if removed == MAXIMUM_BATCH_RECORDS {
+        claim_file(transaction, id_str, 0, operation)?;
+        if batch.remaining() == 0 {
             break;
         }
     }
+    Ok(batch)
+}
 
-    if removed == 0 {
-        return Err(StoreError::Corrupt(
-            "unfinished purge made no progress".into(),
-        ));
-    }
-    Ok((removed, bytes))
+#[test]
+fn a_deferred_or_invalid_record_never_consumes_the_remaining_batch() {
+    let mut batch = Batch::default();
+    assert!(batch.admit(MAXIMUM_BATCH_PAYLOAD - 1).unwrap());
+    assert!(!batch.admit(2).unwrap());
+    assert!(matches!(
+        batch.admit(MAXIMUM_BATCH_PAYLOAD + 1),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(batch.admit(1).unwrap());
+    assert_eq!(batch.bytes, MAXIMUM_BATCH_PAYLOAD);
+    assert_eq!(batch.remaining(), MAXIMUM_BATCH_RECORDS - 2);
 }
 
 #[test]
