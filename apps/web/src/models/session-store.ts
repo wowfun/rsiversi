@@ -2741,12 +2741,12 @@ export class WorkbenchController {
     return activeSessionId && activeWorkspace?.location.kind === "local" ? activeWorkspace.path : undefined;
   }
 
-  async registerWorkspace(location: WorkspaceLocation, path: string, sshName?: string): Promise<string> {
+  async registerWorkspace(location: WorkspaceLocation, path: string, sshName?: string, accepted?: string[]): Promise<string> {
     const owner = this.#stopWorkspaceObserve;
     const publication = this.#workspacePublication;
     const initial = this.store.getSnapshot().workspaces;
     let record = await this.mux.call<WorkspaceRecord>(
-      `/api/v2/${WORKSPACE_API}/workspace/register/7/mutation`, { location, path },
+      `/api/v2/${WORKSPACE_API}/workspace/register/7/mutation`, { location, path, ...(accepted && {accepted_installation_paths:accepted}) },
     );
     const {id} = record;
     if (owner !== this.#stopWorkspaceObserve) throw Error(t("workspace.listChanged"));
@@ -2791,7 +2791,7 @@ export class WorkbenchController {
     return this.mux.call(`/api/v2/${WORKSPACE_API}/workspace/check-folders/7/read`, {id, folders}, signal);
   }
 
-  async updateWorkspace(workspaceId: string, change: {name?: string; folders?: string[]}): Promise<WorkspaceItem> {
+  async updateWorkspace(workspaceId: string, change: {name?: string; folders?: string[]; accepted_installation_paths?:string[]}): Promise<WorkspaceItem> {
     const publication = this.#workspacePublication;
     const record = await this.mux.call<WorkspaceRecord>(
       `/api/v2/${WORKSPACE_API}/workspace/update/7/mutation`, { id: workspaceId, ...change },

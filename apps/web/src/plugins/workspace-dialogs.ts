@@ -1,3 +1,4 @@
+import { showConfirmation } from "../features/composer/confirmation.ts";
 import { icon } from "../primitives/icon.ts";
 import { directoryLabel } from "../primitives/path-label.ts";
 import { t } from "../kernel/i18n.ts";
@@ -13,6 +14,35 @@ function invalidWorkspaceInput(error: unknown): error is MuxCallError {
   if (!(error instanceof MuxCallError) || (error.kind !== "domain" && error.kind !== "api")) return false;
   const code = (error.detail as { code?: string } | null)?.code;
   return code === "invalid_input" || code === "invalid";
+}
+
+function confirmInstallation(doc: Document, paths: string[]) {
+  if (!Array.isArray(paths) || !paths.every(path => typeof path === "string" && path.length)) {
+    throw Error(t("workspace.installationChanged"));
+  }
+  return new Promise<boolean>(resolve => showConfirmation(doc, {
+    action:"accept-installation", title:t("workspace.installationTitle"),
+    message:t("workspace.installationMessage"), items:paths, confirm:t("workspace.addAnyway"),
+  },resolve));
+}
+
+/** A refused proposal is resubmitted only on an explicit decision for the Host's exact list. */
+export async function saveWorkspace<T>(
+  doc: Document, live: () => boolean, save: (paths?: string[]) => Promise<T>, accepted?: string[],
+): Promise<T | false> {
+  while (live()) {
+    try {
+      return await save(accepted);
+    } catch (error) {
+      if (!(error instanceof MuxCallError) || error.kind !== "domain") throw error;
+      const failure = error.detail as {code?:string; paths?:string[]} | null;
+      if (failure?.code !== "installation_directory") throw error;
+      if (!failure.paths?.length) throw Error(t("workspace.installationChanged"));
+      if (!live() || !await confirmInstallation(doc, failure.paths)) return false;
+      accepted = failure.paths;
+    }
+  }
+  return false;
 }
 
 function restoreDialogFocus(doc: Document, root: HTMLElement, opener: Element | null): void {
@@ -77,13 +107,15 @@ export function openEditWorkspace(
   const missing = new Set<string>();
   let pending: AbortController | undefined;
   let saving = false;
+  let picking = false;
+  let accepted: string[] | undefined;
   const changedFolders = () => folders.length !== initial.length || folders.some((path, i) => initial[i] !== path);
 
   function update() {
-    save.disabled = saving || !input.value.trim() || (!changedFolders() && input.value.trim() === workspace.name);
+    save.disabled = saving || picking || !input.value.trim() || (!changedFolders() && input.value.trim() === workspace.name);
     cancel.disabled = saving;
     input.readOnly = saving;
-    section.inert = saving;
+    section.inert = saving || picking;
     add.disabled = folders.length >= 16;
   }
 
@@ -149,17 +181,23 @@ export function openEditWorkspace(
     if (focus) list.querySelector<HTMLElement>(`[data-folder-action="${focus}"]`)?.focus();
   }
 
-  async function check(paths: string[]) {
+  async function check(paths: string[], picked = false) {
     pending?.abort();
     const request = new AbortController();
     pending = request;
     try {
-      const {statuses} = await controller.checkWorkspaceFolders(workspace.id, paths, request.signal);
+      const {statuses, inside_installation_directory:inside} = await controller.checkWorkspaceFolders(workspace.id, paths, request.signal);
       if (request.signal.aborted) return;
-      if (!missing.size && !statuses.includes("missing_directory")) return;
+      if (picked) {
+        if (inside.length && !await confirmInstallation(doc, inside)) return;
+        if (request.signal.aborted || !dialog.open) return;
+        folders = paths;
+        accepted = inside.length ? inside : undefined;
+      } else if (!missing.size && !statuses.includes("missing_directory")) return;
       missing.clear();
       statuses.forEach((status, i) => { if (status === "missing_directory") missing.add(paths[i]!); });
       renderFolders();
+      if (picked) list.lastElementChild?.scrollIntoView({block:"nearest"});
     } catch (error) {
       if (!request.signal.aborted && !notice.textContent) {
         notice.textContent = invalidWorkspaceInput(error) ? t("workspace.invalidFolders") : workspaceErrorMessage(error);
@@ -167,7 +205,7 @@ export function openEditWorkspace(
     }
   }
 
-  const checkSaved = () => { if (!saving) void check(initial); };
+  const checkSaved = () => { if (!saving && !picking) void check(initial); };
   const workspaces = selectStore(controller.store, s => s.workspaces);
   const unsubscribe = workspaces.subscribe(() => {
     const next = workspaces.getSnapshot().find(row => row.id === workspace.id);
@@ -175,6 +213,8 @@ export function openEditWorkspace(
     if (next === workspace) return;
     if (input.value === workspace.name && input.value !== next.name) input.value = next.name;
     if (next.environmentRevision !== workspace.environmentRevision) {
+      accepted = undefined;
+      pending?.abort();
       const untouched = !changedFolders();
       initial = [next.path, ...next.extraPaths];
       if (untouched) {
@@ -188,20 +228,33 @@ export function openEditWorkspace(
   });
 
   function change() {
+    accepted = undefined;
     notice.textContent = "";
     update();
     renderFolders();
   }
-  add.onclick = () => chooseFolder(path => {
+  add.onclick = () => chooseFolder(async path => {
     if (!dialog.open) return;
     if (folders.includes(path)) {
       notice.textContent = t("workspace.duplicateFolder");
       return;
     }
-    folders.push(path);
-    missing.delete(path);
-    change();
-    list.lastElementChild?.scrollIntoView({block:"nearest"});
+    if (workspace.location.kind === "local") {
+      picking = true;
+      notice.textContent = "";
+      update();
+      await check([...folders,path],true);
+      picking = false;
+      update();
+      if (dialog.open && (doc.activeElement === doc.body || doc.activeElement === dialog)) {
+        (add.disabled ? save : add).focus({preventScroll:true});
+      }
+    } else {
+      folders.push(path);
+      missing.delete(path);
+      change();
+      list.lastElementChild?.scrollIntoView({block:"nearest"});
+    }
   });
   save.onclick = async () => {
     if (save.disabled) return;
@@ -214,8 +267,14 @@ export function openEditWorkspace(
     notice.textContent = "";
     update();
     try {
-      await controller.updateWorkspace(workspace.id, change);
-      dialog.close();
+      const saved = await saveWorkspace(doc, () => dialog.open, paths =>
+        controller.updateWorkspace(workspace.id, paths ? {...change,accepted_installation_paths:paths} : change),
+        change.folders ? accepted : undefined);
+      if (saved === false) {
+        saving = false;
+        update();
+        save.focus();
+      } else dialog.close();
     } catch (error) {
       saving = false;
       const invalid = invalidWorkspaceInput(error);

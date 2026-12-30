@@ -2330,11 +2330,15 @@ as the workspace button. Both open the directory picker directly when
 there are no registered workspaces. Otherwise Add workspace opens it.
 The prompt stays in the composer for review after registration.
 
+Check a newly picked local folder together with the other folders in
+the proposed edit. Cancelling keeps the previous list and returns focus
+to Add folder. Registration goes straight to the owner unless the owner
+asks for a decision. Renaming alone carries no folder consent.
 A [workspace check](../../../crates/rsi-workspace/api/README.md) that flags
 an installation folder, or a rejected registration or folder edit that
 names such paths, opens one warning dialog for the affected folders. It
 explains that updates can replace these files. Focus Cancel. Display every
-path in full. **Add anyway** applies only to the reviewed paths in the
+path in full and scroll a long list independently of the actions. **Add anyway** applies only to the reviewed paths in the
 current proposal. A different decision from the Host requires a new
 review. Closing the dialog returns to the proposal without adding it.
 

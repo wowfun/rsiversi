@@ -741,10 +741,10 @@ test("findings #41 and #44: workspace rename prefills raw stored name, delegates
   assert.equal(dialog.open, false);
 });
 
-test("workspace edits follow saved fields until edited and only check refused folder drafts", async () => {
+test("remote workspace edits follow saved fields until edited and only check refused folder drafts", async () => {
   setLocale("en");
   const { root } = createTestDom();
-  const workspace = { id:"one", name:"Alpha", path:"/alpha", extraPaths:[], environmentRevision:1 };
+  const workspace = { id:"one", name:"Alpha", path:"/alpha", extraPaths:[], environmentRevision:1, location:{kind:"ssh",target:"remote"} };
   const store = createStore({ workspaces:[workspace] });
   const checked = [];
   let failure = new MuxCallError("disconnected", "Disconnected");

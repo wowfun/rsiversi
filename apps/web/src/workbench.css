@@ -15747,6 +15747,9 @@ dialog:modal {
 .rsi-risk-remember { color: var(--rsi-text-muted); }
 .rsi-risk-dialog h2 { margin: 0; font-size: 1.125rem; }
 .rsi-risk-list {
+  max-block-size: min(38dvh, 22rem);
+  overflow: auto;
+  white-space: pre-wrap;
   margin: 0 0 12px;
   padding-inline-start: 1.25rem;
   font-size: 0.86rem;

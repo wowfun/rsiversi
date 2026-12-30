@@ -4053,6 +4053,7 @@ Object.assign(window.__E2E__, {
     await checkDirectorySources(context, serverOrigin, locale);
     await checkDirectoryColumns(context, serverOrigin, locale);
     await checkDirectoryManual(context, serverOrigin, locale);
+    await checkInstallationConsent(context, serverOrigin, locale);
     await checkDirectoryLoading(context, serverOrigin, locale);
     await checkDirectoryRouter(context, serverOrigin, locale);
     await checkScheduleDelivery(context, serverOrigin, locale);
@@ -10881,6 +10882,102 @@ async function checkDirectorySources(context,origin,locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkInstallationConsent(context, origin, locale) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    const wide = {width:1920,height:920};
+    await page.setViewportSize(wide);
+    await openWorkbench(page,origin);
+    const paths = ["/opt/RSIversi/更新/"+ "folder".repeat(18),"/opt/RSIversi/docs & <draft>"];
+    await page.evaluate(async paths => {
+      const {MuxCallError} = await import("/document/assets/kernel/mux-client.js");
+      const {controller} = window.__E2E__;
+      const mux = controller.mux;
+      const call = mux.call.bind(mux);
+      const mutations = window.installationChanges = [];
+      mux.call = async (route, req, ...args) => {
+        if (route.endsWith("/workspace/check-folders/7/read")) {
+          return {statuses:req.folders.map(()=>"ok"),
+            inside_installation_directory:req.folders.includes("/picked") ? paths : []};
+        }
+        const register = route.endsWith("/workspace/register/7/mutation");
+        if (register || route.endsWith("/workspace/update/7/mutation")) {
+          mutations.push(req);
+          const current = register ? [paths[0]] : [paths[1]];
+          if (req.accepted_installation_paths?.length !== 1 || req.accepted_installation_paths[0] !== current[0]) {
+            throw new MuxCallError("domain","installation_directory",{code:"installation_directory",paths:current});
+          }
+          if (!register) {
+            return {id:req.id,coordinates:{location:{kind:"local"},path:current[0]},environment_revision:2};
+          }
+        }
+        return call(route,req,...args);
+      };
+    },paths);
+    const edit = page.locator("dialog.rsi-edit-workspace");
+    const picker = page.locator("dialog.rsi-workspace-picker[open]");
+    const warning = page.locator("dialog:has([data-action=accept-installation])[open]");
+    const confirm = warning.locator("[data-action=accept-installation]");
+    const changes = () => page.evaluate(()=>window.installationChanges);
+    const pick = async () => {
+      await picker.locator(".rsi-dir-edit-zone:enabled").click();
+      const input = picker.locator(".rsi-dir-path-input");
+      await input.fill("/picked");
+      await input.press("Enter");
+      await picker.locator(".rsi-dir-footer-action.rsi-btn-primary:enabled").click();
+      await warning.waitFor();
+      assert(await warning.locator("button[value=cancel]").evaluate(b=>document.activeElement===b));
+      assert.equal(await confirm.textContent(),locale==="en"?"Add anyway":"仍然添加");
+    };
+    await page.locator("[data-session-panel] [data-action=edit-workspace]").click();
+    const add = edit.locator(".rsi-add-folder");
+    const count = await edit.locator("ol li").count();
+    await add.click();
+    await pick();
+    assert.deepEqual(await warning.locator("li").allTextContents(),paths);
+    await page.keyboard.press("Escape");
+    await warning.waitFor({state:"detached"});
+    assert.equal(await edit.locator("ol li").count(),count);
+    assert(await add.evaluate(el => document.activeElement === el));
+    assert.deepEqual(await changes(),[]);
+    await add.click();
+    await pick();
+    await page.setViewportSize({width:360,height:740});
+    assert(await warning.evaluate(el=>el.scrollWidth<=el.clientWidth &&
+      [...el.querySelectorAll("li")].every(li=>li.scrollWidth<=li.clientWidth+1)));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"installation-edit-"+locale+".png")});
+    await confirm.press("Enter");
+    await warning.waitFor({state:"detached"});
+    await edit.locator(".rsi-btn-primary").click();
+    await warning.waitFor();
+    assert.deepEqual(await warning.locator("li").allTextContents(),[paths[1]]);
+    await confirm.click();
+    await edit.waitFor({state:"detached"});
+    const [first,second] = await changes();
+    assert.deepEqual(first.accepted_installation_paths,paths);
+    assert.deepEqual(second,{...first,accepted_installation_paths:[paths[1]]});
+    await page.setViewportSize(wide);
+    await page.locator("[data-action=add-workspace]").click();
+    await pick();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"installation-add-"+locale+".png")});
+    await warning.locator("button[value=cancel]").click();
+    await warning.waitFor({state:"detached"});
+    assert(await picker.isVisible());
+    assert.equal((await changes()).length,3);
+    await picker.locator(".rsi-dir-footer-action.rsi-btn-primary:enabled").click();
+    await confirm.click();
+    await picker.waitFor({state:"detached"});
+    assert.deepEqual((await changes()).slice(2), [
+      {location:{kind:"local"},path:"/picked"},{location:{kind:"local"},path:"/picked"},
+      {location:{kind:"local"},path:"/picked",accepted_installation_paths:[paths[0]]},
+    ]);
+  } catch (e) {
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"failure-"+locale+".png")});
+    throw e;
+  } finally { await page.close(); }
 }
 
 async function checkDirectoryManual(context, origin, locale) {
@@ -28892,7 +28989,7 @@ async function checkTeamBoard(context, origin, locale) {
     assert.equal(await editor.locator("ol li").count(),3);
     await editor.locator('[data-folder-action="main-1"]').click();
     assert.equal(await page.evaluate(() => window.__E2E__.folderChecks.length), 1);
-    await page.evaluate(() => window.__E2E__.folderChecks[0].resolve(["missing_directory","ok","ok"]));
+    await page.evaluate(() => window.__E2E__.folderChecks[0].resolve({statuses:["missing_directory","ok","ok"],inside_installation_directory:[]}));
     await editor.locator("li").nth(1).locator(".is-unavailable").waitFor();
     assert.equal(await editor.locator('[data-folder-action="main-1"]').count(), 0);
     const unavailable = await editor.evaluate(el => [

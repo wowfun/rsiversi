@@ -4,6 +4,7 @@ import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
 import type { WorkbenchController, WorkspaceLocation } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
+import { saveWorkspace } from "./workspace-dialogs.ts";
 import { slotList } from "./slot-list.ts";
 import { lazyView } from "./lazy-view.ts";
 import type { directoryBrowserView } from "./directory-browser.ts";
@@ -73,8 +74,9 @@ export function workspaceHeaderActions(root: HTMLElement, controller: WorkbenchC
         if (!isActionValid() || group.disabled) return false;
         group.disabled = true;
         try {
-          const workspace = await controller.registerWorkspace({kind:"local"}, path);
-          if (!isActionValid()) return false;
+          const workspace = await saveWorkspace(doc,isActionValid,accepted =>
+            controller.registerWorkspace({kind:"local"}, path, undefined, accepted));
+          if (!workspace || !isActionValid()) return false;
           startSession(workspace);
           return true;
         } catch (error) {
@@ -163,8 +165,8 @@ export function openWorkspacePicker(
     manual?.render();
     manual?.abort();
     try {
-      const id = await controller.registerWorkspace(location, path, sshName);
-      if (!live()) return;
+      const id = await saveWorkspace(doc,live,accepted => controller.registerWorkspace(location, path, sshName, accepted));
+      if (!id || !live()) return;
       if (typeof conversation === "function") conversation(id);
       else controller.selectWorkspace(id, conversation === "recent" ? "recent" : "blank");
       dialog.close();
@@ -176,6 +178,9 @@ export function openWorkspacePicker(
       outlet.disabled = false;
       pluginCancel.disabled = false;
       manual?.render();
+      if (live() && (doc.activeElement === doc.body || doc.activeElement === dialog)) {
+        (manual?.initialFocus ?? pluginCancel).focus();
+      }
     }
   }
 
