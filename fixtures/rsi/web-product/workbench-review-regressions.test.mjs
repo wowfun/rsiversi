@@ -3928,6 +3928,7 @@ Object.assign(window.__E2E__, {
     await checkPanelSections(context, serverOrigin, locale);
     await checkTeamBoard(context, serverOrigin, locale);
     await checkPanelJobs(context, serverOrigin, locale);
+    await checkQueueMutationRecovery(context, serverOrigin, locale);
     await checkResume(context, serverOrigin, locale);
     await checkSectionOrder(context, serverOrigin, locale);
     await checkConnectorTabs(context, serverOrigin, locale);
@@ -28560,6 +28561,85 @@ async function checkTeamBoard(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkQueueMutationRecovery(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await openWorkbench(page, origin);
+    await page.evaluate(async () => {
+      const {MuxCallError,sha256Hex} = await import("/document/assets/kernel/mux-client.js");
+      const {controller} = window.__E2E__;
+      await controller.selectSession("usage-fixture");
+      const item = {slot_id:"first", slot_seq:2, accepted_control_seq:2, message_id:"original", preview:"Review"};
+      const {mux} = controller;
+      const call = mux.call.bind(mux);
+      const changes = [], reads = [];
+      window.queueProbe = {changes,reads};
+      let receipt;
+      mux.call = async (path, req, ...args) => {
+        if (path.endsWith("/session/read-message/7/read")) return {body:{
+          accepted_control_seq:2, message:{message_id:"original",content:[{type:"text",text:"Review"}]},
+        }};
+        if (path.endsWith("/session/queue-mutation-status/1/read")) {
+          reads.push(req);
+          if (changes.length === 1) return {body:receipt};
+          if (changes.length === 2) return {body:null};
+          throw new Error("Status unavailable");
+        }
+        if (!path.endsWith("/session/mutate-queue/3/mutation")) return call(path, req, ...args);
+        const {input} = req;
+        const nth = changes.push(structuredClone(req));
+        const {operation_id,slot_id,expected_message_id,mutation} = input;
+        const fingerprint = await sha256Hex(new TextEncoder().encode("rsi.queue-mutation.v1\0"+JSON.stringify(input)));
+        receipt = {operation_id,slot_id,expected_message_id,request_fingerprint:fingerprint,control_seq:6,
+          outcome:mutation.action === "withdraw" ? {result:"withdrawn"} :
+            {result:"replaced",message_id:mutation.new_message_id,accepted_control_seq:5}};
+        if (nth === 1) return {body:{...receipt,request_fingerprint:"0".repeat(64)}};
+        if (nth === 2) throw new MuxCallError("outcome_unknown","No response");
+        if (nth === 4) return {body:{...receipt,outcome:{result:"replaced",message_id:"unexpected"}}};
+        return {body:receipt};
+      };
+      controller.store.setState(s => ({...s, queue:{items:[item]}}));
+    });
+    const open = page.locator('[data-queue-slot=first]');
+    const editor = page.locator('.rsi-queue-editor textarea');
+    const save = page.locator('[data-action="queue.save"]');
+    const remove = page.locator('[data-action="queue.withdraw"]');
+    const log = () => page.evaluate(() => window.queueProbe);
+    await open.click();
+    await editor.fill("Recover matching receipt");
+    await save.click();
+    await page.waitForFunction(() => !document.querySelector('.rsi-queue-editor') ||
+      document.querySelector('.rsi-queue-editor [role=status]').textContent !== '');
+    const first = await log();
+    assert.deepEqual(first.reads, [{target:first.changes[0].target,input:first.changes[0].input.operation_id}],
+      "an untrusted queue reply needs a status read");
+    await editor.waitFor({state:"detached"});
+    for (const withdrawal of [false,true]) {
+      await open.click();
+      await editor.evaluate(el => el.focus());
+      const action = withdrawal ? remove : save;
+      if (!withdrawal) await editor.fill("Save this exact edit");
+      await action.click();
+      const label = locale === "en" ? (withdrawal ? "Retry removal" : "Retry save")
+        : (withdrawal ? "重试移出" : "重试保存");
+      await page.getByRole("button",{name:label,exact:true}).waitFor();
+      assert(await editor.evaluate(el => el.readOnly));
+      assert(await (withdrawal ? save : remove).isHidden());
+      assert.equal((await log()).changes.length, withdrawal ? 4 : 2);
+      if (process.env.RSI_WEB_REPORT) await page.locator(".rsi-queue-editor").screenshot({
+        path:join(process.env.RSI_WEB_REPORT,"queue-retry-"+(withdrawal?"remove-":"edit-")+locale+".png"),
+      });
+      await action.click();
+      await editor.waitFor({state:"detached"});
+      const {changes,reads} = await log();
+      const sent = changes.at(-2);
+      assert.deepEqual(changes.at(-1),sent);
+      assert.deepEqual(reads.at(-1),{target:sent.target,input:sent.input.operation_id});
+      assert.equal(reads.length, withdrawal ? 3 : 2);
+    }
+  } finally { await page.close(); }
 }
 
 async function checkResume(context, origin, locale) {

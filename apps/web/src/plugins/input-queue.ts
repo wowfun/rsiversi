@@ -13,7 +13,8 @@ type Receipt = {
   slot_id:string;
   expected_message_id:string;
   request_fingerprint:string;
-  outcome:{result:"withdrawn" | "replaced" | "rejected"; message_id?:string};
+  control_seq:number;
+  outcome:{result:"withdrawn" | "replaced" | "rejected"; message_id?:string; accepted_control_seq?:number};
 };
 
 function unknownOutcome(error: unknown) {
@@ -21,29 +22,45 @@ function unknownOutcome(error: unknown) {
     (error.detail as {code?:string} | null)?.code === "queue_outcome_unknown");
 }
 
-async function change(mux: MuxClient, target: string, row: QueueSlot, replacement?: string) {
+function mutationRequest(row: QueueSlot, replacement?: string) {
   const mutation = replacement === undefined
     ? {action:"withdraw"}
     : {action:"replace", new_message_id:randomHex(), content:[{type:"text",text:replacement}]};
-  const input = {operation_id:randomHex(), slot_id:row.slot_id, expected_message_id:row.message_id, mutation};
-  let receipt: Receipt | null;
+  return {operation_id:randomHex(), slot_id:row.slot_id, expected_message_id:row.message_id, mutation};
+}
+
+type MutationRequest = ReturnType<typeof mutationRequest>;
+
+async function change(mux: MuxClient, target: string, input: MutationRequest) {
+  let receipt: Receipt | undefined;
   try {
     const reply = await mux.call<{body:Receipt}>(api + "mutate-queue/3/mutation", {target,input});
-    receipt = reply.body;
+    receipt = reply?.body;
   } catch (error) {
     if (!unknownOutcome(error)) throw error;
+  }
+
+  const digest = await sha256Hex(encoder.encode("rsi.queue-mutation.v1\0" + JSON.stringify(input)));
+  function verify(value?: Receipt | null) {
+    if (value?.operation_id !== input.operation_id || value.slot_id !== input.slot_id ||
+        value.expected_message_id !== input.expected_message_id || value.request_fingerprint !== digest ||
+        !Number.isSafeInteger(value.control_seq) || value.control_seq < 1) return;
+    const outcome = value.outcome;
+    if (outcome?.result === "rejected") return "rejected";
+    if (input.mutation.action === "withdraw") {
+      if (outcome?.result === "withdrawn" && outcome.message_id === undefined) return "applied";
+    } else if (outcome?.result === "replaced" && outcome.message_id === input.mutation.new_message_id &&
+        outcome.accepted_control_seq && Number.isSafeInteger(outcome.accepted_control_seq) &&
+        outcome.accepted_control_seq > 0 && outcome.accepted_control_seq < value.control_seq) return "applied";
+  }
+  const result = verify(receipt);
+  if (result) return result;
+  try {
     const reply = await mux.call<{body:Receipt|null}>(api + "queue-mutation-status/1/read", {target,input:input.operation_id});
-    receipt = reply.body;
+    return verify(reply?.body) ?? "unknown";
+  } catch {
+    return "unknown";
   }
-  if (!receipt || receipt.operation_id !== input.operation_id || receipt.slot_id !== row.slot_id ||
-      receipt.expected_message_id !== row.message_id || receipt.request_fingerprint !==
-        await sha256Hex(encoder.encode("rsi.queue-mutation.v1\0" + JSON.stringify(input)))) {
-    throw new Error(t("queue.unknown"));
-  }
-  const outcome = receipt.outcome;
-  if (outcome.result === "rejected") throw new Error(t("queue.changed"));
-  if (outcome.result !== (replacement === undefined ? "withdrawn" : "replaced") ||
-      outcome.message_id !== mutation.new_message_id) throw new Error(t("queue.unknown"));
 }
 
 type Rescue = (target: string, value: string) => void;
@@ -107,9 +124,13 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       const withdraw = action("queue.withdraw", () => void submit());
       const cancel = action("common.cancel", () => close(false));
       const save = action("queue.save", () => void submit(text.value));
+      let retry: MutationRequest | undefined;
+      let editable = false;
       function localize() {
         text.setAttribute("aria-label", t("queue.message"));
-        for (const control of [withdraw, cancel, save]) control.textContent = t(control.dataset.action!);
+        cancel.textContent = t(retry ? "queue.close" : "common.cancel");
+        withdraw.textContent = t(retry?.mutation.action === "withdraw" ? "queue.retryRemove" : "queue.withdraw");
+        save.textContent = t(retry?.mutation.action === "replace" ? "queue.retrySave" : "queue.save");
         if (message) status.textContent = t(message);
       }
       localize();
@@ -135,19 +156,28 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         if (busy || !field.isConnected) return;
         busy = text.readOnly = cancel.disabled = save.disabled = withdraw.disabled = true;
         text.focus();
+        const input = retry ?? mutationRequest(row, replacement);
         try {
-          await change(mux, target, row, replacement);
-          busy = false;
-          close(replacement === undefined);
+          const result = await change(mux, target, input);
+          if (result === "applied") {
+            busy = false;
+            close(input.mutation.action === "withdraw");
+            return;
+          }
+          retry = result === "unknown" ? input : undefined;
+          message = retry ? "queue.unknown" : "queue.changed";
         } catch (error) {
-          busy = false;
-          if (!field.isConnected) return close(true);
           message = "";
           status.textContent = error instanceof Error ? error.message : String(error);
-          cancel.disabled = withdraw.disabled = false;
-          text.readOnly = Boolean(save.hidden);
-          save.disabled = !changed();
         }
+        busy = false;
+        if (!field.isConnected) return close(true);
+        localize();
+        cancel.disabled = false;
+        withdraw.hidden = withdraw.disabled = retry?.mutation.action === "replace";
+        save.hidden = !editable || retry?.mutation.action === "withdraw";
+        text.readOnly = !!retry || !editable;
+        save.disabled = save.hidden || !changed();
       }
       field.onkeydown = event => {
         if (event.isComposing) return;
@@ -174,7 +204,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
           throw new Error(t("queue.changed"));
         }
         const blocks = body.message.content;
-        const editable = blocks.length === 1 && blocks[0]!.type === "text";
+        editable = blocks.length === 1 && blocks[0]!.type === "text";
         text.value = text.defaultValue = blocks.map(blockLabel).join("\n");
         withdraw.disabled = false;
         text.readOnly = save.hidden = !editable;

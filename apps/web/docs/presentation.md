@@ -1285,6 +1285,11 @@ message never cancels a turn that already claimed it. A stale edit cannot
 replace the newer message. Closing the editor restores keyboard focus to the
 slot, another queued input or the composer when the queue is empty. A
 rejected edit retains the proposed text and leaves focus inside the editor.
+After a lost or mismatched [mutation receipt](../../../crates/rsi/session-api/README.md),
+look up that operation once. If its outcome remains unknown, keep the
+exact request in this editor. Offer an explicit retry of that save or
+removal, or Close to leave the queue unchanged locally. Closing does not
+undo any accepted operation. Never store or automatically resend this request.
 If an input is withdrawn, replaced or claimed while being edited, append any
 unsaved nonblank changes to that Session's in-memory composer draft. Switching
 Sessions follows the same rule. A pending save first resolves its own outcome.
