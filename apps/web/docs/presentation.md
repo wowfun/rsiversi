@@ -4536,8 +4536,10 @@ In short windows only the readings scroll, keeping Close reachable.
 An arriving Turn updates the Session readings and any open Session breakdown
 in place. Keep text selected in unchanged readings, even when an optional
 reading appears or goes away. A token-only update leaves the context breakdown intact.
-A change to its composition updates the estimates even when the total
-is unchanged. The focused control stays mounted. An open completed Turn keeps
+A change to its composition updates the context bar and estimates even
+when the total is unchanged. Keep the selected text of unchanged estimates
+and counts. Without a composition, show the total and its plain bar.
+The focused control stays mounted. An open completed Turn keeps
 its own values. Escape returns focus to the opener. Leaving Chat, switching
 Sessions, clicking outside or removing the opener dismisses the breakdown
 and releases its contents. Switching between Chat and Trajectory retains

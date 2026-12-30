@@ -3333,7 +3333,7 @@ const mockMux = {
         attempts:turns, reported_attempts:turns, failed_attempts:turns >= 3 ? 1 : 0,
         timing:{turns, timed_attempts:turns, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
         tokens:window.__E2E__.usageSample ?? {input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, cache_write_tokens:turns === 3 ? 3 : undefined, reasoning_tokens:4*turns},
-        last_context:{input_tokens:100, composition:window.__E2E__.usageComposition ?? {system:24,tools:16,messages:40}, description:{profile:{context_window_tokens:8192}}},
+        last_context:{input_tokens:window.__E2E__.usageContextInput ?? 100, composition:window.__E2E__.usageComposition ?? {system:24,tools:16,messages:40}, description:{profile:{context_window_tokens:8192}}},
       }}};
     }
     if (path.endsWith("/session/agent-subtree/1/read")) {
@@ -21736,16 +21736,36 @@ async function checkUsageControls(context, origin, locale) {
     assert(await messages.evaluate((node, old) => node === old, original),
       "a new billed total leaves unchanged context readings intact");
     await original.dispose();
+    const system = popup.locator('[data-context-key="system"] + dd');
+    await system.evaluate(node => getSelection().selectAllChildren(node));
     await page.evaluate(() => { window.__E2E__.usageComposition = {system:24,tools:8,messages:48}; });
     await nextTurn(5);
     assert.equal(await messages.textContent(), "≈60", "a new mix updates the estimate even at the same total");
+    assert.equal(await page.evaluate(() => getSelection().toString()), "≈30",
+      "a different mix must keep selection in an unchanged estimate");
+    const ring = await meter.locator('svg').elementHandle();
+    await page.evaluate(() => { window.__E2E__.usageContextInput = 101; });
+    await nextTurn(6);
+    assert.deepEqual(await popup.locator('dd:not([aria-hidden])').allTextContents(), ["101 / 8,192", "≈30", "≈10", "≈61"]);
+    assert.equal(await page.evaluate(() => getSelection().toString()), "≈30");
+    assert(await ring.evaluate(el => el.isConnected), "a new count retains the mounted context ring");
+    await ring.dispose();
+    await page.evaluate(() => { window.__E2E__.usageComposition = {system:0,tools:0,messages:0}; });
+    await nextTurn(7);
+    assert.deepEqual(await popup.locator('dd:not([aria-hidden])').allTextContents(), ["101 / 8,192"]);
+    assert.equal(await popup.locator('[data-context-part]').count(), 0);
+    await page.evaluate(() => { window.__E2E__.usageComposition = {system:16,tools:0,messages:64}; });
+    await nextTurn(8);
+    assert.deepEqual(await popup.locator('dd:not([aria-hidden])').allTextContents(), ["101 / 8,192", "≈20", "≈0", "≈81"]);
+    assert.deepEqual(await popup.locator('[data-context-part]').evaluateAll(nodes => nodes.map(node => node.dataset.contextPart)),
+      ["system", "messages"], "only nonempty parts occupy the context bar");
     await page.keyboard.press("Escape");
     await page.setViewportSize({width:320,height:760});
     await page.evaluate(() => {
       const sample = window.__E2E__;
       const input = Number.MAX_SAFE_INTEGER - 40;
       sample.usageSample = {input_tokens:input, output_tokens:40, cache_read_tokens:input-1};
-      sample.controller.store.setState(s => ({...s, lastTerminalTurn:"6"}));
+      sample.controller.store.setState(s => ({...s, lastTerminalTurn:"9"}));
     });
     await usage.getByRole("button").filter({hasText:"99.99999999999999%"}).waitFor();
     await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",22));

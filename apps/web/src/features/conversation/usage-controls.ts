@@ -38,7 +38,14 @@ function sameContext(a: SessionMetrics["context"], b: SessionMetrics["context"])
     a?.composition?.messages === b?.composition?.messages;
 }
 
-function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
+function setText(node: Node, text: string) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+const contextRadius = 5.5;
+const circumference = 2 * Math.PI * contextRadius;
+
+function createContextRingSvg(doc: Document): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = doc.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 14 14");
@@ -47,12 +54,10 @@ function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("class", "rsi-context-ring");
 
-  const radius = 5.5;
-  const circumference = 2 * Math.PI * radius;
   const track = doc.createElementNS(ns, "circle");
   track.setAttribute("cx", "7");
   track.setAttribute("cy", "7");
-  track.setAttribute("r", String(radius));
+  track.setAttribute("r", String(contextRadius));
   track.setAttribute("fill", "none");
   track.setAttribute("stroke", "currentColor");
   track.setAttribute("stroke-opacity", "0.2");
@@ -61,14 +66,12 @@ function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
   const arc = doc.createElementNS(ns, "circle");
   arc.setAttribute("cx", "7");
   arc.setAttribute("cy", "7");
-  arc.setAttribute("r", String(radius));
+  arc.setAttribute("r", String(contextRadius));
   arc.setAttribute("fill", "none");
   arc.setAttribute("stroke", "currentColor");
   arc.setAttribute("stroke-width", "2");
   arc.setAttribute("stroke-linecap", "round");
   arc.setAttribute("transform", "rotate(-90 7 7)");
-  const filled = (circumference * percent) / 100;
-  arc.setAttribute("stroke-dasharray", `${filled.toFixed(2)} ${circumference.toFixed(2)}`);
 
   svg.append(track, arc);
   return svg;
@@ -125,7 +128,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
         if (!text) {
           term.remove();
           count.remove();
-        } else if (count.textContent !== text) count.textContent = text;
+        } else setText(count, text);
       } else if (text) {
         const term = doc.createElement("dt");
         term.textContent = label;
@@ -162,38 +165,54 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
     row(t("stats.cacheRatio"), hit === undefined ? undefined : `${hit}%`);
   }
 
-  function renderContext(details: HTMLElement, context: NonNullable<SessionMetrics["context"]>) {
-    details.replaceChildren();
-    const {percent, counts, label} = contextReading(context);
-    const total = doc.createElement("dt");
-    total.textContent = t("sessionPanel.contextAria", {percent:label});
-    const observed = doc.createElement("dd");
-    observed.textContent = counts;
-    const track = doc.createElement("dd");
-    track.className = "rsi-context-track";
-    track.setAttribute("aria-hidden", "true");
-    const fill = doc.createElement("span");
-    fill.style.width = percent + "%";
-    track.append(fill);
-    details.append(total, observed, track);
+  function renderContext(details: HTMLElement, context: NonNullable<SessionMetrics["context"]>, reading = contextReading(context)) {
+    let total = details.firstElementChild;
+    if (!total) {
+      total = doc.createElement("dt");
+      const track = doc.createElement("dd");
+      track.className = "rsi-context-track";
+      track.setAttribute("aria-hidden", "true");
+      track.append(doc.createElement("span"));
+      details.append(total, doc.createElement("dd"), track);
+    }
+    const observed = total.nextElementSibling!;
+    const track = observed.nextElementSibling!;
+    const fill = track.firstElementChild as HTMLElement;
+    setText(total, t("sessionPanel.contextAria", {percent:reading.label}));
+    setText(observed, reading.counts);
+    fill.style.width = reading.percent + "%";
+
     const mix = context.composition;
-    if (!mix) return;
-    const bytes = mix.system + mix.tools + mix.messages;
-    if (!bytes) return;
+    const bytes = mix && mix.system + mix.tools + mix.messages;
+    if (!mix || !bytes) {
+      while (track.nextElementSibling) track.nextElementSibling.remove();
+      fill.replaceChildren();
+      return;
+    }
+    let term = track.nextElementSibling;
+    let part = 0;
     for (const key of ["system", "tools", "messages"] as const) {
       if (mix[key]) {
-        const segment = doc.createElement("span");
-        segment.dataset.contextPart = key;
+        let segment = fill.children[part++] as HTMLElement | undefined;
+        if (!segment) {
+          segment = doc.createElement("span");
+          fill.append(segment);
+        }
+        if (segment.dataset.contextPart !== key) segment.dataset.contextPart = key;
         segment.style.flexGrow = String(mix[key]);
-        fill.append(segment);
       }
-      const term = doc.createElement("dt");
-      term.dataset.contextKey = key;
-      term.textContent = t(`stats.${key}`);
-      const value = doc.createElement("dd");
-      value.textContent = "≈" + formatGroupedCount(Math.round(context.used * mix[key] / bytes));
-      details.append(term, value);
+      if (!term) {
+        const title = doc.createElement("dt");
+        title.dataset.contextKey = key;
+        title.textContent = t(`stats.${key}`);
+        details.append(title, doc.createElement("dd"));
+        term = title;
+      }
+      const value = term.nextElementSibling!;
+      setText(value, "≈" + formatGroupedCount(Math.round(context.used * mix[key] / bytes)));
+      term = value.nextElementSibling;
     }
+    while (fill.childElementCount > part) fill.lastElementChild!.remove();
   }
 
   function updateReading(control: HTMLElement, source: Source, label: string, extra = "", detail = "") {
@@ -270,17 +289,20 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
       meter = readingButton("context");
       meter.className = "rsi-stat";
       meter.dataset.contextMeter = "true";
+      meter.append(createContextRingSvg(doc), doc.createTextNode(""));
       host.append(meter);
     }
-    const {percent, label, counts} = contextReading(context);
-    const aria = t("sessionPanel.contextAria", {percent:label});
-    const title = counts + " · " + aria;
+    const reading = contextReading(context);
+    const aria = t("sessionPanel.contextAria", {percent:reading.label});
+    const title = reading.counts + " · " + aria;
     if (meter.title !== title) {
-      meter.replaceChildren(createContextRingSvg(doc, percent), doc.createTextNode(label + "%"));
+      const arc = meter.firstElementChild!.lastElementChild!;
+      arc.setAttribute("stroke-dasharray", `${(circumference * reading.percent / 100).toFixed(2)} ${circumference.toFixed(2)}`);
+      setText(meter.lastChild!, reading.label + "%");
       meter.setAttribute("aria-label", aria);
       meter.title = title;
     }
-    if (opener === meter) renderReadings(popup.querySelector("dl")!, "context");
+    if (opener === meter) renderContext(popup.querySelector("dl")!, context, reading);
   }
 
   function showReading(id: Stat, host: HTMLElement) {
