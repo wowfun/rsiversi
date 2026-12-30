@@ -4280,6 +4280,8 @@ the original command restores the option to keep the value. Keep both
 prompts readable in a 320px-wide editor without obscuring the variable
 name or shrinking touch targets. The Host
 [enforces the binding](../../../crates/rsi/configuration-api/README.md#connector-management).
+For duplicate names, focus the later occurrence and keep the draft intact.
+Renaming or removing either occurrence permits another submission.
 Cancel restores the previous switch state and returns focus without saving.
 The owner can [scan known configurations](runtime.md#mcp-server-files), inspect
 candidates by source and import selected rows together. Review keeps conflicts,

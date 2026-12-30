@@ -147,6 +147,11 @@ function stdioFields(host:HTMLElement, dirty:()=>void, stored?:StdioServer["tran
     args.append(row);
     return input;
   }
+  let duplicate:HTMLInputElement|undefined;
+  function clearDuplicate() {
+    duplicate?.setCustomValidity("");
+    duplicate = undefined;
+  }
   function variable(name:string, initial?:Environment) {
     const row = element("div", "", "rsi-mcp-pair");
     const key = element("input", "", "rsi-input");
@@ -169,11 +174,14 @@ function stdioFields(host:HTMLElement, dirty:()=>void, stored?:StdioServer["tran
       value.placeholder = t(keep ? "mcp.keepSecret" : saved ? "mcp.replaceSecret" : "mcp.value");
     }
     secret.input.onchange = () => { value.value = ""; update(); };
-    key.oninput = () => { key.setCustomValidity(""); update(); };
+    key.oninput = () => { clearDuplicate(); update(); };
     update();
     if (initial?.kind === "credential") savedFields.add(update);
     else if (initial) value.value = initial.value;
-    row.append(key, value, secret.row, remove(row,addVariable,() => savedFields.delete(update)));
+    row.append(key, value, secret.row, remove(row,addVariable,() => {
+      clearDuplicate();
+      savedFields.delete(update);
+    }));
     env.append(row);
     return key;
   }
@@ -185,6 +193,7 @@ function stdioFields(host:HTMLElement, dirty:()=>void, stored?:StdioServer["tran
     for (const row of env.children) {
       const key = row.querySelector<HTMLInputElement>('[name="variable"]')!;
       if (key.value in environment || key.value in secrets) {
+        duplicate = key;
         key.setCustomValidity(t("mcp.duplicate"));
         key.reportValidity();
         return;
