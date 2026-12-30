@@ -104,7 +104,6 @@ pub(super) fn register(
                                 let error =
                                     owner.refresh(refresh, CancellationToken::new()).await.err();
                                 let status = owner.observation(input.expected.as_ref());
-                                status.validate().map_err(|_| ApiError::Unavailable)?;
                                 Ok(Ok::<_, Never>(McpRefreshResult {
                                     server: input.server,
                                     error,

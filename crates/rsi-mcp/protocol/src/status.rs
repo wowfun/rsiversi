@@ -144,34 +144,12 @@ impl McpStatus {
             {
                 return Err("Invalid MCP credential status binding".into());
             }
-            if !super::name(&server.id, 64)
-                || !server
-                    .id
-                    .bytes()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'-'))
-                || server
-                    .epoch
-                    .parse::<u64>()
-                    .ok()
-                    .is_none_or(|epoch| epoch.to_string() != server.epoch)
+            if super::validate_server_id(&server.id).is_err()
+                || !canonical_epoch(&server.epoch)
                 || server.ready == server.error.is_some()
-                || server.ready
-                    && (!server.enabled
-                        || server.error.is_some()
-                        || server.last_verified_sha256.is_none())
+                || server.ready && (!server.enabled || server.last_verified_sha256.is_none())
                 || self.fresh_ready && server.enabled && !server.ready
-                || server.tools.len() > super::MAXIMUM_TOOLS
-                || server
-                    .tools
-                    .iter()
-                    .any(|tool| !super::name(&tool.name, 256))
-                || server
-                    .tools
-                    .iter()
-                    .map(|tool| &tool.name)
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len()
-                    != server.tools.len()
+                || !super::config::valid_tool_names(&server.tools, |tool| &tool.name)
                 || server.last_verified_sha256.as_ref().is_some_and(|value| {
                     value.len() != 64
                         || !value
@@ -184,4 +162,8 @@ impl McpStatus {
         }
         Ok(())
     }
+}
+
+fn canonical_epoch(text: &str) -> bool {
+    text == "0" || matches!(text.as_bytes(), [b'1'..=b'9', ..]) && text.parse::<u64>().is_ok()
 }

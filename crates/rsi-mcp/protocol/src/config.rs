@@ -188,13 +188,23 @@ impl McpConfig {
         Ok(())
     }
 }
+pub(super) fn valid_tool_names<T>(tools: &[T], key: impl Fn(&T) -> &str) -> bool {
+    if tools.len() > MAXIMUM_TOOLS || tools.iter().any(|tool| !name(key(tool), 256)) {
+        return false;
+    }
+    if tools.windows(2).all(|pair| key(&pair[0]) < key(&pair[1])) {
+        return true;
+    }
+    // Discovery and configured selection both preserve the supplied order.
+    let mut names: Vec<_> = tools.iter().map(key).collect();
+    names.sort_unstable();
+    !names.windows(2).any(|pair| pair[0] == pair[1])
+}
+
 impl<T> ServerConfig<T> {
     fn validate_selection(&self) -> Result<()> {
         super::validate_server_id(&self.id)?;
-        if self.tools.len() > MAXIMUM_TOOLS
-            || self.tools.iter().any(|tool| !name(tool, 256))
-            || self.tools.iter().collect::<BTreeSet<_>>().len() != self.tools.len()
-        {
+        if !valid_tool_names(&self.tools, String::as_str) {
             return Err("Invalid or duplicate MCP Tool selection".into());
         }
         Ok(())

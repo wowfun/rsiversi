@@ -100,15 +100,7 @@ pub struct McpRefreshRequest {
     pub expected: Option<rsi_settings_protocol::SettingsVersion>,
 }
 fn server(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 64
-        || !value
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'-'))
-    {
-        return Err(ApiError::Invalid("Invalid MCP endpoint identity".into()));
-    }
-    Ok(())
+    rsi_mcp_protocol::validate_server_id(value).map_err(ApiError::Invalid)
 }
 impl McpRefreshRequest {
     /// Checks identity before admission or connection work.

@@ -309,6 +309,11 @@ managed browser slot may manage local stdio. Other granted devices see HTTP
 configuration and redacted live status only. A request body cannot raise
 the caller's tier. The SSH owner retains its separate target grants.
 
+The Host derives redacted status from admitted endpoints and verified
+manifests. The API encoder bounds the complete reply. The receiving
+`McpClient` validates the decoded status and refresh observations, including
+server and Tool identities, canonical epochs and readiness.
+
 - `read/1` returns the editable servers, exact private Settings version, caller
   stdio capability and live status. Profile entries stay fixed. On reads and
   save receipts, `status.settings_pending` also covers a saved version that

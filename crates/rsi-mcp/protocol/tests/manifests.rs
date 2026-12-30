@@ -418,3 +418,47 @@ fn oauth_uses_dedicated_credentials_and_explicit_safe_endpoints() {
         .remove("credential");
     assert!(!valid(&value));
 }
+
+#[test]
+fn wire_status_requires_canonical_epochs_and_unique_tools_without_reordering() {
+    let mut status: McpStatus = serde_json::from_value(json!({
+        "settings_pending":false, "fresh_ready":true, "servers":[{
+            "id":"example-1", "transport":"http", "enabled":true, "ready":true,
+            "last_verified_sha256":"a".repeat(64), "epoch":"18446744073709551615",
+            "tools":[{"name":"z","selected":true},{"name":"a","selected":false}]
+        }]
+    }))
+    .unwrap();
+    status.validate().unwrap();
+    for epoch in ["", " 3", "+1", "-0", "00", "01", "18446744073709551616"] {
+        status.servers[0].epoch = epoch.into();
+        assert!(status.validate().is_err(), "{epoch:?}");
+    }
+    status.servers[0].epoch = "0".into();
+    status.validate().unwrap();
+    status.servers[0].tools.push(McpToolChoice {
+        name: "z".into(),
+        selected: false,
+    });
+    assert!(status.validate().is_err());
+    status.servers[0].tools.truncate(1);
+    status.servers[0].tools[0].name = "bad\nname".into();
+    assert!(status.validate().is_err());
+    status.servers[0].tools.clear();
+    status.servers[0].id = "bad id".into();
+    assert!(status.validate().is_err());
+}
+
+#[test]
+fn tool_selection_accepts_any_order_but_rejects_nonadjacent_duplicates() {
+    let mut server: ServerConfig = serde_json::from_value(json!({
+        "id":"local",
+        "tools":["third","first","second"],
+        "transport":{"kind":"streamable_http","url":"https://example.org/mcp"}
+    }))
+    .unwrap();
+    server.validate().unwrap();
+    assert_eq!(server.tools, ["third", "first", "second"]);
+    server.tools.push("third".into());
+    assert!(server.validate().is_err());
+}
