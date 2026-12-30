@@ -15,10 +15,7 @@ use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::{
-    sync::{Semaphore, oneshot},
-    task::JoinHandle,
-};
+use tokio::{sync::Semaphore, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 #[derive(Debug)]
@@ -458,16 +455,15 @@ impl McpService {
         let sandbox = self.sandbox.clone();
         let cancelled = cancellation.child_token();
         let _cancel_on_drop = cancelled.clone().drop_guard();
-        let (send, receive) = oneshot::channel();
         let owned = entry.clone();
-        entry.tasks.spawn(async move {
-            let result =
-                refresh_owned(owned, credentials, process, sandbox, execution, cancelled).await;
-            // Reply loss cannot release admission before actual failed-connection settlement.
-            drop(permit);
-            let _ = send.send(result);
-        });
-        receive.await.map_err(|_| McpError::Disconnected)?
+        entry
+            .tasks
+            .spawn(async move {
+                let _permit = permit;
+                refresh_owned(owned, credentials, process, sandbox, execution, cancelled).await
+            })
+            .await
+            .map_err(|_| McpError::Disconnected)?
     }
     /// Invokes an exact frozen Tool only while its full catalog still matches this target.
     pub async fn call(
@@ -585,17 +581,18 @@ impl McpService {
             .map_err(|_| McpError::Busy)?;
         let cancelled = cancellation.child_token();
         let _cancel_on_drop = cancelled.clone().drop_guard();
-        let (send, receive) = oneshot::channel();
         let owned = entry.clone();
-        entry.tasks.spawn(async move {
-            let _permit = permit;
-            let result = request_owned(
-                owned, connection, method, params, execution, cancelled, deadline,
-            )
-            .await;
-            let _ = send.send(result);
-        });
-        receive.await.map_err(|_| McpError::OutcomeUnknown)?
+        entry
+            .tasks
+            .spawn(async move {
+                let _permit = permit;
+                request_owned(
+                    owned, connection, method, params, execution, cancelled, deadline,
+                )
+                .await
+            })
+            .await
+            .map_err(|_| McpError::OutcomeUnknown)?
     }
 
     /// Stops admission and awaits all endpoint/child settlement.

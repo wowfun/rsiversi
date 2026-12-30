@@ -101,6 +101,9 @@ exchange, and is never renewed on dispatch. Caller cancellation or timeout befor
 exchange only releases admission. Once exchange starts, uncertainty retires the
 epoch; queued work fails with that epoch and never migrates or replays. Discovery
 retains its sequential negotiation and separate probe deadline.
+Refresh and request callers await the tracked task's own result. Losing the
+caller cancels only that operation. The endpoint keeps ownership and admission
+through settlement even after the caller drops its handle.
 An uncertain started request awaits the retired connection's shutdown before
 returning, including managed stdio child reaping and pipe settlement. Cancellation
 before exchange admission leaves a healthy connection available. This local

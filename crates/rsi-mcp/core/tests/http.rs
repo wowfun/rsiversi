@@ -257,6 +257,42 @@ async fn cancellation_after_send_closes_epoch_and_does_not_replay_the_call() {
     fixture.shutdown().await;
 }
 #[tokio::test]
+async fn dropping_a_started_call_cancels_its_exchange_without_cancelling_its_parent() {
+    let fixture = HttpFixture::start(Mode {
+        wait_call: true,
+        ..Mode::default()
+    })
+    .await;
+    let service = fixture.service(Arc::new(Credentials::default()));
+    service.configure(fixture.config()).await.unwrap();
+    let parent = CancellationToken::new();
+    let frozen = service
+        .refresh("fixture", None, parent.clone())
+        .await
+        .unwrap();
+    tokio::select! {
+        result = service.call(&frozen, "echo", json!({"message":"once"}), None, parent.clone()) =>
+            panic!("held request returned early: {result:?}"),
+        () = fixture.started.notified() => {}
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while service.status()[0].ready {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!parent.is_cancelled());
+    assert_eq!(service.status()[0].error, Some(McpError::Disconnected));
+    fixture.release.notify_one();
+    service.refresh("fixture", None, parent).await.unwrap();
+    assert!(service.status()[0].ready);
+    assert_eq!(fixture.calls.load(Ordering::Acquire), 1);
+    service.shutdown().await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn discovery_matches_exact_names_in_server_order_and_requires_all_selections() {
     let fixture = HttpFixture::start(Mode {
         tool_count: Some(4),
