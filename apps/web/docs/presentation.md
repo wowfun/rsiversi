@@ -39,8 +39,11 @@ registered `@property`
 `@supports not selector(::-webkit-scrollbar)` `scrollbar-width: thin` fallback,
 hairline elevation shadows with typography delta tokens, and dual-theme
 syntax colors. Elevation presets inherit from the workbench body.
-The composer and open navigation menu resolve them again with their own
-stroke color. Arbitrary descendants inherit the resolved elevations.
+Resolve the presets again on surfaces that set their own stroke color,
+including composers, menus and cards. Arbitrary descendants inherit the
+resolved elevations. The sidebar fades its own scrollbar thumb. Nested
+scrollers use base colors unless they choose the elevated palette.
+Settings and preset source scrollers keep the elevated colors.
 The brand ink follows primary text (#0f1115 in light mode and #f9fafb
 in dark mode). The accent for controls is #4176e6 or #5686fe, with
 #6b98ff for dark links. Muted surfaces are #f5f6f7 or #2c2c2e.

@@ -8903,13 +8903,19 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal(popup.width, 288);
     const strokes = await choices.evaluate(menu => [document.body, document.querySelector('.rsi-composer'), menu].map(el => {
       const style = getComputedStyle(el);
+      const child = el.appendChild(document.createElement('span'));
+      child.style.setProperty('--rsi-elevation-stroke-color', 'magenta');
+      const inherited = getComputedStyle(child).getPropertyValue('--rsi-elevation-stroke').trim();
+      child.remove();
       return {
         color:style.getPropertyValue('--rsi-elevation-stroke-color').trim(),
         stroke:style.getPropertyValue('--rsi-elevation-stroke').trim(),
+        inherited,
       };
     }));
     assert.equal(new Set(strokes.map(s => s.color)).size, 3);
     assert(strokes.every(s => s.stroke.endsWith(s.color)), JSON.stringify(strokes));
+    assert(strokes.every(s => s.stroke === s.inherited), 'Descendants inherit the resolved surface stroke');
     const anchor = await more.boundingBox();
     assert.equal(popup.y, anchor.y + anchor.height + 4);
     await schedule.click();

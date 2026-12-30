@@ -28,14 +28,10 @@
 
 /* Layer 2: Concentric corner curvature (round opt-out on circular/capsule elements) */
 @supports (corner-shape: superellipse(1.5)) {
-  :root {
-    --rsi-corner-shape: superellipse(1.5);
-  }
-
   *,
   *::before,
   *::after {
-    corner-shape: var(--rsi-corner-shape);
+    corner-shape: superellipse(1.5);
   }
 }
 
@@ -198,10 +194,17 @@ body {
   --rsi-scrollbar-width: 5px;
 }
 
+/* Resolve shadows at each change of stroke, then inherit the assembled values. */
 body,
-body * {
-  --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l1);
-  --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l1);
+.rsi-composer,
+.rsi-child-composer-card,
+.rsi-panel-choices,
+form.rsi-interaction-card[data-question-id],
+.rsi-directory-options,
+.rsi-todo-dock,
+.rsi-schedule-options,
+.rsi-plugins-add-menu,
+.rsi-session-panel {
   --rsi-elevation-stroke: 0 0 0 0.5px var(--rsi-elevation-stroke-color);
   --rsi-elevation-panel: var(--rsi-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.03), 0 0 16px 0 rgba(0, 0, 0, 0.02);
   --rsi-elevation-prominent: var(--rsi-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.04), 0 0 20px 0 rgba(0, 0, 0, 0.05);
@@ -252,7 +255,7 @@ html :is(
   body,
   body * {
     scrollbar-width: thin;
-    scrollbar-color: var(--rsi-scrollbar-thumb) transparent;
+    scrollbar-color: var(--rsi-scrollbar-bg-l1) transparent;
   }
 }
 
@@ -267,8 +270,8 @@ html :is(
 }
 
 ::-webkit-scrollbar-thumb {
-  --rsi-scrollbar-thumb: inherit;
-  --rsi-scrollbar-thumb-hover: inherit;
+  --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l1);
+  --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l1);
   border: var(--rsi-scrollbar-thumb-border) solid transparent;
   border-radius: 999px;
   corner-shape: round;
@@ -284,6 +287,23 @@ html :is(
 
 ::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+.rsi-pane-left,
+.rsi-modal[open],
+.rsi-models-dialog.is-fetch,
+.rsi-preset-body pre {
+  --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l2);
+  --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l2);
+
+  @supports not selector(::-webkit-scrollbar) {
+    scrollbar-color: var(--rsi-scrollbar-thumb) transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    --rsi-scrollbar-thumb: inherit;
+    --rsi-scrollbar-thumb-hover: inherit;
+  }
 }
 
 /* FileTypeIcon traditional categories & SiteGlyph */
@@ -483,8 +503,6 @@ pre,
   background: var(--rsi-sidebar);
   overflow-x: clip;
   overflow-y: auto;
-  --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l2);
-  --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l2);
 }
 
 .rsi-pane-left.quiet-scrollbars {
@@ -7155,8 +7173,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-modal[open] {
   --rsi-settings-fill: light-dark(#f5f6f7, #353638);
   --rsi-settings-selected: light-dark(#ebeef2, #43454a);
-  --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l2);
-  --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l2);
   --rsi-settings-inset: max(24px, calc(var(--rsi-window-bar-height, 0px) + 20px));
   width: min(824px, calc(100% - 48px));
   height: min(800px, calc(100dvh - 2 * var(--rsi-settings-inset)));
@@ -9249,8 +9265,6 @@ select.rsi-models-input {
 .rsi-models-dialog.is-fetch {
   width: min(520px, calc(100% - 48px));
   max-width: none;
-  --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l2);
-  --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l2);
 }
 
 .rsi-models-dialog-header {
@@ -10278,8 +10292,6 @@ select.rsi-models-input {
 }
 .rsi-preset-document.is-source .rsi-preset-body { position: relative; display: flex; min-height: 48px; }
 .rsi-preset-body pre {
-  --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l2);
-  --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l2);
   flex: 1; min-width: 0; box-sizing: content-box; overflow: auto; overscroll-behavior: contain;
   border: 0.5px solid var(--rsi-border-l4); border-radius: var(--rsi-radius-lg);
   background: var(--rsi-surface-layer-2);
