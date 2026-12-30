@@ -198,7 +198,7 @@ fn held_server() -> ServerConfig {
 }
 
 #[tokio::test]
-async fn publishing_without_retirements_is_ready_and_keeps_existing_entries() {
+async fn reordered_catalog_keeps_connections_and_only_changed_or_removed_servers_retire() {
     use futures_util::FutureExt as _;
     let service = McpService::new(Arc::new(Unused), Arc::new(Unused), Arc::new(Unused));
     let publish = |config| assert_eq!(service.configure(config).now_or_never(), Some(Ok(())));
@@ -207,7 +207,30 @@ async fn publishing_without_retirements_is_ready_and_keeps_existing_entries() {
     config.servers.push(held_server());
     publish(config.clone());
     let original = service.entry("held").unwrap();
-    publish(config);
+    let server = |id: &str| ServerConfig {
+        id: id.into(),
+        ..held_server()
+    };
+    config.servers.extend([server("omega"), server("alpha")]);
+    publish(config.clone());
+    config.servers.reverse();
+    publish(config.clone());
+    let alpha = service.entry("alpha").unwrap();
+    let omega = service.entry("omega").unwrap();
+    config.servers[0].enabled = false;
+    config.servers[1] = server("beta");
+    service.configure(config).await.unwrap();
+
+    let ids: Vec<_> = service
+        .status()
+        .into_iter()
+        .map(|server| server.id)
+        .collect();
+    assert_eq!(ids, ["alpha", "beta", "held"]);
+    assert!(alpha.retired.load(Ordering::Acquire));
+    assert!(omega.retired.load(Ordering::Acquire));
+    assert!(!service.entry("alpha").unwrap().config.enabled);
+    assert!(matches!(service.entry("omega"), Err(McpError::NotFound)));
     assert!(Arc::ptr_eq(&original, &service.entry("held").unwrap()));
     service.shutdown().await.unwrap();
 }
@@ -221,11 +244,7 @@ async fn configuration_wait_is_bounded_but_retirement_keeps_admission_until_sett
         Arc::new(AtomicBool::new(false)),
     ));
     let held = entry.refresh.clone().acquire_owned().await.unwrap();
-    service
-        .entries
-        .write()
-        .unwrap()
-        .insert("held".into(), entry);
+    service.entries.write().unwrap().push(entry);
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(31),
         service.configure(McpConfig::default()),

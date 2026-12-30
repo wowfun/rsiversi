@@ -146,8 +146,10 @@ SSE events are ignored after bounded framing, including non-JSON keep-alives.
 reconnection or Last-Event-ID replay. Event names reset at every blank line.
 
 Applying an empty, initial or unchanged catalog with no entries to retire
-finishes in the publishing call. Unchanged entries keep their live connections.
-Only replaced or removed entries need asynchronous cleanup. Its task holds
+finishes in the publishing call. Reordering a catalog or editing another server
+preserves unchanged registry entries and their live connections. The ordered
+catalog uses each entry's own server ID for lookup. Only replaced or removed
+entries need asynchronous cleanup. Its task holds
 configuration admission through the last retirement, so shutdown also waits
 for cleanup after a timeout or abandoned waiter.
 Failed process settlement remains a service shutdown error. Configuration

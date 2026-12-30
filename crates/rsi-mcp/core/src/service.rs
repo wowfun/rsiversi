@@ -11,12 +11,9 @@ use rsi_mcp_protocol::{
 use rsi_process::DuplexProcess;
 use rsi_sandbox::Sandbox;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, Mutex, RwLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tokio::{
     sync::{Semaphore, oneshot},
@@ -147,7 +144,7 @@ impl Entry {
 pub struct McpService {
     all_tools: bool,
     seed: Mutex<Option<SeedCache>>,
-    entries: RwLock<BTreeMap<String, Arc<Entry>>>,
+    entries: RwLock<Vec<Arc<Entry>>>,
     configure: Arc<Semaphore>,
     closed: AtomicBool,
     settlement_failed: Arc<AtomicBool>,
@@ -191,7 +188,7 @@ impl McpService {
     ) -> Self {
         Self {
             all_tools: false,
-            entries: RwLock::new(BTreeMap::new()),
+            entries: RwLock::new(Vec::new()),
             seed: Mutex::new(None),
             configure: Arc::new(Semaphore::new(1)),
             closed: AtomicBool::new(false),
@@ -215,12 +212,11 @@ impl McpService {
         if self.closed.load(Ordering::Acquire) {
             return Err(McpError::Disabled);
         }
-        self.entries
-            .read()
-            .expect("MCP entries poisoned")
-            .get(id)
-            .cloned()
-            .ok_or(McpError::NotFound)
+        let entries = self.entries.read().expect("MCP entries poisoned");
+        let index = entries
+            .binary_search_by(|entry| entry.config.id.as_str().cmp(id))
+            .map_err(|_| McpError::NotFound)?;
+        Ok(Arc::clone(&entries[index]))
     }
     /// Replaces explicit owner configuration, draining old epochs before returning.
     /// The caller must enforce Local-only changes to stdio entries.
@@ -245,28 +241,41 @@ impl McpService {
         if self.closed.load(Ordering::Acquire) {
             return Err(McpError::Disabled);
         }
+        let mut servers = config.servers;
+        servers.sort_unstable_by(|a, b| a.id.cmp(&b.id));
         let old = {
             let mut entries = self.entries.write().expect("MCP entries poisoned");
-            let mut old = std::mem::take(&mut *entries);
-            for config in config.servers {
-                if old
-                    .get(&config.id)
-                    .is_some_and(|entry| entry.config == config)
-                {
-                    let entry = old.remove(&config.id).expect("selected entry");
-                    entries.insert(config.id, entry);
-                } else {
-                    entries.insert(
-                        config.id.clone(),
-                        Arc::new(Entry::new(
-                            config,
-                            self.all_tools,
-                            self.settlement_failed.clone(),
-                        )),
-                    );
-                }
+            if entries.iter().map(|entry| &entry.config).eq(&servers) {
+                return Ok(None);
             }
-            for entry in old.values() {
+            let create = |config| {
+                Arc::new(Entry::new(
+                    config,
+                    self.all_tools,
+                    self.settlement_failed.clone(),
+                ))
+            };
+            // Merge by server ID. Move unchanged entries into the new catalog
+            // and collect only the displaced connections for retirement.
+            let mut next = Vec::with_capacity(servers.len());
+            let mut incoming = servers.into_iter().peekable();
+            let old: Vec<_> = std::mem::take(&mut *entries)
+                .into_iter()
+                .filter_map(|entry| {
+                    while let Some(added) = incoming.next_if(|config| config.id < entry.config.id) {
+                        next.push(create(added));
+                    }
+                    if incoming.next_if(|config| config == &entry.config).is_some() {
+                        next.push(entry);
+                        None
+                    } else {
+                        Some(entry)
+                    }
+                })
+                .collect();
+            next.extend(incoming.map(create));
+            *entries = next;
+            for entry in &old {
                 entry.retire();
             }
             old
@@ -278,7 +287,7 @@ impl McpService {
         Ok(Some(tokio::spawn(async move {
             let _permit = permit;
             let mut failed = false;
-            for entry in old.into_values() {
+            for entry in old {
                 failed |= entry.finish_retirement().await;
             }
             failed
@@ -338,7 +347,7 @@ impl McpService {
         }
         let entries = self.entries.read().expect("MCP entries poisoned");
         entries
-            .values()
+            .iter()
             .filter(|entry| entry.config.enabled)
             .map(|entry| entry.with_current(|current| Ok(current.manifest.clone())))
             .collect()
@@ -351,7 +360,7 @@ impl McpService {
         self.entries
             .read()
             .expect("MCP entries poisoned")
-            .values()
+            .iter()
             .map(|entry| entry.status())
             .collect()
     }
@@ -561,13 +570,7 @@ impl McpService {
     pub async fn shutdown(&self) -> Result<()> {
         self.closed.store(true, Ordering::Release);
         let _permit = self.configure.acquire().await;
-        let entries = self
-            .entries
-            .read()
-            .expect("MCP entries poisoned")
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
+        let entries = self.entries.read().expect("MCP entries poisoned").clone();
         for entry in &entries {
             entry.retire();
         }
@@ -583,12 +586,7 @@ impl McpService {
 }
 impl Drop for McpService {
     fn drop(&mut self) {
-        for entry in self
-            .entries
-            .get_mut()
-            .expect("MCP entries poisoned")
-            .values()
-        {
+        for entry in self.entries.get_mut().expect("MCP entries poisoned").iter() {
             entry.retire();
         }
     }
