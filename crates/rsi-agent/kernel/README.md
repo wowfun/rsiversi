@@ -1032,9 +1032,12 @@ and unselected Sessions remain owned normally. Unknown capability means refusal.
 
 A confirmed new Turn admission wakes local activity observers. A confirmed terminal also carries the Session ID, terminal Fact sequence and failure classification. Startup replay and historical reads emit no completions. The event conveys no Session access. Activity notifications use `ContainedEmit`: a panicking observer cannot starve later observers, unwind the caller, or convert an already-durable commit into an error, and failed listener counts accumulate in `activity_observer_health`.
 
-The Kernel serializes review publication under Session admission and retains
-the prepared object through the domain append. Only a review snapshot can
-use that lane. Its control carries the observed Turn ID even after settlement.
+The Kernel serializes review publication under Session admission. Each
+publication reads the current domain and watermarks together, allowing
+other Session commands while the reviewer runs. The [review head](../session-protocol/README.md#response-reviews)
+admits an outcome before object publication. The Kernel retains the object
+through the domain append. Only an open originating Turn can publish. Only a
+still-live matching claim receives the grant after durable publication.
 
 When Auto is disabled, the Kernel withdraws all resident review authorities
 before issuing conditional permission changes. This includes idle Sessions

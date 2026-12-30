@@ -324,17 +324,19 @@ rsi_persistence_testkit::payload_contract!(
             1,
         )
         .unwrap();
-        head.finish(Segment {
-            badge: Badge {
-                source,
-                fact_anchor: 4,
-                decision: record.decision,
-            },
-            sha256: "a".repeat(64),
-            byte_len: serde_json::to_vec(&record).unwrap().len() as u32,
-            calls: 1,
-        })
-        .unwrap();
+        let seal = head
+            .admit_outcome(
+                Badge {
+                    source,
+                    fact_anchor: 4,
+                    decision: record.decision,
+                },
+                1,
+                u32::try_from(serde_json::to_vec(&record).unwrap().len()).unwrap(),
+                false,
+            )
+            .unwrap();
+        seal("a".repeat(64));
         vec![(head, record)]
     }
 );

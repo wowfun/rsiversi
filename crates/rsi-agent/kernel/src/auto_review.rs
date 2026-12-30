@@ -3,9 +3,10 @@ use super::*;
 use rsi_agent_session_protocol::{
     ApprovalPromptPolicy, CommandArguments, CommandRevision, ContributionId, DomainIdentity,
     DomainMutationSource, DomainRequestId, DomainSnapshot, DomainStateCommit, DomainStateUpdate,
-    ModelSelection, SessionCommandInvocation, SessionPermission, auto_review::*,
+    ModelSelection, SessionCommandInvocation, SessionPermission,
+    auto_review::{Attempt, Badge, Checkpoint, EXHAUSTED, Head, UNAVAILABLE},
 };
-use rsi_agent_store_protocol::{StoreDomainStatePage, StoreSessionWatermarks};
+use rsi_agent_store_protocol::{PreparedCasObject, StoreDomainStatePage, StoreSessionWatermarks};
 use rsi_agent_turn_protocol::{ResponsePolicy, ResponseResolution, SessionCommands};
 
 #[derive(Clone)]
@@ -79,12 +80,16 @@ impl AgentKernel {
         Ok(snapshot.value["safe_calls"] != false)
     }
 
+    fn live_review(&self, review: &Authority) -> TurnResult<bool> {
+        if review.withdrawn.is_cancelled() {
+            return Err(unavailable());
+        }
+        self.safe_calls()
+    }
+
     pub(super) fn check_review(&self, review: Option<&Authority>) -> TurnResult<()> {
         if let Some(review) = review {
-            if review.withdrawn.is_cancelled() {
-                return Err(unavailable());
-            }
-            self.safe_calls()?;
+            self.live_review(review)?;
         }
         Ok(())
     }
@@ -219,19 +224,16 @@ impl AgentKernel {
         let Some(review) = &state.validate_claim(claim)?.review else {
             return Ok(None);
         };
-        if review.withdrawn.is_cancelled() {
-            return Err(unavailable());
-        }
         Ok(Some(ResponsePolicy {
             prompt: review.prompt,
-            safe_calls: self.safe_calls()?,
+            safe_calls: self.live_review(review)?,
             withdrawn: review.withdrawn.clone(),
         }))
     }
 
     pub(super) fn guard_start(&self, claim: &TurnClaim, turn: &TurnControl) -> TurnResult<()> {
-        if turn.review.is_some() {
-            self.check_review(turn.review.as_ref())?;
+        if let Some(review) = &turn.review {
+            self.live_review(review)?;
             if turn.tool_source.as_ref().and_then(|s| s.reviewed_claim) != Some(claim.claim_id()) {
                 return Err(TurnError::Invalid("AUTO_REVIEW_FAILED".into()));
             }
@@ -253,7 +255,7 @@ impl AgentKernel {
             if turn.cancel_requested {
                 return Err(TurnError::Cancelled);
             }
-            self.check_review(Some(turn.review.as_ref().ok_or_else(unavailable)?))?;
+            self.live_review(turn.review.as_ref().ok_or_else(unavailable)?)?;
             let batch = turn
                 .tool_source
                 .as_ref()
@@ -283,8 +285,7 @@ impl AgentKernel {
             ),
             None => Default::default(),
         };
-        let mut retained = Vec::new();
-        let grant = match action {
+        let retained = match action {
             Action::Begin(reviewer) => {
                 head.begin(
                     Attempt {
@@ -295,44 +296,18 @@ impl AgentKernel {
                     calls,
                 )
                 .map_err(domain_error)?;
-                false
+                Vec::new()
             }
             Action::Finish(resolution) => {
-                let ResponseResolution {
-                    decision,
-                    instructions,
-                    reset_denials,
-                    segment,
-                } = resolution;
-                if reset_denials {
-                    head.checkpoint.denials = 0;
-                }
-                if let Some(summary) = instructions {
-                    head.checkpoint.instructions = Some(summary);
-                }
-                let byte_len = u32::try_from(segment.len()).map_err(|_| invalid(EXHAUSTED))?;
-                if !head.admits(calls, byte_len) {
-                    return Err(invalid(EXHAUSTED));
-                }
-                let object = self
-                    .inner
-                    .store
-                    .put_cas(Arc::from(segment))
-                    .await
-                    .map_err(turn_store_error)?;
-                head.finish(Segment {
-                    badge: Badge {
-                        source: source.clone(),
-                        fact_anchor,
-                        decision,
-                    },
-                    sha256: object.sha256.clone(),
-                    calls,
-                    byte_len,
-                })
-                .map_err(domain_error)?;
-                retained.push(object);
-                decision.failure().is_none()
+                let badge = Badge {
+                    source: source.clone(),
+                    fact_anchor,
+                    decision: resolution.decision,
+                };
+                vec![
+                    self.publish_outcome(&mut head, badge, calls, resolution)
+                        .await?,
+                ]
             }
         };
         let update = DomainStateUpdate::new(revision, head.snapshot().map_err(domain_error)?)
@@ -356,28 +331,61 @@ impl AgentKernel {
             retained,
         )
         .await?;
-        if grant {
-            let mut state = lock_state(&self.inner);
-            let turn = state.validate_claim(claim)?;
-            self.check_review(turn.review.as_ref())?;
-            if turn.cancel_requested {
-                return Err(TurnError::Cancelled);
-            }
-            let turn = state
-                .sessions
-                .get_mut(id)
-                .unwrap()
-                .turns
-                .get_mut(claim.turn_id())
-                .unwrap();
-            let batch = turn
-                .tool_source
-                .as_mut()
-                .filter(|s| s.pending_source() == Some(source))
-                .ok_or(TurnError::StaleClaim)?;
-            Arc::make_mut(batch).reviewed_claim = Some(claim.claim_id());
+        if head
+            .outcome
+            .as_ref()
+            .is_some_and(|s| s.badge.decision.failure().is_none())
+        {
+            self.grant_response(claim, source)?;
         }
         Ok(head.checkpoint)
+    }
+
+    async fn publish_outcome(
+        &self,
+        head: &mut Head,
+        badge: Badge,
+        calls: u32,
+        resolution: ResponseResolution,
+    ) -> TurnResult<PreparedCasObject> {
+        let byte_len = u32::try_from(resolution.segment.len()).map_err(|_| invalid(EXHAUSTED))?;
+        let seal = head
+            .admit_outcome(badge, calls, byte_len, resolution.reset_denials)
+            .map_err(domain_error)?;
+        let object = self
+            .inner
+            .store
+            .put_cas(Arc::from(resolution.segment))
+            .await
+            .map_err(turn_store_error)?;
+        seal(object.sha256.clone());
+        if let Some(summary) = resolution.instructions {
+            head.checkpoint.instructions = Some(summary);
+        }
+        Ok(object)
+    }
+
+    fn grant_response(&self, claim: &TurnClaim, source: &EffectId) -> TurnResult<()> {
+        let mut state = lock_state(&self.inner);
+        let turn = state.validate_claim(claim)?;
+        self.live_review(turn.review.as_ref().ok_or_else(unavailable)?)?;
+        if turn.cancel_requested {
+            return Err(TurnError::Cancelled);
+        }
+        let turn = state
+            .sessions
+            .get_mut(claim.session_id())
+            .unwrap()
+            .turns
+            .get_mut(claim.turn_id())
+            .unwrap();
+        let batch = turn
+            .tool_source
+            .as_mut()
+            .filter(|s| s.pending_source() == Some(source))
+            .ok_or(TurnError::StaleClaim)?;
+        Arc::make_mut(batch).reviewed_claim = Some(claim.claim_id());
+        Ok(())
     }
 }
 

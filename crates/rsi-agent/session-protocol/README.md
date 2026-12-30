@@ -981,6 +981,9 @@ A committed decision records the source model effect and ordered outcomes at
 the model settlement Fact anchor. Neither pending nor settled evidence is an
 execution grant. Recovery never retries an unstarted response on its strength.
 
+Outcome admission checks source, order and remaining capacity before a
+CAS write. It yields a one-use operation that installs the returned digest
+and advances the checkpoint. An abandoned write leaves the head untouched.
 Immutable CAS segments hold up to 256 KiB each. At 256 segments, 100,000
 records or 16 MiB the next append that would exceed a limit fails closed
 with `AUTO_REVIEW_STORAGE_EXHAUSTED`. No committed outcome can be edited

@@ -194,10 +194,17 @@ impl Head {
         Ok(())
     }
 
-    /// Commit exactly one outcome. An exempt batch does no review I/O.
-    pub fn finish(&mut self, outcome: Segment) -> Result<()> {
-        if outcome.badge.decision == Decision::Exempt {
-            if outcome.badge.fact_anchor <= self.fact_anchor {
+    /// Check the source and capacity before writing the segment. Only applying
+    /// the returned operation with its CAS digest changes this head.
+    pub fn admit_outcome(
+        &mut self,
+        badge: Badge,
+        calls: u32,
+        byte_len: u32,
+        reset_denials: bool,
+    ) -> Result<impl FnOnce(String) + '_> {
+        if badge.decision == Decision::Exempt {
+            if badge.fact_anchor <= self.fact_anchor {
                 return Err(invalid());
             }
         } else if self
@@ -205,26 +212,32 @@ impl Head {
             .in_flight_attempt
             .as_ref()
             .is_none_or(|pending| {
-                pending.source != outcome.badge.source
-                    || pending.fact_anchor != outcome.badge.fact_anchor
+                pending.source != badge.source || pending.fact_anchor != badge.fact_anchor
             })
         {
             return Err(invalid());
         }
-        if !self.admits(outcome.calls, outcome.byte_len) {
+        if !self.admits(calls, byte_len) {
             return Err(SessionError::Invalid(EXHAUSTED.into()));
         }
-        self.checkpoint.in_flight_attempt = None;
-        self.checkpoint.denials = match outcome.badge.decision {
-            Decision::Denied => (self.checkpoint.denials + 1).min(3),
-            _ => 0,
-        };
-        self.fact_anchor = outcome.badge.fact_anchor;
-        self.segments += 1;
-        self.records += outcome.calls;
-        self.bytes += outcome.byte_len;
-        self.outcome = Some(outcome);
-        Ok(())
+        Ok(move |sha256| {
+            self.checkpoint.in_flight_attempt = None;
+            self.checkpoint.denials = match badge.decision {
+                Decision::Denied if reset_denials => 1,
+                Decision::Denied => (self.checkpoint.denials + 1).min(3),
+                _ => 0,
+            };
+            self.fact_anchor = badge.fact_anchor;
+            self.segments += 1;
+            self.records += calls;
+            self.bytes += byte_len;
+            self.outcome = Some(Segment {
+                badge,
+                sha256,
+                byte_len,
+                calls,
+            });
+        })
     }
 
     fn references(&self) -> Result<ReferenceCollector> {

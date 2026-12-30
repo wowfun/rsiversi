@@ -1164,6 +1164,77 @@ fn review_segments_admit_the_exact_edge_without_evicting_the_head() {
 }
 
 #[test]
+fn review_writes_only_a_sealed_outcome_for_an_admitted_source() {
+    use auto_review::{Attempt, Badge, Decision, Head, MAX_SEGMENT};
+    let mut head = Head::default();
+    head.checkpoint.denials = 2;
+    let source = EffectId::new("model").unwrap();
+    head.begin(
+        Attempt {
+            source: source.clone(),
+            fact_anchor: 7,
+            reviewer: None,
+        },
+        2,
+    )
+    .unwrap();
+    let before = head.clone();
+    let badge = Badge {
+        source,
+        fact_anchor: 7,
+        decision: Decision::Denied,
+    };
+    assert!(
+        head.admit_outcome(
+            Badge {
+                fact_anchor: 8,
+                ..badge.clone()
+            },
+            2,
+            1,
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        head.admit_outcome(
+            Badge {
+                source: EffectId::new("other").unwrap(),
+                ..badge.clone()
+            },
+            2,
+            1,
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        head.admit_outcome(badge.clone(), 2, MAX_SEGMENT + 1, true)
+            .is_err()
+    );
+    drop(
+        head.admit_outcome(badge.clone(), 2, MAX_SEGMENT, true)
+            .unwrap(),
+    );
+    assert_eq!(head, before);
+
+    let seal = head
+        .admit_outcome(badge.clone(), 2, MAX_SEGMENT, true)
+        .unwrap();
+    seal("a".repeat(64));
+    assert_eq!(head.checkpoint.denials, 1);
+    assert_eq!(
+        (head.segments, head.records, head.bytes),
+        (1, 3, MAX_SEGMENT)
+    );
+    assert_eq!(
+        Head::from_snapshot(&head.snapshot().unwrap()).unwrap(),
+        head
+    );
+    assert!(head.admit_outcome(badge, 2, MAX_SEGMENT, false).is_err());
+}
+
+#[test]
 fn withholding_detail_preserves_coordinates_code_and_partial_outputs() {
     let media = MediaRef {
         id: MediaId::new("c".repeat(64)).unwrap(),
