@@ -45,6 +45,19 @@ enum ResumeState {
 }
 
 impl KernelState {
+    fn resume_target(&mut self, id: &SessionId) -> TurnResult<Option<&mut SessionRuntime>> {
+        if !self.accepting {
+            return Err(TurnError::ShuttingDown);
+        }
+        let session = self.sessions.get_mut(id);
+        if session.is_none() && self.fresh_reservations.contains(id) {
+            return Err(TurnError::Invalid(
+                "resume selected a session that is still being created".into(),
+            ));
+        }
+        Ok(session)
+    }
+
     fn at_session_capacity(&self) -> bool {
         rsi_counters::observe!(
             Budgets,
@@ -198,7 +211,7 @@ impl AgentKernel {
         }
         let settings = event_context
             .as_ref()
-            .and_then(|context| context.lookup_local::<rsi_settings_protocol::SettingsContract>());
+            .and_then(rsi_meta::Context::lookup_local::<rsi_settings_protocol::SettingsContract>);
         let kernel = Self {
             inner: Arc::new(KernelInner {
                 subagents: settings.as_ref().and_then(|s| s.scope("rsi.subagent").ok()),
@@ -962,11 +975,8 @@ impl AgentKernel {
     }
 
     fn resume_state(&self, session_id: &SessionId, executable: bool) -> TurnResult<ResumeState> {
-        let state = lock_state(&self.inner);
-        if !state.accepting {
-            return Err(TurnError::ShuttingDown);
-        }
-        if let Some(session) = state.sessions.get(session_id) {
+        let mut state = lock_state(&self.inner);
+        if let Some(session) = state.resume_target(session_id)? {
             if executable {
                 self.check_review(session.review.as_ref())?;
             }
@@ -979,11 +989,6 @@ impl AgentKernel {
                     None,
                 )
                 .map(ResumeState::Resident);
-        }
-        if state.fresh_reservations.contains(session_id) {
-            return Err(TurnError::Invalid(
-                "resume selected a session that is still being created".into(),
-            ));
         }
         Ok(state
             .loading_sessions
@@ -1049,74 +1054,77 @@ impl AgentKernel {
         }
     }
 
-    pub(super) async fn ensure_prepared_session_loaded(
+    // The caller owns submission admission. A resident resume takes its
+    // removal guard here, in the same critical section as the review check.
+    async fn reserve_load(
         &self,
-        prepared: &PreparedResumeSession,
-        admission: SubmissionAdmissionLease,
-    ) -> TurnResult<SubmissionAdmissionLease> {
-        let (header, composition) = self.inner.resume_issuer.inspect(prepared)?;
-        let session_id = header.session_id();
-        let (load, leader) = {
-            let mut state = lock_state(&self.inner);
-            if !state.accepting {
-                return Err(TurnError::ShuttingDown);
-            }
-            if let Some(resident) = state.sessions.get(session_id) {
-                self.check_review(resident.review.as_ref())?;
-                return Ok(admission);
-            }
-            if state.fresh_reservations.contains(session_id) {
-                return Err(TurnError::Invalid(
-                    "resume selected a session that is still being created".into(),
-                ));
-            }
-            if let Some(load) = state.loading_sessions.get(session_id) {
-                (Arc::clone(load), false)
-            } else {
-                if state.at_session_capacity() {
-                    return Err(TurnError::Capacity);
+        session_id: &SessionId,
+        for_submission: bool,
+    ) -> TurnResult<Option<SessionLoadGuard>> {
+        loop {
+            let pending = {
+                let mut state = lock_state(&self.inner);
+                if let Some(session) = state.resume_target(session_id)? {
+                    if for_submission {
+                        self.check_review(session.review.as_ref())?;
+                        session.admission_reservations += 1;
+                    }
+                    return Ok(None);
                 }
-                let load = Arc::new(SessionLoad::pending());
-                state
-                    .loading_sessions
-                    .insert(session_id.clone(), Arc::clone(&load));
-                (load, true)
-            }
-        };
-        if !leader {
-            load.wait().await?;
-            return Ok(admission);
+                if let Some(load) = state.loading_sessions.get(session_id) {
+                    Arc::clone(load)
+                } else {
+                    if state.at_session_capacity() {
+                        return Err(TurnError::Capacity);
+                    }
+                    let load = Arc::new(SessionLoad::pending());
+                    state
+                        .loading_sessions
+                        .insert(session_id.clone(), Arc::clone(&load));
+                    return Ok(Some(SessionLoadGuard {
+                        inner: Arc::clone(&self.inner),
+                        session_id: session_id.clone(),
+                        load: Some(load),
+                    }));
+                }
+            };
+            pending.wait().await?;
         }
-        let load_guard = SessionLoadGuard {
-            inner: Arc::clone(&self.inner),
-            session_id: session_id.clone(),
-            load: Some(load),
-        };
-        let (commit, page) = self
-            .prepare_cold_generation(header, composition, prepared.composition_seq())
-            .await?;
-        let review = self
-            .review_selection(header, &page)?
-            .map(auto_review::Authority::new);
-        drop(page);
+    }
+
+    async fn install_cold_session(
+        &self,
+        load_guard: SessionLoadGuard,
+        admission: SubmissionAdmissionLease,
+        header: SessionHeader,
+        composition: AgentCompositionPin,
+        commit: Option<AtomicAgentCommit>,
+        review: Option<auto_review::Authority>,
+    ) -> TurnResult<SubmissionAdmissionLease> {
         // Turn Facts are unchanged by the control-only generation commit. Read
         // them while cancellation can still abandon all work without publication.
-        let loaded = load_control_state(&self.inner.store, Some(&self.inner), header)
+        let loaded = load_control_state(&self.inner.store, Some(&self.inner), &header)
             .await
             .map_err(turn_kernel_error)?;
-        let working_directory = self.stored_working_directory(header).await?;
-        let workspace = self
-            .workspace_environment(header.session_id(), None)
-            .await?;
         // Job status reads the cached digest under the Kernel lock.
         header.fingerprint();
+        let mut session = SessionRuntime::new(header, composition, loaded.fact_seq);
+        session.working_directory = self.stored_working_directory(&session.header).await?;
+        session.workspace_environment = self
+            .workspace_environment(&load_guard.session_id, None)
+            .await?;
+        session.review = review;
+        session.turns = loaded.turns;
+        for turn in session.turns.values_mut() {
+            turn.review.clone_from(&session.review);
+        }
+        session.turn_order = loaded.order;
+
         let publishing = commit.is_some();
-        let header = header.clone();
-        let composition = composition.clone();
         let kernel = self.clone();
         let install = async move {
             let session_id = &load_guard.session_id;
-            let queued = !loaded.order.is_empty();
+            let queued = !session.turn_order.is_empty();
             let published = match commit {
                 Some(commit) => kernel.publish_cold_generation(commit).await,
                 None => Ok(()),
@@ -1128,15 +1136,6 @@ impl AgentKernel {
                 } else if let Err(error) = published {
                     Err(error)
                 } else {
-                    let mut session = SessionRuntime::new(header, composition, loaded.fact_seq);
-                    session.working_directory = working_directory;
-                    session.workspace_environment = workspace;
-                    session.review = review;
-                    session.turns = loaded.turns;
-                    for turn in session.turns.values_mut() {
-                        turn.review = session.review.clone();
-                    }
-                    session.turn_order = loaded.order;
                     for turn_id in &session.turn_order {
                         enqueue(&mut state, session_id.clone(), turn_id.clone());
                     }
@@ -1159,13 +1158,28 @@ impl AgentKernel {
         }
     }
 
-    pub(super) async fn ensure_session_loaded(
+    pub(super) async fn load_for_cancellation(
         &self,
-        session_id: &SessionId,
+        id: &SessionId,
         admission: SubmissionAdmissionLease,
     ) -> TurnResult<SubmissionAdmissionLease> {
-        let prepared = self.prepare_resume_session(session_id, None).await?;
-        self.ensure_prepared_session_loaded(&prepared, admission)
+        let Some(load) = self.reserve_load(id, false).await? else {
+            return Ok(admission);
+        };
+        let header = read_header_bounded(&self.inner, id)
+            .await
+            .map_err(turn_store_error)?;
+        let page = observation::read_domain_states_bounded(&self.inner, id, None)
+            .await
+            .map_err(turn_store_error)?;
+        // Cold installation can also wake other queued Turns.
+        let review = self
+            .review_selection(&header, &page)?
+            .map(auto_review::Authority::new);
+        let composition = self.pin_cold_composition(&header, &page).await?;
+        let commit = self.generation_commit(&header, &composition, &page).await?;
+        drop(page);
+        self.install_cold_session(load, admission, header, composition, commit, review)
             .await
     }
 
@@ -1174,30 +1188,34 @@ impl AgentKernel {
         prepared: &PreparedResumeSession,
         mut admission: SubmissionAdmissionLease,
     ) -> TurnResult<(ResumeAdmissionGuard, SubmissionAdmissionLease)> {
-        let (header, _) = self.inner.resume_issuer.inspect(prepared)?;
+        let (header, composition) = self.inner.resume_issuer.inspect(prepared)?;
         let session_id = header.session_id().clone();
-        loop {
-            admission = self
-                .ensure_prepared_session_loaded(prepared, admission)
+        while let Some(load) = self.reserve_load(&session_id, true).await? {
+            let (commit, page) = self
+                .prepare_cold_generation(header, composition, prepared.composition_seq())
                 .await?;
-            let mut state = lock_state(&self.inner);
-            let Some(session) = state.sessions.get_mut(&session_id) else {
-                continue;
-            };
-            session.admission_reservations = session
-                .admission_reservations
-                .checked_add(1)
-                .ok_or_else(|| {
-                    TurnError::Invariant("resume admission reservation count overflowed".into())
-                })?;
-            return Ok((
-                ResumeAdmissionGuard {
-                    inner: Arc::clone(&self.inner),
-                    session_id,
-                },
-                admission,
-            ));
+            let review = self
+                .review_selection(header, &page)?
+                .map(auto_review::Authority::new);
+            drop(page);
+            admission = self
+                .install_cold_session(
+                    load,
+                    admission,
+                    header.clone(),
+                    composition.clone(),
+                    commit,
+                    review,
+                )
+                .await?;
         }
+        Ok((
+            ResumeAdmissionGuard {
+                inner: Arc::clone(&self.inner),
+                session_id,
+            },
+            admission,
+        ))
     }
 
     pub(super) fn accept_turn(
@@ -1286,7 +1304,7 @@ impl AgentKernel {
             .get_mut(&session_id)
             .expect("accepted session exists");
         let mut turn = TurnControl::accepted(&session.header, &fact);
-        turn.review = session.review.clone();
+        turn.review.clone_from(&session.review);
         turn.execution = execution;
         session.turns.insert(turn_id.clone(), turn);
         session.turn_order.push(turn_id.clone());

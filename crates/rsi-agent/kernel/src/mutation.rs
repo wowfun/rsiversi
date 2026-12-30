@@ -512,7 +512,7 @@ impl AgentKernel {
         cancellation: &CancellationToken,
     ) -> TurnResult<CancelResult> {
         let admission = self.inner.submission_admission.acquire(session_id).await?;
-        let admission = self.ensure_session_loaded(session_id, admission).await?;
+        let admission = self.load_for_cancellation(session_id, admission).await?;
         let wait = {
             let state = lock_state(&self.inner);
             let session = state

@@ -541,8 +541,7 @@ impl Drop for ResumeAdmissionGuard {
             .sessions
             .get_mut(&self.session_id)
             .is_some_and(|session| {
-                debug_assert!(session.admission_reservations > 0);
-                session.admission_reservations = session.admission_reservations.saturating_sub(1);
+                session.admission_reservations -= 1;
                 session.admission_reservations == 0
                     && session.turns.is_empty()
                     && session.pending.is_empty()

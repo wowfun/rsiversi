@@ -268,6 +268,32 @@ struct CommandCandidate {
     proposals: Vec<ValidatedDomainProposal>,
 }
 
+impl CommandCandidate {
+    fn admit_publication(
+        &self,
+        kernel: &AgentKernel,
+        publishes_inputs: bool,
+    ) -> TurnResult<Option<rsi_execution::ExecutionOperation>> {
+        self.request
+            .authorization
+            .check_live(kernel, &self.session)?;
+        match &self.request.authorization {
+            CommandAuthorization::Agent(caller) => {
+                execution_admission::admit(caller.header(), caller.execution())
+            }
+            CommandAuthorization::Continuation {
+                lease, reservation, ..
+            } if reservation.reserves_round() => {
+                execution_admission::admit(self.session.header(), lease.execution())
+            }
+            _ if publishes_inputs => {
+                execution_admission::admit(self.session.header(), self.session.execution())
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
 struct PreparedCommandCommit {
     candidate: CommandCandidate,
     _admission: SubmissionAdmissionLease,
@@ -856,25 +882,7 @@ impl AgentKernel {
         } = prepared;
         let session_id = append.session_id.clone();
         let publishes_inputs = !receipt.commit().command_inputs().is_empty();
-        candidate
-            .request
-            .authorization
-            .check_live(self, &candidate.session)?;
-        let _execution_admission = match &candidate.request.authorization {
-            CommandAuthorization::Agent(caller) => {
-                execution_admission::admit(caller.header(), caller.execution())?
-            }
-            CommandAuthorization::Continuation {
-                lease, reservation, ..
-            } if reservation.reserves_round() => {
-                execution_admission::admit(candidate.session.header(), lease.execution())?
-            }
-            _ if publishes_inputs => execution_admission::admit(
-                candidate.session.header(),
-                candidate.session.execution(),
-            )?,
-            _ => None,
-        };
+        let _execution_admission = candidate.admit_publication(self, publishes_inputs)?;
         let reserves_round = continuation.is_some();
         let control_seq = append.controls.last().expect("command control").seq();
         let selection = if candidate.request.command.as_str()

@@ -8,7 +8,7 @@ use std::hash::{Hash as _, Hasher};
 
 // Private to the current response. Replay derives both sides anew, so
 // typed Hash equality suffices without a second canonical JSON encoding.
-#[derive(Hash)]
+#[derive(Clone, Copy, Hash)]
 enum Arguments<'a> {
     Text(&'a str),
     Json(&'a serde_json::Value),

@@ -54,7 +54,7 @@ impl AgentKernel {
             .await
             .map_err(turn_store_error)?;
         if stop_turns && inbox.has_open_turn {
-            admission = self.ensure_session_loaded(id, admission).await?;
+            admission = self.load_for_cancellation(id, admission).await?;
         }
         let timestamp = self.inner.clock.now_ms().max(1);
         let facts = {

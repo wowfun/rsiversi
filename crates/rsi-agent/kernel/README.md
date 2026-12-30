@@ -462,8 +462,9 @@ model calls. Generation history follows the retention rules in the
 
 Submission admission bounds active operations and pending operations separately,
 to 256 each. Excess pending work returns `Capacity` before registering Session
-keys. An operation locks its complete sorted, deduplicated Session/parent pair
-before taking one active slot; same-Session waiters consume no active slots.
+keys. An operation locks its sorted, deduplicated Session keys (target, optional
+parent and shared root when applicable) before taking one active slot.
+Same-Session waiters consume no active slots.
 All acquisition waits share one minute. Closing production cancels ordinary
 waiters; proof-bearing retained settlement remains bounded but may finish after
 closure. Owned commits keep their admission until settlement. Keyed entries
@@ -765,7 +766,13 @@ ancestors.
 Installed Sessions, hydration leaders and fresh reservations share a
 256-Session limit. Fresh creation reserves capacity before any outstanding
 Store identity check. Cold admission reserves before loading control state.
-Followers for the same Session share the leader's reservation.
+Followers for the same Session share the leader's reservation. A resident
+submission checks authority and takes its reservation under one state lock.
+Resuming work rechecks any live Auto authority. A stop targeting a resident Turn needs no
+new execution authority and stays available after withdrawal. A stop that
+requires cold recovery reads one current domain cut under submission admission
+for both generation selection and adoption. Cold installation still requires
+all execution checks because it can wake other queued Turns.
 Submission admission is likewise keyed by Session identity: retries for one
 Session serialize across their Store checks, while independent Sessions may
 progress concurrently under a process-wide bound of 256 admission slots. Slot

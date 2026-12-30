@@ -1072,7 +1072,7 @@ impl TurnService for AgentKernel {
                 });
             }
             submission_admission = self
-                .ensure_session_loaded(session_id, submission_admission)
+                .load_for_cancellation(session_id, submission_admission)
                 .await?;
         }
         let live = lock_state(&self.inner)
@@ -2034,7 +2034,7 @@ impl AgentKernel {
                 for seq in claimed_fact_seq..=final_fact_seq {
                     super::turn_state::apply_claimed_input(turn, &request.step_id, seq)?;
                 }
-                turn.review = session.review.clone();
+                turn.review.clone_from(&session.review);
                 turn.prepared_lane = lane;
                 turn.execution = execution;
                 session.durable_seq = final_fact_seq;

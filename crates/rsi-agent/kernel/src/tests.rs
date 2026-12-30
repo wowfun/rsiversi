@@ -819,9 +819,7 @@ async fn fresh_and_cold_admission_count_the_same_mixed_capacity() {
     #[cfg(feature = "parity-counters")]
     let before = budgets();
     assert!(matches!(
-        kernel
-            .ensure_prepared_session_loaded(&prepared, admission)
-            .await,
+        kernel.reserve_resume_submission(&prepared, admission).await,
         Err(TurnError::Capacity)
     ));
     #[cfg(feature = "parity-counters")]
@@ -852,6 +850,31 @@ fn sample_at_wake<F: Fn() -> u64 + Send + Sync + 'static>(
     let waker = Waker::from(reader.clone());
     assert!(changed.poll(&mut Context::from_waker(&waker)).is_pending());
     reader
+}
+
+#[tokio::test]
+async fn a_resident_stop_does_not_reauthorize_withdrawn_auto_execution() {
+    let (kernel, header, pin) = session_fixture("resident-stop").await;
+    let id = header.session_id().clone();
+    let mut resident = fresh_session(header, pin);
+    resident.review = Some(auto_review::Authority::new(
+        rsi_agent_session_protocol::ApprovalPromptPolicy::Never,
+    ));
+    lock_state(&kernel.inner)
+        .sessions
+        .insert(id.clone(), resident);
+    let lease = kernel
+        .inner
+        .submission_admission
+        .acquire(&id)
+        .await
+        .unwrap();
+    assert!(
+        matches!(kernel.prepare_resume_session(&id, None).await, Err(TurnError::Invalid(code))
+        if code == rsi_agent_session_protocol::auto_review::UNAVAILABLE)
+    );
+    let _stop = kernel.load_for_cancellation(&id, lease).await.unwrap();
+    assert!(kernel.prepare_resume_session(&id, None).await.is_err());
 }
 
 #[tokio::test]
