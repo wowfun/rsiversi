@@ -1004,6 +1004,49 @@ fn proposed_enabled_for(prep: Option<&LeafPrepOutcome>) -> Option<bool> {
     }
 }
 
+fn live_setting_state(
+    settings: Option<&dyn rsi_settings_protocol::Settings>,
+    owner: bool,
+    namespace: &str,
+    field: &str,
+) -> (ConfigurationReadiness, RuntimeState) {
+    let enabled = settings
+        .and_then(|service| service.scope(namespace).ok())
+        .and_then(|scope| scope.get().ok())
+        .and_then(|snapshot| snapshot.value[field].as_bool());
+    let blocked = match (owner, enabled) {
+        (false, _) => Some("auth.owner_only"),
+        (true, None) => Some("settings.unavailable"),
+        (true, Some(_)) => None,
+    };
+    let (status, next_action) = if blocked.is_some() {
+        (ConfigurationStatus::Blocked, NextAction::None)
+    } else {
+        (ConfigurationStatus::Guided, NextAction::OpenSettings)
+    };
+    (
+        ConfigurationReadiness {
+            status,
+            editable_leaf_mode: EditableLeafMode::LiveSetting,
+            target: None,
+            proposed_enabled: None,
+            blocking_reasons: blocked.into_iter().map(str::to_owned).collect(),
+            next_action,
+            guidance_steps: vec![],
+        },
+        RuntimeState {
+            desired_enabled: enabled,
+            observed_state: match enabled {
+                Some(true) => ObservedState::Active,
+                Some(false) => ObservedState::Disabled,
+                None => ObservedState::Absent,
+            },
+            restart_required: false,
+            session_pinned_note: false,
+        },
+    )
+}
+
 fn build_builtin_item(
     spec: &EnhancementSpec,
     profile_state: &ProfileSourceState,
@@ -1013,12 +1056,22 @@ fn build_builtin_item(
     live: &LiveHostStatus,
     switches: (Option<&dyn rsi_settings_protocol::Settings>, bool),
 ) -> EnhancementItem {
-    let mut runtime = None;
     let missing_runtime_config = spec.requires_node_runtime
         && spec.compiled
         && program_missing_runtime_config(diagnosis, node_runtime, live);
-    let session_pinned_note =
-        spec.preset_id.is_some() || matches!(spec.edit_mode, EnhancementEditMode::AgentPreset);
+    let item = |configuration, runtime| EnhancementItem {
+        id: spec.id.into(),
+        category: EnhancementCategory::Builtin,
+        availability: HostAvailability {
+            compiled: spec.compiled,
+            platform_supported: spec.platform_supported,
+            requires_node_runtime: spec.requires_node_runtime,
+            missing_runtime_config,
+        },
+        package: None,
+        configuration,
+        runtime,
+    };
     let configuration = if !spec.platform_supported {
         ConfigurationReadiness {
             status: ConfigurationStatus::Unsupported,
@@ -1065,44 +1118,9 @@ fn build_builtin_item(
             }
             EnhancementEditMode::LiveSetting { namespace, field } => {
                 let (settings, owner) = switches;
-                let enabled = settings
-                    .and_then(|service| service.scope(namespace).ok())
-                    .and_then(|scope| scope.get().ok())
-                    .and_then(|snapshot| snapshot.value[field].as_bool());
-                let editable = enabled.is_some() && owner;
-                runtime = Some(RuntimeState {
-                    desired_enabled: enabled,
-                    observed_state: match enabled {
-                        Some(true) => ObservedState::Active,
-                        Some(false) => ObservedState::Disabled,
-                        None => ObservedState::Absent,
-                    },
-                    restart_required: false,
-                    session_pinned_note: false,
-                });
-                ConfigurationReadiness {
-                    status: if editable {
-                        ConfigurationStatus::Guided
-                    } else {
-                        ConfigurationStatus::Blocked
-                    },
-                    editable_leaf_mode: EditableLeafMode::LiveSetting,
-                    target: None,
-                    proposed_enabled: None,
-                    blocking_reasons: if !owner {
-                        vec!["auth.owner_only".into()]
-                    } else if enabled.is_none() {
-                        vec!["settings.unavailable".into()]
-                    } else {
-                        vec![]
-                    },
-                    next_action: if editable {
-                        NextAction::OpenSettings
-                    } else {
-                        NextAction::None
-                    },
-                    guidance_steps: vec![],
-                }
+                let (configuration, runtime) =
+                    live_setting_state(settings, owner, namespace, field);
+                return item(configuration, runtime);
             }
             EnhancementEditMode::AgentPreset => ConfigurationReadiness {
                 status: ConfigurationStatus::Guided,
@@ -1116,20 +1134,12 @@ fn build_builtin_item(
         }
     };
 
-    EnhancementItem {
-        id: spec.id.into(),
-        category: EnhancementCategory::Builtin,
-        availability: HostAvailability {
-            compiled: spec.compiled,
-            platform_supported: spec.platform_supported,
-            requires_node_runtime: spec.requires_node_runtime,
-            missing_runtime_config,
-        },
-        package: None,
+    let session_pinned_note =
+        spec.preset_id.is_some() || matches!(spec.edit_mode, EnhancementEditMode::AgentPreset);
+    item(
         configuration,
-        runtime: runtime
-            .unwrap_or_else(|| live.runtime_for(spec.feature_plugin_ids, session_pinned_note)),
-    }
+        live.runtime_for(spec.feature_plugin_ids, session_pinned_note),
+    )
 }
 
 impl Manager {
