@@ -1900,7 +1900,10 @@ archived Sessions inline in caption ink. Archived only offers a way back
 to active Sessions. [View preferences](persistence.md) persist on demand.
 Each radio selects its named value. Selecting the current value keeps it.
 Build the menu on demand.
-Keep the action cluster inside the directory gutter. Highlight its open menu trigger.
+Keep the action cluster inside the directory gutter. The three built-in
+toolbar icons use flat stroke ends. Draw Search at 14px and View options
+and Add workspace at 16px within 28px buttons, enlarged to 44px on touch.
+Search uses an 18px icon in the rail. Highlight the open menu trigger.
 Use the same keyboard navigation as More. Selecting an option returns
 focus to View options. Keep the menu within
 the viewport with vertical scrolling when needed. Home reveals the first

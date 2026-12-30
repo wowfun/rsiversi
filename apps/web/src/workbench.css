@@ -4402,6 +4402,9 @@ small.rsi-turn-trigger-head { cursor: default; }
 }
 .rsi-workspace-actions > button[aria-expanded="true"] { background-color: var(--rsi-hover-bg); }
 .rsi-workspace-actions .rsi-icon { width: 16px; height: 16px; }
+.rsi-workspace-actions > button > .rsi-icon,
+.rsi-workspace-actions > fieldset > button > .rsi-icon { stroke-linecap: butt; }
+.rsi-workspace-actions > [data-action="search-history"] .rsi-icon { width: 14px; height: 14px; }
 .rsi-workspace-group + .rsi-workspace-group {
   margin-top: 4px;
 }

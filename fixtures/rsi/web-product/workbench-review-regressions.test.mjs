@@ -9298,6 +9298,13 @@ async function checkWorkspaceActions(context, origin, locale) {
     const title = locale === 'en' ? 'Add shared folder' : '添加共享目录';
     const header = page.locator('.rsi-workspace-actions');
     const options = header.locator('[data-action=session-view-options]');
+    const icons = await header.getByRole('button').evaluateAll(buttons => buttons.map(button => {
+      const icon = button.querySelector('svg');
+      return [button.dataset.action, icon.getBoundingClientRect().width, getComputedStyle(icon).strokeLinecap];
+    }));
+    assert.deepEqual(icons, [
+      ['search-history', 14, 'butt'], ['session-view-options', 16, 'butt'], ['add-workspace', 16, 'butt'],
+    ]);
     assert(await header.evaluate(el => el.getBoundingClientRect().right <=
       document.querySelector('.rsi-session-scroll').getBoundingClientRect().right));
     const background = () => options.evaluate(button => getComputedStyle(button).backgroundColor);
