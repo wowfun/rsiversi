@@ -859,6 +859,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "mcp.test": "Test connection",
     "mcp.tested": "Connected. Found {count} tools.",
     "mcp.applied": "Server settings applied.",
+    "mcp.savedChanged": "Saved. Reload to review the current servers and tools.",
     "mcp.pending_reload": "Saved. Refresh to apply your changes.",
     "mcp.failed": "Saved, but the server did not start. Check its settings.",
     "mcp.reconciled": "The save reply was lost. Check the latest server settings before trying again.",

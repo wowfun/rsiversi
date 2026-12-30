@@ -5,6 +5,7 @@ import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { probeServer, readServers, refreshServers, saveServers, type Change, type Server,
   type Servers, type Status, type StdioServer } from "../models/mcp-servers.ts";
+import { sameConfigurationValue } from "../models/setup-store.ts";
 import { connectorDetail, oauthEditor } from "./plugin-connectors.ts";
 import { mountAccount, settingsError } from "./plugin-configuration.ts";
 import { confirmStdio, serverFields } from "./plugin-server-editor.ts";
@@ -132,7 +133,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       return false;
     }
     current.status = result.status;
-    acceptRefresh?.(result.observed);
+    acceptRefresh?.(result.status.settings_pending ? undefined : result.observed);
     return true;
   }
   async function refresh(server:Server|null) {
@@ -162,31 +163,48 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       if (!scope.aborted) failed(error);
     } finally {busy = false; retry.ariaDisabled = null;}
   }
+  function reconcileDraft(previous:Servers, saved:Servers, switched?:string) {
+    if (previous.version.scope_id !== saved.version.scope_id || previous.can_manage_stdio !== saved.can_manage_stdio) return false;
+    if (active === "") return true;
+    const before = previous.servers.find(row => row.id === active);
+    const current = saved.servers.find(row => row.id === active);
+    // Only the enable flag has an independent control. Never bind a draft to a replacement.
+    if (!before || !current || !sameConfigurationValue({...before,enabled:current.enabled},current)) return false;
+    if (active === switched || current.enabled !== before.enabled) acceptEnabled?.(current.enabled);
+    return true;
+  }
   async function save(change:Change, toggle?:HTMLButtonElement) {
     if (!snapshot || busy || signal.aborted) return;
     busy = true;
-    const origin = active;
+    const origin = detail;
+    const previous = snapshot;
     message(t("pluginSettings.saving"));
     try {
-      const {saved,state,retained} = await saveServers(mux,snapshot.version,change,signal);
+      const {saved,state,retained} = await saveServers(mux,previous.version,change,signal);
       if (signal.aborted) return;
       snapshot = saved;
-      if (toggle && change.action === "upsert") {
+      if (toggle && change.action === "upsert" && state !== "reconciled") {
         // A list action commits just the switch. Replacing the editor loses its draft.
         const actual = saved.servers.find(server => server.id === change.server.id);
-        if (state === "reconciled") rail.update(saved.servers, active);
-        else if (actual) toggle.setAttribute("aria-checked",String(actual.enabled));
+        if (actual) toggle.setAttribute("aria-checked",String(actual.enabled));
         if (active === change.server.id && actual) acceptEnabled?.(actual.enabled);
         if (active === undefined && rail.showingServers()) overview(saved);
       } else {
-        if (active === origin && change.action === "upsert" && origin === "") active = change.server.id;
+        if (!toggle && detail === origin && change.action === "upsert" && active === "") active = change.server.id;
         if (change.action === "remove" && change.id === active) active = undefined;
         rail.update(saved.servers,active);
-        if (rail.showingServers() && (active === undefined || change.action === "upsert" && active === change.server.id)) {
-          show(active,doc.activeElement === doc.body || body.contains(doc.activeElement));
+        if (rail.showingServers()) {
+          const edited = change.action === "upsert" ? change.server.id : undefined;
+          if (active === undefined || (!toggle && active === edited) ||
+              (state === "reconciled" && !reconcileDraft(previous,saved,edited))) {
+            show(active,doc.activeElement === doc.body || body.contains(doc.activeElement));
+          }
         }
       }
-      message(retained ? t("mcp."+state)+" "+t("mcp.retained") : t("mcp."+state));
+      const review = state === "applied" && saved.status.settings_pending;
+      const text = t(review ? "mcp.savedChanged" : "mcp."+state) + (retained ? " "+t("mcp.retained") : "");
+      if (review) return offerReload(text);
+      message(text);
       if (state === "failed" || state === "pending_reload" || saved.status.settings_pending) {
         const enabled = change.action === "upsert" && saved.servers.find(row=>row.id===change.server.id && row.enabled);
         offerRefresh(enabled || null);
@@ -215,9 +233,14 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       body.append(item);
     }
     acceptRefresh = () => {
+      if (current.status.settings_pending) {
+        for (const badge of badges.values()) badge.hidden = true;
+        return;
+      }
       const ready = new Set<string>();
       for (const row of current.status.servers) if (row.ready) ready.add(row.id);
       for (const [id,badge] of badges) {
+        badge.hidden = false;
         const label = t(ready.has(id) ? "mcp.ready" : "mcp.notReady");
         if (badge.textContent !== label) badge.textContent = label;
       }
@@ -270,7 +293,8 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       }
       tools.hidden = !tools.querySelector("input");
     }
-    const observed = current.status.servers.find(row=>row.id===server?.id);
+    const observed = server?.enabled && !current.status.settings_pending
+      ? current.status.servers.find(row=>row.id===server.id) : undefined;
     choices(observed);
     acceptRefresh = updated => { if (updated && updated.id === server?.id) choices(updated); };
     inputs.append(tools);
@@ -341,7 +365,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       if (busy || scope.aborted) return;
       const draft = fields.draft(Array.from(tools.querySelectorAll<HTMLInputElement>("input:checked"),input => input.value));
       if (!draft) return;
-      if (!server && current.servers.some(row=>row.id===draft.server.id)) {
+      if (!server && snapshot!.servers.some(row=>row.id===draft.server.id)) {
         message(t("mcp.conflict"));fields.id.focus();return;
       }
       if (draft.confirm && !await confirmStdio(panel,draft.server as StdioServer,scope)) return;

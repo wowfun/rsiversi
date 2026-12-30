@@ -9533,13 +9533,15 @@ async function checkConnectorTabs(context, origin, locale) {
       mux.call = async (path, req, signal) => {
         if (path.includes('/mcp-configuration/read/')) {
           if (!env.finishRead) await new Promise(resolve=>{env.finishRead=resolve;});
-          return connectorFixture(await call(path,req,signal));
+          const current = connectorFixture(await call(path,req,signal));
+          await env.onMcpRead?.(current);
+          return current;
         }
         if (!env.interruptMcp && path.includes('/mcp-configuration/save/')) {
           const saved = await call(path,req,signal);
           connectorFixture(saved.saved);
           env.savedVersion = saved.saved.version;
-          saved.convergence = {state:'pending_reload'};
+          saved.convergence = {state:env.appliedBeforeChange ? 'applied' : 'pending_reload'};
           saved.saved.status.settings_pending = true;
           return saved;
         }
@@ -9555,10 +9557,10 @@ async function checkConnectorTabs(context, origin, locale) {
         }
         if (path.includes('/mcp-configuration/probe/')) {
           return new Promise(resolve => {
-            env.finishProbe = () => {
+            env.finishProbe = (name='stale') => {
               delete env.finishProbe;
               resolve({state:'passed',server:{
-                id:req.id,transport:'stdio',enabled:true,ready:true,credential:null,tools:[{name:'stale'}],
+                id:req.id,transport:'stdio',enabled:true,ready:true,credential:null,tools:[{name}],
               }});
               return signal.aborted;
             };
@@ -9707,6 +9709,86 @@ async function checkConnectorTabs(context, origin, locale) {
     await reload.waitFor({state:'hidden'});
     assert.equal(await calls(),beforeConfirmation+1);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.refreshed),['inactive','command','command']);
+
+    // Another operator can replace a server before a lost switch reply is reconciled.
+    await page.locator('[data-server="inactive"] .rsi-mine-entry-btn').click();
+    await token.fill('unfinished');
+    const draft = await token.elementHandle();
+    const other = page.locator('[data-server="sample"] [role=switch]');
+    const start = await calls();
+    await page.evaluate(() => {window.__E2E__.interruptMcp = true;});
+    await other.press('Space');
+    await lost.waitFor();
+    assert.equal(await calls(),start+2);
+    assert(await other.evaluate(el => document.activeElement === el));
+    assert(await draft.evaluate(el => el.isConnected && el.value === 'unfinished'));
+    await page.evaluate(() => {
+      window.__E2E__.onMcpRead = current => {
+        const target = current.servers.find(s=>s.id==='inactive');
+        target.transport = {kind:'stdio',program:'replacement',arguments:[],environment:{},cwd:'/repo'};
+        target.tools = ['pinned'];
+        current.status.settings_pending = true;
+        current.status.servers.push({id:target.id,transport:'stdio',enabled:true,ready:true,tools:[{name:'old'}]});
+      };
+    });
+    await other.press('Space');
+    await page.locator('[data-server="sample"] [aria-checked=true]').waitFor();
+    assert(await draft.evaluate(el => !el.isConnected && !el.value));
+    assert.equal(await servers.locator('[name=program]').inputValue(),'replacement');
+    assert(await other.evaluate(el => document.activeElement === el));
+    assert(await servers.locator('input[name=tool][value=pinned]').isChecked());
+    assert.equal(await servers.locator('input[name=tool][value=old]').count(),0);
+    await probe.click();
+    await page.waitForFunction(() => !!window.__E2E__.finishProbe);
+    assert(!await page.evaluate(() => window.__E2E__.finishProbe('verified')));
+    await servers.locator('input[name=tool][value=verified]').waitFor();
+    await probe.click();
+    await page.waitForFunction(() => !!window.__E2E__.finishProbe);
+    await page.evaluate(() => {
+      window.__E2E__.onMcpRead = current => {
+        current.servers = current.servers.filter(s=>s.id!=='inactive');
+        current.status.settings_pending = true;
+      };
+    });
+    await other.press('Space');
+    const add = servers.locator('[data-action=add-mcp-server]');
+    await add.waitFor();
+    assert(await page.evaluate(() => window.__E2E__.finishProbe()));
+    assert.equal(await probe.count(),0);
+    assert(await servers.locator('.rsi-mcp-server').filter({hasText:'command'}).locator('.rsi-pill').isHidden());
+    await add.click();
+    const id = servers.locator('input[name=id]');
+    await id.fill('inactive');
+    await servers.locator('input[name=url]').fill('https://draft.invalid');
+    await page.evaluate(() => {delete window.__E2E__.onMcpRead;});
+    await other.press('Space');
+    await page.locator('[data-server="inactive"]').waitFor();
+    await servers.locator('button[type=submit]').click();
+    assert.equal(await calls(),start+8);
+    assert(await id.evaluate(el => document.activeElement === el && el.value === 'inactive'));
+    assert.equal(await servers.getByRole('status').innerText(),locale === 'en' ? 'Name in use' : '名称已占用');
+    await id.fill('submitted');
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.onMcpRead = () => new Promise(resolve => {env.releaseRead = resolve;});
+    });
+    await servers.locator('button[type=submit]').click();
+    await page.waitForFunction(() => !!window.__E2E__.releaseRead);
+    await page.locator('.rsi-mine-rail [data-action=add-mcp-server]').click();
+    await id.fill('next');
+    await page.evaluate(() => window.__E2E__.releaseRead());
+    await page.locator('[data-server="submitted"]').waitFor();
+    assert(await id.evaluate(el => document.activeElement === el && el.value === 'next'));
+    await page.evaluate(() => {
+      window.__E2E__.interruptMcp = false;
+      window.__E2E__.appliedBeforeChange = true;
+    });
+    await page.locator('[data-server="inactive"] .rsi-mine-entry-btn').click();
+    await servers.locator('input[name=resource_templates]').check();
+    await servers.locator('button[type=submit]').click();
+    await reload.waitFor();
+    assert.match(await servers.getByRole('status').innerText(),/Saved.*Reload|已保存.*重新加载/);
+    assert.equal(await calls(),start+11);
   } finally {
     await page.close();
   }

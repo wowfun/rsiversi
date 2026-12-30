@@ -1,6 +1,6 @@
 import { MuxCallError } from "../kernel/mux-client.ts";
 import {
-  credentialMapKey, isModelDisplayName, isModelIdentifier, providerSlot, providerSnapshot,
+  credentialMapKey, isModelDisplayName, isModelIdentifier, providerSlot, providerSnapshot, sameConfigurationValue,
   type DiscoveredModelWire, type DiscoveryRequestWire,
   type ManagedProviderWire, type ProviderKind, type ProviderQuota, type ProvidersSnapshotWire,
   type SetupController, type SetupMessage,
@@ -105,16 +105,6 @@ export async function discoverModels(
   return reply.models;
 }
 
-// JSON object order may change on the Host. Array positions and literal keys must still match.
-export function sameProviderValue(expected: unknown, actual: unknown): boolean {
-  if (expected === actual) return true;
-  if (!expected || !actual || typeof expected !== "object" || typeof actual !== "object" ||
-      Array.isArray(expected) !== Array.isArray(actual)) return false;
-  const keys = Object.keys(expected);
-  return keys.length === Object.keys(actual).length && keys.every(key =>
-    Object.hasOwn(actual, key) && sameProviderValue(Reflect.get(expected, key), Reflect.get(actual, key)));
-}
-
 export async function saveProviderDeployment(
   setup: SetupController,
   definition: ManagedProviderWire,
@@ -150,7 +140,7 @@ export async function saveProviderDeployment(
       },
     );
     const updated = providerSnapshot(response, expectedRevision);
-    if (!updated || !sameProviderValue(nextDeployments, updated.deployments)) {
+    if (!updated || !sameConfigurationValue(nextDeployments, updated.deployments)) {
       throw new MuxCallError("outcome_unknown", "Unexpected provider replacement receipt");
     }
     setup.acceptProviderWrite(updated);

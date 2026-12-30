@@ -1229,6 +1229,9 @@ for review. Leaving the dialog discards the list. Import saves only the selected
 rows at the observed version. A connection probe is an explicit, separate action.
 The editor never persists local drafts, credentials or scan results. A dropped
 save reply triggers a read of the current settings and status before another edit.
+Use that revision with an open editor only if the registration, caller access
+and saved server definition still match. The list controls the enable flag
+independently. Retiring a definition also cancels its probe and account actions.
 
 ## Settings writes
 

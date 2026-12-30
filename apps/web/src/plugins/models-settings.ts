@@ -5,7 +5,7 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { mountAuxiliaryModels } from "./auxiliary-models.ts";
 import { modelOption, preserveModelFocus, selectedModel, selectSavedValue } from "./model-option.ts";
 import {
-  discoverModels, readProviderQuota, removeProviderDeployment, sameProviderValue, saveCredential,
+  discoverModels, readProviderQuota, removeProviderDeployment, saveCredential,
   saveProviderDeployment, unsetCredential,
 } from "../models/provider-actions.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
@@ -14,6 +14,7 @@ import {
   modelDisplayName,
   modelRouteKey,
   providerSlot,
+  sameConfigurationValue,
   setupMessage,
   type CredentialStatusWire,
   type DiscoveredModelWire,
@@ -1574,7 +1575,7 @@ export function createModelsSettingsController(
 
           if (!key && !d.pendingKeyRemoval && !d.setAsDefault &&
               providers?.applied_revision === d.openedAt && !providers.applying && !providers.diagnostic &&
-              sameProviderValue(d.baseDefinition, built.definition)) {
+              sameConfigurationValue(d.baseDefinition, built.definition)) {
             config.onCancel();
             return;
           }

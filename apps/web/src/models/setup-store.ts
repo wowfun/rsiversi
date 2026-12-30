@@ -214,6 +214,16 @@ export interface SettingsVersionWire {
 
 export type Configuration<T> = SettingsVersionWire & { value: T };
 
+// JSON object order may change on the Host. Array positions and literal keys must still match.
+export function sameConfigurationValue(expected: unknown, actual: unknown): boolean {
+  if (expected === actual) return true;
+  if (!expected || !actual || typeof expected !== "object" || typeof actual !== "object" ||
+      Array.isArray(expected) !== Array.isArray(actual)) return false;
+  const keys = Object.keys(expected);
+  return keys.length === Object.keys(actual).length && keys.every(key =>
+    Object.hasOwn(actual, key) && sameConfigurationValue(Reflect.get(expected, key), Reflect.get(actual, key)));
+}
+
 export async function changeSettings<T extends object>(
   mux: MuxClient, namespace: string, {scope_id, revision}: SettingsVersionWire,
   edit: {fields: Partial<T> | string[]; parent?: string} | {value: T} | "clear",

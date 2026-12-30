@@ -4226,8 +4226,13 @@ Completing a read must leave focus in Search or any other destination
 the user has since chosen.
 Enabling a server from the list changes only its accepted enable setting.
 Keep the list switch focused and retain unsaved editor fields, including an
-unfinished new server. A replaced server row cannot reopen its editor or
-toggle the server, even when its replacement has the same ID.
+unfinished new server. If a lost reply reveals a different definition for
+the open server, discard the obsolete form and its secrets, then show the
+current definition or return to the overview if removed. An enable change
+alone updates the switch and editor checkbox. A new server name must still
+be free when the user submits the draft. Completion of that save leaves any
+newer draft open. A replaced server row cannot reopen its editor or toggle
+the server, even when its replacement has the same ID.
 Before enabling a local process or changing its launch settings, a confirmation
 shows the proposed executable, cwd and argv, even with the phone editor closed.
 Cancel restores the previous switch state and returns focus without saving.
@@ -4240,6 +4245,10 @@ Show pending reload and failure with a retry action. Keep Test connection
 available after saving a secret. Discard submitted secret text, reconcile a
 lost save reply from the Host and never automatically resubmit. Tool selection
 starts empty and preserves saved names missing from the discovered catalog.
+While live settings are pending, omit readiness badges and extra tool choices
+from that catalog. Keep saved selections and the results of an explicit test
+of this version. If application succeeded but the observed catalog is already
+out of sync, confirm the save and offer Reload to review the current servers.
 
 The Connectors and Custom plugin indexes detail pages explain the feature
 and expose a switch using accepted
