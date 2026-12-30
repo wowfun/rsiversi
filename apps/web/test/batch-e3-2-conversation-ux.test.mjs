@@ -165,7 +165,6 @@ class FakeElement {
     this.placeholder = "";
     this.src = "";
     this.alt = "";
-    this.href = "";
     this.name = "";
     this.open = false;
     this.returnValue = "";
@@ -233,6 +232,8 @@ class FakeElement {
     }
     return sum;
   }
+  get href() { return this.getAttribute("href") ?? ""; }
+  set href(value) { this.setAttribute("href", value); }
   setAttribute(k, v) {
     this.attrs.set(k, String(v));
     if (k === "id") this.id = String(v);
@@ -3477,6 +3478,31 @@ test("GFM nested structure, CJK punctuation, escapes and literal HTML stay safe"
   assert.equal(host.querySelector("script"), null);
   assert.match(host.textContent, /& obsolete/);
   assert.deepEqual(host.querySelectorAll("a").map(a => a.href), ["https://example.org", "https://example.com/docs"]);
+});
+
+test("tight Markdown lists keep inline content and nested updates directly in each item", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = appendStream(host);
+  const lead = "3. See [docs](https://example.org) &amp; ";
+  update(lead);
+  const item = host.querySelector("li");
+  const text = item.firstChild;
+  const link = item.querySelector("a");
+  assert.equal(text.nodeType, 3);
+  assert(link.parentElement === item);
+  const nested = lead + "**中文**\n   - [x] Done";
+  update(nested);
+  assert(item.firstChild === text && item.querySelector("a") === link);
+  assert(item.querySelector("strong").parentElement === item);
+  const child = item.querySelector("li");
+  assert(child.firstChild.disabled && child.firstChild.checked);
+  assert.equal(child.childNodes[1].nodeType, 3);
+  renderSafeMarkdown(host, nested + "\n\nMore", undefined, undefined, "settle");
+  assert(item.firstChild === text && item.querySelector("a") === link);
+  assert.equal(item.textContent, "See docs & 中文Done");
+  update("- first\n\n- next");
+  assert.deepEqual(host.querySelectorAll("p").map(p => p.textContent), ["first", "next"]);
 });
 
 test("plain prose appends only the suffix until a split marker needs the grammar", () => {

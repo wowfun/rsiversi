@@ -472,9 +472,10 @@ In Chat, adjacent Markdown source lines use one line break. Blank lines
 separate paragraphs. A raw HTML tag at the start of a line introduces
 literal source on that line, without activating embedded Markdown links.
 The default reply has a 24px line height. After the first block, prose
-paragraphs and top-level lists have a 16px top margin. Literal source
-preserves its own line breaks. Starting or extending a reply leaves earlier
-paragraphs styled.
+paragraphs and top-level lists have a 16px top margin. Tight list items
+contain their inline text, links and formatting directly. Loose lists
+retain their paragraph blocks. Literal source preserves its own line breaks.
+Starting or extending a reply leaves earlier paragraphs styled.
 
 In assistant replies, top-level Markdown headings start one level below
 the conversation title. The first three source levels use the content

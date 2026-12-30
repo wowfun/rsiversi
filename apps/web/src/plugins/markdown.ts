@@ -310,6 +310,16 @@ function table(doc: Document, token: Tokens.Table, view: Rendering, previous?: H
 
 type MarkdownToken = MarkedToken | {type:"footnote-reference"; raw:string; id:string} | {type:"math"; raw:string; text:string; display:boolean};
 
+// Marked wraps a tight paragraph in a text token. Most items are a single such run.
+function listChildren({loose, tokens}: Tokens.ListItem) {
+  if (loose) return tokens;
+  if (tokens.length === 1) {
+    const only = tokens[0]!;
+    return only.type === "text" && only.tokens ? only.tokens : tokens;
+  }
+  return tokens.flatMap(t => t.type === "text" && t.tokens ? t.tokens : t);
+}
+
 function element(doc: Document, token: MarkdownToken, view: Rendering, linked: boolean, old?: MarkdownToken, node?: HTMLElement): Node | string {
   const previous = !old || old.type === token.type ? node : undefined;
   switch (token.type) {
@@ -376,8 +386,10 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
     : token.type === "paragraph" ? "p" : token.type;
   const reuse = previous?.tagName === tag.toUpperCase() && previous.className !== "rsi-md-literal";
   const el = reuse ? previous : doc.createElement(tag);
-  if (token.type === "list_item") el.classList.toggle("rsi-task-item", token.task);
-  if (token.type === "list") {
+  if (token.type === "list_item") {
+    el.classList.toggle("rsi-task-item", token.task);
+    content(el, listChildren(token), view, reuse && old?.type === "list_item" ? listChildren(old) : undefined, linked);
+  } else if (token.type === "list") {
     if (token.ordered && token.start !== 1) el.setAttribute("start", String(token.start));
     else if (reuse && token.ordered) el.removeAttribute("start");
     content(el, token.items, view, reuse && old?.type === "list" ? old.items : undefined);
