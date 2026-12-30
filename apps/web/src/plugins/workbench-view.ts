@@ -147,7 +147,7 @@ function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
 import { createSignal, type Signal } from "../kernel/store.ts";
 import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
-  WorkbenchController, terminalPane,
+  WorkbenchController, hasPendingInteraction, terminalPane,
   isPublished, referencesReady,
   type ConversationEntry,
   type ReviewChangedFile,
@@ -1123,7 +1123,7 @@ export function mountWorkbenchApp(
   }
   function syncStagePanels() {
     const state = controller.store.getSnapshot();
-    const waitingForInput = Boolean(state.approvals.length || state.questions.length);
+    const waitingForInput = hasPendingInteraction(state);
     sessionPanel.update({
       sessionId: !transcript.hidden && (state.activeWorkspace || state.historyLoaded) ? state.activeSessionId : null,
       viewMode: state.viewMode,
@@ -4308,7 +4308,7 @@ export function mountWorkbenchApp(
   const interactions = {
     render(localeChanged = false): string | undefined {
       const snap = controller.store.getSnapshot();
-      if (!realInteractions && !snap.approvals.length && !snap.questions.length) return undefined;
+      if (!realInteractions && !hasPendingInteraction(snap)) return undefined;
       realInteractions ??= createInteractionCards(
         interactionZone, controller, slots,
         pending => {
@@ -5565,7 +5565,7 @@ export function mountWorkbenchApp(
       const state = controller.store.getSnapshot();
       const sessionId = state.activeSessionId;
       const question = state.questions[0];
-      const kind = state.approvals.length ? "approval"
+      const kind = state.responseApproval || state.approvals.length ? "approval"
         : question ? question.review ? "plan-review" : "question" : undefined;
       const pendingInteraction = kind && {key:interactionKey, sessionId, kind};
       return {
@@ -5626,11 +5626,13 @@ export function mountWorkbenchApp(
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (firstEscape && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn ||
-        !next.activeSessionRunning || next.approvals.length || next.questions.length || next.viewMode !== prevModel.viewMode)) {
+        !next.activeSessionRunning || hasPendingInteraction(next) || next.viewMode !== prevModel.viewMode)) {
       firstEscape = undefined;
     }
     const previousInteraction = interactionKey;
-    if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
+    const interactionsChanged = next.approvals !== prevModel.approvals || next.questions !== prevModel.questions ||
+      next.responseApproval !== prevModel.responseApproval;
+    if (interactionsChanged) {
       interactionKey = interactions.render();
       syncQuestionTakeover(next);
     }
@@ -5764,8 +5766,7 @@ export function mountWorkbenchApp(
       sessionChanged || next.historyLoaded !== prevModel.historyLoaded ||
       next.activeWorkspace !== prevModel.activeWorkspace || next.workspaces !== prevModel.workspaces ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
-      next.approvals !== prevModel.approvals ||
-      next.questions !== prevModel.questions ||
+      interactionsChanged ||
       next.activeSummary?.cwd !== prevModel.activeSummary?.cwd ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins;
     if (stagePanelsChanged && !switchView) syncStagePanels();
@@ -6440,7 +6441,7 @@ export function mountWorkbenchApp(
           && !historySearch && drawerScrim.hidden && panelArea.hidden
           && (sessionPanel.getLayoutMode() !== "overlay" || sessionPanel.panel.hidden)) {
         const state = controller.store.getSnapshot();
-        if (stopBtn.ariaDisabled !== "true" && state.activeSessionRunning && state.activeSessionId && !state.approvals.length && !state.questions.length) {
+        if (stopBtn.ariaDisabled !== "true" && state.activeSessionRunning && state.activeSessionId && !hasPendingInteraction(state)) {
           ev.preventDefault();
           if (previousEscape?.released && previousEscape.target === target && ev.timeStamp - previousEscape.at <= 500) {
             void controller.cancelActiveTurn();

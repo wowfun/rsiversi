@@ -479,7 +479,7 @@ test("team descriptions are matched by target and revision with bounded position
   controller.dispose();
 });
 
-test("a stopped source keeps peers live and only failed interaction feeds require list reads", async t => {
+test("a stopped interaction source resumes a combined feed without polling on every Tool", async t => {
   const {controller,listeners,stream,requests} = setup();
   t.after(() => controller.dispose());
   const side = controller.openSessionView(undefined,"side");
@@ -493,15 +493,58 @@ test("a stopped source keeps peers live and only failed interaction feeds requir
   assert.equal(side.store.getSnapshot().questions.length,1);
   stopped("interactions");
   await flush();
-  assert.deepEqual(requests.slice(1).map(r => r.op),["approvals","questions"]);
+  const feed = stream("side","interactions");
+  const response = batch("side",2);
+  feed.onItem({target:"side",body:{approvals:[],questions:[],response}});
+  stopped("interactions");
+  assert.equal(side.store.getSnapshot().responseApproval,response);
   assert.deepEqual(side.store.getSnapshot().questions,[]);
+  assert.equal(requests.length,1);
   onItem({source:"history",target:"side",body:{kind:"control",durable_control_seq:12,record:{seq:12}}});
   assert.equal(side.commandRevision.control_seq,12);
   assert.equal(side.observing,true);
   stopped("history");
   assert.equal(side.observing,false);
   assert(side.store.getSnapshot().lastError);
-  assert.equal(listeners.size,1);
+  assert.equal(listeners.size,2);
+  side.dispose();
+  assert.equal(listeners.size,0);
+});
+
+function batch(session_id,claim_id) {
+  return waiting({session_id,claim_id,source_model_effect_id:"model",turn_id:"t",
+    calls:[{name:"read",arguments:{path:"file"}},{name:"write",arguments:{path:"new",content:"a"}}]});
+}
+
+test("only the current batch can be answered and its delayed receipt cannot retire its replacement",async t => {
+  const first = Promise.withResolvers();
+  const {controller,requests,stream} = setup((op,{target,input}) => {
+    if (op === "answer-response") return input.allow ? first.promise : {target,body:true};
+  });
+  t.after(() => controller.dispose());
+  const side = controller.openSessionView("parent",child("childA"));
+  await flush();
+  const channel = stream("childA","surface-observe");
+  const publish = response => channel.onItem({target:"childA",source:"interactions",
+    body:{approvals:[],questions:[],response}});
+  assert.throws(() => publish(batch("other",1)),/target mismatch/);
+  const one = batch("childA",1), two = batch("childA",2);
+  publish(one);
+  const allow = side.answerResponse(one,true);
+  publish(two);
+  first.resolve({target:"childA",body:true});
+  assert.equal(await allow,true);
+  assert.equal(side.store.getSnapshot().responseApproval,two);
+  assert.equal(await side.answerResponse(one,true),false);
+  assert.equal(await side.answerResponse(two,false),true);
+  assert.equal(side.store.getSnapshot().responseApproval,undefined);
+  assert.deepEqual(requests.filter(r=>r.op === "answer-response"),[true,false].map((allow,i)=>({
+    op:"answer-response",target:"childA",input:{source_model_effect_id:"model",claim_id:i+1,allow}
+  })));
+  publish(two);
+  side.disconnect();
+  assert.equal(side.store.getSnapshot().responseApproval,undefined);
+  assert.equal(await side.answerResponse(two,true),false);
 });
 
 test("a retired queue editor appends unsent text only to the originating Session draft", async t => {

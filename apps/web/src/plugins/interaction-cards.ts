@@ -6,7 +6,7 @@ import { createTerminalPreview } from "../primitives/terminal-block.ts";
 import { recordedCode } from "../primitives/syntax-highlight.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 import type { SubagentCatalog } from "../models/session-observations.ts";
-import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController, SessionViewController } from "../models/session-store.ts";
+import { hasPendingInteraction, type ResponseApproval, type PendingApprovalItem, type PendingQuestionItem, type WorkbenchController, type SessionViewController } from "../models/session-store.ts";
 
 const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i;
 
@@ -36,6 +36,49 @@ function childIdentity(owner: string, roster?: SubagentCatalog["byParent"], tabs
   }
   const title = tabs?.find(tab => tab.id === owner && tab.parentId)?.title;
   return title && title !== owner ? `${title} (${owner})` : owner;
+}
+
+function responseCard(doc:Document, controller:WorkbenchController | SessionViewController, response:ResponseApproval) {
+  const element = doc.createElement("div");
+  element.className = "rsi-interaction-card";
+  element.dataset.responseApproval = response.request.source_model_effect_id;
+  const title = doc.createElement("strong");
+  const reason = doc.createElement("p");
+  const details = doc.createElement("dl");
+  details.className = "rsi-approval-details rsi-review-document";
+  details.tabIndex = 0;
+  for (const [index,call] of response.request.calls.entries()) {
+    const name = doc.createElement("dt");
+    name.textContent = `${index + 1}. ${call.name}`;
+    const body = doc.createElement("dd");
+    body.className = "rsi-approval-code";
+    const args = doc.createElement("pre");
+    args.textContent = JSON.stringify(call.arguments, null, 2);
+    body.append(args);
+    details.append(name,body);
+  }
+  const actions = doc.createElement("fieldset");
+  actions.className = "rsi-approval-actions rsi-composer-group";
+  function decision(allow:boolean) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = allow ? "rsi-btn rsi-btn-primary" : "rsi-btn rsi-btn-ghost";
+    button.dataset.action = allow ? "allow-response" : "reject-response";
+    button.onclick = () => sendDecision(element, actions, () => controller.answerResponse(response,allow));
+    actions.append(button);
+    return button;
+  }
+  const deny = decision(false);
+  const approve = decision(true);
+  element.append(title,reason,details,actions);
+  function label() {
+    title.textContent = t("approval.batchTitle");
+    reason.textContent = t("approval.batchReason");
+    actions.setAttribute("aria-label",title.textContent);
+    deny.textContent = t("approval.rejectBatch");
+    approve.textContent = t("approval.allowBatch");
+  }
+  return {element,label,requestKey:String(++serial)};
 }
 
 function approvalCard(doc: Document, controller: WorkbenchController | SessionViewController, approval: PendingApprovalItem, tool?: string, child?: string) {
@@ -448,7 +491,7 @@ interface Card {
   frame?: HTMLElement;
   release?(): void;
   label?(): void;
-  wait?: {deadline:number; bar:HTMLElement; remaining:HTMLElement; hold:HTMLButtonElement} | undefined;
+  wait?: {deadline:number; bar:HTMLElement; remaining:HTMLElement; hold?:HTMLButtonElement | undefined} | undefined;
 }
 
 let serial = 0;
@@ -463,7 +506,7 @@ export function createInteractionCards(
   let timer:number | undefined;
   let visible = true;
 
-  function countdown(card:Card, deadline:number | null, hold:()=>Promise<void>) {
+  function countdown(card:Card, deadline:number | null, hold?:()=>Promise<void>) {
     if (deadline == null) {
       card.wait?.bar.remove();
       card.wait = undefined;
@@ -474,24 +517,28 @@ export function createInteractionCards(
       bar.className = "rsi-interaction-deadline";
       const remaining = doc.createElement("span");
       remaining.setAttribute("role","timer");
-      const button = doc.createElement("button");
-      button.type = "button";
-      button.className = "rsi-btn-ghost";
-      button.dataset.action = "hold";
-      button.addEventListener("click", async () => {
-        if (!bar.isConnected) return;
-        button.disabled = true;
-        await hold();
-        button.disabled = false;
-      });
-      bar.append(remaining,button);
+      bar.append(remaining);
+      let button;
+      if (hold) {
+        const pause = doc.createElement("button");
+        pause.type = "button";
+        pause.className = "rsi-btn-ghost";
+        pause.dataset.action = "hold";
+        pause.onclick = async () => {
+          pause.disabled = true;
+          await hold();
+          pause.disabled = false;
+        };
+        bar.append(pause);
+        button = pause;
+      }
       const header = card.element.querySelector(".rsi-question-header");
       if (header) header.insertBefore(bar, header.lastElementChild);
       else card.element.insertBefore(bar, card.element.lastElementChild);
       card.wait = {deadline,bar,remaining,hold:button};
     }
     card.wait.deadline = deadline;
-    card.wait.hold.textContent = t("interaction.hold");
+    if (card.wait.hold) card.wait.hold.textContent = t("interaction.hold");
   }
 
   function tick() {
@@ -544,13 +591,22 @@ export function createInteractionCards(
 
   function render(localeChanged = false, roster?: SubagentCatalog["byParent"], tabs?: readonly ChatDockTab[]) {
     const state = controller.store.getSnapshot();
-    const { approvals, questions, activeSessionId } = state;
-    if (!approvals.length && !questions.length) {
+    const { approvals, questions, responseApproval, activeSessionId } = state;
+    if (!hasPendingInteraction(state)) {
       if (previous.size) clear();
       return;
     }
     if (zone.hidden) zone.hidden = false;
     const next = new Map<string, Card>();
+    if (responseApproval) {
+      const {claim_id, source_model_effect_id} = responseApproval.request;
+      const key = `r/${activeSessionId}/${claim_id}/${source_model_effect_id}`;
+      const existing = previous.get(key);
+      const card = existing ?? responseCard(doc, controller, responseApproval);
+      if (!existing || localeChanged) card.label?.();
+      countdown(card, responseApproval.deadline_ms);
+      next.set(key,card);
+    }
     for (const approval of approvals) {
       const key = `a/${approval.subject.session_id}/${approval.id}`;
       const revision = approval.review?.request_sha256;

@@ -3943,6 +3943,7 @@ Object.assign(window.__E2E__, {
         assert.deepEqual(pageErrors, []);
         throw error;
       });
+      await checkBatchApproval(tab,locale,compact);
       await checkSavedApproval(tab,locale,compact);
       await checkTerminalReturn(tab,locale,compact);
       await owner.close();
@@ -29591,6 +29592,42 @@ async function checkMenuHover(context,origin) {
     await page.keyboard.press('Tab');
     assert.equal(await page.locator('.rsi-context-menu:popover-open').count(),0);
   } finally { await page.close(); }
+}
+
+async function checkBatchApproval(page, locale, compact) {
+  const args = [{path:"a<file>"},{command:"echo <script>"}];
+  await page.evaluate(args => {
+    const env = window.__E2E__;
+    const src = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/11/stream") && s.req.input.chat);
+    const target = src.req.target;
+    const request = {session_id:target,turn_id:"t",claim_id:17,source_model_effect_id:"model-one",
+      calls:[{name:"read",arguments:args[0]},{name:"bash",arguments:args[1]}]};
+    const response = {request,deadline_ms:Date.now()+30000};
+    env.batchDecisions = [];
+    const mux = env.controller.mux;
+    const original = mux.call;
+    mux.call = async function(path,req,signal) {
+      if (!path.endsWith("/session/answer-response/1/mutation")) return original.call(this,path,req,signal);
+      mux.call = original;
+      env.batchDecisions.push(req.input);
+      return {target,body:true};
+    };
+    src.handlers.onItem({source:"interactions",target,body:{approvals:[],questions:[],response}});
+  },args);
+  const batch = page.locator("[data-response-approval]");
+  await batch.waitFor();
+  assert.deepEqual(await batch.locator("dt").allTextContents(),["1. read","2. bash"]);
+  assert.deepEqual((await batch.locator("pre").allTextContents()).map(text=>JSON.parse(text)),args);
+  assert.equal(await batch.locator("button").count(),2);
+  assert.equal(await batch.locator("input,script").count(),0);
+  assert.equal(await batch.getByRole("timer").count(),1);
+  assert(await batch.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+    `batch-${locale}-${compact ? "touch" : "wide"}.png`)});
+  await batch.locator(compact ? "[data-action=allow-response]" : "[data-action=reject-response]").click();
+  await batch.waitFor({state:"detached"});
+  assert.deepEqual(await page.evaluate(()=>window.__E2E__.batchDecisions),
+    [{claim_id:17,source_model_effect_id:"model-one",allow:compact}]);
 }
 
 async function checkSavedApproval(page, locale, compact) {

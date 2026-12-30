@@ -635,7 +635,7 @@ function mountHistory(
     }
     const questionsChanged = snap.questions !== previous?.questions;
     const answering = questionsChanged && composer?.form.hidden && interactions.contains(doc.activeElement);
-    if (snap.approvals !== previous?.approvals || questionsChanged) cards.render();
+    if (snap.approvals !== previous?.approvals || snap.responseApproval !== previous?.responseApproval || questionsChanged) cards.render();
     const lineageChanged = snap.lineage !== previous?.lineage;
     if (lineageChanged) updateLineage(snap.lineage);
     if (lineageChanged || historyLoaded !== previous?.historyLoaded ||

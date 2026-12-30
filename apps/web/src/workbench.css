@@ -5548,7 +5548,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   flex-wrap: wrap;
   gap: 8px;
 }
-.rsi-interactions:has([data-approval-id]) { max-block-size: 65dvh; }
+.rsi-interactions:has([data-approval-id], [data-response-approval]) { max-block-size: 65dvh; }
 .rsi-approval-details {
   max-block-size: min(35dvh, 420px);
   display: grid;

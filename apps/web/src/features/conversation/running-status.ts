@@ -1,5 +1,5 @@
 import { t } from "../../kernel/i18n.ts";
-import type { ModelRequest, WorkbenchModelState } from "../../models/session-store.ts";
+import { hasPendingInteraction, type ModelRequest, type WorkbenchModelState } from "../../models/session-store.ts";
 import { durationLabel } from "../../primitives/duration.ts";
 import { icon } from "../../primitives/icon.ts";
 
@@ -80,7 +80,7 @@ export function runningStatus(doc:Document, retryLabel:(id:string) => HTMLElemen
     const request = state.modelRequests.at(-1);
     const compacting = request?.purpose === "context_compaction" && !request.settled_seq;
     if ((!state.activeSessionRunning && !(compacting && !request.turn_id)) ||
-        state.approvals.length || state.questions.length) return hide();
+        hasPendingInteraction(state)) return hide();
     if (element.hidden) element.hidden = false;
     const label = t(compacting ? "history.compacting" : "fold.working");
     if (status.textContent !== label) status.textContent = label;

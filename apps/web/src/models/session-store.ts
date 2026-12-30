@@ -490,6 +490,27 @@ export interface ConversationEntry extends LiveCursors {
 }
 
 type Waiting<T> = {request: Omit<T, "deadline_ms">; deadline_ms:number | null};
+export interface ResponseApproval {
+  request: {
+    session_id:string;
+    turn_id:string;
+    claim_id:number;
+    source_model_effect_id:string;
+    calls:{name:string; arguments:unknown}[];
+  };
+  deadline_ms:number | null;
+}
+
+type InteractionPage = {
+  approvals:Waiting<PendingApprovalItem>[];
+  questions:Waiting<PendingQuestionItem>[];
+  response?:ResponseApproval;
+};
+
+export function hasPendingInteraction(s: Pick<WorkbenchModelState, "approvals" | "questions" | "responseApproval">) {
+  return !!(s.responseApproval || s.approvals.length || s.questions.length);
+}
+
 type HoldInteraction = {kind:"approval"; owner:string; id:string} | {kind:"question"; id:string};
 
 function pending<T extends {deadline_ms:number|null}>(items: Waiting<T>[]):T[] {
@@ -729,6 +750,7 @@ export interface WorkbenchModelState {
   mountedWorkspacePlugins: LoadedWorkspacePluginWire[];
   composerPrefill: { seq: number; text: string } | null;
   draft: ComposerDraft;
+  responseApproval?: ResponseApproval | undefined;
   approvals: PendingApprovalItem[];
   questions: PendingQuestionItem[];
   reviewStatus: "idle" | "loading" | "ready" | "pending" | "expired" | "failed";
@@ -1370,7 +1392,7 @@ async function readHistoryPage(
 type SessionViewState = Pick<WorkbenchModelState,
   "activeSessionId" | "draft" | "inbox" | "entries" | "modelRequests" | "liveEntries" | "historyLoaded" | "lastTerminalTurn" |
   "activeSessionRunning" | "completedThrough" | "earlierHistoryBefore" | "inheritedEntries" |
-  "loadingEarlierHistory" | "approvals" | "questions" | "lastError"> & {
+  "loadingEarlierHistory" | "responseApproval" | "approvals" | "questions" | "lastError"> & {
     archivedBy?: ConversationLabel;
     lineage?: AgentLocation;
   };
@@ -1401,6 +1423,7 @@ export class SessionViewController {
   #liveVisible = true;
   #pendingLive?: () => void;
   #durableTurnRunning = false;
+  #stopInteractions?: () => void;
   #interactionRead = 0;
   #disposed = false;
   #writable = false;
@@ -1544,13 +1567,29 @@ export class SessionViewController {
     const {targetSessionId:target, signal} = this;
     const liveDecoder = new ModelLiveDecoder();
     const {durableSeq, durableControlSeq} = page;
-    let readInteractionLists = false;
-    const resumeWithLists = () => {
-      if (signal.aborted || !this.mux.connected) return;
-      readInteractionLists = true;
-      void this.refreshInteractions();
+    const acceptInteractions = (body:InteractionPage) => {
+      if ((body.response && body.response.request.session_id !== target) ||
+          body.questions.some(q => q.request.session_id !== target)) throw Error("Interaction target mismatch");
+      const approvals = pending<PendingApprovalItem>(body.approvals);
+      const questions = this.questionDrafts.reconcile(target, pending<PendingQuestionItem>(body.questions));
+      this.store.setState(s => !hasPendingInteraction(s) && !body.response && !approvals.length && !questions.length
+        ? s : {...s, approvals, questions, responseApproval:body.response});
     };
-    type InteractionPage = {approvals:Waiting<PendingApprovalItem>[]; questions:Waiting<PendingQuestionItem>[]};
+    const resumeInteractions = () => {
+      if (signal.aborted || !this.mux.connected || this.#stopInteractions) return;
+      this.#stopInteractions = this.mux.subscribe<{target:string;body:InteractionPage}>(
+        `/api/v2/${SESSION_API}/session/interactions/4/stream`, {target, input:null}, {
+          onItem: reply => {
+            if (signal.aborted) return;
+            if (reply.target !== target) throw Error("Interaction target mismatch");
+            acceptInteractions(reply.body);
+          },
+          onError: err => {
+            if (err.kind !== "disconnected") this.setError(err);
+          },
+          onEnd: () => this.setError(t("interaction.unavailable")),
+        });
+    };
     type Frame = {source:"history"; body:ChatFact | {kind:"control"; durable_control_seq:number; fact_cursor:number; record:unknown}; stopped?:false}
       | {source:"model"; body:ModelLivePage; stopped?:false}
       | {source:"interactions"; body:InteractionPage; stopped?:false}
@@ -1577,22 +1616,14 @@ export class SessionViewController {
           if (wrapper.stopped) {
             switch (wrapper.source) {
               case "model": return liveDecoder.resetForReconnect();
-              case "interactions": return resumeWithLists();
+              case "interactions": return resumeInteractions();
               case "history":
                 this.#historyStopped = true;
                 this.store.setState(s => ({...s,lastError:t("history.unavailable")}));
                 return;
             }
           }
-          if (wrapper.source === "interactions") {
-            const {body} = wrapper;
-            if (body.questions.some(q => q.request.session_id !== target)) throw Error("Interaction target mismatch");
-            const approvals = pending<PendingApprovalItem>(body.approvals);
-            const questions = this.questionDrafts.reconcile(target, pending<PendingQuestionItem>(body.questions));
-            this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
-              ? s : {...s, approvals, questions});
-            return;
-          }
+          if (wrapper.source === "interactions") return acceptInteractions(wrapper.body);
           if (wrapper.source === "model") {
             const {body} = wrapper;
             if (body.session_id !== target) throw Error("Model stream target mismatch");
@@ -1646,9 +1677,6 @@ export class SessionViewController {
             this.factSeq = factSeq;
             const terminal = signals.kind === "turn_terminal";
             const toolChanged = signals.kind === "tool_intent" || signals.kind === "tool_started" || signals.kind === "tool_result";
-            if (readInteractionLists && (toolChanged || signals.kind === "tool_rejected" || terminal)) {
-              void this.refreshInteractions();
-            }
             const { entry, request } = signals;
             const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, factSeq);
             if (published || entry || request || retired || terminal || toolChanged || signals.sawTurnAccepted) {
@@ -1681,14 +1709,14 @@ export class SessionViewController {
           this.#stopObservation = undefined;
           liveDecoder.resetForReconnect();
           if (err.kind !== "disconnected") {
-            resumeWithLists();
+            resumeInteractions();
             this.store.setState(s => ({...s, lastError:err.message}));
           }
         },
         onEnd: () => {
           if (signal.aborted) return;
           this.#stopObservation = undefined;
-          resumeWithLists();
+          resumeInteractions();
           liveDecoder.finish();
         },
       },
@@ -1848,6 +1876,23 @@ export class SessionViewController {
 
   #ruleWarning?: {owner:string; digest:string; message:string};
 
+  async answerResponse({request}:ResponseApproval, allow:boolean):Promise<boolean> {
+    const {signal} = this;
+    const {session_id,claim_id,source_model_effect_id} = request;
+    const current = (s:SessionViewState) => s.responseApproval?.request.claim_id === claim_id &&
+      s.responseApproval.request.source_model_effect_id === source_model_effect_id;
+    if (signal.aborted || session_id !== this.targetSessionId || !current(this.store.getSnapshot())) return false;
+    try {
+      const accepted = await this.#decide("answer-response/1",{claim_id,source_model_effect_id,allow});
+      if (!signal.aborted) this.store.setState(s => !current(s) ? s : {...s, responseApproval:undefined,
+        lastError:accepted ? s.lastError : t("interaction.unavailable")});
+      return accepted;
+    } catch (error) {
+      if (!signal.aborted && current(this.store.getSnapshot())) this.setError(error);
+      return false;
+    }
+  }
+
   async answerApproval(item: PendingApprovalItem, approved: boolean, remember = false): Promise<boolean> {
     const {signal} = this;
     if (signal.aborted) return false;
@@ -1970,6 +2015,8 @@ export class SessionViewController {
     if (this.signal.aborted) return;
     this.#scope.abort();
     this.#writable = false;
+    this.#stopInteractions?.();
+    this.#stopInteractions = undefined;
     this.#stopObservation?.();
     this.#stopObservation = undefined;
     this.#cancelLiveFrame();
@@ -1979,7 +2026,7 @@ export class SessionViewController {
     this.commandRevision = null;
     this.runningTurn = undefined;
     if (this.onDispose && !this.#disposed) this.store.setState(s => ({...s,lineage:undefined,historyLoaded:false,entries:[],modelRequests:[],
-      inheritedEntries:[],liveEntries:[],approvals:[],questions:[],activeSessionRunning:false,inbox:emptyInbox,
+      inheritedEntries:[],liveEntries:[],responseApproval:undefined,approvals:[],questions:[],activeSessionRunning:false,inbox:emptyInbox,
       earlierHistoryBefore:null,loadingEarlierHistory:false,lastError:null}));
   }
 
@@ -2136,6 +2183,7 @@ export class WorkbenchController {
       signInRequired,
       canArchive: connected && s.canArchive,
       workspaces: reconnect ? withSshCaptions(s.workspaces) : s.workspaces,
+      responseApproval: connected ? s.responseApproval : undefined,
       liveSurfaces: connected ? s.liveSurfaces : [],
       workspacePlugins: connected ? s.workspacePlugins : [],
       mountedWorkspacePlugins: connected ? s.mountedWorkspacePlugins : [],
@@ -2840,6 +2888,7 @@ export class WorkbenchController {
       loadingEarlierHistory: false,
       liveEntries: [],
       liveSurfaces: [],
+      responseApproval:undefined,
       approvals: [],
       questions: [],
     }));
@@ -3491,7 +3540,7 @@ export class WorkbenchController {
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
       inheritedEntries: [], loadingEarlierHistory: false,
-      liveEntries: [], liveSurfaces: [], approvals: [], questions: [],
+      liveEntries: [], liveSurfaces: [], responseApproval:undefined, approvals: [], questions: [],
       terminalCatalog: sameSession ? s.terminalCatalog : null,
       terminalTabs: sameSession ? s.terminalTabs : [],
     }));
@@ -3661,6 +3710,10 @@ export class WorkbenchController {
     }
     owner?.observeRevision({kind:"durable",control_seq:successor});
     return "saved";
+  }
+
+  answerResponse(item:ResponseApproval, allow:boolean) {
+    return this.#currentView()?.answerResponse(item, allow) ?? Promise.resolve(false);
   }
 
   answerApproval(item: PendingApprovalItem, approved: boolean, remember = false): Promise<boolean> {
@@ -3842,7 +3895,7 @@ export class WorkbenchController {
       activeSessionId:id, draft, inbox:emptyInbox, historyLoaded:false,
       lineage:parentSessionId && tree && typeof target !== "string" ? {root:parentSessionId,agent:target,tree} : undefined,
       entries:[], modelRequests:[], inheritedEntries:[], earlierHistoryBefore:null, loadingEarlierHistory:false,
-      liveEntries:[], approvals:[], questions:[], activeSessionRunning:false, lastError:null,
+      liveEntries:[], responseApproval:undefined, approvals:[], questions:[], activeSessionRunning:false, lastError:null,
     });
     const view = new SessionViewController(this, id, store, new TurnUsageWindow(), parentSessionId);
     view.onUnavailable = onUnavailable;
