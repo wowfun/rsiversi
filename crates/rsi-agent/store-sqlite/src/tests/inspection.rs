@@ -196,7 +196,7 @@ async fn inspection_is_read_only_reports_retained_files_and_hashes_exact_bodies(
     drop(store);
     let orphan = b"unregistered body";
     let digest = hex::encode(Sha256::digest(orphan));
-    fs::write(root.path().join("cas").join(&digest), orphan).unwrap();
+    write_crash_artifact(&root.path().join("cas").join(&digest), orphan);
     fs::write(root.path().join("cas/unknown-name"), b"unknown owner").unwrap();
     let staging = root.path().join("cas/staging/retained.tmp");
     fs::write(&staging, b"retained temporary").unwrap();

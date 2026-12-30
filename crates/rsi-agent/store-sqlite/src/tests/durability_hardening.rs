@@ -122,14 +122,6 @@ fn tool_intent_fact(seq: u64, turn_id: &TurnId, effect: &str) -> SessionFact {
     .unwrap()
 }
 
-fn write_crash_artifact(path: &Path, bytes: &[u8]) {
-    #[cfg(windows)]
-    let mut file = crate::filesystem::private_file(path, true).unwrap();
-    #[cfg(not(windows))]
-    let mut file = std::fs::File::create(path).unwrap();
-    file.write_all(bytes).unwrap();
-}
-
 async fn seed_sealed_history(store: &SqliteStore, header: SessionHeader) {
     let turn = TurnId::new("turn-1").unwrap();
     store

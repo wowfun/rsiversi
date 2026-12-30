@@ -462,6 +462,8 @@ reads the committed length from SQLite. At most one such marker is retained.
 Another extension may reuse it only if the freshly opened staging directory
 and marker have the same native identities and timestamps, the file length
 is unchanged and its bounded contents still match the exact Session ID.
+Reopen markers read-only, validating the private Windows descriptor on the
+opened handle. Inspecting an unchanged marker must preserve its version.
 Every extension still syncs the log before SQLite commit. A different log,
 a non-append writer operation or clean close retires the retained marker.
 With multiple extensions or aborted writes the transaction owns cleanup.

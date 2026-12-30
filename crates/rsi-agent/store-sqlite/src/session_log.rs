@@ -1469,13 +1469,10 @@ impl Drop for LogRollbackJournal<'_> {
 }
 
 fn open_session_file(directory: &Directory, name: &str) -> Result<File> {
-    #[cfg(unix)]
     let file = rsi_files_native_fs::open_relative_file_no_follow(directory, Path::new(name))
         .map_err(io_error)?;
     #[cfg(windows)]
-    let file =
-        rsi_files_native_fs::open_relative_private_file_no_follow(directory, Path::new(name))
-            .map_err(io_error)?;
+    rsi_files_native_fs::verify_private_file(&file).map_err(io_error)?;
     Ok(file)
 }
 

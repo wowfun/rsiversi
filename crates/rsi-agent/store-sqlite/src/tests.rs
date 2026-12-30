@@ -271,6 +271,15 @@ async fn fresh_catalog_stays_absent_through_recovery_and_opens_once_for_concurre
     );
 }
 
+#[cfg(any(unix, windows))]
+fn write_crash_artifact(path: &Path, bytes: &[u8]) {
+    #[cfg(windows)]
+    let mut file = crate::filesystem::private_file(path, true).unwrap();
+    #[cfg(not(windows))]
+    let mut file = std::fs::File::create(path).unwrap();
+    file.write_all(bytes).unwrap();
+}
+
 pub(crate) fn private_tempdir() -> tempfile::TempDir {
     let base =
         rsi_workspace_path::canonical_native_path(std::env::temp_dir().canonicalize().unwrap());
@@ -459,7 +468,7 @@ fn windows_archival_reset_refuses_before_filesystem_effects() {
 }
 
 #[path = "tests/inspection.rs"]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod inspection;
 
 #[tokio::test]
