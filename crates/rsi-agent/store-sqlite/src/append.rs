@@ -1,6 +1,6 @@
 use super::catalog_records::{
     ActiveActivationRecord, AgentNodeRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX,
-    PendingMessageRecord, SessionCatalogMeta, aa_key, an_key, ot_key, pm_key,
+    PendingMessageRecord, SessionCatalogMeta, aa_key, an_key, insert_if_absent, ot_key, pm_key,
     read_active_activation, session_prefix_bounds,
 };
 use super::session_log::{
@@ -1170,21 +1170,21 @@ pub(super) fn insert_session(
     references: &super::reference_index::Writer<'_>,
 ) -> Result<()> {
     let header_json = references.header(header)?;
-    let meta_json = SessionCatalogMeta::default().encode()?;
-    transaction
-        .execute(
+    let mut create = transaction
+        .prepare_cached(
             "INSERT INTO sessions
                 (session_id, coordinates_key, created_at_ms, last_activity_ms,
                  header_json, meta_json, log_blob)
-             VALUES (?1, ?2, ?3, ?3, ?4, ?5, X'')",
-            params![
-                header.session_id().as_str(),
-                super::activity::coordinates_key(header.coordinates())?,
-                sqlite_u64("session creation timestamp", header.created_at_ms())?,
-                &header_json,
-                &meta_json,
-            ],
+             VALUES (?1, ?2, ?3, ?3, ?4, '{}', X'')",
         )
+        .map_err(sql_error)?;
+    create
+        .execute(params![
+            header.session_id().as_str(),
+            super::activity::coordinates_key(header.coordinates())?,
+            sqlite_u64("session creation timestamp", header.created_at_ms())?,
+            &header_json,
+        ])
         .map_err(sql_error)?;
     let Some(origin) = header.fork_origin() else {
         return Ok(());
@@ -1217,17 +1217,15 @@ pub(super) fn insert_session(
     let node_record = AgentNodeRecord {
         r: origin.root_session_id.to_string(),
         p: origin.parent.session_id().to_string(),
-        path: path_json.clone(),
+        path: path_json,
         t: origin.task_name.clone(),
         o: owner_json,
     };
-    let inserted = transaction
-        .execute(
-            "INSERT OR IGNORE INTO store_records (record_key, payload) VALUES (?1, ?2)",
-            params![an_key(header.session_id().as_str()), node_record.encode()?],
-        )
-        .map_err(sql_error)?;
-    if inserted == 1 {
+    if insert_if_absent(
+        transaction,
+        &an_key(header.session_id().as_str()),
+        &node_record.encode()?,
+    )? {
         return Ok(());
     }
     let path_exists: bool = transaction
@@ -1238,7 +1236,7 @@ pub(super) fn insert_session(
                   AND json_extract(payload, '$.r') = ?1
                   AND json_extract(payload, '$.path') = ?2
              )",
-            params![origin.root_session_id.as_str(), path_json],
+            params![origin.root_session_id.as_str(), node_record.path],
             |row| row.get(0),
         )
         .map_err(sql_error)?;
@@ -1334,14 +1332,11 @@ fn index_fact(
             {
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             }
-            let changed = transaction
-                .execute(
-                    "INSERT OR IGNORE INTO store_records (record_key, payload)
-                     VALUES (?1, ?2)",
-                    params![ot_key(session_id.as_str(), fact.seq()), turn_id.as_str()],
-                )
-                .map_err(sql_error)?;
-            if changed != 1 {
+            if !insert_if_absent(
+                transaction,
+                &ot_key(session_id.as_str(), fact.seq()),
+                turn_id.as_str(),
+            )? {
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             }
             let ord = index.next_turn_ord()?;
@@ -1366,13 +1361,13 @@ fn index_fact(
             }
             if role == StoreFactTurnRole::Terminal {
                 let changed = transaction
-                    .execute(
-                        "DELETE FROM store_records WHERE record_key = ?1 AND payload = ?2",
-                        params![
+                    .prepare_cached("DELETE FROM store_records WHERE record_key=?1 AND payload=?2")
+                    .and_then(|mut delete| {
+                        delete.execute(params![
                             ot_key(session_id.as_str(), turn.accepted_seq),
                             turn_id.as_str()
-                        ],
-                    )
+                        ])
+                    })
                     .map_err(sql_error)?;
                 if changed != 1 {
                     return Err(StoreError::Corrupt(role.rejected_message().into()));

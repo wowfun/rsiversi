@@ -838,9 +838,11 @@ The first human text label is projected in the Fact append transaction. Once
 present, later appends skip label extraction. Recent listings and activity
 queries read the bounded label alongside their other metadata.
 
-Both append paths index each Fact in sequence. Every open Turn stays in the
-hot index. Acceptance and terminal writes maintain the open-Turn rows in the
-same transaction. Between them, events use the validated index and changes
+Both append paths index each Fact in sequence. A new Session starts with the
+canonical empty metadata object `{}`. Creation reuses the connection's
+prepared insert. Every open Turn stays in the hot index. Acceptance and
+terminal writes reuse prepared statements to maintain the open-Turn rows
+in the same transaction. Between them, events use the validated index and changes
 from earlier Facts in this batch. They need no separate SQL membership read.
 ModelIntent, ModelStarted and ModelAttemptSettled must have unique
 Session/Turn/effect/role coordinates across the open Turn's current and

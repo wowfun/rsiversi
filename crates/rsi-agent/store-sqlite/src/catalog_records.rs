@@ -47,6 +47,13 @@ pub(super) fn pending_ids<T>(
     Ok(ids)
 }
 
+pub(super) fn insert_if_absent(db: &Connection, key: &str, payload: &str) -> Result<bool> {
+    db.prepare_cached("INSERT OR IGNORE INTO store_records (record_key, payload) VALUES (?1, ?2)")
+        .and_then(|mut insert| insert.execute([key, payload]))
+        .map(|changed| changed == 1)
+        .map_err(sql_error)
+}
+
 pub(super) const OT_PREFIX: &str = "ot:";
 pub(super) const PM_PREFIX: &str = "pm:";
 pub(super) const AN_PREFIX: &str = "an:";

@@ -3064,13 +3064,9 @@ impl SessionStore for SqliteStore {
                         &meta,
                     )?;
                     if old_gen > 0 {
-                        transaction
-                            .execute(
-                                "INSERT OR IGNORE INTO store_records (record_key, payload)
-                                 VALUES (?1, '')",
-                                [catalog_records::fr_key(write.session_id.as_str(), old_gen)],
-                            )
-                            .map_err(sql_error)?;
+                        catalog_records::insert_if_absent(
+                           &transaction, &catalog_records::fr_key(write.session_id.as_str(),old_gen), ""
+                        )?;
                     }
                     Ok(())
                 };

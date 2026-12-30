@@ -189,6 +189,37 @@ async fn completed_history(store: &SqliteStore, count: u64) -> (SessionId, TurnI
 }
 
 #[tokio::test]
+async fn repeated_turns_reuse_catalog_writes() {
+    static FIRST_RUNS: AtomicU64 = AtomicU64::new(0);
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    store
+        .with_writer(|writer| {
+            writer
+                .trace_v2(
+                    TraceEventCodes::SQLITE_TRACE_PROFILE,
+                    Some(|event: TraceEvent<'_>| {
+                        if let TraceEvent::Profile(stmt, _) = event
+                            && stmt.sql().contains("store_records")
+                            && (stmt.sql().starts_with("INSERT")
+                                || stmt.sql().starts_with("DELETE"))
+                            && stmt.get_status(StatementStatus::Run) == 1
+                        {
+                            FIRST_RUNS.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }),
+                )
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    completed_history(&store, 8).await;
+
+    assert_eq!(FIRST_RUNS.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
 async fn checkpoint_target_uses_the_indexed_suffix_and_a_terminal_turn() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
