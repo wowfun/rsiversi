@@ -158,6 +158,11 @@ impl Runtime {
         let (_, mut data) = owner.live_in(&state.fibers)?;
         let active = data.active.as_mut().ok_or_else(|| owner.stale())?;
         let mut entries = setup.open_entries()?;
+        if bindings.len() > 1 {
+            active.local_services.reserve_exact(bindings.len());
+            entries.reserve_storage(bindings.len());
+            state.local_providers.reserve(bindings.len());
+        }
         // No user code or service destructors run under these guards. The
         // caller retains every binding through success or partial failure.
         let before = active.local_services.len();

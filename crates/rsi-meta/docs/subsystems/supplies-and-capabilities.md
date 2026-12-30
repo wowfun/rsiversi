@@ -16,8 +16,10 @@ When one activation already has several services, `ActivationPlan::provide_local
 installs their typed `LocalService` values together. The array supplies the
 order. It shares one Runtime admission, owner check, setup guard and registry
 revision. Key lengths and supply identities are checked before taking the
-registry. A conflict or capacity failure stops at that service. Earlier
-services keep their undo entries just as for sequential registration.
+registry. Group size guides storage allocation only. Each insertion claims
+its own service and cleanup capacity. A conflict or capacity failure stops
+at that service. Earlier services keep their undo entries just as for
+sequential registration.
 Propagating the error rolls them back with the generation. Remaining values
 drop outside the guards. No other generation can use the new services
 before publication.

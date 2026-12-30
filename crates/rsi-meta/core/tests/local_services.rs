@@ -926,14 +926,16 @@ async fn generation_services_share_one_revision_and_roll_back_only_the_installed
             let result = plan.provide_locals([
                 LocalService::new::<Service<1>>(Arc::new(Service::<1>(self.trace.clone()))),
                 LocalService::new::<Service<2>>(Arc::new(Service::<2>(self.trace.clone()))),
+                LocalService::new::<Service<3>>(Arc::new(Service::<3>(self.trace.clone()))),
+                LocalService::new::<Service<4>>(Arc::new(Service::<4>(self.trace.clone()))),
                 if self.duplicate {
                     LocalService::new::<Service<1>>(Arc::new(Service::<1>(self.trace.clone())))
                 } else {
-                    LocalService::new::<Service<3>>(Arc::new(Service::<3>(self.trace.clone())))
+                    LocalService::new::<Service<5>>(Arc::new(Service::<5>(self.trace.clone())))
                 },
             ]);
             assert_eq!(changes.revision(), before + 1);
-            let accepted = if result.is_ok() { 3 } else { 2 };
+            let accepted = if result.is_ok() { 5 } else { 4 };
             assert_eq!(runtime.resource_snapshot().effects.current, accepted);
             assert_eq!(runtime.resource_snapshot().services.current, accepted);
             assert!(plan.context().lookup_local::<Service<2>>().is_some());
@@ -957,7 +959,7 @@ async fn generation_services_share_one_revision_and_roll_back_only_the_installed
     }
 
     for (services, effects, duplicate) in
-        [(3, 3, false), (2, 3, false), (3, 2, false), (2, 2, true)]
+        [(5, 5, false), (4, 5, false), (5, 4, false), (4, 4, true)]
     {
         let mut limits = RuntimeLimits::default();
         limits.topology.maximum_services = services;
@@ -975,16 +977,16 @@ async fn generation_services_share_one_revision_and_roll_back_only_the_installed
             )
             .await
             .unwrap();
-        if services == 3 && effects == 3 {
+        if services == 5 && effects == 5 {
             assert_eq!(fiber.snapshot().state, FiberState::Active);
             assert!(runtime.root().lookup_local::<Service<2>>().is_some());
             assert!(fiber.dispose().await.is_clean());
-            assert_eq!(*trace.lock().unwrap(), [0, 3, 2, 1]);
+            assert_eq!(*trace.lock().unwrap(), [0, 5, 4, 3, 2, 1]);
         } else {
             assert!(matches!(fiber.snapshot().state, FiberState::Failed(_)));
             assert_eq!(
                 *trace.lock().unwrap(),
-                [if duplicate { 1 } else { 3 }, 0, 2, 1]
+                [if duplicate { 1 } else { 5 }, 0, 4, 3, 2, 1]
             );
         }
         assert!(runtime.root().lookup_local::<Service<2>>().is_none());

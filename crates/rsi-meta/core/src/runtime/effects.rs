@@ -167,6 +167,10 @@ impl EffectRecordState {
         id
     }
 
+    pub(super) fn reserve_storage(&mut self, additional: usize) {
+        self.effects.reserve(additional);
+    }
+
     pub(super) fn append_local(
         &mut self,
         runtime: &Runtime,
