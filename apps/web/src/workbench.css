@@ -14848,7 +14848,8 @@ button.rsi-history-notice { cursor: pointer; }
   font-size: 12px;
 }
 .rsi-team-owner-link {
-  padding: 0;
+  min-width: 24px;
+  padding: 3px 4px;
   border: 0;
   background: none;
   color: var(--rsi-accent-ink);

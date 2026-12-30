@@ -3090,12 +3090,16 @@ pending work blocked by dependencies. Each row toggles its description and owner
 attribution by pointer, Enter or Space. A collapsed task fits its subject on
 one line and announces the full subject, state and owner. When expanded, it
 wraps the full subject, shows the state and names its
-owner once in the detail. A roster change refreshes that name or link without
-rereading the description. Fetch requested task descriptions
-together at the displayed revisions and discard stale replies. When the owner is a live subagent, its
-owner control opens that subagent's side chat. One row expands at a time,
-keeping its control and the start of the description in view. The focus ring
-stays clear of adjacent text. Unassigned
+owner once in the detail. A roster change updates only affected owner names
+or links, without rereading descriptions. An expanded task stays open by ID
+through reordering and edits. On revision changes, replace the expanded
+description with a read at the new revision and discard stale replies. The
+owner control opens a live subagent's side chat. Keyboard focus follows the
+same control through a reorder. It returns to the task if its action disappears,
+to the section heading if the task leaves the list and to the Session panel
+toggle if the board disappears. One row expands at a time,
+keeping its control and the start of the description in view. The task and
+owner focus rings leave the text inside and beside each control clear. Unassigned
 work has an explicit label. A partial projection shows the remaining count.
 On hover or keyboard focus a detail card shows the description on demand.
 Activating that row keeps its description open inline. Task and job previews

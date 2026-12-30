@@ -169,6 +169,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function showSharedTasks() {
     if (!hasNativeBody()) return;
     if (!board?.enabled || !board.total || teamSession !== lastData.sessionId) {
+      if (sharedTasks?.element.contains(doc.activeElement)) focusOnRemoval();
       sharedTasks?.clear();
       return;
     }

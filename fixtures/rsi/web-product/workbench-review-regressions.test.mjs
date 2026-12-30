@@ -27856,11 +27856,15 @@ async function checkTeamBoard(context, origin, locale) {
         {id:4,revision:9,subject:"Publish the guide",status:"pending"},
         {id:5,revision:4,subject:"Collect screenshots",status:"completed"},
       ];
-      const value = {enabled:true,total:4,completed:1,tasks};
-      stream.handlers.onItem({target:stream.req.target,source:"projections",body:{
-        cursor:{kind:"durable",control_seq:87,fact_seq:40},
-        entries:[{producer:"rsi.team.view",content:{kind:"value",value}}],
-      }});
+      let sequence = 86;
+      window.__E2E__.publishTeam = tasks => {
+        const value = {enabled:true,total:tasks.length,completed:tasks.filter(t => t.status === "completed").length,tasks};
+        stream.handlers.onItem({target:stream.req.target,source:"projections",body:{
+          cursor:{kind:"durable",control_seq:++sequence,fact_seq:40},
+          entries:[{producer:"rsi.team.view",content:{kind:"value",value}}],
+        }});
+      };
+      window.__E2E__.publishTeam(tasks);
     });
     const children = panel.locator(".rsi-session-folder.child");
     assert.equal(await children.locator(".rsi-session-folder-name").last().textContent(), "screenshots");
@@ -28035,6 +28039,59 @@ async function checkTeamBoard(context, origin, locale) {
     await trigger.press("Space");
     assert.equal(await paths.count(), 0);
     assert.equal(await children.count(),1);
+
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.childPaneProbe = env.continuations = true;
+      env.controller.store.setState(s => ({...s,lastTerminalTurn:"assigned"}));
+    });
+    const publish = tasks => page.evaluate(tasks => window.__E2E__.publishTeam(tasks),tasks);
+    const review = {id:2,revision:4,subject:"Review the layout",status:"in_progress",owner:"second"};
+    const publishGuide = {id:4,revision:10,subject:"Publish the guide",status:"in_progress",owner:"sess_child_1"};
+    await publish([review,publishGuide]);
+    await rows.nth(1).locator(":scope > button").press("Enter");
+    const owner = panel.locator(".rsi-team-owner-link");
+    await owner.focus();
+    assert(await owner.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const label = text.getBoundingClientRect();
+      const inset = -parseFloat(getComputedStyle(el).outlineOffset);
+      const minimum = matchMedia("(pointer:coarse)").matches ? 44 : 24;
+      return box.width >= minimum && box.height >= minimum &&
+        label.left >= box.left + inset && label.right <= box.right - inset;
+    }), "the focus ring clears the owner name");
+    const reads = await countReads();
+    const released = {...review,revision:5,status:"pending",owner:undefined};
+    await publish([publishGuide,released]);
+    assert(await owner.evaluate(el => el === document.activeElement), "reordering keeps the focused task owner");
+    assert.equal(await countReads(),reads);
+    await page.evaluate(() => {
+      window.__E2E__.teamDetailSignal = undefined;
+      window.__E2E__.holdTeamDetail = true;
+    });
+    await publish([{...publishGuide,revision:11},released]);
+    await page.waitForFunction(() => !!window.__E2E__.teamDetailSignal);
+    assert.equal(await panel.getByText("Read proposal 4/10").count(),0);
+    await page.evaluate(() => { window.__E2E__.holdTeamDetail = false; });
+    await publish([{...publishGuide,revision:12,subject:"Publish both guides"},released]);
+    await rows.first().getByText("Read proposal 4/12").waitFor();
+    assert(await page.evaluate(() => window.__E2E__.teamDetailSignal.aborted));
+    assert(await owner.evaluate(el => el === document.activeElement), "new task details keep the same owner focused");
+    assert.equal(await countReads(),reads + 2);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.childPaneProbe = false;
+      env.controller.store.setState(s => ({...s,lastTerminalTurn:"roster changed"}));
+    });
+    await owner.waitFor({state:"detached"});
+    assert(await row.evaluate(el => el === document.activeElement), "a lost owner returns focus to its task");
+    assert.equal(await countReads(),reads + 2);
+    await publish([released]);
+    assert(await heading.evaluate(el => el === document.activeElement), "removing the focused row returns to Shared tasks");
+    await publish([]);
+    assert(await page.locator('[data-action="toggle-session-panel"]').evaluate(el => el === document.activeElement));
   } finally {
     await page.close();
   }

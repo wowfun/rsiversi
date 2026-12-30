@@ -76,40 +76,45 @@ export function createSharedTasks(
     if (selected) releaseSelection();
   }
 
-  function ensureRosterIndex() {
-    if (agentsById || !roster) return;
-    agentsById = new Map();
-    for (const agents of roster.byParent.values()) {
-      for (const agent of agents) {
-        agentsById.set(agent.sessionId, agent);
+  function agentById(id: string) {
+    if (!roster) return;
+    if (!agentsById) {
+      agentsById = new Map();
+      for (const agents of roster.byParent.values()) {
+        for (const agent of agents) agentsById.set(agent.sessionId, agent);
       }
     }
+    return agentsById.get(id);
   }
 
-  function renderOwnerRow(id?: string) {
-    ownerLabel.textContent = `${t("team.owner")}: `;
-    const resolved = ownerName(id);
-    const subagent = id && id !== session ? (ensureRosterIndex(), agentsById?.get(id)) : undefined;
-    if (subagent && onInspectSubagent) {
-      const link = ownerValue.querySelector("button") ?? doc.createElement("button");
-      link.type = "button";
-      link.className = "rsi-team-owner-link";
-      link.textContent = resolved;
-      link.onclick = () => onInspectSubagent(subagent);
-      if (!link.parentNode) ownerValue.replaceChildren(link);
-    } else {
-      if (ownerValue.contains(doc.activeElement)) selected?.button.focus();
-      ownerValue.textContent = resolved;
+  function renderOwner(row: ReturnType<typeof makeRow>) {
+    const {owner:id} = row.task;
+    const agent = id && id !== session ? agentById(id) : undefined;
+    const name = !id ? t("team.unassigned") : id === session ? t("team.lead") : agent?.taskName || id;
+    const summary = " · " + name;
+    if (row.owner.textContent !== summary) row.owner.textContent = summary;
+    if (row !== selected) return;
+    if (agent && onInspectSubagent) {
+      let link = ownerValue.querySelector("button");
+      if (!link) {
+        link = doc.createElement("button");
+        link.type = "button";
+        link.className = "rsi-team-owner-link";
+        ownerValue.replaceChildren(link);
+      }
+      if (link.textContent !== name) link.textContent = name;
+      link.onclick = () => onInspectSubagent(agent);
+    } else if (ownerValue.childElementCount || ownerValue.textContent !== name) {
+      if (ownerValue.contains(doc.activeElement)) row.button.focus();
+      ownerValue.textContent = name;
     }
   }
 
-  async function show(row: ReturnType<typeof makeRow>, parent: HTMLElement = row.element) {
-    selected = row;
-    if (parent === row.element) row.button.setAttribute("aria-expanded", "true");
-    if (detail.parentNode !== parent) parent.append(detail);
-    description.textContent = t("team.loading");
-    renderOwnerRow(row.task.owner);
+  async function loadDescription(row: ReturnType<typeof makeRow>, reveal: boolean) {
+    request?.abort();
+    if (doc.activeElement === retry) row.button.focus();
     retry.hidden = true;
+    description.textContent = t("team.loading");
     request = new AbortController();
     const {signal} = request;
     const text = (await read(session, [row.task], signal).catch(() => undefined))?.[0];
@@ -122,19 +127,18 @@ export function createSharedTasks(
     } else {
       description.textContent = text ?? t("team.changed");
     }
-    if (detail.parentNode === row.element) row.element.scrollIntoView({block:"nearest"});
+    if (reveal && detail.parentNode === row.element) row.element.scrollIntoView({block:"nearest"});
   }
   retry.onclick = () => {
-    if (!selected) return;
-    selected.button.focus();
-    void show(selected);
+    if (selected) void loadDescription(selected, true);
   };
 
-  function ownerName(id?: string) {
-    if (!id) return t("team.unassigned");
-    if (id === session) return t("team.lead");
-    ensureRosterIndex();
-    return agentsById?.get(id)?.taskName || id;
+  function show(row: ReturnType<typeof makeRow>, parent: HTMLElement = row.element) {
+    selected = row;
+    if (parent === row.element) row.button.setAttribute("aria-expanded", "true");
+    parent.append(detail);
+    renderOwner(row);
+    void loadDescription(row, true);
   }
 
   function makeRow(task: TeamTask) {
@@ -154,7 +158,7 @@ export function createSharedTasks(
       const title = doc.createElement("strong");
       title.textContent = row.task.subject;
       card.append(title);
-      void show(row, card);
+      show(row, card);
       return () => { if (detail.parentNode === card) releaseSelection(); };
     });
     button.onclick = () => {
@@ -167,42 +171,51 @@ export function createSharedTasks(
       }
       const opening = selected !== row;
       close();
-      if (opening) void show(row);
+      if (opening) show(row);
     };
     return row;
   }
 
-  function render(refreshLabels = false) {
-    if (!board) return;
+  function renderSummary(team: TeamSummary) {
+    ownerLabel.textContent = `${t("team.owner")}: `;
     headingTitle.textContent = t("team.shared");
-    headingCount.textContent = String(board.total);
-    const progressText = t("team.progress", {completed:board.completed, total:board.total});
+    headingCount.textContent = String(team.total);
+    const progressText = t("team.progress", {completed:team.completed, total:team.total});
     headingProgress.textContent = ` · ${progressText}`;
     heading.title = progressText;
-    if (section.hasAttribute("data-section-collapsed")) return;
+    const missing = team.total - team.tasks.length;
+    remainder.hidden = !missing;
+    if (missing) remainder.textContent = t("team.partial", {count:missing});
+  }
+
+  function render(refreshLabels = false) {
+    if (!board || section.hasAttribute("data-section-collapsed")) return;
     const tasks = board.tasks;
-    let count = 0;
+    let cursor = list.firstChild;
     const previous = rows;
     rows = new Map();
     for (const task of tasks) {
       if (folded && !expanded) {
-        if (count === ACTIVE_ROW_LIMIT) break;
+        if (rows.size === ACTIVE_ROW_LIMIT) break;
         if (task.status === "completed") continue;
       }
-      const i = count++;
       const existing = previous.get(task.id);
       const row = existing ?? makeRow(task);
       previous.delete(task.id);
       rows.set(task.id, row);
-      if (selected === row && task.revision !== row.task.revision) close();
-      if (!existing || task.revision !== row.task.revision) row.subject.textContent = task.subject;
-      if (!existing || refreshLabels || task.revision !== row.task.revision || task.blocked !== row.task.blocked) {
+      const revised = task.revision !== row.task.revision;
+      if (!existing || task.subject !== row.task.subject) row.subject.textContent = task.subject;
+      if (!existing || refreshLabels || revised || task.blocked !== row.task.blocked) {
         row.task = task;
+        if (revised && selected === row) {
+          if (detail.parentNode === row.element) void loadDescription(row, false);
+          else hover.close();
+        }
+        renderOwner(row);
         const state = task.blocked ? "blocked" : task.status;
-        row.owner.textContent = " · " + ownerName(task.owner);
-        row.info.replaceChildren(t("team." + state), row.owner);
-        if (refreshLabels && selected === row) renderOwnerRow(task.owner);
-        if (!existing || state !== row.element.dataset.status) {
+        const statusChanged = state !== row.element.dataset.status;
+        if (statusChanged || refreshLabels) row.info.replaceChildren(t("team." + state), row.owner);
+        if (statusChanged) {
           row.element.dataset.status = state;
           const symbol = activityStatusIcon(doc, state === "completed" ? "done" : state === "blocked" ? "attention" :
             state === "in_progress" ? "running" : "waiting");
@@ -210,18 +223,27 @@ export function createSharedTasks(
           else row.button.prepend(symbol);
         }
       }
-      const before = list.children[i];
-      if (row.element !== before) list.insertBefore(row.element, before ?? null);
+      // Leave a displaced task for its own move or removal, keeping its successors in place.
+      if (row.element === cursor || row.element === cursor?.nextSibling) {
+        cursor = row.element.nextSibling;
+      } else if (existing && list.moveBefore) {
+        list.moveBefore(row.element, cursor);
+      } else {
+        const focus = existing && row.element.contains(doc.activeElement) ? doc.activeElement as HTMLElement : null;
+        list.insertBefore(row.element, cursor);
+        focus?.focus({preventScroll:true});
+      }
     }
     for (const row of previous.values()) {
+      if (row.element.contains(doc.activeElement)) head.querySelector("button")!.focus();
       if (selected === row) close();
       row.element.remove();
     }
     expand.hidden = !folded;
-    expand.setAttribute("aria-expanded", String(expanded));
-    expand.textContent = expanded ? t("team.less") : t("team.more", {count:tasks.length});
-    remainder.hidden = tasks.length === board.total;
-    if (!remainder.hidden) remainder.textContent = t("team.partial", {count:board.total - tasks.length});
+    if (folded) {
+      expand.setAttribute("aria-expanded", String(expanded));
+      expand.textContent = expanded ? t("team.less") : t("team.more", {count:tasks.length});
+    }
   }
   expand.onclick = () => {
     expanded = !expanded;
@@ -257,15 +279,22 @@ export function createSharedTasks(
         session = target;
       }
       const language = localeStore.getSnapshot();
-      const refreshLabels = roster !== agents || locale !== language;
-      if (roster !== agents) {
+      const rosterChanged = roster !== agents;
+      if (rosterChanged) {
         agentsById = undefined;
+        roster = agents;
       }
-      if (board !== tasks || refreshLabels) {
+      if (board !== tasks || locale !== language) {
+        const translated = locale !== language;
+        if (!board || translated || board.total !== tasks.total || board.completed !== tasks.completed ||
+          board.tasks.length !== tasks.tasks.length) renderSummary(tasks);
         locale = language;
         board = tasks;
-        roster = agents;
-        render(refreshLabels);
+        render(rosterChanged || translated);
+      } else if (rosterChanged) {
+        for (const row of rows.values()) {
+          if (row.task.owner && row.task.owner !== session) renderOwner(row);
+        }
       }
     },
   };
