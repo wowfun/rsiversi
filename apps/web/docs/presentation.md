@@ -3424,8 +3424,12 @@ to the available choices or back to the trigger if the list is empty.
 When the Session reports its selection unavailable, the
 trigger invites the user to choose a model.
 Opening it explains the Host's reason and offers the current catalog choices.
-The stored selection is preserved until a replacement is chosen. Option elements
-exist only while the model menu is open. Selecting a model or effort in the
+The stored selection is preserved until a replacement is chosen.
+Build the menu controls on first open. Only the visible model list
+groups the catalog and owns option rows. Returning to the root keeps
+the search and keyboard position for a return to the list. Reopening
+the list uses the current catalog. Closing the menu clears the search.
+Selecting a model or effort in the
 composer updates the active Session and, when settings writes are permitted,
 synchronizes that choice as the default for new conversations. In a contributed
 detail pane, Escape or Shift+Tab returns to the invoking option and preserves

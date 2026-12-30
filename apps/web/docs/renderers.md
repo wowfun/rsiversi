@@ -603,14 +603,15 @@ and enforce the complete client composition contract:
   actions and removes its controls while preserving the search, options
   and focus in the parent.
 - `conversation.input.model.label` replaces only the inline name on the
-  selected Session trigger or a visible catalog option. `placement` is
-  `trigger` or `option`. The renderer receives `selected`, `provider` and
-  `model`. Their IDs and display names use the route's deployment and model.
+  selected Session trigger, menu value or visible catalog option.
+  `placement` is `trigger`, `menu` or `option`. The renderer receives
+  `selected`, `provider` and `model`. Their IDs and display names use
+  the route's deployment and model.
   Keep the label noninteractive. Selection, effort, accessible name and
   the exact deployment and model pair stay with the owner. Removing the
   renderer restores visible route names once. An open list installs label
-  outlets on first use and releases them when the rows leave the list or
-  the menu closes. Option buttons have 44 pixel touch targets.
+  outlets on first use and releases them when the rows leave the list
+  or the list closes. Option buttons have 44 pixel touch targets.
 - `conversation.input.model.teamIcon` supplies the decorative glyph on the
   model button for a Session with teamwork enabled. The owner supplies its
   square size in CSS pixels and the accessible state. The icon has no action.

@@ -2869,10 +2869,7 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
     menu.matches = sel => sel === ":popover-open" && popoverOpen;
     menu.hidePopover = () => { popoverOpen = false; };
     const trigger = doc.createElement("button");
-    const status = doc.createElement("p");
-    const configureButton = doc.createElement("button");
     const effortPicked = [];
-    const modelPicked = [];
     const models4 = [
       { deployment: "deepseek", model: "deepseek-flash" },
       { deployment: "deepseek", model: "deepseek-v4-pro" },
@@ -2883,10 +2880,6 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
       { deployment: "openai", model: "gpt-5-mini" },
       { deployment: "anthropic", model: "claude-sonnet" },
     ];
-    const composerPicker = createSearchableModelPicker({
-      doc,
-      onSelect: ref => modelPicked.push(ref),
-    });
     const teamSave = [];
     let teamObs = {
       team: createStore({ value: { enabled: false, total: 0, completed: 0, tasks: [] }, revision: { kind: "draft", revision: 0 } }),
@@ -2902,19 +2895,17 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
     modelMenuCtrl = createModelMenu({
       menu,
       trigger,
-      picker: composerPicker,
-      status,
-      configureButton,
+      configure() {},
       teamCell: team.element,
       reportFailure: () => {},
-      chooseEffort: (model, effort) => effortPicked.push({ model, effort }),
+      chooseModel: (model, effort) => effortPicked.push({ model, effort }),
     });
     doc.body.append(trigger, menu);
     team.bind(teamObs);
 
     // No routable model selected -> opens directly to model list pane; <= 4 models hides search & badges.
-    composerPicker.update(models4, null);
     modelMenuCtrl.update({
+      models: models4,
       route: undefined,
       routeLabel: "Choose model",
       effortProfile: undefined,
@@ -2930,8 +2921,8 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
     assert.equal(menu.querySelector(".rsi-model-badges"), null, "composer menu omits capability badge pills");
 
     // Selected routable model -> opens to compact root pane (Model, Effort, Agent Team).
-    composerPicker.update(models5, models5[0]);
     modelMenuCtrl.update({
+      models: models5,
       route: models5[0],
       routeLabel: "deepseek-flash",
       effortProfile: { default: "high", supported: ["low", "medium", "high"] },
@@ -2949,7 +2940,7 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
     menu.querySelector('[data-action="choose-model"]').click();
     assert.equal(menu.dataset.pane, "model");
     assert.ok(menu.querySelector('[data-action="search-models"]'), "> 4 models shows search");
-    const activeCandidate = composerPicker.listbox.querySelector('[aria-selected="true"]');
+    const activeCandidate = menu.querySelector('[aria-selected="true"]');
     assert.ok(activeCandidate?.querySelector('[data-icon="check"]'), "selected model has checkmark");
     // Escape returns to root pane and focuses the Model cell.
     menu.dispatchEvent({ type: "keydown", key: "Escape" });
@@ -3017,7 +3008,6 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
     }
     team.dispose();
     modelMenuCtrl.dispose();
-    composerPicker.dispose();
   }
 
   const applied = [];

@@ -24838,6 +24838,9 @@ async function checkModelExtensions(context, origin, locale) {
       return writes;
     }), [], "an equivalent route retains the contributed caption and accessible name");
     const choose = menu.locator('[data-action="choose-model"]');
+    const renderedOptions = () => page.evaluate(() =>
+      window.__modelLabels.filter(row => row.placement === 'option').map(({ctx}) => ctx.isActionValid()));
+    assert.deepEqual(await renderedOptions(), [], "opening the menu alone renders no catalog labels");
     await choose.press('ArrowUp');
     assert(await option.evaluate(el => el === document.activeElement), 'arrow keys reach contributed panes');
     await page.keyboard.press('ArrowDown');
@@ -24845,7 +24848,9 @@ async function checkModelExtensions(context, origin, locale) {
     await choose.click();
     const names = menu.locator('.rsi-model-candidate-title > span:first-child');
     assert.deepEqual(await names.allTextContents(), ['chat:v1','★ chat:v1']);
+    assert.deepEqual(await renderedOptions(), [true,true]);
     await page.keyboard.press('Escape');
+    assert.deepEqual(await renderedOptions(), [false,false], "returning to the root retires option labels");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-labels-${locale}.png`)});
     await option.press('Enter');
     const pane = menu.getByRole('group',{name:'Format settings'});
@@ -24940,6 +24945,25 @@ async function checkModelCatalogRefresh(page) {
   await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s =>
     ({...s, configuredModels:[...s.configuredModels].reverse()})));
   assert.deepEqual(await active(), {deployment:'lab-13',hit:true,focused:true});
+  await search.fill('lab-1');
+  await search.press('ArrowUp');
+  const choice = await active();
+  await search.press('Escape');
+  const rows = menu.locator('.rsi-model-candidate');
+  assert.equal(await rows.count(),0,"a hidden model list retains no choices");
+  await menu.locator('[data-action="select-effort"]').click();
+  const effort = await menu.locator('[data-effort="low"]').elementHandle();
+  await page.keyboard.press('Escape');
+  await effort.evaluate(row => row.click());
+  await effort.dispose();
+  assert(await menu.isVisible(), "a retired effort choice cannot apply or dismiss the picker");
+  await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s =>
+    ({...s, configuredModels:[...s.configuredModels].reverse()})));
+  assert.equal(await rows.count(),0,"catalog updates leave the root alone");
+  await menu.locator('[data-action="choose-model"]').click();
+  assert.equal(await search.inputValue(),'lab-1');
+  await search.focus();
+  assert.deepEqual(await active(),choice);
   await search.fill('no such model');
   await search.press('Enter');
   assert.equal(await prompt.evaluate(field => field.value), 'unsent draft');

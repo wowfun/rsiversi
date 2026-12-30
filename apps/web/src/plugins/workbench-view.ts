@@ -51,7 +51,7 @@ import {
   createQuotePreviewController,
   renderUserContent,
 } from "../features/composer/quote-preview.ts";
-import { createModelMenu, createSearchableModelPicker, mountModelLabel } from "../features/composer/model-selection.ts";
+import { createModelMenu, mountModelLabel } from "../features/composer/model-selection.ts";
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { createPermissionPresets } from "../features/composer/permission-presets.ts";
 import { createWorkspaceBrowser, findSidebarControl, type WorkspaceViewOptions } from "./workspace-browser.ts";
@@ -444,20 +444,8 @@ export function mountWorkbenchApp(
   const modelMenu = doc.createElement("div");
   modelMenu.className = "rsi-model-menu";
   modelMenu.popover = "auto";
-  const modelStatus = doc.createElement("p");
-  modelStatus.className = "rsi-muted-note rsi-model-status";
-  modelStatus.setAttribute("role", "status");
   const labelSlot = composition.handles["conversation.input.model.label"];
-  let currentRoutableModel: ModelRefWire | undefined;
-  const searchableModelPicker = createSearchableModelPicker({
-    doc,
-    labels: labelSlot && {slots, handle:labelSlot},
-    onSelect: ref => {
-      const sameRoute = currentRoutableModel?.deployment === ref.deployment && currentRoutableModel.model === ref.model;
-      modelActions.close(true, true);
-      if (!sameRoute) applyComposerModelChange(ref, null);
-    },
-  });
+  let modelActions: ReturnType<typeof createModelMenu> | undefined;
   const modelButton = doc.createElement("button");
   modelButton.type = "button";
   modelButton.className = "rsi-btn-ghost rsi-model-trigger";
@@ -475,28 +463,12 @@ export function mountWorkbenchApp(
         ? (activeTelemetry.attempts ?? 0) > 0 : Boolean(state.lastTerminalTurn));
     },
     (enabled, revision) => executeSlash({id:"rsi.team.mode",name:"team"}, revision, enabled),
-    (origin, title, pane, focusTarget) => modelActions.openBuiltinPane(origin, title, pane, focusTarget),
+    (origin, title, pane, focusTarget) => modelActions!.openBuiltinPane(origin, title, pane, focusTarget),
   );
   modelButton.append(icon(doc, "models"), teamMode.indicator, teamMode.badge, modelLabel, icon(doc, "chevron-down"));
   modelButton.dataset.action = "model-options";
   modelButton.popoverTargetElement = modelMenu;
 
-  const configureModelBtn = doc.createElement("button");
-  configureModelBtn.type = "button";
-  configureModelBtn.className = "rsi-btn-ghost rsi-model-configure";
-  const modelActions = createModelMenu({
-    menu: modelMenu,
-    trigger: modelButton,
-    picker: searchableModelPicker,
-    status: modelStatus,
-    configureButton: configureModelBtn,
-    teamCell: teamMode.element,
-    labelSlot: labelSlot && { slots, handle: labelSlot },
-    optionsSlot: composition.handles["conversation.input.model.options"],
-    panesSlot: composition.handles["conversation.input.model.pane"],
-    reportFailure: message => controller.store.setState(s => ({...s, lastError:message})),
-    chooseEffort: applyComposerModelChange,
-  });
   let captionSlot: SlotOutletController | undefined;
   let captionRoute: ModelRefWire | null = null;
   let captionText = "";
@@ -1659,11 +1631,6 @@ export function mountWorkbenchApp(
   modelButton.addEventListener("click", () => {
     if (!modelButton.isConnected || modelButton.popoverTargetElement) return;
     settingsOpener = "configure-models";
-    settingsDialog.open("models");
-  });
-  configureModelBtn.addEventListener("click", () => {
-    modelMenu.hidePopover();
-    settingsOpener = "model-options";
     settingsDialog.open("models");
   });
 
@@ -2896,7 +2863,7 @@ export function mountWorkbenchApp(
     const selection = state.sessionModelSelection;
     const selected = setup || unavailable !== null ? null : selection?.model ?? setupSnap.defaultModel;
     const activeRouteKey = selected ? modelRouteKey(selected) : "";
-    currentRoutableModel = selected ? configuredModels.find(route =>
+    const currentRoutableModel = selected ? configuredModels.find(route =>
       route.deployment === selected.deployment && route.model === selected.model) : undefined;
     const desc = selected ? controller.setup.cachedDescription(activeRouteKey) : undefined;
     const effortValue = selection ? selection.reasoning_effort : setupSnap.defaultReasoningEffort;
@@ -2912,8 +2879,23 @@ export function mountWorkbenchApp(
     if (modelButton.title !== title) modelButton.title = title;
     if (currentRoutableModel && !desc) void controller.setup.describeModel(currentRoutableModel);
     if (!open || setup) return;
-    searchableModelPicker.update(configuredModels, currentRoutableModel ?? null, setupSnap.modelDisplayNames);
+    modelActions ??= createModelMenu({
+      menu: modelMenu,
+      trigger: modelButton,
+      teamCell: teamMode.element,
+      labelSlot: labelSlot && { slots, handle: labelSlot },
+      optionsSlot: composition.handles["conversation.input.model.options"],
+      panesSlot: composition.handles["conversation.input.model.pane"],
+      reportFailure: message => controller.store.setState(s => ({...s, lastError:message})),
+      configure() {
+        settingsOpener = "model-options";
+        settingsDialog.open("models");
+      },
+      chooseModel: applyComposerModelChange,
+    });
     modelActions.update({
+      models: configuredModels,
+      displayNames: setupSnap.modelDisplayNames,
       route: currentRoutableModel,
       routeLabel: caption,
       effortProfile: desc?.profile?.reasoning_efforts,
@@ -2926,16 +2908,11 @@ export function mountWorkbenchApp(
   modelMenu.addEventListener("beforetoggle", event => {
     if (event.newState === "open") {
       renderModelOptions(true);
-      modelActions.open();
+      modelActions?.open();
     } else {
       if (modelMenu.contains(doc.activeElement)) modelButton.focus();
-      modelActions.hide();
-      searchableModelPicker.close();
+      modelActions?.hide();
     }
-  });
-
-  modelMenu.addEventListener("toggle", event => {
-    if (event.newState === "open" && modelMenu.dataset.pane === "model") searchableModelPicker.reveal();
   });
 
   function mountPicker(name: "conversation.input.model" | "conversation.input.permission") {
@@ -6526,8 +6503,7 @@ export function mountWorkbenchApp(
       clearCommandView();
       promptInput.dispose();
       quotePreview.dispose();
-      modelActions.dispose();
-      searchableModelPicker.dispose();
+      modelActions?.dispose();
       permissionPresets.dispose();
       imageLightbox?.dispose();
       preset.dispose();

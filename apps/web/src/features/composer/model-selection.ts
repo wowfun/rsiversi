@@ -52,7 +52,7 @@ export interface SearchableModelPicker {
   ): void;
   focusInitial(): void;
   reveal(): void;
-  close(): void;
+  close(keepSearch?: boolean): void;
   dispose(): void;
 }
 
@@ -338,19 +338,19 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       selectedRef = selected;
       renderList(refresh);
     },
-    close() {
+    close(keepSearch = false) {
       stopWatching?.();
       stopWatching = undefined;
       if (labels) {
         for (const outlet of labels) outlet.dispose();
         labels = undefined;
       }
-      searchInput.value = "";
-      clearButton.hidden = true;
-      searchInput.classList.remove("has-query");
+      if (!keepSearch) {
+        searchInput.value = "";
+        navigated = undefined;
+      }
       allModels = grouped = visible = [];
       buttons.length = 0;
-      navigated = undefined;
       selectedRef = null;
       currentDisplayNames = undefined;
       listbox.replaceChildren();
@@ -367,18 +367,18 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
 export interface ModelMenuOptions {
   menu: HTMLElement;
   trigger: HTMLButtonElement;
-  picker: SearchableModelPicker;
-  status: HTMLElement;
-  configureButton: HTMLButtonElement;
+  configure(): void;
   teamCell: HTMLButtonElement;
   labelSlot?: { slots: SlotRegistry; handle: SlotAuthorityHandle };
   optionsSlot?: SlotAuthorityHandle;
   panesSlot?: SlotAuthorityHandle;
   reportFailure: (message: string) => void;
-  chooseEffort: (model: ModelRefWire, value: string | null) => void;
+  chooseModel: (model: ModelRefWire, effort: string | null) => void;
 }
 
 export interface ModelMenuView {
+  models: readonly ModelRefWire[];
+  displayNames?: Readonly<Record<string, string>>;
   route: ModelRefWire | undefined;
   routeLabel: string;
   effortProfile: ReasoningEffortProfileWire | undefined;
@@ -395,8 +395,8 @@ export interface ModelMenuView {
  */
 export function createModelMenu(opts: ModelMenuOptions) {
   const {
-    menu, trigger, picker, status, configureButton, teamCell,
-    labelSlot, optionsSlot, panesSlot, reportFailure, chooseEffort,
+    menu, trigger, teamCell,
+    labelSlot, optionsSlot, panesSlot, reportFailure, chooseModel,
   } = opts;
   const doc = menu.ownerDocument;
 
@@ -439,7 +439,17 @@ export function createModelMenu(opts: ModelMenuOptions) {
   modelPane.className = "rsi-model-pane-list";
   modelPane.setAttribute("role", "group");
   modelPane.hidden = true;
-  modelPane.append(status, picker.container, configureButton);
+  const status = doc.createElement("p");
+  status.className = "rsi-muted-note rsi-model-status";
+  status.setAttribute("role", "status");
+  const configureButton = doc.createElement("button");
+  configureButton.type = "button";
+  configureButton.className = "rsi-btn-ghost rsi-model-configure";
+  configureButton.onclick = () => {
+    menu.hidePopover();
+    opts.configure();
+  };
+  let picker: SearchableModelPicker | undefined;
 
   const effortPane = doc.createElement("div");
   effortPane.className = "rsi-model-pane-effort";
@@ -453,9 +463,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
     host: HTMLElement;
     dispose(): void;
   } | undefined;
-  let route: ModelRefWire | undefined;
-  let effortProfile: ReasoningEffortProfileWire | undefined;
-  let effortValue: string | null = null;
+  let current: ModelMenuView | undefined;
   let isOpen = false;
   let menuValueSlot: SlotOutletController | undefined;
   let stopMenuValueWatch: (() => void) | undefined;
@@ -536,8 +544,35 @@ export function createModelMenu(opts: ModelMenuOptions) {
     active.host.remove();
   }
 
+  function showModels(view: ModelMenuView) {
+    if (!picker) {
+      picker = createSearchableModelPicker({
+        doc,
+        labels: labelSlot,
+        onSelect(ref) {
+          const route = current?.route;
+          closeMenu(true, true);
+          if (route?.deployment !== ref.deployment || route.model !== ref.model) chooseModel(ref, null);
+        },
+      });
+      modelPane.append(status, picker.container, configureButton);
+    }
+    picker.update(view.models, view.route ?? null, view.displayNames);
+    status.textContent = view.statusText;
+    status.hidden = !view.statusText;
+    if (!view.canConfigure && doc.activeElement === configureButton) {
+      if (picker.container.hidden) trigger.focus();
+      else picker.focusInitial();
+    }
+    configureButton.hidden = !view.canConfigure;
+    configureButton.textContent = t("composer.model.configure");
+    return picker;
+  }
+
   function setPane(kind: PaneKind, focusOrigin?: HTMLElement | null) {
     if (kind !== "detail") teardownDetail();
+    if (currentPane === "model" && kind !== "model") picker?.close(true);
+    if (currentPane === "effort" && kind !== "effort") effortPane.replaceChildren();
     currentPane = kind;
     menu.dataset.pane = kind;
     rootPane.hidden = kind !== "root";
@@ -550,7 +585,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
       }
     } else if (kind === "model") {
       menu.setAttribute("aria-label", t("composer.model.rowLabel"));
-      picker.focusInitial();
+      showModels(current!).focusInitial();
     } else if (kind === "effort") {
       menu.setAttribute("aria-label", t("composer.effort.label"));
       const checked = effortPane.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)');
@@ -599,9 +634,8 @@ export function createModelMenu(opts: ModelMenuOptions) {
 
   function renderEffortOptions() {
     effortPane.replaceChildren();
-    if (!route || !effortProfile?.supported.length) return;
-    const target = route;
-    const profile = effortProfile;
+    if (!current?.route || !current.effortProfile?.supported.length) return;
+    const {route: target, effortProfile: profile, effortValue} = current;
     const effective = effortValue ?? profile.default ?? null;
     const includeDefault = !profile.default || !profile.supported.includes(profile.default);
     const levels: (string | null)[] = includeDefault ? [null, ...profile.supported] : [...profile.supported];
@@ -624,7 +658,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
       choice.onclick = () => {
         if (!choice.isConnected) return;
         closeMenu(true, true);
-        if (!checked) chooseEffort(target, level);
+        if (!checked) chooseModel(target, level);
       };
       effortPane.append(choice);
     }
@@ -656,7 +690,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
   function stepModelMenu(event: KeyboardEvent) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const scope = currentPane === "root" ? rootPane : currentPane === "effort" ? effortPane :
-      currentPane === "model" && event.currentTarget === trigger ? picker.listbox : null;
+      currentPane === "model" && event.currentTarget === trigger ? picker?.listbox : null;
     if (!scope) return;
     moveMenuFocus(event, scope.querySelectorAll<HTMLButtonElement>(
       'button:enabled:is([role="menuitem"], [role="menuitemradio"], [role="option"], [data-model-menu-pane])',
@@ -668,9 +702,13 @@ export function createModelMenu(opts: ModelMenuOptions) {
     stepModelMenu(event);
   });
 
+  menu.addEventListener("toggle", event => {
+    if (event.newState === "open" && currentPane === "model") picker?.reveal();
+  });
+
   menu.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-    const canBackToRoot = currentPane === "detail" || (currentPane !== "root" && route !== undefined);
+    const canBackToRoot = currentPane === "detail" || (currentPane !== "root" && current?.route !== undefined);
     if (event.key === "Escape") {
       if (canBackToRoot) {
         event.preventDefault();
@@ -695,10 +733,9 @@ export function createModelMenu(opts: ModelMenuOptions) {
 
   return {
     update(view: ModelMenuView) {
-      const changedEffort = view.route !== route || view.effortProfile !== effortProfile || view.effortValue !== effortValue;
-      route = view.route;
-      effortProfile = view.effortProfile;
-      effortValue = view.effortValue;
+      const changedEffort = view.route !== current?.route || view.effortProfile !== current?.effortProfile ||
+        view.effortValue !== current?.effortValue;
+      current = view;
       modelCellLabel.textContent = t("composer.model.rowLabel");
       showMenuValue(view.routeLabel, view.route);
       effortCellLabel.textContent = t("composer.effort.label");
@@ -706,14 +743,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
       if (!effortCell.hidden) {
         effortCellValue.textContent = view.effortValue ?? view.effortProfile?.default ?? t("composer.effort.default");
       }
-      status.textContent = view.statusText;
-      status.hidden = !view.statusText;
-      if (!view.canConfigure && doc.activeElement === configureButton) {
-        if (picker.container.hidden) trigger.focus();
-        else picker.focusInitial();
-      }
-      configureButton.hidden = !view.canConfigure;
-      configureButton.textContent = t("composer.model.configure");
+      if (currentPane === "model") showModels(view);
       if (currentPane === "effort" && changedEffort) {
         if (effortCell.hidden) setPane("root", modelCell);
         else renderEffortOptions();
@@ -730,10 +760,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
       isOpen = true;
       ensureMenuValueWatch();
       pluginOptions?.show(true);
-      setPane(route ? "root" : "model");
-    },
-    close(restoreFocus = false, selectionFocus = false) {
-      closeMenu(restoreFocus, selectionFocus);
+      setPane(current?.route ? "root" : "model");
     },
     hide() {
       isOpen = false;
@@ -742,8 +769,9 @@ export function createModelMenu(opts: ModelMenuOptions) {
       pluginOptions?.show(false);
       effortPane.replaceChildren();
       menu.replaceChildren();
-      route = effortProfile = undefined;
-      effortValue = null;
+      picker?.dispose();
+      picker = undefined;
+      current = undefined;
       currentPane = "root";
       menu.dataset.pane = "root";
     },
