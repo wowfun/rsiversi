@@ -457,6 +457,7 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
             () = activity.expired() => {},
         }
     }
+    drop(activity);
     if let Some(pending) = upgraded.into_inner().expect("upgrade slot poisoned") {
         match *pending {
             PendingUpgrade::BrowserStream(pending) => pending.run(state, stop).await,

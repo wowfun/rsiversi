@@ -146,11 +146,35 @@ impl AsRef<[u8]> for FrameOwner {
 
 pub(crate) struct FlushIo<T> {
     inner: T,
-    flush: Arc<Activity>,
+    flush: FlushOwner,
 }
+
+enum FlushOwner {
+    Http(Arc<Activity>),
+    Upgraded { _admission: Admission },
+    Closed,
+}
+
+impl FlushOwner {
+    fn release(&mut self, close: bool) {
+        if let Self::Http(activity) = self
+            && let Some(admission) = activity.release(close)
+        {
+            *self = Self::Upgraded {
+                _admission: admission,
+            };
+        } else if close {
+            *self = Self::Closed;
+        }
+    }
+}
+
 impl<T> FlushIo<T> {
-    pub fn new(inner: T, flush: Arc<Activity>) -> Self {
-        Self { inner, flush }
+    pub fn new(inner: T, activity: Arc<Activity>) -> Self {
+        Self {
+            inner,
+            flush: FlushOwner::Http(activity),
+        }
     }
 }
 impl<T> Drop for FlushIo<T> {
@@ -164,7 +188,9 @@ impl<T: AsyncRead + Unpin> AsyncRead for FlushIo<T> {
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.flush.changed.register(cx.waker());
+        if let FlushOwner::Http(activity) = &self.flush {
+            activity.changed.register(cx.waker());
+        }
         Pin::new(&mut self.inner).poll_read(cx, buffer)
     }
 }
@@ -300,22 +326,20 @@ impl Activity {
         }))
     }
 
-    fn release(&self, close: bool) {
+    fn release(&self, close: bool) -> Option<Admission> {
         // A lease may run application code on drop, outside the connection lock.
         let mut released = smallvec::SmallVec::<[ApiAdmission; 1]>::new();
         let mut state = self.lock();
-        if state.socket_closed {
-            return;
-        }
         if close {
             state.socket_closed = true;
             self.closed.cancel();
             state.idle = None;
         }
         let mut permit = None;
+        let mut upgrade = None;
         let mut changed = false;
         for (_, stream) in state.active.extract_if(.., |_, stream| {
-            if stream.finished && (close || !stream.upgraded) {
+            if stream.finished {
                 changed = true;
                 return true;
             }
@@ -324,12 +348,21 @@ impl Activity {
             }
             false
         }) {
+            if stream.upgraded && !close {
+                upgrade = Some(stream.admission);
+                continue;
+            }
             match stream.admission {
                 Admission::Handshake(slot) => permit = Some(slot),
                 Admission::Asset(slot) => drop(slot),
                 Admission::Operation(lease) => released.push(lease),
                 Admission::Mux => {}
             }
+        }
+        if upgrade.is_some() {
+            // Only HTTP/1.1 switches the entire connection to a new protocol.
+            debug_assert!(state.active.is_empty());
+            return upgrade;
         }
         if changed && !close {
             if state.active.is_empty() {
@@ -340,6 +373,7 @@ impl Activity {
             }
             self.publish_deadline(&state);
         }
+        None
     }
 
     pub async fn expired(&self) {
@@ -531,21 +565,56 @@ mod tests {
         assert!(waiter.now_or_never().unwrap().is_ok());
     }
 
-    #[test]
-    fn a_flushed_upgrade_keeps_its_lease_until_socket_close() {
-        let slots = Arc::new(Semaphore::new(1));
-        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+    fn start_upgrade(activity: &Arc<Activity>) -> Arc<()> {
         let lease = Arc::new(());
         let delivery = activity.start().unwrap();
         delivery.admit(ApiAdmission::new(lease.clone()));
         delivery.upgraded();
-        drop(delivery);
-        activity.release(false);
+        lease
+    }
+
+    #[tokio::test]
+    async fn abandoning_the_protocol_switch_releases_the_lease_and_closes_admission() {
+        let slots = Arc::new(Semaphore::new(1));
+        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let lease = start_upgrade(&activity);
+        let mut io = FlushIo::new(Gate::default(), activity.clone());
+        assert!(io.flush().now_or_never().is_none());
         assert_eq!(Arc::strong_count(&lease), 2);
-        assert_eq!(slots.available_permits(), 1);
-        activity.release(true);
+        drop(io);
         assert_eq!(Arc::strong_count(&lease), 1);
         assert!(activity.start().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_flushed_upgrade_keeps_only_its_lease_until_socket_close() {
+        for shutdown in [false, true] {
+            let slots = Arc::new(Semaphore::new(1));
+            let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+            let lease = start_upgrade(&activity);
+            let registry = Arc::downgrade(&activity);
+            let gate = Gate::default();
+            let ready = gate.0.clone();
+            let mut io = FlushIo::new(gate, activity);
+            assert!(io.flush().now_or_never().is_none());
+            assert!(registry.upgrade().is_some());
+            ready.store(true, Ordering::Release);
+            io.flush().await.unwrap();
+            assert!(
+                registry.upgrade().is_none(),
+                "upgrade released HTTP delivery state"
+            );
+            assert_eq!(slots.available_permits(), 1);
+            io.write_all(b"frame").await.unwrap();
+            io.flush().await.unwrap();
+            assert_eq!(Arc::strong_count(&lease), 2);
+            if shutdown {
+                io.shutdown().await.unwrap();
+                assert_eq!(Arc::strong_count(&lease), 1);
+            }
+            drop(io);
+            assert_eq!(Arc::strong_count(&lease), 1);
+        }
     }
 
     #[tokio::test]

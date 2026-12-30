@@ -200,7 +200,11 @@ Insecure HTTP requires explicit development configuration, a loopback listener a
 public origin. The adapter never trusts forwarded headers or silently assumes an
 external TLS terminator. TLS negotiates HTTP/2 or HTTP/1.1; explicit development
 HTTP uses HTTP/1.1. Multiplexed HTTP/2 streams own separate request admission and
-delivery leases. HTTP/1.1 retains its one-request connection owner. Both have
+delivery leases. HTTP/1.1 retains its one-request connection owner. After
+the response switching protocols flushes, the upgraded socket holds its
+admission directly until close. Further reads and flushes have no HTTP
+streams to manage. HTTP/2 Extended CONNECT remains a stream alongside
+other operations on its connection. Both protocols have
 bounded connection/header/TLS buffers;
 one-minute body reception cannot be extended by trickling progress. Registered
 admission precedes body retention and domain execution.
