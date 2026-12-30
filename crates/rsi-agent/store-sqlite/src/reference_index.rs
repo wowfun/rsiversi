@@ -477,7 +477,9 @@ fn validate_retirement_bindings(connection: &Connection) -> Result<()> {
             super::text::optional_borrowed_text(row, 1, MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES)
                 .map_err(sql_error)?,
         )?;
-        validate_retirement_binding(connection, strip_record_prefix(key, PO_PREFIX)?, &record)?;
+        let operation = strip_record_prefix(key, PO_PREFIX)?;
+        let files = record.recovered_files(connection, operation)?;
+        validate_retirement_binding(connection, operation, &record, &files)?;
     }
     Ok(())
 }
@@ -487,6 +489,7 @@ pub(super) fn validate_retirement_binding(
     connection: &Connection,
     operation: &str,
     record: &PurgeOperationRecord,
+    files: &[(SessionId, u64)],
 ) -> Result<Vec<(SessionId, SessionTombstoneRecord)>> {
     static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -507,8 +510,16 @@ pub(super) fn validate_retirement_binding(
     let complete = record.c != 0;
     let status = if complete { "purged" } else { "retiring" };
     let invalid = || StoreError::Corrupt("retirement receipt state differs".into());
-    if complete && super::maintenance::has_pending_files(connection, operation)? {
-        return Err(invalid());
+    for (id, _) in files {
+        if request
+            .targets
+            .binary_search_by(|target| target.session_id.cmp(id))
+            .is_err()
+        {
+            return Err(StoreError::Corrupt(
+                "pending file is outside the retirement selection".into(),
+            ));
+        }
     }
     let mut statement = connection.prepare_cached(&SQL).map_err(sql_error)?;
     let mut rows = statement.query([operation]).map_err(sql_error)?;

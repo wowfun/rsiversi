@@ -3940,9 +3940,7 @@ pub(super) fn pending_reclamations(
     connection: &Connection,
     operation: Option<&str>,
 ) -> Result<Vec<(SessionId, u64)>> {
-    let max_key =
-        i64::try_from(3 + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 1 + 16)
-            .expect("identifier bound fits SQLite INTEGER");
+    const MAX_KEY: usize = 3 + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 1 + 16;
     let op_match = operation.unwrap_or("");
     let mut statement = connection
         .prepare_cached(
@@ -3957,23 +3955,23 @@ pub(super) fn pending_reclamations(
             super::catalog_records::FR_PREFIX,
             super::catalog_records::FR_END,
             op_match,
-            max_key,
+            i64::try_from(MAX_KEY).expect("identifier bound fits SQLite INTEGER"),
         ])
         .map_err(sql_error)?;
     let mut pending = Vec::new();
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let raw_key = row
-            .get::<_, Option<String>>(0)
-            .map_err(sql_error)?
-            .ok_or_else(|| StoreError::Corrupt("session_id exceeds byte bound".into()))?;
-        let (session_str, generation) = super::catalog_records::parse_fr_key(&raw_key)?;
-        if generation == 0 && op_match.is_empty() {
-            return Err(StoreError::Corrupt(
-                "file reclamation generation zero requires an operation_id".into(),
-            ));
+        let raw_key = super::text::borrowed_text(row, 0, MAX_KEY).map_err(sql_error)?;
+        let (session_str, generation) = super::catalog_records::parse_fr_key(raw_key)?;
+        let meta = super::catalog_records::read_session_meta(connection, session_str)?;
+        if generation == 0 && (operation.is_none() || meta.is_some())
+            || meta
+                .and_then(|m| m.ck)
+                .is_some_and(|ck| generation >= ck.generation)
+        {
+            return Err(StoreError::Corrupt("pending file is not retired".into()));
         }
-        let session = SessionId::new(session_str.to_owned())
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let session =
+            SessionId::new(session_str).map_err(|error| StoreError::Corrupt(error.to_string()))?;
         pending.push((session, generation));
     }
     Ok(pending)

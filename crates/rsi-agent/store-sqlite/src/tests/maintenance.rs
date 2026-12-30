@@ -993,6 +993,108 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
     }
 }
 
+fn inject_claim(store: &SqliteStore, key: &str, operation: &str) {
+    let writer = store.test_catalog().writer.lock().unwrap();
+    writer
+        .connection
+        .as_ref()
+        .unwrap()
+        .execute(
+            "INSERT INTO store_records VALUES(?1,?2)",
+            params![key, operation],
+        )
+        .unwrap();
+}
+
+async fn seed_checkpoint(store: &SqliteStore) -> SessionId {
+    let target = seed(store, "unselected", 1).await.targets.pop().unwrap();
+    store
+        .write_context_checkpoint(WriteContextCheckpoint {
+            session_id: target.session_id.clone(),
+            expected_durable_seq: 2,
+            checkpoint: StoredContextCheckpoint {
+                header_fingerprint: target.header_sha256,
+                through_seq: 2,
+                bytes: rsi_api_protocol::ByteBudget::default()
+                    .copy(b"current checkpoint")
+                    .unwrap(),
+            },
+        })
+        .await
+        .unwrap();
+    target.session_id
+}
+
+#[tokio::test]
+async fn purge_recovery_preserves_a_checkpoint_outside_the_selection() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_checkpoint(&store).await;
+    let path = session_log::session_checkpoint_path(root.path(), &id, 1);
+    let original = std::fs::read(&path).unwrap();
+    let request = seed(&store, "selected", 1).await;
+    let operation = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    inject_claim(
+        &store,
+        &catalog_records::fr_key(id.as_str(), 1),
+        operation.as_str(),
+    );
+    drop(store);
+    let reopened = SqliteStore::open(root.path()).unwrap();
+    let batch = reopened.purge_batch(operation.as_str()).await;
+    assert_eq!(std::fs::read(&path).ok(), Some(original), "{batch:?}");
+    assert!(matches!(batch, Err(StoreError::Corrupt(_))));
+    assert_eq!(
+        reopened
+            .purge_status(operation.as_str())
+            .await
+            .unwrap()
+            .unwrap()
+            .deleted_records,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_log_owned_by_another_operation_survives_recovery() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "selected", 1).await;
+    let operation = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    let prior = seed(&store, "prior", 1).await;
+    let prior_id = prior.operation_id.clone();
+    let id = prior.targets[0].session_id.clone();
+    store.begin_purge(prior).await.unwrap().unwrap();
+    assert!(store.purge_batch(prior_id.as_str()).await.unwrap().complete);
+    let path = session_log::session_log_path(root.path(), &id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"unrelated log").unwrap();
+    inject_claim(
+        &store,
+        &catalog_records::fr_key(id.as_str(), 0),
+        operation.as_str(),
+    );
+    let batch = store.purge_batch(operation.as_str()).await;
+    assert!(matches!(batch, Err(StoreError::Corrupt(_))), "{batch:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"unrelated log");
+}
+
+#[tokio::test]
+async fn exclusive_recovery_keeps_the_selected_checkpoint() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_checkpoint(&store).await;
+    let path = session_log::session_checkpoint_path(root.path(), &id, 1);
+    let original = std::fs::read(&path).unwrap();
+    inject_claim(&store, &catalog_records::fr_key(id.as_str(), 1), "");
+    drop(store);
+    let reopened = SqliteStore::open(root.path());
+    assert_eq!(std::fs::read(&path).ok(), Some(original));
+    assert!(matches!(reopened, Err(StoreError::Corrupt(_))));
+}
+
 #[tokio::test]
 async fn maximum_checkpoint_purges_in_bounded_batches_and_offline_maintenance_recovers() {
     let root = private_tempdir();
@@ -2040,8 +2142,9 @@ async fn check_retirement_range(without_rowid: bool) {
         )
         .unwrap();
     let record = catalog_records::PurgeOperationRecord::decode(Some(&raw)).unwrap();
-    let validate =
-        |db: &Connection| reference_index::validate_retirement_binding(db, id.as_str(), &record);
+    let validate = |db: &Connection| {
+        reference_index::validate_retirement_binding(db, id.as_str(), &record, &[])
+    };
     db.execute_batch(
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<512)
          INSERT INTO store_records

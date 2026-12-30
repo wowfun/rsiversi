@@ -797,7 +797,12 @@ or its selected checkpoint must queue that file for its own operation
 in the same transaction. A prior claim on that file aborts the batch.
 A batch that began with Sessions and queued no files cannot have removed
 its last Header. Reclamation confirms completion on the current snapshot
-when it returns to the writer.
+when it returns to the writer. On restart a purge may unlink only files
+for Sessions in its verified selection, and never a log that still has
+a Header or a checkpoint still named by its Session. Startup reclamation
+without a purge may remove only superseded checkpoint generations.
+Recovery checks the pending rows before unlinking any of their files.
+New claims come directly from the transaction that released each file.
 The last Header delete also checks for any leftover edges from that Session. Corruption in a
 later batch prevents that batch, without undoing earlier completed batches.
 Transactional append rejects new references to tombstoned Sessions. Batches do not

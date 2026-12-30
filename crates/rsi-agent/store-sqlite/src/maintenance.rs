@@ -263,6 +263,22 @@ impl PurgeOperationRecord {
         Ok((request, locations))
     }
 
+    pub(super) fn recovered_files(
+        &self,
+        connection: &Connection,
+        operation: &str,
+    ) -> Result<Vec<(SessionId, u64)>> {
+        if self.c == 0 {
+            session_log::pending_reclamations(connection, Some(operation))
+        } else if has_pending_files(connection, operation)? {
+            Err(StoreError::Corrupt(
+                "completed retirement still has pending files".into(),
+            ))
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
     fn receipt(&self, connection: &Connection, operation: &str) -> Result<PurgeReceipt> {
         Ok(PurgeReceipt {
             operation_id: MaintenanceOperationId::new(operation)
@@ -512,10 +528,12 @@ impl StoreMaintenance for SqliteStore {
                 let transaction = crate::begin_write(&mut sync)?;
                 let mut record = read_purge_operation(&transaction, &operation)?
                     .ok_or_else(|| StoreError::NotFound(operation.clone()))?;
+                let mut files = record.recovered_files(&transaction, &operation)?;
                 let targets = reference_index::validate_retirement_binding(
                     &transaction,
                     &operation,
                     &record,
+                    &files,
                 )?;
                 if record.c != 0 {
                     return Ok(ControlFlow::Break(
@@ -524,7 +542,8 @@ impl StoreMaintenance for SqliteStore {
                 }
                 let has_sessions = !targets.is_empty();
                 if has_sessions {
-                    let batch = delete_batch(&owner.root, &transaction, &operation, targets)?;
+                    let batch =
+                        delete_batch(&owner.root, &transaction, &operation, targets, &mut files)?;
                     record.dr =
                         record
                             .dr
@@ -536,7 +555,6 @@ impl StoreMaintenance for SqliteStore {
                         StoreError::Corrupt("purge deleted_payload_bytes overflow".into())
                     })?;
                 }
-                let files = session_log::pending_reclamations(&transaction, Some(&operation))?;
                 // Deleting the last Header always leaves a file claim for acknowledgement.
                 record.c = u8::from(!has_sessions && files.is_empty());
                 record.update(&transaction, &operation)?;
@@ -591,7 +609,7 @@ fn retiring_sessions_remain(connection: &Connection, operation: &str) -> Result<
         .map_err(sql_error)
 }
 
-pub(super) fn has_pending_files(connection: &Connection, operation: &str) -> Result<bool> {
+fn has_pending_files(connection: &Connection, operation: &str) -> Result<bool> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM store_records
@@ -709,15 +727,18 @@ impl Batch {
 
 fn claim_file(
     transaction: &Transaction<'_>,
-    id: &str,
+    id: SessionId,
     generation: u64,
     operation: &str,
+    files: &mut Vec<(SessionId, u64)>,
 ) -> Result<()> {
-    if !catalog_records::insert_if_absent(transaction, &fr_key(id, generation), operation)? {
+    if !catalog_records::insert_if_absent(transaction, &fr_key(id.as_str(), generation), operation)?
+    {
         return Err(StoreError::Corrupt(
             "selected file is already pending reclamation".into(),
         ));
     }
+    files.push((id, generation));
     Ok(())
 }
 
@@ -860,6 +881,7 @@ fn delete_batch(
     transaction: &Transaction<'_>,
     operation: &str,
     targets: Vec<(SessionId, SessionTombstoneRecord)>,
+    files: &mut Vec<(SessionId, u64)>,
 ) -> Result<Batch> {
     let mut batch = Batch::default();
     if drain_secondary_records(transaction, operation, &mut batch)? {
@@ -879,7 +901,7 @@ fn delete_batch(
                 break;
             }
             catalog_records::write_session_meta(transaction, id_str, &state.meta)?;
-            claim_file(transaction, id_str, ck.generation, operation)?;
+            claim_file(transaction, id.clone(), ck.generation, operation, files)?;
         }
 
         let mut reader = session_log::ControlReader::new(root, transaction, &id);
@@ -1008,7 +1030,7 @@ fn delete_batch(
         transaction
             .execute("DELETE FROM sessions WHERE session_id=?1", [id_str])
             .map_err(sql_error)?;
-        claim_file(transaction, id_str, 0, operation)?;
+        claim_file(transaction, id, 0, operation, files)?;
         if batch.remaining() == 0 {
             break;
         }
