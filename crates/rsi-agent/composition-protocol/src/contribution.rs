@@ -223,6 +223,71 @@ pub trait BeforeStepContributor: fmt::Debug + Send + Sync + 'static {
     ) -> ContributionResult<BeforeStepOutput>;
 }
 
+/// The Executor transfers the exact published Facts in model or program order.
+#[derive(Debug)]
+pub enum SettledToolCall {
+    /// A started Tool and its committed result.
+    Returned {
+        /// The published `ToolIntent` that authorized this invocation.
+        intent: Arc<SessionFact>,
+        /// The corresponding `ToolResult`.
+        result: Arc<SessionFact>,
+    },
+    /// A `ToolRejected` Fact carries the complete call without an intent.
+    Rejected(Arc<SessionFact>),
+}
+
+impl SettledToolCall {
+    /// Borrows the Fact containing the admitted Tool name and arguments.
+    pub const fn request(&self) -> &Arc<SessionFact> {
+        match self {
+            Self::Returned { intent, .. } => intent,
+            Self::Rejected(fact) => fact,
+        }
+    }
+
+    /// Borrows the final result or refusal.
+    pub fn settlement(&self) -> &SessionFact {
+        match self {
+            Self::Returned { result, .. } => result,
+            Self::Rejected(fact) => fact,
+        }
+    }
+}
+
+/// Turn-local observation of one model-direct call after durable settlement.
+pub type ToolAdvice = Box<dyn FnMut(&SettledToolCall) -> Option<ContributionInput> + Send>;
+
+/// Factory for independent, effect-free observations in a frozen generation.
+pub trait ToolAdvisor: fmt::Debug + Send + Sync + 'static {
+    /// Starts an empty chain for a new Turn, Human input or generation.
+    fn start(self: Arc<Self>) -> ToolAdvice;
+}
+
+/// Selects the settled batches which need a contribution snapshot.
+#[derive(Clone, Copy, Debug)]
+pub enum PostToolScope {
+    /// All results and refusals.
+    All,
+    /// A successful invocation of the named Tool.
+    Successful(&'static str),
+}
+
+impl PostToolScope {
+    /// Returns whether this settlement selects its batch.
+    pub fn matches(self, call: &SettledToolCall) -> bool {
+        use rsi_agent_session_protocol::SessionFactBody;
+        match self {
+            Self::All => true,
+            Self::Successful(expected) => matches!(call,
+                SettledToolCall::Returned { intent, result }
+                    if matches!(intent.body(), SessionFactBody::ToolIntent { name, .. } if name == expected)
+                    && matches!(result.body(), SessionFactBody::ToolResult { result, .. } if !result.is_error)
+            ),
+        }
+    }
+}
+
 /// Contribution after a source-ordered Tool batch has durably settled.
 #[async_trait]
 pub trait PostToolContributor: fmt::Debug + Send + Sync + 'static {
@@ -230,7 +295,7 @@ pub trait PostToolContributor: fmt::Debug + Send + Sync + 'static {
     async fn contribute(
         &self,
         context: &ContributionContext,
-        settled: &[Arc<SessionFact>],
+        settled: &[SettledToolCall],
         cancellation: CancellationToken,
     ) -> ContributionResult<ContributionOutput>;
 }

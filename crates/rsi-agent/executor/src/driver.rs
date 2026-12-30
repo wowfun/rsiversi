@@ -428,6 +428,7 @@ impl Driver {
         let mut selection =
             rsi_agent_session_protocol::ModelSelection::baseline(claim.header().settings());
         let mut transcript = rsi_agent_auto_review::Transcript::default();
+        let mut advice = Vec::new();
         let mut request_composition = composition.clone();
         let mut prepared_options = None;
         let mut origin = rsi_ai_protocol::LanguageCallOrigin {
@@ -499,7 +500,12 @@ impl Driver {
                 tokio::select! {
                     () = stop.cancelled() => return Err(DriveFailure::Stopped),
                     () = cancellation.cancelled() => return Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
-                    result = self.refresh_composition(claim, composition, fold) => result?,
+                    result = self.refresh_composition(claim, composition, fold, &mut advice) => result?,
+                }
+                if !advice.is_empty() && fold.claimed_inputs(claim.turn_id()).map_err(fatal)?.iter().any(|fact| matches!(fact.body(),
+                    SessionFactBody::InputMessageClaimed { source: rsi_agent_session_protocol::InputMessageSource::Human { .. }, .. }
+                )) {
+                    advice.clear();
                 }
                 let selected_tools;
                 (request_composition, selection, selected_tools) = self
@@ -643,7 +649,7 @@ impl Driver {
                     .await?;
             }
             let parallel_limit = self.parallelism.limit().await?;
-            let mut settled = Vec::new();
+            let mut settled = Vec::with_capacity(total_calls);
             while let Some((mut call, registered)) = scheduled.pop_front() {
                 if !matches!(call, ToolInput::Prepared(_)) {
                     self.turns
@@ -676,30 +682,29 @@ impl Driver {
                         );
                     }
                     ToolScheduling::ParallelSafe => {
-                        settled.extend(
-                            self.run_parallel_tools(
-                                &source_model_effect_id,
-                                claim,
-                                composition,
-                                job_scope,
-                                fold,
-                                call,
-                                &mut scheduled,
-                                parallel_limit,
-                                turn_policy,
-                                &cancellation,
-                                stop,
-                            )
-                            .await?,
-                        );
+                        self.run_parallel_tools(
+                            &source_model_effect_id,
+                            claim,
+                            composition,
+                            job_scope,
+                            fold,
+                            call,
+                            &mut scheduled,
+                            parallel_limit,
+                            turn_policy,
+                            &cancellation,
+                            stop,
+                            &mut settled,
+                        )
+                        .await?;
                     }
                 }
             }
-            self.run_contributions(
+            self.after_tools(
                 claim,
                 composition,
                 fold,
-                rsi_agent_composition_protocol::ContributionStage::AfterTools,
+                Some(&mut advice),
                 &settled,
                 &cancellation,
                 stop,
@@ -711,8 +716,8 @@ impl Driver {
                     "Automatic review storage is full.",
                 ));
             }
-            if settled.iter().any(|fact| {
-                matches!(fact.body(),
+            if settled.iter().any(|call| {
+                matches!(call.settlement().body(),
                 SessionFactBody::ToolResult { result, .. } if result.concludes_turn)
             }) {
                 request = ModelRequest::Stopping;
@@ -1226,7 +1231,7 @@ impl Driver {
         turn_policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
-    ) -> std::result::Result<Arc<SessionFact>, DriveFailure> {
+    ) -> std::result::Result<SettledToolCall, DriveFailure> {
         let pending = self
             .prepare_tool_call(
                 &rsi_agent_session_protocol::ToolOrigin::Model {
@@ -1250,13 +1255,7 @@ impl Driver {
                     .await;
             }
             ToolPreparation::Rejected(body) => {
-                return Ok(self
-                    .publish_durable(claim, fold, vec![*body])
-                    .await?
-                    .into_facts()
-                    .into_iter()
-                    .next()
-                    .expect("one Tool rejection"));
+                return self.publish_tool_rejection(claim, fold, *body).await;
             }
         };
         let prepared = self
@@ -1304,11 +1303,11 @@ impl Driver {
             .publish_tool_result(claim, composition, fold, prepared.intent, result)
             .await?;
         if !nested_results.is_empty() {
-            self.run_contributions(
+            self.after_tools(
                 claim,
                 composition,
                 fold,
-                rsi_agent_composition_protocol::ContributionStage::AfterTools,
+                None,
                 &nested_results,
                 cancellation,
                 stop,
@@ -1882,7 +1881,7 @@ impl Driver {
         composition: &AgentCompositionPin,
         fold: &mut ModelContextState,
         short: ShortCircuitToolEffect,
-    ) -> std::result::Result<Arc<SessionFact>, DriveFailure> {
+    ) -> std::result::Result<SettledToolCall, DriveFailure> {
         let ShortCircuitToolEffect {
             origin,
             program_role,
@@ -1943,6 +1942,22 @@ impl Driver {
         Ok(fact)
     }
 
+    pub(super) async fn publish_tool_rejection(
+        &self,
+        claim: &TurnClaim,
+        fold: &mut ModelContextState,
+        body: SessionFactBody,
+    ) -> std::result::Result<SettledToolCall, DriveFailure> {
+        let receipt = self.publish_durable(claim, fold, vec![body]).await?;
+        Ok(SettledToolCall::Rejected(
+            receipt
+                .into_facts()
+                .into_iter()
+                .next()
+                .expect("one Tool rejection"),
+        ))
+    }
+
     pub(super) async fn publish_tool_result(
         &self,
         claim: &TurnClaim,
@@ -1950,7 +1965,7 @@ impl Driver {
         fold: &mut ModelContextState,
         intent: Arc<SessionFact>,
         result: ToolResult,
-    ) -> std::result::Result<Arc<SessionFact>, DriveFailure> {
+    ) -> std::result::Result<SettledToolCall, DriveFailure> {
         self.publish_tool_result_with_mode(claim, composition, fold, intent, result, true)
             .await
     }
@@ -1964,7 +1979,7 @@ impl Driver {
         intent: Arc<SessionFact>,
         result: ToolResult,
         commit_runtime: bool,
-    ) -> std::result::Result<Arc<SessionFact>, DriveFailure> {
+    ) -> std::result::Result<SettledToolCall, DriveFailure> {
         let SessionFactBody::ToolIntent {
             effect_id,
             identity,
@@ -2063,7 +2078,10 @@ impl Driver {
         ) {
             return Err(DriveFailure::Turn(TurnOutcome::Completed));
         }
-        Ok(returned)
+        Ok(SettledToolCall::Returned {
+            intent,
+            result: returned,
+        })
     }
 
     fn track_tools<'a>(
@@ -2600,6 +2618,7 @@ impl Driver {
         claim: &TurnClaim,
         composition: &mut AgentCompositionPin,
         fold: &mut ModelContextState,
+        advice: &mut Vec<ToolAdvice>,
     ) -> std::result::Result<(), DriveFailure> {
         let candidate = match self.turns.prepare_composition(claim).await {
             Ok(Some(candidate)) => candidate,
@@ -2651,6 +2670,7 @@ impl Driver {
             Err(error) => return Err(execution_support::turn_failure(error)),
         };
         *fold = rebuilt;
+        advice.clear();
         Ok(())
     }
 

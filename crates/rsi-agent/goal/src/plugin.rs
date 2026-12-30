@@ -307,7 +307,10 @@ impl PluginFactory for GoalFactory {
             )?;
             register(
                 "rsi.goal.report",
-                ContributionKind::PostTool(plugin.clone()),
+                ContributionKind::PostTool(
+                    rsi_agent_composition_protocol::PostToolScope::Successful("report_goal"),
+                    plugin.clone(),
+                ),
             )?;
             register(
                 "rsi.goal.report-policy",

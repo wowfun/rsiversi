@@ -209,7 +209,7 @@ impl Driver {
         cancellation: &CancellationToken,
         stop: &CancellationToken,
         coordinator: Option<(&mut ModelContextState, SandboxMode)>,
-    ) -> std::result::Result<(ToolResult, Vec<Arc<SessionFact>>), DriveFailure> {
+    ) -> std::result::Result<(ToolResult, Vec<SettledToolCall>), DriveFailure> {
         let Some((fold, sandbox)) = coordinator else {
             return self
                 .start_tool_raw(
@@ -271,7 +271,22 @@ impl Driver {
                 };
                 return match failure {
                     Some(failure) => Err(failure),
-                    None => result.map(|result| (result, settled)),
+                    None => result.map(|result| {
+                        settled.sort_unstable_by_key(|call: &SettledToolCall| {
+                            match call.request().body() {
+                                SessionFactBody::ToolIntent {
+                                    origin: ToolOrigin::Program { ordinal, .. },
+                                    ..
+                                }
+                                | SessionFactBody::ToolRejected {
+                                    origin: ToolOrigin::Program { ordinal, .. },
+                                    ..
+                                } => *ordinal,
+                                _ => unreachable!("only nested calls enter the program batch"),
+                            }
+                        });
+                        (result, settled)
+                    }),
                 };
             }
             let request = if active.is_empty()
@@ -292,7 +307,11 @@ impl Driver {
                         let reply: Reply = reply;
                         match outcome {
                             Ok((result, fact)) => {
-                                settled.push(fact);
+                                if composition.contributions().entries().iter().any(|entry| {
+                                    matches!(entry.kind(), rsi_agent_composition_protocol::ContributionKind::PostTool(scope, _) if scope.matches(&fact))
+                                }) {
+                                    settled.push(fact);
+                                }
                                 let _ = reply.send(Ok(result));
                             }
                             Err(error) => {
@@ -372,7 +391,7 @@ impl Driver {
         request: RequestInput,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
-    ) -> std::result::Result<(ToolResult, Arc<SessionFact>), DriveFailure> {
+    ) -> std::result::Result<(ToolResult, SettledToolCall), DriveFailure> {
         let claim = scope.claim;
         let mut turn_policy = scope.standing;
         if scoped_tool(&request.name) {
@@ -409,20 +428,17 @@ impl Driver {
                 let fact = self
                     .execute_short_circuit_tool(claim, composition, &mut cursor, short)
                     .await?;
-                let SessionFactBody::ToolResult { result, .. } = fact.body() else {
+                let SessionFactBody::ToolResult { result, .. } = fact.settlement().body() else {
                     return Err(fatal("program short-circuit settlement has no result"));
                 };
                 return Ok((result.clone(), fact));
             }
             ToolPreparation::Rejected(body) => {
                 let fact = self
-                    .publish_durable(claim, &mut cursor, vec![*body])
-                    .await?
-                    .into_facts()
-                    .into_iter()
-                    .next()
-                    .expect("one Tool rejection");
-                let SessionFactBody::ToolRejected { rejection, .. } = fact.body() else {
+                    .publish_tool_rejection(claim, &mut cursor, *body)
+                    .await?;
+                let SessionFactBody::ToolRejected { rejection, .. } = fact.settlement().body()
+                else {
                     return Err(fatal("program refusal has no rejection"));
                 };
                 let message = rejection.message().into_owned();
@@ -459,7 +475,7 @@ impl Driver {
         let fact = self
             .publish_tool_result(claim, composition, &mut cursor, prepared.intent, result)
             .await?;
-        let SessionFactBody::ToolResult { result, .. } = fact.body() else {
+        let SessionFactBody::ToolResult { result, .. } = fact.settlement().body() else {
             return Err(fatal("program settlement has no result"));
         };
         Ok((result.clone(), fact))

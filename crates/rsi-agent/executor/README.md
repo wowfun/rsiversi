@@ -122,7 +122,8 @@ commits them with the rejected model call, including when the user declined
 a shared approval. A lost application answer still leaves the user's refusal
 conclusive. Program callers receive an error result for
 the same durable rejection, so the coordinator can handle it. PostTool callbacks
-receive results and rejections in source order. A refusal never fabricates body
+receive each settled result with its published intent, or its rejection alone.
+Model calls follow response order. Nested calls follow program admission order. A refusal never fabricates body
 execution, enforcement stamps or a `ToolResult` Fact. User cancellation, shutdown,
 invalid admission and unknown effect outcomes retain their separate stop paths.
 
@@ -248,8 +249,13 @@ available for diagnosis and cleanup. A lost acknowledgement uses the same
 canonical request receipt, never another Tool invocation or callback execution.
 Publication callbacks and the incremental Context fold use the exact
 [Facts returned by the commit](../turn-protocol/README.md). A gap before the
-batch still requires synchronization through the claim-visible cursor. Goal and repeat-tool
-PostTool contributions remain after durable batch settlement.
+batch still requires synchronization through the claim-visible cursor.
+PostTool contributions run after durable batch settlement. The executor
+retains each intent through that batch and supplies it alongside the result.
+Advisory observers see only direct calls. The claim driver drops their state
+at a new Human input, successful generation replacement or drive exit.
+If no contributor needs a snapshot or emits advice, this stage performs
+no Step capture, historical read or write.
 The domain-capture wait has a 30-second ceiling within the complete claim drive.
 After canonical publication, settlement observers receive the exact result Fact
 and domain control record before Tool runtime retirement. The whole notification

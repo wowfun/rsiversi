@@ -353,7 +353,7 @@ impl PluginFactory for RequestSourceFactory {
     }
 }
 
-fn register_native_echo(
+pub(super) fn register_native_echo(
     stack: &BaseStack,
     calls: Arc<AtomicUsize>,
 ) -> rsi_tools_protocol::ToolLease {
@@ -1537,7 +1537,7 @@ impl ToolExecutor for PrefixFaultTool {
         if execution.call_id == "a" {
             self.store.fail_next_appends(2);
         }
-        Ok(Default::default())
+        Ok(rsi_tools_protocol::ToolPlan::default())
     }
 
     async fn execute(&self, arguments: Value, _: ToolExecution) -> ToolResultType<ToolResult> {

@@ -87,8 +87,35 @@ async fn standard_repeat_contribution_reaches_provider_after_unchanged_real_tool
     assert_eq!(requests.lock().unwrap().len(), 5);
     let history = handle.history_before(None, 128).await.unwrap();
     assert_eq!(history.facts.iter().filter(|f| matches!(f.body(), SessionFactBody::InputMessageClaimed { source: InputMessageSource::PluginContext { contribution_id, .. }, .. } if contribution_id.as_str() == "rsi.repeat-tool-reminder")).count(), 1);
+    drop(handle);
     assert!(running.shutdown().await.is_clean());
     provider.abort();
+    let id = SessionId::new("repeat-provider").unwrap();
+    assert_only_advice_was_persisted(&fixture, &id).await;
+}
+
+async fn assert_only_advice_was_persisted(fixture: &Fixture, id: &SessionId) {
+    use rsi_agent_session_protocol::AgentControlRecordBody;
+    use rsi_agent_store_protocol::{MAXIMUM_STORE_CONTROL_PAGE_BYTES, SessionStore};
+    let store =
+        rsi_agent_store_sqlite::SqliteStore::open(fixture.paths.state().join("agent")).unwrap();
+    let page = store
+        .read_controls(id, 0, 64, MAXIMUM_STORE_CONTROL_PAGE_BYTES)
+        .await
+        .unwrap();
+    assert!(page.caught_up());
+    for record in page.records {
+        if let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() {
+            assert!(
+                commit
+                    .updates()
+                    .iter()
+                    .all(|update| update.snapshot().identity().id() != "rsi.repeat-tool-reminder"),
+                "stored a reminder cursor at control {}",
+                record.seq()
+            );
+        }
+    }
 }
 
 fn assert_provider_messages(

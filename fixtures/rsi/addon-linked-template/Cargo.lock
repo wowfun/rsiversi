@@ -2715,6 +2715,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsi-agent-auto-review"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "rsi-agent-context",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-ai-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "rsi-agent-composition"
 version = "0.0.1"
 dependencies = [
@@ -2800,13 +2815,13 @@ dependencies = [
  "bytes",
  "futures-util",
  "getrandom 0.3.4",
+ "rsi-agent-auto-review",
  "rsi-agent-composition-protocol",
  "rsi-agent-context",
  "rsi-agent-model-selection",
  "rsi-agent-session-protocol",
  "rsi-agent-turn-protocol",
  "rsi-ai-protocol",
- "rsi-api-protocol",
  "rsi-approval-protocol",
  "rsi-counters",
  "rsi-execution",
@@ -2867,6 +2882,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smallvec",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -2895,6 +2911,7 @@ dependencies = [
  "rsi-agent-session-protocol",
  "rsi-meta",
  "rsi-sandbox",
+ "rsi-settings-protocol",
  "serde",
  "tokio-util",
 ]
@@ -2998,16 +3015,12 @@ name = "rsi-agent-repeat-tool-reminder"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "hex",
  "rsi-agent-composition-protocol",
  "rsi-agent-session-protocol",
- "rsi-ai-protocol",
  "rsi-meta",
  "rsi-tools-protocol",
  "serde",
  "serde_json",
- "sha2",
- "tokio-util",
 ]
 
 [[package]]
@@ -4069,6 +4082,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "rsi-acp-protocol",
+ "rsi-agent-composition-protocol",
  "rsi-agent-references",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
@@ -4083,6 +4097,7 @@ dependencies = [
  "rsi-navigation",
  "rsi-process",
  "rsi-session-protocol",
+ "rsi-settings-protocol",
  "rsi-tools-protocol",
  "rsi-workspace-protocol",
  "rusqlite",
@@ -4513,6 +4528,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "rsi-meta",
+ "rsi-workspace-path",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",
@@ -4786,6 +4803,7 @@ dependencies = [
  "futures-util",
  "libc",
  "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
  "rsi-api-http",
  "rsi-api-local-transport",
  "rsi-api-protocol",
@@ -4864,6 +4882,7 @@ dependencies = [
  "rsi-sandbox",
  "rsi-session-export",
  "rsi-session-protocol",
+ "rsi-settings-protocol",
  "rsi-spill",
  "rsi-tools-protocol",
  "rsi-user-questions-protocol",
@@ -5428,6 +5447,7 @@ dependencies = [
  "getrandom 0.3.4",
  "rsi-api-protocol",
  "rsi-execution",
+ "rsi-files-native-fs",
  "rsi-meta",
  "rsi-process",
  "rsi-storage",

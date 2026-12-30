@@ -6,12 +6,11 @@ use crate::{
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     ContributionContext, ContributionError, ContributionOutput, ContributionResult,
-    PostToolContributor, ToolPolicy, ToolPolicyDecision, ToolPolicyRequest,
+    PostToolContributor, SettledToolCall, ToolPolicy, ToolPolicyDecision, ToolPolicyRequest,
 };
-use rsi_agent_session_protocol::{DomainRequestId, SessionFact, SessionFactBody};
+use rsi_agent_session_protocol::{DomainRequestId, SessionFactBody};
 use rsi_tools_protocol::{ToolContent, ToolError, ToolExecution, ToolExecutor, ToolResult};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -99,84 +98,65 @@ impl PostToolContributor for GoalPlugin {
     async fn contribute(
         &self,
         context: &ContributionContext,
-        settled: &[Arc<SessionFact>],
+        settled: &[SettledToolCall],
         cancellation: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let mut reports = Vec::new();
-        for fact in settled {
-            if let SessionFactBody::ToolResult {
-                turn_id,
-                effect_id,
-                identity,
-                result,
-                ..
-            } = fact.body()
-                && turn_id == &context.turn_id
-                && !result.is_error
-                && let Some(envelope) = result.value.get("goal_report")
-                && envelope.get("version").and_then(serde_json::Value::as_u64) == Some(1)
-                && let Some(report) = envelope.get("report")
-                && let Ok(args) = ReportArguments::parse(report)
-            {
-                reports.push((fact.seq(), effect_id, identity, report, args));
-            }
-        }
-        if reports.is_empty() {
-            return Ok(ContributionOutput::default());
-        }
         let (revision, mut state) = self.state.current(&context.domains).map_err(invalid)?;
         let Some(goal) = &mut state.goal else {
             return Ok(ContributionOutput::default());
         };
-        reports.retain(|(_, _, _, _, args)| args.goal_id == goal.id);
-        if reports.is_empty() || !owns_round(context, goal).await? {
-            return Ok(ContributionOutput::default());
-        }
-        let mut cursor = context.accepted_fact_seq;
-        let mut authenticated = std::collections::BTreeSet::new();
-        while cursor < context.horizon.fact_seq {
-            if cancellation.is_cancelled() {
-                return Err(ContributionError::Closed);
+        let report = settled.iter().rev().find_map(|call| {
+            let SettledToolCall::Returned { intent, result } = call else {
+                return None;
+            };
+            let SessionFactBody::ToolIntent {
+                turn_id,
+                effect_id,
+                identity,
+                name,
+                arguments,
+                ..
+            } = intent.body()
+            else {
+                return None;
+            };
+            let SessionFactBody::ToolResult {
+                turn_id: settled_turn,
+                effect_id: settled_effect,
+                identity: settled_identity,
+                result: output,
+                ..
+            } = result.body()
+            else {
+                return None;
+            };
+            if name != "report_goal"
+                || output.is_error
+                || turn_id != &context.turn_id
+                || settled_turn != turn_id
+                || settled_effect != effect_id
+                || settled_identity != identity
+                || intent.seq() >= result.seq()
+            {
+                return None;
             }
-            let page = context.facts.read(cursor, 128).await?;
-            if page.through_seq <= cursor {
-                return Err(invalid("Goal report history made no progress"));
+            let envelope = output.value.get("goal_report")?;
+            if envelope.get("version")?.as_u64() != Some(1) || envelope.get("report")? != arguments
+            {
+                return None;
             }
-            for fact in page.facts {
-                if let SessionFactBody::ToolIntent {
-                    turn_id,
-                    effect_id,
-                    identity,
-                    name,
-                    arguments,
-                    ..
-                } = fact.body()
-                    && turn_id == &context.turn_id
-                    && name == "report_goal"
-                {
-                    for (seq, expected_effect, expected_identity, report, _) in &reports {
-                        if fact.seq() < *seq
-                            && effect_id == *expected_effect
-                            && identity == *expected_identity
-                            && arguments == *report
-                        {
-                            authenticated.insert(*seq);
-                        }
-                    }
-                }
-            }
-            cursor = page.through_seq;
-        }
-        let Some((_, _, _, _, args)) = reports
-            .into_iter()
-            .rev()
-            .find(|(seq, ..)| authenticated.contains(seq))
-        else {
+            let args = ReportArguments::parse(arguments).ok()?;
+            (args.goal_id == goal.id).then_some(args)
+        });
+        let Some(args) = report else {
             return Ok(ContributionOutput::default());
         };
+        if !owns_round(context, goal).await? {
+            return Ok(ContributionOutput::default());
+        }
         goal.record_report(GoalReport {
             kind: args.kind,
             evidence: args.evidence,

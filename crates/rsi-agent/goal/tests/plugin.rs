@@ -428,13 +428,13 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
     )
     .unwrap();
     let effect = EffectId::new("report-effect").unwrap();
-    let post = draft
+    let (scope, post) = draft
         .composition()
         .contributions()
         .entries()
         .iter()
         .find_map(|entry| match entry.kind() {
-            ContributionKind::PostTool(callback) => Some(callback.clone()),
+            ContributionKind::PostTool(scope, callback) => Some((*scope, callback.clone())),
             _ => None,
         })
         .unwrap();
@@ -477,8 +477,23 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
             )
             .unwrap(),
         );
-        let intent = Arc::new(SessionFact::new(2, 1, SessionFactBody::ToolIntent { origin: rsi_agent_session_protocol::ToolOrigin::Model { effect_id: rsi_agent_session_protocol::EffectId::new("source-model").unwrap() },
- program_role: rsi_tools_protocol::ToolProgramRole::Unavailable, turn_id: turn.clone(), effect_id: effect.clone(), identity: if fault == "wrong-identity" { ToolResultIdentity::new("other", "invocation", "call", "a".repeat(64)).unwrap() } else { identity.clone() }, name: if fault == "wrong-name" { "bash" } else { "report_goal" }.into(), arguments: if fault == "wrong-args" { serde_json::json!({"goal_id":"goal-task","kind":"blocked","evidence":"different"}) } else { args.clone() }, approval: None, parallel_safe: false }).unwrap());
+        let intent = Arc::new(SessionFact::new(2, 1, SessionFactBody::ToolIntent {
+            origin: rsi_agent_session_protocol::ToolOrigin::Model {
+                effect_id: EffectId::new("source-model").unwrap(),
+            },
+            program_role:rsi_tools_protocol::ToolProgramRole::Unavailable,
+            turn_id: turn.clone(),
+            effect_id:effect.clone(),
+            identity: if fault == "wrong-identity" {
+                ToolResultIdentity::new("other", "invocation", "call", "a".repeat(64)).unwrap()
+            } else { identity.clone() },
+            name: if fault == "wrong-name" { "bash" } else { "report_goal" }.into(),
+            arguments: if fault == "wrong-args" {
+                serde_json::json!({"goal_id":"goal-task","kind":"blocked","evidence":"different"})
+            } else { args.clone() },
+            approval:None,
+            parallel_safe:false,
+        }).unwrap());
         let settled = Arc::new(
             SessionFact::new(
                 3,
@@ -502,7 +517,7 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
             .unwrap(),
         );
         let facts = Arc::new(Facts {
-            entries: vec![accepted, intent, settled.clone()],
+            entries: vec![accepted],
             reads: 0.into(),
         });
         let context = ContributionContext {
@@ -520,13 +535,20 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
             domains: domains.clone().into(),
             facts: facts.clone(),
         };
+        let call = rsi_agent_composition_protocol::SettledToolCall::Returned {
+            intent,
+            result: settled,
+        };
+        assert_eq!(scope.matches(&call), fault != "wrong-name");
         let output = post
-            .contribute(&context, &[settled], CancellationToken::new())
+            .contribute(&context, &[call], CancellationToken::new())
             .await
             .unwrap();
-        if matches!(fault, "ordinary-result" | "wrong-turn") {
-            assert_eq!(facts.reads.load(std::sync::atomic::Ordering::Relaxed), 0);
-        }
+        assert_eq!(
+            facts.reads.load(std::sync::atomic::Ordering::Relaxed),
+            usize::from(matches!(fault, "valid" | "wrong-message")),
+            "only the Goal acceptance is read for {fault}"
+        );
         assert_eq!(
             output.domains.len(),
             usize::from(fault == "valid"),

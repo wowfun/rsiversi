@@ -484,10 +484,69 @@ impl ToolExecutor for PairCoordinator {
     }
 }
 
+#[derive(Debug, Default)]
+struct OrderedProgramBatch(AtomicUsize);
+
+#[async_trait]
+impl rsi_agent_composition_protocol::PostToolContributor for OrderedProgramBatch {
+    async fn contribute(
+        &self,
+        _: &rsi_agent_composition_protocol::ContributionContext,
+        settled: &[rsi_agent_composition_protocol::SettledToolCall],
+        _: CancellationToken,
+    ) -> rsi_agent_composition_protocol::ContributionResult<
+        rsi_agent_composition_protocol::ContributionOutput,
+    > {
+        let ordinals = settled
+            .iter()
+            .map(|call| match call.request().body() {
+                SessionFactBody::ToolIntent {
+                    origin: ToolOrigin::Program { ordinal, .. },
+                    arguments,
+                    ..
+                } => {
+                    let SessionFactBody::ToolResult { result, .. } = call.settlement().body()
+                    else {
+                        panic!("expected successful nested result")
+                    };
+                    assert_eq!(arguments, &result.value);
+                    *ordinal
+                }
+                _ => panic!("expected nested call"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ordinals, [1, 2]);
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(rsi_agent_composition_protocol::ContributionOutput::default())
+    }
+}
+
 #[tokio::test]
 async fn sdk_bindings_run_concurrently_and_direct_model_access_is_unknown() {
+    use rsi_agent_composition_protocol::{
+        ContributionKind, ContributionRegistration, PostToolScope,
+    };
+    use rsi_agent_session_protocol::ContributionId;
     for direct in [false, true] {
         let stack = BaseStack::activate().await;
+        let observed = Arc::new(contributions::Advice::default());
+        let batches = Arc::new(OrderedProgramBatch::default());
+        let callbacks = contributions::install(
+            &stack,
+            vec![
+                ContributionRegistration::new(
+                    ContributionId::new("test.model-only").unwrap(),
+                    0,
+                    ContributionKind::ToolAdvice(observed.clone()),
+                ),
+                ContributionRegistration::new(
+                    ContributionId::new("test.program-order").unwrap(),
+                    1,
+                    ContributionKind::PostTool(PostToolScope::Successful("echo"), batches.clone()),
+                ),
+            ],
+        )
+        .await;
         let pair = Arc::new(Pair {
             both_started: Barrier::new(2),
             settled: AtomicUsize::new(0),
@@ -548,7 +607,10 @@ async fn sdk_bindings_run_concurrently_and_direct_model_access_is_unknown() {
         } else {
             assert_eq!(outcome, TurnOutcome::Completed);
             assert_eq!(pair.settled.load(Ordering::Acquire), 2);
+            assert_eq!(*observed.0.lock().unwrap(), [("run_code".into(), 1)]);
         }
+        assert_eq!(batches.0.load(Ordering::Relaxed), usize::from(!direct));
+        assert!(callbacks.dispose().await.is_clean());
         {
             let requests = provider.requests.lock().unwrap();
             assert_eq!(requests[0].tools().len(), 1);

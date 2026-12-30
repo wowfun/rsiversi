@@ -222,8 +222,7 @@ adds a constraint to existing approval and sandbox policy.
 
 The standard [repeat reminder](../../../rsi-agent/repeat-tool-reminder/README.md)
 adds source-attributed advice after repeated identical settled Tool calls.
-Its bounded domain cursor and advice commit together; inspecting history never
-replays the heuristic.
+Only the advice enters history. The active Turn owns the comparison state.
 
 On Linux, linking the standard coding Tools makes a successfully probed
 restricted sandbox backend a Host activation requirement. The Host does not

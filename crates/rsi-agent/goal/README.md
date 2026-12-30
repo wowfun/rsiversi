@@ -67,9 +67,10 @@ zero; the controller later uses the same idle admission as every durable round.
 `report_goal` accepts only complete, blocked or pause plus bounded evidence/reason
 text. It cannot create a Goal, increase its cap or arm a driver. The
 call must be the sole, final Tool call after the model's work and checks. A post-Tool
-contribution reads the owning Turn and intent only for a candidate report from
-that Turn. Ordinary Tool results require no Goal history reads. It checks
-the exact named Tool intent/result before recording a report
+contribution selects only batches containing a successful `report_goal`
+call. It compares the report with the published intent supplied alongside
+its result and reads only the owning Turn acceptance for a matching report.
+Ordinary Tool results require no Goal snapshot or history reads. It records a report
 with its source Turn. Completion is a claim until that Turn is canonically
 Completed. Blocked, Failed, PartialFailed, Interrupted and MaxTokens block an
 active Goal. A failed Turn retains its unverified claim and its outcome even

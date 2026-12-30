@@ -18,7 +18,7 @@ use checkpoint::{CheckpointRequest, CheckpointScheduler, run_checkpoint_writer};
 
 use async_trait::async_trait;
 use futures_util::{FutureExt as _, StreamExt as _};
-use rsi_agent_composition_protocol::AgentCompositionPin;
+use rsi_agent_composition_protocol::{AgentCompositionPin, SettledToolCall, ToolAdvice};
 use rsi_agent_context::{ContextLimits, ContextPage, ModelContextState};
 use rsi_agent_session_protocol::{
     EffectId, EffectKind, RequestedToolCall, SessionFact, SessionFactBody, SessionId, TurnId,

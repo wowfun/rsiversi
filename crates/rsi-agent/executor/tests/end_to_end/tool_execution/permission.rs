@@ -431,11 +431,11 @@ async fn head(stack: &BaseStack, turn: &SubmittedTurn) -> Head {
     Head::from_snapshot(&page.states[0].snapshot).unwrap()
 }
 
-fn verdict(entries: Value) -> StartOutcome {
+fn verdict(entries: &Value) -> StartOutcome {
     StartOutcome::Stream(tool_calls_script(&[(
         "check",
         "verdict",
-        &json!({"verdicts":entries}).to_string(),
+        &format!(r#"{{"verdicts":{entries}}}"#),
     )]))
 }
 
@@ -450,8 +450,8 @@ async fn auto_review_unclassified_tool_gets_one_correction_and_a_pre_start_outco
         &stack,
         vec![
             StartOutcome::Stream(tool_calls_script(&[("unknown", "echo", "{}")])),
-            verdict(json!([{"index":5,"risk":"low","outcome":"allow"}])),
-            verdict(json!([{"index":1,"risk":"low","outcome":"allow"}])),
+            verdict(&json!([{"index":5,"risk":"low","outcome":"allow"}])),
+            verdict(&json!([{"index":1,"risk":"low","outcome":"allow"}])),
             StartOutcome::Stream(answer_script()),
         ],
     );
@@ -529,7 +529,7 @@ async fn auto_review_denial_of_call_three_starts_zero_parallel_or_exclusive_sibl
                 ("b", "write", "{}"),
                 ("c", "run_code", "{}"),
             ])),
-            verdict(json!([
+            verdict(&json!([
             {"index":3,"risk":"high","outcome":"deny","rationale":"outside authorized scope"},
             {"index":1,"risk":"low","outcome":"allow"},{"index":2,"risk":"low","outcome":"allow"}])),
             StartOutcome::Stream(answer_script()),
@@ -783,7 +783,7 @@ async fn recover_after_choice(store: &MemoryStore, turn: &SubmittedTurn) {
                 object
             );
         }
-        let facts = &source.facts[..controls.fact_cursors[index] as usize];
+        let facts = &source.facts[..usize::try_from(controls.fact_cursors[index]).unwrap()];
         assert!(matches!(
             facts.last().unwrap().body(),
             SessionFactBody::ModelAttemptSettled { .. }

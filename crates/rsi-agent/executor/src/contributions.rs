@@ -3,8 +3,8 @@
 use super::*;
 use crate::execution_support::turn_failure;
 use rsi_agent_composition_protocol::{
-    ContributionBatch, ContributionContext, ContributionKind, ContributionResult,
-    ContributionStage, ToolPolicyDecision, ToolPolicyRequest,
+    ContributionBatch, ContributionContext, ContributionKind, ContributionOutput,
+    ContributionResult, ContributionStage, ToolPolicyDecision, ToolPolicyRequest,
 };
 use rsi_agent_session_protocol::{
     ContributionId, DomainRequestId, DomainStateView, ModelSelection, StepId, ToolRejection,
@@ -107,14 +107,14 @@ impl<'a> StageRun<'a> {
         producer: &ContributionId,
         future: impl Future<Output = ContributionResult<T>>,
     ) -> std::result::Result<T, DriveFailure> {
-        let label = format!("{producer}/{:?}", self.stage);
+        let stage = self.stage;
         tokio::select! {
             () = self.stop.cancelled() => Err(DriveFailure::Stopped),
             () = self.cancellation.cancelled() => Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
             result = tokio::time::timeout_at(self.deadline, AssertUnwindSafe(future).catch_unwind()) => {
-                result.map_err(|_| failed("contribution.timeout", format!("{label}: stage deadline")))?
-                    .map_err(|_| failed("contribution.panic", format!("{label}: callback panicked")))?
-                    .map_err(|error| failed("contribution.failed", format!("{label}: {}", bounded(&error.to_string()))))
+                result.map_err(|_| failed("contribution.timeout", format!("{producer}/{stage:?}: stage deadline")))?
+                    .map_err(|_| failed("contribution.panic", format!("{producer}/{stage:?}: callback panicked")))?
+                    .map_err(|error| failed("contribution.failed", format!("{producer}/{stage:?}: {}", bounded(&error.to_string()))))
             }
         }
     }
@@ -297,15 +297,7 @@ impl Driver {
             composition.clone()
         };
         let (tools, empty, order) = self
-            .run_captured_contributions(
-                claim,
-                &composition,
-                fold,
-                run,
-                snapshot,
-                &[],
-                Some(&selection),
-            )
+            .run_captured_contributions(claim, &composition, fold, run, snapshot, &selection)
             .await?;
         if needs_input && empty {
             return Err(DriveFailure::Turn(TurnOutcome::Completed));
@@ -317,42 +309,117 @@ impl Driver {
         Ok((composition, selection, tools))
     }
 
-    #[allow(clippy::too_many_arguments)] // One stage shares the exact claim, fold and two cancellation owners.
-    pub(super) async fn run_contributions(
+    #[allow(clippy::too_many_arguments)] // A nested batch shares the Turn but cannot advance model advice.
+    pub(super) async fn after_tools(
         &self,
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
         fold: &mut ModelContextState,
-        stage: ContributionStage,
-        settled: &[Arc<SessionFact>],
+        mut advice: Option<&mut Vec<ToolAdvice>>,
+        settled: &[SettledToolCall],
         cancellation: &CancellationToken,
         stop: &CancellationToken,
     ) -> std::result::Result<(), DriveFailure> {
-        let entries = composition.contributions().entries();
-        if !entries.iter().any(|entry| entry.stage() == stage) {
+        let mut run = None;
+        let start = || StageRun::new(ContributionStage::AfterTools, cancellation, stop);
+        let mut context: Option<ContributionContext> = None;
+        let mut advice_step = None;
+        let mut batch = ContributionBatch::default();
+        let mut index = 0;
+        for entry in composition.contributions().entries() {
+            let output = match entry.kind() {
+                ContributionKind::ToolAdvice(factory) => {
+                    let Some(observers) = advice.as_deref_mut() else {
+                        continue;
+                    };
+                    let inputs = run
+                        .get_or_insert_with(start)
+                        .callback(entry.id(), async {
+                            if index == observers.len() {
+                                observers.push(factory.clone().start());
+                            }
+                            Ok(settled.iter().filter_map(&mut observers[index]).collect())
+                        })
+                        .await?;
+                    index += 1;
+                    ContributionOutput {
+                        inputs,
+                        domains: Vec::new(),
+                    }
+                }
+                ContributionKind::PostTool(scope, callback)
+                    if settled.iter().any(|call| scope.matches(call)) =>
+                {
+                    let run = run.get_or_insert_with(start);
+                    let context = match &context {
+                        Some(context) => context,
+                        None => context.insert(
+                            run.capture(self.turns.contribution_context(
+                                claim,
+                                Vec::new(),
+                                run.token.clone(),
+                            ))
+                            .await?,
+                        ),
+                    };
+                    run.callback(entry.id(), async {
+                        callback
+                            .contribute(context, settled, run.token.clone())
+                            .await
+                    })
+                    .await?
+                }
+                _ => continue,
+            };
+            if output.inputs.is_empty() && output.domains.is_empty() {
+                continue;
+            }
+            let target = match (&context, &advice_step) {
+                (Some(context), _) => &context.step_id,
+                (None, Some(id)) => id,
+                (None, None) => {
+                    let run = run.get_or_insert_with(start);
+                    let capture =
+                        self.turns
+                            .request_step(claim, None, Vec::new(), run.token.clone());
+                    advice_step.insert(run.capture(capture).await?.0)
+                }
+            };
+            batch
+                .append(entry.id(), claim.turn_id(), target, output)
+                .map_err(|error| {
+                    failed(
+                        "contribution.output",
+                        format!("{}/AfterTools: {error}", entry.id()),
+                    )
+                })?;
+        }
+        drop((context, run));
+        let (facts, proposals) = batch.into_parts();
+        if proposals.is_empty() {
+            if !facts.is_empty() {
+                self.publish(claim, fold, facts).await?;
+            }
             return Ok(());
         }
-        let run = StageRun::new(stage, cancellation, stop);
-        let context = run
-            .capture(
-                self.turns
-                    .contribution_context(claim, Vec::new(), run.token.clone()),
-            )
-            .await?;
-        self.run_captured_contributions(
-            claim,
-            composition,
-            fold,
-            run,
-            StepSnapshot::Callbacks(context),
-            settled,
-            None,
-        )
-        .await
-        .map(|_| ())
+        let mutation = rsi_agent_turn_protocol::DomainMutation {
+            guards: vec![],
+            require_uncancelled_turn: false,
+            request_id: next_effect_id().map_err(fatal)?.into(),
+            proposals,
+            facts,
+        };
+        match self.turns.commit_domains(claim, mutation).await {
+            Ok(publication) => {
+                self.ingest_publication(claim, fold, &publication.facts)
+                    .await
+            }
+            Err(TurnError::DomainRevisionConflict { .. }) => self.sync_fold(claim, fold).await,
+            Err(error) => Err(turn_failure(error)),
+        }
     }
 
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // Stage admission, atomic commit and observer notification share one captured owner.
+    #[allow(clippy::too_many_lines)] // Stage admission, atomic commit and observer notification share one captured owner.
     async fn run_captured_contributions(
         &self,
         claim: &TurnClaim,
@@ -360,20 +427,15 @@ impl Driver {
         fold: &mut ModelContextState,
         run: StageRun<'_>,
         snapshot: StepSnapshot,
-        settled: &[Arc<SessionFact>],
-        selection: Option<&rsi_agent_session_protocol::ModelSelection>,
+        selection: &ModelSelection,
     ) -> std::result::Result<(Option<Vec<String>>, bool, Option<Vec<String>>), DriveFailure> {
         let stage = run.stage;
         let entries = composition.contributions().entries();
-        let prepares_tools = stage == ContributionStage::BeforeStep
-            && entries
-                .iter()
-                .any(|entry| matches!(entry.kind(), ContributionKind::BeforeStep(_)));
-        let native_prompt = (stage == ContributionStage::BeforeStep)
-            .then(|| composition.prompt_assembler())
-            .flatten();
-        let merges_external_prompt =
-            stage == ContributionStage::BeforeStep && composition.merges_named_prompt_sections();
+        let prepares_tools = entries
+            .iter()
+            .any(|entry| matches!(entry.kind(), ContributionKind::BeforeStep(_)));
+        let native_prompt = composition.prompt_assembler();
+        let merges_external_prompt = composition.merges_named_prompt_sections();
         let external_sections = if merges_external_prompt {
             composition.request_named_sections()
         } else {
@@ -382,7 +444,7 @@ impl Driver {
         let record_tools = native_prompt.is_some()
             || merges_external_prompt
             || prepares_tools
-            || stage == ContributionStage::BeforeStep && composition.request_tool_view().is_some();
+            || composition.request_tool_view().is_some();
         let mut offered = Vec::new();
         if record_tools {
             composition
@@ -398,26 +460,17 @@ impl Driver {
             .map(DomainRequestId::from);
         let mut filters = Vec::new();
         let mut publications = Vec::new();
-        let mut instructions = if stage == ContributionStage::BeforeStep {
-            composition
-                .request_instruction()
-                .cloned()
-                .into_iter()
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+        let mut instructions = composition
+            .request_instruction()
+            .cloned()
+            .into_iter()
+            .collect::<Vec<_>>();
         let mut previous: Option<rsi_agent_session_protocol::StepInputDecision> = None;
-        if stage == ContributionStage::BeforeStep
-            && !matches!(&snapshot, StepSnapshot::Callbacks(context) if context.horizon.fact_seq == fold.through_seq())
+        if !matches!(&snapshot, StepSnapshot::Callbacks(context) if context.horizon.fact_seq == fold.through_seq())
         {
             self.sync_fold(claim, fold).await?;
         }
-        let claims = if stage == ContributionStage::BeforeStep {
-            fold.claimed_inputs(claim.turn_id()).map_err(fatal)?
-        } else {
-            &[]
-        };
+        let claims = fold.claimed_inputs(claim.turn_id()).map_err(fatal)?;
         if let StepSnapshot::Callbacks(context) = &snapshot {
             for entry in entries.iter().filter(|entry| entry.stage() == stage) {
                 if previous
@@ -439,7 +492,7 @@ impl Driver {
                                 let output = callback
                                     .prepare(
                                         &rsi_agent_composition_protocol::BeforeStepContext {
-                                            selection: selection.expect("BeforeStep selection"),
+                                            selection,
                                             producer: entry.id(),
                                             previous_input_at_ms,
                                             previous: previous.as_ref(),
@@ -495,12 +548,9 @@ impl Driver {
                             ContributionKind::Context(callback) => {
                                 callback.contribute(context, run.token.clone()).await
                             }
-                            ContributionKind::PostTool(callback) => {
-                                callback
-                                    .contribute(context, settled, run.token.clone())
-                                    .await
-                            }
-                            ContributionKind::GenerationValidation(_)
+                            ContributionKind::PostTool(..)
+                            | ContributionKind::ToolAdvice(_)
+                            | ContributionKind::GenerationValidation(_)
                             | ContributionKind::ToolPolicy(_)
                             | ContributionKind::ToolAround(_)
                             | ContributionKind::ForkTransform(_)
@@ -555,7 +605,7 @@ impl Driver {
                 let prepared = assembler.assemble(rsi_agent_composition_protocol::PromptInput {
                     cwd: claim.working_coordinates().path(),
                     workspace_roots: claim.execution().map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
-                    header: claim.header(), model: selection.expect("BeforeStep selection"),
+                    header: claim.header(), model: selection,
                     scope: Some(scope), instructions: prompt.sections(),
                     external_sections,
                     tools: &offered, known_tools: known_tools.as_deref().unwrap_or(&offered),
@@ -612,9 +662,7 @@ impl Driver {
         }
         let (mut facts, proposals) = batch.into_parts();
         let selected = record_tools.then_some(offered);
-        let mut reject_input = false;
-        let mut empty = false;
-        let decision = if stage == ContributionStage::BeforeStep {
+        let decision = {
             let context = rsi_agent_composition_protocol::RequestInputContext {
                 turn_id: claim.turn_id(),
                 step_id: snapshot.step_id(),
@@ -624,32 +672,28 @@ impl Driver {
                 trailing_facts: usize::from(selected.is_some()),
                 previous: None,
             };
-            let decision = match prepare_final_inputs(composition, &context, previous, &run).await {
+            match prepare_final_inputs(composition, &context, previous, &run).await {
                 Ok(decision) => decision,
                 Err(error) => {
                     super::tool_settlement::notify_publications(&mut publications, None).await?;
                     return Err(error);
                 }
-            };
-            reject_input = decision.messages().is_none();
-            empty = decision.messages().is_some_and(<[_]>::is_empty);
-            if !empty
-                && !reject_input
-                && claim.accepted_seq() == 1
-                && claim.header().fork_origin().is_none()
-                && claim.header().history_origin().is_none()
-                && let Some(primary) = selection
-                && let Some(text) = claims.iter().find_map(human_text)
-                && let Some(service) = self
-                    .scope
-                    .lookup_local::<rsi_agent_turn_protocol::ModelSupportContract>()
-            {
-                service.first_prompt(claim.header(), claim.turn_id(), &primary.model, text);
             }
-            Some(decision)
-        } else {
-            None
         };
+        let reject_input = decision.messages().is_none();
+        let empty = decision.messages().is_some_and(<[_]>::is_empty);
+        if !empty
+            && !reject_input
+            && claim.accepted_seq() == 1
+            && claim.header().fork_origin().is_none()
+            && claim.header().history_origin().is_none()
+            && let Some(text) = claims.iter().find_map(human_text)
+            && let Some(service) = self
+                .scope
+                .lookup_local::<rsi_agent_turn_protocol::ModelSupportContract>()
+        {
+            service.first_prompt(claim.header(), claim.turn_id(), &selection.model, text);
+        }
         if let Some(names) = &selected {
             let application = composition.request_tool_view().cloned().map(|mut view| {
                 if let rsi_agent_session_protocol::ApplicationToolView::Ready { tools, .. } =
@@ -667,13 +711,11 @@ impl Driver {
                 prompt: (fold.step_prompt() != &prompt).then_some(prompt),
             });
         }
-        if let Some(decision) = decision {
-            facts.push(SessionFactBody::StepInputsPrepared {
-                turn_id: claim.turn_id().clone(),
-                step_id: snapshot.step_id().clone(),
-                decision,
-            });
-        }
+        facts.push(SessionFactBody::StepInputsPrepared {
+            turn_id: claim.turn_id().clone(),
+            step_id: snapshot.step_id().clone(),
+            decision,
+        });
         if !publications.is_empty() && proposals.is_empty() {
             return Err(failed(
                 "contribution.output",
@@ -683,78 +725,80 @@ impl Driver {
         // Close captured readers before entering the mutation boundary. Never rerun callbacks
         // in response to a commit acknowledgement failure.
         drop((snapshot, run));
-        if !proposals.is_empty() {
+        if proposals.is_empty() {
+            self.publish(claim, fold, facts).await?;
+        } else {
             let request_id = match request_id {
                 Some(id) => id,
                 None => next_effect_id().map_err(fatal)?.into(),
             };
-            let result = self
-                .turns
-                .commit_domains(
-                    claim,
-                    rsi_agent_turn_protocol::DomainMutation {
-                        guards: vec![],
-                        require_uncancelled_turn: stage == ContributionStage::BeforeStep,
-                        request_id,
-                        proposals,
-                        facts,
-                    },
-                )
-                .await;
-            match result {
-                Err(error) => {
-                    if matches!(
-                        error,
-                        TurnError::DomainRevisionConflict { .. } | TurnError::Capacity
-                    ) {
-                        super::tool_settlement::notify_publications(&mut publications, None)
-                            .await?;
-                    }
-                    if !(stage == ContributionStage::AfterTools
-                        && matches!(error, TurnError::DomainRevisionConflict { .. }))
-                    {
-                        return Err(turn_failure(error));
-                    }
-                    self.sync_fold(claim, fold).await?;
-                }
-                Ok(publication) => {
-                    if !publications.is_empty() {
-                        let receipt = publication.receipt;
-                        let evidence = rsi_agent_composition_protocol::PublicationReceipt {
-                            session_id: claim.session_id(),
-                            facts: &publication.facts,
-                            domain_commit: Some((receipt.control_seq(), receipt.commit())),
-                        };
-                        if let Err(error) = super::tool_settlement::notify_publications(
-                            &mut publications,
-                            Some(&evidence),
-                        )
-                        .await
-                        {
-                            if !reject_input {
-                                return Err(error);
-                            }
-                            // The rejection is durable. The observer retains its
-                            // unconfirmed operation for receipt reconciliation.
-                            eprintln!(
-                                "committed input rejection for {}: {error:?}",
-                                claim.turn_id()
-                            );
-                        }
-                    }
-                    self.ingest_publication(claim, fold, &publication.facts)
-                        .await?;
-                }
-            }
-        } else if !facts.is_empty() {
-            self.publish(claim, fold, facts).await?;
-        } else {
-            self.sync_fold(claim, fold).await?;
+            self.commit_step_contributions(
+                claim,
+                fold,
+                rsi_agent_turn_protocol::DomainMutation {
+                    guards: vec![],
+                    require_uncancelled_turn: true,
+                    request_id,
+                    proposals,
+                    facts,
+                },
+                &mut publications,
+                reject_input,
+            )
+            .await?;
         }
         if reject_input {
             return Err(DriveFailure::Turn(TurnOutcome::Blocked));
         }
         Ok((selected, empty, order))
+    }
+
+    async fn commit_step_contributions(
+        &self,
+        claim: &TurnClaim,
+        fold: &mut ModelContextState,
+        mutation: rsi_agent_turn_protocol::DomainMutation,
+        publications: &mut [rsi_agent_composition_protocol::Publication],
+        reject_input: bool,
+    ) -> std::result::Result<(), DriveFailure> {
+        match self.turns.commit_domains(claim, mutation).await {
+            Err(error) => {
+                if matches!(
+                    error,
+                    TurnError::DomainRevisionConflict { .. } | TurnError::Capacity
+                ) {
+                    super::tool_settlement::notify_publications(publications, None).await?;
+                }
+                return Err(turn_failure(error));
+            }
+            Ok(publication) => {
+                if !publications.is_empty() {
+                    let receipt = publication.receipt;
+                    let evidence = rsi_agent_composition_protocol::PublicationReceipt {
+                        session_id: claim.session_id(),
+                        facts: &publication.facts,
+                        domain_commit: Some((receipt.control_seq(), receipt.commit())),
+                    };
+                    if let Err(error) =
+                        super::tool_settlement::notify_publications(publications, Some(&evidence))
+                            .await
+                    {
+                        if !reject_input {
+                            return Err(error);
+                        }
+                        // The rejection is durable. The observer retains its
+                        // unconfirmed operation for receipt reconciliation.
+                        eprintln!(
+                            "committed input rejection for {}: {error:?}",
+                            claim.turn_id()
+                        );
+                    }
+                }
+                self.ingest_publication(claim, fold, &publication.facts)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn tool_policy_decision(

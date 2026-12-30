@@ -5314,20 +5314,12 @@ name = "rsi-agent-repeat-tool-reminder"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "hex",
  "rsi-agent-composition-protocol",
  "rsi-agent-session-protocol",
- "rsi-ai-protocol",
  "rsi-meta",
- "rsi-persistence-testkit",
- "rsi-sandbox",
  "rsi-tools-protocol",
- "schemars 1.2.2",
  "serde",
  "serde_json",
- "sha2",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]

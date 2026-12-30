@@ -257,7 +257,12 @@ receives an empty domain slice even when another callback needs a capture.
 These callbacks receive no historical reader, mutation or I/O authority.
 Executor invokes them before result publication and commits their proposals
 and that ToolResult atomically.
-PostTool contributors continue to consume already durable source-ordered results.
+PostTool contributors see the exact committed intent and result together, or
+the single refusal Fact when no Tool body started. Batches retain source
+order. `All` selects the entire batch. A `Successful` subscription selects
+batches with at least one successful call of the named Tool. It must
+ignore unrelated calls. The Executor can release nested calls that no
+subscription selects before the batch finishes.
 
 A settlement may retain a `Publication` observer and immutable payload leases.
 This is separate from the pure proposal callback: Executor notifies it only after
@@ -409,14 +414,21 @@ position and ContributionId. Owner-local registration timing is not the final
 tie-break. The immutable catalog belongs to the same generation pin as Tools,
 domains and the context builder; a failed candidate publishes none of them.
 
-Callbacks receive an immutable Fact/control horizon, complete bounded domain
-states and a claim-scoped read-only Fact reader. They have no Store writer or
+Context and PostTool callbacks receive an immutable Fact/control horizon,
+complete bounded domain states and a claim-scoped read-only Fact reader. They have no Store writer or
 Kernel mutation service. Context and post-Tool callbacks return bounded input
 messages and exact-generation domain proposals; the executor validates the
 whole stage output before its single business commit. Ordinary context input
 receives the registered producer's PluginContext source. Explicit workspace
 instruction/catalog/invocation sources retain their closed protocol roles;
 callbacks cannot manufacture Human, Agent or Completion transport messages.
+
+An advisory callback observes only model-direct calls after durable settlement.
+Its factory creates a private observer for one Turn. The observer can keep
+local state and emit context text. It has no Domain, Store, or execution
+authority. Advice uses the same ordering, attribution, cancellation and
+atomic stage admission as other post-Tool outputs. A quiet observer needs
+no context capture.
 
 A stage returns at most 512 inputs and 16 MiB of complete input Fact envelopes,
 alongside the Session protocol's bounded domain mutation set. Readers use the

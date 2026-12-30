@@ -43,8 +43,10 @@ pub enum ContributionKind {
     BeforeStep(Arc<dyn super::BeforeStepContributor>),
     /// Model context input producer.
     Context(Arc<dyn ContextContributor>),
+    /// Turn-local observation of direct calls without Domain authority.
+    ToolAdvice(Arc<dyn super::ToolAdvisor>),
     /// Consumer of a durably settled Tool batch.
-    PostTool(Arc<dyn PostToolContributor>),
+    PostTool(super::PostToolScope, Arc<dyn PostToolContributor>),
     /// Pure prepublication result/domain settlement.
     ToolSettlement(
         super::ToolSettlementScope,
@@ -96,7 +98,9 @@ impl ContributionRegistration {
             ContributionKind::Context(_) | ContributionKind::BeforeStep(_) => {
                 ContributionStage::BeforeStep
             }
-            ContributionKind::PostTool(_) => ContributionStage::AfterTools,
+            ContributionKind::PostTool(..) | ContributionKind::ToolAdvice(_) => {
+                ContributionStage::AfterTools
+            }
             ContributionKind::ToolSettlement(..) => ContributionStage::ToolSettlement,
             ContributionKind::ToolPolicy(_) => ContributionStage::ToolPolicy,
             ContributionKind::ToolAround(_) => ContributionStage::ToolAround,

@@ -2,8 +2,8 @@ use super::*;
 use rsi_agent_composition_protocol::{
     ContextContributor, ContributionCatalog, ContributionContext, ContributionError,
     ContributionInput, ContributionKind, ContributionOutput, ContributionRegistration,
-    ContributionResult, PostToolContributor, StepToolFilter, ToolPolicy, ToolPolicyDecision,
-    ToolPolicyRequest,
+    ContributionResult, PostToolContributor, PostToolScope, SettledToolCall, StepToolFilter,
+    ToolPolicy, ToolPolicyDecision, ToolPolicyRequest,
 };
 use rsi_agent_session_protocol::{ContributionId, InputMessageSource};
 use std::time::Duration;
@@ -695,11 +695,11 @@ impl PostToolContributor for HeldRefusal {
     async fn contribute(
         &self,
         _: &ContributionContext,
-        settled: &[Arc<SessionFact>],
+        settled: &[SettledToolCall],
         _: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         assert!(matches!(
-            settled[0].body(),
+            settled[0].settlement().body(),
             SessionFactBody::ToolRejected { .. }
         ));
         self.0.cancel();
@@ -722,7 +722,7 @@ async fn user_stop_after_tool_refusal_does_not_issue_another_model_request() {
             ContributionRegistration::new(
                 ContributionId::new("fixture.hold").unwrap(),
                 0,
-                ContributionKind::PostTool(held.clone()),
+                ContributionKind::PostTool(PostToolScope::All, held.clone()),
             ),
         ],
     )
@@ -824,21 +824,44 @@ impl PostToolContributor for RefusalObserver {
     async fn contribute(
         &self,
         _: &ContributionContext,
-        settled: &[Arc<SessionFact>],
+        settled: &[SettledToolCall],
         _: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
-        self.0
-            .lock()
-            .unwrap()
-            .extend(settled.iter().map(|fact| match fact.body() {
-                SessionFactBody::ToolRejected { identity, .. } => {
+        self.0.lock().unwrap().extend(settled.iter().map(|call| {
+            match (call.request().body(), call.settlement().body()) {
+                (
+                    SessionFactBody::ToolRejected {
+                        identity,
+                        arguments,
+                        ..
+                    },
+                    _,
+                ) => {
+                    assert_eq!(call.request().seq(), call.settlement().seq());
+                    assert_eq!(arguments["deny"], true);
                     format!("rejected:{}", identity.call_id())
                 }
-                SessionFactBody::ToolResult { identity, .. } => {
+                (
+                    SessionFactBody::ToolIntent {
+                        effect_id,
+                        identity,
+                        arguments,
+                        ..
+                    },
+                    SessionFactBody::ToolResult {
+                        effect_id: result_id,
+                        identity: returned,
+                        ..
+                    },
+                ) => {
+                    assert_eq!(identity, returned);
+                    assert_eq!(effect_id, result_id);
+                    assert_eq!(arguments["deny"], false);
                     format!("executed:{}", identity.call_id())
                 }
-                _ => panic!("only actual settlement Facts reach PostTool"),
-            }));
+                _ => panic!("post-tool request and settlement do not match"),
+            }
+        }));
         Ok(ContributionOutput::default())
     }
 }
@@ -862,7 +885,7 @@ async fn tool_refusals_settle_mixed_and_all_denied_batches_in_source_order() {
                     ContributionRegistration::new(
                         ContributionId::new("fixture.observe").unwrap(),
                         0,
-                        ContributionKind::PostTool(observer.clone()),
+                        ContributionKind::PostTool(PostToolScope::All, observer.clone()),
                     ),
                 ],
             )
@@ -988,7 +1011,7 @@ impl PostToolContributor for RacingReport {
     async fn contribute(
         &self,
         context: &ContributionContext,
-        _: &[Arc<SessionFact>],
+        _: &[SettledToolCall],
         _: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -1056,7 +1079,7 @@ async fn concurrent_command_drops_stale_post_tool_batch_without_failing_or_repla
             ContributionRegistration::new(
                 ContributionId::new("fixture.report").unwrap(),
                 0,
-                ContributionKind::PostTool(report.clone()),
+                ContributionKind::PostTool(PostToolScope::All, report.clone()),
             ),
             ContributionRegistration::new(
                 command_id.clone(),
@@ -1191,17 +1214,18 @@ impl PostToolContributor for Settled {
     async fn contribute(
         &self,
         context: &ContributionContext,
-        settled: &[Arc<SessionFact>],
+        settled: &[SettledToolCall],
         _: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         assert!(
             settled
                 .iter()
-                .all(|fact| fact.seq() <= context.horizon.fact_seq)
+                .all(|call| call.request().seq() < call.settlement().seq()
+                    && call.settlement().seq() <= context.horizon.fact_seq)
         );
         let names: Vec<_> = settled
             .iter()
-            .map(|fact| match fact.body() {
+            .map(|call| match call.settlement().body() {
                 SessionFactBody::ToolResult { identity, .. } => identity.call_id(),
                 _ => panic!("post-tool input must be a settled result"),
             })
@@ -1224,24 +1248,11 @@ async fn post_tool_contribution_observes_one_source_ordered_durable_batch() {
         vec![ContributionRegistration::new(
             ContributionId::new("fixture.settled").unwrap(),
             0,
-            ContributionKind::PostTool(settled.clone()),
+            ContributionKind::PostTool(PostToolScope::All, settled.clone()),
         )],
     )
     .await;
-    let lease = stack
-        .tool_registrar
-        .register(ToolRegistration {
-            output: None,
-            definition: ToolDefinition::new("echo", "echo JSON", json!({"type":"object"})).unwrap(),
-            run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
-                std::time::Duration::from_secs(2),
-            ),
-            executor: Arc::new(EchoTool {
-                store: stack.store.clone(),
-                calls: Arc::new(AtomicUsize::new(0)),
-            }),
-        })
-        .unwrap();
+    let lease = tool_execution::register_native_echo(&stack, Arc::default());
     let language = Arc::new(LanguageFixture {
         outcomes: Mutex::new(VecDeque::from([
             StartOutcome::Stream(tool_calls_script(&[
@@ -1270,6 +1281,130 @@ async fn post_tool_contribution_observes_one_source_ordered_durable_batch() {
     drop(lease);
     assert!(callbacks.dispose().await.is_clean());
     stack.dispose(language_fiber, executor).await;
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Advice(pub(super) Mutex<Vec<(String, usize)>>);
+
+impl rsi_agent_composition_protocol::ToolAdvisor for Advice {
+    fn start(self: Arc<Self>) -> rsi_agent_composition_protocol::ToolAdvice {
+        let mut n = 0;
+        Box::new(move |call| {
+            n += 1;
+            let SessionFactBody::ToolIntent { name, .. } = call.request().body() else {
+                panic!("expected direct intent");
+            };
+            self.0.lock().unwrap().push((name.clone(), n));
+            Some(ContributionInput::context(format!("Observation {n}")))
+        })
+    }
+}
+
+#[tokio::test]
+async fn advice_survives_plugin_inputs_and_resets_on_human_steering_within_the_turn() {
+    use rsi_agent_session_protocol::{
+        AgentMessage, AgentMessageContent, AgentMessageSource, MessageDelivery, MessageId,
+    };
+    use rsi_agent_turn_protocol::SubmitMessage;
+    let stack = BaseStack::activate().await;
+    let observer = Arc::new(Advice::default());
+    let callbacks = install(
+        &stack,
+        vec![ContributionRegistration::new(
+            ContributionId::new("fixture.advice").unwrap(),
+            0,
+            ContributionKind::ToolAdvice(observer.clone()),
+        )],
+    )
+    .await;
+    let lease = tool_execution::register_native_echo(&stack, Arc::default());
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let echo = |id| StartOutcome::Stream(tool_calls_script(&[(id, "echo", r#"{"value":42}"#)]));
+    let provider = language_fixture(
+        &stack,
+        vec![
+            echo("first"),
+            echo("second"),
+            StartOutcome::GatedStream {
+                events: answer_script(),
+                waiting_after_first: entered.clone(),
+                release: release.clone(),
+            },
+            echo("third"),
+            StartOutcome::Stream(answer_script()),
+        ],
+    );
+    let language = stack
+        .activate_language("test.advice", provider.clone())
+        .await;
+    let executor = stack.activate_executor("executor-advice").await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let submit = |session, delivery, text: &str| {
+        turns.submit_message(SubmitMessage {
+            session,
+            delivery,
+            message: AgentMessage {
+                message_id: MessageId::new(text).unwrap(),
+                source: AgentMessageSource::Human { attribution: None },
+                content: vec![AgentMessageContent::Text { text: text.into() }],
+                options: rsi_agent_session_protocol::MessageOptions::default(),
+            },
+        })
+    };
+    let initial = submit(
+        stack.fresh(header()).await,
+        MessageDelivery::NextTurn,
+        "run",
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let session = &initial.session_id;
+    let turn = stack
+        .store
+        .inspect_session(session)
+        .await
+        .unwrap()
+        .active_turn_id
+        .unwrap();
+    submit(
+        SubmitSession::Resume(turns.prepare_resume(session).await.unwrap()),
+        MessageDelivery::Steer,
+        "continue",
+    )
+    .await
+    .unwrap();
+    release.notify_one();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(outcome) = turns.outcome(session, &turn).await.unwrap() {
+                break outcome;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert_eq!(
+        *observer.0.lock().unwrap(),
+        [("echo".into(), 1), ("echo".into(), 2), ("echo".into(), 1)]
+    );
+    assert!(
+        serde_json::to_string(&provider.requests.lock().unwrap()[2])
+            .unwrap()
+            .contains("Observation 2")
+    );
+    drop((lease, turns));
+    assert!(callbacks.dispose().await.is_clean());
+    stack.dispose(language, executor).await;
 }
 
 pub(super) async fn install(

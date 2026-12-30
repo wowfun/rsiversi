@@ -38,7 +38,6 @@ struct OrderedResults {
     bytes: usize,
     retained: usize,
     failure: Option<DriveFailure>,
-    published: Vec<Arc<SessionFact>>,
 }
 
 impl OrderedResults {
@@ -70,43 +69,52 @@ impl OrderedResults {
         self.ready.insert(index, (outcome, bytes));
     }
 
-    async fn publish(&mut self, batch: &Batch<'_>, fold: &mut ModelContextState) {
+    async fn publish(
+        &mut self,
+        batch: &Batch<'_>,
+        fold: &mut ModelContextState,
+        settled: &mut Vec<SettledToolCall>,
+    ) {
         while let Some((outcome, bytes)) = self.ready.remove(&self.next) {
             self.next += 1;
             self.bytes -= bytes;
             let result = match outcome {
-                Outcome::Rejected(body) => batch
-                    .driver
-                    .publish_durable(batch.claim, fold, vec![*body])
-                    .await
-                    .map(|receipt| self.published.extend(receipt.into_facts())),
-                Outcome::ShortCircuit(short) => batch
-                    .driver
-                    .execute_short_circuit_tool(batch.claim, batch.composition, fold, *short)
-                    .await
-                    .map(|fact| self.published.push(fact)),
-                Outcome::Returned(intent, result) => batch
-                    .driver
-                    .publish_tool_result(batch.claim, batch.composition, fold, intent, result)
-                    .await
-                    .map(|fact| self.published.push(fact)),
+                Outcome::Rejected(body) => {
+                    batch
+                        .driver
+                        .publish_tool_rejection(batch.claim, fold, *body)
+                        .await
+                }
+                Outcome::ShortCircuit(short) => {
+                    batch
+                        .driver
+                        .execute_short_circuit_tool(batch.claim, batch.composition, fold, *short)
+                        .await
+                }
+                Outcome::Returned(intent, result) => {
+                    batch
+                        .driver
+                        .publish_tool_result(batch.claim, batch.composition, fold, intent, result)
+                        .await
+                }
                 Outcome::Retained(intent) => {
                     self.retained -= 1;
                     let SessionFactBody::ToolIntent { identity, .. } = intent.body() else {
                         unreachable!("a prepared Tool effect carries its published intent")
                     };
                     match batch.composition.tools().query(identity) {
-                        Ok(RetainedToolResult::Returned(result)) => batch
-                            .driver
-                            .publish_tool_result(
-                                batch.claim,
-                                batch.composition,
-                                fold,
-                                intent,
-                                result,
-                            )
-                            .await
-                            .map(|fact| self.published.push(fact)),
+                        Ok(RetainedToolResult::Returned(result)) => {
+                            batch
+                                .driver
+                                .publish_tool_result(
+                                    batch.claim,
+                                    batch.composition,
+                                    fold,
+                                    intent,
+                                    result,
+                                )
+                                .await
+                        }
                         Ok(_) => Err(DriveFailure::Turn(TurnOutcome::Interrupted {
                             effect: Some(EffectKind::Tool),
                             reason:
@@ -118,8 +126,11 @@ impl OrderedResults {
                 }
                 Outcome::Failed => continue,
             };
-            if let Err(error) = result {
-                self.failure.get_or_insert(error);
+            match result {
+                Ok(call) => settled.push(call),
+                Err(error) => {
+                    self.failure.get_or_insert(error);
+                }
             }
         }
     }
@@ -203,7 +214,8 @@ impl Batch<'_> {
         remaining: &mut VecDeque<(ToolInput<'_>, ToolScheduling)>,
         batch_limit: usize,
         fold: &mut ModelContextState,
-    ) -> DriveResult<Vec<Arc<SessionFact>>> {
+        settled: &mut Vec<SettledToolCall>,
+    ) -> DriveResult<()> {
         let count = 1 + remaining.len();
         let limit = batch_limit.min(count);
         let mut running = FuturesUnordered::new();
@@ -217,7 +229,7 @@ impl Batch<'_> {
                 let mut received = 0;
                 let mut wave = Vec::new();
                 loop {
-                    results.publish(self, fold).await;
+                    results.publish(self, fold, settled).await;
                     if self.stop.is_cancelled() {
                         results.failure.get_or_insert(DriveFailure::Stopped);
                     } else if self.cancellation.is_cancelled() {
@@ -317,9 +329,9 @@ impl Batch<'_> {
         }
         while let Some(completed) = running.next().await {
             results.receive(self, completed);
-            results.publish(self, fold).await;
+            results.publish(self, fold, settled).await;
         }
-        results.failure.map_or(Ok(results.published), Err)
+        results.failure.map_or(Ok(()), Err)
     }
 }
 
@@ -338,7 +350,8 @@ impl Driver {
         policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
-    ) -> DriveResult<Vec<Arc<SessionFact>>> {
+        settled: &mut Vec<SettledToolCall>,
+    ) -> DriveResult<()> {
         Batch {
             driver: self,
             source,
@@ -349,7 +362,7 @@ impl Driver {
             cancellation,
             stop,
         }
-        .run(first, remaining, batch_limit, fold)
+        .run(first, remaining, batch_limit, fold, settled)
         .await
     }
 }
