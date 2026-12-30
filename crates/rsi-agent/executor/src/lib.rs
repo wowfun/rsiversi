@@ -12,6 +12,7 @@ mod jobs;
 mod manual_compaction;
 mod observation;
 mod parallelism;
+mod review;
 
 use checkpoint::{CheckpointRequest, CheckpointScheduler, run_checkpoint_writer};
 
@@ -372,10 +373,12 @@ struct PreparedToolEffect {
 
 enum ToolInput {
     Model(ModelToolCall),
+    Prepared(Box<ToolPreparation>),
     Nested(ToolCall),
 }
 
 struct PendingToolEffect {
+    exempt: bool,
     origin: rsi_agent_session_protocol::ToolOrigin,
     program_role: rsi_tools_protocol::ToolProgramRole,
     effect_id: EffectId,
@@ -435,7 +438,7 @@ use execution_support::{
     apply_finalization_failure, bounded, combine_cancellation, context_failure, failed,
     failure_outcome, fatal, image_ai_failure, image_operation_failure, next_effect_id,
     next_effect_id_with_sample, publish_nonterminal_with_capacity_retry, publish_terminal,
-    retry_delay_ms, run_executor_pool, should_retry, tool_failure,
+    run_executor_pool, tool_failure,
 };
 
 #[derive(Debug)]
@@ -775,7 +778,6 @@ fn scan_turn(
             | SessionFactBody::ImageRequested { .. }
             | SessionFactBody::CancelRequested { .. }
             | SessionFactBody::ModelIntent { .. }
-            | SessionFactBody::ToolReviewStarted { .. }
             | SessionFactBody::ModelStarted { .. }
             | SessionFactBody::ImageIntent { .. }
             | SessionFactBody::ImageStarted { .. }

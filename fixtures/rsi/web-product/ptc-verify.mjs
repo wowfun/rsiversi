@@ -92,7 +92,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
         assert.equal(reply.body.target, sessionId);
         return reply.body.body;
       };
-      const {model_requests:requests, earlier_turns:earlierTurns, entries} = await read('conversation-history',15,{before:null,limit:64,include_inherited:false});
+      const {model_requests:requests, earlier_turns:earlierTurns, entries} = await read('conversation-history',16,{before:null,limit:64,include_inherited:false});
       assert.equal(requests.length, 2);
       assert.equal(earlierTurns,0);
       const outline = await read('turn-outline',1,1);

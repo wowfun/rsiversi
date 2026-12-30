@@ -593,7 +593,7 @@ fn evidence_bounds_skip_whole_hunks_and_preserve_later_operations() {
             "*** Begin Patch\n*** Add File: escaped.txt\n+{}\n*** End Patch\n",
             "\"\\\t".repeat(100)
         );
-        let result = apply_patch_with_budget(root.path(), &document, allowance, &mut |_| {});
+        let result = apply_patch_with_budget(root.path(), &document, allowance, None, &mut |_| {});
         result
             .evidence
             .validate(&result.effects, allowance)
@@ -632,4 +632,39 @@ fn move_evidence_separates_committed_destination_from_failed_source_delete() {
     );
     assert!(!result.evidence.diffs[0].unified_diff.contains("-old"));
     result.validate().unwrap();
+}
+
+#[tokio::test]
+async fn prepared_workspace_checks_move_endpoints_deletions_and_replaced_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("old"), "a\n").unwrap();
+    let document = "*** Begin Patch\n*** Add File: nested/a\n+a\n*** Update File: old\n*** Move to: new/f\n@@\n-a\n+b\n*** End Patch\n";
+    let plan = workspace_plan(document, &root).await.unwrap();
+    assert_eq!(
+        plan.effect(),
+        &rsi_tools_protocol::ToolPreparedEffect::LocalWorkspaceMutation {
+            targets: vec![root.join("nested/a"), root.join("old"), root.join("new/f")]
+        }
+    );
+    assert!(!root.join("nested").exists());
+    symlink(dir.path(), root.join("new")).unwrap();
+    assert!(workspace_plan(document, &root).await.is_none());
+    assert!(
+        workspace_plan(
+            "*** Begin Patch\n*** Delete File: old\n*** End Patch\n",
+            &root
+        )
+        .await
+        .is_none()
+    );
+    let held = Root::open(&root).unwrap();
+    let identity = directory_identity(&held.directory).unwrap();
+    fs::rename(&root, dir.path().join("original")).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("old"), "a\n").unwrap();
+    let result = apply_patch_with_budget(&root, document, 0, Some(identity), &mut |_| {});
+    assert_eq!(result.status, PatchStatus::Rejected);
+    assert!(!root.join("nested").exists());
 }

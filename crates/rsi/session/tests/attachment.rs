@@ -1002,20 +1002,26 @@ impl SessionApprovalControl for TreeApprovals {
     async fn pending_for_sessions(
         &self,
         sessions: &rsi_session_protocol::ApprovalSessions,
-    ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::PendingApproval>> {
+        _: Option<&SessionId>,
+    ) -> rsi_session_protocol::Result<(
+        Vec<rsi_session_protocol::PendingApproval>,
+        Option<rsi_session_protocol::PendingResponse>,
+    )> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        Ok(self
-            .pending
-            .lock()
-            .await
-            .iter()
-            .filter(|(id, _)| sessions.members().contains(id))
-            .flat_map(|(_, requests)| requests.iter().cloned())
-            .map(|request| rsi_session_protocol::PendingApproval {
-                request,
-                deadline_ms: None,
-            })
-            .collect())
+        Ok((
+            self.pending
+                .lock()
+                .await
+                .iter()
+                .filter(|(id, _)| sessions.members().contains(id))
+                .flat_map(|(_, requests)| requests.iter().cloned())
+                .map(|request| rsi_session_protocol::PendingApproval {
+                    request,
+                    deadline_ms: None,
+                })
+                .collect(),
+            None,
+        ))
     }
     fn watch_pending(
         &self,

@@ -107,6 +107,10 @@ struct ReadTool {
 }
 #[async_trait]
 impl ToolExecutor for ReadTool {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: Value,

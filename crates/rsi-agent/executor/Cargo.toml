@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rsi-agent-auto-review = { path = "../auto-review" }
 rsi-counters.workspace = true
 rsi-spill = { path = "../../rsi-spill/core" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }

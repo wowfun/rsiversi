@@ -196,14 +196,15 @@ impl AgentKernel {
                 break;
             }
         }
+        let settings = event_context
+            .as_ref()
+            .and_then(|context| context.lookup_local::<rsi_settings_protocol::SettingsContract>());
         let kernel = Self {
             inner: Arc::new(KernelInner {
-                subagents: event_context
+                subagents: settings.as_ref().and_then(|s| s.scope("rsi.subagent").ok()),
+                auto_review: settings
                     .as_ref()
-                    .and_then(|context| {
-                        context.lookup_local::<rsi_settings_protocol::SettingsContract>()
-                    })
-                    .and_then(|settings| settings.scope("rsi.subagent").ok()),
+                    .and_then(|s| s.scope("rsi.auto-review").ok()),
                 event_context,
                 model_live: model_live::Models::default(),
                 execution_messages: execution_admission::Messages::default(),
@@ -270,7 +271,10 @@ impl AgentKernel {
                 flush_kernel.flush_loop(first_tick).await;
             })),
             settlement: AbortOnDropHandle::new(tokio::spawn(async move {
-                settlement_kernel.settlement_loop().await;
+                tokio::join!(
+                    settlement_kernel.watch_auto_review(),
+                    settlement_kernel.clone().settlement_loop()
+                );
             })),
         }
     }
@@ -957,12 +961,15 @@ impl AgentKernel {
         Ok(None)
     }
 
-    fn resume_state(&self, session_id: &SessionId) -> TurnResult<ResumeState> {
+    fn resume_state(&self, session_id: &SessionId, executable: bool) -> TurnResult<ResumeState> {
         let state = lock_state(&self.inner);
         if !state.accepting {
             return Err(TurnError::ShuttingDown);
         }
         if let Some(session) = state.sessions.get(session_id) {
+            if executable {
+                self.check_review(session.review.as_ref())?;
+            }
             return self
                 .inner
                 .resume_issuer
@@ -988,10 +995,19 @@ impl AgentKernel {
     pub(super) async fn prepare_resume_session(
         &self,
         session_id: &SessionId,
+        admitted_header: Option<SessionHeader>,
+    ) -> TurnResult<PreparedResumeSession> {
+        self.prepare_session(session_id, admitted_header, true)
+            .await
+    }
+    pub(super) async fn prepare_session(
+        &self,
+        session_id: &SessionId,
         mut admitted_header: Option<SessionHeader>,
+        executable: bool,
     ) -> TurnResult<PreparedResumeSession> {
         loop {
-            match self.resume_state(session_id)? {
+            match self.resume_state(session_id, executable)? {
                 ResumeState::Resident(prepared) => return Ok(prepared),
                 ResumeState::Loading(load) => {
                     load.wait().await?;
@@ -1008,13 +1024,16 @@ impl AgentKernel {
             let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
                 .await
                 .map_err(turn_store_error)?;
+            if executable {
+                self.review_selection(&header, &page)?;
+            }
             let composition = async {
                 let composition = self.pin_cold_composition(&header, &page).await?;
                 generations::prepare_adoption(&header, &composition, &page, None).await?;
                 Ok::<_, TurnError>(composition)
             }
             .await;
-            match self.resume_state(session_id)? {
+            match self.resume_state(session_id, executable)? {
                 ResumeState::Resident(prepared) => return Ok(prepared),
                 ResumeState::Loading(load) => {
                     load.wait().await?;
@@ -1042,7 +1061,8 @@ impl AgentKernel {
             if !state.accepting {
                 return Err(TurnError::ShuttingDown);
             }
-            if state.sessions.contains_key(session_id) {
+            if let Some(resident) = state.sessions.get(session_id) {
+                self.check_review(resident.review.as_ref())?;
                 return Ok(admission);
             }
             if state.fresh_reservations.contains(session_id) {
@@ -1072,9 +1092,13 @@ impl AgentKernel {
             session_id: session_id.clone(),
             load: Some(load),
         };
-        let (commit, _) = self
+        let (commit, page) = self
             .prepare_cold_generation(header, composition, prepared.composition_seq())
             .await?;
+        let review = self
+            .review_selection(header, &page)?
+            .map(auto_review::Authority::new);
+        drop(page);
         // Turn Facts are unchanged by the control-only generation commit. Read
         // them while cancellation can still abandon all work without publication.
         let loaded = load_control_state(&self.inner.store, Some(&self.inner), header)
@@ -1107,7 +1131,11 @@ impl AgentKernel {
                     let mut session = SessionRuntime::new(header, composition, loaded.fact_seq);
                     session.working_directory = working_directory;
                     session.workspace_environment = workspace;
+                    session.review = review;
                     session.turns = loaded.turns;
+                    for turn in session.turns.values_mut() {
+                        turn.review = session.review.clone();
+                    }
                     session.turn_order = loaded.order;
                     for turn_id in &session.turn_order {
                         enqueue(&mut state, session_id.clone(), turn_id.clone());
@@ -1207,7 +1235,8 @@ impl AgentKernel {
                         "fresh submission lacks its exact resident reservation".into(),
                     ));
                 }
-                let resident = SessionRuntime::fresh(prepared, baseline);
+                let resident = SessionRuntime::fresh(prepared, baseline)?;
+                self.check_review(resident.review.as_ref())?;
                 state.sessions.insert(session_id.clone(), resident);
             }
             SubmitSession::Resume(prepared) => {
@@ -1257,6 +1286,7 @@ impl AgentKernel {
             .get_mut(&session_id)
             .expect("accepted session exists");
         let mut turn = TurnControl::accepted(&session.header, &fact);
+        turn.review = session.review.clone();
         turn.execution = execution;
         session.turns.insert(turn_id.clone(), turn);
         session.turn_order.push(turn_id.clone());

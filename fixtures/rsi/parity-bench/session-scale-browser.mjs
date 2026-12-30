@@ -40,7 +40,7 @@ export async function seedNativeSessions(page, specs, workspace, concurrency = 1
           content: [{ kind: 'text', text: prompt }], model: null, reasoning_effort: null, sandbox: null,
         } });
         await call('wait-idle/1/read', { target, input: null });
-        const history = await call('history/11/read', { target, input: { before: null, limit: 1 } }, true);
+        const history = await call('history/12/read', { target, input: { before: null, limit: 1 } }, true);
         const last = history.body.facts.at(-1);
         if (last?.type !== 'turn_terminal' || last.outcome.status !== 'completed') {
           const reason = last?.type === 'turn_terminal'

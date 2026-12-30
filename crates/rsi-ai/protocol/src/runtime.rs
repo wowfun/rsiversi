@@ -134,6 +134,40 @@ impl<'de> Deserialize<'de> for RetryPolicy {
 }
 
 impl RetryPolicy {
+    /// Eligibility of the next retry after this many retries of the same call.
+    pub fn should_retry(
+        &self,
+        capability: AiCapability,
+        error: &AiError,
+        attempt: u8,
+        codes: &[String],
+    ) -> bool {
+        attempt < self.max_retries()
+            && error.kind() != ErrorKind::Cancelled
+            && (self.retryable_kinds().contains(&error.kind())
+                || error
+                    .provider_code()
+                    .is_some_and(|code| codes.iter().any(|item| item == code)))
+            && self.permits_dispatch(capability, error.dispatch_status())
+            && error
+                .retry_after_ms()
+                .is_none_or(|delay| delay <= self.max_delay_ms())
+    }
+
+    /// Delay for an eligible retry, including the provider hint or caller-sampled jitter.
+    pub fn delay_ms(&self, error: &AiError, attempt: u8, sample: u32) -> u64 {
+        if let Some(delay) = error.retry_after_ms() {
+            return delay;
+        }
+        let base =
+            (self.initial_delay_ms() << attempt.min(self.max_retries())).min(self.max_delay_ms());
+        let spread = base * u64::from(self.jitter_per_mille()) / 1_000;
+        if spread == 0 {
+            return base;
+        }
+        (base - spread + u64::from(sample) % (2 * spread + 1)).min(self.max_delay_ms())
+    }
+
     /// Creates bounded retry facts; a provider attempt itself never retries.
     pub fn new(
         max_retries: u8,

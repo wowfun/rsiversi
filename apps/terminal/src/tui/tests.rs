@@ -12,18 +12,14 @@ async fn queue_controls_retire_own_inputs_and_only_report_their_promotion() {
     let (mut client, _, runtime, surface) = client().await;
     let own = MessageId::new("owned").unwrap();
     client.steers.track(client.state.header.session_id(), &own);
-    client.observe_control(&AgentControlRecordBody::MessagePromoted {
-        message_id: MessageId::new("other").unwrap(),
-    });
+    client.observe_control(&AgentControlRecordBody::promoted(
+        MessageId::new("other").unwrap(),
+    ));
     assert!(client.state.status.is_empty());
-    client.observe_control(&AgentControlRecordBody::MessagePromoted {
-        message_id: own.clone(),
-    });
+    client.observe_control(&AgentControlRecordBody::promoted(own.clone()));
     assert!(client.state.status.contains("Queued input"));
     client.state.clear_info();
-    client.observe_control(&AgentControlRecordBody::MessagePromoted {
-        message_id: own.clone(),
-    });
+    client.observe_control(&AgentControlRecordBody::promoted(own.clone()));
     assert!(
         client.state.status.is_empty(),
         "a promotion is announced once"
@@ -48,9 +44,9 @@ async fn steer_feedback_capacity_never_blocks_submission_and_matches_exact_sessi
             .steers
             .track(&other, &MessageId::new(format!("id-{n}")).unwrap());
     }
-    client.observe_control(&AgentControlRecordBody::MessagePromoted {
-        message_id: MessageId::new("id-1").unwrap(),
-    });
+    client.observe_control(&AgentControlRecordBody::promoted(
+        MessageId::new("id-1").unwrap(),
+    ));
     assert!(client.state.status.is_empty());
     client.state.live_turn = Some(TurnId::new("active").unwrap());
     client.state.editor.insert("steering").unwrap();
@@ -64,7 +60,7 @@ async fn steer_feedback_capacity_never_blocks_submission_and_matches_exact_sessi
         .clone();
     assert_eq!(client.steers.0.len(), 1024);
     assert_eq!(client.steers.0.front().unwrap().1.as_str(), "id-1");
-    client.observe_control(&AgentControlRecordBody::MessagePromoted { message_id: own });
+    client.observe_control(&AgentControlRecordBody::promoted(own));
     assert!(client.state.status.contains("Queued input"));
     surface.stop().await;
     assert!(runtime.shutdown().await.is_clean());
@@ -1660,7 +1656,7 @@ async fn stale_question_draft_is_not_dispatched_and_empty_draft_does_not_prefetc
     });
     client.interactions = Some(
         rsi_session_protocol::InteractionRetention::default()
-            .retain(Vec::new(), Vec::new())
+            .retain(Vec::new(), Vec::new(), None)
             .unwrap(),
     );
     client.answer();
@@ -2413,6 +2409,7 @@ async fn closed_review_renders_actions_and_preserves_invalid_draft_before_typed_
                     request: request.clone(),
                     deadline_ms: None,
                 }],
+                None,
             )
             .unwrap(),
     );

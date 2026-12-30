@@ -1227,3 +1227,103 @@ async fn ready_root_page_keeps_one_snapshot_while_wal_writer_commits() {
         [a, b, c]
     );
 }
+
+#[tokio::test]
+async fn through_turn_accepts_only_determinate_settlements_including_after_reopen() {
+    use rsi_agent_session_protocol::{ForkPoint, TurnOutcome::*};
+    use rsi_agent_testkit::{MemoryStore, append_history_fixture};
+    use rsi_media_protocol::{MediaId, MediaRef};
+    let root = private_tempdir();
+    let sqlite = SqliteStore::open(root.path()).unwrap();
+    let memory = MemoryStore::new();
+    let mut cases = Vec::new();
+    for (n, (outcome, expected)) in [
+        (None, false),
+        (Some(Completed), true),
+        (Some(Cancelled), true),
+        (Some(MaxTokens), true),
+        (Some(Blocked), true),
+        (
+            Some(Failed {
+                code: "provider.server".into(),
+                message: "failed".into(),
+            }),
+            true,
+        ),
+        (
+            Some(PartialFailed {
+                code: "image.failure".into(),
+                message: "partial".into(),
+                media: vec![MediaRef {
+                    id: MediaId::new("a".repeat(64)).unwrap(),
+                    mime: "image/png".into(),
+                    bytes: 1,
+                    width: 1,
+                    height: 1,
+                }],
+            }),
+            true,
+        ),
+        (
+            Some(Interrupted {
+                effect: None,
+                reason: "restart".into(),
+            }),
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = SessionId::new(format!("branch-cut-{n}")).unwrap();
+        let first = test_fact(1);
+        let turn = first.body().turn_id().unwrap().clone();
+        let mut facts = vec![Arc::new(first)];
+        if let Some(outcome) = outcome {
+            assert_eq!(outcome.branchable(), expected);
+            facts.push(Arc::new(
+                SessionFact::new(
+                    2,
+                    2,
+                    SessionFactBody::TurnTerminal {
+                        turn_id: turn.clone(),
+                        outcome,
+                        result: None,
+                    },
+                )
+                .unwrap(),
+            ));
+        }
+        for store in [&memory as &dyn SessionStore, &sqlite] {
+            append_history_fixture(
+                store,
+                AppendBatch {
+                    session_id: id.clone(),
+                    expected_seq: 0,
+                    header: Some(test_header(id.as_str())),
+                    facts: facts.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        cases.push((id, ForkPoint::through(&turn), expected));
+    }
+    drop(sqlite);
+    let sqlite = SqliteStore::open(root.path()).unwrap();
+    for (id, point, expected) in cases {
+        for store in [&sqlite as &dyn SessionStore, &memory] {
+            let selected = store
+                .resolve_fork_boundary(&id, &point, ForkTurnSelection::All)
+                .await;
+            if expected {
+                assert!(selected.is_ok(), "{id}: {selected:?}");
+            } else {
+                assert!(
+                    matches!(selected, Err(StoreError::Invalid(_))),
+                    "{id}: {selected:?}"
+                );
+            }
+        }
+    }
+}

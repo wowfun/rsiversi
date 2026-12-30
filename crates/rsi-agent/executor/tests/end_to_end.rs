@@ -1052,8 +1052,23 @@ async fn assert_model_started(store: &MemoryStore, expected: &PreparedCallSnapsh
             .await
             .unwrap();
         if let Some(last) = page.facts.last()
-            && let SessionFactBody::ToolReviewStarted { snapshot, .. } = last.body()
-            && snapshot == expected
+            && let SessionFactBody::ModelAttemptSettled { effect_id, .. } = last.body()
+            && let Some(view) = store
+                .read_domain_states(&session, None, Some("rsi.auto-review"))
+                .await
+                .unwrap()
+                .states
+                .pop()
+            && let Some(attempt) =
+                rsi_agent_session_protocol::auto_review::Head::from_snapshot(&view.snapshot)
+                    .unwrap()
+                    .checkpoint
+                    .in_flight_attempt
+            && attempt.fact_anchor == last.seq()
+            && &attempt.source == effect_id
+            && attempt.reviewer.as_ref().is_some_and(|s| {
+                s.model.deployment() == expected.deployment_id && s.model.model() == expected.model
+            })
         {
             return;
         }

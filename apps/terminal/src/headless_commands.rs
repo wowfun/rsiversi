@@ -6,6 +6,26 @@ use super::{
 use rsi_agent_session_protocol::{DomainRequestId, SessionCommandInvocation};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) async fn select_permission(
+    handle: &dyn SessionHandle,
+    value: serde_json::Value,
+) -> Result<()> {
+    use rsi_agent_session_protocol::CommandArguments;
+    let commands = handle
+        .commands()
+        .await
+        .map_err(session_cli::session_error)?;
+    let arguments = CommandArguments::new(value).map_err(|error| usage(error.to_string()))?;
+    let id = DomainRequestId::new(super::generated_cli_message_id()?.as_str())
+        .map_err(|error| RsiError::Run(error.to_string()))?;
+    let invocation = rsi_client::command_invocation(&commands, "permission", arguments, id)
+        .map_err(session_cli::session_error)?;
+    rsi_client::execute_command_once(handle, invocation)
+        .await
+        .map_err(session_cli::session_error)?;
+    Ok(())
+}
+
 pub(crate) async fn preflight(
     api: &dyn rsi_api_protocol::ApiClient,
     options: &crate::HeadlessTurnOptions,
@@ -33,6 +53,16 @@ pub(crate) async fn preflight(
             Extension::Status(_) => &[Session::CommandStatus],
         };
         operations.extend(selected.iter().map(|operation| operation.spec().key()));
+    }
+    if options.permission.is_some() {
+        operations.extend(
+            [
+                Session::Commands,
+                Session::ExecuteCommand,
+                Session::CommandStatus,
+            ]
+            .map(|operation| operation.spec().key()),
+        );
     }
     if has_task {
         operations.extend(
@@ -109,6 +139,7 @@ mod tests {
             images: Vec::new(),
             model: None,
             sandbox: None,
+            permission: None,
             output: OutputMode::Jsonl,
         };
         preflight(&ListingOnly, &options, Some(&Extension::List), false)

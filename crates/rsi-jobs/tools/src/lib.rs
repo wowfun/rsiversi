@@ -129,6 +129,10 @@ struct JobOutputTool {
 
 #[async_trait]
 impl ToolExecutor for JobOutputTool {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: Value,
@@ -201,6 +205,10 @@ struct JobListTool {
 
 #[async_trait]
 impl ToolExecutor for JobListTool {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: Value,

@@ -788,9 +788,7 @@ async fn promotion_reads_the_projection_once_without_loading_the_acceptance() {
         .inner
         .admitted_control_decodes
         .store(0, Ordering::Relaxed);
-    let promoted = AgentControlRecordBody::MessagePromoted {
-        message_id: message_id.clone(),
-    };
+    let promoted = AgentControlRecordBody::promoted(message_id.clone());
     store
         .commit_agent(append(AgentControlRecord::new(5, 9, promoted).unwrap()))
         .await

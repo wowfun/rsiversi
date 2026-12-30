@@ -520,6 +520,10 @@ impl ScheduleEdit {
 
 #[async_trait]
 impl ToolExecutor for ScheduleTool {
+    fn read_only(&self) -> bool {
+        self.edit.is_none()
+    }
+
     async fn execute(
         &self,
         arguments: serde_json::Value,

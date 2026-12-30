@@ -328,14 +328,7 @@ async fn owner_rules_survive_restart_without_changing_the_default_or_granting_pa
     );
     assert!(policy(&handle).await.get("rules").is_none());
     let receipt = handle.execute_command(command.clone()).await.unwrap();
-    let enable = edit(
-        &handle,
-        SessionPermission::AUTO_REVIEW,
-        "enable-review",
-        json!(true),
-    )
-    .await;
-    handle.execute_command(enable).await.unwrap();
+
     let mut malformed = save;
     malformed["rule"]["scope"]["request_sha256"] = json!("*");
     let invalid = edit(
@@ -362,11 +355,10 @@ async fn owner_rules_survive_restart_without_changing_the_default_or_granting_pa
         Some(receipt)
     );
     let current = policy(&handle).await;
-    assert_eq!(current["auto_review"], true);
     assert_eq!(current["rules"], json!([rule]));
     let other = create_standard_session(&running, &fixture, "remember-other").await;
     let fresh = policy(&other).await;
-    assert!(fresh.get("auto_review").is_none() && fresh.get("rules").is_none());
+    assert!(fresh.get("rules").is_none());
     let forget = edit(
         &handle,
         SessionPermission::REMEMBER,
@@ -376,14 +368,7 @@ async fn owner_rules_survive_restart_without_changing_the_default_or_granting_pa
     .await;
     handle.execute_command(forget).await.unwrap();
     assert!(policy(&handle).await.get("rules").is_none());
-    let disable = edit(
-        &handle,
-        SessionPermission::AUTO_REVIEW,
-        "disable-review",
-        json!(false),
-    )
-    .await;
-    handle.execute_command(disable).await.unwrap();
+
     assert_eq!(policy(&handle).await, fresh);
     drop((handle, other));
     assert!(running.shutdown().await.is_clean());
@@ -420,9 +405,158 @@ async fn interrupted_rule_command_has_the_same_restart_boundary_as_its_receipt()
         .is_some();
     let view = policy(&handle).await;
     assert_eq!(view.get("rules").is_some(), committed);
-    assert!(view.get("auto_review").is_none());
     handle.execute_command(command).await.unwrap();
     assert_eq!(policy(&handle).await["rules"].as_array().unwrap().len(), 1);
     drop(handle);
     assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn auto_selection_requires_owner_setting_and_resident_disable_narrows() {
+    let (endpoint, provider) = provider().await;
+    let fixture = fixture(&endpoint);
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "live-auto").await;
+    handle.prepare_application_commands(None).await.unwrap();
+    assert!(
+        !handle
+            .permission_catalog()
+            .await
+            .unwrap()
+            .modes
+            .iter()
+            .any(SessionPermission::is_auto)
+    );
+    let select = edit(
+        &handle,
+        SessionPermission::COMMAND,
+        "enable-auto",
+        serde_json::json!("auto"),
+    )
+    .await;
+    let refused = handle.execute_command(select.clone()).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("AUTO_PRESET_UNAVAILABLE"),
+        "{refused}"
+    );
+    let settings = running.settings_access().unwrap();
+    let namespace = "rsi.auto-review";
+    let initial = settings.read(namespace).await.unwrap();
+    let enabled = settings
+        .set_fields(
+            namespace,
+            &initial.version(),
+            None,
+            [("enabled".to_owned(), serde_json::Value::Bool(true))]
+                .into_iter()
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let cold = create_standard_session(&running, &fixture, "idle-auto").await;
+    cold.prepare_application_commands(None).await.unwrap();
+    cold.execute_command(
+        edit(
+            &cold,
+            SessionPermission::COMMAND,
+            "cold-auto",
+            serde_json::json!("auto"),
+        )
+        .await,
+    )
+    .await
+    .unwrap();
+    drop(cold);
+    assert!(
+        handle
+            .permission_catalog()
+            .await
+            .unwrap()
+            .modes
+            .iter()
+            .any(SessionPermission::is_auto)
+    );
+    handle.execute_command(select).await.unwrap();
+    assert_eq!(policy(&handle).await["preset"], "auto");
+    run_message_with_text_to_terminal(&handle, "establish-auto", "Reply with one word").await;
+    let mut views = handle.observe_projections().await.unwrap();
+    settings.clear(namespace, &enabled.version()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(snapshot) = views.next().await {
+            let snapshot = snapshot.unwrap();
+            let value = snapshot
+                .snapshot()
+                .entries()
+                .iter()
+                .find(|e| e.producer().as_str() == SessionPermission::VIEW)
+                .unwrap()
+                .view()
+                .unwrap()
+                .value();
+            match value["preset"].as_str().unwrap() {
+                "auto" => continue,
+                "workspace-write" => {
+                    assert_eq!(value["sandbox"], "workspace-write");
+                    return;
+                }
+                other => panic!("unexpected mode after disable {other}"),
+            }
+        }
+        panic!("no projection after disable");
+    })
+    .await
+    .unwrap();
+    drop(views);
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+    let running = fixture.boot().await;
+    let handle = running
+        .session_service()
+        .unwrap()
+        .attach(&SessionId::new("live-auto").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(policy(&handle).await["preset"], "workspace-write");
+    let cold = running
+        .session_service()
+        .unwrap()
+        .attach(&SessionId::new("idle-auto").unwrap())
+        .await
+        .unwrap();
+    let result = cold
+        .submit(SubmitInput {
+            origin: rsi_session_protocol::SubmissionOrigin::User,
+            attribution: None,
+            reasoning_effort: None,
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+            message_id: MessageId::new("cold-disabled").unwrap(),
+            content: vec![SessionInput::Text {
+                text: "no execution".into(),
+            }]
+            .try_into()
+            .unwrap(),
+            model: None,
+            sandbox: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        result.to_string().contains("AUTO_PRESET_UNAVAILABLE"),
+        "{result}"
+    );
+    cold.execute_command(
+        edit(
+            &cold,
+            SessionPermission::COMMAND,
+            "leave-auto",
+            serde_json::json!("workspace-write"),
+        )
+        .await,
+    )
+    .await
+    .unwrap();
+    assert_eq!(policy(&cold).await["preset"], "workspace-write");
+    drop((handle, cold));
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
 }

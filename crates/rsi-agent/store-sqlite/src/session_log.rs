@@ -196,6 +196,8 @@ pub(super) struct IndexedTurn {
     pub accepted_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub interrupted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_control_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -297,6 +299,8 @@ pub(super) struct SessionIndex {
     pub domain_requests: BTreeMap<String, IndexedDomainRequest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generation_selections: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<rsi_agent_session_protocol::auto_review::Badge>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub message_feedback: BTreeMap<u64, Vec<u64>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3046,6 +3050,7 @@ impl FactReadMode {
             | b"model_intent"
             | b"model_started"
             | b"tool_intent"
+            | b"tool_rejected"
             | b"tool_started"
             | b"turn_terminal"
             | b"context_compaction_installed"

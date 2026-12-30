@@ -1726,6 +1726,12 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
         revision: control_seq,
         snapshot_bytes: 10,
     };
+    hot.reviews
+        .push(rsi_agent_session_protocol::auto_review::Badge {
+            fact_anchor: 1,
+            source: rsi_agent_session_protocol::EffectId::new("reviewed").unwrap(),
+            decision: rsi_agent_session_protocol::auto_review::Decision::Allowed,
+        });
     hot.domain_versions.insert("a".into(), vec![version(1)]);
     hot.domain_memberships.push((1, vec!["a".into()]));
     hot.generation_selections.push(2);
@@ -1754,6 +1760,7 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
     spill_test_segment(&db, &id, &mut hot, 0);
     spill_test_segment(&db, &id, &mut hot, 1);
     let full = load_merged_session_index(&db, &id, Arc::new(hot.clone())).unwrap();
+    assert_eq!(full.reviews, hot.reviews);
     for horizon in 0..=10 {
         let expected_a = match horizon {
             0 | 9 => None,
@@ -1975,6 +1982,7 @@ pub(super) fn load_merged_session_index(
     let hot = Arc::unwrap_or_clone(hot);
     merged.segments.extend(hot.segments);
     merged.tail = hot.tail;
+    merged.reviews = hot.reviews;
     merged.turns.extend(hot.turns);
     for (ord, effects) in pending_turn_effects {
         let turn = merged.turns.get_mut(ord as usize).ok_or_else(|| {

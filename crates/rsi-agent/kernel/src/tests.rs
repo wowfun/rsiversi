@@ -100,7 +100,7 @@ async fn session_fixture(name: &str) -> (AgentKernel, SessionHeader, AgentCompos
 fn fresh_session(header: SessionHeader, pin: AgentCompositionPin) -> SessionRuntime {
     let prepared = PreparedFreshSession::new(header, pin).unwrap();
     let controls = lifecycle::initial_controls(&prepared).unwrap();
-    SessionRuntime::fresh(prepared, controls)
+    SessionRuntime::fresh(prepared, controls).unwrap()
 }
 
 fn accepted_fact(seq: u64, turn: &TurnId) -> Arc<SessionFact> {

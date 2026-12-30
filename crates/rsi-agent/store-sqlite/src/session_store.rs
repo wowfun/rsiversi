@@ -409,9 +409,12 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
     };
     let cut = |turn: &session_log::IndexedTurn| match key.point {
         ForkPoint::BeforeTurn { .. } | ForkPoint::BeforeStep { .. } => Ok(turn.accepted_seq - 1),
-        ForkPoint::ThroughTurn { .. } => turn.terminal_seq.ok_or_else(|| {
-            StoreError::Invalid("through-Turn fork requires a completed source".into())
-        }),
+        ForkPoint::ThroughTurn { .. } => turn
+            .terminal_seq
+            .filter(|_| !turn.interrupted)
+            .ok_or_else(|| {
+                StoreError::Invalid("through-Turn fork requires a completed source".into())
+            }),
     };
 
     let index = &state.index;
@@ -1600,6 +1603,7 @@ impl SessionStore for SqliteStore {
         if self.is_blank(session_id)? {
             let before_seq = before_cursor(exclusive_before_seq, 0)?;
             return Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                reviews: Vec::new(),
                 earlier_turns: 0,
                 latest_has_open_turn: (exclusive_before_seq == 0).then_some(false),
                 pending: Vec::new(),
@@ -1659,7 +1663,12 @@ impl SessionStore for SqliteStore {
                 Vec::new()
             };
             transaction.commit().map_err(sql_error)?;
+            let badges = &state.index.reviews;
+            let from =
+                badges.partition_point(|b| b.fact_anchor < first_scanned_seq.unwrap_or(before_seq));
+            let through = badges.partition_point(|b| b.fact_anchor < before_seq);
             Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                reviews: badges[from..through].to_vec(),
                 earlier_turns,
                 latest_has_open_turn: (exclusive_before_seq == 0).then(|| {
                     state

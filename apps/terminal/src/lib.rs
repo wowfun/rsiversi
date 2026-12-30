@@ -64,6 +64,7 @@ pub const HEADLESS_HELP: &str = "Usage: rsi headless TASK|--stdin [OPTIONS]\n\
   --cwd PATH  --resume SESSION | --session-id SESSION\n\
   --message-id MESSAGE  -i/--image PATH  --agent-preset ID\n\
   --deployment ID --model ID  --sandbox read-only|workspace-write|danger-full-access\n\
+  --permission-mode read-only|workspace-write|auto|danger-full-access  --approval-policy ask|never\n\
   --output text|jsonl\n\
   --commands | --command INVOCATION_JSON | --command-status REQUEST_ID\n\
 Session commands may precede TASK; list and status do not submit a message.\n";
@@ -129,6 +130,7 @@ pub(crate) struct HeadlessTurnOptions {
     pub(crate) images: Vec<PathBuf>,
     pub(crate) model: Option<ModelRef>,
     pub(crate) sandbox: Option<SandboxMode>,
+    pub(crate) permission: Option<Value>,
     pub(crate) output: OutputMode,
 }
 
@@ -988,6 +990,12 @@ pub(crate) async fn run_headless_application(
             Ok(content) => content,
             Err(error) => return report_error(&session_cli::session_error(error)),
         };
+        if let Some(permission) = options.permission
+            && let Err(error) =
+                headless_commands::select_permission(handle.as_ref(), permission).await
+        {
+            return report_error(&error);
+        }
         let cancellation = CancellationToken::new();
         let signal = match arm_signal(cancellation.clone(), &work).await {
             Ok(signal) => signal,

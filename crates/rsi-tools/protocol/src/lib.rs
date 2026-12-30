@@ -502,7 +502,7 @@ impl ParkedToolLane {
 }
 
 mod preparation;
-pub use preparation::{ProcessLimits, ToolPreparation, ToolProcess};
+pub use preparation::{ProcessLimits, ToolPlan, ToolPreparation, ToolPreparedEffect, ToolProcess};
 
 /// Execution supplied to one trusted tool body.
 #[derive(Clone, Debug)]
@@ -955,13 +955,18 @@ impl ToolResult {
 /// Trusted process-local tool body.
 #[async_trait]
 pub trait ToolExecutor: fmt::Debug + Send + Sync + 'static {
-    /// Resolves an optional process plan after policy admission, before Approval; never spawns.
-    async fn prepare(
-        &self,
-        _arguments: &Value,
-        _execution: &ToolExecution,
-    ) -> Result<Option<ToolProcess>> {
-        Ok(None)
+    /// True for a native inspector with no externally mutating action.
+    fn read_only(&self) -> bool {
+        false
+    }
+
+    /// Resolves effects and any process after policy admission, before approval, without spawning.
+    async fn prepare(&self, _arguments: &Value, _execution: &ToolExecution) -> Result<ToolPlan> {
+        Ok(if self.read_only() {
+            ToolPlan::read_only()
+        } else {
+            ToolPlan::default()
+        })
     }
     /// Executes one validated bounded argument value.
     async fn execute(&self, arguments: Value, execution: ToolExecution) -> Result<ToolResult>;
@@ -1496,6 +1501,10 @@ pub enum RetainedToolResult {
 /// One Tool call pinned to the registration generation resolved at prepare.
 #[async_trait]
 pub trait PreparedToolCall: fmt::Debug + Send + 'static {
+    /// Classification of this exact execution. Unclassified calls require review.
+    fn prepared_effect(&self) -> &ToolPreparedEffect {
+        &ToolPreparedEffect::RequiresReview
+    }
     /// Requires full access or per-call approval in the owning orchestrator.
     /// Wrappers must preserve the wrapped registration's requirement.
     fn requires_full_access(&self) -> bool;
@@ -1967,6 +1976,8 @@ fn execution_error(error: rsi_process::ProcessError) -> ToolError {
 /// Trusted Session namespace selected by the orchestrator, never a model argument.
 #[derive(Clone, Debug)]
 pub struct ToolExecutionSession {
+    /// The native caller can use a local prepared workspace shortcut.
+    pub classify: bool,
     /// Scope fenced by the Session owner before canonical retirement.
     pub scope: rsi_spill::SpillScope,
 }

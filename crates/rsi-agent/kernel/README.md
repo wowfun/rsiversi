@@ -1032,3 +1032,9 @@ A confirmed new Turn admission wakes local activity observers. A confirmed termi
 The Kernel serializes review publication under Session admission and retains
 the prepared object through the domain append. Only a review snapshot can
 use that lane. Its control carries the observed Turn ID even after settlement.
+
+When Auto is disabled, the Kernel withdraws all resident review authorities
+before issuing conditional permission changes. This includes idle Sessions
+with live observers even after execution residency ends. Unobserved, unloaded
+Sessions require a new selection or reactivation before execution. No background
+scan or list of past Auto Sessions is retained.

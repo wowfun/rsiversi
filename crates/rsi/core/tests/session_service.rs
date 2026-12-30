@@ -37,6 +37,9 @@ use tokio_util::sync::CancellationToken;
 
 const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+#[path = "session_service/auto_review.rs"]
+mod auto_review;
+
 #[path = "session_service/files.rs"]
 mod files;
 #[path = "session_service/milestone.rs"]

@@ -118,6 +118,9 @@ when no acceptance or visible entry fits. Earlier pages only describe
 the scanned history and cannot replace the current activity state.
 The latest conversation page carries pending Human queue slots and the pause
 flag from its Store window. A slot retains its original order across edits.
+Each slot includes its delivery `target` and optional `bound_turn_id`. A
+`MessagePromoted` observation moves a steering slot to the next Turn and
+clears the binding. Snapshots and live projections share the same routing.
 These are pending inputs until the model-visible claim. A metadata-only page
 does not expose a copy of any queued message body. The projected page's
 optional `next_before_seq` is the earliest scanned Fact sequence when earlier
@@ -193,9 +196,12 @@ settlement time. A Tool can overlap another operation.
 For local Turn evidence the page carries the acceptance timestamp and the
 terminal outcome when their Facts fall in the window. A normal completion
 includes its recorded end time. Failure and partial failure include the
-recorded category code. All other outcomes carry just the classification.
-Readers can join adjacent pages and explain failures without retaining
-diagnostic messages, replaying attempts or consulting wall time.
+recorded category code. An owner may also receive a nonempty `diagnostic`
+when the public error policy permits it. Other readers receive no diagnostic.
+Authentication errors and credential-bearing messages never supply details.
+Other outcomes carry just the classification. Retry notices carry the
+terminal model error category. Readers can join adjacent pages without
+replaying attempts or consulting wall time.
 
 A surface can follow durable records, model prefixes, interactions, projections,
 live Goal state, background jobs and Agent terminal openings through one
@@ -234,9 +240,8 @@ service with `SessionIngress::scoped`. Creation and reconciliation use
 outside the creation request and its receipt.
 
 `CreateSession.fork` optionally selects an authorized durable source and an exact
-`ForkPoint`: before an accepted local Turn, or through a completed local Turn.
-Both cuts contain only completed history; a before point excludes the selected
-Turn and does not wait for or interrupt it. Full, Last(n), and None produce an independent unpublished
+`ForkPoint` using the [branch cut rules](../../rsi-agent/session-protocol/README.md#branch-cuts).
+A before point excludes the selected Turn without waiting for or interrupting it. Full, Last(n), and None produce an independent unpublished
 draft in the same execution workspace. Retries bind the complete creation request;
 first input publishes the captured Header and transformed baseline atomically.
 The Session service refuses protected Session sources: read visibility alone
@@ -645,7 +650,7 @@ when it clears previously pending interactions. It follows tree membership even
 while empty. Each nonempty snapshot retains its share of one 64 MiB application
 budget until the last clone drops. Concurrent local readers
 take turns collecting from the brokers. Each reserves room for at most 16 MiB
-of approvals, 256 questions of at most 64 KiB, and JSON framing before collection.
+of approvals, 256 questions of at most 64 KiB, one owner-only response prompt of at most 64 KiB, and JSON framing before collection.
 Standalone and combined approval lists enforce the same count, byte and
 (Session, request) uniqueness checks. After collection the snapshot's exact
 charge combines [immutable approval lengths](../../rsi-approval/protocol/README.md),
@@ -923,3 +928,10 @@ single `terminal-output` subscription. Each received page must match the
 `SessionReads::acquire_file` issues the immutable location- and object-bound
 read grant. Its lease covers access through the last delivered page. Revoking
 the lease cancels the operation, including reads suspended on a remote host.
+
+The owner projects [branch cuts](../../rsi-agent/session-protocol/README.md#branch-cuts)
+and pages review badges by source Fact. A failed Turn carries a safe reason.
+Authentication, credential and private provider diagnostics are redacted on
+the Host before projection. The mode catalog reports Auto only while the
+review service is available. A response fallback settles the whole named
+batch once. It has no save or remember operation.

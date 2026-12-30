@@ -1987,9 +1987,7 @@ pub async fn assert_mechanical_store_contract(
                     controls: vec![AgentControlRecord::new(
                         full_control_seq + 1,
                         101,
-                        AgentControlRecordBody::MessagePromoted {
-                            message_id: MessageId::new("bounded-message-1").unwrap(),
-                        },
+                        AgentControlRecordBody::promoted(MessageId::new("bounded-message-1").unwrap()),
                     )
                     .unwrap()],
                 }],
@@ -2012,9 +2010,7 @@ pub async fn assert_mechanical_store_contract(
                     AgentControlRecord::new(
                         full_control_seq + 1,
                         101,
-                        AgentControlRecordBody::MessagePromoted {
-                            message_id: promoted_message_id.clone(),
-                        },
+                        AgentControlRecordBody::promoted(promoted_message_id.clone()),
                     )
                     .unwrap(),
                 ],
@@ -2189,9 +2185,7 @@ async fn assert_missing_session_atomic_append_is_not_found(store: &dyn SessionSt
                     controls: vec![AgentControlRecord::new(
                         2,
                         1,
-                        AgentControlRecordBody::MessagePromoted {
-                            message_id: MessageId::new("missing-atomic-message").unwrap(),
-                        },
+                        AgentControlRecordBody::promoted(MessageId::new("missing-atomic-message").unwrap()),
                     )
                     .unwrap()],
                 }],

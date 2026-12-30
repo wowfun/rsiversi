@@ -495,6 +495,15 @@ fn handle_operations(
                     .await
             }
         ),
+        add!(PermissionCatalog, |owner, (): ()| async move {
+            owner.permission_catalog().await
+        }),
+        add!(
+            AnswerResponse,
+            |owner, request: rsi_session_protocol::ResponseAnswer| async move {
+                owner.answer_response(request).await
+            }
+        ),
         add!(
             AnswerAndRemember,
             |owner, request: rsi_session_protocol::RememberApproval| async move {

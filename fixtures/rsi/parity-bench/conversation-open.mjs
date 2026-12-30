@@ -5,7 +5,7 @@ import { fixtureReply } from '../web-product/service.mjs';
 import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 
 export async function nativeHistory(page, target, before) {
-  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 15, 'read',
+  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 16, 'read',
     { target, input: { before: before ?? null, limit: 128, include_inherited: false } });
   assert.equal(response.status, 200);
   assert.equal(response.body.target, target);

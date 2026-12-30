@@ -187,9 +187,7 @@ pub async fn assert_inbox_pause_store_contract(store: &dyn SessionStore, header:
                 record(3, AgentControlRecordBody::InboxResumed),
                 record(
                     4,
-                    AgentControlRecordBody::MessagePromoted {
-                        message_id: MessageId::new("absent").unwrap()
-                    }
+                    AgentControlRecordBody::promoted(MessageId::new("absent").unwrap())
                 )
             ]
         )

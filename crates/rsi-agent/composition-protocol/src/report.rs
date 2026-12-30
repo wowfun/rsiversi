@@ -77,7 +77,10 @@ impl PreparedToolCall for PreparedReport {
             self.identity.call_id().to_owned(),
             start,
         )?;
-        let preparation = rsi_tools_protocol::ToolPreparation::new(execution, None)?;
+        let preparation = rsi_tools_protocol::ToolPreparation::new(
+            execution,
+            rsi_tools_protocol::ToolPlan::default(),
+        )?;
         let review = preparation.review()?;
         self.execution = Some(preparation);
         Ok(review)

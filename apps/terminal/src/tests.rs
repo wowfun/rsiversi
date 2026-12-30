@@ -677,6 +677,7 @@ impl SessionHandle for UnknownThenAcceptedHandle {
         let snapshot = rsi_session_protocol::InteractionRetention::default().retain(
             self.pending_approvals().await?,
             self.pending_questions().await?,
+            None,
         )?;
         Ok(Box::pin(futures_util::StreamExt::chain(
             futures_util::stream::once(async move { Ok(snapshot) }),
@@ -1941,4 +1942,46 @@ fn jsonl_projection_announces_the_current_domain_contract_and_rebuild_status() {
         assert_eq!(value["data"]["cursor"]["revision"], 0);
     }
     assert_eq!(pool.retained_bytes(), 0);
+}
+
+#[test]
+fn headless_auto_and_never_select_the_session_before_turn_limits() {
+    let command = parse_headless(&[
+        "task",
+        "--permission-mode",
+        "auto",
+        "--approval-policy",
+        "never",
+        "--sandbox",
+        "read-only",
+    ])
+    .unwrap();
+    let options = command.options("task".into()).unwrap();
+    assert_eq!(
+        options.permission,
+        Some(
+            serde_json::json!({"preset":"auto","sandbox":"danger-full-access","approval":"never"})
+        )
+    );
+    assert_eq!(options.sandbox, Some(SandboxMode::ReadOnly));
+    let resumed = parse_headless(&["task", "--resume", "existing", "--approval-policy", "ask"])
+        .unwrap()
+        .options("task".into())
+        .unwrap();
+    assert_eq!(
+        resumed.permission,
+        Some(serde_json::json!({"approval":"ask"}))
+    );
+    assert!(parse_headless(&["task", "--approval-policy", "always"]).is_err());
+    assert!(parse_headless(&["task", "--permission-mode", "wrong"]).is_err());
+    assert!(
+        parse_headless(&[
+            "task",
+            "--permission-mode",
+            "auto",
+            "--permission-mode",
+            "read-only"
+        ])
+        .is_err()
+    );
 }

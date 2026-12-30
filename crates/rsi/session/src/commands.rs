@@ -267,7 +267,7 @@ impl LocalSessionHandle {
             self.commands
                 .list(
                     self.turns
-                        .prepare_resume(self.session_id())
+                        .prepare_configuration(self.session_id())
                         .await
                         .map_err(map_turn_error)?,
                 )
@@ -340,7 +340,7 @@ impl LocalSessionHandle {
         let request_id = invocation.request_id.clone();
         let session = self
             .turns
-            .prepare_resume(self.session_id())
+            .prepare_configuration(self.session_id())
             .await
             .map_err(map_turn_error)?;
         let receipt = self

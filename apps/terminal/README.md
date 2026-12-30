@@ -705,3 +705,17 @@ Local Host administrators can use `--cas-gc-preview LIMIT`, `--cas-gc JSON`, and
 exact `target` returned by preview. The target includes hash, byte length and
 publication generation; retry the same identity after an uncertain result.
 This is separate from Session purge and offline `rsi agent-store compact`.
+
+## Automatic review
+
+Headless `--permission-mode` selects a built-in Session mode before submission.
+`--approval-policy ask|never` overrides its prompt policy or updates the
+current selection when no mode is supplied. Both use the same owner command
+as the composer, including on resume. Omission preserves the saved selection.
+`--sandbox` remains a Turn-scoped restriction.
+
+`--permission-mode auto --approval-policy never` selects automatic response
+review without interactive fallback. The owner must first enable Auto in
+Settings. An unavailable reviewer cannot silently change the permission
+preset. With Ask, a response fallback offers one decision for the complete
+batch. The choice is discarded when the claim ends.

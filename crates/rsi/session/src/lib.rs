@@ -2892,7 +2892,8 @@ impl SessionHandle for LocalSessionHandle {
                     has_more: false,
                 });
             }
-            self.store
+            let mut page = self
+                .store
                 .read_facts_before(
                     self.session_id(),
                     exclusive_before_seq.unwrap_or(0),
@@ -2900,7 +2901,18 @@ impl SessionHandle for LocalSessionHandle {
                     rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
                 )
                 .await
-                .map_err(map_store_error)
+                .map_err(map_store_error)?;
+            if !self.credential_is_host_owner()? {
+                for fact in &mut page.facts {
+                    if let Some(redacted) = fact
+                        .without_failure_detail()
+                        .map_err(|error| SessionError::Invalid(error.to_string()))?
+                    {
+                        *fact = redacted;
+                    }
+                }
+            }
+            Ok(page)
         })
         .await
     }
@@ -2944,6 +2956,7 @@ impl SessionHandle for LocalSessionHandle {
             };
             if !published {
                 return Ok(Arc::new(rsi_session_protocol::ConversationHistoryPage {
+                    reviews: Vec::new(),
                     earlier_turns: 0,
                     is_root,
                     durable_control_seq: 0,
@@ -2961,6 +2974,7 @@ impl SessionHandle for LocalSessionHandle {
                     entries: Vec::new(),
                 }));
             }
+            let owner = self.credential_is_host_owner()?;
             if exclusive_before_seq.is_none() {
                 let watermarks = self
                     .store
@@ -2978,7 +2992,9 @@ impl SessionHandle for LocalSessionHandle {
                         watermarks.durable_control_seq,
                     )
                 {
-                    return Ok(cached);
+                    return Ok(rsi_session_protocol::ConversationHistoryPage::for_reader(
+                        cached, owner,
+                    ));
                 }
             }
             let window = self
@@ -3000,7 +3016,9 @@ impl SessionHandle for LocalSessionHandle {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(self.session_id().clone(), limit, Arc::clone(&projected));
             }
-            Ok(projected)
+            Ok(rsi_session_protocol::ConversationHistoryPage::for_reader(
+                projected, owner,
+            ))
         })
         .await
     }
@@ -3020,6 +3038,7 @@ impl SessionHandle for LocalSessionHandle {
         use futures_util::StreamExt as _;
         let (read, _admission) = self.begin_stream()?;
         let _draft = self.begin_draft_activity()?;
+        let owner = self.credential_is_host_owner()?;
         let mut publication = self.projection_changes.subscribe();
         if !self.reconcile_fresh_read().await? {
             if cursor.control_seq != 0 || cursor.fact_seq != 0 {
@@ -3040,7 +3059,7 @@ impl SessionHandle for LocalSessionHandle {
                     publication.changed().await.map_err(|_|SessionError::ShuttingDown)?;
                 }
                 let mut source=turns.observe_session(&session,cursor).await.map_err(map_turn_error)?;
-                while let Some(item)=source.next().await {yield item.map_err(map_turn_error)?;}
+                while let Some(item)=source.next().await {yield item.and_then(|event|event.for_reader(owner)).map_err(map_turn_error)?;}
             }));
         }
         let source = self
@@ -3048,7 +3067,13 @@ impl SessionHandle for LocalSessionHandle {
             .observe_session(self.session_id(), cursor)
             .await
             .map_err(map_turn_error)?;
-        Ok(self.guard_stream(read, source.map(|item| item.map_err(map_turn_error))))
+        Ok(self.guard_stream(
+            read,
+            source.map(move |item| {
+                item.and_then(|event| event.for_reader(owner))
+                    .map_err(map_turn_error)
+            }),
+        ))
     }
 
     async fn observe_draft(&self) -> Result<rsi_session_protocol::DraftRevisionStream> {
@@ -3287,7 +3312,11 @@ impl SessionHandle for LocalSessionHandle {
             .await
             .map_err(map_turn_error)?;
         let selected = rsi_session_protocol::ApprovalSessions::new(sessions)?;
-        self.approvals.pending_for_sessions(&selected).await
+        Ok(self
+            .approvals
+            .pending_for_sessions(&selected, None)
+            .await?
+            .0)
     }
 
     async fn answer_approval(
@@ -3300,6 +3329,52 @@ impl SessionHandle for LocalSessionHandle {
         let _activity = self.begin_activity()?;
         self.require_approval_owner(owner).await?;
         self.approvals.answer(owner, approval_id, decision).await
+    }
+
+    async fn answer_response(&self, answer: rsi_session_protocol::ResponseAnswer) -> Result<bool> {
+        self.require_host_owner()?;
+        let _admission = self.admit_mutation()?;
+        let _activity = self.begin_activity()?;
+        self.approvals.answer_response(self.session_id(), answer)
+    }
+
+    async fn permission_catalog(&self) -> Result<rsi_session_protocol::PermissionCatalog> {
+        use rsi_agent_session_protocol::SessionPermission;
+        self.require_host_owner()?;
+        let _admission = self.admit()?;
+        let header = self.header_snapshot().await?;
+        let context = self.plugin_context.as_ref();
+        let enabled = context
+            .and_then(rsi_meta::Context::lookup_local::<rsi_settings_protocol::SettingsContract>)
+            .and_then(|settings| settings.scope("rsi.auto-review").ok())
+            .and_then(|scope| scope.get().ok())
+            .is_some_and(|setting| setting.value["enabled"] == true);
+        let modes = ["read-only", "workspace-write", "auto", "danger-full-access"]
+            .into_iter()
+            .filter(|&name| name != "auto" || enabled)
+            .map(|name| SessionPermission::standard(name).expect("built-in permission"))
+            .filter(|mode| {
+                SessionPermission::bounded_sandbox(&header, mode.sandbox) == mode.sandbox
+            })
+            .collect();
+        let reviewer = if enabled
+            && let Some(support) = context.and_then(
+                rsi_meta::Context::lookup_local::<rsi_agent_turn_protocol::ModelSupportContract>,
+            ) {
+            let primary = self
+                .current_model_read()
+                .await?
+                .0
+                .current_model
+                .selection
+                .model;
+            support
+                .reviewer(&header, primary)
+                .map(|route| route.selection.model)
+        } else {
+            None
+        };
+        Ok(rsi_session_protocol::PermissionCatalog { modes, reviewer })
     }
 
     async fn answer_and_remember(
@@ -3352,6 +3427,7 @@ impl SessionHandle for LocalSessionHandle {
             self.approvals.clone(),
             self.questions.clone(),
             self.interaction_retention.clone(),
+            self.credential_is_host_owner()?,
         )
         .await?;
         Ok(self.guard_stream(read, stream))

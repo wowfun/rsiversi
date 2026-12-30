@@ -1,10 +1,11 @@
-use super::{Arc, PendingApproval, PendingQuestion, Result, SessionError, fmt};
+use super::{Arc, PendingApproval, PendingQuestion, PendingResponse, Result, SessionError, fmt};
 use serde::Serialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Mutex, MutexGuard};
 
 const MAXIMUM_BYTES: usize = 64 * 1024 * 1024;
-const COLLECTION_BYTES: usize = 32 * 1024 * 1024 + 64 * 1024;
+const COLLECTION_BYTES: usize =
+    32 * 1024 * 1024 + 64 * 1024 + rsi_agent_turn_protocol::MAXIMUM_RESPONSE_PROMPT_BYTES;
 /// Maximum live approvals in a Host or Session projection.
 pub const MAXIMUM_PENDING_APPROVALS: usize = 1024;
 /// Aggregate compact request bytes, excluding the deadlines and array framing.
@@ -49,6 +50,8 @@ impl Reservation {
 struct SnapshotData {
     approvals: Vec<PendingApproval>,
     questions: Vec<PendingQuestion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response: Option<PendingResponse>,
 }
 struct RetainedSnapshot {
     data: SnapshotData,
@@ -81,11 +84,16 @@ impl InteractionSnapshot {
         static EMPTY: SnapshotData = SnapshotData {
             approvals: Vec::new(),
             questions: Vec::new(),
+            response: None,
         };
         self.0.as_deref().map_or(&EMPTY, |retained| &retained.data)
     }
 
-    /// Whether both pending lists are empty.
+    /// Owner-only choice for one model response.
+    pub fn response(&self) -> Option<&PendingResponse> {
+        self.data().response.as_ref()
+    }
+    /// Whether there are no pending interactions.
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
     }
@@ -126,10 +134,12 @@ impl InteractionRetention {
         &self,
         approvals: Vec<PendingApproval>,
         questions: Vec<PendingQuestion>,
+        response: Option<PendingResponse>,
     ) -> Result<InteractionSnapshot> {
         SnapshotData {
             approvals,
             questions,
+            response,
         }
         .retain(|bytes| self.reserve(bytes))
     }
@@ -140,7 +150,7 @@ impl SnapshotData {
         self,
         reserve: impl FnOnce(usize) -> Result<Reservation>,
     ) -> Result<InteractionSnapshot> {
-        if self.approvals.is_empty() && self.questions.is_empty() {
+        if self.approvals.is_empty() && self.questions.is_empty() && self.response.is_none() {
             return Ok(InteractionSnapshot::default());
         }
         let reservation = reserve(validate_snapshot(&self)?)?;
@@ -195,6 +205,18 @@ fn validate_snapshot(data: &SnapshotData) -> Result<usize> {
         }
         bytes += request.encoded_len();
     }
+    if let Some(choice) = &data.response {
+        if choice.request.calls.is_empty() || choice.deadline_ms.is_none() {
+            return Err(SessionError::Invalid("invalid response choice".into()));
+        }
+        bytes += br#","response":"#.len()
+            + choice.framing_bytes()
+            + rsi_api_protocol::measure_json(
+                choice.request.as_ref(),
+                rsi_agent_turn_protocol::MAXIMUM_RESPONSE_PROMPT_BYTES,
+            )
+            .map_err(|_| SessionError::Invalid("response choice exceeds its bound".into()))?;
+    }
     Ok(bytes)
 }
 
@@ -216,10 +238,12 @@ impl InteractionCollection<'_> {
         mut self,
         approvals: Vec<PendingApproval>,
         questions: Vec<PendingQuestion>,
+        response: Option<PendingResponse>,
     ) -> Result<InteractionSnapshot> {
         SnapshotData {
             approvals,
             questions,
+            response,
         }
         .retain(|bytes| {
             self.reservation.shrink(bytes);
@@ -288,6 +312,7 @@ mod tests {
             .retain(
                 (0..1024).map(approval).collect(),
                 (0..256).map(|index| question(index, 1)).collect(),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -296,13 +321,14 @@ mod tests {
         );
         let before = pool.retained_bytes();
         assert!(
-            pool.retain((0..1025).map(approval).collect(), Vec::new())
+            pool.retain((0..1025).map(approval).collect(), Vec::new(), None)
                 .is_err()
         );
         assert!(
             pool.retain(
                 Vec::new(),
-                (0..257).map(|index| question(index, 1)).collect()
+                (0..257).map(|index| question(index, 1)).collect(),
+                None
             )
             .is_err()
         );
@@ -319,6 +345,7 @@ mod tests {
                     approvals: (0..a)
                         .map(|i| approval_with_reason(i, "test确认？\n\"".into()))
                         .collect(),
+                    response: None,
                     questions: (0..q).map(|i| question(i, 4)).collect(),
                 };
                 assert_eq!(
@@ -356,6 +383,7 @@ mod tests {
         let data = super::SnapshotData {
             approvals,
             questions,
+            response: None,
         };
         let size = super::validate_snapshot(&data).unwrap();
         assert_eq!(size, serde_json::to_vec(&data).unwrap().len());
@@ -375,7 +403,7 @@ mod tests {
             .reserve_collection()
             .await
             .unwrap()
-            .retain(vec![], vec![])
+            .retain(vec![], vec![], None)
             .unwrap();
         assert_eq!(
             serde_json::to_string(&collected).unwrap(),
@@ -383,9 +411,9 @@ mod tests {
         );
         assert_eq!(pool.retained_bytes(), 0);
         let _full = pool.reserve(MAXIMUM_BYTES).unwrap();
-        assert_eq!(pool.retain(vec![], vec![]).unwrap(), collected);
+        assert_eq!(pool.retain(vec![], vec![], None).unwrap(), collected);
         assert!(matches!(
-            pool.retain(vec![approval(0)], vec![]),
+            pool.retain(vec![approval(0)], vec![], None),
             Err(SessionError::Capacity)
         ));
     }
@@ -400,7 +428,7 @@ mod tests {
         let snapshot = waiting
             .await
             .unwrap()
-            .retain(vec![approval(0)], vec![])
+            .retain(vec![approval(0)], vec![], None)
             .unwrap();
         let charge = pool.retained_bytes();
         let other = pool.reserve(MAXIMUM_BYTES - charge).unwrap();
@@ -420,12 +448,12 @@ mod tests {
         let make = || (0..256).map(|index| question(index, 63_000)).collect();
         let mut retained = Vec::new();
         for _ in 0..4 {
-            retained.push(pool.retain(Vec::new(), make()).unwrap());
+            retained.push(pool.retain(Vec::new(), make(), None).unwrap());
         }
         let bytes = pool.retained_bytes();
         assert!(bytes <= MAXIMUM_BYTES);
         assert!(matches!(
-            pool.retain(Vec::new(), make()),
+            pool.retain(Vec::new(), make(), None),
             Err(SessionError::Capacity)
         ));
         assert_eq!(pool.retained_bytes(), bytes);
@@ -434,11 +462,11 @@ mod tests {
         drop(last);
         assert_eq!(pool.retained_bytes(), bytes);
         assert!(matches!(
-            pool.retain(Vec::new(), make()),
+            pool.retain(Vec::new(), make(), None),
             Err(SessionError::Capacity)
         ));
         drop(clone);
-        let replacement = pool.retain(Vec::new(), make()).unwrap();
+        let replacement = pool.retain(Vec::new(), make(), None).unwrap();
         drop(replacement);
         drop(retained);
         assert_eq!(pool.retained_bytes(), 0);

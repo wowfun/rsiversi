@@ -49,6 +49,8 @@ const HELPER_TERMINATION_GRACE_MS: u64 = 3_000;
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HelperHeader {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<patch_engine::DirectoryIdentity>,
     version: u32,
     evidence_bytes: usize,
 }
@@ -161,9 +163,13 @@ fn execute_helper_input(root: &Path, bytes: &[u8]) -> patch_engine::PatchHelperR
         );
     }
     match std::str::from_utf8(&bytes[end + 1..]) {
-        Ok(patch) => {
-            patch_engine::apply_patch_with_budget(root, patch, header.evidence_bytes, &mut |_| {})
-        }
+        Ok(patch) => patch_engine::apply_patch_with_budget(
+            root,
+            patch,
+            header.evidence_bytes,
+            header.workspace,
+            &mut |_| {},
+        ),
         Err(_) => patch_engine::rejection("invalid_utf8", "patch stdin must be UTF-8"),
     }
 }
@@ -319,8 +325,8 @@ mod linux {
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct ApplyPatchArguments {
-        patch: String,
+    struct ApplyPatchArguments<T = String> {
+        patch: T,
     }
 
     #[derive(Debug)]
@@ -335,22 +341,32 @@ mod linux {
             &self,
             arguments: &Value,
             execution: &ToolExecution,
-        ) -> rsi_tools_protocol::Result<Option<rsi_tools_protocol::ToolProcess>> {
-            let Ok(arguments) = serde_json::from_value::<ApplyPatchArguments>(arguments.clone())
-            else {
-                return Ok(None);
+        ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
+            let Ok(arguments) = ApplyPatchArguments::<&str>::deserialize(arguments) else {
+                return Ok(rsi_tools_protocol::ToolPlan::default());
             };
-            if patch_engine::validate_patch_document(&arguments.patch).is_err() {
-                return Ok(None);
+            if patch_engine::validate_patch_document(arguments.patch).is_err() {
+                return Ok(rsi_tools_protocol::ToolPlan::default());
             }
-            execution
-                .prepare_process(
-                    "apply_patch",
-                    async { Ok((self.helper.clone(), vec![])) },
-                    vec![APPLY_PATCH_HELPER_MARKER.into()],
-                )
-                .await
-                .map(Some)
+            let native = || async { Ok((self.helper.clone(), vec![])) };
+            let args = || vec![APPLY_PATCH_HELPER_MARKER.into()];
+            if execution.classify_workspace_write()
+                && execution
+                    .policy()
+                    .cwd
+                    .starts_with(&execution.policy().workspace)
+                && let Some(plan) =
+                    patch_engine::workspace_plan(arguments.patch, &execution.policy().cwd).await
+                && let Ok(process) = execution
+                    .prepare_workspace_process("apply_patch", native(), args())
+                    .await
+            {
+                return Ok(plan.with_process(process));
+            }
+            let process = execution
+                .prepare_process("apply_patch", native(), args())
+                .await?;
+            Ok(rsi_tools_protocol::ToolPlan::default().with_process(process))
         }
         async fn execute(
             &self,
@@ -376,7 +392,12 @@ mod linux {
                     budget.maximum_bytes()
                 })
                 .min(patch_engine::evidence::MAXIMUM_EVIDENCE_BYTES);
-            let stdin = helper_input(&arguments.patch, evidence_bytes)?;
+            let guard = execution.extension::<patch_engine::WorkspaceGuard>();
+            let stdin = helper_input(
+                &arguments.patch,
+                evidence_bytes,
+                guard.as_ref().map(|g| g.identity),
+            )?;
             let spec = ProcessSpec {
                 capture: None,
                 process: confined,
@@ -445,9 +466,14 @@ mod linux {
         }
     }
 
-    fn helper_input(patch: &str, evidence_bytes: usize) -> rsi_tools_protocol::Result<Vec<u8>> {
+    fn helper_input(
+        patch: &str,
+        evidence_bytes: usize,
+        workspace: Option<patch_engine::DirectoryIdentity>,
+    ) -> rsi_tools_protocol::Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec(&super::HelperHeader {
             version: 2,
+            workspace,
             evidence_bytes,
         })
         .map_err(|error| ToolError::Execution(error.to_string()))?;

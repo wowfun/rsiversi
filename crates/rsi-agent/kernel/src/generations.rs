@@ -606,7 +606,10 @@ fn adoption_states(
             adoption.apply(introduce(initial))?;
         }
         let initial = pending.next_if(|initial| initial.identity().id() == identity.id());
-        if initial.is_none() && identity != &records {
+        if initial.is_none()
+            && identity != &records
+            && identity != &rsi_agent_session_protocol::DomainIdentity::AUTO_REVIEW
+        {
             adoption.removed.push(identity.clone());
             continue;
         }

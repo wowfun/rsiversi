@@ -494,7 +494,7 @@ recovery and scheduling state in five `STRICT` tables.
 - `cas_objects` (`3` cols, `WITHOUT ROWID`): `(generation, sha256, byte_len)`. A digest identifies the current generation. Offline inspection streams this primary tree once in digest order and identifies malformed entries by their one-based position in that scan. SQLite checks `octet_length(sha256)` before returning a key. Inspection never uses a malformed digest as a file name or a paging key.
 - `store_records` (`2` cols, `WITHOUT ROWID`): `(record_key, payload)` storing active cross-Session scheduling and maintenance records under fixed 3-byte kind prefixes (`ot:` open turns, `pm:` pending messages, `an:` agent nodes, `aa:` active activations, `dh:` domain heads, `po:` purge operations, `st:` session tombstones, `fr:` pending file reclamations, `cd:` CAS deletions) with primary or partial expression indexes for uniqueness and ordered cursor seeks without `TEMP B-TREE` sorts. Every `payload` read bounds `octet_length(payload)` in SQL before decoding; purge deletes Session-owned edges, pages and `store_records` rows before deleting the `sessions` row, and cold/offline validation checks that no orphaned `store_records` rows exist.
 
-Schema 79 keeps the catalog at five tables and eighteen columns. The writer
+Schema 80 keeps the catalog at five tables and eighteen columns. The writer
 checks prior schema versions before changing database or payload files.
 The Session index has no independent script lifecycle or completion routing.
 
@@ -1355,7 +1355,7 @@ Opening a compatible database preserves its page size and vacuum mode.
 New catalogs use a rowid table for `sessions`. Its separate `session_id`
 primary index lets SQLite seek a Session without comparing other Sessions'
 inline tails. The internal integer is never a Session identifier or cursor.
-Schema 79 also admits the identical `sessions` declaration with the exact
+Schema 80 also admits the identical `sessions` declaration with the exact
 suffix `,WITHOUT ROWID`. Both layouts use the same queries and data encodings.
 Opening a catalog leaves its layout intact.
 
@@ -1499,3 +1499,9 @@ the selected `RSI_STORE_BENCH_COUNTS`. These observations are not timing gates.
 Domain control reads allow the 1 MiB snapshot aggregate plus 48 KiB for bounded
 removals, revisions and provenance. Named reads fetch only selected canonical
 controls; their metadata cut is obtained in one scalar query at the chosen horizon.
+
+Schema 80 accepts only Session format 57. An incompatible catalog or log
+is refused before mutation. [Review evidence](../session-protocol/README.md#response-reviews)
+uses existing Session control records and CAS reference edges. Its heads and
+segments do not add a table, column or default row. A `ThroughTurn` fork
+requires a [branchable settlement](../session-protocol/README.md#branch-cuts).

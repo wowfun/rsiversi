@@ -531,3 +531,67 @@ async fn write_honors_creation_mask_and_preserves_existing_mode() {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
+
+#[tokio::test]
+async fn workspace_shortcut_binds_every_mutation_to_an_existing_parent_without_early_writes() {
+    use rsi_tools_protocol::{ToolExecutionSession, ToolInvocation, ToolPreparedEffect};
+    let (runtime, tools) = files_runtime().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let parent = root.join("parent");
+    std::fs::create_dir(&parent).unwrap();
+    let mut admission = start(&root, SandboxMode::DangerFullAccess);
+    admission.extensions = admission
+        .extensions
+        .with(Arc::new(ToolExecutionSession {
+            scope: rsi_spill::SpillScope::new("session", "test"),
+            classify: true,
+        }))
+        .unwrap();
+    for (name, path) in [("edit", "../outside"), ("write", "parent/new/file")] {
+        let args = if name == "write" {
+            json!({"file_path":path,"content":"data"})
+        } else {
+            json!({"file_path":path,"old_string":"a","new_string":"b"})
+        };
+        let call = ToolCall {
+            id: name.into(),
+            name: name.into(),
+            arguments: args,
+        };
+        let mut prepared = tools
+            .prepare(ToolInvocation::new(name, call).unwrap())
+            .unwrap();
+        prepared.prepare_execution(admission.clone()).await.unwrap();
+        if name == "edit" {
+            assert_eq!(
+                prepared.prepared_effect(),
+                &ToolPreparedEffect::RequiresReview
+            );
+            continue;
+        }
+        assert_eq!(
+            prepared.prepared_effect(),
+            &ToolPreparedEffect::LocalWorkspaceMutation {
+                targets: vec![root.join(path)]
+            }
+        );
+        assert!(!parent.join("new").exists());
+        #[cfg(unix)]
+        {
+            std::fs::rename(&parent, root.join("original")).unwrap();
+            std::fs::create_dir(&parent).unwrap();
+        }
+        let result = prepared.start(admission.clone()).await.unwrap();
+        assert!(!result.is_error, "{result:?}");
+        #[cfg(unix)]
+        {
+            assert!(!parent.join("new").exists());
+            assert_eq!(
+                std::fs::read(root.join("original/new/file")).unwrap(),
+                b"data"
+            );
+        }
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}

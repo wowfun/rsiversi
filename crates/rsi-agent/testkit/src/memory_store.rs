@@ -1103,6 +1103,31 @@ impl SessionStore for MemoryStore {
                     Some((rsi_agent_store_protocol::StoreFactTurnRole::Acceptance,id)) if Some(id) != turn))
             .count() as u64;
         Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+            reviews: session
+                .controls
+                .iter()
+                .filter_map(|entry| {
+                    let AgentControlRecordBody::DomainStateCommitted { commit } = entry.body()
+                    else {
+                        return None;
+                    };
+                    if !matches!(
+                        commit.source(),
+                        rsi_agent_session_protocol::DomainMutationSource::AutoReview { .. }
+                    ) {
+                        return None;
+                    }
+                    let badge = rsi_agent_session_protocol::auto_review::Head::from_snapshot(
+                        commit.updates()[0].snapshot(),
+                    )
+                    .ok()?
+                    .outcome?
+                    .badge;
+                    (first.is_some_and(|f| f.seq() <= badge.fact_anchor)
+                        && badge.fact_anchor < page.before_seq)
+                        .then_some(badge)
+                })
+                .collect(),
             earlier_turns,
             latest_has_open_turn: latest.then(|| session.has_open_turn()),
             pending: if latest {
@@ -1314,6 +1339,10 @@ impl SessionStore for MemoryStore {
             | rsi_agent_session_protocol::ForkPoint::BeforeStep { .. } => invoking.accepted_fact,
             rsi_agent_session_protocol::ForkPoint::ThroughTurn { .. } => invoking
                 .terminal_fact
+                .filter(|seq| {
+                    matches!(session.facts[usize::try_from(*seq - 1).unwrap()].body(),
+                    SessionFactBody::TurnTerminal { outcome, .. } if outcome.branchable())
+                })
                 .and_then(|seq| seq.checked_add(1))
                 .ok_or_else(|| {
                     StoreError::Invalid(
@@ -2818,7 +2847,7 @@ fn apply_message_update(
                 claimed_fact_seq: *claimed_fact_seq,
             };
         }
-        AgentControlRecordBody::MessagePromoted { message_id } => {
+        AgentControlRecordBody::MessagePromoted { message_id, .. } => {
             let entry = state
                 .sessions
                 .get_mut(session_id)
@@ -2931,7 +2960,7 @@ fn apply_ready_update(state: &mut MemoryState, id: &SessionId, record: &AgentCon
             wake_required: true,
             ..
         } => &message.message_id,
-        MessagePromoted { message_id } => message_id,
+        MessagePromoted { message_id, .. } => message_id,
         MessageSuccessor {
             predecessor_id: message_id,
             ..

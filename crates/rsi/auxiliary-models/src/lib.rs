@@ -85,17 +85,19 @@ impl Models {
 }
 
 impl ModelSupport for Models {
-    fn reviewer(&self, header: &SessionHeader, primary: ModelRef) -> Option<ModelSelection> {
+    fn reviewer(
+        &self,
+        header: &SessionHeader,
+        primary: ModelRef,
+    ) -> Option<rsi_agent_turn_protocol::ReviewerRoute> {
         let preferences = self.preferences()?;
-        if preferences.reviews_with_primary() {
-            return Some(ModelSelection {
-                model: primary,
-                reasoning_effort: None,
-            });
-        }
         let route = preferences.route(Task::AutoReview, &primary, header.protection().is_some())?;
         let description = self.language.describe(route.model).ok()?;
-        route.select(description.profile().reasoning_efforts())
+        let profile = description.profile();
+        Some(rsi_agent_turn_protocol::ReviewerRoute {
+            selection: route.select(profile.reasoning_efforts())?,
+            calibration: profile.review_calibration(),
+        })
     }
 
     fn first_prompt(

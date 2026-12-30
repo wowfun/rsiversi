@@ -8,9 +8,12 @@ affects future Sessions across clients. With no configured permission preset,
 a Session uses its existing sandbox configuration and can ask for approval.
 
 The native composer accepts the standard preset names `read-only`,
-`workspace-write` and `danger-full-access` through `/permission`. The
+`workspace-write`, `auto` and `danger-full-access` through `/permission`. The
 Workbench passes the resolved name and knob values from the installed preset
-catalog through the same owner command.
+catalog through the same owner command. A request containing only `approval`
+changes the prompt policy on the current selection without changing its
+filesystem boundary. The selection command checks Auto readiness in drafts
+as well as published Sessions.
 
 The Full access preset selects `danger-full-access` and `never`.
 When a Tool would require approval, `never` returns a denial before an answerer
@@ -32,8 +35,11 @@ that ceiling.
 
 ## Decisions for prepared calls
 
-Version 2 of the same reset-on-fork domain keeps the optional selected
-permission, an optional automatic review switch and exact remembered rules.
+Version 3 of the reset-on-fork domain keeps the optional selection and
+exact remembered rules. `auto` selects automatic response review with a full
+sandbox ceiling subject to any narrower inherited or Turn boundary. A child
+inherits that selection with its own ceiling and Never, without remembered
+rules. Never still runs the reviewer. It suppresses all human prompting.
 Empty state needs no durable update. The owner-only `rsi.permission.remember`
 command adds, replaces or forgets one rule. A rule selects a Tool name, its
 canonical arguments digest, execution location and working directory, target
@@ -48,8 +54,8 @@ sandbox. One-time answers always settle independently. Saving a rule has its
 own command identity, revision check and durable receipt. An unknown outcome
 is reconciled against durable state. A failed command cannot change execution.
 
-`rsi.permission.auto-review` enables or disables review for this Session
-alone. It never enters a default preset, a fork, or an Agent's delegated
-authority. For an unmatched approval the [Executor](../executor/README.md)
-consults the selected model without tools. Missing, invalid, interrupted or
-late decisions deny the call. No automated decision increases a sandbox ceiling.
+The [Auto reviewer](../auto-review/README.md) must be available to enter
+or resume Auto. Withdrawing it interrupts pending decisions. A conditional
+selection narrows a live Auto Session to workspace write, respecting child
+ceilings. A conflicting update prevents further Auto starts. Manual terminals
+have no effect on Agent authority.

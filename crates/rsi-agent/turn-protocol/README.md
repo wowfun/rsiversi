@@ -1,13 +1,21 @@
 # rsi-agent-turn-protocol
 
-Tool approval resolution is claim-bound. The Kernel returns the
-[Session's current policy](../permission/README.md) and, for automatic
-review, the exact language route of the producing Step or parent program.
-An unavailable route cannot be replaced by the Host default.
-An optional Host model policy may select the automatic reviewer from that
-primary route and the immutable Session protection scope. It also receives
+Tool approval resolution is claim-bound. The Kernel supplies the
+[Session policy](../permission/README.md). A Host `ModelSupport` implementation
+resolves a `ReviewerRoute` from the producing language selection and Session
+protection, pairing the exact selection with provider calibration. An absent
+route cannot silently switch to a Host default. The policy also receives
 the first accepted human text and selected route of an unseeded root, without
-claim authority. The policy must return immediately and may decline the input.
+claim authority. It must return immediately and may decline the input.
+
+`ResponseFallbackContract` is a single-use human choice for one complete
+response on reviewer failure. Its lifetime is bound to the live claim and
+source model effect. No answer is remembered. A denial, withdrawal or Never
+policy precludes asking. Missing, oversized or unanswered requests cannot
+grant a start. Ordinary Tool approvals use their own single-action protocol.
+
+Resume checks the effective preset of the selected composition pin against
+its creation Header, including any alias resolved during selection.
 
 Regional compaction binds the plugin's selection to the observed native Fact
 cut and open Turn. Only the driver retaining that Turn's live claim may
@@ -738,6 +746,7 @@ The manual list holds up to 64 distinct routes. Overlap with an automatically
 included route yields one entry. Disabling selection retains saved choices.
 The protection boundary also applies to role and implicit routes.
 
-Resume preparation compares the effective preset from the selected composition
-pin, including a catalog alias resolved during selection. A live user preset
-takes precedence for fresh selections. An existing pin keeps its identity.
+If Auto is disabled, executable resume of a cold Auto Session fails with
+`AUTO_PRESET_UNAVAILABLE`. Configuration preparation remains available for
+the owner to select another mode. A configuration pin alone cannot load an
+executable Session. Turn admission checks the live selection again.

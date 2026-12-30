@@ -1,6 +1,6 @@
 # rsi-session-api
 
-Version 88 requires a matching Web interface. Programs are foreground Tool calls.
+Version 89 requires a matching Web interface. Programs are foreground Tool calls.
 History and normal Tool settlement carry their results.
 
 Credential-scoped `chat-import-limits` v1 takes null and returns the
@@ -20,7 +20,7 @@ The credential-scoped `workspace-shells` v1 Data read accepts a registered
 Workspace ID and returns the [manual shell choices](../session-protocol/README.md#live-session-terminals)
 for a new Session there. Session-targeted clients cannot address this read.
 
-`surface-observe` v10 follows one attached conversation. The request
+`surface-observe` v11 follows one attached conversation. The request
 has one input key. `records` takes a SurfaceView (source mask and cursor)
 and returns complete observations. `chat` takes an ObservationCursor
 and follows History, Model and Interactions. Chat may receive a history
@@ -95,7 +95,7 @@ The interface carries the current Session format, typed Spill references,
 creation parameters and `rename` alongside scope operations, and
 request tool inspection through the attached Session evidence operation.
 `purge` v2 and `purge-status` v2 report independent Store, Navigation and Spill
-cleanup outcomes. `observe` v10 controls carry the committing append's Fact
+cleanup outcomes. `observe` v11 controls carry the committing append's Fact
 cursor, preserving historical generation-to-intent correlation.
 `projections` v4 exposes transient rebuild activity and the
 [published preset selection window](../../rsi-agent/session-protocol/README.md#derived-extension-snapshots)
@@ -145,7 +145,7 @@ selected identities and uniqueness, without mirroring a per-target server count.
 `session/model-observe` v6 carries incremental packed UTF-8 JSON `ModelLiveRecord`
 entries inline in `ModelLivePage.records` with no binary attachment, so `rsi-mux-v2`
 delivers live model deltas as pure WebSocket Text frames.
-`session/surface-observe` v9 uses the same pure-JSON model update payload.
+`session/surface-observe` v11 uses the same pure-JSON model update payload.
 Both operations support [split structural events](../../rsi-agent/session-protocol/README.md)
 so a provider replay extension can use the full language protocol bound.
 A status-only page has an empty `records` array. A connection starts at event offset
@@ -188,15 +188,14 @@ labels and 1,024-byte JSON previews. The raw JSON window includes at most
 
 The durable format follows the [Agent Session protocol](../../rsi-agent/session-protocol/README.md).
 API operations negotiate their own versions:
-create v12; recent v11; inspect, draft-snapshot, select-preset and observe v10;
-attach v9. Draft responses include the exact held command-input
+Create uses v12. Recent and observe use v11. Inspect, draft-snapshot and select-preset use v10. Attach uses v9. Draft responses include the exact held command-input
 batch, bounded by 256 KiB in addition to the Header and envelope. Clients validate
 the batch's Command provenance, first-Step delivery, identity and ordering.
 read-summary v1. Create admits an optional fork selection before an accepted Turn
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
-`history` v11 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v15 accepts a
+`history` v12 accepts a Session ID and optional cursor and returns the
+authoritative raw `SessionFact` page. `conversation-history` v16 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with Turn, Fact sequence, assembled visible text, optional ordered [file
@@ -210,7 +209,7 @@ page. Follow `next_before_seq` to request the preceding page, even when
 this page has no visible entries. Omission ends local pagination. A manual
 compaction row omits `turn_id`. Context notices identify the type of input that
 was added. Read the source of a notice by requesting its exact fact with
-`history` v11.
+`history` v12.
 
 `turn-outline` v1 takes a one-based local Turn number through the attached
 handle. It returns the requested number, starting Fact sequence and bounded
@@ -266,8 +265,8 @@ Submit v8, message-status v4 and cancel v5 address the Session by ID.
 They use the caller's scoped Session service and echo that ID. Read-message is v7;
 discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
-application attribution under the Session protocol contract. Interactions v3, questions v3, approvals v2
-and surface-observe v10 return each live item as `{request, deadline_ms}`.
+application attribution under the Session protocol contract. Interactions v4, questions v3, approvals v2
+and surface-observe v11 return each live item as `{request, deadline_ms}`.
 The timestamp is null while held. Answer-question v2 still carries the exact
 closed-review binding. `session/hold-interaction/1/mutation` accepts a
 question ID or an approval ID and owning Session. Its boolean reply says
@@ -548,3 +547,9 @@ A changed-file observation is a `domain_state_committed` control with
 `commit.source.type = workspace_changes_recorded`. Its Turn ID gives the
 authorized [Review API](../workspace-review-api/README.md) lookup key.
 The control never contains the diff body.
+
+The [Session projection](../session-protocol/README.md) includes pending
+delivery targets and promotions, review summaries and sanitized failures.
+`permission/catalog/1` reports available modes and the review model for the attached Session. `answer-response/1` accepts only the matching claim, source effect and decision. Both require the Host owner. The one-time response
+fallback is visible and answerable only within the live owner interaction.
+It is separate from Tool approval and cannot write an approval rule.

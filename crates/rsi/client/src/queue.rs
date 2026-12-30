@@ -164,7 +164,7 @@ impl QueueProjection {
                     .retain(|_, entry| &entry.route.message_id != message_id);
                 changed = before != self.entries.len();
             }
-            Body::MessagePromoted { message_id } => {
+            Body::MessagePromoted { message_id, .. } => {
                 if let Some(entry) = self
                     .entries
                     .values_mut()

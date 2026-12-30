@@ -614,3 +614,7 @@ the typed references after selecting text. It does not infer protected cache
 identities from arbitrary Tool text. The checkpoint carries this metadata; older
 checkpoints rebuild from canonical Facts. Semantic compaction preserves the
 original Fact coordinates for source retrieval.
+
+Auto review consumes source-attributed blocks before ordinary message merging.
+It uses a separate [instruction summary](../auto-review/README.md). Neither
+a conversation summary nor a model-visible Reference can authorize an action.

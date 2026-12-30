@@ -92,23 +92,17 @@ independently of that process's execution evidence. Other modes require native
 per-call approval before any Tool body starts; this combines with ordinary
 policy requirements into one review and never grants a persistent permission.
 
-When a prepared Tool needs approval, the [Session policy](../permission/README.md)
-can deny, match an exact remembered scope, request human approval or require
-automatic review. The last option makes an isolated, tool-free request on
-the Host-selected reviewer route (by default the producing Step's language
-route) with the proposed action as untrusted
-data. Only an explicit low-risk allow in a complete response within 30
-seconds permits the prepared call. All other outcomes deny it. Tool policy
-and the Turn's actual sandbox ceiling apply before any automated permit.
-Before starting the reviewer, the Executor flushes the atomic intent and
-start (`ToolReviewStarted`) for that prepared call and exact Tool identity.
-The ordinary approval evidence identifies the resolver. No reviewer prompt,
-reasoning or output becomes a conversation message or a reusable decision.
+The [Session policy](../permission/README.md) can deny an approval
+requirement, match an exact remembered scope or request a human decision.
+The [Host model policy](../turn-protocol/README.md) receives the first
+admitted human input for asynchronous titling. A missing title is harmless.
 
-The [Host model policy](../turn-protocol/README.md) receives the first admitted
-human input for asynchronous titling. A failed or absent title never affects
-the Turn. Automatic review keeps its existing durability and denial rules
-when the policy selects a different reviewer.
+After steering has settled, an Auto response prepares every proposed Tool
+before any sibling can start. The [response gate](../auto-review/README.md)
+binds the verdict to that preparation. A batch denial rejects every proposal
+in source order. Approval requirements, policy denials and execution ceilings
+still apply. Cancellation or withdrawal before a start revokes that decision.
+A reviewed coordinator retains the native checks for its nested operations.
 
 A policy denial or declined approval settles only that Tool call. Executor
 stages its exact `ToolRejected` Fact without Tool intent, start or body, then

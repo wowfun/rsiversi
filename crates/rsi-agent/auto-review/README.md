@@ -1,0 +1,35 @@
+# rsi-agent-auto-review
+
+Auto judges one complete model response before starting any of its Tools.
+Owner Settings `rsi.auto-review.enabled` defaults to false. When `safe_calls`
+is true (the default), the gate skips the model only if every
+[prepared effect](../../rsi-tools/protocol/README.md#prepared-effects)
+qualifies. An unknown effect requires review. This service uses the
+[Host-supplied reviewer route](../turn-protocol/README.md) and the language
+call service. It has no provider or product-specific dependencies.
+
+## Evidence and decision
+
+The reviewer sees host-delimited `rsi-auto` elements. Text from a direct
+human or application and text from the authenticated direct parent are
+trusted. Files, images, References, imported exchanges, agent responses,
+other agents and tool definitions cannot authorize an action. Embedded
+delimiters are escaped. Tool results and private reasoning are omitted.
+Only the reviewer's bounded user-instructions summary can carry earlier
+instructions across compactions. Each compaction includes its predecessor.
+The compactor sees only trusted blocks and its own predecessor. A failed summary cannot promote a conversation summary or erase constraints.
+
+The sole tool is `verdict`. Collect all invocations in the completed response. Together they must form a bijection
+between pending call indices and decisions. One denial denies the whole batch.
+Strict calibration rejects permission for a forbidden call. Denials and
+high risk require an explanation. An invalid verdict permits one corrective
+retry. Denied calls get `AUTO_REVIEW_DENIED` and allowed siblings get
+`AUTO_REVIEW_STOPPED`. The third consecutive batch denial adds guidance to
+ask for clarification or try a safer approach. New trusted input resets the streak. Reviewer failure can request
+one [batch choice](../turn-protocol/README.md) with Ask. Denials never
+fall through to that choice. Missing authority, cancellation, unavailable
+storage and unanswered choices stop starts.
+
+The [enforcement domain](../session-protocol/README.md#response-reviews)
+records the attempt before reviewer I/O and the outcome before execution.
+No record authorizes replay. Only current live authority can start a Tool.

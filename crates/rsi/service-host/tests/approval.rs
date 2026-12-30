@@ -95,7 +95,11 @@ async fn wait_pending(
     let selected = selection("session-1");
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
-            let pending = broker.pending_for_sessions(&selected).await.unwrap();
+            let pending = broker
+                .pending_for_sessions(&selected, None)
+                .await
+                .unwrap()
+                .0;
             if pending.len() == count {
                 return pending;
             }
@@ -121,9 +125,10 @@ async fn pending_is_session_scoped_and_first_valid_client_answer_wins() {
     );
     assert!(
         broker
-            .pending_for_sessions(&selection("session-2"))
+            .pending_for_sessions(&selection("session-2"), None)
             .await
             .unwrap()
+            .0
             .is_empty()
     );
     assert!(
@@ -239,7 +244,7 @@ async fn cancellation_and_host_stop_remove_live_requests_without_a_default_answe
     assert!(stopped.await.unwrap().is_err());
     assert!(
         broker
-            .pending_for_sessions(&selection("session-1"))
+            .pending_for_sessions(&selection("session-1"), None)
             .await
             .is_err()
     );
@@ -326,4 +331,94 @@ async fn take_time_and_first_answer_share_the_deadline_even_before_timer_poll() 
         ApprovalDecision::AllowOnce
     );
     assert!(!broker.hold(&owner, "held").await.unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn response_choice_requires_owner_and_exact_live_attempt_without_replay_or_hold() {
+    use futures_util::StreamExt as _;
+    use rsi_agent_session_protocol::{EffectId, TurnId};
+    use rsi_agent_turn_protocol::{FallbackCall, ResponseFallback, ResponseFallbackPrompt};
+    use rsi_session_protocol::{InteractionRetention, ResponseAnswer};
+    let owner = SessionId::new("session-1").unwrap();
+    let selected = selection(owner.as_str());
+    let broker = ApprovalBroker::new();
+    let mut changes = broker.watch_pending(&selected).unwrap();
+    let prompt = ResponseFallbackPrompt {
+        claim_id: 5,
+        session_id: owner.clone(),
+        turn_id: TurnId::new("turn").unwrap(),
+        source_model_effect_id: EffectId::new("response").unwrap(),
+        calls: vec![FallbackCall {
+            name: "write".into(),
+            arguments: serde_json::json!({"path":"one"}),
+        }],
+    };
+    let answer = ResponseAnswer {
+        claim_id: prompt.claim_id,
+        source_model_effect_id: prompt.source_model_effect_id.clone(),
+        allow: true,
+    };
+    let mut choice = broker.request(prompt.clone());
+    assert!(futures_util::poll!(&mut choice).is_pending());
+    assert!(changes.next().await.is_some());
+    let observer = broker.pending_for_sessions(&selected, None).await.unwrap();
+    assert!(observer.0.is_empty() && observer.1.is_none());
+    let (ordinary, pending) = broker
+        .pending_for_sessions(&selected, Some(&owner))
+        .await
+        .unwrap();
+    let retention = InteractionRetention::default();
+    let snapshot = retention.retain(ordinary, vec![], pending).unwrap();
+    assert_eq!(*snapshot.response().unwrap().request, prompt);
+    assert_eq!(
+        retention.retained_bytes(),
+        serde_json::to_vec(&snapshot).unwrap().len()
+    );
+    assert!(
+        !broker
+            .answer_response(
+                &owner,
+                ResponseAnswer {
+                    claim_id: 4,
+                    ..answer.clone()
+                }
+            )
+            .unwrap()
+    );
+    assert!(
+        !broker
+            .answer_response(
+                &owner,
+                ResponseAnswer {
+                    source_model_effect_id: EffectId::new("other").unwrap(),
+                    ..answer.clone()
+                }
+            )
+            .unwrap()
+    );
+    assert!(
+        !broker
+            .answer_response(&SessionId::new("other").unwrap(), answer.clone())
+            .unwrap()
+    );
+    assert!(broker.answer_response(&owner, answer.clone()).unwrap());
+    assert_eq!(choice.await, Some(true));
+    assert!(!broker.answer_response(&owner, answer.clone()).unwrap());
+    assert!(changes.next().await.is_some());
+    let mut cancelled = broker.request(prompt.clone());
+    assert!(futures_util::poll!(&mut cancelled).is_pending());
+    drop(cancelled);
+    assert!(
+        broker
+            .pending_for_sessions(&selected, Some(&owner))
+            .await
+            .unwrap()
+            .1
+            .is_none()
+    );
+    let mut timeout = broker.request(prompt);
+    assert!(futures_util::poll!(&mut timeout).is_pending());
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    assert!(!broker.answer_response(&owner, answer).unwrap());
+    assert_eq!(timeout.await, None);
 }

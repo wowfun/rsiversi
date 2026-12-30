@@ -46,6 +46,16 @@ impl SessionWatchHub {
         }
     }
 
+    pub(super) fn observed_sessions(&self) -> BTreeSet<SessionId> {
+        self.channels()
+            .keys()
+            .filter_map(|key| match key {
+                WatchKey::Session(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn session(&self, id: &SessionId) -> SessionWatch {
         self.subscribe(WatchKey::Session(id.clone()))
     }

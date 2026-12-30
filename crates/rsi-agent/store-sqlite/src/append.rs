@@ -581,7 +581,7 @@ impl ControlIndexer<'_, '_, '_> {
                 *delivery,
                 bound_turn_id.as_ref(),
             ),
-            AgentControlRecordBody::MessagePromoted { message_id } => {
+            AgentControlRecordBody::MessagePromoted { message_id, .. } => {
                 self.insert_message_promoted(message_id)
             }
             AgentControlRecordBody::MessageClaimed {
@@ -1345,6 +1345,7 @@ fn index_fact(
                 turn_id: turn_id.to_string(),
                 accepted_seq: fact.seq(),
                 terminal_seq: None,
+                interrupted: false,
                 terminal_control_seq: None,
                 model_effects: BTreeMap::new(),
                 has_spilled_effects: false,
@@ -1374,6 +1375,7 @@ fn index_fact(
                     return Err(StoreError::Corrupt(role.rejected_message().into()));
                 }
                 turn.terminal_seq = Some(fact.seq());
+                turn.interrupted = matches!(fact.body(), rsi_agent_session_protocol::SessionFactBody::TurnTerminal {outcome, ..} if !outcome.branchable());
             } else if let Some(attempt) = attempt {
                 let bit = session_log::model_effect_bit(attempt.stage);
                 let effect_id = attempt.effect.as_str();

@@ -1,0 +1,385 @@
+{
+  "payload": {
+    "version": 1,
+    "schema": {
+      "root": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": [
+          {
+            "$ref": "#/definitions/0"
+          },
+          {
+            "$ref": "#/definitions/11"
+          }
+        ]
+      },
+      "definitions": [
+        {
+          "type": "object",
+          "properties": {
+            "checkpoint": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/1"
+                }
+              ]
+            },
+            "segments": {
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "records": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "fact_anchor": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/8"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "checkpoint",
+            "segments",
+            "bytes",
+            "records",
+            "fact_anchor"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "denials": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "instructions": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/2"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "in_flight_attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/3"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "denials"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "through": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "through",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fact_anchor": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "source": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/4"
+                }
+              ]
+            },
+            "reviewer": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/5"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "fact_anchor",
+            "source"
+          ]
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "model": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/6"
+                }
+              ]
+            },
+            "reasoning_effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/7"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "model",
+            "reasoning_effort"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "deployment": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "deployment",
+            "model"
+          ]
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "badge": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/9"
+                }
+              ]
+            },
+            "sha256": {
+              "type": "string"
+            },
+            "byte_len": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "calls": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "badge",
+            "sha256",
+            "byte_len",
+            "calls"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fact_anchor": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "source": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/4"
+                }
+              ]
+            },
+            "decision": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/10"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "fact_anchor",
+            "source",
+            "decision"
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "exempt"
+            },
+            {
+              "type": "string",
+              "const": "allowed"
+            },
+            {
+              "type": "string",
+              "const": "denied"
+            },
+            {
+              "type": "string",
+              "const": "user_allowed"
+            },
+            {
+              "type": "string",
+              "const": "user_rejected"
+            },
+            {
+              "type": "string",
+              "const": "failed"
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "$ref": "#/definitions/4"
+            },
+            "decision": {
+              "$ref": "#/definitions/10"
+            },
+            "verdicts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/12"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "decision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "risk": {
+              "$ref": "#/definitions/13"
+            },
+            "userApproval": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/14"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outcome": {
+              "$ref": "#/definitions/15"
+            },
+            "rationale": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "index",
+            "risk",
+            "outcome"
+          ]
+        },
+        {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "type": "string",
+          "enum": [
+            "direct",
+            "indirect",
+            "forbidden",
+            "none"
+          ]
+        },
+        {
+          "type": "string",
+          "enum": [
+            "allow",
+            "deny"
+          ]
+        }
+      ]
+    },
+    "samples": [
+      "[{\"checkpoint\":{\"denials\":1},\"segments\":1,\"bytes\":146,\"records\":2,\"fact_anchor\":4,\"outcome\":{\"badge\":{\"fact_anchor\":4,\"source\":\"model\",\"decision\":\"denied\"},\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"byte_len\":146,\"calls\":1}},{\"source\":\"model\",\"decision\":\"denied\",\"verdicts\":[{\"index\":1,\"risk\":\"medium\",\"userApproval\":\"none\",\"outcome\":\"deny\",\"rationale\":\"outside scope\"}]}]"
+    ]
+  },
+  "sha256": "c2be94cf28e821f56d2bee2c7ebde8fb1c5ec3464c96a6ee158b9aea84a79f82"
+}

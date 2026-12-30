@@ -17,23 +17,70 @@ use preflight::preflight;
 
 pub(super) fn review_paths(patch: &str) -> Option<Vec<String>> {
     validate_patch_text(patch).ok()?;
+    Some(targets(patch, true)?.into_iter().map(|p| p.text).collect())
+}
+
+fn targets(patch: &str, include_deletes: bool) -> Option<Vec<SafePath>> {
     let mut paths = Vec::new();
     for op in parse_patch(patch).ok()? {
         match op {
+            ParsedOperation::Delete { .. } if !include_deletes => return None,
             ParsedOperation::Add { path, .. } | ParsedOperation::Delete { path } => {
-                paths.push(path.text);
+                paths.push(path)
             }
             ParsedOperation::Update {
                 path, move_path, ..
             } => {
-                paths.push(path.text);
-                if let Some(destination) = move_path {
-                    paths.push(destination.text);
-                }
+                paths.push(path);
+                paths.extend(move_path);
             }
         }
     }
     Some(paths)
+}
+
+/// Keep the directory open until the helper settles so a replaced root cannot
+/// acquire its original device/inode pair.
+pub(super) struct WorkspaceGuard {
+    _root: Root,
+    pub(super) identity: DirectoryIdentity,
+}
+
+pub(super) async fn workspace_plan(
+    patch: &str,
+    cwd: &Path,
+) -> Option<rsi_tools_protocol::ToolPlan> {
+    let paths = targets(patch, false)?;
+    let cwd = cwd.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let root = Root::open(&cwd).ok()?;
+        let identity = directory_identity(&root.directory).ok()?;
+        let mut checked = Vec::with_capacity(paths.len());
+        for path in paths {
+            match root.open_parent(&path, ParentCreation::Forbidden, &mut Vec::new()) {
+                Ok(parent) => {
+                    match rustix::fs::statat(&parent, path.name(), AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(stat) if rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() => {
+                        }
+                        Err(rustix::io::Errno::NOENT) => {}
+                        _ => return None,
+                    }
+                }
+                Err(e) if e.code == "not_found" => {}
+                Err(_) => return None,
+            }
+            checked.push(cwd.join(path.text));
+        }
+        Some(rsi_tools_protocol::ToolPlan::workspace_mutation(
+            checked,
+            WorkspaceGuard {
+                _root: root,
+                identity,
+            },
+        ))
+    })
+    .await
+    .ok()?
 }
 
 #[cfg(feature = "test-support")]
@@ -346,8 +393,9 @@ struct PreparedOperation {
     prospective_directories: Vec<Arc<str>>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct DirectoryIdentity {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DirectoryIdentity {
     device: u64,
     inode: u64,
 }
@@ -406,6 +454,7 @@ fn apply_patch_before_commit(
         root_path,
         patch,
         evidence::MAXIMUM_EVIDENCE_BYTES,
+        None,
         &mut before_operation,
     )
 }
@@ -414,6 +463,7 @@ pub(crate) fn apply_patch_with_budget(
     root_path: &Path,
     patch: &str,
     evidence_bytes: usize,
+    expected_root: Option<DirectoryIdentity>,
     before_operation: &mut impl FnMut(usize),
 ) -> PatchHelperResponse {
     if let Err(failure) = validate_patch_text(patch) {
@@ -427,6 +477,9 @@ pub(crate) fn apply_patch_with_budget(
         Ok(root) => root,
         Err(failure) => return PatchHelperResponse::rejected(failure.response(), Vec::new()),
     };
+    if let Err(failure) = validate_parent_identity(&root.directory, expected_root) {
+        return PatchHelperResponse::rejected(failure.response(), Vec::new());
+    }
     let (prepared, fuzzy_matches) = match preflight(&root, operations) {
         Ok(preflight) => preflight,
         Err((failure, fuzzy_matches)) => {

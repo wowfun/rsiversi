@@ -70,13 +70,6 @@ pub struct Preferences {
 }
 
 impl Preferences {
-    pub(super) fn reviews_with_primary(&self) -> bool {
-        matches!(
-            self.auto_review.model,
-            None | Some(Target::Source(Source::Primary))
-        ) && self.auto_review.reasoning_effort.is_none()
-    }
-
     /// Chooses an exact deployment before inspecting any model capabilities.
     /// A protected Session cannot send its data to another deployment.
     #[must_use]
@@ -199,7 +192,6 @@ mod tests {
         }))
         .unwrap();
         let primary = ModelRef::new("first", "main").unwrap();
-        assert!(prefs.reviews_with_primary());
         for task in [
             Task::SessionTitle,
             Task::Translation,
@@ -240,7 +232,6 @@ mod tests {
             "translation":{"model":{"deployment":"first","model":"fast"},"reasoning_effort":"medium"}
         })).unwrap();
         let primary = ModelRef::new("first", "main").unwrap();
-        assert!(!prefs.reviews_with_primary());
         let pick = |task| prefs.route(task, &primary, true).unwrap().select(&levels());
         assert!(pick(Task::SessionTitle).is_none());
         assert!(pick(Task::AutoReview).unwrap().reasoning_effort.is_none());

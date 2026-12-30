@@ -184,7 +184,7 @@ pub(super) async fn repair_unfinished_session(
                 control_repairs.push(AgentControlRecord::new(
                     next_control_seq,
                     timestamp,
-                    AgentControlRecordBody::MessagePromoted { message_id },
+                    AgentControlRecordBody::promoted(message_id),
                 )?);
             }
             next_control_seq = next_control_seq.checked_add(1).ok_or_else(|| {

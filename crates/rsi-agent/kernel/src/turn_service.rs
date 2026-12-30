@@ -241,6 +241,7 @@ impl TurnService for AgentKernel {
                 },
             )
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        let selected = selected.as_ref().or(parent.settings().permission());
         let sandbox = SessionPermission::bounded_sandbox(
             parent,
             selected.map_or(parent.settings().sandbox(), |value| value.sandbox),
@@ -255,7 +256,11 @@ impl TurnService for AgentKernel {
             (sandbox, parent.settings().require_approval())
         };
         let child = child
-            .with_execution_policy(sandbox, require_approval)
+            .with_delegated_policy(
+                sandbox,
+                require_approval,
+                selected.is_some_and(SessionPermission::is_auto),
+            )
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         self.inner
             .composition
@@ -551,6 +556,12 @@ impl TurnService for AgentKernel {
 
     async fn prepare_resume(&self, session_id: &SessionId) -> TurnResult<PreparedResumeSession> {
         self.prepare_resume_session(session_id, None).await
+    }
+    async fn prepare_configuration(
+        &self,
+        session_id: &SessionId,
+    ) -> TurnResult<PreparedResumeSession> {
+        self.prepare_session(session_id, None, false).await
     }
 
     async fn tree_sessions(&self, session_id: &SessionId) -> TurnResult<Vec<SessionId>> {
@@ -1544,7 +1555,12 @@ impl AgentKernel {
             return Err(TurnError::Capacity);
         }
         let baseline = match &request.session {
-            SubmitSession::Fresh(prepared) => lifecycle::initial_controls(prepared)?,
+            SubmitSession::Fresh(prepared) => {
+                if auto_review::fresh(prepared)?.is_some() {
+                    self.safe_calls()?;
+                }
+                lifecycle::initial_controls(prepared)?
+            }
             SubmitSession::Resume(_) => vec![],
         };
         let control_seq = scan
@@ -2018,6 +2034,7 @@ impl AgentKernel {
                 for seq in claimed_fact_seq..=final_fact_seq {
                     super::turn_state::apply_claimed_input(turn, &request.step_id, seq)?;
                 }
+                turn.review = session.review.clone();
                 turn.prepared_lane = lane;
                 turn.execution = execution;
                 session.durable_seq = final_fact_seq;
@@ -2274,6 +2291,7 @@ impl AgentKernel {
             .await?;
         let input =
             rsi_agent_turn_protocol::initial_turn_input(self, request.caller.claim()).await?;
+        let selected = selected.as_ref().or(parent_header.settings().permission());
         let ceiling = selected.map_or(input.sandbox, |value| {
             SessionPermission::narrower_sandbox(input.sandbox, value.sandbox)
         });
@@ -2287,9 +2305,10 @@ impl AgentKernel {
             )
             .and_then(|header| header.with_agent_preset_id(parent_composition.preset_id().clone()))
             .and_then(|header| {
-                header.with_execution_policy(
+                header.with_delegated_policy(
                     ceiling,
                     input.require_approval || parent_header.settings().require_approval(),
+                    selected.is_some_and(SessionPermission::is_auto),
                 )
             })
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
@@ -2437,9 +2456,13 @@ impl AgentKernel {
             )
             .and_then(|expected| expected.with_agent_preset_id(preset.clone()))
             .and_then(|expected| {
-                expected.with_execution_policy(
+                expected.with_delegated_policy(
                     header.settings().sandbox(),
                     header.settings().require_approval(),
+                    header
+                        .settings()
+                        .permission()
+                        .is_some_and(SessionPermission::is_auto),
                 )
             })
             .and_then(|header| header.with_delegation_policy(Some(policy.clone())))

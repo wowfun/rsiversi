@@ -382,6 +382,7 @@ fn advance(
 pub(super) struct Interactions {
     approvals: Vec<rsi_session_protocol::PendingApproval>,
     questions: Vec<rsi_session_protocol::PendingQuestion>,
+    response: Option<rsi_session_protocol::PendingResponse>,
 }
 impl Interactions {
     pub(super) async fn retain(
@@ -393,13 +394,17 @@ impl Interactions {
             .questions
             .iter()
             .any(|q| q.request.session_id() != handle.target.as_str())
+            || self
+                .response
+                .as_ref()
+                .is_some_and(|r| r.request.session_id != handle.target)
         {
             return Err(client::malformed(Operation::Interactions));
         }
         let retained = handle
             .state
             .interactions
-            .retain(self.approvals, self.questions)
+            .retain(self.approvals, self.questions, self.response)
             .map_err(|error| match error {
                 SessionError::Invalid(_) => client::malformed(Operation::Interactions),
                 other => other,

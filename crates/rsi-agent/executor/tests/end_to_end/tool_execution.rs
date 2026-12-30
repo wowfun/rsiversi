@@ -1533,11 +1533,11 @@ impl ToolExecutor for PrefixFaultTool {
         &self,
         _: &Value,
         execution: &ToolExecution,
-    ) -> ToolResultType<Option<rsi_tools_protocol::ToolProcess>> {
+    ) -> ToolResultType<rsi_tools_protocol::ToolPlan> {
         if execution.call_id == "a" {
             self.store.fail_next_appends(2);
         }
-        Ok(None)
+        Ok(Default::default())
     }
 
     async fn execute(&self, arguments: Value, _: ToolExecution) -> ToolResultType<ToolResult> {

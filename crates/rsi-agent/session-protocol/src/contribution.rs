@@ -201,6 +201,13 @@ pub enum ToolRejection {
         /// Bounded decision and answerer provenance; must contain Deny.
         outcome: ApprovalOutcome,
     },
+    /// A failed or rejected automatic review closed this whole batch.
+    AutoReview {
+        /// The reason this particular call did not start.
+        code: crate::auto_review::Failure,
+        /// A bounded message for the model and owner.
+        reason: String,
+    },
     /// One pinned business policy denied this call.
     PolicyDenied {
         /// Stable identity of the deciding contribution.
@@ -225,12 +232,14 @@ impl ToolRejection {
                 }
                 Ok(())
             }
-            Self::PolicyDenied { reason, .. } => validate_safe_text(
-                "Tool policy rejection",
-                reason,
-                MAXIMUM_AGENT_DIAGNOSTIC_BYTES,
-                false,
-            ),
+            Self::AutoReview { reason, .. } | Self::PolicyDenied { reason, .. } => {
+                validate_safe_text(
+                    "Tool policy rejection",
+                    reason,
+                    MAXIMUM_AGENT_DIAGNOSTIC_BYTES,
+                    false,
+                )
+            }
         }
     }
 
@@ -241,7 +250,9 @@ impl ToolRejection {
                 Cow::Borrowed("Live approval denied the Tool call; it was not executed."),
                 |reason| Cow::Owned(format!("Live approval denied the Tool call: {reason}")),
             ),
-            Self::PolicyDenied { reason, .. } => Cow::Borrowed(reason),
+            Self::AutoReview { reason, .. } | Self::PolicyDenied { reason, .. } => {
+                Cow::Borrowed(reason)
+            }
         }
     }
 }

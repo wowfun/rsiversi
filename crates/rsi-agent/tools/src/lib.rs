@@ -539,6 +539,10 @@ async fn configured_routes(
 
 #[async_trait]
 impl ToolExecutor for NativeExecutor {
+    fn read_only(&self) -> bool {
+        matches!(self.kind, NativeTool::Models(_) | NativeTool::List)
+    }
+
     async fn execute(
         &self,
         arguments: Value,

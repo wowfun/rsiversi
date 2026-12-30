@@ -492,6 +492,10 @@ fn output_default_fits_the_model_and_honors_explicit_overrides() {
             .unwrap();
         let adapter = DeepSeekAdapter::new(config, Arc::new(ReqwestTransport::new().unwrap()));
         assert_eq!(
+            adapter.describe("model").unwrap().review_calibration(),
+            rsi_ai_protocol::ReviewCalibration::Strict
+        );
+        assert_eq!(
             adapter.describe("model").unwrap().default_output_tokens(),
             Some(256_000)
         );

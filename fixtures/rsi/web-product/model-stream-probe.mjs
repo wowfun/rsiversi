@@ -22,7 +22,7 @@ export function observeModelSocket(totals, onCall) {
   }
   return observeJsonStream((path,request) => {
     onCall(path);
-    return path.endsWith('/session/surface-observe/10/stream') && Boolean(JSON.parse(request).input.chat);
+    return path.endsWith('/session/surface-observe/11/stream') && Boolean(JSON.parse(request).input.chat);
   }, observePage);
 }
 

@@ -10,7 +10,8 @@ pub(super) struct ToolSource {
     effect_id: EffectId,
     selection: Option<ModelSelection>,
     tools: Option<Arc<[String]>>,
-    completed: bool,
+    pub(super) fact_anchor: u64,
+    pub(super) reviewed_claim: Option<u64>,
     calls: BTreeMap<Arc<str>, Call>,
 }
 
@@ -49,7 +50,8 @@ impl ToolSource {
             effect_id,
             selection,
             tools,
-            completed: false,
+            fact_anchor: 0,
+            reviewed_claim: None,
             calls: BTreeMap::new(),
         })
     }
@@ -59,7 +61,7 @@ impl ToolSource {
     }
 
     /// Only the matching, validated `ToolCalls` settlement can reach this transition.
-    pub(super) fn settle(&mut self, attempt: &ModelAttemptLog) -> TurnResult<()> {
+    pub(super) fn settle(&mut self, attempt: &ModelAttemptLog, seq: u64) -> TurnResult<()> {
         let mut calls = BTreeMap::new();
         for call in attempt
             .tool_calls()
@@ -80,23 +82,20 @@ impl ToolSource {
             }
         }
         self.calls = calls;
-        self.completed = true;
+        self.fact_anchor = seq;
         Ok(())
     }
 
-    pub(super) fn completed_from(&self, source: &EffectId) -> bool {
-        self.completed && &self.effect_id == source
+    pub(super) fn pending_count(&self) -> u32 {
+        self.calls.len() as u32
     }
 
-    pub(super) fn reviewer(&self, source: &EffectId) -> Option<ModelRef> {
-        self.selection
-            .as_ref()
-            .filter(|_| self.completed_from(source))
-            .map(|s| s.model.clone())
+    pub(super) fn completed_from(&self, source: &EffectId) -> bool {
+        self.fact_anchor != 0 && &self.effect_id == source
     }
 
     pub(super) fn pending_source(&self) -> Option<&EffectId> {
-        (self.completed && !self.calls.is_empty()).then_some(&self.effect_id)
+        (self.fact_anchor != 0 && !self.calls.is_empty()).then_some(&self.effect_id)
     }
 
     pub(super) fn supersede(&mut self, source: &EffectId) -> TurnResult<()> {
@@ -243,7 +242,7 @@ pub(super) mod tests {
         )
         .unwrap();
         let mut source = prepared_source();
-        source.settle(&attempt)?;
+        source.settle(&attempt, 2)?;
         Ok(source)
     }
 
@@ -294,7 +293,7 @@ pub(super) mod tests {
             );
         }
         let mut incomplete = original.clone();
-        incomplete.completed = false;
+        incomplete.fact_anchor = 0;
         assert!(
             incomplete
                 .consume(&effect, "call-first", "tool_first", &args)
@@ -321,7 +320,7 @@ pub(super) mod tests {
         let effect = EffectId::new("source-model").unwrap();
         let original = source(&[("first", "read"), ("second", "read")]);
         let mut incomplete = original.clone();
-        incomplete.completed = false;
+        incomplete.fact_anchor = 0;
         assert!(incomplete.supersede(&effect).is_err());
         assert!(
             original

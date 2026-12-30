@@ -25,13 +25,19 @@ pub struct PermissionFactory;
 enum Edit {
     Select,
     Remember,
-    Review,
 }
 
 #[derive(Debug)]
 struct Editor {
     state: DomainHandle<Option<PermissionState>>,
     edit: Edit,
+    auto: Option<Arc<dyn rsi_settings_protocol::SettingsScope>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptOnly {
+    approval: rsi_agent_session_protocol::ApprovalPromptPolicy,
 }
 
 #[derive(serde::Deserialize)]
@@ -71,14 +77,34 @@ impl SessionCommand for Editor {
             Edit::Select => {
                 let next = if let Some(name) = args.value().as_str() {
                     SessionPermission::standard(name.trim()).map_err(invalid)?
-                } else {
+                } else if args.value().get("preset").is_some() {
                     SessionPermission::deserialize(args.value()).map_err(invalid)?
+                } else {
+                    let prompt = PromptOnly::deserialize(args.value()).map_err(invalid)?;
+                    let mut selection = state
+                        .selection
+                        .take()
+                        .or_else(|| ctx.header.settings().permission().cloned())
+                        .unwrap_or_else(|| {
+                            SessionPermission::standard(ctx.header.settings().sandbox().as_str())
+                                .expect("standard sandbox")
+                        });
+                    selection.approval = prompt.approval;
+                    selection
                 };
+                if next.is_auto()
+                    && self
+                        .auto
+                        .as_ref()
+                        .and_then(|scope| scope.get().ok())
+                        .is_none_or(|snapshot| snapshot.value["enabled"] != true)
+                {
+                    return Err(invalid(
+                        rsi_agent_session_protocol::auto_review::UNAVAILABLE,
+                    ));
+                }
                 check_sandbox(&ctx.header, next.sandbox)?;
                 state.selection = Some(next);
-            }
-            Edit::Review => {
-                state.auto_review = bool::deserialize(args.value()).map_err(invalid)?;
             }
             Edit::Remember => match Change::deserialize(args.value()).map_err(invalid)? {
                 Change::Save { rule } => {
@@ -105,8 +131,6 @@ struct Effective<'a> {
     preset: Option<&'a str>,
     sandbox: rsi_sandbox::SandboxMode,
     approval: rsi_agent_session_protocol::ApprovalPromptPolicy,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    auto_review: bool,
     #[serde(skip_serializing_if = "<[PermissionRule]>::is_empty")]
     rules: &'a [PermissionRule],
 }
@@ -135,7 +159,6 @@ impl SessionProjection for PolicyView {
                 || SessionPermission::initial_approval(header),
                 |value| value.approval,
             ),
-            auto_review: state.auto_review,
             rules: &state.rules,
         };
         if view.rules.is_empty() {
@@ -172,7 +195,11 @@ impl PluginFactory for PermissionFactory {
             .register(plan.local::<DomainRegistrarContract>()?.as_ref(), &context)
             .map_err(|e| MetaError::Activation(e.to_string()))?;
         let registrar = plan.local::<ContributionRegistrarContract>()?;
-        let mut registrations = Vec::with_capacity(4);
+        let auto = plan
+            .context()
+            .lookup_local::<rsi_settings_protocol::SettingsContract>()
+            .and_then(|settings| settings.scope("rsi.auto-review").ok());
+        let mut registrations = Vec::with_capacity(3);
         for (edit, id, name, description) in [
             (
                 Edit::Select,
@@ -185,12 +212,6 @@ impl PluginFactory for PermissionFactory {
                 SessionPermission::REMEMBER,
                 "remember-permission",
                 "Save or revoke one exact prepared action",
-            ),
-            (
-                Edit::Review,
-                SessionPermission::AUTO_REVIEW,
-                "auto-review",
-                "Enable or disable automatic review for this Session",
             ),
         ] {
             let id = ContributionId::new(id).expect("static permission command");
@@ -212,6 +233,7 @@ impl PluginFactory for PermissionFactory {
                 Arc::new(Editor {
                     state: state.clone(),
                     edit,
+                    auto: auto.clone(),
                 }),
             );
             registrations.push(
@@ -267,8 +289,7 @@ rsi_persistence_testkit::payload_contract!(
                 ..Default::default()
             }),
             Some(PermissionState {
-                selection: Some(SessionPermission::standard("workspace-write").unwrap()),
-                auto_review: true,
+                selection: Some(SessionPermission::standard("auto").unwrap()),
                 rules: vec![PermissionRule {
                     scope: PermissionScope {
                         tool_name: "read_file".into(),
@@ -286,12 +307,15 @@ rsi_persistence_testkit::payload_contract!(
     },
     |path: &std::path::Path, version| {
         use rsi_agent_session_protocol::{DomainIdentity, DomainSnapshot, DomainStateValue};
-        rsi_persistence_testkit::payload::verify::<Option<SessionPermission>>(path, version);
-        let old = DomainSnapshot::new(
-            DomainIdentity::new(SessionPermission::DOMAIN, version).unwrap(),
-            DomainStateValue::encode(&SessionPermission::standard("workspace-write").unwrap())
-                .unwrap(),
-        );
-        assert!(PermissionState::from_snapshot(&old).is_err());
+        let corpus: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for sample in corpus["payload"]["samples"].as_array().unwrap() {
+            let old = DomainSnapshot::new(
+                DomainIdentity::new(SessionPermission::DOMAIN, version).unwrap(),
+                DomainStateValue::new(serde_json::from_str(sample.as_str().unwrap()).unwrap())
+                    .unwrap(),
+            );
+            assert!(PermissionState::from_snapshot(&old).is_err());
+        }
     }
 );

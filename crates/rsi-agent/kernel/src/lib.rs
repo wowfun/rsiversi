@@ -267,6 +267,7 @@ mod model_live;
 struct KernelInner {
     event_context: Option<rsi_meta::Context>,
     subagents: Option<Arc<dyn rsi_settings_protocol::SettingsScope>>,
+    auto_review: Option<Arc<dyn rsi_settings_protocol::SettingsScope>>,
     model_live: model_live::Models,
     execution_messages: execution_admission::Messages,
     tasks: TaskTracker,
@@ -631,6 +632,7 @@ struct PendingCreation {
 }
 
 struct SessionRuntime {
+    review: Option<auto_review::Authority>,
     program_scope: std::sync::OnceLock<Arc<rsi_agent_turn_protocol::ProgramScope>>,
     workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
     working_directory: Option<Arc<rsi_agent_session_protocol::ExecutionCoordinates>>,
@@ -697,6 +699,7 @@ struct LiveWatermarks {
 }
 
 struct TurnControl {
+    review: Option<auto_review::Authority>,
     pending_inputs: BTreeMap<u64, u32>,
     input_rejected: bool,
     execution: Option<rsi_execution::ExecutionLease>,
@@ -854,6 +857,7 @@ impl TurnControl {
             output_contract: None,
             claim_composition: None,
             conclusion: None,
+            review: None,
             tool_source: None,
             first_model_intent_seq: None,
             unconfirmed_summary: None,
@@ -891,16 +895,21 @@ impl SessionRuntime {
         self.turns.values().any(|turn| turn.terminal_seq.is_none())
     }
 
-    fn fresh(prepared: PreparedFreshSession, controls: Vec<AgentControlRecord>) -> Self {
+    fn fresh(
+        prepared: PreparedFreshSession,
+        controls: Vec<AgentControlRecord>,
+    ) -> TurnResult<Self> {
         let workspace = prepared.workspace_environment().cloned();
+        let review = auto_review::fresh(&prepared)?.map(auto_review::Authority::new);
         let (header, composition, resources) = prepared.into_parts();
         let mut session = Self::new(header, composition, 0);
+        session.review = review;
         session.workspace_environment = workspace;
         session.creation = Some(PendingCreation {
             controls,
             _resources: resources,
         });
-        session
+        Ok(session)
     }
 
     fn new(
@@ -918,6 +927,7 @@ impl SessionRuntime {
         });
         Self {
             header: header.into(),
+            review: None,
             program_scope: std::sync::OnceLock::new(),
             working_directory: None,
             workspace_environment: None,
@@ -1016,6 +1026,7 @@ fn apply_committed_flush(
 }
 
 mod admission;
+mod auto_review;
 mod captured_history;
 mod commands;
 mod continuation;

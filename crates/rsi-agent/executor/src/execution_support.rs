@@ -234,47 +234,6 @@ pub(super) fn next_effect_id_with_sample() -> Result<(EffectId, u32)> {
     Ok((id, sample))
 }
 
-pub(super) fn should_retry(
-    snapshot: &PreparedCallSnapshot,
-    error: &rsi_ai_protocol::AiError,
-    attempt: u8,
-    codes: &[String],
-) -> bool {
-    attempt < snapshot.retry_policy.max_retries()
-        && error.kind() != ErrorKind::Cancelled
-        && (snapshot
-            .retry_policy
-            .retryable_kinds()
-            .contains(&error.kind())
-            || error
-                .provider_code()
-                .is_some_and(|code| codes.iter().any(|item| item == code)))
-        && snapshot
-            .retry_policy
-            .permits_dispatch(snapshot.capability, error.dispatch_status())
-        && error
-            .retry_after_ms()
-            .is_none_or(|delay| delay <= snapshot.retry_policy.max_delay_ms())
-}
-
-pub(super) fn retry_delay_ms(
-    policy: &rsi_ai_protocol::RetryPolicy,
-    error: &rsi_ai_protocol::AiError,
-    attempt: u8,
-    sample: u32,
-) -> u64 {
-    if let Some(delay) = error.retry_after_ms() {
-        return delay;
-    }
-    // The admitted policy permits up to 16 retries, 60,000 ms and 100% jitter.
-    let base = (policy.initial_delay_ms() << attempt).min(policy.max_delay_ms());
-    let spread = base * u64::from(policy.jitter_per_mille()) / 1_000;
-    if spread == 0 {
-        return base;
-    }
-    (base - spread + u64::from(sample) % (2 * spread + 1)).min(policy.max_delay_ms())
-}
-
 pub(super) struct CombinedCancellation {
     token: CancellationToken,
     listener: JoinHandle<()>,
@@ -522,6 +481,7 @@ pub(super) fn tool_start_extensions(
     } = turns.tool_start_authorities(claim, effect_id)?;
     let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
         .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
+            classify: false,
             scope: rsi_spill::SpillScope::new("session", claim.session_id().as_str()),
         }))
         .map_err(|error| TurnError::Invalid(error.to_string()))?

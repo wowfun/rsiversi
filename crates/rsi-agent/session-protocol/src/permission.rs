@@ -32,19 +32,23 @@ impl SessionPermission {
     /// Session domain shared by the permission command and its execution consumers.
     pub const DOMAIN: &'static str = "rsi.permission";
     /// Current persisted permission selection format.
-    pub const VERSION: u32 = 2;
+    pub const VERSION: u32 = 3;
     /// Owner-only command updating the selected pair of knobs.
     pub const COMMAND: &'static str = "rsi.permission.select";
     /// Owner command changing an exact Session approval rule.
     pub const REMEMBER: &'static str = "rsi.permission.remember";
-    /// Owner command enabling or disabling isolated review.
-    pub const AUTO_REVIEW: &'static str = "rsi.permission.auto-review";
     /// Projection of the selection used by connected clients.
     pub const VIEW: &'static str = "rsi.permission.view";
+
+    /// Whether this Session requires response review even with Never selected.
+    pub fn is_auto(&self) -> bool {
+        self.preset == "auto"
+    }
 
     /// Resolves a native composer's selection from the standard permission catalog.
     pub fn standard(name: &str) -> Result<Self> {
         let (sandbox, approval) = match name {
+            "auto" => (SandboxMode::DangerFullAccess, ApprovalPromptPolicy::Ask),
             "read-only" => (SandboxMode::ReadOnly, ApprovalPromptPolicy::Ask),
             "workspace-write" => (SandboxMode::WorkspaceWrite, ApprovalPromptPolicy::Ask),
             "danger-full-access" => (SandboxMode::DangerFullAccess, ApprovalPromptPolicy::Never),
@@ -206,9 +210,6 @@ pub struct PermissionState {
     /// Independent selection of ordinary preset knobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<SessionPermission>,
-    /// Request an isolated model decision for unmatched approvals.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub auto_review: bool,
     /// Exact exceptions under this Session's sandbox ceiling.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<PermissionRule>,

@@ -62,6 +62,10 @@ fn activation(error: impl std::fmt::Display) -> MetaError {
 }
 #[async_trait]
 impl ToolExecutor for WriteTool {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: serde_json::Value,

@@ -302,11 +302,31 @@ impl ProviderExtensionFormat {
     }
 }
 
+/// How a response reviewer should assess authorization and risk.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCalibration {
+    /// Evaluate likely impact.
+    #[default]
+    Standard,
+    /// Evaluate the worst plausible outcome and require explicit authorization.
+    Strict,
+}
+
+impl ReviewCalibration {
+    fn standard(&self) -> bool {
+        *self == Self::Standard
+    }
+}
+
 /// Provider-I/O-free capabilities captured before one language request is built.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LanguageProfile {
+    #[serde(skip_serializing_if = "ReviewCalibration::standard")]
+    review_calibration: ReviewCalibration,
     context_window_tokens: u32,
     default_output_reserve_tokens: u32,
     max_output_reserve_tokens: u32,
@@ -327,6 +347,8 @@ impl<'de> Deserialize<'de> for LanguageProfile {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct WireProfile {
+            #[serde(default)]
+            review_calibration: ReviewCalibration,
             context_window_tokens: u32,
             default_output_reserve_tokens: u32,
             max_output_reserve_tokens: u32,
@@ -349,7 +371,11 @@ impl<'de> Deserialize<'de> for LanguageProfile {
             profile.image_tool_result,
             profile.accepted_provider_extensions,
         )
-        .map(|profile_value| profile_value.with_reasoning_efforts(profile.reasoning_efforts))
+        .map(|profile_value| {
+            profile_value
+                .with_review_calibration(profile.review_calibration)
+                .with_reasoning_efforts(profile.reasoning_efforts)
+        })
         .and_then(|profile_value| {
             profile_value.with_default_output_tokens(profile.default_output_tokens)
         })
@@ -403,8 +429,20 @@ impl LanguageProfile {
             image_tool_result,
             accepted_provider_extensions,
             reasoning_efforts: crate::ReasoningEffortProfile::default(),
+            review_calibration: ReviewCalibration::default(),
             default_output_tokens: None,
         })
+    }
+
+    /// Captures the provider's review calibration.
+    #[must_use]
+    pub const fn with_review_calibration(mut self, value: ReviewCalibration) -> Self {
+        self.review_calibration = value;
+        self
+    }
+
+    pub const fn review_calibration(&self) -> ReviewCalibration {
+        self.review_calibration
     }
 
     /// Installs the adapter's validated reasoning choices into this profile.
@@ -1327,6 +1365,11 @@ impl LanguageRequestOptions {
         };
         options.message_byte_budget = options.compute_message_byte_budget()?;
         Ok(options)
+    }
+
+    /// Borrow the admitted tools in the exact order shown to the model.
+    pub fn tools(&self) -> &[ToolDefinition] {
+        &self.tools
     }
 
     /// Frozen generation controls, including the selected reasoning effort.

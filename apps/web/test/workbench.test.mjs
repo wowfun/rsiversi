@@ -809,7 +809,7 @@ test("MuxClient sends binary requests and accepts ReplyDomainError and ReplyOk i
     assert.equal(client.diagnostics, undefined);
     client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
-    client.subscribe(`/api/v2/${SESSION_API}/session/observe/10/stream`, {}, {
+    client.subscribe(`/api/v2/${SESSION_API}/session/observe/11/stream`, {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -2626,7 +2626,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/15\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/16\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -3192,7 +3192,7 @@ test("a workspace change resumes only its pending review and preserves the reque
     connected:true,
     close() {},
     subscribe(path, {target}, {onItem}) {
-      if (path.endsWith("/session/surface-observe/10/stream")) observe = item => onItem({target,...item});
+      if (path.endsWith("/session/surface-observe/11/stream")) observe = item => onItem({target,...item});
       return () => {};
     },
     async call(path, request) {
@@ -3310,7 +3310,7 @@ test("live history and reattachment retain notice addresses, with one read for a
       if (path.includes("/session/conversation-history/")) return {target:req.target,body:{
         durable_control_seq:0, durable_seq:page.at(-1)?.fact_seq ?? 0, entries:page, running:false,
       }};
-      if (path.endsWith("/session/history/11/read")) {
+      if (path.endsWith("/session/history/12/read")) {
         assert.deepEqual(req.input,{before:4,limit:1});
         reads++;
         return {target:"first",body:{facts:[{seq:3,...settlement}]}};

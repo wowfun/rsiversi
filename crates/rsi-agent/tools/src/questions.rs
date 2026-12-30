@@ -67,6 +67,10 @@ struct Arguments {
 
 #[async_trait]
 impl ToolExecutor for AskUser {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: Value,

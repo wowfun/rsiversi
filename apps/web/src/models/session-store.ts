@@ -1299,7 +1299,7 @@ async function readHistoryPage(
     };
   };
   const reply = await mux.call<Reply>(
-    `/api/v2/${SESSION_API}/session/conversation-history/15/read`,
+    `/api/v2/${SESSION_API}/session/conversation-history/16/read`,
     {
       target: sessionId,
       input: {
@@ -1474,7 +1474,7 @@ export class SessionViewController {
     const target = this.targetSessionId;
     const reply = await this.mux.call<{
       target:string; body:{facts:({seq:number; timestamp_ms:number; type:string} & Record<string,unknown>)[]};
-    }>(`/api/v2/${SESSION_API}/session/history/11/read`, {target,input:{before:seq + 1,limit:1}},
+    }>(`/api/v2/${SESSION_API}/session/history/12/read`, {target,input:{before:seq + 1,limit:1}},
       AbortSignal.any([signal, this.signal]));
     const source = reply.body.facts[0];
     if (reply.target !== target || source?.seq !== seq) throw new Error(t("history.unavailable"));
@@ -1562,7 +1562,7 @@ export class SessionViewController {
     };
     this.#historyStopped = false;
     this.#stopObservation = this.mux.subscribe<Frame & {target:string}>(
-      `/api/v2/${SESSION_API}/session/surface-observe/10/stream`,
+      `/api/v2/${SESSION_API}/session/surface-observe/11/stream`,
       {target, input:{chat:{control_seq:durableControlSeq, fact_seq:durableSeq}}},
       {
         onItem: (wrapper, binary) => {

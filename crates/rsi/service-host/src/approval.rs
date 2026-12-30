@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use rsi_agent_session_protocol::SessionId;
+use rsi_agent_turn_protocol::{ResponseFallback, ResponseFallbackContract, ResponseFallbackPrompt};
 use rsi_approval_protocol::{
     ApprovalAnswerer, ApprovalDecision, ApprovalError, ApprovalOutcome, ApprovalRequest,
 };
@@ -8,6 +9,7 @@ use rsi_session_protocol::{
     ApprovalSessions, MAXIMUM_PENDING_APPROVAL_BYTES, MAXIMUM_PENDING_APPROVALS,
     Result as SessionResult, SessionApprovalControl, SessionError,
 };
+use rsi_session_protocol::{PendingResponse, ResponseAnswer};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -68,6 +70,7 @@ impl rsi_meta::PluginFactory for ApprovalBrokerFactory {
             }),
         )?;
         plan.provide_local::<rsi_session_protocol::SessionApprovalControlContract>(broker.clone())?;
+        plan.provide_local::<ResponseFallbackContract>(broker.clone())?;
         plan.provide_local::<ApprovalBrokerContract>(broker)
     }
 }
@@ -82,10 +85,75 @@ pub struct ApprovalBroker {
 
 #[derive(Debug, Default)]
 struct Inner {
+    responses: BTreeMap<SessionId, Response>,
     pending_bytes: usize,
     pending: BTreeMap<(String, String), Pending>,
     settled: BTreeMap<(String, String), ApprovalDecision>,
     settled_order: VecDeque<(String, String)>,
+}
+
+#[derive(Debug)]
+struct Response {
+    prompt: Arc<ResponseFallbackPrompt>,
+    deadline: crate::deadline::Deadline,
+    answer: oneshot::Sender<bool>,
+}
+
+struct LiveChoice<'a> {
+    broker: &'a ApprovalBroker,
+    prompt: Arc<ResponseFallbackPrompt>,
+}
+
+impl Drop for LiveChoice<'_> {
+    fn drop(&mut self) {
+        let id = &self.prompt.session_id;
+        let mut inner = self
+            .broker
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner
+            .responses
+            .get(id)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.prompt, &self.prompt))
+        {
+            inner.responses.remove(id);
+            self.broker.changes.notify(id.as_str());
+        }
+    }
+}
+
+#[async_trait]
+impl ResponseFallback for ApprovalBroker {
+    async fn request(&self, prompt: ResponseFallbackPrompt) -> Option<bool> {
+        let deadline = crate::deadline::Deadline::new();
+        let (answer, mut reply) = oneshot::channel();
+        let prompt = Arc::new(prompt);
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let id = &prompt.session_id;
+            if self.stopped.is_cancelled() || inner.responses.contains_key(id) {
+                return None;
+            }
+            inner.responses.insert(
+                id.clone(),
+                Response {
+                    prompt: prompt.clone(),
+                    deadline,
+                    answer,
+                },
+            );
+            self.changes.notify(id.as_str());
+        }
+        let _live = LiveChoice {
+            broker: self,
+            prompt,
+        };
+        deadline.wait(&mut reply, || true).await.ok().flatten()
+    }
 }
 
 #[derive(Debug)]
@@ -155,6 +223,7 @@ impl ApprovalBroker {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.responses.clear();
         inner.pending.clear();
         inner.pending_bytes = 0;
         self.changes.notify_all();
@@ -300,7 +369,11 @@ impl SessionApprovalControl for ApprovalBroker {
     async fn pending_for_sessions(
         &self,
         sessions: &ApprovalSessions,
-    ) -> SessionResult<Vec<rsi_session_protocol::PendingApproval>> {
+        response_owner: Option<&SessionId>,
+    ) -> SessionResult<(
+        Vec<rsi_session_protocol::PendingApproval>,
+        Option<PendingResponse>,
+    )> {
         let inner = self
             .inner
             .lock()
@@ -308,17 +381,44 @@ impl SessionApprovalControl for ApprovalBroker {
         if self.stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
-        Ok(inner
-            .pending
-            .iter()
-            .filter(|((session, _), _)| {
-                sessions
-                    .members()
-                    .binary_search_by(|s| s.as_str().cmp(session))
-                    .is_ok()
-            })
-            .map(|(_, pending)| pending.deadline.snapshot(pending.request.clone()))
-            .collect())
+        let response = response_owner
+            .and_then(|id| inner.responses.get(id))
+            .map(|entry| entry.deadline.snapshot(entry.prompt.clone()));
+        Ok((
+            inner
+                .pending
+                .iter()
+                .filter(|((session, _), _)| {
+                    sessions
+                        .members()
+                        .binary_search_by(|s| s.as_str().cmp(session))
+                        .is_ok()
+                })
+                .map(|(_, pending)| pending.deadline.snapshot(pending.request.clone()))
+                .collect(),
+            response,
+        ))
+    }
+
+    fn answer_response(&self, owner: &SessionId, answer: ResponseAnswer) -> SessionResult<bool> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = inner.responses.get(owner) else {
+            return Ok(false);
+        };
+        if self.stopped.is_cancelled()
+            || entry.deadline.expired()
+            || entry.prompt.claim_id != answer.claim_id
+            || entry.prompt.source_model_effect_id != answer.source_model_effect_id
+        {
+            return Ok(false);
+        }
+        let entry = inner.responses.remove(owner).unwrap();
+        let accepted = entry.answer.send(answer.allow).is_ok();
+        self.changes.notify(owner.as_str());
+        Ok(accepted)
     }
 
     async fn hold(&self, owner: &SessionId, id: &str) -> SessionResult<bool> {
@@ -639,9 +739,10 @@ mod tests {
         );
         assert_eq!(
             broker
-                .pending_for_sessions(&ApprovalSessions::new(vec![owner]).unwrap())
+                .pending_for_sessions(&ApprovalSessions::new(vec![owner]).unwrap(), None)
                 .await
-                .unwrap()[0]
+                .unwrap()
+                .0[0]
                 .request,
             expected
         );
@@ -660,9 +761,10 @@ mod tests {
         let mut watch = broker.watch_pending(&members_257).unwrap();
         assert!(
             broker
-                .pending_for_sessions(&members_257)
+                .pending_for_sessions(&members_257, None)
                 .await
                 .unwrap()
+                .0
                 .is_empty()
         );
 
@@ -704,7 +806,11 @@ mod tests {
                 id: "appr-257".into()
             }]
         );
-        let listed = broker.pending_for_sessions(&members_257).await.unwrap();
+        let listed = broker
+            .pending_for_sessions(&members_257, None)
+            .await
+            .unwrap()
+            .0;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].request.id(), "appr-257");
         assert!(
@@ -734,7 +840,12 @@ mod tests {
             .collect();
         let members_4096 = ApprovalSessions::new(members_4096).unwrap();
         let _w4096 = broker.watch_pending(&members_4096).unwrap();
-        assert!(broker.pending_for_sessions(&members_4096).await.is_ok());
+        assert!(
+            broker
+                .pending_for_sessions(&members_4096, None)
+                .await
+                .is_ok()
+        );
 
         let members_4097: Vec<SessionId> = (0..4_097)
             .map(|i| SessionId::new(format!("sess-over-{i}")).unwrap())

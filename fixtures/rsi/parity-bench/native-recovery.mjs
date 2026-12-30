@@ -91,7 +91,7 @@ export async function verifyRecovery(browser, binary, assets, report, inventory)
         await group.locator('[data-action="new-workspace-session"]').click();
       }
       await row.and(page.locator('[aria-current="page"]')).waitFor();
-      const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 15, 'read',
+      const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 16, 'read',
         {target:id, input:{before:null, limit:1, include_inherited:false}});
       assert.equal(history.status, 200);
       assert.equal(history.body.target, id);

@@ -114,7 +114,7 @@ impl AtomicSessionAppend {
         let mut claims = Vec::new();
         for (index, control) in self.controls.iter().enumerate() {
             match control.body() {
-                AgentControlRecordBody::MessagePromoted { message_id } => {
+                AgentControlRecordBody::MessagePromoted { message_id, .. } => {
                     promoted.insert(message_id);
                 }
                 AgentControlRecordBody::MessageClaimed {

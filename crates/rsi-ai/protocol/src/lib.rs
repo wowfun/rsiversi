@@ -53,7 +53,10 @@ mod semantic;
 pub use files::file_handle_text;
 mod validation;
 
-pub use error::{AiError, DispatchStatus, ErrorKind, ErrorPhase, sanitize_error_summary};
+pub use error::{
+    AiError, DispatchStatus, ErrorKind, ErrorPhase, WITHHELD_DIAGNOSTIC, sanitize_error_summary,
+    scrub_diagnostic,
+};
 pub use language::{
     ContentBlock, ContentDelta, ContentDeltaKind, ContentStart, FinishReason, LanguageAssembler,
     LanguageAssemblyError, LanguageEvent, LanguageOutput, LanguagePartialOutput,
@@ -89,7 +92,7 @@ pub use semantic::{
     MAX_DESCRIPTION_BYTES, MAX_LANGUAGE_MEDIA_BYTES, MAX_LANGUAGE_MEDIA_OCCURRENCES,
     MAX_LANGUAGE_MODEL_PROFILES, MAX_MESSAGES, MAX_STOP_SEQUENCE_BYTES, MAX_STOP_SEQUENCES,
     MeasuredMessages, Message, MessageContent, MessageRole, ProviderExtensionFormat,
-    ResponseFormat, SemanticError, ToolChoice, ToolDialect,
+    ResponseFormat, ReviewCalibration, SemanticError, ToolChoice, ToolDialect,
 };
 pub use validation::{
     JsonStructureError, identifier as validate_identifier, json_escaped_char_len,

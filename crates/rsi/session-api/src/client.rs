@@ -1444,6 +1444,17 @@ impl SessionHandle for Handle {
         )
         .await
     }
+    async fn permission_catalog(
+        &self,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::PermissionCatalog> {
+        self.call(Operation::PermissionCatalog, &()).await
+    }
+    async fn answer_response(
+        &self,
+        answer: rsi_session_protocol::ResponseAnswer,
+    ) -> rsi_session_protocol::Result<bool> {
+        self.call(Operation::AnswerResponse, &answer).await
+    }
     async fn answer_and_remember(
         &self,
         answer: rsi_session_protocol::RememberApproval,

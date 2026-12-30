@@ -1042,7 +1042,7 @@ impl MailboxProjection<'_> {
                     self.cancelled = Some((message_id, expected.queue_slot.id));
                 }
             }
-            AgentControlRecordBody::MessagePromoted { message_id } => {
+            AgentControlRecordBody::MessagePromoted { message_id, .. } => {
                 let pending = self.expected_messages.get_mut(&message_id).ok_or_else(|| {
                     StoreError::Corrupt("canonical promotion has no accepted message".into())
                 })?;
@@ -1309,7 +1309,11 @@ fn validate_canonical_facts(
                         "TurnAccepted disagrees with turn index".into(),
                     ));
                 }
-                StoreFactTurnRole::Terminal if turn.terminal_seq != Some(fact.seq()) => {
+                StoreFactTurnRole::Terminal
+                    if turn.terminal_seq != Some(fact.seq())
+                        || turn.interrupted
+                            != matches!(fact.body(), rsi_agent_session_protocol::SessionFactBody::TurnTerminal {outcome, ..} if !outcome.branchable()) =>
+                {
                     return Err(StoreError::Corrupt(
                         "TurnTerminal disagrees with turn index".into(),
                     ));

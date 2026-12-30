@@ -4921,6 +4921,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsi-agent-auto-review"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "rsi-agent-context",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-ai-protocol",
+ "rsi-persistence-testkit",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "rsi-agent-composition"
 version = "0.0.1"
 dependencies = [
@@ -5019,6 +5036,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "getrandom 0.3.4",
+ "rsi-agent-auto-review",
  "rsi-agent-composition-protocol",
  "rsi-agent-context",
  "rsi-agent-kernel",
@@ -5162,7 +5180,9 @@ dependencies = [
  "rsi-meta",
  "rsi-persistence-testkit",
  "rsi-sandbox",
+ "rsi-settings-protocol",
  "serde",
+ "serde_json",
  "tokio-util",
 ]
 
@@ -6855,6 +6875,7 @@ dependencies = [
  "rsi-meta",
  "rsi-process",
  "rsi-sandbox",
+ "rsi-spill",
  "rsi-tools",
  "rsi-tools-protocol",
  "serde",
@@ -7838,6 +7859,7 @@ dependencies = [
  "futures-util",
  "libc",
  "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
  "rsi-api",
  "rsi-api-auth",
  "rsi-api-http",
@@ -7948,6 +7970,7 @@ dependencies = [
  "rsi-sandbox",
  "rsi-session-export",
  "rsi-session-protocol",
+ "rsi-settings-protocol",
  "rsi-spill",
  "rsi-spill-local",
  "rsi-tools-protocol",

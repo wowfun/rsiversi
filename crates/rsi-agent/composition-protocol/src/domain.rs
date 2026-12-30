@@ -563,6 +563,11 @@ impl DomainCatalog {
                 }
                 Ok(())
             }
+            None if identity == &DomainIdentity::AUTO_REVIEW => {
+                rsi_agent_session_protocol::auto_review::Head::from_snapshot(snapshot)
+                    .map(drop)
+                    .map_err(|error| invalid(identity, &error.to_string()))
+            }
             None if identity == &PluginRecords::domain_identity() => {
                 PluginRecords::from_snapshot(snapshot)
                     .map(drop)
@@ -586,14 +591,15 @@ impl DomainCatalog {
         if states.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }
-        // One extra slot covers the built-in records owner when it is undeclared.
-        let mut seen = [false; MAXIMUM_SESSION_DOMAINS + 1];
+        // The two sparse built-ins have no mandatory generation baseline.
+        let mut seen = [false; MAXIMUM_SESSION_DOMAINS + 2];
         let mut bytes = 0;
         for snapshot in states {
             let id = snapshot.identity().id();
             let index = match self.index(id) {
                 Some(index) => index,
                 None if id == PLUGIN_RECORDS_DOMAIN => self.inner.definitions.len(),
+                None if id == DomainIdentity::AUTO_REVIEW.id() => self.inner.definitions.len() + 1,
                 None => return Err(DomainError::Unsupported(snapshot.identity().clone())),
             };
             if std::mem::replace(&mut seen[index], true) {
@@ -817,6 +823,9 @@ impl DomainBaseline {
             let id = snapshot.identity().id();
             if !inherited_ids.insert(id) {
                 return Err(DomainError::Duplicate(id.into()));
+            }
+            if snapshot.identity() == &DomainIdentity::AUTO_REVIEW {
+                continue;
             }
             self.catalog.validate_snapshot(snapshot)?;
             let policy = self

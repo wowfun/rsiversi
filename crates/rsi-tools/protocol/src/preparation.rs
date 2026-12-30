@@ -130,24 +130,91 @@ impl ToolProcess {
     }
 }
 
+/// Effect established by the trusted capability for this exact prepared call.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub enum ToolPreparedEffect {
+    /// Unknown, external, destructive or otherwise requires review.
+    #[default]
+    RequiresReview,
+    /// Inspects local state or interacts only with the Session itself.
+    ReadOnly,
+    /// All endpoints are confined to retained workspace write authority.
+    LocalWorkspaceMutation {
+        /// Every admitted source and destination, including moves.
+        targets: Vec<PathBuf>,
+    },
+}
+
+/// What the capability prepared before the execution decision.
+#[derive(Debug, Default)]
+pub struct ToolPlan {
+    effect: ToolPreparedEffect,
+    process: Option<ToolProcess>,
+    retained: Option<Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+impl ToolPlan {
+    /// Borrows the classification without transferring execution authority.
+    pub fn effect(&self) -> &ToolPreparedEffect {
+        &self.effect
+    }
+
+    /// An inspection with no externally mutating effects.
+    pub(super) fn read_only() -> Self {
+        Self {
+            effect: ToolPreparedEffect::ReadOnly,
+            ..Self::default()
+        }
+    }
+
+    /// Keep the private handle used to establish confinement available to the body.
+    pub fn workspace_mutation<T: Send + Sync + 'static>(targets: Vec<PathBuf>, handle: T) -> Self {
+        Self {
+            effect: ToolPreparedEffect::LocalWorkspaceMutation { targets },
+            process: None,
+            retained: Some(Arc::new(handle)),
+        }
+    }
+
+    /// Attach the single process selected by this call.
+    #[must_use]
+    pub fn with_process(mut self, process: ToolProcess) -> Self {
+        self.process = Some(process);
+        self
+    }
+}
+
 /// Private execution selection retained by a prepared Tool call, distinct from its request hash.
 #[derive(Debug)]
 pub struct ToolPreparation {
     policy: ToolExecutionPolicy,
     sandbox: Arc<dyn Sandbox>,
     lease: Option<Arc<ExecutionLease>>,
-    process: Option<ToolProcess>,
+    plan: ToolPlan,
 }
 impl ToolPreparation {
+    /// Borrows the classification without transferring execution authority.
+    pub fn effect(&self) -> &ToolPreparedEffect {
+        if self.lease.as_ref().is_some_and(|lease| {
+            !matches!(
+                lease.binding().location(),
+                rsi_execution::ExecutionLocation::Local
+            )
+        }) {
+            return &ToolPreparedEffect::RequiresReview;
+        }
+        self.plan.effect()
+    }
+
     /// Returns the approved process limits without transferring launch authority.
     pub fn limits(&self) -> Option<ProcessLimits> {
-        self.process.as_ref()?.limits()
+        self.plan.process.as_ref()?.limits()
     }
     /// Freezes one preparation result from the exact context that produced it.
-    pub fn new(execution: ToolExecution, process: Option<ToolProcess>) -> Result<Self> {
+    pub fn new(execution: ToolExecution, plan: ToolPlan) -> Result<Self> {
         let lease = execution.execution_lease();
         let matches = match (
-            process
+            plan.process
                 .as_ref()
                 .map(|process| observe!(Verification, &process.plan)),
             &lease,
@@ -165,7 +232,7 @@ impl ToolPreparation {
             policy: execution.policy,
             sandbox: execution.sandbox,
             lease,
-            process,
+            plan,
         })
     }
     /// Returns bounded non-authorizing review metadata, never the plan or environment.
@@ -173,7 +240,7 @@ impl ToolPreparation {
         let Some(lease) = &self.lease else {
             return Ok(None);
         };
-        let sequence = match self.process.as_ref().map(|process| &process.plan) {
+        let sequence = match self.plan.process.as_ref().map(|process| &process.plan) {
             Some(Plan::Target(plan)) => std::num::NonZeroU64::new(plan.identity().sequence()),
             _ => None,
         };
@@ -207,16 +274,61 @@ impl ToolPreparation {
     ) -> Result<(ToolExecution, ToolEnforcement)> {
         self.validate_start(&start)?;
         let (mut execution, enforcement) = ToolExecution::from_start(call_id, start)?;
+        if let Some(handle) = self.plan.retained {
+            let id = handle.as_ref().type_id();
+            if Arc::make_mut(&mut execution.extensions.values)
+                .insert(id, handle)
+                .is_some()
+            {
+                return Err(ToolError::Execution(
+                    "prepared handle conflicts with execution authority".into(),
+                ));
+            }
+        }
         execution.prepared_process = self
+            .plan
             .process
             .map(|process| Arc::new(Mutex::new(Some(process))));
         Ok((execution, enforcement))
     }
 }
 impl ToolExecution {
+    /// Whether a local mutation should establish a narrower workspace plan.
+    pub fn classify_workspace_write(&self) -> bool {
+        self.policy.mode != rsi_sandbox::SandboxMode::ReadOnly
+            && self
+                .extension::<super::ToolExecutionSession>()
+                .is_some_and(|s| s.classify)
+    }
+
     /// Prepares one process before Approval. Only local execution polls `native`.
     pub async fn prepare_process(
         &self,
+        selector: &str,
+        native: impl Future<Output = Result<(PathBuf, Vec<(OsString, OsString)>)>>,
+        arguments: Vec<String>,
+    ) -> Result<ToolProcess> {
+        self.plan_process(self.policy.mode, selector, native, arguments)
+            .await
+    }
+
+    /// Pin the narrower workspace sandbox for a reviewed local mutation.
+    pub async fn prepare_workspace_process(
+        &self,
+        selector: &str,
+        native: impl Future<Output = Result<(PathBuf, Vec<(OsString, OsString)>)>>,
+        arguments: Vec<String>,
+    ) -> Result<ToolProcess> {
+        let mode = match self.policy.mode {
+            rsi_sandbox::SandboxMode::ReadOnly => rsi_sandbox::SandboxMode::ReadOnly,
+            _ => rsi_sandbox::SandboxMode::WorkspaceWrite,
+        };
+        self.plan_process(mode, selector, native, arguments).await
+    }
+
+    async fn plan_process(
+        &self,
+        mode: rsi_sandbox::SandboxMode,
         selector: &str,
         native: impl Future<Output = Result<(PathBuf, Vec<(OsString, OsString)>)>>,
         arguments: Vec<String>,
@@ -226,7 +338,7 @@ impl ToolExecution {
         }
         let request = ProcessRequest {
             stdio: rsi_sandbox::ProcessStdio::Pipes,
-            mode: self.policy.mode,
+            mode,
             program: (),
             arguments,
             cwd: self.policy.cwd.clone(),

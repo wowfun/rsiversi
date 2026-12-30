@@ -222,6 +222,23 @@ observed_handle!(
     SessionFact,
     "Immutable observed Fact retaining its byte reservation through the last clone."
 );
+impl super::SessionObservation {
+    /// Replace only a failed Turn for a reader without diagnostic access.
+    pub fn for_reader(mut self, host_owner: bool) -> Result<Self> {
+        if !host_owner
+            && let Self::Fact { fact, .. } = &mut self
+            && let Some(redacted) = fact
+                .without_failure_detail()
+                .map_err(|error| TurnError::Invalid(error.to_string()))?
+        {
+            let retention = ObservationRetention {
+                inner: fact.0._lease.state.clone(),
+            };
+            *fact = retention.retain_fact(Arc::new(redacted))?;
+        }
+        Ok(self)
+    }
+}
 observed_handle!(
     ObservedControl,
     AgentControlRecord,

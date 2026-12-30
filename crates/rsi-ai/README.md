@@ -68,3 +68,18 @@ fluent updates refresh the cache.
 use the same [HTTP Language adapter](http-language/README.md). Each concrete
 provider owns its wire formats and authentication. Task-specific routing
 belongs to the product layer.
+
+A language profile carries the provider's `ReviewCalibration`. Standard is
+the default. DeepSeek profiles use Strict. This describes how a reviewer
+should be prompted and how to interpret its verdict. It grants no execution
+authority and does not select the model.
+
+Callers share the prepared route's `RetryPolicy` for transient failure
+eligibility and delay, including exact provider codes and dispatch ambiguity.
+The caller owns cancellation, retry scheduling and any durable evidence.
+
+A provider authentication failure keeps its category and a generic summary
+only. Credential rejections may echo even partially masked keys. Error
+construction and decoding discard these messages before model stream
+retention, export, or UI delivery. Transport status and bounded routing
+codes remain available for retry classification.

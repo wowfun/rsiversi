@@ -148,8 +148,8 @@ impl Batch<'_> {
 
     async fn prepare(
         &self,
-        first: ModelToolCall,
-        remaining: &mut VecDeque<(ModelToolCall, ToolScheduling)>,
+        first: ToolInput,
+        remaining: &mut VecDeque<(ToolInput, ToolScheduling)>,
         mut admitted: watch::Receiver<usize>,
         ready: mpsc::Sender<(usize, DriveResult<ToolPreparation>)>,
     ) {
@@ -164,10 +164,9 @@ impl Batch<'_> {
             let call = if let Some(call) = first.take() {
                 call
             } else {
-                let (call, registered) = remaining.front().expect("remaining scheduled call");
-                if self
-                    .composition
-                    .call_scheduling(call, *registered, self.cancellation)
+                let (call, registered) = remaining.front_mut().expect("remaining scheduled call");
+                if call
+                    .scheduling(self.composition, *registered, self.cancellation)
                     .await
                     != ToolScheduling::ParallelSafe
                 {
@@ -182,8 +181,9 @@ impl Batch<'_> {
                     &origin,
                     self.claim,
                     self.composition,
-                    ToolInput::Model(call),
+                    call,
                     ToolScheduling::ParallelSafe,
+                    false,
                     self.policy,
                     self.cancellation,
                     self.stop,
@@ -199,8 +199,8 @@ impl Batch<'_> {
     #[allow(clippy::too_many_lines)]
     async fn run(
         &self,
-        first: ModelToolCall,
-        remaining: &mut VecDeque<(ModelToolCall, ToolScheduling)>,
+        first: ToolInput,
+        remaining: &mut VecDeque<(ToolInput, ToolScheduling)>,
         batch_limit: usize,
         fold: &mut ModelContextState,
     ) -> DriveResult<Vec<Arc<SessionFact>>> {
@@ -332,8 +332,8 @@ impl Driver {
         composition: &AgentCompositionPin,
         jobs: Option<&JobScopeAuthority>,
         fold: &mut ModelContextState,
-        first: ModelToolCall,
-        remaining: &mut VecDeque<(ModelToolCall, ToolScheduling)>,
+        first: ToolInput,
+        remaining: &mut VecDeque<(ToolInput, ToolScheduling)>,
         batch_limit: usize,
         policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,

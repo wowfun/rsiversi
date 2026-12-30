@@ -146,6 +146,9 @@ impl AgentKernel {
     ) -> TurnResult<rsi_agent_turn_protocol::ToolStartAuthorities> {
         let state = lock_state(&self.inner);
         let turn = state.validate_claim(claim)?;
+        if for_start {
+            self.guard_start(claim, turn)?;
+        }
         let Some(ActiveEffect::Tool {
             started: true,
             source_selection,
@@ -202,12 +205,40 @@ impl AgentKernel {
 
 #[async_trait]
 impl TurnExecution for AgentKernel {
+    fn response_policy(
+        &self,
+        claim: &TurnClaim,
+    ) -> TurnResult<Option<rsi_agent_turn_protocol::ResponsePolicy>> {
+        self.review_policy(claim)
+    }
+
+    async fn begin_review(
+        &self,
+        claim: &TurnClaim,
+        source: &EffectId,
+        reviewer: Option<rsi_agent_session_protocol::ModelSelection>,
+    ) -> TurnResult<rsi_agent_session_protocol::auto_review::Checkpoint> {
+        self.commit_review(claim, source, auto_review::Action::Begin(reviewer))
+            .await
+    }
+
+    async fn finish_review(
+        &self,
+        claim: &TurnClaim,
+        source: &EffectId,
+        resolution: rsi_agent_turn_protocol::ResponseResolution,
+    ) -> TurnResult<()> {
+        self.commit_review(claim, source, auto_review::Action::Finish(resolution))
+            .await?;
+        Ok(())
+    }
+
     async fn approval_policy(
         &self,
         claim: &TurnClaim,
-        origin: &rsi_agent_session_protocol::ToolOrigin,
+        _origin: &rsi_agent_session_protocol::ToolOrigin,
     ) -> TurnResult<rsi_agent_turn_protocol::ToolApprovalPolicy> {
-        use rsi_agent_session_protocol::{PermissionState, ToolOrigin};
+        use rsi_agent_session_protocol::PermissionState;
         use rsi_agent_turn_protocol::{ApprovalMode, ToolApprovalPolicy};
 
         if !self
@@ -224,33 +255,13 @@ impl TurnExecution for AgentKernel {
             .transpose()
             .map_err(|error| TurnError::Invalid(error.to_string()))?
             .unwrap_or_default();
-        let registry = lock_state(&self.inner);
-        let turn = registry.validate_claim(claim)?;
+        lock_state(&self.inner).validate_claim(claim)?;
         let prompt = state.selection.map_or_else(
             || SessionPermission::initial_approval(claim.header()),
             |selection| selection.approval,
         );
         let mode = match prompt {
             ApprovalPromptPolicy::Never => ApprovalMode::Never,
-            ApprovalPromptPolicy::Ask if state.auto_review => {
-                let reviewer = match origin {
-                    ToolOrigin::Model { effect_id } => turn
-                        .tool_source
-                        .as_ref()
-                        .and_then(|source| source.reviewer(effect_id)),
-                    ToolOrigin::Program {
-                        parent_effect_id, ..
-                    } => match turn.effects.get(parent_effect_id) {
-                        Some(ActiveEffect::Tool {
-                            started: true,
-                            source_selection,
-                            ..
-                        }) => Some(source_selection.model.clone()),
-                        _ => None,
-                    },
-                };
-                ApprovalMode::Review(reviewer)
-            }
             ApprovalPromptPolicy::Ask => ApprovalMode::Ask,
         };
         Ok(ToolApprovalPolicy {
@@ -1278,6 +1289,12 @@ pub(super) fn stage_executor_body(
     seq: u64,
 ) -> TurnResult<()> {
     validate_intent_price(claim.header(), body)?;
+    if matches!(
+        body,
+        SessionFactBody::ToolIntent { .. } | SessionFactBody::ToolStarted { .. }
+    ) {
+        kernel.guard_start(claim, turn)?;
+    }
     if turn.claim_composition.is_none()
         && matches!(
             body,

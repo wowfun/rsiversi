@@ -180,7 +180,7 @@ async function check(name, engine) {
       const separator = payload.indexOf("\n");
       const route = payload.slice(0, separator);
       if (route.endsWith("/session/turn-outline/1/read")) previews.push(JSON.parse(payload.slice(separator + 1)).input);
-      if (route.endsWith("/session/conversation-history/15/read")) {
+      if (route.endsWith("/session/conversation-history/16/read")) {
         const {target, input} = JSON.parse(payload.slice(separator + 1));
         if (target === saved[2]) pageLimits.push(input.limit);
       }
@@ -188,7 +188,7 @@ async function check(name, engine) {
     await service.restart();
     await connectWithLocalLaunch(page, service.launchUrl);
     const history = async target => {
-      const response = await rsiApi(page, protocols.session, "session", "conversation-history", 15, "read",
+      const response = await rsiApi(page, protocols.session, "session", "conversation-history", 16, "read",
         { target, input: { before: null, limit: 32, include_inherited: false } });
       assert.equal(response.status, 200);
       return response.body.body.entries;

@@ -98,7 +98,6 @@ pub(super) fn apply_executor_body(
                 "standalone history cannot be published by a turn".into(),
             ));
         }
-        SessionFactBody::ToolReviewStarted { .. } => {}
         SessionFactBody::ModelIntent { .. } => {
             apply_model_body(turn, body, seq)?;
             turn.first_model_intent_seq.get_or_insert(seq);
@@ -426,7 +425,7 @@ pub(super) fn apply_model_body(
                 }
             ) {
                 if let Some(source) = &mut turn.tool_source {
-                    Arc::make_mut(source).settle(attempt)?;
+                    Arc::make_mut(source).settle(attempt, seq)?;
                 }
             } else {
                 turn.tool_source = None;
@@ -745,6 +744,7 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         output_contract: turn.output_contract.clone(),
         claim_composition: turn.claim_composition.clone(),
         conclusion: turn.conclusion.clone(),
+        review: turn.review.clone(),
         tool_source: turn.tool_source.clone(),
         first_model_intent_seq: turn.first_model_intent_seq,
         unconfirmed_summary: turn.unconfirmed_summary.clone(),
@@ -786,6 +786,7 @@ pub(super) fn install_staged_turn(turn: &mut TurnControl, mut staged: TurnContro
     }
     // Fact transitions never replace resident owners. The claim can acquire
     // a private reporter or Jobs handles while this batch is being staged.
+    staged.review = turn.review.take();
     staged.claim = turn.claim.take();
     staged.claim_composition = turn.claim_composition.take();
     staged.execution = turn.execution.take();

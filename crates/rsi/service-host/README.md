@@ -228,6 +228,13 @@ succeeds, a different decision conflicts, and an evicted or cancelled request
 is unavailable. Receipts are live transport evidence, not durable approval
 Facts, and never recreate a request after Host restart.
 
+The same broker owns one [response fallback](../../rsi-agent/turn-protocol/README.md)
+per waiting Session. Only the Host owner can see or answer it. A live claim
+and its model effect identify the entire choice. The foreground deadline
+applies without holds or settlement receipts. Dropping the waiter or stopping
+the broker withdraws the choice. Existing interaction listeners wake on both
+publication and withdrawal.
+
 For an [answer with a saved decision](../session-protocol/README.md) the
 broker hands the original prepared review to the first successful sender.
 Only this delivery carries a one-shot release. The waiting future still

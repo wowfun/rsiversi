@@ -221,7 +221,7 @@ try {
 
 async function checkColdRetraction(page, answer) {
   const target = await page.locator(".rsi-session-item.is-active").getAttribute("data-session-id");
-  const history = await rsiApi(page, protocols.session, "session", "conversation-history", 15, "read",
+  const history = await rsiApi(page, protocols.session, "session", "conversation-history", 16, "read",
     {target,input:{before:null,limit:32,include_inherited:false}});
   const message_seq = history.body.body.entries.findLast(row => row.role === "assistant").fact_seq;
   const seeded = await rsiApi(page, protocols.session, "session", "change-message-feedback",1,"mutation",

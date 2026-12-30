@@ -34,6 +34,12 @@ pub struct DomainIdentity {
 }
 
 impl DomainIdentity {
+    /// Built-in, append-only response review codec.
+    pub const AUTO_REVIEW: Self = Self {
+        id: SmolStr::new_static("rsi.auto-review"),
+        version: 1,
+    };
+
     /// Exact built-in workspace review codec, shared by admission and composition.
     pub const WORKSPACE_REVIEW: Self = Self {
         id: SmolStr::new_static(crate::WORKSPACE_REVIEW_DOMAIN),
@@ -276,6 +282,11 @@ pub enum DomainMutationSource {
         /// Turn observed by the review owner.
         turn_id: crate::TurnId,
     },
+    /// Claim-bound response review. Only this source may append an enforcement record.
+    AutoReview {
+        /// Executing Turn whose response is being reviewed.
+        turn_id: crate::TurnId,
+    },
     /// Authenticated plugin-owned CAS record append, allowed while idle or active.
     PluginRecords {
         /// Registered producer owning the appended slice.
@@ -296,9 +307,8 @@ impl DomainMutationSource {
         )
     }
 
-    /// Built-in multi-producer `rsi.plugin-records` append.
-    pub const fn is_plugin_records(&self) -> bool {
-        matches!(self, Self::PluginRecords { .. })
+    fn introduces_sparse_domain(&self) -> bool {
+        matches!(self, Self::PluginRecords { .. } | Self::AutoReview { .. })
     }
 
     /// A generation selection with changed states and explicit removals.
@@ -333,6 +343,7 @@ impl DomainMutationSource {
     pub const fn turn_id(&self) -> Option<&crate::TurnId> {
         match self {
             Self::Turn { turn_id }
+            | Self::AutoReview { turn_id }
             | Self::Generation {
                 turn_id: Some(turn_id),
                 ..
@@ -344,6 +355,18 @@ impl DomainMutationSource {
     fn validate(&self, updates: &[DomainStateUpdate]) -> Result<()> {
         let replaces = |domain: &DomainIdentity| matches!(updates, [update] if update.snapshot().identity() == domain);
         match self {
+            Self::AutoReview { .. } if replaces(&DomainIdentity::AUTO_REVIEW) => Ok(()),
+            Self::AutoReview { .. } => {
+                Err(SessionError::Invalid("invalid review publication".into()))
+            }
+            _ if updates.iter().any(|update| {
+                update.snapshot.identity.id() == DomainIdentity::AUTO_REVIEW.id()
+            }) =>
+            {
+                Err(SessionError::Invalid(
+                    "only the review owner may append enforcement records".into(),
+                ))
+            }
             Self::WorkspaceChangesRecorded { .. }
                 if !replaces(&DomainIdentity::WORKSPACE_REVIEW) =>
             {
@@ -718,9 +741,12 @@ impl DomainStateCommit {
     ) -> Result<Self> {
         source.validate(&updates)?;
         let baseline = source.is_initial();
-        if !baseline && source.is_generation() != request_id.is_none() {
+        if !baseline
+            && (source.is_generation() || matches!(source, DomainMutationSource::AutoReview { .. }))
+                != request_id.is_none()
+        {
             return Err(SessionError::Invalid(
-                "only a baseline or Kernel generation commit omits a request identity".into(),
+                "invalid domain request identity for this source".into(),
             ));
         }
         if let DomainMutationSource::Command { invocation }
@@ -760,11 +786,11 @@ impl DomainStateCommit {
             if (baseline && update.expected_revision.get() != 0)
                 || (!baseline
                     && !source.is_generation()
-                    && !source.is_plugin_records()
+                    && !source.introduces_sparse_domain()
                     && update.expected_revision.get() == 0)
             {
                 return Err(SessionError::Invalid(
-                    "only a baseline or generation may introduce an absent domain".into(),
+                    "domain source cannot introduce an absent domain".into(),
                 ));
             }
             bytes += update.snapshot.encoded_len();
@@ -814,7 +840,8 @@ impl DomainStateCommit {
 impl DomainRequest {
     fn validate_removed(&self) -> Result<()> {
         let removed = &self.removed;
-        if (!removed.is_empty() && (!self.source.is_generation() || self.source.is_initial()))
+        if removed.contains(&DomainIdentity::AUTO_REVIEW)
+            || (!removed.is_empty() && (!self.source.is_generation() || self.source.is_initial()))
             || removed.len() > MAXIMUM_SESSION_DOMAINS
             || removed.windows(2).any(|pair| pair[0].id() >= pair[1].id())
         {

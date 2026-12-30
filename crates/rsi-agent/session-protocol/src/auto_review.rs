@@ -1,0 +1,294 @@
+//! Built-in response review Domain. Each control owns just its new CAS edge.
+
+use crate::{
+    DomainIdentity, DomainSnapshot, DomainStateValue, EffectId, ModelSelection, ReferenceCollector,
+    Result, SessionError,
+};
+use serde::{Deserialize, Serialize};
+
+/// Maximum reviewer-generated instructions retained between compactions.
+pub const MAX_INSTRUCTIONS: usize = 8 * 1024;
+/// Maximum size of an enforcement checkpoint.
+pub const MAX_CHECKPOINT: usize = 16 * 1024;
+/// Maximum immutable outcome segment size.
+pub const MAX_SEGMENT: usize = 256 * 1024;
+/// Maximum outcomes retained per Session.
+pub const MAX_SEGMENTS: u16 = 256;
+/// Maximum aggregate segment bytes.
+pub const MAX_BYTES: u32 = 16 * 1024 * 1024;
+/// Maximum attempts and individual call outcomes.
+pub const MAX_RECORDS: u32 = 100_000;
+/// Failure returned without issuing a new grant or dropping existing decisions.
+pub const EXHAUSTED: &str = "AUTO_REVIEW_STORAGE_EXHAUSTED";
+/// Owner has withdrawn or never enabled automatic review.
+pub const UNAVAILABLE: &str = "AUTO_PRESET_UNAVAILABLE";
+
+/// Reviewer's own summary of trusted instructions through one durable Fact.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Instructions {
+    /// Last included Fact.
+    pub through: u64,
+    /// Unwrapped text. The transcript writer owns delimiters.
+    pub text: String,
+}
+
+/// Non-authorizing pre-I/O marker. An interrupted attempt stays in its original control.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Attempt {
+    /// Model settlement containing all proposed calls.
+    pub fact_anchor: u64,
+    /// Effect that produced the response.
+    pub source: EffectId,
+    /// Resolved route, absent if only human fallback is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<ModelSelection>,
+}
+
+/// Only the fields required to continue reviewing after a cold open.
+#[derive(Clone, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    /// Consecutive model denials through the previous outcome.
+    pub denials: u8,
+    /// Latest successfully distilled instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<Instructions>,
+    /// A response still awaiting its durable outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight_attempt: Option<Attempt>,
+}
+
+/// Summary shown for each sibling of a reviewed response.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// Every prepared call qualified for the shortcut.
+    Exempt,
+    /// A valid verdict allowed every call.
+    Allowed,
+    /// The reviewer denied at least one sibling.
+    Denied,
+    /// One-time owner fallback allowed the batch.
+    UserAllowed,
+    /// One-time owner fallback rejected the batch.
+    UserRejected,
+    /// No usable verdict or fallback.
+    Failed,
+}
+
+/// Per-call result when the batch cannot start.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+pub enum Failure {
+    /// The reviewer denied this individual action.
+    #[serde(rename = "AUTO_REVIEW_DENIED")]
+    Denied,
+    /// Another proposed action prevented this start.
+    #[serde(rename = "AUTO_REVIEW_STOPPED")]
+    Stopped,
+    /// The human rejected the one-time choice.
+    #[serde(rename = "AUTO_REVIEW_USER_REJECTED")]
+    UserRejected,
+    /// The response could not be reviewed.
+    #[serde(rename = "AUTO_REVIEW_FAILED")]
+    Failed,
+    /// The enforcement record could not fit.
+    #[serde(rename = "AUTO_REVIEW_STORAGE_EXHAUSTED")]
+    StorageExhausted,
+}
+
+impl Decision {
+    /// Error reported to all proposed calls, if any.
+    pub const fn failure(self) -> Option<&'static str> {
+        match self {
+            Self::Allowed | Self::UserAllowed | Self::Exempt => None,
+            Self::Denied => Some("AUTO_REVIEW_DENIED"),
+            Self::UserRejected => Some("AUTO_REVIEW_USER_REJECTED"),
+            Self::Failed => Some("AUTO_REVIEW_FAILED"),
+        }
+    }
+}
+
+/// Minimal conversation projection. No reviewer text, arguments or hidden reasoning.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Badge {
+    /// Model settlement sequence.
+    pub fact_anchor: u64,
+    /// Exact source effect used to correlate Tool calls.
+    pub source: EffectId,
+    /// Batch resolution.
+    pub decision: Decision,
+}
+
+/// One sealed segment. The control containing it owns the only reference needed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Segment {
+    /// Safe, indexed resolution.
+    pub badge: Badge,
+    /// Digest returned by CAS publication.
+    pub sha256: String,
+    /// Exact byte count.
+    pub byte_len: u32,
+    /// Number of individual decisions.
+    pub calls: u32,
+}
+
+/// A compact replacement. Prior controls retain all earlier immutable segments.
+#[derive(Clone, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Head {
+    /// Bounded execution state.
+    pub checkpoint: Checkpoint,
+    /// Total committed outcomes.
+    pub segments: u16,
+    /// Total immutable bytes.
+    pub bytes: u32,
+    /// Aggregate number of attempts and call decisions.
+    pub records: u32,
+    /// Last proposed response. An interrupted response cannot be retried.
+    pub fact_anchor: u64,
+    /// Only the new segment, absent on attempt publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Segment>,
+}
+
+fn invalid() -> SessionError {
+    SessionError::Invalid("invalid automatic review head".into())
+}
+
+impl Head {
+    /// Checks the exact outstanding storage needed without evicting any predecessor.
+    pub fn admits(&self, calls: u32, bytes: u32) -> bool {
+        self.segments < MAX_SEGMENTS
+            && calls > 0
+            && bytes <= MAX_SEGMENT as u32
+            && self.bytes < MAX_BYTES
+            && bytes <= MAX_BYTES - self.bytes
+            && self.records <= MAX_RECORDS
+            && calls <= MAX_RECORDS - self.records
+    }
+
+    /// Record the entire response before starting review, including any corrective retry.
+    pub fn begin(&mut self, attempt: Attempt, calls: u32) -> Result<()> {
+        if attempt.fact_anchor <= self.fact_anchor {
+            return Err(invalid());
+        }
+        if !self.admits(calls.saturating_add(1), 0) {
+            return Err(SessionError::Invalid(EXHAUSTED.into()));
+        }
+        self.fact_anchor = attempt.fact_anchor;
+        self.checkpoint.in_flight_attempt = Some(attempt);
+        self.records += 1;
+        self.outcome = None;
+        Ok(())
+    }
+
+    /// Commit exactly one outcome. An exempt batch does no review I/O.
+    pub fn finish(&mut self, outcome: Segment) -> Result<()> {
+        if outcome.badge.decision == Decision::Exempt {
+            if outcome.badge.fact_anchor <= self.fact_anchor {
+                return Err(invalid());
+            }
+        } else if self
+            .checkpoint
+            .in_flight_attempt
+            .as_ref()
+            .is_none_or(|pending| {
+                pending.source != outcome.badge.source
+                    || pending.fact_anchor != outcome.badge.fact_anchor
+            })
+        {
+            return Err(invalid());
+        }
+        if !self.admits(outcome.calls, outcome.byte_len) {
+            return Err(SessionError::Invalid(EXHAUSTED.into()));
+        }
+        self.checkpoint.in_flight_attempt = None;
+        self.checkpoint.denials = match outcome.badge.decision {
+            Decision::Denied => (self.checkpoint.denials + 1).min(3),
+            _ => 0,
+        };
+        self.fact_anchor = outcome.badge.fact_anchor;
+        self.segments += 1;
+        self.records += outcome.calls;
+        self.bytes += outcome.byte_len;
+        self.outcome = Some(outcome);
+        Ok(())
+    }
+
+    fn references(&self) -> Result<ReferenceCollector> {
+        let mut refs = ReferenceCollector::default();
+        if self.fact_anchor == 0
+            || self.segments > MAX_SEGMENTS
+            || self.bytes > MAX_BYTES
+            || self.records > MAX_RECORDS
+            || self.records < u32::from(self.segments)
+            || self.checkpoint.denials > 3
+            || self.checkpoint.instructions.as_ref().is_some_and(|i| {
+                i.through == 0
+                    || i.through > self.fact_anchor
+                    || i.text.is_empty()
+                    || i.text.len() > MAX_INSTRUCTIONS
+            })
+        {
+            return Err(invalid());
+        }
+        match (&self.outcome, &self.checkpoint.in_flight_attempt) {
+            (Some(outcome), None)
+                if self.segments != 0
+                    && outcome.calls > 0
+                    && outcome.calls <= self.records
+                    && outcome.badge.fact_anchor == self.fact_anchor
+                    && outcome.byte_len <= MAX_SEGMENT as u32
+                    && outcome.byte_len <= self.bytes =>
+            {
+                ReferenceCollector::check_cas(
+                    &outcome.sha256,
+                    u64::from(outcome.byte_len),
+                    Some(&mut refs),
+                )
+                .map_err(SessionError::Invalid)?;
+            }
+            (None, Some(a)) if self.records != 0 && a.fact_anchor == self.fact_anchor => {}
+            _ => return Err(invalid()),
+        }
+        Ok(refs)
+    }
+
+    /// Seal a domain snapshot without copying any predecessor CAS data.
+    pub fn snapshot(&self) -> Result<DomainSnapshot> {
+        let state = DomainStateValue::new(
+            serde_json::to_value(self).map_err(|e| SessionError::Encoding(e.to_string()))?,
+        )?;
+        if state.encoded_len() > MAX_CHECKPOINT {
+            return Err(SessionError::Invalid(EXHAUSTED.into()));
+        }
+        Ok(DomainSnapshot::new(DomainIdentity::AUTO_REVIEW, state)
+            .with_references(self.references()?))
+    }
+
+    /// Validate a persisted checkpoint at the owning boundary.
+    pub fn from_snapshot(snapshot: &DomainSnapshot) -> Result<Self> {
+        if snapshot.identity() != &DomainIdentity::AUTO_REVIEW
+            || snapshot.state().encoded_len() > MAX_CHECKPOINT
+        {
+            return Err(invalid());
+        }
+        let head = Self::deserialize(snapshot.state().value()).map_err(|_| invalid())?;
+        if &head.references()? != snapshot.references() {
+            return Err(invalid());
+        }
+        Ok(head)
+    }
+}

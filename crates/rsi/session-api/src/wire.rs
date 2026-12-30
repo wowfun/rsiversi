@@ -23,7 +23,8 @@ const DRAFT_REPLY: usize =
 pub(crate) const LARGE_REPLY: usize = rsi_api_protocol::MAXIMUM_API_BYTES;
 pub(crate) const OBSERVATION_REPLY: usize =
     rsi_agent_session_protocol::MAXIMUM_SESSION_FACT_BYTES + 64 * 1024;
-pub(crate) const INTERACTION_REPLY: usize = 32 * 1024 * 1024 + 64 * 1024;
+pub(crate) const INTERACTION_REPLY: usize =
+    32 * 1024 * 1024 + 64 * 1024 + rsi_agent_turn_protocol::MAXIMUM_RESPONSE_PROMPT_BYTES;
 pub(crate) const PROJECTION_REPLY: usize =
     rsi_agent_session_protocol::MAXIMUM_SESSION_PROJECTION_BYTES + 64 * 1024;
 pub(crate) const fn surface_frame_limit(source: rsi_session_protocol::SurfaceSource) -> usize {
@@ -133,11 +134,13 @@ pub enum Operation {
     Approvals,
     AnswerApproval,
     AnswerAndRemember,
+    PermissionCatalog,
+    AnswerResponse,
     HoldInteraction,
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 89] = [
+    pub const ALL: [Self; 91] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -226,6 +229,8 @@ impl Operation {
         Self::Approvals,
         Self::AnswerApproval,
         Self::AnswerAndRemember,
+        Self::PermissionCatalog,
+        Self::AnswerResponse,
         Self::HoldInteraction,
     ];
     /// Returns the local call semantics and default policy.
@@ -390,11 +395,22 @@ impl Operation {
             Self::Approvals => ("approvals", Data, Read, 8192, INTERACTION_REPLY),
             Self::HoldInteraction => ("hold-interaction", Control, Mutation, 128 * 1024, 8192),
             Self::AnswerApproval => ("answer-approval", Control, Mutation, 128 * 1024, 8192),
+            Self::PermissionCatalog => ("catalog", Data, Read, 8192, 8192),
+            Self::AnswerResponse => ("answer-response", Control, Mutation, 8192, 8192),
             Self::AnswerAndRemember => ("answer-and-remember", Data, Mutation, 128 * 1024, 8192),
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new("session", name, self.version()).expect("constant operation"),
+            id: OperationId::new(
+                if self == Self::PermissionCatalog {
+                    "permission"
+                } else {
+                    "session"
+                },
+                name,
+                self.version(),
+            )
+            .expect("constant operation"),
             class,
             effect,
             access: if matches!(
@@ -409,6 +425,8 @@ impl Operation {
                     | Self::IsHostOwner
                     | Self::ExecuteCommand
                     | Self::AnswerAndRemember
+                    | Self::PermissionCatalog
+                    | Self::AnswerResponse
                     | Self::PrepareApplicationCommands
                     | Self::SelectPreset
                     | Self::SelectPublishedPreset
@@ -431,21 +449,22 @@ impl Operation {
     #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
-            Self::History | Self::Recent => 11,
+            Self::History => 12,
+            Self::Recent | Self::Observe | Self::SurfaceObserve => 11,
             Self::InheritedHistory
             | Self::TeamTasks
             | Self::Metrics
             | Self::DeleteScheduledTask => 2,
             Self::ModelObserve => 6,
-            Self::SurfaceObserve => 10,
-            Self::Interactions | Self::Questions => 3,
+            Self::Interactions => 4,
+            Self::Questions => 3,
             Self::Cancel | Self::Terminal => 5,
             Self::TerminalOutput => 6,
             Self::MessageStatus | Self::Projections => 4,
             Self::Create => 12,
-            Self::ConversationHistory => 15,
+            Self::ConversationHistory => 16,
             Self::ScheduledTasks | Self::ScheduledTasksObserve => 6,
-            Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
+            Self::Inspect | Self::DraftSnapshot | Self::SelectPreset => 10,
             Self::Submit => 8,
             Self::ReadMessage => 7,
             Self::ExecuteCommand | Self::Jobs | Self::MutateQueue => 3,
@@ -764,6 +783,8 @@ mod setup_tests {
             Operation::GoalControl,
             Operation::ExecuteCommand,
             Operation::AnswerAndRemember,
+            Operation::PermissionCatalog,
+            Operation::AnswerResponse,
             Operation::SelectPreset,
             Operation::SelectPublishedPreset,
             Operation::WorkspaceConversation,
@@ -806,12 +827,12 @@ mod setup_tests {
         assert_eq!(delete.id.version(), 2);
         assert_eq!(delete.maximum_request_bytes, 16 * 1024);
         assert_eq!(Operation::Metrics.spec().id.version(), 2);
-        assert_eq!(Operation::ConversationHistory.spec().id.version(), 15);
+        assert_eq!(Operation::ConversationHistory.spec().id.version(), 16);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 6);
-        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 10);
+        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 11);
         assert_eq!(Operation::Projections.spec().id.version(), 4);
         assert_eq!(Operation::HoldInteraction.spec().id.version(), 1);
-        assert_eq!(Operation::Interactions.spec().id.version(), 3);
+        assert_eq!(Operation::Interactions.spec().id.version(), 4);
         assert_eq!(Operation::Questions.spec().id.version(), 3);
         for operation in [Operation::Approvals, Operation::AnswerQuestion] {
             assert_eq!(operation.spec().id.version(), 2);

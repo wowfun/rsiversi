@@ -93,7 +93,7 @@ pub fn validate_feedback_append(
 }
 
 /// Exact `SQLite` and in-memory Store schema version.
-pub const AGENT_STORE_SCHEMA_VERSION: u32 = 79;
+pub const AGENT_STORE_SCHEMA_VERSION: u32 = 80;
 /// Maximum Facts in one atomic append.
 pub const MAXIMUM_STORE_BATCH_FACTS: usize = 512;
 /// Maximum encoded bytes in one atomic append.
@@ -2250,6 +2250,8 @@ impl fmt::Debug for SessionValidationLease {
 /// Backward window of conversation-relevant durable Facts for derived Chat projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoreConversationFactWindow {
+    /// Source-ordered review outcomes whose model settlement is in the window.
+    pub reviews: Vec<rsi_agent_session_protocol::auto_review::Badge>,
     /// Number of imported exchanges and accepted Turns ending before this window.
     pub earlier_turns: u64,
     /// Any open Turn at the durable tail. Explicit history cursors omit this observation.
@@ -3817,9 +3819,7 @@ mod tests {
                 AgentControlRecord::new(
                     2,
                     2,
-                    AgentControlRecordBody::MessagePromoted {
-                        message_id: MessageId::new("later").unwrap(),
-                    },
+                    AgentControlRecordBody::promoted(MessageId::new("later").unwrap()),
                 )
                 .unwrap(),
             ],

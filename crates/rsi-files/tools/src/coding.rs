@@ -197,6 +197,10 @@ struct LineReadTool {
 
 #[async_trait]
 impl ToolExecutor for LineReadTool {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: Value,
@@ -699,6 +703,10 @@ struct GlobTool {
 
 #[async_trait]
 impl ToolExecutor for GlobTool {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: Value,
@@ -835,6 +843,10 @@ impl GrepResult {
 
 #[async_trait]
 impl ToolExecutor for GrepTool {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: Value,
@@ -1002,19 +1014,17 @@ fn acquire_workspace_root_handle(
     Ok((dir, Cow::Owned(resolved)))
 }
 
-fn workspace_parent(
+fn workspace_root<'a>(
     workspace: &Path,
     additional: &[PathBuf],
-    target_parent: &Path,
-    create_parents: bool,
-) -> Result<Directory, (String, String)> {
-    let (mut current, rel_parent) = if let Some((root, relative)) =
-        additional.iter().find_map(|root| {
-            target_parent
-                .strip_prefix(root)
-                .ok()
-                .map(|path| (root, path))
-        }) {
+    target_parent: &'a Path,
+) -> Result<(Directory, &'a Path), (String, String)> {
+    let (current, rel_parent) = if let Some((root, relative)) = additional.iter().find_map(|root| {
+        target_parent
+            .strip_prefix(root)
+            .ok()
+            .map(|path| (root, path))
+    }) {
         let dir = open_absolute_directory_no_follow(root).map_err(|e| {
             (
                 "SANDBOX_SYMLINK_REJECTED".into(),
@@ -1038,6 +1048,14 @@ fn workspace_parent(
             })?;
         (root, relative)
     };
+    Ok((current, rel_parent))
+}
+
+fn walk_parent(
+    mut current: Directory,
+    rel_parent: &Path,
+    create_parents: bool,
+) -> Result<Directory, (String, String)> {
     for comp in rel_parent.components() {
         let Component::Normal(seg) = comp else {
             return Err((
@@ -1149,7 +1167,8 @@ fn acquire_confined_target_parent(
             ));
         }
         SandboxMode::WorkspaceWrite => {
-            workspace_parent(workspace, additional, target_parent, create_parents)?
+            let (dir, relative) = workspace_root(workspace, additional, target_parent)?;
+            walk_parent(dir, relative, create_parents)?
         }
         SandboxMode::DangerFullAccess => {
             let resolved_parent = resolve_absolute_root_alias(target_parent, create_parents)
@@ -1180,7 +1199,12 @@ fn acquire_confined_target_parent(
         }
     };
 
-    match parent_dir.child_kind(Path::new(&file_name)) {
+    check_target(&parent_dir, &file_name)?;
+    Ok((parent_dir, file_name))
+}
+
+fn check_target(parent_dir: &Directory, file_name: &str) -> Result<(), (String, String)> {
+    match parent_dir.child_kind(Path::new(file_name)) {
         Ok(EntryKind::File) => {}
         Ok(EntryKind::Link) => {
             return Err((
@@ -1203,7 +1227,107 @@ fn acquire_confined_target_parent(
         }
     }
 
-    Ok((parent_dir, file_name))
+    Ok(())
+}
+
+/// The first missing directory, if any, is created only by the admitted body.
+struct PreparedWrite {
+    directory: Directory,
+    remaining: PathBuf,
+    name: String,
+}
+
+fn workspace_plan(
+    path: &str,
+    cwd: &Path,
+    workspace: &Path,
+    roots: &[PathBuf],
+) -> Option<rsi_tools_protocol::ToolPlan> {
+    let target = normalize_lexical_path(&cwd.join(path)).ok()?;
+    let name = target.file_name()?.to_str()?.to_owned();
+    let (mut directory, relative) = workspace_root(workspace, roots, target.parent()?).ok()?;
+    let mut remaining = relative;
+    while let Some(Component::Normal(part)) = remaining.components().next() {
+        match open_relative_directory_no_follow(&directory, Path::new(part)) {
+            Ok(child) => directory = child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return None,
+        }
+        remaining = remaining.strip_prefix(part).ok()?;
+    }
+    if remaining.as_os_str().is_empty() {
+        check_target(&directory, &name).ok()?;
+    }
+    let handle = PreparedWrite {
+        directory,
+        remaining: remaining.to_owned(),
+        name,
+    };
+    Some(rsi_tools_protocol::ToolPlan::workspace_mutation(
+        vec![target],
+        handle,
+    ))
+}
+
+async fn prepare_write(
+    arguments: &Value,
+    execution: &ToolExecution,
+) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
+    let Some(path) = arguments
+        .get("file_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+    else {
+        return Ok(Default::default());
+    };
+    if !execution.classify_workspace_write() {
+        return Ok(Default::default());
+    }
+    let Ok(lease) = local_lease(execution) else {
+        return Ok(Default::default());
+    };
+    let path = path.to_owned();
+    let policy = execution.policy().clone();
+    tokio::task::spawn_blocking(move || {
+        workspace_plan(
+            &path,
+            &policy.cwd,
+            &policy.workspace,
+            lease
+                .as_deref()
+                .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
+        )
+        .unwrap_or_default()
+    })
+    .await
+    .map_err(|e| ToolError::Execution(e.to_string()))
+}
+
+fn write_parent(
+    execution: &ToolExecution,
+    path: &str,
+    create: bool,
+) -> Result<(Directory, String), (String, String)> {
+    if let Some(handle) = execution.extension::<PreparedWrite>() {
+        let directory = handle
+            .directory
+            .try_clone()
+            .map_err(|e| ("WRITE_FAILED".into(), e.to_string()))?;
+        let parent = walk_parent(directory, &handle.remaining, create)?;
+        return Ok((parent, handle.name.clone()));
+    }
+    let lease = local_lease(execution)?;
+    let policy = execution.policy();
+    acquire_confined_target_parent(
+        path,
+        policy.mode,
+        &policy.cwd,
+        &policy.workspace,
+        lease
+            .as_deref()
+            .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
+        create,
+    )
 }
 
 struct StagedTempGuard<'a> {
@@ -1324,6 +1448,14 @@ struct WriteTool;
 
 #[async_trait]
 impl ToolExecutor for WriteTool {
+    async fn prepare(
+        &self,
+        arguments: &Value,
+        execution: &ToolExecution,
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
+        prepare_write(arguments, execution).await
+    }
+
     async fn execute(
         &self,
         arguments: Value,
@@ -1342,24 +1474,10 @@ impl ToolExecutor for WriteTool {
                 "write content must not contain NUL bytes",
             );
         }
-        let lease = match local_lease(&execution) {
-            Ok(lease) => lease,
-            Err((code, msg)) => return tool_err(&code, msg),
-        };
         let file_path = args.file_path;
         let content = args.content;
         let write_outcome = tokio::task::spawn_blocking(move || -> Result<_, (String, String)> {
-            let policy = execution.policy();
-            let (parent_dir, file_name) = acquire_confined_target_parent(
-                &file_path,
-                policy.mode,
-                &policy.cwd,
-                &policy.workspace,
-                lease
-                    .as_deref()
-                    .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
-                true,
-            )?;
+            let (parent_dir, file_name) = write_parent(&execution, &file_path, true)?;
             let existing_perms =
                 match open_relative_file_no_follow(&parent_dir, Path::new(&file_name)) {
                     Ok(existing) => {
@@ -1598,6 +1716,14 @@ struct EditTool;
 
 #[async_trait]
 impl ToolExecutor for EditTool {
+    async fn prepare(
+        &self,
+        arguments: &Value,
+        execution: &ToolExecution,
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
+        prepare_write(arguments, execution).await
+    }
+
     async fn execute(
         &self,
         arguments: Value,
@@ -1619,27 +1745,13 @@ impl ToolExecutor for EditTool {
         if args.old_string.as_bytes().contains(&0) || args.new_string.as_bytes().contains(&0) {
             return tool_err("INVALID_CONTENT", "edit strings must not contain NUL bytes");
         }
-        let lease = match local_lease(&execution) {
-            Ok(lease) => lease,
-            Err((code, msg)) => return tool_err(&code, msg),
-        };
         let file_path = args.file_path;
         let old_string = args.old_string;
         let new_string = args.new_string;
         let replace_all = args.replace_all;
 
         let edit_outcome = tokio::task::spawn_blocking(move || -> Result<_, (String, String)> {
-            let policy = execution.policy();
-            let (parent_dir, file_name) = acquire_confined_target_parent(
-                &file_path,
-                policy.mode,
-                &policy.cwd,
-                &policy.workspace,
-                lease
-                    .as_deref()
-                    .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
-                false,
-            )?;
+            let (parent_dir, file_name) = write_parent(&execution, &file_path, false)?;
             let (original, existing_perms) = read_for_edit(&parent_dir, &file_name, &file_path)?;
             let (updated, replacements) =
                 apply_bounded_edit(&original, &file_path, &old_string, &new_string, replace_all)?;

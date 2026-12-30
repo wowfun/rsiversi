@@ -521,6 +521,12 @@ struct Prepared {
 
 #[async_trait]
 impl PreparedToolCall for Prepared {
+    fn prepared_effect(&self) -> &rsi_tools_protocol::ToolPreparedEffect {
+        self.execution.as_ref().map_or(
+            &rsi_tools_protocol::ToolPreparedEffect::RequiresReview,
+            rsi_tools_protocol::ToolPreparation::effect,
+        )
+    }
     fn requires_full_access(&self) -> bool {
         self.entry.definition.definition.requires_full_access()
     }
@@ -663,7 +669,7 @@ async fn prepare_execution(
     }
     let cancellation = std::mem::take(&mut start.cancellation);
     let (execution, _) = ToolExecution::from_start(call.id.clone(), start)?;
-    let process = 'prepare: {
+    let plan = 'prepare: {
         let future = AssertUnwindSafe(
             entry
                 .definition
@@ -691,7 +697,7 @@ async fn prepare_execution(
         let _settled = unwind_tool(future.await);
         return Err(stopped);
     };
-    rsi_tools_protocol::ToolPreparation::new(execution, process)
+    rsi_tools_protocol::ToolPreparation::new(execution, plan)
 }
 
 enum ToolCompletion {

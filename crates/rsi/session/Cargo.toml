@@ -16,6 +16,7 @@ parity-counters = [
 ]
 
 [dependencies]
+rsi-settings-protocol = { path = "../../rsi-settings/protocol" }
 rsi-counters.workspace = true
 rsi-jobs = { path = "../../rsi-jobs/core" }
 rsi-agent-schedule = { path = "../../rsi-agent/schedule" }

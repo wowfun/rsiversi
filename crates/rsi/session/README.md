@@ -654,3 +654,11 @@ to the Session's exact execution location and read lease. Presented regular
 files and project skill documents use the same admission as the Files view.
 A grant confers no directory, write or cross-host authority. A bare name
 outside the Session root cannot acquire one.
+
+## Response decisions
+
+The Host-owner [interaction stream](../session-protocol/README.md) includes
+a response fallback only for the attached Session. Answering it targets the
+same Session, live claim and model effect. The permission catalog uses the
+active owner switch and the protected reviewer selection available to that
+Session. Approval rules continue to cover individual prepared actions only.

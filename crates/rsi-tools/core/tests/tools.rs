@@ -107,7 +107,11 @@ async fn reviewed_process_is_consumed_once_across_execution_clones() {
         )
         .await
         .unwrap();
-    let preparation = rsi_tools_protocol::ToolPreparation::new(context, Some(process)).unwrap();
+    let preparation = rsi_tools_protocol::ToolPreparation::new(
+        context,
+        rsi_tools_protocol::ToolPlan::default().with_process(process),
+    )
+    .unwrap();
     let (execution, stamps) = preparation.start("call".into(), start).unwrap();
     let plan = execution.clone().take_prepared_process().unwrap();
     assert_eq!(execution.take_prepared_process().unwrap_err(), exhausted);
@@ -1851,7 +1855,7 @@ impl ToolExecutor for PreparingTool {
         &self,
         _: &Value,
         execution: &ToolExecution,
-    ) -> Result<Option<rsi_tools_protocol::ToolProcess>> {
+    ) -> Result<rsi_tools_protocol::ToolPlan> {
         self.entered.notify_one();
         execution.cancellation.cancelled().await;
         self.cancelling.notify_one();

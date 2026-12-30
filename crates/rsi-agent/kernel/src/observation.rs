@@ -282,9 +282,7 @@ pub(super) fn activation_terminal_controls(
             AgentControlRecord::new(
                 seq,
                 timestamp_ms,
-                AgentControlRecordBody::MessagePromoted {
-                    message_id: message_id.clone(),
-                },
+                AgentControlRecordBody::promoted(message_id.clone()),
             )
             .map_err(|error| TurnError::Invalid(error.to_string()))?,
         );

@@ -173,6 +173,10 @@ fn get(board: &Board, id: u32) -> Result<Value, String> {
 
 #[async_trait]
 impl ToolExecutor for Executor {
+    fn read_only(&self) -> bool {
+        matches!(self.name, GET | LIST)
+    }
+
     async fn execute(
         &self,
         arguments: Value,

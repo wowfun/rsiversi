@@ -273,7 +273,10 @@ impl LanguageAdapter for DeepSeekAdapter {
     }
 
     fn describe(&self, model: &str) -> Result<rsi_ai_protocol::LanguageProfile, AiError> {
-        let mut profile = self.inner.describe(model)?;
+        let mut profile = self
+            .inner
+            .describe(model)?
+            .with_review_calibration(rsi_ai_protocol::ReviewCalibration::Strict);
         if !self.accepts_images(model) {
             profile =
                 profile.with_image_tool_result(rsi_ai_protocol::ImageToolResultCapability::No);

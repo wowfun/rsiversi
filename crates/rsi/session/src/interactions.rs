@@ -78,12 +78,15 @@ async fn collect(
     questions: Option<&Arc<dyn UserQuestions>>,
     root: &SessionId,
     selected: &ApprovalSessions,
+    host_owner: bool,
 ) -> Result<InteractionSnapshot> {
     if selected.members().is_empty() {
         return Ok(InteractionSnapshot::default());
     }
     let reservation = retention.reserve_collection().await?;
-    let approval_snapshot = approvals.pending_for_sessions(selected).await?;
+    let (approval_snapshot, response) = approvals
+        .pending_for_sessions(selected, host_owner.then_some(root))
+        .await?;
     let question_snapshot = match questions {
         Some(questions) => questions
             .pending(root.as_str())
@@ -91,7 +94,7 @@ async fn collect(
             .map_err(map_question_error)?,
         None => Vec::new(),
     };
-    reservation.retain(approval_snapshot, question_snapshot)
+    reservation.retain(approval_snapshot, question_snapshot, response)
 }
 
 pub(super) async fn observe(
@@ -101,6 +104,7 @@ pub(super) async fn observe(
     approvals: Arc<dyn SessionApprovalControl>,
     questions: Option<Arc<dyn UserQuestions>>,
     retention: InteractionRetention,
+    host_owner: bool,
 ) -> Result<InteractionStream> {
     let mut tree = turns
         .watch_tree_membership(&tree_root)
@@ -113,7 +117,15 @@ pub(super) async fn observe(
             .map_err(map_question_error)?,
         None => Box::pin(futures_util::stream::pending()),
     };
-    let initial = collect(&retention, &approvals, questions.as_ref(), &root, &members).await?;
+    let initial = collect(
+        &retention,
+        &approvals,
+        questions.as_ref(),
+        &root,
+        &members,
+        host_owner,
+    )
+    .await?;
     Ok(Box::pin(async_stream::try_stream! {
         let mut was_empty = initial.is_empty();
         yield initial;
@@ -131,7 +143,7 @@ pub(super) async fn observe(
             }
             // The selected revision has been marked before collecting; changes
             // during collection remain pending for the next iteration.
-            let next = collect(&retention, &approvals, questions.as_ref(), &root, &members).await?;
+            let next = collect(&retention, &approvals, questions.as_ref(), &root, &members, host_owner).await?;
             let empty = next.is_empty();
             if !empty || !was_empty {
                 yield next;

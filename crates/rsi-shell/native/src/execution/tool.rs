@@ -116,13 +116,13 @@ impl ToolExecutor for ShellTool {
         &self,
         arguments: &Value,
         execution: &ToolExecution,
-    ) -> rsi_tools_protocol::Result<Option<ToolProcess>> {
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
         let Ok(arguments) = ShellArguments::deserialize(arguments) else {
-            return Ok(None);
+            return Ok(rsi_tools_protocol::ToolPlan::default());
         };
         let session = execution.extension::<rsi_tools_protocol::ToolExecutionSession>();
         if arguments.invalid_reason().is_some() {
-            return Ok(None);
+            return Ok(rsi_tools_protocol::ToolPlan::default());
         }
         let (default_wait, output_bytes) = if let Some(settings) = &self.services.settings {
             let current = settings
@@ -175,7 +175,9 @@ impl ToolExecutor for ShellTool {
                 self.services.kind.arguments(arguments.command),
             )
             .await
-            .map(|process| Some(process.with_limits(limits)))
+            .map(|process| {
+                rsi_tools_protocol::ToolPlan::default().with_process(process.with_limits(limits))
+            })
     }
     #[allow(clippy::too_many_lines)]
     async fn execute(

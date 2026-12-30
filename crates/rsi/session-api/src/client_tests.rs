@@ -597,7 +597,7 @@ async fn conversation_reads_preserve_the_owner_window_and_queue() {
         "is_root":true, "durable_seq":17, "durable_control_seq":4,
         "earlier_turns":2, "before_seq":18, "next_before_seq":16, "entries":[], "running":true,
         "inbox_paused":true, "pending":[{"slot_id":"slot", "slot_seq":1,
-            "message_id":"queued", "accepted_control_seq":3}]
+            "message_id":"queued","target":"next_step","bound_turn_id":"turn","accepted_control_seq":3}]
     });
     remote.reply(&envelope(page.clone()));
     let received = handle.conversation_history_before(None, 2).await.unwrap();
@@ -689,9 +689,7 @@ async fn observation_checks_each_cursor_and_retains_decoded_payload_after_wire_r
     let control = AgentControlRecord::new(
         1,
         1,
-        AgentControlRecordBody::MessagePromoted {
-            message_id: MessageId::new("message").unwrap(),
-        },
+        AgentControlRecordBody::promoted(MessageId::new("message").unwrap()),
     )
     .unwrap();
     remote.stream(&[
@@ -913,9 +911,9 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::AgentSubtree, 1),
         (Operation::Inspect, 10),
         (Operation::Submit, 8),
-        (Operation::Observe, 10),
-        (Operation::History, 11),
-        (Operation::ConversationHistory, 15),
+        (Operation::Observe, 11),
+        (Operation::History, 12),
+        (Operation::ConversationHistory, 16),
         (Operation::TurnOutline, 1),
         (Operation::InheritedHistory, 2),
         (Operation::ReadMessage, 7),
@@ -923,7 +921,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::DiscardDraftInputs, 2),
         (Operation::MutateQueue, 3),
         (Operation::ModelObserve, 6),
-        (Operation::SurfaceObserve, 10),
+        (Operation::SurfaceObserve, 11),
         (Operation::Projections, 4),
         (Operation::MessageStatus, 4),
     ];

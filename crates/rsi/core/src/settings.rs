@@ -55,7 +55,7 @@ impl AgentSettingsSource for Service {
         self.read_defaults(|fields| {
             // A selected permission replaces the sandbox field in a frozen session.
             let settings = fields.iter().filter_map(|(key, value)| match key.as_str() {
-                "permission_default" => None,
+                "permission_default" | "skip_confirmations" => None,
                 "sandbox" => Some(("sandbox", fields.get("permission_default").unwrap_or(value))),
                 key => Some((key, value)),
             });
@@ -327,6 +327,7 @@ fn metadata() -> rsi_settings_protocol::SettingsMetadata {
                 "sandbox":{"enum":["read-only","workspace-write","danger-full-access"]},
                 "permission_default":{"type":"object","additionalProperties":false,"required":["preset","sandbox","approval"],"properties":{"preset":{"type":"string","minLength":1},"sandbox":{"enum":["read-only","workspace-write","danger-full-access"]},"approval":{"enum":["ask","never"]}}},
                 "require_approval":{"type":"boolean"},
+                "skip_confirmations":{"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true,"description":"Permission presets whose introduction the owner has dismissed."},
 
             }
         }),
@@ -352,11 +353,23 @@ fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
         #[serde(rename = "sandbox")]
         _sandbox: rsi_sandbox::SandboxMode,
         permission_default: Option<rsi_agent_session_protocol::SessionPermission>,
+        #[serde(default)]
+        skip_confirmations: Vec<&'a str>,
         #[serde(rename = "require_approval")]
         _require_approval: bool,
     }
     let config: Configuration<'_> = serde::Deserialize::deserialize(value)
         .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
+    let mut seen = std::collections::BTreeSet::new();
+    for preset in config.skip_confirmations {
+        rsi_agent_session_protocol::validate_identifier("permission preset", preset)
+            .map_err(|e| SettingsError::InvalidInput(e.to_string()))?;
+        if !seen.insert(preset) {
+            return Err(SettingsError::InvalidInput(
+                "duplicate permission preset".into(),
+            ));
+        }
+    }
     if let Some(permission) = config.permission_default {
         permission
             .validate()

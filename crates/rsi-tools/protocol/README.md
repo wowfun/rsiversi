@@ -301,3 +301,16 @@ body wrapper is installed), `Ready` (and `ReadyWithVerifiedDigest` re-checking
 `request_sha256` after human approval before installing an `AroundTool`), and
 pre-intent `ShortCircuit` (carrying `contribution_id`, `ToolResult`, and an
 optional `ColdToolReceiptSink` invoked before result publication).
+
+## Prepared effects
+
+`ToolPreparedEffect` describes only the exact operation retained for start.
+It defaults to `RequiresReview`. A native capability can declare `ReadOnly`
+or `LocalWorkspaceMutation` with every target of a confined, non-deleting
+change. Only the capability can establish that all endpoints stay inside
+the retained workspace write boundary. Preparation must not create files
+or directories. Local read-only inspections and changes confined this way
+can use the [response review](../../rsi-agent/auto-review/README.md) shortcut.
+Remote calls, shell commands, coordinators, escalation and externally supplied
+implementations always require review. A classification grants no authority
+and never substitutes for the Tool policy, approval or sandbox checks.

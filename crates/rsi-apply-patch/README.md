@@ -22,3 +22,9 @@ the core crate's [parser test contract](core/README.md).
 It never applies patches or exposes engine types. Production builds leave it off.
 
 The [engine](core/README.md) owns file creation and permission preservation.
+
+During [Auto review](../rsi-agent/auto-review/README.md), the Linux helper
+can use the local workspace shortcut only for validated add and update
+operations, including both endpoints of a move. It reopens the retained root
+identity before writing. A changed root cannot authorize a write. Deletes
+and unresolved targets require review.

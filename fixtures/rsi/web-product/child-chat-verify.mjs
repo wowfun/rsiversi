@@ -45,7 +45,7 @@ try {
   await agents.locator('.rsi-open-subagent').first().click();
   const pane = page.locator('.rsi-child-chat');
   await pane.locator('.rsi-quote-answer').first().waitFor();
-  const history = await rsiApi(page,protocols.session,'session','conversation-history',15,'read',
+  const history = await rsiApi(page,protocols.session,'session','conversation-history',16,'read',
     {target:id,input:{before:null,limit:32,include_inherited:false}});
   const message = history.body.body.entries.findLast(row => row.role === 'assistant').fact_seq;
   const childTokens = pane.locator('[data-composer-stat=usage] button');

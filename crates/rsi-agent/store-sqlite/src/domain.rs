@@ -404,6 +404,30 @@ fn source_turn(commit: &DomainStateCommit) -> Option<String> {
     commit.source().turn_id().map(|id| id.as_str().to_owned())
 }
 
+fn index_review(
+    badges: &mut Vec<rsi_agent_session_protocol::auto_review::Badge>,
+    commit: &DomainStateCommit,
+) -> Result<()> {
+    use rsi_agent_session_protocol::{DomainMutationSource, auto_review::Head};
+    if matches!(commit.source(), DomainMutationSource::AutoReview { .. }) {
+        let head = Head::from_snapshot(commit.updates()[0].snapshot())
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        if let Some(segment) = head.outcome {
+            if badges
+                .last()
+                .is_some_and(|last| last.fact_anchor >= segment.badge.fact_anchor)
+            {
+                return Err(StoreError::Corrupt("review anchor out of order".into()));
+            }
+            badges.push(segment.badge);
+        }
+        if badges.len() != usize::from(head.segments) {
+            return Err(StoreError::Corrupt("review segment count differs".into()));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn insert(
     connection: &Connection,
     session: &SessionId,
@@ -433,6 +457,7 @@ pub(super) fn insert(
     let heads = read_heads(connection, session)?;
     let previous_count = heads.len();
     let next = domain_heads_after(heads, record.seq(), commit)?;
+    index_review(&mut index.reviews, commit)?;
     if let Some(names) = membership_update(commit, previous_count, &next) {
         index.domain_memberships.push((record.seq(), names));
     }
@@ -496,6 +521,7 @@ pub(super) struct Projection {
     memberships: Vec<(u64, Vec<String>)>,
     requests: BTreeMap<String, IndexedDomainRequest>,
     generations: Vec<u64>,
+    reviews: Vec<rsi_agent_session_protocol::auto_review::Badge>,
 }
 
 impl Projection {
@@ -551,6 +577,7 @@ impl Projection {
                 }
             }
         }
+        index_review(&mut self.reviews, commit)?;
         let previous_count = self.heads.len();
         let next = domain_heads_after(std::mem::take(&mut self.heads), record.seq(), commit)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
@@ -597,6 +624,7 @@ impl Projection {
             || index.domain_memberships != self.memberships
             || index.domain_requests != self.requests
             || index.generation_selections != self.generations
+            || index.reviews != self.reviews
             || read_heads(connection, session)? != self.heads
         {
             return Err(StoreError::Corrupt(

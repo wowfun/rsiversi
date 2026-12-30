@@ -1,7 +1,7 @@
 # rsi-auxiliary-models
 
 The standard Host selects existing language deployments for automatic
-titles and approval review. Timeline reports and translation have saved
+titles and response review. Timeline reports and translation have saved
 route preferences and a selector for callers. This package does not start
 either operation.
 
@@ -20,8 +20,9 @@ supported effort. Reports and review on the auxiliary route inherit a supported
 shared effort. Other requests use the provider default. A missing explicit route
 or unsupported task effort prevents dispatch. For every task, a protected
 Session may switch models only within its primary deployment. The
-[executor](../../rsi-agent/executor/README.md) owns the review decision.
-An unavailable reviewer denies the action.
+reviewer route includes the resolved language profile's calibration.
+The [response gate](../../rsi-agent/auto-review/README.md) owns decisions
+and the one-time fallback for an unavailable reviewer.
 
 For a new, unseeded root, a first human text input can produce one short title
 in its own language. The ordinary first-prompt label remains available during

@@ -21,6 +21,8 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 mod command;
+mod review;
+pub use review::*;
 mod controlled_work;
 mod execution_observer;
 pub use controlled_work::{ControlledWork, ControlledWorkReporter, ControlledWorkStatus};
@@ -28,6 +30,15 @@ pub use execution_observer::{
     ExecutionInterval, ExecutionObservationEnd, ExecutionObservationStart, ExecutionObserver,
     ExecutionObserverContract,
 };
+/// Provider-neutral, resolved language selection for one response.
+#[derive(Debug, Clone)]
+pub struct ReviewerRoute {
+    /// Exact deployment, model and effort.
+    pub selection: rsi_agent_session_protocol::ModelSelection,
+    /// Calibration from the selected language profile.
+    pub calibration: rsi_ai_protocol::ReviewCalibration,
+}
+
 /// Product choices for a prepared human prompt and an isolated automatic review.
 /// The hook receives no Turn authority and must not block the executor.
 pub trait ModelSupport: fmt::Debug + Send + Sync + 'static {
@@ -45,7 +56,7 @@ pub trait ModelSupport: fmt::Debug + Send + Sync + 'static {
         &self,
         header: &SessionHeader,
         primary: rsi_ai_protocol::ModelRef,
-    ) -> Option<rsi_agent_session_protocol::ModelSelection>;
+    ) -> Option<ReviewerRoute>;
 }
 
 /// Optional Host-owned language policy.
@@ -1088,6 +1099,10 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
     /// Preparation does not reserve resident capacity or materialize Facts.
     /// Dropping the returned token has no Store semantics.
     async fn prepare_resume(&self, session_id: &SessionId) -> Result<PreparedResumeSession>;
+    /// Pin for owner configuration, including leaving an unavailable mode.
+    async fn prepare_configuration(&self, session_id: &SessionId) -> Result<PreparedResumeSession> {
+        self.prepare_resume(session_id).await
+    }
     /// Subscribes before the root exists so a fresh Session can observe its first publication.
     fn watch_tree_membership(&self, root: &SessionId) -> Result<TreeMembershipChanges> {
         let _ = root;
@@ -1849,8 +1864,6 @@ pub enum ApprovalMode {
     Never,
     /// Ask the configured live service.
     Ask,
-    /// Use only the producing Step's language route, if available.
-    Review(Option<rsi_ai_protocol::ModelRef>),
 }
 
 /// Session policy captured for a prepared action under a live Turn claim.
@@ -1879,6 +1892,41 @@ impl ToolApprovalPolicy {
 /// Executor-facing Kernel port.
 #[async_trait]
 pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
+    /// Live automatic review policy for the claimed Turn.
+    fn response_policy(&self, claim: &TurnClaim) -> Result<Option<ResponsePolicy>> {
+        if claim
+            .header()
+            .settings()
+            .permission()
+            .is_some_and(rsi_agent_session_protocol::SessionPermission::is_auto)
+        {
+            return Err(TurnError::Invalid(
+                rsi_agent_session_protocol::auto_review::UNAVAILABLE.into(),
+            ));
+        }
+        Ok(None)
+    }
+
+    /// Record the pending batch before any reviewer call.
+    async fn begin_review(
+        &self,
+        _claim: &TurnClaim,
+        _source: &EffectId,
+        _reviewer: Option<rsi_agent_session_protocol::ModelSelection>,
+    ) -> Result<rsi_agent_session_protocol::auto_review::Checkpoint> {
+        Err(TurnError::StaleClaim)
+    }
+
+    /// Durably settle this exact response before granting any Tool start.
+    async fn finish_review(
+        &self,
+        _claim: &TurnClaim,
+        _source: &EffectId,
+        _resolution: ResponseResolution,
+    ) -> Result<()> {
+        Err(TurnError::StaleClaim)
+    }
+
     /// Resolves whether a required Tool approval may ask an answerer for this claim.
     async fn approval_policy(
         &self,

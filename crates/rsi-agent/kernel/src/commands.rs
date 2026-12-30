@@ -877,6 +877,21 @@ impl AgentKernel {
         };
         let reserves_round = continuation.is_some();
         let control_seq = append.controls.last().expect("command control").seq();
+        let selection = if candidate.request.command.as_str()
+            == rsi_agent_session_protocol::SessionPermission::COMMAND
+        {
+            let snapshot = receipt
+                .commit()
+                .updates()
+                .first()
+                .map(DomainStateUpdate::snapshot);
+            let review = auto_review::selection(candidate.session.header(), snapshot)?
+                .map(auto_review::Authority::new);
+            self.check_review(review.as_ref())?;
+            Some(review)
+        } else {
+            None
+        };
         outcome.begin_publication();
         let result = self
             .commit_agent_with_flush_conflict_retry(AtomicAgentCommit {
@@ -924,6 +939,9 @@ impl AgentKernel {
                     });
                 }
             }
+        }
+        if let Some(review) = selection {
+            self.install_selection(&session_id, review);
         }
         outcome.committed(&command_publication(&receipt));
         self.inner.execution_messages.publish(command_execution);

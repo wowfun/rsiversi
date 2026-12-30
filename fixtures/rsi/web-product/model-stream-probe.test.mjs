@@ -6,7 +6,7 @@ test('only complete conversation records on the observed subscription count', ()
   const totals = {pages:0,records:0,text_records:0,fact_heads:0};
   const calls = [];
   const probe = observeModelSocket(totals, path => calls.push(path));
-  const path = '/api/v2/fixture/session/surface-observe/10/stream';
+  const path = '/api/v2/fixture/session/surface-observe/11/stream';
   probe.sent({payload:'01:3:' + path + '\n{"input":{"chat":{"control_seq":0,"fact_seq":0}}}'});
   assert.deepEqual(calls, [path]);
   const page = JSON.stringify({source:'model',body:{effect_id:'a',purpose:'conversation',index:0,offset:0,after_seq:7,encoded_bytes:43,records:[{k:'text'}]}});

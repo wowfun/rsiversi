@@ -165,6 +165,7 @@ pub use extension::{
     EXTENSION_JOURNAL_DOMAIN, EXTENSION_JOURNAL_VERSION, EXTENSION_SEGMENT_TARGET_BYTES,
     ExtensionJournal, ExtensionSegment, MAXIMUM_EXTENSION_JOURNAL_BYTES,
 };
+pub mod auto_review;
 mod plugin_records;
 pub use plugin_records::{
     AppendPluginRecordsRequest, MAXIMUM_APPEND_PLUGIN_RECORDS, MAXIMUM_PLUGIN_CHECKPOINT_BYTES,
@@ -207,7 +208,7 @@ pub use resource::{
 };
 
 /// Exact durable format accepted by this pre-release implementation.
-pub const SESSION_FORMAT_VERSION: u32 = 56;
+pub const SESSION_FORMAT_VERSION: u32 = 57;
 /// Maximum bytes in one session, turn, effect, profile, or error-code identity.
 pub const MAXIMUM_AGENT_IDENTIFIER_BYTES: usize = 256;
 /// Maximum bytes in one Agent preset directory-segment identity.
@@ -1105,7 +1106,11 @@ pub enum AgentControlRecordBody {
         claimed_fact_seq: u64,
     },
     /// A pending next-Step completion or bound human steer became waking next-Turn input.
-    MessagePromoted { message_id: MessageId },
+    MessagePromoted {
+        message_id: MessageId,
+        target: MessageTarget,
+        bound_turn_id: Option<TurnId>,
+    },
     /// An accepted message was durably discarded before claim.
     MessageDiscarded {
         message_id: MessageId,
@@ -1149,6 +1154,15 @@ pub enum AgentControlRecordBody {
 }
 
 impl AgentControlRecordBody {
+    /// Promote one pending item without retaining its old Turn binding.
+    pub fn promoted(message_id: MessageId) -> Self {
+        Self::MessagePromoted {
+            message_id,
+            target: MessageTarget::NextTurn,
+            bound_turn_id: None,
+        }
+    }
+
     /// Replays the only Control transitions that affect inbox suspension.
     pub fn inbox_suspension(&self) -> Option<bool> {
         match self {
@@ -1274,6 +1288,13 @@ impl AgentControlRecordBody {
                 )))
             }
             Self::WorkingDirectoryChanged { cwd } => validate_canonical_path(cwd),
+            Self::MessagePromoted {
+                target,
+                bound_turn_id,
+                ..
+            } if *target != MessageTarget::NextTurn || bound_turn_id.is_some() => Err(
+                SessionError::Invalid("promotion must target the next Turn".into()),
+            ),
             Self::MessageFeedbackChanged { .. }
             | Self::InboxPaused
             | Self::InboxResumed
@@ -1340,7 +1361,7 @@ impl AgentControlRecord {
     fn admit(
         seq: u64,
         timestamp_ms: u64,
-        body: AgentControlRecordBody,
+        mut body: AgentControlRecordBody,
         indexed: Option<usize>,
     ) -> Result<Self> {
         if seq == 0 || timestamp_ms == 0 {
@@ -1349,6 +1370,13 @@ impl AgentControlRecord {
             ));
         }
         body.validate()?;
+        if let AgentControlRecordBody::ActivationSettled {
+            outcome: ActivationOutcome::Failed { code, message },
+            ..
+        } = &mut body
+        {
+            rsi_ai_protocol::scrub_diagnostic(code, message);
+        }
         if matches!(&body, AgentControlRecordBody::QueueMutationRecorded { receipt } if receipt.control_seq != seq)
             || matches!(&body, AgentControlRecordBody::QueueResumeRecorded { receipt } if receipt.control_seq != seq)
             || matches!(&body, AgentControlRecordBody::MessageSuccessor { slot, .. } if slot.control_seq >= seq)
@@ -2224,19 +2252,38 @@ impl SessionHeader {
         &self.data.settings
     }
 
-    /// Freezes actual creation authority before a child Header is persisted.
+    /// Freeze a delegate's filesystem policy without carrying a parent selection.
     pub fn with_execution_policy(
-        mut self,
+        self,
         sandbox: SandboxMode,
         require_approval: bool,
     ) -> Result<Self> {
+        self.with_delegated_policy(sandbox, require_approval, false)
+    }
+
+    /// Carry response review into a delegate without copying any remembered rules.
+    pub fn with_delegated_policy(
+        mut self,
+        sandbox: SandboxMode,
+        require_approval: bool,
+        auto: bool,
+    ) -> Result<Self> {
         let data = self.edit();
         let settings = std::sync::Arc::make_mut(&mut data.settings);
-        settings.sandbox = FrozenFilePolicy::Sandbox(sandbox);
+        settings.sandbox = if auto {
+            FrozenFilePolicy::Preset(SessionPermission {
+                preset: "auto".into(),
+                sandbox,
+                approval: ApprovalPromptPolicy::Never,
+            })
+        } else {
+            FrozenFilePolicy::Sandbox(sandbox)
+        };
         settings.require_approval = require_approval;
         data.validate()?;
         Ok(self)
     }
+
     /// Adds one immutable fork lineage to a not-yet-durable child Header.
     pub fn with_fork_origin(mut self, origin: ForkOrigin) -> Result<Self> {
         if self.data.fork_origin.is_some() {
@@ -2590,6 +2637,19 @@ pub enum TurnOutcome {
 }
 
 impl TurnOutcome {
+    /// All known settlements except crash interruption define a Branch cut.
+    pub const fn branchable(&self) -> bool {
+        match self {
+            Self::Interrupted { .. } => false,
+            Self::Completed
+            | Self::Blocked
+            | Self::Cancelled
+            | Self::MaxTokens
+            | Self::Failed { .. }
+            | Self::PartialFailed { .. } => true,
+        }
+    }
+
     /// Revalidates bounded terminal diagnostics.
     pub fn validate(&self) -> Result<()> {
         match self {
@@ -2813,15 +2873,6 @@ pub enum SessionFactBody {
         turn_id: TurnId,
         /// Caller diagnostic or an attributed Agent cancellation.
         reason: Option<CancelReason>,
-    },
-    /// Atomic intent and start for one isolated, advisory approval review.
-    ToolReviewStarted {
-        /// Exact target turn.
-        turn_id: TurnId,
-        /// Proposed invocation, still pending after this Fact.
-        identity: ToolResultIdentity,
-        /// Redacted preparation of the reviewer, including its provider call ID.
-        snapshot: PreparedCallSnapshot,
     },
     /// Immutable Language provider input was prepared before I/O.
     ModelIntent {
@@ -3161,11 +3212,6 @@ impl SessionFactBody {
                 purpose.validate_snapshot(snapshot)?;
                 validate_price_route(price_quote.as_ref(), snapshot)
             }
-            Self::ToolReviewStarted { snapshot, .. } => validate_snapshot_capability(
-                snapshot,
-                AiCapability::Language,
-                "Agent approval review must target the Language capability",
-            ),
             Self::ImageIntent { snapshot, .. } => validate_snapshot_capability(
                 snapshot,
                 AiCapability::Image,
@@ -3311,7 +3357,6 @@ impl SessionFactBody {
             | Self::WorkspaceTouched { turn_id, .. }
             | Self::ImageRequested { turn_id, .. }
             | Self::CancelRequested { turn_id, .. }
-            | Self::ToolReviewStarted { turn_id, .. }
             | Self::ModelIntent { turn_id, .. }
             | Self::ModelStarted { turn_id, .. }
             | Self::ImageIntent { turn_id, .. }
@@ -3520,6 +3565,42 @@ impl<'de> Deserialize<'de> for SessionFact {
 }
 
 impl SessionFact {
+    fn scrub_failure(body: &mut SessionFactBody) {
+        if let SessionFactBody::TurnTerminal {
+            outcome:
+                TurnOutcome::Failed { code, message } | TurnOutcome::PartialFailed { code, message, .. },
+            ..
+        } = body
+        {
+            rsi_ai_protocol::scrub_diagnostic(code, message);
+        }
+    }
+
+    /// Drop optional diagnostic text for a reader other than the Host owner.
+    pub fn without_failure_detail(&self) -> Result<Option<Self>> {
+        let SessionFactBody::TurnTerminal {
+            outcome:
+                TurnOutcome::Failed { message, .. } | TurnOutcome::PartialFailed { message, .. },
+            ..
+        } = &self.body
+        else {
+            return Ok(None);
+        };
+        if message == rsi_ai_protocol::WITHHELD_DIAGNOSTIC {
+            return Ok(None);
+        }
+        let mut body = self.body.clone();
+        if let SessionFactBody::TurnTerminal {
+            outcome:
+                TurnOutcome::Failed { message, .. } | TurnOutcome::PartialFailed { message, .. },
+            ..
+        } = &mut body
+        {
+            *message = rsi_ai_protocol::WITHHELD_DIAGNOSTIC.to_owned();
+        }
+        Self::new(self.seq, self.timestamp_ms, body).map(Some)
+    }
+
     fn check_coordinates(seq: u64, timestamp_ms: u64) -> Result<()> {
         if seq == 0 || timestamp_ms == 0 {
             return Err(SessionError::Invalid(
@@ -3530,9 +3611,10 @@ impl SessionFact {
     }
 
     /// Creates and validates one exact sequenced Fact.
-    pub fn new(seq: u64, timestamp_ms: u64, body: SessionFactBody) -> Result<Self> {
+    pub fn new(seq: u64, timestamp_ms: u64, mut body: SessionFactBody) -> Result<Self> {
         Self::check_coordinates(seq, timestamp_ms)?;
         let body_limit = body.validate_at(Some((seq, timestamp_ms)))?;
+        Self::scrub_failure(&mut body);
         let encoded = Encoded::new(
             &body,
             seq,
@@ -3598,10 +3680,11 @@ impl SessionFact {
     pub fn from_durable_parts(
         seq: u64,
         timestamp_ms: u64,
-        body: SessionFactBody,
+        mut body: SessionFactBody,
         encoded_len: SessionFactLength,
     ) -> Result<Self> {
         Self::check_coordinates(seq, timestamp_ms)?;
+        Self::scrub_failure(&mut body);
         Ok(Self {
             seq,
             timestamp_ms,

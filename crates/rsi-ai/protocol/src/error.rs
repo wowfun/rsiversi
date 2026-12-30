@@ -24,6 +24,59 @@ pub fn sanitize_error_summary(value: &str) -> String {
     output
 }
 
+/// Neutral text for required summary fields. Never displayed as optional detail.
+pub const WITHHELD_DIAGNOSTIC: &str = "Diagnostic withheld";
+
+/// Discard authentication errors even when the provider echoes only a fragment.
+/// Also suppress credential-bearing diagnostics mislabeled as other failures.
+pub fn scrub_diagnostic(code: &str, message: &mut String) {
+    if message == WITHHELD_DIAGNOSTIC {
+        return;
+    }
+    if authentication(code) || {
+        let lower = message.to_ascii_lowercase();
+        [
+            "bearer ",
+            "authorization:",
+            "api key",
+            "api_key",
+            "api-key",
+            "password",
+            "secret",
+            "access_token",
+            "refresh_token",
+            "private key",
+            "token=",
+            "token:",
+        ]
+        .iter()
+        .any(|term| lower.contains(term))
+            || lower
+                .match_indices("sk-")
+                .any(|(i, _)| i == 0 || !lower.as_bytes()[i - 1].is_ascii_alphanumeric())
+    } {
+        *message = WITHHELD_DIAGNOSTIC.into();
+    }
+}
+
+fn authentication(code: &str) -> bool {
+    [
+        "provider.authentication",
+        "auth",
+        "authentication",
+        "account_token_invalid",
+        "account_sign_in_required",
+        "invalid_credential",
+        "missing_credential",
+        "http_401",
+        "invalid_api_key",
+        "unauthorized",
+        "invalid_token",
+    ]
+    .iter()
+    .any(|kind| code.eq_ignore_ascii_case(kind))
+}
+
 /// Provider-neutral category of an AI operation failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
@@ -193,7 +246,7 @@ impl<'de> Deserialize<'de> for AiError {
         }
 
         let wire = WireError::deserialize(deserializer)?;
-        let error = Self {
+        let mut error = Self {
             kind: wire.kind,
             phase: wire.phase,
             dispatch_status: wire.dispatch_status,
@@ -203,10 +256,12 @@ impl<'de> Deserialize<'de> for AiError {
             request_id: wire.request_id,
             safe_summary: wire.safe_summary,
         };
-        error
-            .validate()
-            .map(|()| error)
-            .map_err(serde::de::Error::custom)
+        error.validate().map_err(serde::de::Error::custom)?;
+        scrub_diagnostic(error.kind.code(), &mut error.safe_summary);
+        if error.status == Some(401) || error.provider_code.as_deref().is_some_and(authentication) {
+            error.safe_summary = WITHHELD_DIAGNOSTIC.into();
+        }
+        Ok(error)
     }
 }
 
@@ -231,8 +286,9 @@ impl AiError {
         dispatch_status: DispatchStatus,
         safe_summary: impl Into<String>,
     ) -> Result<Self, ErrorFactsError> {
-        let safe_summary = safe_summary.into();
+        let mut safe_summary = safe_summary.into();
         validate_safe_text("safe_summary", &safe_summary, MAX_ERROR_SUMMARY_BYTES)?;
+        scrub_diagnostic(kind.code(), &mut safe_summary);
         Ok(Self {
             kind,
             phase,
@@ -259,7 +315,10 @@ impl AiError {
 
     /// Reclassifies an already-validated error without rebuilding or dropping its facts.
     #[must_use]
-    pub const fn with_kind(mut self, kind: ErrorKind) -> Self {
+    pub fn with_kind(mut self, kind: ErrorKind) -> Self {
+        if kind == ErrorKind::Authentication {
+            self.safe_summary = WITHHELD_DIAGNOSTIC.into();
+        }
         self.kind = kind;
         self
     }
@@ -307,6 +366,9 @@ impl AiError {
     /// Attaches a validated HTTP status observed at the provider seam.
     pub fn set_status(&mut self, status: u16) -> Result<(), ErrorFactsError> {
         validate_status(status)?;
+        if status == 401 {
+            self.safe_summary = WITHHELD_DIAGNOSTIC.into();
+        }
         self.status = Some(status);
         Ok(())
     }
@@ -327,6 +389,9 @@ impl AiError {
     /// Updates a provider code without losing failure facts on invalid input.
     pub fn set_provider_code(&mut self, code: &str) -> Result<(), ErrorFactsError> {
         validate_ascii_token("provider_code", code)?;
+        if authentication(code) {
+            self.safe_summary = WITHHELD_DIAGNOSTIC.into();
+        }
         self.provider_code = Some(code.to_owned());
         Ok(())
     }

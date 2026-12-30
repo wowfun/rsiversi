@@ -1668,7 +1668,7 @@ fn language_regeneration_has_five_retries_and_bounded_truthful_dispatch_policy()
     )
     .unwrap();
     assert_eq!(
-        [0, 50, 100].map(|sample| retry_delay_ms(&snapshot.retry_policy, &failure, 0, sample)),
+        [0, 50, 100].map(|sample| snapshot.retry_policy.delay_ms(&failure, 0, sample)),
         [450, 500, 550]
     );
     for dispatch in [
@@ -1686,17 +1686,28 @@ fn language_regeneration_has_five_retries_and_bounded_truthful_dispatch_policy()
         ] {
             let error = AiError::new(kind, ErrorPhase::Stream, dispatch, "fixture").unwrap();
             for attempt in 0..5 {
-                assert!(should_retry(&snapshot, &error, attempt, &[]));
-                assert!(
-                    retry_delay_ms(&snapshot.retry_policy, &error, attempt, u32::MAX) <= 10_000
-                );
+                assert!(snapshot.retry_policy.should_retry(
+                    snapshot.capability,
+                    &error,
+                    attempt,
+                    &[]
+                ));
+                assert!(snapshot.retry_policy.delay_ms(&error, attempt, u32::MAX) <= 10_000);
             }
-            assert!(!should_retry(&snapshot, &error, 5, &[]));
+            assert!(
+                !snapshot
+                    .retry_policy
+                    .should_retry(snapshot.capability, &error, 5, &[])
+            );
             let exact = error.clone().with_retry_after_ms(10_000);
-            assert!(should_retry(&snapshot, &exact, 0, &[]));
-            assert_eq!(retry_delay_ms(&snapshot.retry_policy, &exact, 0, 0), 10_000);
-            assert!(!should_retry(
-                &snapshot,
+            assert!(
+                snapshot
+                    .retry_policy
+                    .should_retry(snapshot.capability, &exact, 0, &[])
+            );
+            assert_eq!(snapshot.retry_policy.delay_ms(&exact, 0, 0), 10_000);
+            assert!(!snapshot.retry_policy.should_retry(
+                snapshot.capability,
                 &error.clone().with_retry_after_ms(10_001),
                 0,
                 &[]
@@ -1707,10 +1718,18 @@ fn language_regeneration_has_five_retries_and_bounded_truthful_dispatch_policy()
             ) {
                 let mut image = snapshot.clone();
                 image.capability = AiCapability::Image;
-                assert!(!should_retry(&image, &error, 0, &[]));
+                assert!(
+                    !image
+                        .retry_policy
+                        .should_retry(image.capability, &error, 0, &[])
+                );
                 let mut generic = snapshot.clone();
                 generic.retry_policy = RetryPolicy::default();
-                assert!(!should_retry(&generic, &error, 0, &[]));
+                assert!(
+                    !generic
+                        .retry_policy
+                        .should_retry(generic.capability, &error, 0, &[])
+                );
             }
         }
     }
@@ -1739,31 +1758,51 @@ fn exact_provider_codes_cannot_bypass_retry_limits_or_dispatch() {
     let codes = ["gateway_busy".to_owned()];
     let provider_error = failure.clone().with_provider_code("gateway_busy").unwrap();
     snapshot.retry_policy = RetryPolicy::new(1, vec![], 10, 100, 0).unwrap();
-    assert!(!should_retry(&snapshot, &provider_error, 0, &codes));
+    assert!(
+        !snapshot
+            .retry_policy
+            .should_retry(snapshot.capability, &provider_error, 0, &codes)
+    );
     snapshot.retry_policy = snapshot.retry_policy.with_language_regeneration();
-    assert!(should_retry(&snapshot, &provider_error, 0, &codes));
-    assert!(!should_retry(&snapshot, &failure, 0, &codes));
-    assert!(!should_retry(
-        &snapshot,
+    assert!(
+        snapshot
+            .retry_policy
+            .should_retry(snapshot.capability, &provider_error, 0, &codes)
+    );
+    assert!(
+        !snapshot
+            .retry_policy
+            .should_retry(snapshot.capability, &failure, 0, &codes)
+    );
+    assert!(!snapshot.retry_policy.should_retry(
+        snapshot.capability,
         &provider_error,
         0,
         &["Gateway_Busy".to_owned()]
     ));
-    assert!(!should_retry(&snapshot, &provider_error, 1, &codes));
-    assert!(!should_retry(
-        &snapshot,
+    assert!(
+        !snapshot
+            .retry_policy
+            .should_retry(snapshot.capability, &provider_error, 1, &codes)
+    );
+    assert!(!snapshot.retry_policy.should_retry(
+        snapshot.capability,
         &provider_error.clone().with_retry_after_ms(101),
         0,
         &codes
     ));
-    assert!(!should_retry(
-        &snapshot,
+    assert!(!snapshot.retry_policy.should_retry(
+        snapshot.capability,
         &provider_error.clone().with_kind(ErrorKind::Cancelled),
         0,
         &codes
     ));
     snapshot.capability = AiCapability::Image;
-    assert!(!should_retry(&snapshot, &provider_error, 0, &codes));
+    assert!(
+        !snapshot
+            .retry_policy
+            .should_retry(snapshot.capability, &provider_error, 0, &codes)
+    );
 }
 
 fn short_page_capture(snapshot: &PreparedCallSnapshot) -> evidence::Capture {

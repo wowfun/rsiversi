@@ -123,7 +123,7 @@ impl ToolExecutor for Tool {
         &self,
         arguments: &Value,
         execution: &ToolExecution,
-    ) -> rsi_tools_protocol::Result<Option<rsi_tools_protocol::ToolProcess>> {
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
         let input = Arguments::<&str>::deserialize(arguments)
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         if input.code.is_empty()
@@ -154,7 +154,7 @@ impl ToolExecutor for Tool {
         self.runtime
             .prepare_process(execution)
             .await
-            .map(Some)
+            .map(|p| rsi_tools_protocol::ToolPlan::default().with_process(p))
             .map_err(ToolError::from)
     }
     async fn execute(

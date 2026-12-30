@@ -107,6 +107,8 @@ pub enum ConversationNotice {
     MaxTokens,
     /// Recorded decision to wait before another provider attempt.
     Retry {
+        /// Model failure category, without the message.
+        cause: rsi_ai_protocol::ErrorKind,
         /// One-based attempt number in the retry policy.
         number: u8,
         /// Planned wait in milliseconds.
@@ -208,6 +210,12 @@ pub struct ConversationEntryView {
     /// Selected intent field for the compact Tool summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_meta: Option<ConversationToolMeta>,
+    /// Exact model effect for a direct Tool, also the key of any response badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_model_effect_id: Option<EffectId>,
+    /// Optional structured reason that a reviewed Tool never started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_failure: Option<rsi_agent_session_protocol::auto_review::Failure>,
     /// Recorded parent and admission order of a Program subcall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcall: Option<ConversationSubcall>,
@@ -315,6 +323,9 @@ pub struct ConversationToolIntentView {
     /// The start of execution was recorded in this window.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub started: bool,
+    /// Direct model effect for joining a review across pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_model_effect_id: Option<EffectId>,
     /// Recorded parent and admission order, carried across page boundaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcall: Option<ConversationSubcall>,
@@ -323,7 +334,7 @@ pub struct ConversationToolIntentView {
     pub historical_surface: Option<serde_json::Value>,
 }
 
-/// Outcome of a settled Turn without diagnostic bodies or media.
+/// Outcome of a settled Turn. Details are optional and private to the Host owner.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConversationTurnEnd {
@@ -340,11 +351,17 @@ pub enum ConversationTurnEnd {
     Failed {
         /// Stable failure category for client explanations.
         code: String,
+        /// Optional owner-facing diagnostic. Authentication failures omit it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        diagnostic: Option<String>,
     },
     /// Committed outputs remain after a failure.
     PartialFailed {
         /// Stable failure category for client explanations.
         code: String,
+        /// Optional owner-facing diagnostic. Authentication failures omit it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        diagnostic: Option<String>,
     },
     /// Recovery interrupted the Turn.
     Interrupted,
@@ -388,6 +405,10 @@ impl ConversationTurnUsage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationQueuedInput {
+    /// Current routing, including promotion after a steering Turn closed.
+    pub target: rsi_agent_session_protocol::MessageTarget,
+    /// Steering Turn, absent after promotion.
+    pub bound_turn_id: Option<TurnId>,
     /// Initial identity, stable across replacements.
     pub slot_id: rsi_agent_session_protocol::QueueSlotId,
     /// Original slot order, independent of replacement time.
@@ -402,6 +423,9 @@ pub struct ConversationQueuedInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationHistoryPage {
+    /// Automatic review decisions in the scanned range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<rsi_agent_session_protocol::auto_review::Badge>,
     /// Number of complete local Turns preceding this window.
     pub earlier_turns: u64,
     /// The attached Session has no execution owner.
@@ -599,6 +623,7 @@ pub fn project_conversation_window(
             .flatten(),
         window.facts,
     );
+    page.reviews = window.reviews;
     page.earlier_turns = window.earlier_turns;
     if let Some(running) = window.latest_has_open_turn {
         page.running = running;
@@ -609,6 +634,11 @@ pub fn project_conversation_window(
         .into_iter()
         .filter(|row| row.source_kind == rsi_agent_session_protocol::AgentMessageSourceKind::Human)
         .map(|row| ConversationQueuedInput {
+            target: row.target,
+            bound_turn_id: match row.target {
+                rsi_agent_session_protocol::MessageTarget::NextStep => row.bound_turn_id,
+                rsi_agent_session_protocol::MessageTarget::NextTurn => None,
+            },
             slot_id: row.queue_slot.id,
             slot_seq: row.queue_slot.control_seq,
             message_id: row.message_id,
@@ -638,6 +668,8 @@ impl ConversationEntryView {
             tool_name: None,
             tool_meta: None,
             tool_result: None,
+            source_model_effect_id: None,
+            review_failure: None,
             subcall: None,
             historical_surface: None,
             is_error: false,
@@ -846,6 +878,7 @@ fn claimed_content(content: Vec<AgentMessageContent>) -> (String, Option<String>
 }
 
 struct ToolIntent {
+    source_model_effect_id: Option<EffectId>,
     intent_seq: u64,
     tool_meta: Option<ConversationToolMeta>,
     started: bool,
@@ -861,15 +894,18 @@ impl ToolIntent {
         mut arguments: serde_json::Value,
         origin: ToolOrigin,
     ) -> Self {
-        let subcall = match origin {
+        let (source_model_effect_id, subcall) = match origin {
             ToolOrigin::Program {
                 parent_effect_id,
                 ordinal,
-            } => Some(ConversationSubcall {
-                parent_effect_id,
-                ordinal,
-            }),
-            ToolOrigin::Model { .. } => None,
+            } => (
+                None,
+                Some(ConversationSubcall {
+                    parent_effect_id,
+                    ordinal,
+                }),
+            ),
+            ToolOrigin::Model { effect_id } => (Some(effect_id), None),
         };
         let tool_meta = ConversationToolMeta::take(&name, &mut arguments);
         let historical_surface = if name == "ui_mount" {
@@ -878,6 +914,7 @@ impl ToolIntent {
             None
         };
         Self {
+            source_model_effect_id,
             intent_seq,
             name,
             tool_meta,
@@ -895,6 +932,7 @@ impl ToolIntent {
             name: self.name,
             tool_meta: self.tool_meta,
             started: self.started,
+            source_model_effect_id: self.source_model_effect_id,
             subcall: self.subcall,
             historical_surface: self.historical_surface,
         }
@@ -908,16 +946,18 @@ impl ToolIntent {
         effect: EffectId,
         result: rsi_tools_protocol::ToolResult,
     ) -> ConversationEntryView {
-        let (intent_seq, name, tool_meta, historical_surface, subcall) = match intent {
-            Some(intent) => (
-                Some(intent.intent_seq),
-                intent.name,
-                intent.tool_meta,
-                intent.historical_surface,
-                intent.subcall,
-            ),
-            None => (None, "tool".into(), None, None, None),
-        };
+        let (intent_seq, name, tool_meta, historical_surface, subcall, source_model_effect_id) =
+            match intent {
+                Some(intent) => (
+                    Some(intent.intent_seq),
+                    intent.name,
+                    intent.tool_meta,
+                    intent.historical_surface,
+                    intent.subcall,
+                    intent.source_model_effect_id,
+                ),
+                None => (None, "tool".into(), None, None, None, None),
+            };
         ConversationEntryView {
             timestamp_ms: Some(ms),
             intent_seq,
@@ -925,6 +965,7 @@ impl ToolIntent {
             tool_name: Some(name),
             tool_meta,
             subcall,
+            source_model_effect_id,
             historical_surface: if result.is_error {
                 None
             } else {
@@ -946,6 +987,7 @@ fn project_facts(
     facts: Vec<rsi_agent_session_protocol::SessionFact>,
 ) -> ConversationHistoryPage {
     let mut page = ConversationHistoryPage {
+        reviews: Vec::new(),
         earlier_turns: 0,
         is_root,
         durable_control_seq,
@@ -967,14 +1009,37 @@ fn project_facts(
 }
 
 impl ConversationTurnEnd {
+    /// Every known settlement except an interruption permits a branch.
+    pub const fn branchable(&self) -> bool {
+        match self {
+            Self::Interrupted => false,
+            Self::Completed { .. }
+            | Self::Cancelled
+            | Self::Blocked
+            | Self::MaxTokens
+            | Self::Failed { .. }
+            | Self::PartialFailed { .. } => true,
+        }
+    }
+
     fn from_outcome(outcome: rsi_agent_session_protocol::TurnOutcome, ms: u64) -> Self {
+        let detail = |message: String| {
+            (message != rsi_ai_protocol::WITHHELD_DIAGNOSTIC && !message.trim().is_empty())
+                .then_some(message)
+        };
         use rsi_agent_session_protocol::TurnOutcome;
         match outcome {
             TurnOutcome::Completed => Self::Completed { at_ms: ms },
             TurnOutcome::Blocked => Self::Blocked,
             TurnOutcome::Cancelled => Self::Cancelled,
-            TurnOutcome::Failed { code, .. } => Self::Failed { code },
-            TurnOutcome::PartialFailed { code, .. } => Self::PartialFailed { code },
+            TurnOutcome::Failed { code, message } => Self::Failed {
+                code,
+                diagnostic: detail(message),
+            },
+            TurnOutcome::PartialFailed { code, message, .. } => Self::PartialFailed {
+                code,
+                diagnostic: detail(message),
+            },
             TurnOutcome::Interrupted { .. } => Self::Interrupted,
             TurnOutcome::MaxTokens => Self::MaxTokens,
         }
@@ -982,6 +1047,35 @@ impl ConversationTurnEnd {
 }
 
 impl ConversationHistoryPage {
+    /// Remove optional owner details before handing an otherwise shared page to another reader.
+    pub fn for_reader(mut page: std::sync::Arc<Self>, host_owner: bool) -> std::sync::Arc<Self> {
+        use ConversationTurnEnd::{Failed, PartialFailed};
+        if !host_owner
+            && page.turn_usage.values().any(|row| {
+                matches!(
+                    row.end,
+                    Some(
+                        Failed {
+                            diagnostic: Some(_),
+                            ..
+                        } | PartialFailed {
+                            diagnostic: Some(_),
+                            ..
+                        }
+                    )
+                )
+            })
+        {
+            for row in std::sync::Arc::make_mut(&mut page).turn_usage.values_mut() {
+                if let Some(Failed { diagnostic, .. } | PartialFailed { diagnostic, .. }) =
+                    &mut row.end
+                {
+                    *diagnostic = None;
+                }
+            }
+        }
+        page
+    }
     fn imported(
         &mut self,
         seq: u64,
@@ -1032,7 +1126,11 @@ impl ConversationHistoryPage {
             None
         };
         if let Some(retry) = attempt.scheduled_retry() {
+            let rsi_ai_protocol::LanguageEvent::Failed { error, .. } = attempt.terminal() else {
+                unreachable!("only failed attempts can be retried")
+            };
             let notice = ConversationNotice::Retry {
+                cause: error.kind(),
                 number: retry.number,
                 delay_ms: retry.delay_ms,
             };
@@ -1097,6 +1195,29 @@ impl ConversationHistoryPage {
                 } => {
                     self.settled(&turn_id, seq, ms, effect_id, purpose, &attempt);
                     self.turn_usage.entry(turn_id).or_default().settle(usage);
+                }
+                SessionFactBody::ToolRejected {
+                    turn_id,
+                    effect_id,
+                    name,
+                    arguments,
+                    origin,
+                    rejection:
+                        rsi_agent_session_protocol::ToolRejection::AutoReview { code, reason },
+                    ..
+                } => {
+                    let intent = ToolIntent::new(seq, name, arguments, origin);
+                    self.entries.push(ConversationEntryView {
+                        timestamp_ms: Some(ms),
+                        effect_id: Some(effect_id),
+                        tool_name: Some(intent.name),
+                        tool_meta: intent.tool_meta,
+                        source_model_effect_id: intent.source_model_effect_id,
+                        review_failure: Some(code),
+                        is_error: true,
+                        text: reason,
+                        ..ConversationEntryView::at(ConversationEntryRole::Tool, turn_id, seq)
+                    });
                 }
                 SessionFactBody::ToolIntent {
                     turn_id,
@@ -1580,28 +1701,113 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_turns_are_terminal_but_cannot_offer_actions() {
-        let turn_id = TurnId::new("interrupted").unwrap();
-        let fact = SessionFact::new(
-            1,
-            1,
-            SessionFactBody::TurnTerminal {
-                turn_id: turn_id.clone(),
-                outcome: TurnOutcome::Cancelled,
-                result: None,
-            },
-        )
-        .unwrap();
-        let page = project_facts(true, 0, 2, 1, None, vec![fact]);
-        assert_eq!(
-            page.turn_usage[&turn_id].end,
-            Some(ConversationTurnEnd::Cancelled)
-        );
+    fn diagnostic_visibility_is_per_reader_and_never_exposes_a_credential() {
+        use std::sync::Arc;
+        let turn_id = TurnId::new("failed").unwrap();
+        for (code, message, visible) in [
+            ("AUTH", "masked key xxx...yyy", false),
+            ("ACCOUNT_TOKEN_INVALID", "masked key xxx...yyy", false),
+            ("provider.server", "Bearer pretend-token", false),
+            ("provider.protocol", "missing final provider event", true),
+        ] {
+            let fact = SessionFact::new(
+                1,
+                1,
+                SessionFactBody::TurnTerminal {
+                    turn_id: turn_id.clone(),
+                    outcome: TurnOutcome::Failed {
+                        code: code.into(),
+                        message: message.into(),
+                    },
+                    result: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_string(&fact).unwrap().contains(message),
+                visible
+            );
+            let page = Arc::new(project_facts(true, 0, 2, 1, None, vec![fact]));
+            let other = ConversationHistoryPage::for_reader(page.clone(), false);
+            let owner = ConversationHistoryPage::for_reader(page, true);
+            assert!(
+                !serde_json::to_string(&other)
+                    .unwrap()
+                    .contains("diagnostic")
+            );
+            assert_eq!(
+                serde_json::to_string(&owner).unwrap().contains(message),
+                visible
+            );
+        }
+    }
+
+    #[test]
+    fn branch_availability_matches_the_store_for_all_eight_turn_states() {
+        use rsi_agent_session_protocol::TurnOutcome::*;
+        let id = TurnId::new("cut").unwrap();
+        for (outcome, expected) in [
+            (None, false),
+            (Some(Completed), true),
+            (Some(Cancelled), true),
+            (Some(Blocked), true),
+            (Some(MaxTokens), true),
+            (
+                Some(Failed {
+                    code: "provider.server".into(),
+                    message: "Unavailable".into(),
+                }),
+                true,
+            ),
+            (
+                Some(PartialFailed {
+                    code: "image.failed".into(),
+                    message: "Partial".into(),
+                    media: vec![rsi_media_protocol::MediaRef {
+                        id: rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
+                        mime: "image/png".into(),
+                        bytes: 1,
+                        width: 1,
+                        height: 1,
+                    }],
+                }),
+                true,
+            ),
+            (
+                Some(Interrupted {
+                    effect: None,
+                    reason: "restart".into(),
+                }),
+                false,
+            ),
+        ] {
+            let facts = outcome
+                .map(|outcome| {
+                    assert_eq!(outcome.branchable(), expected);
+                    SessionFact::new(
+                        1,
+                        1,
+                        SessionFactBody::TurnTerminal {
+                            turn_id: id.clone(),
+                            outcome,
+                            result: None,
+                        },
+                    )
+                    .unwrap()
+                })
+                .into_iter()
+                .collect();
+            let page = project_facts(true, 0, 2, 1, None, facts);
+            let end = page.turn_usage.get(&id).and_then(|row| row.end.as_ref());
+            assert_eq!(page.last_terminal_turn.as_ref(), end.map(|_| &id));
+            assert_eq!(end.is_some_and(ConversationTurnEnd::branchable), expected);
+        }
     }
 
     #[test]
     fn filtered_window_uses_the_scan_cursor_even_without_a_visible_entry() {
         let window = rsi_agent_store_protocol::StoreConversationFactWindow {
+            reviews: Vec::new(),
             earlier_turns: 0,
             latest_has_open_turn: Some(true),
             pending: Vec::new(),

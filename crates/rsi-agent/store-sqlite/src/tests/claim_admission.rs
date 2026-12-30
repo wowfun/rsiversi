@@ -355,9 +355,7 @@ fn claim_steer(id: &SessionId, message_id: &MessageId, promote_first: bool) -> A
     let turn_id = TurnId::new("next-turn").unwrap();
     let activation_id = ActivationId::new("next-run").unwrap();
     let step_id = StepId::new("next-step").unwrap();
-    let promote = Body::MessagePromoted {
-        message_id: message_id.clone(),
-    };
+    let promote = Body::promoted(message_id.clone());
     let claim = Body::MessageClaimed {
         message_id: message_id.clone(),
         turn_id: turn_id.clone(),

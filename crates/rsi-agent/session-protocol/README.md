@@ -1,6 +1,6 @@
 # rsi-agent-session-protocol
 
-Session format 56 admits one foreground coordinator with nested Tool effects.
+Session format 57 admits one foreground coordinator with nested Tool effects.
 The durable record contains no detached execution owner or completion sink.
 Older formats are refused without rewriting their bytes.
 
@@ -73,12 +73,9 @@ Older schema corpora are retained shape evidence: their hashes are checked, but
 they are not serialized Session inputs and are not decoded as such. The Store
 corpus exercises runtime read/refusal using actual database and payload bytes.
 
-`ToolReviewStarted` records the intent for an explicitly enabled [automatic
-review](../permission/README.md). This atomic intent and start associates
-one prepared Language route and call ID with the pending Tool invocation.
-It carries no Tool authority. It never claims a Tool call or contributes to
-model input. The Tool intent or rejection holds the decision. An interrupted
-review is never an approval.
+[Automatic review](../auto-review/README.md) records decisions in the
+[enforcement domain](#response-reviews). The normal Tool invocation and
+rejection Facts continue to describe execution.
 
 Format 51 records a prepared Language or Image call's ID, route and retry
 policy in its model intent. The selected semantic request stays with the
@@ -130,7 +127,7 @@ owns later selections and the initial policy for delegated children.
 The [permission domain](../permission/README.md) carries Session-only
 review decisions separately from frozen preset settings. Its exact scope
 uses the Tool request digest and typed execution coordinates. Domain
-version 2 rejects older payloads before execution.
+version 3 rejects older payloads before execution.
 
 ## Message feedback
 
@@ -746,8 +743,9 @@ without an active external effect. Context builders replay it as developer
 content; they do not resample or rerun its producer.
 
 `ToolRejected` records an exact prepared Tool call denied before intent/start.
-It preserves name, arguments and identity plus either a denied live approval
-outcome or a bounded contribution-attributed policy reason. It counts as one
+It preserves name, arguments and identity plus a denied live approval,
+a bounded contribution-attributed policy reason or a structured Auto review
+code and explanation for this call. It counts as one
 Tool call and one generated record. A rejection is not a retained Tool result,
 never creates a started effect, and cannot replace an already admitted intent.
 Context replay emits the corresponding error Tool response. Approval denial
@@ -975,3 +973,29 @@ the product summary as an opaque bounded value. Its owner decodes the
 same `WorkspaceReviewRef` envelope directly into a typed summary from
 the admitted Domain snapshot. Validation checks the bundle address
 and length even when the caller needs no collected object edges.
+
+## Response reviews
+
+`rsi.auto-review` version 1 is a built-in reset-on-fork Domain, absent until
+needed. Its checkpoint holds the trusted user-instructions summary (8 KiB),
+its source cut, consecutive denials and any in-flight attempt. The encoded
+checkpoint fits 16 KiB. The attempt binds the response before reviewer I/O.
+A committed decision records the source model effect and ordered outcomes at
+the model settlement Fact anchor. Neither pending nor settled evidence is an
+execution grant. Recovery never retries an unstarted response on its strength.
+
+Immutable CAS segments hold up to 256 KiB each. At 256 segments, 100,000
+records or 16 MiB the next append that would exceed a limit fails closed
+with `AUTO_REVIEW_STORAGE_EXHAUSTED`. No committed outcome can be edited
+or evicted. Segment ranges permit binary search by Fact anchor. Recovery
+and human-facing history need neither a reviewer transcript nor plugin logs.
+
+## Branch cuts
+
+`ThroughTurn` accepts Completed, Cancelled, MaxTokens, Failed, PartialFailed
+and Blocked. Open and Interrupted Turns do not define a settled cut.
+
+The [provider error policy](../../rsi-ai/README.md) also applies to failed
+Turn and activation messages. A withheld diagnostic retains a neutral
+nonempty placeholder to satisfy the durable message contract. Clients
+receive the code independently of detail availability.

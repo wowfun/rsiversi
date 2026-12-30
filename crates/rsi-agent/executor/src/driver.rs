@@ -427,6 +427,7 @@ impl Driver {
         let mut slot = AttemptSlot::First;
         let mut selection =
             rsi_agent_session_protocol::ModelSelection::baseline(claim.header().settings());
+        let mut transcript = rsi_agent_auto_review::Transcript::default();
         let mut request_composition = composition.clone();
         let mut prepared_options = None;
         let mut origin = rsi_ai_protocol::LanguageCallOrigin {
@@ -616,20 +617,44 @@ impl Driver {
                         ),
                     ));
                 }
-                scheduled.push_back((call, scheduling));
+                scheduled.push_back((ToolInput::Model(call), scheduling));
             }
-            let parallel_limit = self.parallelism.limit().await?;
-            let mut settled = Vec::new();
-            while let Some((call, registered)) = scheduled.pop_front() {
+            let review = self.turns.response_policy(claim).map_err(review::failure)?;
+            let mut exhausted = false;
+            if let Some(policy) = review {
                 self.turns
                     .refresh_working_directory(claim)
                     .await
                     .map_err(fatal)?;
+                exhausted = self
+                    .gate_response(
+                        claim,
+                        composition,
+                        &source_model_effect_id,
+                        &selection,
+                        &mut scheduled,
+                        prepared.options.tools(),
+                        turn_policy,
+                        &policy,
+                        &mut transcript,
+                        &cancellation,
+                        stop,
+                    )
+                    .await?;
+            }
+            let parallel_limit = self.parallelism.limit().await?;
+            let mut settled = Vec::new();
+            while let Some((mut call, registered)) = scheduled.pop_front() {
+                if !matches!(call, ToolInput::Prepared(_)) {
+                    self.turns
+                        .refresh_working_directory(claim)
+                        .await
+                        .map_err(fatal)?;
+                }
                 let scheduling = if total_calls == 1 {
                     registered
                 } else {
-                    composition
-                        .call_scheduling(&call, registered, &cancellation)
+                    call.scheduling(composition, registered, &cancellation)
                         .await
                 };
                 match scheduling {
@@ -680,6 +705,12 @@ impl Driver {
                 stop,
             )
             .await?;
+            if exhausted {
+                return Err(failed(
+                    rsi_agent_session_protocol::auto_review::EXHAUSTED,
+                    "Automatic review storage is full.",
+                ));
+            }
             if settled.iter().any(|fact| {
                 matches!(fact.body(),
                 SessionFactBody::ToolResult { result, .. } if result.concludes_turn)
@@ -1102,8 +1133,8 @@ impl Driver {
                     || capacity
                     || cancellation.is_cancelled()
                     || stop.is_cancelled())
-                    && should_retry(
-                        snapshot,
+                    && snapshot.retry_policy.should_retry(
+                        snapshot.capability,
                         error,
                         number,
                         codes.as_deref().unwrap_or_default(),
@@ -1113,7 +1144,7 @@ impl Driver {
                 Some(rsi_agent_session_protocol::ScheduledModelRetry {
                     effect_id,
                     number: number + 1,
-                    delay_ms: retry_delay_ms(&snapshot.retry_policy, error, number, sample),
+                    delay_ms: snapshot.retry_policy.delay_ms(error, number, sample),
                 })
             }
             _ => None,
@@ -1190,7 +1221,7 @@ impl Driver {
         composition: &AgentCompositionPin,
         job_scope: Option<&JobScopeAuthority>,
         fold: &mut ModelContextState,
-        call: ModelToolCall,
+        call: ToolInput,
         scheduling: ToolScheduling,
         turn_policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,
@@ -1203,8 +1234,9 @@ impl Driver {
                 },
                 claim,
                 composition,
-                ToolInput::Model(call),
+                call,
                 scheduling,
+                false,
                 turn_policy,
                 cancellation,
                 stop,
@@ -1295,6 +1327,7 @@ impl Driver {
         composition: &AgentCompositionPin,
         call: ToolInput,
         scheduling: ToolScheduling,
+        classify: bool,
         turn_policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
@@ -1305,28 +1338,35 @@ impl Driver {
         if cancellation.is_cancelled() {
             return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
         }
-        let effect_id = next_effect_id().map_err(fatal)?;
+        let effect_id;
         let invocation = match call {
-            ToolInput::Nested(call) => ToolInvocation::new(effect_id.as_str(), call)
-                .map_err(|error| tool_failure(&error))?,
-            ToolInput::Model(call) => match call.kind {
-                ToolCallKind::Function => ToolInvocation::from_json(
-                    effect_id.as_str(),
-                    call.id,
-                    call.name,
-                    &call.arguments,
-                )
-                .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?,
-                ToolCallKind::Freeform => ToolInvocation::new(
-                    effect_id.as_str(),
-                    ToolCall {
-                        id: call.id,
-                        name: call.name,
-                        arguments: Value::String(call.arguments),
-                    },
-                )
-                .map_err(|error| tool_failure(&error))?,
-            },
+            ToolInput::Prepared(prepared) => return Ok(*prepared),
+            ToolInput::Nested(call) => {
+                effect_id = next_effect_id().map_err(fatal)?;
+                ToolInvocation::new(effect_id.as_str(), call)
+                    .map_err(|error| tool_failure(&error))?
+            }
+            ToolInput::Model(call) => {
+                effect_id = next_effect_id().map_err(fatal)?;
+                match call.kind {
+                    ToolCallKind::Function => ToolInvocation::from_json(
+                        effect_id.as_str(),
+                        call.id,
+                        call.name,
+                        &call.arguments,
+                    )
+                    .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?,
+                    ToolCallKind::Freeform => ToolInvocation::new(
+                        effect_id.as_str(),
+                        ToolCall {
+                            id: call.id,
+                            name: call.name,
+                            arguments: Value::String(call.arguments),
+                        },
+                    )
+                    .map_err(|error| tool_failure(&error))?,
+                }
+            }
         };
         let name = &invocation.call().name;
         let program_role = composition
@@ -1350,12 +1390,12 @@ impl Driver {
         };
         // The application worker runs as the operator, independently of the
         // sandbox chosen for native processes in this Turn.
-        let (execution_mode, middleware) = match composition.request_tool_route(name) {
+        let (execution_mode, middleware, direct) = match composition.request_tool_route(name) {
             rsi_agent_composition_protocol::RequestToolRoute::Application(middleware) => {
-                (SandboxMode::DangerFullAccess, middleware)
+                (SandboxMode::DangerFullAccess, middleware, false)
             }
             rsi_agent_composition_protocol::RequestToolRoute::Native(middleware) => {
-                (native_mode, middleware)
+                (native_mode, middleware, middleware.is_none())
             }
         };
         let needs_elevation = native_mode != turn_policy.sandbox
@@ -1395,9 +1435,19 @@ impl Driver {
                 },
             )));
         }
+        let classify = classify
+            && direct
+            && !needs_elevation
+            && !prepared.requires_full_access()
+            && program_role != rsi_tools_protocol::ToolProgramRole::Coordinator
+            && matches!(
+                claim.working_coordinates().location(),
+                rsi_agent_session_protocol::ExecutionLocation::Local
+            );
         let combined = combine_cancellation(cancellation, stop);
         let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
             .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
+                classify,
                 scope: rsi_spill::SpillScope::new("session", claim.session_id().as_str()),
             }))
             .map_err(fatal)?;
@@ -1463,7 +1513,7 @@ impl Driver {
                 within_ceiling,
             ) {
                 crate::approval::Resolution::Answer(outcome) => Some(outcome),
-                crate::approval::Resolution::Ask(reviewer) => {
+                crate::approval::Resolution::Ask => {
                     let reason = if program_role == rsi_tools_protocol::ToolProgramRole::Coordinator
                     {
                         bounded(&format!(
@@ -1496,15 +1546,8 @@ impl Driver {
                         )),
                     )
                     .map_err(|error| failed("approval.failed", error.to_string()))?;
-                    self.request_tool_approval(
-                        claim,
-                        request,
-                        reviewer.map(|model| (model, &identity)),
-                        gate.as_mut(),
-                        &token,
-                        stop,
-                    )
-                    .await?
+                    self.request_tool_approval(claim, request, gate.as_mut(), &token, stop)
+                        .await?
                 }
             };
             if approval.is_none() {
@@ -1664,7 +1707,16 @@ impl Driver {
                         "application tool does not expose a native continuation for AroundTool",
                     ));
                 }
+                let exempt = classify
+                    && match prepared.prepared_effect() {
+                        rsi_tools_protocol::ToolPreparedEffect::ReadOnly => true,
+                        rsi_tools_protocol::ToolPreparedEffect::LocalWorkspaceMutation {
+                            targets,
+                        } => !targets.is_empty(),
+                        rsi_tools_protocol::ToolPreparedEffect::RequiresReview => false,
+                    };
                 return Ok(ToolPreparation::Ready(PendingToolEffect {
+                    exempt,
                     origin: origin.clone(),
                     program_role,
                     effect_id,
@@ -1716,6 +1768,7 @@ impl Driver {
             approval,
             parallel_safe,
             prepared,
+            ..
         } = pending;
         let intent = self
             .publish_durable(
@@ -1775,6 +1828,7 @@ impl Driver {
                 approval,
                 parallel_safe,
                 prepared: prepared_call,
+                ..
             } = effect;
             markers.push(SessionFactBody::ToolIntent {
                 origin,
@@ -2206,46 +2260,24 @@ impl Driver {
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // Exact prepared review and both cancellation owners remain explicit.
     async fn request_tool_approval(
         &self,
         claim: &TurnClaim,
         request: ApprovalRequest,
-        reviewer: Option<(rsi_ai_protocol::ModelRef, &ToolResultIdentity)>,
         gate: Option<&mut ToolGate>,
         token: &CancellationToken,
         stop: &CancellationToken,
     ) -> std::result::Result<Option<rsi_approval_protocol::ApprovalOutcome>, DriveFailure> {
-        let waiting = if reviewer.is_none() {
-            let parking = EXECUTOR_LANE_PARKING
-                .try_with(Clone::clone)
-                .map_err(|error| fatal(error.to_string()))?;
-            Some(
-                self.turns
-                    .park_human_wait(claim, parking)
-                    .await
-                    .map_err(execution_support::turn_failure)?,
-            )
-        } else {
-            None
-        };
+        let parking = EXECUTOR_LANE_PARKING
+            .try_with(Clone::clone)
+            .map_err(|error| fatal(error.to_string()))?;
+        let waiting = self
+            .turns
+            .park_human_wait(claim, parking)
+            .await
+            .map_err(execution_support::turn_failure)?;
         let ask_stop = token.child_token();
-        let ask = async {
-            match reviewer {
-                Some((model, identity)) => {
-                    crate::approval::review(
-                        self,
-                        claim,
-                        identity,
-                        model,
-                        &request,
-                        ask_stop.clone(),
-                    )
-                    .await
-                }
-                None => self.approval.ask(request, ask_stop.clone()).await,
-            }
-        };
+        let ask = self.approval.ask(request, ask_stop.clone());
         tokio::pin!(ask);
         let outcome = tokio::select! {
             biased;
@@ -2264,10 +2296,7 @@ impl Driver {
             } => { ask_stop.cancel(); let _ = ask.await; None },
             outcome = &mut ask => Some(outcome),
         };
-        let resumed = match waiting {
-            Some(waiting) => waiting.resume(token.clone()).await,
-            None => Ok(()),
-        };
+        let resumed = waiting.resume(token.clone()).await;
         if stop.is_cancelled() {
             return Err(DriveFailure::Stopped);
         }

@@ -65,3 +65,68 @@ fn invalid_optional_metadata_does_not_discard_or_replace_failure_facts() {
     assert!(error.set_provider_code(&"x".repeat(256)).is_err());
     assert_eq!(error, original);
 }
+
+#[test]
+fn credential_diagnostics_never_enter_the_model_event_wire() {
+    for (kind, code, message) in [
+        (ErrorKind::Authentication, "unknown", "masked abc...123"),
+        (
+            ErrorKind::Server,
+            "ACCOUNT_TOKEN_INVALID",
+            "masked abc...123",
+        ),
+        (ErrorKind::Protocol, "AUTH", "masked abc...123"),
+        (
+            ErrorKind::InvalidRequest,
+            "INVALID_CREDENTIAL",
+            "masked abc...123",
+        ),
+        (ErrorKind::Protocol, "HTTP_401", "masked abc...123"),
+        (
+            ErrorKind::Transport,
+            "unknown",
+            "Authorization: Bearer abc...123",
+        ),
+    ] {
+        let error = AiError::new(
+            kind,
+            ErrorPhase::FirstEvent,
+            DispatchStatus::Dispatched,
+            message,
+        )
+        .unwrap()
+        .with_provider_code(code)
+        .unwrap();
+        let mut encoded = serde_json::to_value(&error).unwrap();
+        assert_eq!(
+            encoded["safe_summary"],
+            rsi_ai_protocol::WITHHELD_DIAGNOSTIC
+        );
+        encoded["safe_summary"] = serde_json::json!(message);
+        let decoded: AiError = serde_json::from_value(encoded).unwrap();
+        assert!(
+            !serde_json::to_string(&decoded)
+                .unwrap()
+                .contains("abc...123")
+        );
+    }
+}
+
+#[test]
+fn reclassification_scrubs_credentials_without_hiding_task_errors() {
+    let error = AiError::new(
+        ErrorKind::Server,
+        ErrorPhase::FirstEvent,
+        DispatchStatus::Dispatched,
+        "task-runner unavailable",
+    )
+    .unwrap();
+    assert_eq!(error.safe_summary(), "task-runner unavailable");
+    assert_eq!(
+        error.with_kind(ErrorKind::Authentication).safe_summary(),
+        rsi_ai_protocol::WITHHELD_DIAGNOSTIC
+    );
+    let mut message = "Invalid input: sk-example".to_owned();
+    rsi_ai_protocol::scrub_diagnostic("provider.server", &mut message);
+    assert_eq!(message, rsi_ai_protocol::WITHHELD_DIAGNOSTIC);
+}

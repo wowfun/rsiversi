@@ -133,6 +133,10 @@ impl std::fmt::Debug for Executor {
 }
 #[async_trait]
 impl ToolExecutor for Executor {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         arguments: Value,

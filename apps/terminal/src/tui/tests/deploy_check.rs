@@ -255,6 +255,7 @@ async fn protected_question_draft_remains_local_without_dispatch() {
                     request: request.clone(),
                     deadline_ms: None,
                 }],
+                None,
             )
             .unwrap(),
     );

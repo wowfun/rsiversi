@@ -16,6 +16,8 @@ pub(crate) struct Command {
     pub(crate) deployment: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) sandbox: Option<SandboxMode>,
+    pub(crate) permission: Option<rsi_agent_session_protocol::SessionPermission>,
+    pub(crate) approval: Option<rsi_agent_session_protocol::ApprovalPromptPolicy>,
     pub(crate) output: OutputMode,
 }
 
@@ -34,6 +36,8 @@ impl Command {
             deployment: None,
             model: None,
             sandbox: None,
+            permission: None,
+            approval: None,
             output: OutputMode::Text,
         }
     }
@@ -43,7 +47,6 @@ impl Command {
         let mut arguments = arguments.into_iter();
         let mut command = Self::empty();
         let mut literal = false;
-        let mut sandbox_set = false;
         let mut output_set = false;
         while let Some(argument) = arguments.next() {
             let argument = utf8(argument)?;
@@ -106,12 +109,29 @@ impl Command {
                         string_value(&mut arguments, "--model")?,
                         "--model",
                     )?,
-                    "--sandbox" => {
-                        if sandbox_set {
-                            return Err(usage("duplicate --sandbox"));
-                        }
-                        sandbox_set = true;
-                        command.sandbox = Some(sandbox_value(&mut arguments)?);
+                    "--sandbox" => set_option(
+                        &mut command.sandbox,
+                        sandbox_value(&mut arguments)?,
+                        "--sandbox",
+                    )?,
+                    "--permission-mode" => set_option(
+                        &mut command.permission,
+                        rsi_agent_session_protocol::SessionPermission::standard(&string_value(
+                            &mut arguments,
+                            "--permission-mode",
+                        )?)
+                        .map_err(|_| usage("invalid --permission-mode"))?,
+                        "--permission-mode",
+                    )?,
+                    "--approval-policy" => {
+                        use rsi_agent_session_protocol::ApprovalPromptPolicy;
+                        let approval =
+                            match string_value(&mut arguments, "--approval-policy")?.as_str() {
+                                "ask" => ApprovalPromptPolicy::Ask,
+                                "never" => ApprovalPromptPolicy::Never,
+                                _ => return Err(usage("invalid --approval-policy")),
+                            };
+                        set_option(&mut command.approval, approval, "--approval-policy")?;
                     }
                     "--output" => {
                         if output_set {
@@ -145,10 +165,12 @@ impl Command {
                     || self.message_id.is_some()
                     || self.deployment.is_some()
                     || self.model.is_some()
-                    || self.sandbox.is_some())
+                    || self.sandbox.is_some()
+                    || self.approval.is_some()
+                    || self.permission.is_some())
             {
                 return Err(usage(
-                    "message, image, model and sandbox options require a task",
+                    "message, image, model, permission and sandbox options require a task",
                 ));
             }
         }
@@ -226,6 +248,17 @@ impl Command {
             images: self.images.clone(),
             model,
             sandbox: self.sandbox,
+            permission: match (&self.permission, self.approval) {
+                (Some(mode), approval) => {
+                    let mut mode = mode.clone();
+                    if let Some(policy) = approval {
+                        mode.approval = policy;
+                    }
+                    Some(serde_json::json!(mode))
+                }
+                (None, Some(approval)) => Some(serde_json::json!({"approval":approval})),
+                (None, None) => None,
+            },
             output: self.output,
         })
     }

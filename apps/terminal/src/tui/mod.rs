@@ -699,7 +699,7 @@ impl Client {
                 self.steers
                     .remove(self.state.header.session_id(), message_id);
             }
-            AgentControlRecordBody::MessagePromoted { message_id }
+            AgentControlRecordBody::MessagePromoted { message_id, .. }
                 if self
                     .steers
                     .remove(self.state.header.session_id(), message_id) =>

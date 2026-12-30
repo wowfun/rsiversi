@@ -50,7 +50,7 @@ def durable_turn(async_script, epoch, session, prompt):
     """Inspect only the submitted turn in the current window's authorized history."""
     history = async_script("""
         const [api, epoch, id, done] = arguments;
-        fetch('/api/v2/'+api.name+'/'+api.version+'/session/history/11/read', {
+        fetch('/api/v2/'+api.name+'/'+api.version+'/session/history/12/read', {
             method:'POST', body:JSON.stringify({target:id,input:{before:null,limit:128}}),
             headers:{'content-type':'application/json','x-rsi-csrf':'1','x-rsi-wire-version':'2','x-rsi-host-epoch':epoch}
         }).then(r => r.json()).then(result => done(result.target === id ? result.body : null), () => done(null));

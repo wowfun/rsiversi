@@ -130,6 +130,32 @@ impl rsi_meta_contract::LocalContract for AgentSettingsContract {
 /// Live approval and hold state as seen by all connected clients.
 pub type PendingApproval = rsi_user_questions_protocol::Waiting<ApprovalRequest>;
 pub use rsi_user_questions_protocol::PendingQuestion;
+/// One live owner-only choice over a complete response.
+pub type PendingResponse =
+    rsi_user_questions_protocol::Waiting<Arc<rsi_agent_turn_protocol::ResponseFallbackPrompt>>;
+
+/// A single answer. No durable permission or rule change is possible.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseAnswer {
+    /// Exact live claim.
+    pub claim_id: u64,
+    /// Model response supplying all proposed calls.
+    pub source_model_effect_id: rsi_agent_session_protocol::EffectId,
+    /// Approve every call once, or reject the response.
+    pub allow: bool,
+}
+
+/// Owner-selectable modes and the review route for the attached Session.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionCatalog {
+    /// Entries already intersected with the Session's ceiling.
+    pub modes: Vec<rsi_agent_session_protocol::SessionPermission>,
+    /// Available reviewer, if enabled and configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<ModelRef>,
+}
 
 /// Owner-only answer and subsequent exact rule change for one prepared Tool.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -219,7 +245,12 @@ pub trait SessionApprovalControl: fmt::Debug + Send + Sync + 'static {
     async fn pending_for_sessions(
         &self,
         sessions: &ApprovalSessions,
-    ) -> Result<Vec<PendingApproval>>;
+        response_owner: Option<&SessionId>,
+    ) -> Result<(Vec<PendingApproval>, Option<PendingResponse>)>;
+    /// Resolves a live response choice once. Missing or stale answers have no effect.
+    fn answer_response(&self, _owner: &SessionId, _answer: ResponseAnswer) -> Result<bool> {
+        Ok(false)
+    }
     /// Stops the foreground deadline for one exact pending approval.
     async fn hold(&self, owner: &SessionId, id: &str) -> Result<bool>;
     /// Subscribes before collecting the selected Sessions.
@@ -267,8 +298,9 @@ impl SessionApprovalControl for NoApprovalControl {
     async fn pending_for_sessions(
         &self,
         _sessions: &ApprovalSessions,
-    ) -> Result<Vec<PendingApproval>> {
-        Ok(Vec::new())
+        _: Option<&SessionId>,
+    ) -> Result<(Vec<PendingApproval>, Option<PendingResponse>)> {
+        Ok((Vec::new(), None))
     }
     fn watch_pending(
         &self,
@@ -1452,6 +1484,18 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> Result<bool>;
+
+    /// Owner-selectable permission modes for this Session.
+    async fn permission_catalog(&self) -> Result<PermissionCatalog> {
+        Err(SessionError::Invalid(
+            "permission catalog unavailable".into(),
+        ))
+    }
+
+    /// Answer a single live response-wide request as the owner.
+    async fn answer_response(&self, _answer: ResponseAnswer) -> Result<bool> {
+        Ok(false)
+    }
 
     /// Answers a live request in this exact Session and attempts its rule
     /// change before returning control to the waiting Tool.

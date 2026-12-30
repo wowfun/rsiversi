@@ -10,7 +10,7 @@ export async function recordedCatalog({protocol, epoch, target}) {
     if (page.target !== target) throw new Error('Unexpected Session');
     return page.body;
   }
-  const {entries} = await read('conversation-history/15', {before:null,limit:64,include_inherited:false});
+  const {entries} = await read('conversation-history/16', {before:null,limit:64,include_inherited:false});
   const tools = entries.filter(row => row.role === 'tool');
   if (tools.length !== 1 || tools[0].tool_name !== 'host_profile') throw new Error('Expected one catalog invocation');
   const {intent_seq, fact_seq, tool_result} = tools[0];

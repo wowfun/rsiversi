@@ -12,10 +12,12 @@ rsi-agent-composition-protocol = { path = "../composition-protocol" }
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
+rsi-settings-protocol = { path = "../../rsi-settings/protocol" }
 serde.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 rsi-agent-session-protocol = { path = "../session-protocol", features = ["schema"] }
 rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }

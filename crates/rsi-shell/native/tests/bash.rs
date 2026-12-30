@@ -332,6 +332,7 @@ impl rsi_jobs::JobCompletion for SessionNotices {
 fn session_extensions(owner: Option<rsi_jobs::BackgroundJobs>) -> ToolExecutionExtensions {
     let extensions = ToolExecutionExtensions::default()
         .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
+            classify: false,
             scope: rsi_spill::SpillScope::new("session", "test"),
         }))
         .unwrap();
