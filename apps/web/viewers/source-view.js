@@ -209,7 +209,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     if (!number) return;
     clear();
     marker = row(number);
-    marker.scrollIntoView({block:"start"});
+    stage.scrollTo(0,marker.offsetTop);
     marker.classList.add("is-target");
     fade = setTimeout(clear,1800);
   }

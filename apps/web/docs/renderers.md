@@ -986,7 +986,9 @@ and enforce the complete client composition contract:
     one text node per distant chunk. Keep expanded rows and syntax only near
     the viewport, for a revealed line or the ends of a Find match, and
     wherever native selection endpoints need a stable node. Release each
-    chunk's highlights as it leaves that set. On mode or document changes
+    chunk's highlights as it leaves that set. Scrolling horizontally along
+    an unwrapped line keeps its syntax visible even when the gutter is
+    offscreen. On mode or document changes
     retire pending visibility notifications with the observer and release
     the remaining highlights. No deferred expansion can repopulate a
     retired page or its highlight layer. The viewer also
@@ -1005,7 +1007,8 @@ and enforce the complete client composition contract:
     file read or serialization from the DOM. The opaque HTML and XLS
     viewer has no clipboard bridge. A visible source attaches with the
     requested chunk expanded for a line link and the first chunk otherwise.
-    Reveal the requested line once, without moving keyboard focus.
+    Reveal the start of the requested line and its gutter once, without
+    moving keyboard focus.
     Restoring a saved scroll offset waits for the visible chunks.
     Build rows and highlights from the
     decoded source. A source link skips

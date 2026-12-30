@@ -315,6 +315,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       });
       document.body.append(area);
       window.showTestDocument = (pane,name,text,line) => panes[pane].render({name,mime:"text/plain",bytes:new TextEncoder().encode(text),line,locale,renderPatch});
+      window.revealTestLine = (pane,line) => panes[pane].revealLine(line);
       const monitor = new MutationObserver(() => {});
       monitor.observe(area,{subtree:true,childList:true});
       window.showTestDocument(0,"long.ts","/*\n"+"const let var\n".repeat(10005)+"*/\nconst final = 1;",10001);
@@ -441,6 +442,20 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     });
     assert.deepEqual(longRows,[["3","7","8","10"],["1","5","6"]],
       "A line exactly at the syntax limit gets the same colors with CRLF, LF or no terminator");
+
+    assert(await page.evaluate(() => {
+      window.showTestDocument(0,"wide.ts","\n".repeat(198) + 'const short = true;\nconst value = "' + "x".repeat(500) + '";');
+      const stage = document.querySelector("#source-0 .preview-stage");
+      stage.scrollTo(stage.scrollWidth,stage.scrollHeight);
+      return stage.scrollLeft > stage.clientWidth;
+    }), "the last token must be more than one viewport to the right");
+    const tail = source.locator('.code-line[data-line="200"]');
+    await tail.waitFor();
+    assert(await tail.evaluate(row => [...CSS.highlights.get("rsi-tok-str")].some(
+      range => row.contains(range.startContainer))), "a distant line keeps its syntax when scrolled horizontally");
+    await page.evaluate(() => window.revealTestLine(0,199));
+    assert.equal(await source.evaluate(pre => pre.parentElement.scrollLeft),0,
+      "a line link must bring the short line and its gutter back into view");
 
     const layout = await page.evaluate(() => {
       const line = "const value = '" + "a".repeat(120) + "';";

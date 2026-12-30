@@ -38,6 +38,8 @@
     white-space: pre;
     font: var(--rsi-code-block-font);
   }
+  /* Observed chunks must reach the text at the right edge of a scrolled line. */
+  & .code-pre:not(.is-wrapped) > .code-chunk { min-width: max-content; }
   & .code-pre.is-wrapped { white-space: pre-wrap; }
   & .code-chunk { display: block; padding-inline-start: calc(var(--line-digits) + 24px); }
   & .code-line.is-target { background: light-dark(#fff2ba,#57441c); }
