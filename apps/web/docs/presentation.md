@@ -504,6 +504,9 @@ A link definition in a later block does not restart the reply. Cross-block
 references may remain literal until settlement, when the whole document
 resolves link targets in both the answer and its reasoning. Keyboard focus
 stays on an unchanged inline link in its original paragraph.
+A link with the same destination keeps its selected label text and any
+site glyph through settlement. Image links omit that glyph, even if an
+earlier label was plain text.
 A split CRLF keeps the heading and its controls in place. An earlier open
 delimiter can still change the meaning of later text.
 An unfinished table delimiter can turn back into paragraph text, preserving

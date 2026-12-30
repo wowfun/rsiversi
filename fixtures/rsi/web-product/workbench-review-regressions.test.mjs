@@ -22433,9 +22433,20 @@ async function checkStreamingMarkdown(page) {
     if (divider() !== separator) throw Error("Streaming replaced the inherited history separator");
     const {assistantEntryId, LiveTurnReconciler} = await import('/document/assets/models/model-live.js');
     const entries = store.getSnapshot().entries;
-    const cite = "[Guide](https://example.invalid/guide)\n\n[Learn more][ref]\n\nFollow-up\n\n";
+    const cite = "[Guide](https://github.com/example/docs)\n\n[Learn more][ref]\n\nFollow-up\n\n";
     const guide = show(cite).querySelector("a");
+    const badge = "[![Status][pic]](https://github.com/example/docs)";
+    const picture = "\n\n[pic]: data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    renderSafeMarkdown(fresh, badge);
+    renderSafeMarkdown(fresh, badge + picture, undefined, undefined, "settle");
+    await import('/document/assets/primitives/site-glyph.js');
+    if (!fresh.querySelector('a img') || fresh.querySelector('[data-site-glyph]')) {
+      throw Error("A late site glyph obscured a resolved image link");
+    }
+    const glyph = guide.querySelector('[data-site-glyph]');
+    const label = guide.lastChild;
     guide.focus();
+    selection.setBaseAndExtent(label, 5, label, 0);
     const complete = cite + "[ref]: https://example.invalid/intro\n\nConclusion";
     show(complete);
     if (document.activeElement !== guide) throw Error("A definition reset the answer");
@@ -22446,6 +22457,11 @@ async function checkStreamingMarkdown(page) {
     if (document.activeElement !== guide || links.length !== 2 || links[1].href !== "https://example.invalid/intro") {
       throw Error("Settlement dropped focus or left an unresolved link");
     }
+    if (!glyph || glyph !== guide.querySelector('[data-site-glyph]') ||
+        selection.toString() !== "Guide" || selection.anchorNode !== label || selection.anchorOffset !== 5) {
+      throw Error("Resolving another reference replaced a selected link label or its site glyph");
+    }
+    selection.removeAllRanges();
     const liveReply = {role:'assistant', turnId:'turn', text:prefix};
     store.setState(state => ({...state, entries:[], liveEntries:[
       {...liveReply,id:assistantEntryId('turn','discarded'),effectId:'discarded',streaming:true},

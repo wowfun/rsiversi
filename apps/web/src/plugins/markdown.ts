@@ -181,22 +181,27 @@ function link(doc: Document, token: Tokens.Link, view: Rendering, previous?: HTM
   const destination = decoded(token.href);
   const href = sanitizeLinkHref(destination);
   let node: HTMLElement;
+  let start = 0;
   if (href) {
     const a = previous?.tagName === "A" && previous.getAttribute("href") === href
       ? previous as HTMLAnchorElement : doc.createElement("a");
-    if (a === previous) {
-      a.replaceChildren();
-      a.removeAttribute("title");
-    } else a.href = href;
-    if (!/^mailto:/i.test(href)) {
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-    }
-    if (!token.tokens.some(part => part.type === "image")) {
-      void import("../primitives/site-glyph.ts").then(({ createSiteGlyph }) => {
-        if (a.firstElementChild?.hasAttribute("data-site-glyph")) return;
-        const glyph = createSiteGlyph(doc, { href, size: 14 });
-        if (glyph) a.prepend(glyph);
+    const external = !/^mailto:/i.test(href);
+    if (a !== previous) {
+      a.href = href;
+      if (external) {
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      }
+    } else if (!token.title) a.removeAttribute("title");
+    if (external) {
+      const glyph = a.firstElementChild?.hasAttribute("data-site-glyph") ? a.firstElementChild : undefined;
+      if (token.tokens.some(part => part.type === "image")) glyph?.remove();
+      else if (glyph) start = 1;
+      else void import("../primitives/site-glyph.ts").then(({ createSiteGlyph }) => {
+        // A reference can resolve to an image while the glyph module loads.
+        if (a.querySelector("[data-site-glyph], img, .rsi-md-image-alt")) return;
+        const icon = createSiteGlyph(doc, { href, size: 14 });
+        if (icon) a.prepend(icon);
       }).catch(() => {});
     }
     node = a;
@@ -211,8 +216,11 @@ function link(doc: Document, token: Tokens.Link, view: Rendering, previous?: HTM
     button.onclick = () => files.open(file.path, file.line);
     node = button;
   }
-  if (token.title) node.title = decoded(token.title);
-  content(node, token.tokens, view, undefined, true);
+  if (token.title) {
+    const title = decoded(token.title);
+    if (node.title !== title) node.title = title;
+  }
+  content(node, token.tokens, view, undefined, true, start);
   return node;
 }
 

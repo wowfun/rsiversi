@@ -3530,6 +3530,25 @@ test("loose Markdown lists preserve earlier task text, links and nested lists", 
   assert(paragraph.childNodes[1] === text && item.querySelector("a") === link && item.lastChild === nested);
 });
 
+test("settling Markdown links retains label text and refreshes changed destinations", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const source = '[**Docs**](https://example.org "Guide")';
+  const settle = value => renderSafeMarkdown(host, value, undefined, undefined, "settle");
+  renderSafeMarkdown(host, source);
+  const link = host.querySelector("a");
+  const text = link.firstChild.firstChild;
+  settle(source + "\n\n[Other][2]\n\n[2]: https://example.invalid/");
+  assert(link === host.querySelector("a") && link.firstChild.firstChild === text);
+  assert.equal(link.title, "Guide");
+  settle('[**Docs**](https://example.org "Manual")');
+  assert.equal(link.title, "Manual");
+  settle("[Docs](mailto:test@example.org)");
+  assert.equal(host.querySelector("a").href, "mailto:test@example.org");
+  settle("[Docs](javascript:alert%280%29)");
+  assert.equal(host.querySelector("a"), null);
+});
+
 test("plain prose appends only the suffix until a split marker needs the grammar", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");
