@@ -9236,7 +9236,10 @@ async function checkShortcutConflict(browser, origin, locale, userAgent) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({state:'detached'});
     if (process.env.RSI_WEB_REPORT) await header.screenshot({path:join(process.env.RSI_WEB_REPORT,'header-shortcuts-'+locale+'.png')});
-    await page.evaluate(other => window.__E2E__.controller.preferences.saveLocale(other), locale === 'en' ? 'zh-CN' : 'en');
+    const nextLocale = locale === 'en' ? 'zh-CN' : 'en';
+    await page.evaluate(other => window.__E2E__.controller.preferences.saveLocale(other), nextLocale);
+    // The dictionary can finish loading after the preference is saved.
+    await page.locator(`html[lang="${nextLocale}"]`).waitFor();
     await checkHint(search, locale === 'en' ? '搜索会话' : 'Search sessions');
     await checkHint(add, locale === 'en' ? '添加工作区' : 'Add workspace', 'J');
     assert(await search.evaluate((current, previous) => current === previous, savedSearch));
