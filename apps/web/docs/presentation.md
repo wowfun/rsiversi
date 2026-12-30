@@ -404,7 +404,10 @@ document and terminal viewports extend to the edges of the inspector
 on the same background as the conversation. File browsing and the
 terminal grid keep their own content inset. Plain text, including .txt,
 .log and extensionless files, uses the numbered code viewer with Wrap
-lines, Copy and Find in file. Markdown source offers Copy beside Find. Copy uses the current decoded
+lines, Copy and Find in file. Show a language label only for recognized
+source files. Distinguish languages such as C and C++ or HTML and XML
+even when they use the same highlighting rules. Markdown source offers
+Copy beside Find. Copy uses the current decoded
 preview, including text outside the viewport, with its original line
 endings and no line numbers. Show success or failure for the requested
 copy. Leave keyboard Copy and native text selection alone. HTML source

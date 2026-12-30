@@ -354,11 +354,13 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       [...CSS.highlights.get("rsi-tok-cmt")].some(range=>range.startContainer.parentElement.dataset.line==="10001"),
       [...CSS.highlights.get("rsi-tok-kw")].some(range=>range.startContainer.parentElement.closest("#source-1")),
     ]),[true,true,true]);
-    for (const name of ["plain.txt","output.log","README"]) {
+    assert.equal(await right.locator(".preview-bar .meta-pill").textContent(), "TS");
+    for (const name of ["plain.txt","output.log","README","notes.constructor"]) {
       await page.evaluate(name=>window.showTestDocument(1,name,"lines\nsecond"),name);
       await right.locator('.code-line[data-line="2"]').waitFor();
       assert(await right.locator('.code-line').first().evaluate(line=>getComputedStyle(line,"::before").content !== "none"));
       assert.equal(await right.locator(".preview-bar button").count(),3);
+      assert.doesNotMatch(await right.locator(".preview-bar").innerText(), /TEXT/i);
       await right.getByRole("button",{name:"Copy",exact:true}).waitFor();
     }
     await page.evaluate(()=>window.showTestDocument(1,"plain.ts","const two = 2;"));

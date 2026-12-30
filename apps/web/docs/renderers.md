@@ -1026,7 +1026,9 @@ and enforce the complete client composition contract:
     moving keyboard focus.
     Restoring a saved scroll offset waits for the visible chunks.
     Build rows and highlights from the
-    decoded source. A source link skips
+    decoded source. File suffixes and code fences share one lookup of
+    declared languages. Unknown suffixes use plain text, without a syntax
+    label or tokenization. A source link skips
     construction of a rendered article or child frame. Load the Markdown
     renderer only in rendered mode. Reserve an unruled gutter wide
     enough for the last line number before and after expansion, so

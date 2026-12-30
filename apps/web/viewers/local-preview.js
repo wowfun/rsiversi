@@ -343,7 +343,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       const wrapBtn = makeButton(strings.wrap, () => {
         wrapBtn.setAttribute("aria-pressed", String(sourceView.toggleWrap()));
       }, wrapped);
-      bar.append(node("span", "meta-pill", lang.toUpperCase()), node("span", "spacer"), wrapBtn);
+      bar.append(node("span", "spacer meta-pill", lang === "text" ? undefined : lang.toUpperCase()), wrapBtn);
       shell.append(bar, stage);
       hostElement.replaceChildren(shell);
       sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{

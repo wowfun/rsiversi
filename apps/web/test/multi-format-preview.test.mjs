@@ -362,6 +362,13 @@ test("readOpenXml extracts explicit cell styles when styles.xml defines fonts/fi
 test("single-pass syntax tokenizer and unified/split diff pairing handle keywords, comments, and line numbers", () => {
   assert.equal(languageFromPath("src/engine.rs"), "rust");
   assert.equal(languageFromPath("src/app.tsx"), "ts");
+  assert.equal(languageFromPath("notes.constructor"), "text");
+  assert.equal(languageFromPath("io/main.HPP"), "cpp");
+  assert.equal(languageFromPath("config.xml"), "xml");
+  for (const ext of ["xml", "vue", "svelte"]) {
+    const markup = '<tag value="text"><!-- comment --></tag>';
+    assert.deepEqual(lineTokens(markup, languageFromPath("a."+ext)), lineTokens(markup, "html"));
+  }
   const toks = lineTokens('pub fn compute(val: MyType) -> usize { return 42; } // fast', "rust");
   assert.ok(toks.some(t => t.kind === "kw"));
   assert.ok(toks.some(t => t.kind === "typ"));

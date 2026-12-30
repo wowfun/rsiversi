@@ -25,7 +25,8 @@ const sqlKeywords = new Set(["add", "all", "alter", "and", "as", "asc", "by", "c
   "order", "outer", "right", "select", "set", "table", "then", "union", "update", "values", "when", "where"]);
 const maxLineLength = 1000;
 
-const EXT_TO_LANG: Record<string, string> = {
+const EXT_TO_LANG: Readonly<Record<string, string | null>> = {
+  __proto__: null,
   diff: "diff", patch: "diff",
   typescript: "ts", javascript: "js", rust: "rust", python: "python", shell: "sh",
   ts: "ts", tsx: "ts", mts: "ts", cts: "ts",
@@ -33,20 +34,20 @@ const EXT_TO_LANG: Record<string, string> = {
   rs: "rust",
   py: "python",
   go: "go",
-  c: "c", h: "c", cc: "c", cpp: "c", hpp: "c",
+  c: "c", h: "c", cc: "cpp", cpp: "cpp", hh: "cpp", hpp: "cpp",
   java: "java", kt: "kotlin", cs: "csharp",
   json: "json", jsonc: "json",
   toml: "toml", yaml: "yaml", yml: "yaml",
-  css: "css", scss: "css",
-  html: "html", htm: "html", xml: "html", svg: "html",
+  css: "css", scss: "scss",
+  html: "html", htm: "html", xml: "xml", svg: "xml",
   sh: "sh", bash: "sh", zsh: "sh",
   sql: "sql",
-  md: "md", markdown: "md", mdx: "md", vue: "html", svelte: "html", xhtml: "html",
+  md: "md", markdown: "md", mdx: "md", vue: "vue", svelte: "svelte", xhtml: "html",
   swift: "swift", dart: "dart", scala: "scala", groovy: "groovy", gradle: "groovy",
   kotlin: "kotlin", kts: "kotlin", m: "objc", mm: "objc", csharp: "csharp", fs: "fsharp",
-  cxx: "c", hxx: "c", cu: "cuda", zig: "zig", d: "d", php: "php", rb: "ruby", ruby: "ruby",
+  cxx: "cpp", hxx: "cpp", cu: "cuda", zig: "zig", d: "d", php: "php", rb: "ruby", ruby: "ruby",
   r: "r", pl: "perl", perl: "perl", jl: "julia", lua: "lua", hs: "haskell", ex: "elixir", exs: "elixir",
-  tsql: "sql", psql: "sql", mysql: "sql", less: "css", sass: "css", styl: "css", wasm: "wat", wat: "wat",
+  tsql: "sql", psql: "sql", mysql: "sql", less: "less", sass: "sass", styl: "stylus", wasm: "wat", wat: "wat",
   ini: "ini", cfg: "ini", properties: "ini", env: "sh", fish: "sh", ps1: "powershell", psm1: "powershell",
   dockerfile: "docker", makefile: "make", cmake: "cmake", tf: "hcl", hcl: "hcl", graphql: "graphql",
   gql: "graphql", proto: "proto", tex: "latex", latex: "latex", clj: "clojure", lisp: "lisp", vim: "vim",
@@ -113,7 +114,7 @@ export function tokenizeLine(line: string, lang: string, carry: ChunkCarryState,
   }
 
   let i = carry.end ? block(0, 0, carry.end) : 0;
-  if (lang === "html") {
+  if (lang === "html" || lang === "xml" || lang === "vue" || lang === "svelte") {
     while ((i = line.indexOf("<",i)) >= 0) {
       if (line.startsWith("<!--",i)) {
         i = block(i,i + 4,"-->");
@@ -352,7 +353,7 @@ function canHighlight() {
 
 export function createFenceBlock(doc: Document, source: Text, info: string): FenceBlock {
   const label = info.split(/\s/, 1)[0]!.toLowerCase();
-  const grammar = Object.hasOwn(EXT_TO_LANG, label) && EXT_TO_LANG[label];
+  const grammar = EXT_TO_LANG[label];
   if (!grammar || !canHighlight()) return Object.assign(doc.createElement("div"), {source, codeInfo:info});
   if (!customElements.get("rsi-code-block")) registerCodeBlock();
   return Object.assign(doc.createElement("rsi-code-block"), { source, grammar, codeInfo:info });
