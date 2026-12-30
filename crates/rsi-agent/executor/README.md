@@ -1,5 +1,11 @@
 # rsi-agent-executor
 
+An embedding Host can defer the first Turn claim until its initial service
+configuration is ready. The executor still publishes its dependencies during
+activation. Shutdown or loss of the startup signal before readiness releases
+the executor lease without claiming a Turn. A standalone executor starts
+immediately. Subsequent claims do not consult the startup signal.
+
 Recovery scans ignore [imported exchanges](../session-protocol/README.md).
 Context projects their visible text. These Facts cannot supply a Turn's
 policy, pending effect or conclusion.

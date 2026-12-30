@@ -170,6 +170,48 @@ async fn report_cross_session_fairness() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn claims_wait_for_host_readiness_but_shutdown_does_not() {
+    let stack = BaseStack::activate().await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let provider = language_fixture(&stack, vec![gated_answer(&entered, &release)]);
+    let language = stack
+        .activate_language("test.language.startup", provider)
+        .await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let (startup, ready) = tokio::sync::watch::channel(false);
+    let config = json!({"executor_id":"executor-startup"});
+    let initial = stack
+        .executor_with_startup(config.clone(), Some(ready.clone()))
+        .await;
+    let turn = stack
+        .submit_fresh(&turns, "held-input", "wait for startup")
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), entered.notified())
+            .await
+            .is_err()
+    );
+    assert!(initial.dispose().await.is_clean());
+    let executor = stack.executor_with_startup(config, Some(ready)).await;
+    startup.send_replace(true);
+    drop(startup);
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    release.notify_one();
+    assert_eq!(
+        wait_for_outcome(&turns, &turn).await,
+        TurnOutcome::Completed
+    );
+    stack.dispose(language, executor).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn bounded_pool_enforces_its_peak_and_progresses_independent_sessions() {
     let stack = BaseStack::activate().await;
     let first_entered = Arc::new(Notify::new());
@@ -362,7 +404,7 @@ async fn lane_failure_waits_for_siblings_before_executor_cleanup() {
         &runtime,
         "rsi.agent.executor",
         "executor",
-        Arc::new(ExecutorFactory),
+        Arc::new(ExecutorFactory::default()),
         json!({
             "executor_id": "executor-failing-claim",
             "maximum_active_turns": 2,

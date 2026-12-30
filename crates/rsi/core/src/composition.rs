@@ -125,7 +125,7 @@ pub struct StandardComposition {
     captured_environment: BTreeMap<String, SecretValue>,
     credential_store: Arc<dyn SecretStore>,
     pub(crate) agent_store_factory: rsi_agent_store_sqlite::SqliteStoreFactory,
-    pub(crate) schedule_startup: Option<tokio::sync::watch::Receiver<bool>>,
+    pub(crate) startup: Option<tokio::sync::watch::Receiver<bool>>,
     coding_tools: Option<Arc<StandardCodingTools>>,
     agent_presets: Option<(AgentPresetCatalog, String)>,
     service_owner: Option<rsi_service_host::ServiceOwnerFactory>,
@@ -1006,7 +1006,7 @@ impl StandardComposition {
                 paths.data().join("credentials/credentials.json"),
             )),
             agent_store_factory: rsi_agent_store_sqlite::SqliteStoreFactory::default(),
-            schedule_startup: None,
+            startup: None,
             user_home: None,
             documents_directory: None,
             paths,
@@ -1498,10 +1498,17 @@ impl StandardComposition {
         )?;
         register(
             &mut builder,
+            EXECUTOR_FACTORY,
+            UpdateMode::Replayable,
+            rsi_agent_executor::ExecutorFactory {
+                startup: self.startup.clone(),
+            },
+        )?;
+        register(
+            &mut builder,
             "rsi.schedule.controller",
             UpdateMode::RestartRequired,
-            rsi_schedule::ScheduleControllerFactory::default()
-                .with_startup(self.schedule_startup.clone()),
+            rsi_schedule::ScheduleControllerFactory::default().with_startup(self.startup.clone()),
         )?;
         let owner = self.service_owner_factory()?;
         builder.register_local_contract::<rsi_service_host::ServiceOwnerContract>()?;
@@ -2203,12 +2210,6 @@ fn register_agent_ai_factories(
         KERNEL_FACTORY,
         UpdateMode::Replayable,
         rsi_agent_kernel::KernelFactory,
-    )?;
-    register(
-        builder,
-        EXECUTOR_FACTORY,
-        UpdateMode::Replayable,
-        rsi_agent_executor::ExecutorFactory,
     )?;
     for (kind, factory) in rsi_managed_providers::provider_factories() {
         builder.register_linked(

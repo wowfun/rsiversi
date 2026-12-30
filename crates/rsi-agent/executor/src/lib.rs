@@ -814,7 +814,10 @@ pub type Result<T> = std::result::Result<T, ExecutorError>;
 
 /// Ordinary executor factory over Turn, AI, Media, and effect-owner Local contracts.
 #[derive(Clone, Debug, Default)]
-pub struct ExecutorFactory;
+pub struct ExecutorFactory {
+    /// An embedding Host may hold claims until its initial provider registrations finish.
+    pub startup: Option<tokio::sync::watch::Receiver<bool>>,
+}
 
 fn executor_config_retained_bytes(config: &ExecutorConfig) -> rsi_meta::Result<usize> {
     std::mem::size_of::<ExecutorConfig>()
@@ -896,7 +899,15 @@ impl PluginFactory for ExecutorFactory {
         plan.provide_local::<rsi_agent_turn_protocol::ManualCompactorContract>(driver.clone())?;
         let task_stop = stop.clone();
         let task_driver = Arc::clone(&driver);
+        let startup = self.startup.clone();
         let mut worker = tokio::spawn(async move {
+            if let Some(mut ready) = startup {
+                tokio::select! {
+                    biased;
+                    () = task_stop.cancelled() => return Ok(()),
+                    started = ready.wait_for(|started| *started) => if started.is_err() { return Ok(()) },
+                }
+            }
             let result = run_executor_pool(task_driver, task_stop).await;
             drop(lease);
             result

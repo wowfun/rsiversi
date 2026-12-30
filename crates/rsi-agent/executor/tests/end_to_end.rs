@@ -1643,6 +1643,14 @@ impl BaseStack {
     }
 
     async fn activate_executor_with_config(&self, config: Value) -> FiberHandle {
+        self.executor_with_startup(config, None).await
+    }
+
+    async fn executor_with_startup(
+        &self,
+        config: Value,
+        startup: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> FiberHandle {
         self.runtime
             .root()
             .apply(
@@ -1650,7 +1658,7 @@ impl BaseStack {
                     "rsi.agent.executor",
                     "executor",
                     UpdateMode::Replayable,
-                    Arc::new(ExecutorFactory),
+                    Arc::new(ExecutorFactory { startup }),
                 ),
                 config,
             )

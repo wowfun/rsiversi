@@ -1396,7 +1396,7 @@ fn completed_model_without_a_successor_is_not_classified_as_fresh_work() {
 
 #[test]
 fn finalization_deadline_is_bounded_during_factory_preparation() {
-    let factory = ExecutorFactory;
+    let factory = ExecutorFactory::default();
     for wait in [0, MAXIMUM_FINALIZATION_WAIT_MS + 1] {
         let error = factory
             .prepare(&serde_json::json!({
@@ -1410,7 +1410,7 @@ fn finalization_deadline_is_bounded_during_factory_preparation() {
 
 #[test]
 fn retained_tool_deadline_is_bounded_during_factory_preparation() {
-    let factory = ExecutorFactory;
+    let factory = ExecutorFactory::default();
     for wait in [0, MAXIMUM_RETAINED_TOOL_WAIT_MS + 1] {
         let error = factory
             .prepare(&serde_json::json!({
