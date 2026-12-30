@@ -283,13 +283,14 @@ struct StagedClaim {
 
 #[allow(clippy::too_many_lines)]
 pub(super) fn apply_atomic_sqlite_append(
-    root: &Path,
+    owner: &super::StoreInner,
     transaction: &Transaction<'_>,
     mut append: AtomicSessionAppend,
     order: &rsi_agent_store_protocol::StoreClaimOrder,
     journal: &mut session_log::LogRollbackJournal<'_>,
 ) -> Result<StoreSessionWatermarks> {
-    let references = super::reference_index::Writer::new(transaction, &append.session_id)?;
+    let references = owner.reference_writer(transaction, &append.session_id)?;
+    let root = owner.root.as_path();
     let mut state = admit_session_append(
         transaction,
         &append.session_id,

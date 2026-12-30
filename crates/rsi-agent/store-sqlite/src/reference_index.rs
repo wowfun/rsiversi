@@ -79,6 +79,23 @@ pub(super) struct Writer<'a> {
     id: &'a SessionId,
 }
 
+impl super::StoreInner {
+    /// The serial writer cannot begin a retirement between this decision and commit.
+    pub(super) fn reference_writer<'a>(
+        &self,
+        connection: &'a super::Transaction<'_>,
+        id: &'a SessionId,
+    ) -> Result<Writer<'a>> {
+        if self
+            .retirement_started
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Writer::new(connection, id);
+        }
+        Ok(Writer { connection, id })
+    }
+}
+
 impl<'a> Writer<'a> {
     pub(super) fn new(connection: &'a Connection, id: &'a SessionId) -> Result<Self> {
         available(connection, id)?;

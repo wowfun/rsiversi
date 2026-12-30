@@ -4241,7 +4241,7 @@ async fn cas_process_crash_reopens_without_admitting_unconfirmed_metadata() {
 
 #[tokio::test]
 #[cfg(any(unix, windows))]
-async fn atomic_append_reads_retirement_and_session_head_once() {
+async fn atomic_append_only_probes_retirement_once_it_has_started() {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     thread_local! {
         static READS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
@@ -4263,7 +4263,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
         }
     }
     let root = private_tempdir();
-    let _store = SqliteStore::initialize(root.path()).unwrap();
+    let store = SqliteStore::initialize(root.path()).unwrap();
     let mut connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     configure_writer(&connection).unwrap();
     connection
@@ -4271,14 +4271,20 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
         .unwrap();
     let header = test_header("head-reads");
     let mut reads = Vec::new();
-    for seq in [1, 2] {
+    for seq in [1, 2, 3] {
+        if seq == 3 {
+            store
+                .inner
+                .retirement_started
+                .store(true, Ordering::Release);
+        }
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
         READS.set([0; 3]);
         let mut journal = crate::session_log::LogRollbackJournal::default();
         let result = apply_atomic_sqlite_append(
-            root.path(),
+            &store.inner,
             &transaction,
             AtomicSessionAppend {
                 session_id: header.session_id().clone(),
@@ -4296,7 +4302,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
         reads.push(READS.get());
         journal.commit(|| transaction.commit()).unwrap();
     }
-    assert_eq!(reads, [[1, 1, 0], [1, 1, 0]]);
+    assert_eq!(reads, [[0, 1, 0], [0, 1, 0], [1, 1, 0]]);
 }
 
 #[tokio::test]

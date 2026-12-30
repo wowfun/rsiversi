@@ -675,7 +675,7 @@ impl SessionStore for SqliteStore {
                 let tx = crate::begin_write(connection)?;
                 let promoted = owner.blanks.promote(&tx, fork_ancestors(&header))?;
                 let id = header.session_id();
-                let references = reference_index::Writer::new(&tx, id)?;
+                let references = owner.reference_writer(&tx, id)?;
                 let saved = match validation::read_session_summary(&tx, id) {
                     Ok(record) => Some(record),
                     Err(StoreError::NotFound(_)) => None,
@@ -921,7 +921,7 @@ impl SessionStore for SqliteStore {
                 let mut journal = append.begin();
                 let transaction = crate::begin_write(connection)?;
                 let promoted = owner.blanks.promote(&transaction, [&batch.session_id])?;
-                let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
+                let references = owner.reference_writer(&transaction, &batch.session_id)?;
                 let durable_seq =
                     append_facts(&owner.root, &transaction, &batch, &references, &mut journal)?;
                 let promoted_any =
@@ -985,7 +985,7 @@ impl SessionStore for SqliteStore {
                     let mut sessions = Vec::with_capacity(commit.sessions.len());
                     for (append, order) in commit.sessions.into_iter().zip(&orders) {
                         sessions.push(apply_atomic_sqlite_append(
-                            &owner.root,
+                            &owner,
                             &transaction,
                             append,
                             order,
