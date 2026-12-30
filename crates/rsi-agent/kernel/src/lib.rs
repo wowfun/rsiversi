@@ -16,11 +16,11 @@ use rsi_agent_composition_protocol::{
 use rsi_agent_session_protocol::{
     ActivationOutcome, AgentControlRecord, AgentControlRecordBody, AgentMessage,
     AgentMessageContent, AgentMessageSource, AgentPath, EffectId, EffectKind, ForkOrigin,
-    MAXIMUM_AGENT_DIAGNOSTIC_BYTES, MAXIMUM_DURABLE_AGENT_TREE_NODES, MAXIMUM_FACTS_PER_READ,
-    MAXIMUM_PENDING_AGENT_MESSAGES, MAXIMUM_RUNNING_AGENT_TREE_NODES, MAXIMUM_SESSION_FACT_BYTES,
-    MAXIMUM_SESSION_HEADER_BYTES, MAXIMUM_TURN_TEXT_BYTES, MessageDiscardReason, MessageId,
-    MessageOptions, MessageTarget, SessionFact, SessionFactBody, SessionHeader, SessionId,
-    StepOutcome, TurnId, TurnOutcome, WaitResumeCause, validate_identifier,
+    MAXIMUM_DURABLE_AGENT_TREE_NODES, MAXIMUM_FACTS_PER_READ, MAXIMUM_PENDING_AGENT_MESSAGES,
+    MAXIMUM_RUNNING_AGENT_TREE_NODES, MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_SESSION_HEADER_BYTES,
+    MAXIMUM_TURN_TEXT_BYTES, MessageDiscardReason, MessageId, MessageOptions, MessageTarget,
+    SessionFact, SessionFactBody, SessionHeader, SessionId, StepOutcome, TurnId, TurnOutcome,
+    WaitResumeCause, validate_identifier,
 };
 use rsi_agent_store_protocol::{
     AgentActivationGuard, AppendBatch, AppendCommit, AtomicAgentCommit, AtomicAgentCommitResult,

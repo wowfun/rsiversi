@@ -38,7 +38,7 @@ pub(super) fn resolve(
             Some("Session approval policy denies calls requiring approval"),
         ));
     }
-    if let Some(rule) = policy.rules.iter().find(|rule| {
+    if let Some(rule) = policy.rules.into_iter().find(|rule| {
         rule.scope
             .matches(name, digest, coordinates, sandbox, execution)
     }) && (!rule.allow || within_ceiling)

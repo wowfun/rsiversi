@@ -1032,19 +1032,7 @@ pub(super) fn turn_composition_error(error: AgentCompositionError) -> TurnError 
 }
 
 pub(super) fn bounded_diagnostic(value: &str) -> String {
-    let mut output = String::new();
-    for character in value.chars() {
-        let character = if matches!(character, '\0' | '\u{7f}') {
-            '\u{fffd}'
-        } else {
-            character
-        };
-        if output.len().saturating_add(character.len_utf8()) > MAXIMUM_AGENT_DIAGNOSTIC_BYTES {
-            break;
-        }
-        output.push(character);
-    }
-    output
+    rsi_agent_session_protocol::diagnostic_text(value).into_owned()
 }
 
 pub(super) fn turn_not_found(session_id: &SessionId, turn_id: &TurnId) -> TurnError {

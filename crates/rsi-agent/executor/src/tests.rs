@@ -1,7 +1,8 @@
 use super::*;
 use rsi_agent_session_protocol::{
     AgentPath, AgentPresetId, ForkOrigin, ForkTurnSelection, FrozenAgentSettings, InputClaimRef,
-    PreparedInput, SessionHeader, SessionId, StepId, StepInputDecision, TurnId,
+    MAXIMUM_AGENT_DIAGNOSTIC_BYTES, PreparedInput, SessionHeader, SessionId, StepId,
+    StepInputDecision, TurnId,
 };
 use rsi_agent_turn_protocol::{ContextCheckpoint, ExecutorLease, ForkFactPage};
 use rsi_media_protocol::MediaId;

@@ -18,6 +18,7 @@ pub use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smol_str::SmolStr;
+use std::borrow::Cow;
 use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
 use thiserror::Error;
@@ -3854,6 +3855,28 @@ fn validate_sha256(kind: &str, value: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Returns a bounded UTF-8 prefix, replacing unsafe diagnostic characters.
+/// Empty input stays empty so the producer can choose an appropriate fallback.
+#[must_use]
+pub fn diagnostic_text(value: &str) -> Cow<'_, str> {
+    let prefix = &value[..value.floor_char_boundary(MAXIMUM_AGENT_DIAGNOSTIC_BYTES)];
+    if memchr::memchr2(0, 0x7f, prefix.as_bytes()).is_none() {
+        return Cow::Borrowed(prefix);
+    }
+    let mut output = String::with_capacity(prefix.len());
+    for character in prefix.chars() {
+        let character = match character {
+            '\0' | '\u{7f}' => '\u{fffd}',
+            other => other,
+        };
+        if output.len() + character.len_utf8() > MAXIMUM_AGENT_DIAGNOSTIC_BYTES {
+            break;
+        }
+        output.push(character);
+    }
+    Cow::Owned(output)
 }
 
 /// Validates one nonempty bounded diagnostic using the durable safety rules.

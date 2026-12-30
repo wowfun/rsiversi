@@ -21,8 +21,8 @@ use futures_util::{FutureExt as _, StreamExt as _};
 use rsi_agent_composition_protocol::AgentCompositionPin;
 use rsi_agent_context::{ContextLimits, ContextPage, ModelContextState};
 use rsi_agent_session_protocol::{
-    EffectId, EffectKind, MAXIMUM_AGENT_DIAGNOSTIC_BYTES, RequestedToolCall, SessionFact,
-    SessionFactBody, SessionId, TurnId, TurnOutcome,
+    EffectId, EffectKind, RequestedToolCall, SessionFact, SessionFactBody, SessionId, TurnId,
+    TurnOutcome,
 };
 use rsi_agent_turn_protocol::{
     PublishAttempt, TurnClaim, TurnError, TurnExecution, TurnExecutionContract, TurnFinalization,

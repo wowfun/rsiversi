@@ -6,6 +6,18 @@ use rsi_tools_protocol::{ToolContent, ToolResult, ToolResultIdentity};
 use serde_json::json;
 
 #[test]
+fn diagnostics_borrow_safe_prefixes_and_stop_before_a_partial_replacement() {
+    let safe = "a".repeat(MAXIMUM_AGENT_DIAGNOSTIC_BYTES - 2);
+    let text = format!("{safe}界\0");
+    let prefix = diagnostic_text(&text);
+    assert!(matches!(prefix, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(prefix, safe);
+    assert_eq!(diagnostic_text(&format!("{safe}\u{7f}")), safe);
+    assert_eq!(diagnostic_text("ab\0字\u{7f}"), "ab�字�");
+    assert_eq!(diagnostic_text(""), "");
+}
+
+#[test]
 fn safe_mailbox_text_rejects_nul_and_del_in_utf8() {
     for text in ["\0字", "字\u{7f}", "字\0😀", "😀\u{7f}字"] {
         assert!(validate_agent_message_text(text).is_err());

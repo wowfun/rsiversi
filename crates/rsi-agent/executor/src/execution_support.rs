@@ -438,22 +438,11 @@ pub(super) fn apply_finalization_failure(
 }
 
 pub(super) fn bounded(value: &str) -> String {
-    let mut output = String::new();
-    for character in value.chars() {
-        let character = if matches!(character, '\0' | '\u{7f}') {
-            '\u{fffd}'
-        } else {
-            character
-        };
-        if output.len().saturating_add(character.len_utf8()) > MAXIMUM_AGENT_DIAGNOSTIC_BYTES {
-            break;
-        }
-        output.push(character);
+    if value.is_empty() {
+        "Agent executor failed".into()
+    } else {
+        rsi_agent_session_protocol::diagnostic_text(value).into_owned()
     }
-    if output.is_empty() {
-        output.push_str("Agent executor failed");
-    }
-    output
 }
 
 #[derive(Debug)]

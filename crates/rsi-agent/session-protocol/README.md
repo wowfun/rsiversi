@@ -995,6 +995,12 @@ and human-facing history need neither a reviewer transcript nor plugin logs.
 `ThroughTurn` accepts Completed, Cancelled, MaxTokens, Failed, PartialFailed
 and Blocked. Open and Interrupted Turns do not define a settled cut.
 
+## Diagnostics
+
+Diagnostic text has a 4 KiB UTF-8 limit. Producers use `diagnostic_text` to
+take a prefix ending on a character boundary and replace NUL and DEL with
+U+FFFD. The caller chooses the fallback for an empty message.
+
 The [provider error policy](../../rsi-ai/README.md) also applies to failed
 Turn and activation messages. A withheld diagnostic retains a neutral
 nonempty placeholder to satisfy the durable message contract. Clients

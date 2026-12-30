@@ -90,10 +90,7 @@ impl ToolPreparation {
             name,
             arguments,
             additional_contexts: vec![],
-            rejection: ToolRejection::AutoReview {
-                code,
-                reason: bounded(&reason),
-            },
+            rejection: ToolRejection::AutoReview { code, reason },
         }))
     }
 }

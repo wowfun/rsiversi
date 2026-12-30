@@ -4,8 +4,9 @@
 
 use futures_util::StreamExt as _;
 use rsi_agent_session_protocol::{
-    EffectId,
+    EffectId, MAXIMUM_AGENT_DIAGNOSTIC_BYTES,
     auto_review::{Checkpoint, Decision, EXHAUSTED, Failure, Instructions, MAX_SEGMENT},
+    diagnostic_text,
 };
 use rsi_agent_turn_protocol::{ResponseResolution, ReviewerRoute, TurnClaim, TurnExecution};
 use rsi_ai_protocol::{
@@ -233,7 +234,7 @@ impl Judgment {
         )
     }
 
-    /// Per-call denial or stop reason. The caller bounds the final durable diagnostic.
+    /// Per-call denial or stop reason ready for a durable Tool rejection.
     pub fn rejection(&self, index: usize) -> Option<(Failure, String)> {
         match self.record.decision {
             Decision::Denied => {
@@ -241,14 +242,16 @@ impl Judgment {
                 if !verdict.denied() {
                     return Some((Failure::Stopped, "Another call in this response was denied. Propose this action separately if still needed.".into()));
                 }
-                let mut text = format!(
-                    "Automatic review denied call {}. {}",
-                    index + 1,
-                    verdict.reason()
-                );
-                if self.note == Some(index) {
-                    text.push_str(" Three consecutive responses have been rejected. Ask for clarification, report the blocker, or try a safer approach to the same task.");
-                }
+                let suffix = if self.note == Some(index) {
+                    " Three consecutive responses have been rejected. Ask for clarification, report the blocker, or try a safer approach to the same task."
+                } else {
+                    ""
+                };
+                let mut text = format!("Automatic review denied call {}. ", index + 1);
+                let available = MAXIMUM_AGENT_DIAGNOSTIC_BYTES - text.len() - suffix.len();
+                let reason = diagnostic_text(verdict.reason());
+                text.push_str(&reason[..reason.floor_char_boundary(available)]);
+                text.push_str(suffix);
                 Some((Failure::Denied, text))
             }
             Decision::Failed => Some((
@@ -283,6 +286,22 @@ impl Judgment {
             segment,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn long_denials_preserve_the_streak_guidance_in_the_durable_message() {
+    let mut verdict = Judgment::without_verdict(&EffectId::new("model").unwrap(), Decision::Denied);
+    verdict.record.verdicts = serde_json::from_value(serde_json::json!([{
+        "index":1,"risk":"low","outcome":"deny","rationale":format!("bad\0\u{7f}{}", "界".repeat(4096))
+    }]))
+    .unwrap();
+    verdict.note = Some(0);
+    let (code, message) = verdict.rejection(0).unwrap();
+    assert_eq!(code, Failure::Denied);
+    rsi_agent_session_protocol::validate_safe_diagnostic("denial", &message).unwrap();
+    assert!(message.starts_with("Automatic review denied call 1. bad��界"));
+    assert!(message.ends_with("a safer approach to the same task."));
 }
 
 #[cfg(test)]
