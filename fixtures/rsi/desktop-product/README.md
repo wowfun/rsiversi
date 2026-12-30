@@ -151,6 +151,10 @@ the guest holds focus, the workbench opens an overlay or closes that
 guest without a native pointer event. Tab and Escape must reach the main
 document immediately. This exercises native focus return independently of
 the shortcut handler, which already transfers focus before forwarding.
+On Windows, post mouse input to the hit-tested guest only. Verify native
+focus with the fixture UI thread’s focused window before and after hiding
+or closing the guest. The browser debugger can report both documents as
+focused and cannot establish this handoff.
 The retired `/_frame`, `/_ack` and `/_call/command` routes must reject a POST.
 The fixture streams each executable once for its receipt check and artifact
 report. The report identifies the resident core, the launched Desktop and the

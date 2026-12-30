@@ -225,7 +225,8 @@ async function verifySession(page) {
       const x = Math.ceil(rect.left*scale), y = Math.ceil(rect.top*scale);
       return [x, y, Math.floor(rect.right*scale)-x, Math.floor(rect.bottom*scale)-y];
     });
-    const hit = async visible => JSON.parse((await dialog('browser',JSON.stringify([viewport,visible]))).stdout);
+    const hit = async (visible, focus) =>
+      JSON.parse((await dialog('browser',JSON.stringify([viewport,visible,focus]))).stdout);
     observed.viewport = [await hit(true)];
     await guest.screenshot({path:join(reportDir,'browser-child.png')});
     for (let i = 0; i < 3; i++) await guest.getByLabel('Popup policy check').click();
@@ -233,12 +234,20 @@ async function verifySession(page) {
     observed.popupHints = await page.evaluate(()=>window.popupHints);
     assert.deepEqual(observed.popupHints,[`http://127.0.0.1:${opts.nativeBrowser}/guest-page?case=popup`]);
     await page.screenshot({path:join(reportDir,'browser-workbench.png')});
-    await openSidebarSettings(page);
-    observed.viewport.push(await hit(false));
-    await page.locator('[data-action="close-settings"]').click();
-    observed.viewport.push(await hit(true));
+    await guest.evaluate(() => document.querySelector('a').remove());
+    // DOM clicks in the main document must not themselves transfer native focus.
+    for (const action of ['permission-options','open-settings']) {
+      observed.viewport.push(await hit(true,'guest'));
+      await page.evaluate(key => document.querySelector('[data-action="' + key + '"]').click(), action);
+      observed.viewport.push(await hit(false,'main'));
+      const close = action === 'open-settings' ? 'close-settings' : action;
+      await page.locator('[data-action="' + close + '"]').click();
+    }
+    observed.viewport.push(await hit(true,'guest'));
+    await page.evaluate(() => document.querySelector('[data-close-browser-tab]').click());
+    observed.viewport.push(await hit(false,'main'));
     await writeFile(join(reportDir,'browser-guest.json'), JSON.stringify(observed, null, 2));
-    await page.locator('[data-action="close-inspector"]').click();
+    await page.locator('[data-action="close-inspector"]').waitFor({state:'hidden'});
   }
   const rawHello = (await page.evaluate(probe, helloProbe)).raw.hello;
   if (rawHello !== 'restricted') throw new Error('Expected native document capability refusal, got ' + rawHello);

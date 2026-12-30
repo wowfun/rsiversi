@@ -251,8 +251,13 @@ def browser_viewport(pid, request):
     user.SetThreadDpiAwarenessContext(C.c_void_p(-4))  # Physical pixels, per-monitor v2
     user.ChildWindowFromPointEx.restype = W.HWND
     user.ChildWindowFromPointEx.argtypes = [W.HWND, W.POINT, W.UINT]
-    expected, visible = json.loads(request)
+    expected, visible, focus = json.loads(request)
     x, y, width, height = expected
+
+    class GUIThreadInfo(C.Structure):
+        _fields_ = [('size', W.DWORD), ('flags', W.DWORD), ('active', W.HWND),
+                    ('focus', W.HWND), ('capture', W.HWND), ('menu', W.HWND),
+                    ('move', W.HWND), ('caret', W.HWND), ('rect', W.RECT)]
     windows = []
 
     @C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
@@ -270,6 +275,10 @@ def browser_viewport(pid, request):
         return size.right * size.bottom
 
     root = max(windows, key=area)
+    thread = user.GetWindowThreadProcessId(root, None)
+    info = GUIThreadInfo()
+    info.size = C.sizeof(info)
+    pressed = False
     origin = W.POINT()
     assert user.ClientToScreen(root, C.byref(origin))
     deadline = time.monotonic() + 6
@@ -290,9 +299,17 @@ def browser_viewport(pid, request):
         # The renderer rounds physical bounds to the nearest device pixel.
         hit = any(all(abs(a-b) <= 1 for a,b in zip(bounds,expected)) for bounds in path)
         if path and hit == visible:
-            return {'visible': visible, 'expected': expected, 'hit_path': path}
+            if focus == 'guest' and not pressed:
+                assert hit
+                coords = point.y << 16 | point.x
+                assert user.PostMessageW(parent, 0x201, 1, coords)  # WM_LBUTTONDOWN
+                assert user.PostMessageW(parent, 0x202, 0, coords)  # WM_LBUTTONUP
+                pressed = True
+            assert user.GetGUIThreadInfo(thread, C.byref(info))
+            if not focus or info.focus == parent:
+                return {'visible': visible, 'expected': expected, 'hit_path': path, 'focus': focus}
         if time.monotonic() >= deadline:
-            raise AssertionError((visible, expected, path))
+            raise AssertionError((visible, expected, path, focus, info.focus == parent))
         time.sleep(.05)
 
 
