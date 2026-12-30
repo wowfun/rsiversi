@@ -3214,18 +3214,11 @@ export function mountWorkbenchApp(
           }
         : undefined;
       // The ledger's dedicated source inspector owns program reads.
-      const readIntent = !row.inherited && entry.intentSeq !== undefined && !(viewMode === "trajectory" && entry.toolName === "run_code")
-        ? async (signal: AbortSignal) => {
-            const fact = await controller.recordedFact(entry.intentSeq!, signal);
-            if (fact.type !== "tool_intent" || fact.effect_id !== entry.effectId ||
-                !fact.arguments || typeof fact.arguments !== "object") return;
-            return fact.arguments as Record<string,unknown>;
-          }
-        : undefined;
+      const view = row.inherited || (viewMode === "trajectory" && entry.toolName === "run_code")
+        ? undefined : controller.primaryView;
       const inspectTool = viewMode === "chat" && !row.inherited && entry.factSeq !== undefined
         ? () => inspectEntry(entry, false)
         : undefined;
-      const liveTarget = entry.toolPhase === "running" && !row.inherited && controller.store.getSnapshot().activeSessionId;
       row.tool = createToolDisclosure(doc, entry, {
         owner: composition.handles["tool.call.toolview"],
         copy: copyText,
@@ -3235,8 +3228,7 @@ export function mountWorkbenchApp(
           ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined,
         onOpenSubagent: openSubagent,
         getCwd: () => sessionCwd(controller.store.getSnapshot()),
-        readIntent, onInspect: inspectTool, sourceTitle:displayText,
-        live: liveTarget ? {mux:controller.mux, target:liveTarget} : undefined,
+        view, onInspect: inspectTool, sourceTitle:displayText,
       });
       row.tool.element.open = toolWasOpen || (viewMode === "chat" && expandedOnEviction.delete(entry));
       const task = !row.inherited && entry.toolName==="schedule_create" && createdTask(entry);

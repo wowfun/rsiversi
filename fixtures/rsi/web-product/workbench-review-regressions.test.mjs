@@ -3377,6 +3377,11 @@ const mockMux = {
       ]}};
     }
     if (path.endsWith("/session/history/11/read")) {
+      if (req.target === "side-shell" && req.input.limit === 1) {
+        const seq = req.input.before - 1;
+        return {target:req.target,body:{facts:[{seq,type:"tool_intent",effect_id:"command-"+seq,
+          arguments:{command:"printf command-"+seq,run_in_background:seq===6}}]}};
+      }
       if (req.target === "side-process" && req.input.before === 6 && req.input.limit === 1) {
         return {target:req.target,body:{facts:[{seq:5,timestamp_ms:new Date(2026,11,31,23,50).getTime(),type:"input_message_claimed",
           source:{type:"completion"},content:[{type:"text",text:"Release review completed."}]}]}};
@@ -3434,6 +3439,15 @@ const mockMux = {
             {fact_seq:1,role:"user",turn_id:"human",text:"Check build"},
             {fact_seq:5,role:"system",turn_id:"automatic",text:"",notice:{kind:"context",source:"schedule"}},
           ]}};
+      }
+      if (target === "side-shell") {
+        return {target,body:{is_root:true,durable_control_seq:1,durable_seq:7,running:true,entries:[
+          {fact_seq:1,turn_id:"work",role:"user",text:"Run checks"},
+          {fact_seq:3,turn_id:"work",role:"tool",text:"",intent_seq:2,effect_id:"command-2",tool_name:"bash",
+            tool_result:{value:{exit_code:0,stdout:{text:"checked"},stderr:{text:""}}}},
+        ],unmatched_tool_intents:[4,6].map(intent_seq => ({
+          intent_seq,turn_id:"work",name:"bash",effect_id:"command-"+intent_seq,started:true,
+        }))}};
       }
       if (target === "side-process" || target === "agent-process") {
         const fromAgent = target === "agent-process";
@@ -27574,7 +27588,41 @@ async function checkPausedSideChat(context, origin) {
       await nextFrame();
       result.selected = selection.toString();
       result.continued = live.textContent;
+      const effect_id = "verify";
+      const publish = (seq,type,body) => send("history",{kind:"fact",fact:{seq,body:{type,turn_id,effect_id,...body}}});
+      const outputs = () => [...streams.values()].filter(s => s.path.includes("/session/job-output/"));
+      publish(19,"tool_intent",{effect_id:"read",name:"read",arguments:{path:"build.log"}});
+      publish(20,"tool_started",{effect_id:"read"});
+      publish(21,"tool_intent",{name:"bash",arguments:{command:"printf checked",description:"Check the build"}});
+      result.preparing = live.querySelector('[data-phase=preparing] summary')?.ariaDisabled;
+      publish(22,"tool_started");
+      const command = live.querySelector('[data-tool-name=bash][data-phase=running] summary');
+      result.label = command.querySelector(".rsi-process-summary").textContent;
+      result.closed = outputs().length;
+      append(4," Next step.");
+      await nextFrame();
+      result.kept = selection.toString();
       selection.removeAllRanges();
+      await new Promise(resolve => {
+        command.parentElement.addEventListener("toggle",resolve,{once:true});
+        command.click();
+      });
+      const [output] = outputs();
+      result.opened = output.req;
+      publish(23,"tool_result",{effect_id:"read",name:"read",result:{value:{}}});
+      result.stable = outputs()[0] === output && command.isConnected;
+      hide();
+      result.hidden = outputs().length;
+      show();
+      result.resumed = outputs().length;
+      const restore = window.__E2E__.slots.forGeneration("side@1","side")
+        .registerFactory("conversation.content",{render(host) { host.textContent = "Summary"; }});
+      result.replaced = outputs().length;
+      restore();
+      result.restored = outputs().length;
+      command.focus();
+      publish(24,"tool_result",{name:"bash",result:{value:{exit_code:0}}});
+      result.finished = [outputs().length,live.textContent,document.activeElement===history];
 
       const request = {id:"hidden-question",session_id:target,turn_id,questions:[
         {id:"scope",prompt:"Include release notes?",multi_select:false,options:["Yes","No"]},
@@ -27591,6 +27639,10 @@ async function checkPausedSideChat(context, origin) {
     },target);
     assert.deepEqual(paint,{mutations:0,pickerClosed:true,latest:"Release on Friday",message:true,
       selected:"Friday",continued:"Release on Friday after sign-off.",
+      preparing:"true",label:"Check the build",closed:0,kept:"Friday",
+      opened:{target,input:{kind:"foreground",turn_id:"follow-up",effect_id:"verify"}},
+      stable:true,hidden:0,resumed:1,replaced:0,restored:1,
+      finished:[0,"Release on Friday after sign-off. Next step.",true],
       same:true,draft:"Keep this draft",sameStream:true,revealed:true,concealed:true});
     assert(await pane.locator(".rsi-child-model-trigger").evaluate(button => button.hidden));
 
@@ -27641,7 +27693,35 @@ async function checkPausedSideChat(context, origin) {
     await page.evaluate(id => window.__E2E__.app.dock.closeChatTabs(id),target);
     await pane.waitFor({state:"detached"});
     assert(await page.evaluate(id => ![...window.__E2E__.streams.values()].some(s => s.req?.target===id),target));
+    await checkResumedSideShell(page);
   } finally { await page.close(); }
+}
+
+async function checkResumedSideShell(page) {
+  await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"side-shell",title:"Run checks"}));
+  const pane = page.locator('[data-sidebar-chat="side-shell"]');
+  const running = pane.locator('[data-tool-name=bash][data-phase=running]');
+  await running.nth(1).waitFor();
+  const reads = () => page.evaluate(() => window.__E2E__.rpcLog
+    .filter(c => c.path.endsWith("/session/history/11/read"))
+    .map(c => [c.req.target,c.req.input.before,c.req.input.limit]));
+  const outputs = () => page.evaluate(() => [...window.__E2E__.streams.values()]
+    .filter(s => s.path.includes("/session/job-output/")).map(s => s.req.input.effect_id));
+  assert.deepEqual(await reads(),[]);
+  const inspect = async (row, seq) => {
+    await row.locator(":scope > summary").press("Enter");
+    await row.locator("[data-terminal]").filter({hasText:"printf command-"+seq}).waitFor({timeout:3000});
+  };
+  await inspect(running.nth(1),6);
+  assert.deepEqual(await outputs(),[],"a background command owns no foreground preview");
+  await inspect(running.first(),4);
+  assert.deepEqual(await outputs(),["command-4"]);
+  const settled = pane.locator('[data-tool-name=bash][data-phase=settled]');
+  if (!await settled.isVisible()) await pane.locator('[data-action="toggle-step-fold"]').press("Enter");
+  await inspect(settled,2);
+  assert.deepEqual(await reads(),[["side-shell",7,1],["side-shell",5,1],["side-shell",3,1]]);
+  await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs("side-shell"));
+  assert.deepEqual(await outputs(),[]);
 }
 
 async function checkReopenChildSplit(context, origin, locale) {

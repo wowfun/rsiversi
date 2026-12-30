@@ -26,12 +26,6 @@ type ArchiveComposer = ReturnType<typeof createArchiveAction>["bindArchiveCompos
 
 type Readings = ReturnType<typeof createUsageControls>;
 
-function liveCursor(entries?: readonly ConversationEntry[]) {
-  if (entries?.length !== 1) return;
-  const entry = entries[0]!;
-  return entry.text ? entry.textCursor : entry.reasoningCursor;
-}
-
 function action(doc: Document, label: string, glyph?: Parameters<typeof icon>[1]) {
   const button = doc.createElement("button");
   button.type = "button";
@@ -299,6 +293,8 @@ function mountHistory(
   scroll.setAttribute("role", "list");
   const live = doc.createElement("div");
   live.className = "rsi-child-live";
+  const reply = doc.createTextNode("");
+  live.append(reply);
   const notice = doc.createElement("p");
   notice.setAttribute("role", "status");
   notice.hidden = true;
@@ -314,12 +310,22 @@ function mountHistory(
   region.append(header, body, notice, interactions, readOnly, statistics.popup);
   host.append(region);
   const {render: renderUser, conceal} = createUserText();
+  let visible: boolean | undefined;
+  let pending: Map<ConversationEntry, ReturnType<typeof createToolDisclosure>> | undefined;
+  function mountPending(mounted: boolean) {
+    if (pending) for (const tool of pending.values()) tool.setMounted(mounted);
+  }
   const props = (valid: () => boolean) => {
+    mountPending(false);
     statistics.release(scroll, body);
     conceal();
     return {
       childSessionId: view.targetSessionId,
-      placeHistory(element: HTMLElement) { if (valid()) element.append(scroll, live); },
+      placeHistory(element: HTMLElement) {
+        if (!valid()) return;
+        element.append(scroll, live);
+        mountPending(!!visible);
+      },
     };
   };
   const focusOnRemoval = () => (header.hidden || refresh.disabled ? body : refresh).focus({preventScroll:true});
@@ -358,7 +364,6 @@ function mountHistory(
   size.observe(body);
   size.observe(scroll);
   size.observe(live);
-  let visible: boolean | undefined;
   let preferences = controller.preferences.displayStore.getSnapshot();
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
   type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail; outcome?:HTMLElement};
@@ -383,7 +388,7 @@ function mountHistory(
     const row = doc.createElement("li");
     if (entry.notice) renderNotice(row, entry, inherited ? undefined : view);
     else if (entry.role === "tool") {
-      const tool = createToolDisclosure(doc, entry, {copy});
+      const tool = createToolDisclosure(doc, entry, {copy, view:inherited ? undefined : view});
       row.append(tool.element);
       tool.setMounted(true);
       tools.set(row, tool);
@@ -546,6 +551,46 @@ function mountHistory(
     const tabs = dock.store.getSnapshot().chatTabs;
     if (siblings && siblings.length <= tabs.length) syncTabs(openChatIds(tabs));
   }
+  let cursor: ConversationEntry["textCursor"];
+  function renderLive(entries: readonly ConversationEntry[]) {
+    let text = "";
+    let nextCursor: typeof cursor;
+    let next: typeof pending;
+    for (const entry of entries) {
+      if (entry.role === "tool") {
+        let tool = pending?.get(entry);
+        if (!tool) {
+          tool = createToolDisclosure(doc, entry, {copy, view});
+          tool.setMounted(!!visible && body.contains(live));
+        }
+        (next ??= new Map()).set(entry, tool);
+      } else {
+        const value = entry.text || entry.reasoning;
+        if (!value) continue;
+        nextCursor = text ? undefined : entry.text ? entry.textCursor : entry.reasoningCursor;
+        text = text ? text + "\n" + value : value;
+      }
+    }
+    if (nextCursor && nextCursor === cursor) {
+      const suffix = text.slice(reply.length);
+      if (suffix) reply.appendData(suffix);
+    } else if (reply.data !== text) reply.data = text;
+    cursor = nextCursor;
+    if (pending) for (const [entry, tool] of pending) {
+      if (next?.has(entry)) continue;
+      if (tool.element.contains(doc.activeElement)) body.focus({preventScroll:true});
+      tool.setMounted(false);
+      tool.element.remove();
+    }
+    if (next) {
+      let before = live.firstElementChild;
+      for (const {element} of next.values()) {
+        if (element === before) before = before.nextElementSibling;
+        else live.insertBefore(element, before);
+      }
+    }
+    pending = next;
+  }
   function render(revealing = false) {
     // An eager tab still prepares its first history page.
     if (!visible && previous?.historyLoaded) return;
@@ -562,16 +607,7 @@ function mountHistory(
     const top = anchor?.getBoundingClientRect().top ?? 0;
     if (changed || displayChanged) renderHistory();
     if (displayChanged) composer?.showReadings();
-    if (liveEntries !== previous?.liveEntries) {
-      const text = liveEntries.length > 1 ? liveEntries.map(entry => entry.text || entry.reasoning).join("\n")
-        : liveEntries[0]?.text || liveEntries[0]?.reasoning || "";
-      const cursor = liveCursor(liveEntries);
-      if (cursor && cursor === liveCursor(previous?.liveEntries)) {
-        const node = live.firstChild as Text;
-        const suffix = text.slice(node.length);
-        if (suffix) node.appendData(suffix);
-      } else live.textContent = text;
-    }
+    if (liveEntries !== previous?.liveEntries) renderLive(liveEntries);
     const questionsChanged = snap.questions !== previous?.questions;
     const answering = questionsChanged && composer?.form.hidden && interactions.contains(doc.activeElement);
     if (snap.approvals !== previous?.approvals || questionsChanged) cards.render();
@@ -636,6 +672,7 @@ function mountHistory(
     view.setLiveVisible(shown);
     visible = shown;
     if (!previous || shown) render(shown);
+    if (pending) mountPending(shown && body.contains(live));
     cards.setVisible(shown);
     if (!shown) {
       dismissLineage();
@@ -657,6 +694,7 @@ function mountHistory(
     composer?.dispose();
     composer = undefined;
     cards.dispose();
+    mountPending(false);
     for (const tool of tools.values()) tool.setMounted(false);
     statistics.dispose();
     conceal();

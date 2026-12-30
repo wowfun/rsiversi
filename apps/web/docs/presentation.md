@@ -1490,9 +1490,11 @@ as alternative views. The local Chat disclosure shows highlighted source and the
 program's returned JSON or a concise failure. For a program with nested
 calls, show a returned error as a localized text label on the program row
 even when collapsed. Keep the error detail in Source and result. The Turn
-outcome independently records a stop or interruption. Opening a local shell,
-program or subagent disclosure can request the original intent once
-when its command, source or task text is missing from the live view. Inspect opens the matching Trajectory record. An inherited row cannot use its coordinates to read
+outcome independently records a stop or interruption. In either pane, opening
+a shell, program or subagent disclosure can request that Session’s original
+intent once when its command, source or task text is missing. Resolve the
+execution mode before requesting live shell output. Inspect opens the
+matching Trajectory record. An inherited row cannot use its coordinates to read
 the current Session. Expanded tool results use recorded output. Shell results
 render a rounded terminal card (`[data-terminal]`) with a run-state dot, working
 directory prompt label and authored command lines (`[data-terminal-banner]`), a
@@ -3159,7 +3161,12 @@ triggers (`[data-turn-trigger]`), turn-process summaries, masked user text,
 disclosures for context, system prompts and tool results, and assistant
 replies with message actions. Preserve a selection in a streaming reply
 while the same text block grows. Folding or expanding earlier steps keeps
-later replies mounted and their text selections intact. The side pane
+later replies mounted and their text selections intact. Show preparing
+and running tools beside the live reply with their normal labels and
+phase. Keep the reply selected through tool updates. Only an expanded
+foreground shell in a visible pane subscribes to that conversation’s
+output. Folding it, hiding the pane, replacing the history or
+completing the call releases the output stream. The side pane
 offers earlier messages and an explicit refresh
 when paginated, after an error or when using the lineage tree. If refresh
 cannot reopen the child,

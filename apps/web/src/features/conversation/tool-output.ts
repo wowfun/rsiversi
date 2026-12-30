@@ -1,6 +1,5 @@
 import { createUserText } from "../secret-mask/user-message.ts";
 import { observeJobOutput } from "./job-output.ts";
-import type { MuxClient } from "../../kernel/mux-client.ts";
 import { icon } from "../../primitives/icon.ts";
 import { collectPresentedFiles } from "./presented-files.ts";
 import { workspacePathText, workspaceRelative } from "../files/file-path.ts";
@@ -13,7 +12,7 @@ import { renderTodoResult } from "../composer/todo-dock.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 import { toolIntentMeta } from "../../models/tool-preview.ts";
-import type { ConversationEntry } from "../../models/session-store.ts";
+import type { ConversationEntry, SessionViewController } from "../../models/session-store.ts";
 import { sanitizeLinkHref, type MarkdownFiles } from "../../plugins/markdown.ts";
 
 function terminalStatus(exitCode:unknown, signal:unknown) {
@@ -519,16 +518,15 @@ interface DisclosureOptions {
   baseline?: () => Todo[] | null | undefined;
   onOpenSubagent?: OpenSubagentFromTool;
   getCwd?: () => string | undefined;
-  readIntent?: (signal: AbortSignal) => Promise<Record<string, unknown> | undefined>;
+  view?: SessionViewController;
   onInspect?: () => void;
-  live?: {mux:MuxClient; target:string};
   copy?: CopyText;
 }
 
 export function createToolDisclosure(
   doc: Document,
   entry: ConversationEntry,
-  {owner,files,imageView,baseline,onOpenSubagent,getCwd,readIntent,onInspect,live,sourceTitle,copy}: DisclosureOptions = {},
+  {owner,files,imageView,baseline,onOpenSubagent,getCwd,view,onInspect,sourceTitle,copy}: DisclosureOptions = {},
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
@@ -551,7 +549,8 @@ export function createToolDisclosure(
   const phase = entry.toolPhase;
   element.dataset.phase = phase ?? "settled";
   const meta = entry.toolMeta;
-  const hasProgramSource = name === "run_code" && !!readIntent;
+  const intentSeq = view && entry.intentSeq;
+  const hasProgramSource = name === "run_code" && intentSeq !== undefined;
   let titleText = name === "bash" ? t("tool.bash") : name === "pwsh" ? "PowerShell"
     : name === "web_search" || name === "web_fetch" || name === "write" || name === "apply_patch" || activity === "office"
       ? t("tool." + name) : t("tool.activity." + activity);
@@ -673,6 +672,16 @@ export function createToolDisclosure(
   let source: HTMLElement | undefined;
   let mounted = false;
 
+  function followShell(output: HTMLElement, terminal: TerminalBlockHandle, background?: boolean) {
+    if (phase !== "running" || background || !view || !entry.turnId || !entry.effectId) return;
+    const notice = doc.createElement("p");
+    notice.className = "rsi-job-notice";
+    notice.setAttribute("role","status");
+    output.append(notice);
+    stopOutput = observeJobOutput(view.mux, view.targetSessionId,
+      {kind:"foreground",turn_id:entry.turnId,effect_id:entry.effectId}, terminal, notice);
+  }
+
   function sync() {
     if (inspect) {
       const parent = element.open ? element : summary;
@@ -693,13 +702,6 @@ export function createToolDisclosure(
           terminalHandle = createTerminalBlock(doc, {command:meta?.command ?? "", cwd:resolveShellCwd(meta?.workdir,cwd),
             running:true, copy, className:"rsi-tool-terminal"});
           output.append(terminalHandle.element);
-          if (live && entry.turnId && entry.effectId && !meta?.background) {
-            const notice = doc.createElement("p");
-            notice.className = "rsi-job-notice";
-            notice.setAttribute("role","status");
-            output.append(notice);
-            stopOutput = observeJobOutput(live.mux,live.target,{kind:"foreground",turn_id:entry.turnId,effect_id:entry.effectId},terminalHandle,notice);
-          }
         } else if (activity === "question") {
           for (const prompt of meta?.prompts ?? [t("tool.question.waiting")]) {
             const label = doc.createElement("p");
@@ -739,11 +741,13 @@ export function createToolDisclosure(
       const needsCommand = isShellTool && terminalHandle && !meta?.command;
       const needsTask = !meta?.message && !entry.isError && !phase &&
         (name === "subagent" || name === "subagent_fork" || name === "send_message");
-      if (readIntent && (needsCommand || needsTask || hasProgramSource)) {
+      if (view && intentSeq !== undefined && (needsCommand || needsTask || hasProgramSource)) {
         intentFetch = new AbortController();
         const {signal} = intentFetch;
-        void readIntent(signal).then(args => {
-          if (signal.aborted || !args) return;
+        void view.recordedFact(intentSeq, signal).then(fact => {
+          if (signal.aborted || fact.type !== "tool_intent" || fact.effect_id !== entry.effectId) return;
+          const args = record(fact.arguments);
+          if (!args) return;
           if (hasProgramSource && typeof args.code === "string") {
             source = recordedCode(doc,args.code,"ts");
             source.className = "rsi-program-source";
@@ -761,6 +765,7 @@ export function createToolDisclosure(
               cwd: resolveShellCwd(shell.workdir, cwd),
               background: shell.background === true,
             });
+            followShell(output, terminalHandle, shell.background);
           }
         }).catch(() => {
           if (signal.aborted) return;
@@ -768,7 +773,7 @@ export function createToolDisclosure(
           notice.textContent = t("history.unavailable");
           output.append(notice);
         });
-      }
+      } else if (isShellTool && terminalHandle) followShell(output, terminalHandle, meta?.background);
     } else if (body) {
       stopOutput?.();
       stopOutput = undefined;
