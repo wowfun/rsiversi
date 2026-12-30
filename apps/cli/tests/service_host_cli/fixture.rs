@@ -46,6 +46,8 @@ impl CliFixture {
         std::fs::write(
             config.join("settings.json"),
             serde_json::to_vec(&serde_json::json!({
+                // This provider emits direct tool calls, including bash and subagent.
+                "rsi.agent-presets": {"default":"standard"},
                 "rsi.auxiliary-models": {"generate_titles": false},
                 "rsi.agent": {
                     "sandbox": sandbox,

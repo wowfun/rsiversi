@@ -36,10 +36,7 @@ fn default_commands_use_settings_without_opening_preset_assets() {
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
 
-    assert_eq!(
-        run(&["default", "get", "--output", "json"])["id"],
-        "standard"
-    );
+    assert_eq!(run(&["default", "get", "--output", "json"])["id"], "ptc");
     assert!(
         !cache.exists(),
         "reading the selection created shipped preset assets"
@@ -67,10 +64,7 @@ fn default_commands_use_settings_without_opening_preset_assets() {
         "future"
     );
     assert_eq!(run(&["default", "get", "--output", "json"])["id"], "future");
-    assert_eq!(
-        run(&["default", "clear", "--output", "json"])["id"],
-        "standard"
-    );
+    assert_eq!(run(&["default", "clear", "--output", "json"])["id"], "ptc");
     assert_eq!(std::fs::read(cache).unwrap(), b"unavailable preset cache");
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
@@ -116,7 +110,7 @@ async fn scoped_catalog_plugins_share_parent_runtime_and_retire_their_settings_o
         .unwrap();
         assert_eq!(
             manager.catalog().default_id().await.unwrap().as_str(),
-            "standard"
+            "ptc"
         );
         managers.push(manager);
     }
@@ -141,10 +135,7 @@ async fn scoped_catalog_plugins_share_parent_runtime_and_retire_their_settings_o
     assert!(first.shutdown().await.is_clean());
     assert!(escaped.default_id().await.is_err());
     let second = managers.remove(0);
-    assert_eq!(
-        second.catalog().default_id().await.unwrap().as_str(),
-        "standard"
-    );
+    assert_eq!(second.catalog().default_id().await.unwrap().as_str(), "ptc");
     assert!(runtime.shutdown().await.is_clean());
     assert!(second.catalog().default_id().await.is_err());
     assert!(second.shutdown().await.is_clean());
@@ -161,7 +152,7 @@ async fn manager_derives_settings_roots_user_root_and_default_override() {
     let configured = temporary.path().join("configured");
     let user = config.join("agent-presets");
     fs::create_dir_all(&config).unwrap();
-    write_preset(&system, "standard", "format = 1\n# standard\n");
+    write_preset(&system, "ptc", "format = 1\n# ptc\n");
     write_preset(&configured, "team", "format = 1\n# team\n");
     write_preset(&user, "mine", "format = 1\n# mine\n");
     fs::write(
@@ -203,11 +194,7 @@ async fn manager_derives_settings_roots_user_root_and_default_override() {
             .map(|row| (row.id.as_str(), row.source, row.trust))
             .collect::<Vec<_>>(),
         [
-            (
-                "standard",
-                AgentPresetSource::System,
-                AgentPresetTrust::System,
-            ),
+            ("ptc", AgentPresetSource::System, AgentPresetTrust::System,),
             (
                 "team",
                 AgentPresetSource::Configured,
@@ -218,7 +205,7 @@ async fn manager_derives_settings_roots_user_root_and_default_override() {
     );
     assert_eq!(
         manager.catalog().default_id().await.unwrap().as_str(),
-        "standard"
+        "ptc"
     );
 
     manager
@@ -242,7 +229,7 @@ async fn manager_derives_settings_roots_user_root_and_default_override() {
     manager.catalog().clear_default().await.unwrap();
     assert_eq!(
         manager.catalog().default_id().await.unwrap().as_str(),
-        "standard"
+        "ptc"
     );
     let document: serde_json::Value =
         serde_json::from_slice(&fs::read(config.join("settings.json")).unwrap()).unwrap();
@@ -634,7 +621,15 @@ fn built_binary_lists_shows_and_resolves_paths_in_text_and_single_document_json(
     assert!(standard["metadata"].is_object());
     assert_eq!(standard["source"], "system");
     assert_eq!(standard["trust"], "system");
-    assert_eq!(standard["default"], true);
+    assert_eq!(standard["default"], false);
+    let defaults: Vec<_> = listed["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["default"] == true)
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(defaults, ["ptc"]);
     assert_eq!(standard["status"], "healthy");
     assert_eq!(standard["reason"], serde_json::Value::Null);
     let custom = listed["presets"]
@@ -653,7 +648,7 @@ fn built_binary_lists_shows_and_resolves_paths_in_text_and_single_document_json(
     assert!(text.stderr.is_empty());
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.starts_with("DEFAULT\tID\tSOURCE\tTRUST\tHEALTH\tNAME\n"));
-    assert!(text.contains("*\tstandard\tsystem\tsystem\thealthy\t"));
+    assert!(text.contains("*\tptc\tsystem\tsystem\thealthy\t"));
     assert!(text.contains("\tfixture\tconfigured\tsystem\thealthy\t"));
 
     for n in 0..rsi_agent_presets::MAX_ROSTER_ROWS {
@@ -813,10 +808,10 @@ fn built_binary_copies_deletes_and_resolves_defaults_at_run_time() {
     let cleared =
         json_output(fixture.command(&["agent-preset", "default", "clear", "--output", "json"]));
     assert_eq!(cleared["action"], "clear");
-    assert_eq!(cleared["id"], "standard");
+    assert_eq!(cleared["id"], "ptc");
     let default = fixture.command(&["agent-preset", "default", "get"]);
     assert!(default.status.success());
-    assert_eq!(default.stdout, b"standard\n");
+    assert_eq!(default.stdout, b"ptc\n");
 
     let selected = fixture.command(&["agent-preset", "default", "set", "mine"]);
     assert!(selected.status.success());
@@ -827,7 +822,7 @@ fn built_binary_copies_deletes_and_resolves_defaults_at_run_time() {
     assert!(!fixture.config.join("agent-presets/mine").exists());
     let default = fixture.command(&["agent-preset", "default", "get"]);
     assert!(default.status.success());
-    assert_eq!(default.stdout, b"standard\n");
+    assert_eq!(default.stdout, b"ptc\n");
 
     let future_default = json_output(fixture.command(&[
         "agent-preset",

@@ -7,10 +7,9 @@ async fn open_history_query_session(terminal: &mut TerminalClient) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_tui_discovers_saved_text_without_a_conversation_id() {
-    let (endpoint, state, provider) = gated_provider("history_search").await;
-    *state.arguments.lock().unwrap() = Some(
-        serde_json::json!({"conversation":{"kind":"native","id":"global-history-source"},"operation":"discover"}),
-    );
+    // Manual discovery also works when model-facing Session search is off.
+    let (endpoint, state, provider) = gated_provider("directory_list").await;
+    *state.arguments.lock().unwrap() = Some(serde_json::json!({"path":"."}));
     state.release.notify_one();
     let fixture = CliFixture::new(&endpoint);
     let mut terminal = TerminalClient::start(&fixture, &["--session-id", "global-history-source"]);
@@ -76,6 +75,9 @@ async fn history_tui_indexes_opens_selects_and_freezes_an_original_without_model
     }));
     state.release.notify_one();
     let fixture = CliFixture::new(&endpoint);
+    fixture.edit_settings(|settings| {
+        settings["rsi.history"] = serde_json::json!({"agent_search_enabled":true});
+    });
     let mut terminal = TerminalClient::start(&fixture, &["--session-id", "tui-history-source"]);
     terminal.capture_name = "history".into();
     terminal.until("Ctrl+J adds a line").await;
