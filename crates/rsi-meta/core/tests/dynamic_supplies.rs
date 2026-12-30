@@ -664,12 +664,31 @@ async fn one_generation_can_own_the_same_key_in_two_complete_isolation_slots() {
         .take()
         .expect("activation captured both isolated supplies");
     assert_ne!(isolated.left_supply.id(), isolated.right_supply.id());
+    let retained = isolated.left_supply.clone();
+    assert!(std::ptr::eq(retained.key(), isolated.left_service.key()));
+    assert_eq!(retained.id().owner(), isolated.left_service.provider());
+    let consumer = runtime
+        .root()
+        .isolate("dynamic", IsolationId(42))
+        .unwrap()
+        .apply(
+            resolved(Arc::new(
+                PassiveFactory::new(FactoryIdentity::linked("isolated-consumer", "1"))
+                    .requiring(Requirement::new("dynamic", "test.dynamic", V1)),
+            )),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    support::wait_active(&consumer).await;
     assert_eq!(isolated.left_response, b"left");
     assert_eq!(isolated.right_response, b"right");
     assert_eq!(runtime.resource_snapshot().services.current, 2);
 
     assert!(isolated.left_supply.dispose().await.is_clean());
     assert!(isolated.left_service.open().is_err());
+    assert_eq!(retained.key().as_str(), "dynamic");
+    assert!(matches!(consumer.snapshot().state, FiberState::Active));
     assert_eq!(runtime.resource_snapshot().services.current, 1);
     assert_eq!(
         isolated
@@ -683,6 +702,8 @@ async fn one_generation_can_own_the_same_key_in_two_complete_isolation_slots() {
     );
 
     assert!(isolated.right_supply.dispose().await.is_clean());
+    wait_pending(&consumer).await;
+    assert!(consumer.dispose().await.is_clean());
     assert_eq!(runtime.resource_snapshot().services.current, 0);
     drop(isolated);
     assert!(provider.dispose().await.is_clean());

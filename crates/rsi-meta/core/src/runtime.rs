@@ -1,5 +1,5 @@
 use crate::local_events::{LocalEventBinding, LocalEventSnapshot};
-use crate::service::{AdmissionLease, BufferedMessageAdmission, ProviderBinding};
+use crate::service::{AdmissionLease, BufferedMessageAdmission, ProviderBinding, ServiceSlot};
 use crate::{
     ActivationPlan, CallId, Capability, CapabilityCall, Cleanup, CleanupPhase, CleanupReport,
     ConfigValue, ContractId, ContractVersion, EventListenerId, FactoryIdentity, FiberGeneration,
@@ -83,7 +83,7 @@ pub use preparation::PreparedPlugin;
 use preparation::{DesiredConfig, FiberReservation, PreparedAttempt, RetainedFactory};
 pub use state::{FiberSnapshot, FiberState, PendingReason, PendingReport, RuntimeSnapshot};
 pub use supplies::SupplyHandle;
-use supplies::{ServiceSlot, SupplyEntry, SupplyVisibility};
+use supplies::{SupplyEntry, SupplyVisibility};
 
 /// Cloneable owner of plugin composition, admission, convergence, and teardown.
 #[derive(Clone)]
@@ -160,7 +160,7 @@ struct RuntimeState {
     revision: watch::Sender<u64>,
     fibers: BTreeMap<FiberId, Arc<Fiber>>,
     dependents: HashMap<ServiceSlot, BTreeSet<FiberId>>,
-    providers: HashMap<ServiceSlot, SupplyEntry<ProviderBinding>>,
+    providers: HashMap<Arc<ServiceSlot>, SupplyEntry<ProviderBinding>>,
     local_dependents: HashMap<LocalSlot, BTreeSet<FiberId>>,
     local_providers: HashMap<LocalSlot, SupplyEntry<LocalBinding>>,
     local_listeners: HashMap<LocalEventSlot, LocalEventListeners>,
@@ -233,7 +233,7 @@ struct GenerationData {
     setup_effect: Option<Arc<EffectRecord>>,
     transactions: BTreeMap<u64, Arc<EffectRecord>>,
     effect_owner: Arc<GenerationEffects>,
-    services: BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
+    services: BTreeMap<Arc<ServiceSlot>, Arc<ProviderBinding>>,
     local_services: LocalSupplies,
     local_listeners: BTreeMap<EventListenerId, LocalListener>,
     children: Vec<Arc<Fiber>>,
@@ -246,7 +246,7 @@ struct GenerationData {
 
 struct ClaimedCleanup {
     retirement: Option<CancellationToken>,
-    services: BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
+    services: BTreeMap<Arc<ServiceSlot>, Arc<ProviderBinding>>,
     local_services: LocalSupplies,
     has_listeners: bool,
     lease: Arc<AdmissionLease>,

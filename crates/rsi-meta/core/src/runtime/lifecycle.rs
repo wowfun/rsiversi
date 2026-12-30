@@ -190,7 +190,7 @@ impl Runtime {
 
     fn withdraw_generation_services(
         &self,
-        services: &BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
+        services: &BTreeMap<Arc<ServiceSlot>, Arc<ProviderBinding>>,
         locals: &[Arc<LocalBinding>],
         except: Option<FiberId>,
     ) -> Vec<ReconciliationTicket> {
@@ -204,7 +204,7 @@ impl Runtime {
             let mut removed = false;
             for (slot, binding) in services {
                 if let std::collections::hash_map::Entry::Occupied(entry) =
-                    state.providers.entry(slot.clone())
+                    state.providers.entry(Arc::clone(slot))
                     && Arc::ptr_eq(&entry.get().binding, binding)
                 {
                     let (slot, service) = entry.remove_entry();

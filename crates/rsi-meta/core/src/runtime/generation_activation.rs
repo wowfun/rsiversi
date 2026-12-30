@@ -19,7 +19,7 @@ impl GenerationData {
     pub(super) fn injected(&self, key: &str) -> Option<&Arc<ProviderBinding>> {
         let index = self
             .bindings
-            .binary_search_by(|entry| entry.key.as_str().cmp(key))
+            .binary_search_by(|entry| entry.slot.key.as_str().cmp(key))
             .ok()?;
         Some(&self.bindings[index])
     }
@@ -220,7 +220,7 @@ impl Runtime {
         if active.activation_cancellation.is_cancelled() {
             return Err(MetaError::Cancelled);
         }
-        if !Self::bindings_remain_active(&state, fiber, &active.bindings, &active.local_bindings) {
+        if !Self::bindings_remain_active(&state, &active.bindings, &active.local_bindings) {
             return Err(owner.stale());
         }
         activation_transaction.commit_setup(active)?;
@@ -242,7 +242,7 @@ impl Runtime {
         active.published = true;
         let wake = Self::request_appearances_locked(
             &mut state,
-            active.services.keys(),
+            active.services.keys().map(AsRef::as_ref),
             active.local_services.iter().map(|service| &service.slot),
             Some(fiber.id),
         );
@@ -256,13 +256,11 @@ impl Runtime {
 
     pub(super) fn bindings_remain_active(
         state: &RuntimeState,
-        fiber: &Fiber,
         bindings: &[Arc<ProviderBinding>],
         local_bindings: &LocalBindings,
     ) -> bool {
         let portable = bindings.iter().all(|binding| {
-            let slot = fiber.base_context.service_slot(&binding.key);
-            state.providers.get(&slot).is_some_and(|entry| {
+            state.providers.get(&binding.slot).is_some_and(|entry| {
                 entry.visibility == SupplyVisibility::Active && Arc::ptr_eq(&entry.binding, binding)
             })
         });

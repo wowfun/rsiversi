@@ -300,11 +300,11 @@ impl Runtime {
     /// Withdraw visibility and cancel those activations under one lock.
     pub(super) fn request_withdrawals_locked(
         state: &mut RuntimeState,
-        services: &[ServiceSlot],
+        services: &[Arc<ServiceSlot>],
         locals: &[LocalSlot],
         except: Option<FiberId>,
     ) -> (Vec<ReconciliationTicket>, SchedulerAction) {
-        let ids = Self::dependent_ids(state, services, locals, except);
+        let ids = Self::dependent_ids(state, services.iter().map(AsRef::as_ref), locals, except);
         if ids.is_empty() {
             return (Vec::new(), SchedulerAction::None);
         }

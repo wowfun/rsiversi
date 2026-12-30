@@ -40,6 +40,7 @@ impl Runtime {
             .acquire()
             .ok_or(MetaError::StaleCapability)?;
         let binding = &handle.entry.binding;
+        let (provider_id, generation) = binding.supply.owner();
         let (caller_lease, transferred_issuer, provider) = {
             let state = self.inner.state.lock().expect("runtime state poisoned");
             rsi_counters::observe!(Verification);
@@ -48,11 +49,7 @@ impl Runtime {
             } else {
                 (caller_owner.acquire_call(&state)?, Some(issuer))
             };
-            (
-                caller,
-                transferred,
-                state.fibers.get(&binding.provider).cloned(),
-            )
+            (caller, transferred, state.fibers.get(&provider_id).cloned())
         };
         let runtime_admission = self.begin_owned_admission()?;
         let deadline = self
@@ -68,7 +65,7 @@ impl Runtime {
         let call_id = self.next_call_id()?;
         rsi_counters::observe!(Verification);
         let provider = provider.ok_or_else(|| MetaError::StaleService {
-            service: binding.key.clone(),
+            service: binding.slot.key.clone(),
         })?;
         let mut provider_context = provider.provider_context(binding, caller_owner)?;
         let immediate_caller = caller_owner.fiber;
@@ -89,8 +86,8 @@ impl Runtime {
             parent_call,
             origin,
             immediate_caller,
-            binding.provider,
-            binding.generation,
+            provider_id,
+            generation,
             handle.holder.clone(),
             provider_context,
             cancellation.clone(),
@@ -183,22 +180,23 @@ impl Owner {
 impl Fiber {
     fn provider_context(&self, binding: &ProviderBinding, caller: Owner) -> Result<Context> {
         let data = self.data.lock().expect("fiber state poisoned");
-        if data.generation != binding.generation
+        let (_, generation) = binding.supply.owner();
+        if data.generation != generation
             || !data.active.as_ref().is_some_and(|active| {
                 active.published
                     || caller
                         == Owner {
                             fiber: self.id,
-                            generation: binding.generation,
+                            generation,
                         }
             })
         {
             return Err(MetaError::StaleService {
-                service: binding.key.clone(),
+                service: binding.slot.key.clone(),
             });
         }
         drop(data);
-        Ok(self.context(binding.generation))
+        Ok(self.context(generation))
     }
 }
 

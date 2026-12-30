@@ -49,13 +49,10 @@ impl fmt::Debug for DetachedCapability {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("DetachedCapability")
-            .field("key", &self.entry.binding.key)
+            .field("key", &self.entry.binding.slot.key)
             .field("contract", &self.entry.binding.contract)
             .field("version", &self.entry.binding.version)
-            .field(
-                "provider",
-                &(self.entry.binding.provider, self.entry.binding.generation),
-            )
+            .field("provider", &self.entry.binding.supply.owner())
             .finish_non_exhaustive()
     }
 }
@@ -80,8 +77,7 @@ impl fmt::Debug for CapabilityEntry {
         formatter
             .debug_struct("CapabilityEntry")
             .field("owner", &self.owner)
-            .field("provider", &self.binding.provider)
-            .field("generation", &self.binding.generation)
+            .field("provider", &self.binding.supply.owner())
             .finish_non_exhaustive()
     }
 }
@@ -155,11 +151,9 @@ mod tests {
         let runtime = Runtime::default();
         let binding = Arc::new(ProviderBinding {
             supply: SupplyId::new(FiberId(1), FiberGeneration(1), 1),
-            key: ServiceKey::new("direct-entry-test"),
+            slot: Arc::new(runtime.root().scope.service_slot("direct-entry-test")),
             contract: ContractId::new("test.direct-entry"),
             version: ContractVersion(1),
-            provider: FiberId(1),
-            generation: FiberGeneration(1),
             endpoint: Mutex::new(None),
             lease: Arc::new(AdmissionLease::default()),
         });

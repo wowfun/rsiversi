@@ -136,12 +136,8 @@ impl Runtime {
         if let Some(active) = &data.active {
             return if active.target_revision != data.target_revision {
                 Reconcile::Reconfigure
-            } else if Self::bindings_remain_active(
-                &state,
-                fiber,
-                &active.bindings,
-                &active.local_bindings,
-            ) {
+            } else if Self::bindings_remain_active(&state, &active.bindings, &active.local_bindings)
+            {
                 Reconcile::Done
             } else {
                 Reconcile::Prepare { replacing: true }
@@ -186,7 +182,7 @@ impl Runtime {
                 fiber.set_state_locked(&mut data, FiberState::Pending(report));
                 return Reconcile::Done;
             }
-            bindings.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+            bindings.sort_unstable_by(|a, b| a.slot.key.cmp(&b.slot.key));
             let bindings = if bindings.is_empty() {
                 Arc::default()
             } else {
@@ -363,12 +359,7 @@ impl Runtime {
             let state = self.inner.state.lock().expect("runtime state poisoned");
             let data = fiber.data.lock().expect("fiber state poisoned");
             data.active.as_ref().is_some_and(|active| {
-                Self::bindings_remain_active(
-                    &state,
-                    fiber,
-                    &active.bindings,
-                    &active.local_bindings,
-                )
+                Self::bindings_remain_active(&state, &active.bindings, &active.local_bindings)
             })
         };
         if active_binding_is_still_current {

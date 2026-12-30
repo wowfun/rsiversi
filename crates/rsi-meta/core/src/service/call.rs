@@ -216,7 +216,7 @@ pub struct Capability {
 impl Capability {
     /// Returns the logical service key.
     pub fn key(&self) -> &ServiceKey {
-        &self.entry.binding.key
+        &self.entry.binding.slot.key
     }
 
     /// Returns the exact resolved contract identity and version.
@@ -226,7 +226,7 @@ impl Capability {
 
     /// Returns the resolved provider Fiber and generation.
     pub fn provider(&self) -> (FiberId, FiberGeneration) {
-        (self.entry.binding.provider, self.entry.binding.generation)
+        self.entry.binding.supply.owner()
     }
 
     /// Admits a new call after revalidating caller and provider generations.
@@ -258,13 +258,10 @@ impl fmt::Debug for Capability {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Capability")
-            .field("key", &self.entry.binding.key)
+            .field("key", &self.entry.binding.slot.key)
             .field("contract", &self.entry.binding.contract)
             .field("version", &self.entry.binding.version)
-            .field(
-                "provider",
-                &(self.entry.binding.provider, self.entry.binding.generation),
-            )
+            .field("provider", &self.entry.binding.supply.owner())
             .finish_non_exhaustive()
     }
 }

@@ -95,7 +95,7 @@ pub(super) enum EffectCleanup {
     Registration(Arc<ownership::RegistrationRemoval>),
     LocalSupply(Arc<LocalBinding>),
     SetupSupply(&'static str, Arc<supplies::SetupSupply>),
-    ActiveSupply(Box<supplies::Supplied>),
+    ActiveSupply(supplies::Supplied),
 }
 
 struct EffectEntry {

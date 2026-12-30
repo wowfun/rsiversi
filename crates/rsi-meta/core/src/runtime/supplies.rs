@@ -2,12 +2,6 @@
 
 use super::*;
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(super) struct ServiceSlot {
-    pub(super) key: ServiceKey,
-    pub(super) isolation: IsolationId,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SupplyVisibility {
     Loading,
@@ -32,7 +26,7 @@ impl<B> SupplyEntry<B> {
 #[derive(Clone)]
 pub struct SupplyHandle {
     id: SupplyId,
-    key: ServiceKey,
+    slot: Arc<ServiceSlot>,
     effect: SupplyEffect,
 }
 
@@ -48,7 +42,7 @@ pub(super) enum SupplyEffect {
 #[derive(Clone)]
 pub(super) enum Supplied {
     Local(Arc<LocalBinding>),
-    Portable(ServiceSlot, Arc<ProviderBinding>),
+    Portable(Arc<ProviderBinding>),
 }
 
 pub(super) struct SetupSupply {
@@ -67,7 +61,7 @@ impl SupplyHandle {
 
     /// Returns the logical service key occupied by this supply.
     pub fn key(&self) -> &ServiceKey {
-        &self.key
+        &self.slot.key
     }
 
     /// Withdraws this exact supply and joins dependent convergence and call drain.
@@ -84,23 +78,18 @@ impl fmt::Debug for SupplyHandle {
         formatter
             .debug_struct("SupplyHandle")
             .field("id", &self.id)
-            .field("key", &self.key)
+            .field("key", &self.slot.key)
             .finish_non_exhaustive()
     }
 }
 
 impl Supplied {
     fn owner(&self) -> Owner {
-        match self {
-            Self::Local(binding) => {
-                let (fiber, generation) = binding.supply.owner();
-                Owner { fiber, generation }
-            }
-            Self::Portable(_, b) => Owner {
-                fiber: b.provider,
-                generation: b.generation,
-            },
-        }
+        let (fiber, generation) = match self {
+            Self::Local(binding) => binding.supply.owner(),
+            Self::Portable(binding) => binding.supply.owner(),
+        };
+        Owner { fiber, generation }
     }
 
     fn cleanup_label(&self) -> &'static str {
@@ -153,14 +142,17 @@ impl Supplied {
                 });
                 undo
             }
-            Self::Portable(slot, binding) => {
-                let Entry::Vacant(entry) = state.providers.entry(slot.clone()) else {
+            Self::Portable(binding) => {
+                let slot = &binding.slot;
+                let Entry::Vacant(entry) = state.providers.entry(Arc::clone(slot)) else {
                     return Err(MetaError::DuplicateProvider {
-                        service: binding.key.clone(),
+                        service: binding.slot.key.clone(),
                     });
                 };
                 let (reservation, undo) = admit(active)?;
-                active.services.insert(slot.clone(), Arc::clone(binding));
+                active
+                    .services
+                    .insert(Arc::clone(slot), Arc::clone(binding));
                 entry.insert(SupplyEntry {
                     binding: Arc::clone(binding),
                     visibility,
@@ -181,9 +173,12 @@ impl Supplied {
                     [&binding.slot],
                     Some(owner.fiber),
                 ),
-                Self::Portable(slot, _) => {
-                    Runtime::request_appearances_locked(state, [slot], [], Some(owner.fiber))
-                }
+                Self::Portable(binding) => Runtime::request_appearances_locked(
+                    state,
+                    [binding.slot.as_ref()],
+                    [],
+                    Some(owner.fiber),
+                ),
             }
         };
         drop(guard);
@@ -225,7 +220,7 @@ impl Supplied {
                     owner,
                     active,
                     Cow::Borrowed(label),
-                    effects::EffectCleanup::ActiveSupply(Box::new(self.clone())),
+                    effects::EffectCleanup::ActiveSupply(self.clone()),
                 )
                 .map(SupplyEffect::Dynamic)
         })
@@ -236,7 +231,7 @@ impl Supplied {
     pub(super) fn retire(&self) -> std::result::Result<(), String> {
         match self {
             Self::Local(_) => Ok(()),
-            Self::Portable(_, binding) => binding.release_endpoint(),
+            Self::Portable(binding) => binding.release_endpoint(),
         }
     }
 
@@ -247,8 +242,8 @@ impl Supplied {
                     .catch_unwind()
                     .await
             }
-            Self::Portable(slot, binding) => {
-                std::panic::AssertUnwindSafe(runtime.withdraw_supply(self.owner(), slot, binding))
+            Self::Portable(binding) => {
+                std::panic::AssertUnwindSafe(runtime.withdraw_supply(self.owner(), binding))
                     .catch_unwind()
                     .await
             }
@@ -355,15 +350,12 @@ impl Runtime {
             })?
             + 1;
         let id = SupplyId::new(owner.fiber, owner.generation, token);
-        let slot = context.scope.service_slot(key);
-        let key = ServiceKey::new(key);
+        let slot = Arc::new(context.scope.service_slot(key));
         let binding = Arc::new(ProviderBinding {
             supply: id,
-            key: key.clone(),
+            slot: Arc::clone(&slot),
             contract: ContractId::new(contract),
             version,
-            provider: owner.fiber,
-            generation: owner.generation,
             endpoint: Mutex::new(Some(endpoint)),
             lease: Arc::new(AdmissionLease::default()),
         });
@@ -384,8 +376,8 @@ impl Runtime {
         } else {
             None
         };
-        let effect = Supplied::Portable(slot, binding).publish(context)?;
-        Ok((SupplyHandle { id, key, effect }, capability))
+        let effect = Supplied::Portable(binding).publish(context)?;
+        Ok((SupplyHandle { id, slot, effect }, capability))
     }
 
     fn retain_detached_supply_result(
@@ -423,9 +415,9 @@ impl Runtime {
     async fn withdraw_supply(
         &self,
         owner: Owner,
-        slot: &ServiceSlot,
         binding: &Arc<ProviderBinding>,
     ) -> std::result::Result<(), String> {
+        let slot = &binding.slot;
         let (tickets, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             let fiber = state.fibers.get(&owner.fiber);

@@ -1,4 +1,4 @@
-use crate::{ContractId, ContractVersion, FiberGeneration, FiberId, ServiceKey, SupplyId};
+use crate::{ContractId, ContractVersion, IsolationId, ServiceKey, SupplyId};
 use rsi_counters::Mutex;
 use std::sync::Arc;
 
@@ -22,14 +22,18 @@ pub use message::Message;
 pub(crate) use message_admission::BufferedMessageAdmission;
 pub(crate) use message_waiter::MessageChannel;
 
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ServiceSlot {
+    pub key: ServiceKey,
+    pub isolation: IsolationId,
+}
+
 #[derive(Debug)]
 pub(crate) struct ProviderBinding {
     pub supply: SupplyId,
-    pub key: ServiceKey,
+    pub slot: Arc<ServiceSlot>,
     pub contract: ContractId,
     pub version: ContractVersion,
-    pub provider: FiberId,
-    pub generation: FiberGeneration,
     // Withdrawal takes the endpoint only after `lease` is closed and
     // drained. Each cloned endpoint is therefore protected by the CallDriver's
     // corresponding provider LeaseGuard after this mutex is released.

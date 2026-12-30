@@ -395,6 +395,10 @@ fn dependencies(
         };
     };
     let active = data.active.as_ref();
+    let provider = |(fiber, generation), supply_token| InspectedProvider {
+        owner: InspectedOwner { fiber, generation },
+        supply_token,
+    };
     let portable = attempt
         .requirements
         .iter()
@@ -409,13 +413,7 @@ fn dependencies(
             },
             provider: active
                 .and_then(|active| active.injected(requirement.key.as_str()))
-                .map(|binding| InspectedProvider {
-                    owner: InspectedOwner {
-                        fiber: binding.provider,
-                        generation: binding.generation,
-                    },
-                    supply_token: binding.supply.token(),
-                }),
+                .map(|binding| provider(binding.supply.owner(), binding.supply.token())),
         });
     let local = attempt
         .local_requirements
@@ -430,13 +428,7 @@ fn dependencies(
             },
             provider: active
                 .and_then(|active| active.local_bindings.get(requirement.contract))
-                .map(|binding| {
-                    let (fiber, generation) = binding.supply.owner();
-                    InspectedProvider {
-                        owner: InspectedOwner { fiber, generation },
-                        supply_token: binding.supply.token(),
-                    }
-                }),
+                .map(|binding| provider(binding.supply.owner(), binding.supply.token())),
         });
     InspectedCollection {
         total: attempt.requirements.len() + attempt.local_requirements.len(),

@@ -43,7 +43,10 @@ follow declaration order. A captured selection keeps the original objects
 through teardown and cannot redirect a consumer to a replacement service.
 
 Portable `Context::provide` remains the authority for a serialized endpoint.
-It claims one isolated slot and returns a `SupplyId`-fenced disposer.
+It claims one isolated slot and returns a `SupplyId`-fenced disposer. The
+registry, binding and disposer share the original key and isolation. An
+injection rechecks visibility and identity in that exact slot. A cloned
+disposer retains the key after withdrawal without keeping the endpoint alive.
 `Context::provide_and_capture` additionally returns the provider generation's
 own `Capability`. It reserves and registers that capability before the supply
 can enter the registry, so any capability failure leaves no supply to observe
