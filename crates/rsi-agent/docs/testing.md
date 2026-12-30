@@ -275,7 +275,9 @@ Checkpoint scheduler tests hold one request in flight and prove per-Session
 latest-value coalescing, cross-Session FIFO, capacity behavior, non-starvation,
 and bounded shutdown. Closing admission rejects later requests but drains every
 request accepted before closure, including an in-flight Session's coalesced
-successor, without treating the optional cache as durable truth.
+successor, without treating the optional cache as durable truth. Paused-time
+checks cover a new terminal request during the quiet period, overlapping
+waits for different Sessions, immediate checkpoints and shutdown.
 
 Plugin lifecycle tests use `rsi-meta` Contexts. They verify every ordinary
 factory's exact hard dependencies, publication and withdrawal behavior, and

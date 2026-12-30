@@ -10,11 +10,11 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
-use tokio_util::sync::CancellationToken;
+use tokio::time::Instant;
 
 const MAXIMUM_PENDING_SESSIONS: usize = 256;
 const CHECKPOINT_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(30);
-const ACTIVE_SESSION_COALESCE_DELAY: Duration = Duration::from_millis(6);
+const CHECKPOINT_QUIET_PERIOD: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Debug)]
 pub(super) struct CheckpointRequest {
@@ -23,10 +23,11 @@ pub(super) struct CheckpointRequest {
     composition: AgentCompositionPin,
     budget: rsi_agent_context::ContextBudget,
     minimum: CheckpointMinimum,
+    submitted: Instant,
 }
 
 impl CheckpointRequest {
-    pub(super) const fn new(
+    pub(super) fn new(
         claim: TurnClaim,
         limits: ContextLimits,
         composition: AgentCompositionPin,
@@ -39,6 +40,7 @@ impl CheckpointRequest {
             limits,
             composition,
             budget,
+            submitted: Instant::now(),
             minimum: CheckpointMinimum {
                 facts: min_facts,
                 bytes: min_bytes,
@@ -63,9 +65,9 @@ impl CheckpointRequest {
 
 #[derive(Debug)]
 struct SchedulerState {
+    // The single writer leaves its key at the front until it finishes.
     queue: VecDeque<SessionId>,
     pending: BTreeMap<SessionId, CheckpointRequest>,
-    in_flight: Option<SessionId>,
     accepting: bool,
 }
 
@@ -74,7 +76,6 @@ struct SchedulerState {
 pub(super) struct CheckpointScheduler {
     state: Mutex<SchedulerState>,
     changed: Notify,
-    closed: CancellationToken,
 }
 
 impl CheckpointScheduler {
@@ -83,16 +84,14 @@ impl CheckpointScheduler {
             state: Mutex::new(SchedulerState {
                 queue: VecDeque::new(),
                 pending: BTreeMap::new(),
-                in_flight: None,
                 accepting: true,
             }),
             changed: Notify::new(),
-            closed: CancellationToken::new(),
         }
     }
 
     pub(super) fn schedule(&self, request: CheckpointRequest) {
-        let session_id = request.session_id().clone();
+        let session_id = request.session_id();
         let mut state = self
             .state
             .lock()
@@ -100,25 +99,24 @@ impl CheckpointScheduler {
         if !state.accepting {
             return;
         }
-        if let Some(pending) = state.pending.get_mut(&session_id) {
+        if let Some(pending) = state.pending.get_mut(session_id) {
             *pending = request;
             return;
         }
-        if state.in_flight.as_ref() == Some(&session_id) {
-            state.pending.insert(session_id, request);
+        if state.queue.front() == Some(session_id) {
+            state.pending.insert(session_id.clone(), request);
             return;
         }
-        let tracked = state
-            .pending
-            .len()
-            .saturating_add(usize::from(state.in_flight.is_some()));
-        if tracked >= MAXIMUM_PENDING_SESSIONS {
+        if state.queue.len() >= MAXIMUM_PENDING_SESSIONS {
             return;
         }
+        let wake = state.queue.is_empty();
+        state.queue.push_back(session_id.clone());
         state.pending.insert(session_id.clone(), request);
-        state.queue.push_back(session_id);
         drop(state);
-        self.changed.notify_one();
+        if wake {
+            self.changed.notify_one();
+        }
     }
 
     pub(super) fn close(&self) {
@@ -128,58 +126,52 @@ impl CheckpointScheduler {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.accepting = false;
         drop(state);
-        self.closed.cancel();
         self.changed.notify_waiters();
     }
 
-    async fn coalesce(
-        &self,
-        session_id: &SessionId,
-        mut current: CheckpointRequest,
-    ) -> CheckpointRequest {
-        if current.minimum.facts > 1 && !self.closed.is_cancelled() {
-            tokio::select! {
-                biased;
-                () = self.closed.cancelled() => {}
-                () = tokio::time::sleep(ACTIVE_SESSION_COALESCE_DELAY) => {}
-            }
-            if let Some(updated) = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .pending
-                .remove(session_id)
-            {
-                current = updated;
-            }
-        }
-        current
-    }
-
     async fn next(&self) -> Option<CheckpointRequest> {
+        let mut waited = false;
         loop {
-            // Tokio tracks `notify_waiters` generations from future creation,
-            // so closure between this line and the first poll is observed.
+            // Register the close generation before checking the queue.
             let changed = self.changed.notified();
-            {
+            let deadline = {
                 let mut state = self
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(session_id) = state.queue.pop_front() {
-                    let request = state
-                        .pending
-                        .remove(&session_id)
-                        .expect("checkpoint queue and pending map stay aligned");
-                    debug_assert!(state.in_flight.is_none());
-                    state.in_flight = Some(session_id);
-                    return Some(request);
-                }
-                if !state.accepting {
+                let SchedulerState {
+                    queue,
+                    pending,
+                    accepting,
+                } = &mut *state;
+                if let Some(session_id) = queue.front() {
+                    let request = &pending[session_id];
+                    let due = request.submitted + CHECKPOINT_QUIET_PERIOD;
+                    if !*accepting || request.minimum.facts == 1 || due <= Instant::now() {
+                        return pending.remove(session_id);
+                    }
+                    if waited {
+                        // A newer request moved this deadline while we slept.
+                        // Let other Sessions use their elapsed quiet time.
+                        queue.rotate_left(1);
+                        waited = false;
+                        continue;
+                    }
+                    Some(due)
+                } else if *accepting {
+                    None
+                } else {
                     return None;
                 }
+            };
+            if let Some(deadline) = deadline {
+                tokio::select! {
+                    () = changed => {}
+                    () = tokio::time::sleep_until(deadline) => waited = true,
+                }
+            } else {
+                changed.await;
             }
-            changed.await;
         }
     }
 
@@ -188,22 +180,22 @@ impl CheckpointScheduler {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        debug_assert_eq!(state.in_flight.as_ref(), Some(session_id));
-        state.in_flight = None;
-        if state.pending.contains_key(session_id) {
-            state.queue.push_back(session_id.clone());
+        let active = state.queue.pop_front().expect("checkpoint in flight");
+        debug_assert_eq!(&active, session_id);
+        if state.pending.contains_key(&active) {
+            state.queue.push_back(active);
         }
     }
 }
 
-struct InFlightCheckpoint {
-    scheduler: Arc<CheckpointScheduler>,
-    session_id: SessionId,
+struct InFlightCheckpoint<'a> {
+    scheduler: &'a CheckpointScheduler,
+    session_id: &'a SessionId,
 }
 
-impl Drop for InFlightCheckpoint {
+impl Drop for InFlightCheckpoint<'_> {
     fn drop(&mut self) {
-        self.scheduler.finish(&self.session_id);
+        self.scheduler.finish(self.session_id);
     }
 }
 
@@ -212,12 +204,10 @@ pub(super) async fn run_checkpoint_writer(
     scheduler: Arc<CheckpointScheduler>,
 ) {
     while let Some(request) = scheduler.next().await {
-        let session_id = request.session_id().clone();
         let in_flight = InFlightCheckpoint {
-            scheduler: Arc::clone(&scheduler),
-            session_id: session_id.clone(),
+            scheduler: &scheduler,
+            session_id: request.session_id(),
         };
-        let request = scheduler.coalesce(&session_id, request).await;
         let result = save_checkpoint(&turns, &request).await;
         drop(in_flight);
         if let Err((phase, failure)) = result
@@ -473,6 +463,37 @@ mod tests {
         )
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn busy_session_yields_to_a_quiet_one_and_shutdown_skips_the_wait() {
+        use tokio::time::{Instant, advance};
+        let scheduler = CheckpointScheduler::new();
+        let delayed = |session, turn| {
+            let mut request = request(session, turn);
+            request.minimum.facts = crate::DEFAULT_CHECKPOINT_MIN_FACTS;
+            request
+        };
+        let start = Instant::now();
+        scheduler.schedule(delayed("active", 1));
+        scheduler.schedule(delayed("quiet", 1));
+        let first = scheduler.next();
+        tokio::pin!(first);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        advance(Duration::from_millis(100)).await;
+        scheduler.schedule(delayed("active", 2));
+        let ready = first.await.unwrap();
+        assert_eq!(ready.session_id().as_str(), "quiet");
+        assert_eq!(start.elapsed(), Duration::from_millis(200));
+        scheduler.finish(ready.session_id());
+
+        let next = scheduler.next();
+        tokio::pin!(next);
+        assert!(futures_util::poll!(&mut next).is_pending());
+        scheduler.close();
+        let latest = next.await.unwrap();
+        assert_eq!(latest.claim.turn_id().as_str(), "turn-2");
+        assert_eq!(start.elapsed(), Duration::from_millis(200));
+    }
+
     #[tokio::test]
     async fn queued_updates_keep_their_original_fifo_position() {
         let scheduler = CheckpointScheduler::new();
@@ -512,10 +533,11 @@ mod tests {
         let scheduler = CheckpointScheduler::new();
         scheduler.schedule(request("session-active", 1));
         let active = scheduler.next().await.unwrap();
+        scheduler.schedule(request("session-active", 2));
         for index in 0..MAXIMUM_PENDING_SESSIONS - 1 {
             scheduler.schedule(request(&format!("session-{index}"), 1));
         }
-        scheduler.schedule(request("session-active", 2));
+        scheduler.schedule(request("session-active", 3));
         scheduler.schedule(request("session-over-capacity", 1));
         scheduler.finish(active.session_id());
         scheduler.close();
@@ -526,7 +548,7 @@ mod tests {
         }
         let update = scheduler.next().await.unwrap();
         assert_eq!(update.session_id(), active.session_id());
-        assert_eq!(update.claim.turn_id().as_str(), "turn-2");
+        assert_eq!(update.claim.turn_id().as_str(), "turn-3");
         scheduler.finish(update.session_id());
         assert!(scheduler.next().await.is_none());
     }

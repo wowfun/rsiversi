@@ -488,7 +488,12 @@ terminal does not guarantee retirement has finished.
 After a terminal prefix becomes durable, the turn driver submits a bounded
 checkpoint request. A single owned background
 writer coalesces the latest request per Session while preserving FIFO across
-Sessions. After restoring the last valid cache or seeding inherited history,
+Sessions. For ordinary optional checkpoints the writer waits for 200 ms
+without a newer terminal request for that Session. Waits overlap time spent
+in the queue. If another request arrives during the wait, its replacement
+queues behind other Sessions without starting the outdated rebuild. Closing
+admission drains immediately. No Fact or control write waits for this timer.
+After restoring the last valid cache or seeding inherited history,
 the writer requests local canonical Facts only when the combined new history
 reaches `ExecutorConfig::checkpoint_min_facts` (default
 `1,024`) or `ExecutorConfig::checkpoint_min_bytes` (default `512 KiB`). It
@@ -506,9 +511,10 @@ Claim restore requires a positive local checkpoint sequence strictly before
 the claimed Turn's acceptance. A Turn accepted at sequence one skips the
 checkpoint read and still loads inherited history. Missing, invalid or later
 checkpoints fall back to canonical replay. Capacity refusal while reading or
-restoring a candidate propagates before dispatch. The scheduler retains at most 256 pending
-Session keys; updating an existing key remains admissible at capacity, while a
-new key is declined without evicting another Session. Checkpoints remain an
+restoring a candidate propagates before dispatch. The scheduler admits up to
+256 distinct Session keys. A running checkpoint and its pending replacement
+occupy one slot. Updating an existing key remains admissible at capacity.
+A new key at capacity declines without evicting another Session. Checkpoints remain an
 optional cache and never replace Fact durability. Executor shutdown first
 settles every claim lane, then closes checkpoint admission and drains already
 accepted requests within the executor's existing absolute shutdown deadline.
