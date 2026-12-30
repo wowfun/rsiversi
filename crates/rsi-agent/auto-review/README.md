@@ -13,16 +13,20 @@ call service. It has no provider or product-specific dependencies.
 The reviewer sees host-delimited `rsi-auto` elements. Text from a direct
 human or application and text from the authenticated direct parent are
 trusted. Files, images, References, imported exchanges, agent responses,
-other agents and tool definitions cannot authorize an action. Embedded
-delimiters are escaped. Tool results and private reasoning are omitted.
+other agents and tool definitions cannot authorize an action. Only the host
+writes `tool-call` tags. Their indices count across the current transcript in
+source order. Prose and raw arguments are escaped independently so neither
+can supply call boundaries. Tool results and private reasoning are omitted.
 Only the reviewer's bounded user-instructions summary can carry earlier
 instructions across compactions. Each compaction includes its predecessor.
 The compactor sees only trusted blocks and its own predecessor. A failed summary cannot promote a conversation summary or erase constraints.
 
 The sole tool is `verdict`. Collect all invocations in the completed response. Together they must form a bijection
 between pending call indices and decisions. One denial denies the whole batch.
-Strict calibration rejects permission for a forbidden call. Denials and
-high risk require an explanation. An invalid verdict permits one corrective
+The verdict fields describe the selected calibration. Strict calibration
+rejects permission for a forbidden call. The reader trims
+explanations and omits blank ones. Denials and high risk require an explanation.
+An invalid verdict permits one corrective
 retry. Denied calls get `AUTO_REVIEW_DENIED` and allowed siblings get
 `AUTO_REVIEW_STOPPED`. The third consecutive batch denial adds guidance to
 ask for clarification or try a safer approach. New trusted input resets the streak. Reviewer failure can request
@@ -32,4 +36,5 @@ storage and unanswered choices stop starts.
 
 The [enforcement domain](../session-protocol/README.md#response-reviews)
 records the attempt before reviewer I/O and the outcome before execution.
-No record authorizes replay. Only current live authority can start a Tool.
+Encoding stops at the segment limit. An oversized outcome fails closed
+before publication. No record authorizes replay. Only current live authority can start a Tool.

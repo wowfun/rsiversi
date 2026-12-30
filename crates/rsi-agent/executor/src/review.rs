@@ -239,9 +239,7 @@ impl Driver {
                 Judgment::fallback(source, answer)
             }
         };
-        let resolution = judgment
-            .resolve()
-            .map_err(|e| TurnError::Invalid(e.to_string()))?;
+        let resolution = judgment.resolve()?;
         self.turns.finish_review(claim, source, resolution).await?;
         Ok(Some(judgment))
     }
