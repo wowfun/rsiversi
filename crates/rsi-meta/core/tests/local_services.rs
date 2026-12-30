@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use futures_util::FutureExt as _;
 use rsi_meta::{
     ActivationPlan, FiberState, LocalContract, PluginFactory, PreparedActivation, Result, Runtime,
 };
@@ -525,6 +526,7 @@ async fn same_generation_reprovide_has_a_fresh_identity_and_replays_hard_consume
         .expect("context capture poisoned")
         .clone()
         .expect("owner activated");
+    let mut changes = runtime.root().subscribe_local::<CounterContract>();
     let first_service = Arc::new(Counter(1));
     let first = context
         .provide_local::<CounterContract>(Arc::clone(&first_service))
@@ -534,6 +536,7 @@ async fn same_generation_reprovide_has_a_fresh_identity_and_replays_hard_consume
         .await
         .unwrap();
     let first_generation = consumer.snapshot().generation;
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
 
     assert!(first.dispose().await.is_clean());
     assert!(matches!(consumer.snapshot().state, FiberState::Pending(_)));
@@ -546,6 +549,8 @@ async fn same_generation_reprovide_has_a_fresh_identity_and_replays_hard_consume
         .await
         .unwrap();
 
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
+    assert!(changes.changed().now_or_never().is_none());
     assert_ne!(first.id(), second.id());
     assert_ne!(first_generation, consumer.snapshot().generation);
     {
@@ -556,6 +561,7 @@ async fn same_generation_reprovide_has_a_fresh_identity_and_replays_hard_consume
     }
 
     assert!(first.dispose().await.is_clean());
+    assert!(changes.changed().now_or_never().is_none());
     assert!(Arc::ptr_eq(
         &second_service,
         &context
@@ -625,6 +631,18 @@ async fn retired_generation_context_cannot_discover_an_active_local_service() {
 }
 
 #[tokio::test]
+async fn local_change_receivers_do_not_retain_the_runtime() {
+    let runtime = Runtime::default();
+    let mut subscription = runtime.root().subscribe_local::<CounterContract>();
+    assert!(runtime.shutdown().await.is_clean());
+    drop(runtime);
+    assert!(matches!(
+        subscription.changed().now_or_never(),
+        Some(Err(_))
+    ));
+}
+
+#[tokio::test]
 async fn local_isolation_is_nominal_and_context_scoped() {
     let runtime = Runtime::default();
     let public = runtime.root();
@@ -634,6 +652,9 @@ async fn local_isolation_is_nominal_and_context_scoped() {
         .unwrap();
     assert_ne!(isolation, rsi_meta::LocalIsolationId(0));
 
+    let mut other = public.subscribe_local::<CounterContract>();
+    let mut early = private.subscribe_local::<CounterContract>();
+    let mut slow = private.subscribe_local::<CounterContract>();
     let service = Arc::new(Counter(9));
     let provider = private
         .clone()
@@ -646,6 +667,9 @@ async fn local_isolation_is_nominal_and_context_scoped() {
         .await
         .unwrap();
     assert_eq!(provider.snapshot().state, FiberState::Active);
+    assert!(other.changed().now_or_never().is_none());
+    assert!(matches!(early.changed().now_or_never(), Some(Ok(()))));
+    drop(early);
     assert!(public.lookup_local::<CounterContract>().is_none());
     assert!(Arc::ptr_eq(
         &service,
@@ -686,7 +710,12 @@ async fn local_isolation_is_nominal_and_context_scoped() {
             .unwrap()
     ));
 
+    let mut late = private.subscribe_local::<CounterContract>();
     assert!(provider.dispose().await.is_clean());
+    assert!(matches!(late.changed().now_or_never(), Some(Ok(()))));
+    assert!(matches!(slow.changed().now_or_never(), Some(Ok(()))));
+    assert!(slow.changed().now_or_never().is_none());
+    assert!(other.changed().now_or_never().is_none());
     assert!(private_consumer.dispose().await.is_clean());
     assert!(public_consumer.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_complete());
@@ -966,6 +995,7 @@ async fn generation_services_share_one_revision_and_roll_back_only_the_installed
         limits.topology.maximum_effects_per_fiber = effects;
         let runtime = Runtime::new(limits).unwrap();
         let trace = Arc::new(Mutex::new(Vec::new()));
+        let mut changes = runtime.root().subscribe_local::<Service<2>>();
         let fiber = runtime
             .root()
             .apply(
@@ -978,11 +1008,13 @@ async fn generation_services_share_one_revision_and_roll_back_only_the_installed
             .await
             .unwrap();
         if services == 5 && effects == 5 {
+            assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
             assert_eq!(fiber.snapshot().state, FiberState::Active);
             assert!(runtime.root().lookup_local::<Service<2>>().is_some());
             assert!(fiber.dispose().await.is_clean());
             assert_eq!(*trace.lock().unwrap(), [0, 5, 4, 3, 2, 1]);
         } else {
+            assert!(changes.changed().now_or_never().is_none());
             assert!(matches!(fiber.snapshot().state, FiberState::Failed(_)));
             assert_eq!(
                 *trace.lock().unwrap(),

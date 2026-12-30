@@ -272,6 +272,7 @@ impl Runtime {
             .chain(
                 locals
                     .into_iter()
+                    .inspect(|slot| state.notify_local(slot))
                     .filter_map(|slot| state.local_dependents.get(slot)),
             )
             .flatten()
@@ -312,10 +313,11 @@ impl Runtime {
             let entry = state.local_providers.entry(binding.slot);
             if let Some(visibility) = SupplyEntry::withdraw(entry, binding) {
                 removed = true;
-                if visibility == SupplyVisibility::Active
-                    && let Some(waiting) = state.local_dependents.get(&binding.slot)
-                {
-                    ids.extend(waiting);
+                if visibility == SupplyVisibility::Active {
+                    state.notify_local(&binding.slot);
+                    if let Some(waiting) = state.local_dependents.get(&binding.slot) {
+                        ids.extend(waiting);
+                    }
                 }
             }
         }

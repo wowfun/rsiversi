@@ -160,6 +160,9 @@ Dynamic supply tests cover:
   rejecting the old handle, and replaying hard consumers;
 - optional Local lookup creating no watcher or replay edge and Portable
   optional discovery being absent;
+- optional Local subscribers waking on publication, replacement and
+  withdrawal, ignoring Loading rollbacks and unrelated slots, coalescing
+  changes and releasing the Runtime independently of their lifetime;
 - isolation changes notifying only the complete matching slot;
 - owner failure, resource saturation, notification races, and final zero
   service/call/effect resources.

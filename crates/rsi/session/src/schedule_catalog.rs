@@ -240,10 +240,12 @@ impl LocalSessionService {
                 None => stopped.cancelled().await,
             }
         };
-        let mut registry = self
-            .plugin_context
-            .as_ref()
-            .map(|ctx| ctx.runtime().subscribe());
+        let mut owners = self.plugin_context.as_ref().map(|ctx| {
+            (
+                ctx.subscribe_local::<rsi_agent_schedule::ScheduleControllerContract>(),
+                ctx.subscribe_local::<rsi_navigation::NavigationContract>(),
+            )
+        });
         let service = self.clone();
         Ok(async_stream::try_stream! {
             // Keep a digest per page; prompt text lives only in the page being yielded.
@@ -289,26 +291,18 @@ impl LocalSessionService {
                     yield ScheduleCatalogUpdate::Complete { pages: count };
                 }
                 initial = false;
-                loop {
-                    tokio::select! {
-                        update = schedule_edits.next() => if update.is_some() { break; } else { return; },
-                        _ = async { holds.as_mut().expect("available controller").changed().await }, if count != 0 && holds.is_some() => break,
-                        update = visibility.next() => if update.is_some() { break; } else { return; },
-                        _ = async { archive_changes.as_mut().expect("available owner").changed().await }, if count != 0 && archive_changes.is_some() => break,
-                        change = async { registry.as_mut().expect("plugin context").changed().await }, if registry.is_some() => {
-                            if change.is_err() { return; }
-                            match (controller.as_ref(), service.schedule_controller()) {
-                                (None, None) => {}
-                                (Some(old), Some(current)) if std::sync::Arc::ptr_eq(old, &current) => {}
-                                _ => break,
-                            }
-                            match (navigation.as_ref(), service.navigation()) {
-                                (None, None) => {},
-                                (Some(old), Some(current)) if std::sync::Arc::ptr_eq(old, &current) => {},
-                                _ => break,
-                            }
+                tokio::select! {
+                    update = schedule_edits.next() => if update.is_none() { return; },
+                    _ = async { holds.as_mut().expect("available controller").changed().await }, if count != 0 && holds.is_some() => {},
+                    update = visibility.next() => if update.is_none() { return; },
+                    _ = async { archive_changes.as_mut().expect("available owner").changed().await }, if count != 0 && archive_changes.is_some() => {},
+                    change = async {
+                        let (schedule, navigation) = owners.as_mut().expect("plugin context");
+                        tokio::select! {
+                            result = schedule.changed() => result,
+                            result = navigation.changed() => result,
                         }
-                    }
+                    }, if owners.is_some() => if change.is_err() { return; }
                 }
             }
         }

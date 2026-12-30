@@ -75,7 +75,7 @@ pub use local_event_registry::LocalEventHandle;
 use local_event_registry::{LocalEventListeners, LocalEventSlot, LocalListener};
 pub(crate) use local_services::LocalBindings;
 use local_services::{LocalBinding, LocalSlot};
-pub use local_services::{LocalService, LocalSupplyHandle};
+pub use local_services::{LocalChanges, LocalService, LocalSupplyHandle};
 pub(crate) use ownership::RegistrationOwnership;
 pub(crate) use panic_containment::{contain_panic_result, drop_catching_unwind};
 use pending_report::PendingReportBuilder;
@@ -163,6 +163,7 @@ struct RuntimeState {
     providers: HashMap<Arc<ServiceSlot>, SupplyEntry<ProviderBinding>>,
     local_dependents: HashMap<LocalSlot, BTreeSet<FiberId>>,
     local_providers: HashMap<LocalSlot, SupplyEntry<LocalBinding>>,
+    local_changes: HashMap<LocalSlot, watch::Sender<()>>,
     local_listeners: HashMap<LocalEventSlot, LocalEventListeners>,
     reconciliations: ReconciliationFrontier,
 }
@@ -454,6 +455,7 @@ impl Runtime {
                     providers: HashMap::new(),
                     local_dependents: HashMap::new(),
                     local_providers: HashMap::new(),
+                    local_changes: HashMap::new(),
                     local_listeners: HashMap::new(),
                     reconciliations: ReconciliationFrontier::default(),
                 }),

@@ -260,7 +260,9 @@ Browser callers share domain state, while their authenticating credential
 selects the exact grant for Profile changes, SSH target visibility and use,
 and SSH stdio. An existing Session, workspace or file handle cannot transfer
 that grant to another credential. The [execution resolver](../../rsi-execution/core/README.md)
-follows the current SSH owner and that credential’s SSH-use changes.
+watches the SSH target service in its own Local isolation and that
+credential’s SSH-use changes. Opening or retiring an unrelated Session
+does not require rediscovering the SSH owner.
 Observers keep no history. If changes overtake a reader it rediscovers
 current visibility, without replaying previous grants. Losing the owner
 removes SSH visibility even if a replacement has identical grants.

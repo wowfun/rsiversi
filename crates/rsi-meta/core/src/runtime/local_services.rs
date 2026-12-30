@@ -9,6 +9,75 @@ pub(super) struct LocalSlot {
     pub(super) isolation: LocalIsolationId,
 }
 
+/// Coalesced Active supply changes for one Local contract and isolation.
+#[derive(Debug)]
+pub struct LocalChanges {
+    // Drop the receiver first so the last subscriber reclaims the slot.
+    changes: watch::Receiver<()>,
+    _interest: LocalInterest,
+}
+
+#[derive(Debug)]
+struct LocalInterest {
+    runtime: Weak<RuntimeInner>,
+    slot: LocalSlot,
+}
+
+impl Drop for LocalInterest {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.upgrade() {
+            let mut state = runtime
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let std::collections::hash_map::Entry::Occupied(entry) =
+                state.local_changes.entry(self.slot)
+                && entry.get().receiver_count() == 0
+            {
+                entry.remove();
+            }
+        }
+    }
+}
+
+impl LocalChanges {
+    /// Waits for publication or withdrawal. An error means the Runtime was dropped.
+    pub async fn changed(&mut self) -> std::result::Result<(), watch::error::RecvError> {
+        self.changes.changed().await
+    }
+}
+
+impl Context {
+    /// Watches this scope's Active supply, including a currently absent one.
+    /// Subscribe before [lookup](Self::lookup_local) and repeat the lookup after
+    /// each invalidation. This creates no dependency edge and retains no services.
+    pub fn subscribe_local<C: LocalContract>(&self) -> LocalChanges {
+        let slot = self.scope.local_slot(TypeId::of::<C>());
+        let runtime = &self.runtime.inner;
+        let mut state = runtime.state.lock().expect("runtime state poisoned");
+        let changes = state
+            .local_changes
+            .entry(slot)
+            .or_insert_with(|| watch::Sender::new(()))
+            .subscribe();
+        LocalChanges {
+            changes,
+            _interest: LocalInterest {
+                runtime: Arc::downgrade(runtime),
+                slot,
+            },
+        }
+    }
+}
+
+impl RuntimeState {
+    pub(super) fn notify_local(&self, slot: &LocalSlot) {
+        if let Some(changes) = self.local_changes.get(slot) {
+            changes.send_replace(());
+        }
+    }
+}
+
 /// A Local service paired with its nominal contract before setup.
 #[derive(Debug)]
 pub struct LocalService {

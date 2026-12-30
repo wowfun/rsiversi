@@ -352,6 +352,14 @@ Runtime closes the watch; receivers do not retain Runtime ownership.
 `RuntimeChanges` exposes copied revisions and asynchronous change notification;
 it never exposes a borrowed watch guard that could invert Runtime lock order.
 
+An optional consumer can use `Context::subscribe_local` before
+`lookup_local`. It watches Active publications and withdrawals of just
+that nominal contract in the selected Local isolation. Changes coalesce.
+Reread through the Context after an invalidation. The signal carries no
+object or authority and installs no dependency or replay edge. One channel
+serves all interested readers per slot. The last reader releases it and
+the readers do not keep the Runtime alive.
+
 `FiberHandle::subscribe` starts with the current snapshot. The Fiber ID,
 factory identity and update mode stay fixed through disposal. A publication
 updates the generation and state together. Waiters borrow intermediate
