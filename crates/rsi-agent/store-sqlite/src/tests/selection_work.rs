@@ -24,7 +24,7 @@ fn count(event: TraceEvent<'_>) {
 }
 
 #[test]
-fn cas_preview_seeks_deletion_receipts_for_republished_hashes() {
+fn cas_lookups_seek_deletion_receipts_for_republished_hashes() {
     let mut db = Connection::open_in_memory().unwrap();
     initialize_or_validate_schema(&mut db, true).unwrap();
     db.execute_batch(
@@ -40,6 +40,40 @@ fn cas_preview_seeks_deletion_receipts_for_republished_hashes() {
         if analyzed {
             db.execute_batch("ANALYZE").unwrap();
         }
+        let mut publication = db.prepare(crate::cas_ownership::PUBLICATION_SQL).unwrap();
+        let result = publication
+            .query_row([format!("{:064x}", 512)], |row| {
+                Ok((
+                    row.get::<_, bool>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(result, (false, 1, 2));
+        assert_eq!(
+            publication.get_status(StatementStatus::FullscanStep),
+            0,
+            "analyzed={analyzed}"
+        );
+        let mut register = db.prepare(crate::cas_ownership::REGISTER_SQL).unwrap();
+        for id in [512, 513] {
+            let digest = format!("{id:064x}");
+            register.execute(params![&digest, 1]).unwrap();
+            assert!(publication.exists([&digest]).unwrap());
+        }
+        for query in [&publication, &register] {
+            assert_eq!(
+                query.get_status(StatementStatus::RePrepare),
+                0,
+                "analyzed={analyzed}"
+            );
+        }
+        db.execute(
+            "DELETE FROM cas_objects WHERE sha256=printf('%064x',513)",
+            [],
+        )
+        .unwrap();
         let mut statement = db.prepare(crate::cas_gc::PREVIEW_SQL).unwrap();
         let candidates = statement
             .query_map([256], |row| row.get::<_, String>(0))
@@ -63,6 +97,11 @@ fn cas_preview_seeks_deletion_receipts_for_republished_hashes() {
             .exists([256])
             .unwrap()
     );
+    db.execute("DELETE FROM cas_objects", []).unwrap();
+    assert!(matches!(
+        crate::cas_ownership::publication(&db, &format!("{:064x}", 512)),
+        Err(StoreError::ReadCapacity)
+    ));
 }
 
 #[test]

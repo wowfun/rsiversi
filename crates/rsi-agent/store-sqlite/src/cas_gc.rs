@@ -60,19 +60,9 @@ fn status(connection: &Connection, operation: &str) -> Result<Option<CasGcReceip
 }
 
 fn check_publication(transaction: &Connection, target: &CasGcTarget) -> Result<()> {
-    cas_ownership::available(transaction, &target.object.sha256)?;
-    let current = transaction
-        .query_row(
-            "SELECT byte_len,generation FROM cas_objects WHERE sha256=?1",
-            [&target.object.sha256],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-        )
-        .optional()
-        .map_err(sql_error)?
+    let (bytes, generation) = cas_ownership::publication(transaction, &target.object.sha256)?
         .ok_or_else(|| StoreError::NotFound(target.object.sha256.clone()))?;
-    if decode_u64("CAS bytes", current.0)? != target.object.byte_len
-        || decode_u64("CAS generation", current.1)? != target.generation
-    {
+    if bytes != target.object.byte_len || generation != target.generation {
         return Err(StoreError::Invalid("CAS publication changed".into()));
     }
     let target_key = ref_target_cas(&target.object.sha256);

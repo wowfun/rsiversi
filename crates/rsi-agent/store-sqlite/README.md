@@ -903,8 +903,10 @@ in one snapshot, skipping unselected bodies within shared frames. Contiguous
 Fact and control reads stop at the requested row count without opening the
 next index page. Turn-filtered reads can look ahead to report another match.
 
-CAS reads check the reference length against database metadata and enforce that
-exact length as the physical file-read ceiling before allocating file contents.
+CAS reads, retention and reference admission consult the publication and its
+pending deletion in one indexed query. Deletion blocks access even if the
+publication is missing. Reads enforce the exact registered length as the
+physical file-read ceiling before allocating file contents.
 A replaced or oversized file cannot consume the Store-wide CAS maximum through
 a smaller reference. Digest verification still follows the bounded read.
 
@@ -913,7 +915,10 @@ operations succeed. New objects synchronize their file before publishing its
 name, then remove the temporary name and synchronize staging and CAS directories
 on Unix. Reusing an existing object verifies and synchronizes the same open file
 and the CAS directory; readable matching bytes alone do not establish durability.
-This includes repeated puts within one open Store: a digest's publication history
+The per-hash lease keeps a matching published generation live during a
+repeat put. That put needs no SQLite writer. Concurrent first puts check
+for a conflicting publication under writer ownership.
+A digest's publication history
 does not prove durability of the currently opened filesystem object.
 Each reuse compares the entire bounded body and performs the required syncs in
 one publication lane. Payload reads have a separate single-slot lane, so a slow

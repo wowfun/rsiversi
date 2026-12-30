@@ -3322,6 +3322,37 @@ async fn measure_warm_fact_pages_and_small_metadata() {
     warm_reader_case(64, 48 * 1024, 30, true).await;
 }
 
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn concurrent_first_publications_share_a_collectible_generation() {
+    use rsi_agent_store_protocol::StoreMaintenance as _;
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let bytes: Arc<[u8]> = Arc::from(b"concurrent CAS publication".as_slice());
+    let (a, b) = tokio::join!(store.put_cas(bytes.clone()), store.put_cas(bytes));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a, b);
+    let targets = store.preview_cas_gc(2).await.unwrap();
+    assert_eq!(targets.len(), 1);
+    let target = &targets[0];
+    assert_eq!(&target.object, a.reference());
+    assert_eq!(target.generation, 1);
+    drop(a);
+    assert!(matches!(
+        store.collect_cas("shared", target.clone()).await,
+        Err(StoreError::ReadCapacity)
+    ));
+    drop(b);
+    assert!(
+        store
+            .collect_cas("shared", target.clone())
+            .await
+            .unwrap()
+            .complete
+    );
+}
+
 #[cfg(feature = "test-support")]
 #[tokio::test]
 #[cfg(unix)]
@@ -3343,9 +3374,16 @@ async fn store_measurements_include_successful_and_failed_cas_workers() {
     );
     store.begin_store_measurements();
     assert_eq!(store.put_cas(bytes.clone()).await.unwrap(), object);
+    let samples = store.take_store_measurements();
+    assert!(!samples.cas.is_empty(), "reuse must recheck the file");
+    assert_eq!(
+        samples.reader.len(),
+        1,
+        "reuse must check the durable deletion fence"
+    );
     assert!(
-        !store.take_store_measurements().cas.is_empty(),
-        "reuse must be observable"
+        samples.writer.is_empty(),
+        "an owned publication needs no writer"
     );
     store.begin_store_measurements();
     store

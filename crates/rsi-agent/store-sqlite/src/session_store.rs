@@ -286,6 +286,20 @@ fn read_pending_metadata(
 }
 
 impl SqliteStore {
+    async fn acquire_published_cas(
+        &self,
+        object: &CasObjectRef,
+    ) -> Result<(CasObjectRef, Arc<cas_ownership::Lease>)> {
+        object.validate()?;
+        let lease = self.inner.cas_ownership.acquire(&object.sha256, false)?;
+        let object = object.clone();
+        self.with_reader(move |connection| {
+            cas_ownership::require_publication(connection, &object.sha256, object.byte_len)?;
+            Ok((object, lease))
+        })
+        .await
+    }
+
     async fn with_mailbox_snapshot<T: Default + Send + 'static>(
         &self,
         session: &SessionId,
@@ -3132,14 +3146,22 @@ impl SessionStore for SqliteStore {
         let candidate = self
             .with_cas_publication(move || Ok(cas::PreparedCandidate::new(bytes)))
             .await?;
-        let hash = candidate.reference().sha256.clone();
-        let ownership = self.inner.cas_ownership.acquire(&hash, false)?;
-        let retained = ownership.clone();
-        self.with_reader(move |connection| {
-            let _retained = retained;
-            cas_ownership::available(connection, &hash)
-        })
-        .await?;
+        let lease = self
+            .inner
+            .cas_ownership
+            .acquire(&candidate.reference().sha256, false)?;
+        let (candidate, lease, published) = self
+            .with_reader(move |connection| {
+                let object = candidate.reference();
+                let current = cas_ownership::publication(connection, &object.sha256)?;
+                if current.is_some_and(|(bytes, _)| bytes != object.byte_len) {
+                    return Err(StoreError::Corrupt(
+                        "CAS metadata conflicts with existing digest".into(),
+                    ));
+                }
+                Ok((candidate, lease, current.is_some()))
+            })
+            .await?;
         let owner = Arc::clone(&self.inner);
         let reference = self
             .with_cas_publication(move || {
@@ -3149,39 +3171,28 @@ impl SessionStore for SqliteStore {
                     &owner.cas_publication,
                     Some(&owner.verified_cas),
                 )?;
-                rsi_agent_store_protocol::PreparedCasObject::new(reference, ownership)
+                rsi_agent_store_protocol::PreparedCasObject::new(reference, lease)
             })
             .await?;
+        if published {
+            return Ok(reference);
+        }
         self.with_writer(move |connection| {
-            if let Some(existing) = connection
-                .query_row(
-                    "SELECT byte_len FROM cas_objects WHERE sha256 = ?1",
-                    [&reference.sha256],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
+            let inserted = connection
+                .prepare_cached(cas_ownership::REGISTER_SQL)
                 .map_err(sql_error)?
-            {
-                if decode_u64("CAS byte length", existing)? != reference.byte_len {
-                    return Err(StoreError::Corrupt(
-                        "CAS metadata conflicts with existing digest".into(),
-                    ));
-                }
-            } else {
-                connection
-                    .execute(
-                        "INSERT INTO cas_objects (sha256, byte_len, generation)
-                         VALUES (?1, ?2, (
-                             SELECT COALESCE(MAX(json_extract(payload, '$.gen')), 0) + 1
-                             FROM store_records
-                             WHERE substr(record_key, 1, 3) = 'cd:' AND json_extract(payload, '$.sha') = ?1
-                         ))",
-                        params![
-                            &reference.sha256,
-                            sqlite_u64("CAS byte length", reference.byte_len)?,
-                        ],
-                    )
-                    .map_err(sql_error)?;
+                .execute(params![
+                    &reference.sha256,
+                    sqlite_u64("CAS byte length", reference.byte_len)?,
+                ])
+                .map_err(sql_error)?;
+            if inserted == 0 {
+                // Another first publisher may have installed this hash under its shared lease.
+                cas_ownership::require_publication(
+                    connection,
+                    &reference.sha256,
+                    reference.byte_len,
+                )?;
             }
             Ok(reference)
         })
@@ -3192,31 +3203,8 @@ impl SessionStore for SqliteStore {
         &self,
         object: &CasObjectRef,
     ) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
-        object.validate()?;
-        let ownership = self.inner.cas_ownership.acquire(&object.sha256, false)?;
-        let descriptor = object.clone();
-        let retained = ownership.clone();
-        self.with_reader(move |connection| {
-            let _retained = retained;
-            cas_ownership::available(connection, &descriptor.sha256)?;
-            let bytes: Option<i64> = connection
-                .query_row(
-                    "SELECT byte_len FROM cas_objects WHERE sha256=?1",
-                    [&descriptor.sha256],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(sql_error)?;
-            let bytes = bytes.ok_or_else(|| StoreError::NotFound(descriptor.sha256.clone()))?;
-            if decode_u64("CAS byte length", bytes)? != descriptor.byte_len {
-                return Err(StoreError::Corrupt(
-                    "CAS reference disagrees with SQLite metadata".into(),
-                ));
-            }
-            Ok(())
-        })
-        .await?;
-        rsi_agent_store_protocol::PreparedCasObject::new(object.clone(), ownership)
+        let (object, lease) = self.acquire_published_cas(object).await?;
+        rsi_agent_store_protocol::PreparedCasObject::new(object, lease)
     }
 
     async fn read_cas(
@@ -3224,31 +3212,7 @@ impl SessionStore for SqliteStore {
         object: &CasObjectRef,
         admission: rsi_api_protocol::ByteAdmission,
     ) -> Result<rsi_api_protocol::RetainedBytes> {
-        object.validate()?;
-        let ownership = self.inner.cas_ownership.acquire(&object.sha256, false)?;
-        let reading_metadata = ownership.clone();
-        let object = object.clone();
-        let verified = object.clone();
-        self.with_reader(move |connection| {
-            let _reading_metadata = reading_metadata;
-            cas_ownership::available(connection, &object.sha256)?;
-            let byte_len = connection
-                .query_row(
-                    "SELECT byte_len FROM cas_objects WHERE sha256 = ?1",
-                    [&object.sha256],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(object.sha256.clone()))?;
-            if decode_u64("CAS byte length", byte_len)? != object.byte_len {
-                return Err(StoreError::Corrupt(
-                    "CAS reference disagrees with SQLite metadata".into(),
-                ));
-            }
-            Ok(())
-        })
-        .await?;
+        let (verified, ownership) = self.acquire_published_cas(object).await?;
         let cas_dir = Arc::clone(&self.inner.cas_dir);
         let verified_cas = Arc::clone(&self.inner.verified_cas);
         self.with_cas(move || {

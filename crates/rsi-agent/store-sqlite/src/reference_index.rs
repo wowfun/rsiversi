@@ -6,8 +6,8 @@ use super::catalog_records::{
 use super::session_log;
 use super::{
     AgentControlRecord, Connection, MAXIMUM_SESSION_HEADER_BYTES, MAXIMUM_STORE_CONTROL_PAGE_BYTES,
-    OptionalExtension, Path, Result, SessionFact, SessionHeader, SessionId, StoreError,
-    bounded_text, cas_ownership, decode_u64, params, sql_error, sqlite_u64, validation,
+    Path, Result, SessionFact, SessionHeader, SessionId, StoreError, bounded_text, cas_ownership,
+    decode_u64, params, sql_error, sqlite_u64, validation,
 };
 use rsi_agent_session_protocol::{DurableReference, ReferenceCollector};
 use rsi_agent_store_protocol::{control_references, fact_references, header_references};
@@ -49,19 +49,7 @@ fn write(
                 (ref_target_session(target.as_str()), 0)
             }
             DurableReference::Cas { sha256, byte_len } => {
-                cas_ownership::available(connection, sha256)?;
-                let stored = connection
-                    .query_row(
-                        "SELECT byte_len FROM cas_objects WHERE sha256=?1",
-                        [sha256],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .optional()
-                    .map_err(sql_error)?
-                    .ok_or_else(|| StoreError::NotFound(sha256.clone()))?;
-                if decode_u64("CAS reference bytes", stored)? != *byte_len {
-                    return Err(StoreError::Corrupt("canonical CAS length differs".into()));
-                }
+                cas_ownership::require_publication(connection, sha256, *byte_len)?;
                 (ref_target_cas(sha256), *byte_len)
             }
         };
