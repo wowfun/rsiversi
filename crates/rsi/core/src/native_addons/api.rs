@@ -56,8 +56,7 @@ impl PluginFactory for NativeAddonApiFactory {
             administration,
         )
         .map_err(|_| MetaError::Activation("native control API registration failed".into()))?;
-        *(owner.api.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(api);
+        *(owner.api.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = Some(api);
         Ok(())
     }
 }

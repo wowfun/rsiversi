@@ -366,9 +366,7 @@ impl<'host> ProfileEdit<'host> {
             }
         }
         let current = read_root(&self.directory, &self.path)?;
-        if current.stamp != self.original_stamp
-            || current.bytes != self.original
-        {
+        if current.stamp != self.original_stamp || current.bytes != self.original {
             return Err(ProfileEditError::Conflict);
         }
         Ok(current.mode)

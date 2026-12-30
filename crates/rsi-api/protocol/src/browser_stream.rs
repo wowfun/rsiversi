@@ -29,7 +29,6 @@ impl Preface {
     }
     /// Validates the closed protocol and canonical length spelling.
     pub fn parse(value: &str) -> Result<Self> {
-        
         if value.len() > HEAD_BYTES {
             return Err(ApiError::Unauthorized);
         }

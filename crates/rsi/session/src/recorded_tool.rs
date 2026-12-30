@@ -123,9 +123,7 @@ where
                     .updates()
                     .iter()
                     .map(rsi_agent_session_protocol::DomainStateUpdate::snapshot)
-                    .find(|state| {
-                        state.identity().id() == identity.id()
-                    });
+                    .find(|state| state.identity().id() == identity.id());
                 if saved.is_some()
                     || initial
                     || commit.removed().iter().any(|id| id.id() == identity.id())

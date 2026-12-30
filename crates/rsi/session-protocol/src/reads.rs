@@ -130,7 +130,9 @@ pub trait SessionReads: fmt::Debug + Send + Sync + 'static {
     ) -> Result<SessionFileGrant> {
         let lease = self.acquire(origin, session_id).await?;
         if path.as_bytes().is_empty() || lease.header().coordinates().location() != location {
-            return Err(crate::SessionError::Invalid("file outside Session scope".into()));
+            return Err(crate::SessionError::Invalid(
+                "file outside Session scope".into(),
+            ));
         }
         Ok(SessionFileGrant { lease, path })
     }

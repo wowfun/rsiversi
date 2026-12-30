@@ -19,9 +19,7 @@ impl SpawnRoleReference {
     pub fn validate(&self) -> Result<()> {
         validate_identifier("role provider", &self.provider)?;
         validate_identifier("role name", &self.name)?;
-        if self.provider.len() > 64
-            || self.name.len() > 64
-        {
+        if self.provider.len() > 64 || self.name.len() > 64 {
             return Err(SessionError::Invalid(
                 "spawn role reference exceeds 64 bytes".into(),
             ));

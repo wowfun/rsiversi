@@ -120,7 +120,6 @@ struct TargetWriter<'a> {
 }
 impl TargetWriters {
     fn admit(&self, target: &ExecutionTargetId) -> Option<TargetWriter<'_>> {
-        
         self.0
             .lock()
             .expect("target writers")
@@ -383,7 +382,8 @@ impl Manager {
         self.publish(&origin, record).await
     }
     fn connection_matches(&self, request: &wire::ConnectionRequest) -> bool {
-        self.state.lock()
+        self.state
+            .lock()
             .expect("SSH epoch CAS")
             .connections
             .get(&request.selection.target)
@@ -417,11 +417,7 @@ impl Manager {
             return Ok(Err(wire::Failure::TrustRequired {}));
         };
         let identity = match identity::read(trust.identity_path.clone()).await {
-            Ok(value)
-                if value.digest == trust.identity_sha256 =>
-            {
-                value
-            }
+            Ok(value) if value.digest == trust.identity_sha256 => value,
             _ => return Ok(Err(wire::Failure::IdentityUnavailable {})),
         };
         let prepared = rsi_ssh_client::PreparedSsh::with_identity(
@@ -618,7 +614,9 @@ impl Manager {
         self.access.tasks.wait().await;
         self.access.domain.close().await;
         let connections = std::mem::take(
-            &mut self.state.lock()
+            &mut self
+                .state
+                .lock()
                 .expect("SSH connection retirement")
                 .connections,
         );

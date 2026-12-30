@@ -82,13 +82,7 @@ pub fn maybe_run_directory_picker_helper(arguments: &[OsString]) -> Option<u8> {
         .ok()
         .filter(|bytes| bytes.len() <= MAXIMUM_REPLY + 1024);
     Some(match bytes {
-        Some(bytes)
-            if std::io::stdout().lock()
-                .write_all(&bytes)
-                .is_ok() =>
-        {
-            0
-        }
+        Some(bytes) if std::io::stdout().lock().write_all(&bytes).is_ok() => 0,
         _ => 2,
     })
 }
@@ -186,9 +180,7 @@ pub(super) async fn exchange(
     match (&request, &reply) {
         (Request::List(request), Ok(Reply::Listing(value))) => value.validate(request)?,
         (Request::Create(request), Ok(Reply::Created(value))) => value.validate(request)?,
-        (_, Err(Failure::Io { message }))
-            if message.len() > 512 =>
-        {
+        (_, Err(Failure::Io { message })) if message.len() > 512 => {
             return Err(uncertain());
         }
         (_, Err(_)) => (),

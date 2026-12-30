@@ -320,7 +320,7 @@ impl Files for Backend {
         let mut entries = self.entries.lock().unwrap();
         entries.0 += 1;
         let opened = OpenedFile {
-        version: None,
+            version: None,
             token: FileToken::from(u128::from(entries.0)),
             path,
             kind,

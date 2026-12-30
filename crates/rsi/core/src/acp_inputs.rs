@@ -285,7 +285,8 @@ impl PrivateInputs {
                 binding
             }
             Ok(binding) => {
-                self.state.lock()
+                self.state
+                    .lock()
                     .expect("private ACP inputs")
                     .roots
                     .get_mut(id)
@@ -469,11 +470,7 @@ impl PrivateInputs {
             self.tasks.close();
         }
         self.tasks.wait().await;
-        let roots = std::mem::take(
-            &mut self.state.lock()
-                .expect("private ACP inputs")
-                .roots,
-        );
+        let roots = std::mem::take(&mut self.state.lock().expect("private ACP inputs").roots);
         let mut clean = true;
         for root in roots.into_values() {
             let binding = root.binding.expect("all pending root tasks joined");
@@ -503,12 +500,8 @@ fn matches_seed(
     seed.is_none_or(|seed| {
         baseline
             .iter()
-            .filter(|domain| {
-                domain.identity().id() == "rsi.mcp.manifest"
-            })
-            .all(|domain| {
-                seed.find(domain.identity()) == Some(domain)
-            })
+            .filter(|domain| domain.identity().id() == "rsi.mcp.manifest")
+            .all(|domain| seed.find(domain.identity()) == Some(domain))
     })
 }
 async fn retire(binding: Binding) -> Result<(), Failure> {

@@ -129,9 +129,7 @@ impl Owner {
                 .set(Arc::unwrap_or_clone(document))
                 .await
                 .map_err(rsi_storage_domain::storage_error)?;
-            self.state.lock()
-                .expect("MCP SSH publication")
-                .document = document.clone();
+            self.state.lock().expect("MCP SSH publication").document = document.clone();
             self.mcp
                 .set_remote_stdio(document.servers.clone())
                 .await

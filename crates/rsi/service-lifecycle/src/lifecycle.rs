@@ -159,9 +159,7 @@ pub async fn serve_lifecycle_connection(
     control: &LifecycleControl,
 ) -> Result<(), ServiceHostError> {
     let request: Request = read_frame(&mut stream).await?;
-    if request.version != 1
-        || request.epoch != owner.host_epoch
-    {
+    if request.version != 1 || request.epoch != owner.host_epoch {
         return Err(ServiceHostError::Invalid(
             "lifecycle generation or version differs".into(),
         ));

@@ -187,7 +187,6 @@ impl PluginRecords {
         &self,
         mut output: Option<&mut ReferenceCollector>,
     ) -> std::result::Result<(), String> {
-        
         if self.producers.len() > MAXIMUM_PLUGIN_PRODUCERS {
             return Err("plugin-records exceeds 16 producers".into());
         }
@@ -331,9 +330,7 @@ fn flush_packed_segment(
     if buf.len() > MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES {
         return Err("plugin record segment exceeds producer byte limit".into());
     }
-    if buf.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES
-        && *count != 1
-    {
+    if buf.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES && *count != 1 {
         return Err("multi-record plugin segment exceeds 256 KiB packing target".into());
     }
     let finished = std::mem::take(buf);

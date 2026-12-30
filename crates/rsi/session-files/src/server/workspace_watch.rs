@@ -125,15 +125,11 @@ impl WatchHub {
                     break;
                 }
                 if let Ok(slot) = sub.tx.try_reserve() {
-                    slot.send(
-                        (sub.tx.capacity() > 0).then(|| {
-                            WatchFileEvent {
-                                path: path.to_owned(),
-                                kind,
-                                version: version.map(str::to_owned),
-                            }
-                        }),
-                    );
+                    slot.send((sub.tx.capacity() > 0).then(|| WatchFileEvent {
+                        path: path.to_owned(),
+                        kind,
+                        version: version.map(str::to_owned),
+                    }));
                 }
             }
         }
@@ -290,9 +286,7 @@ impl Observed {
 
     fn matches(&self, previous: &Self) -> bool {
         match (self, previous) {
-            (Self::File(stamp), Self::Published(token)) => {
-                stamp_version(stamp) == *token
-            }
+            (Self::File(stamp), Self::Published(token)) => stamp_version(stamp) == *token,
             _ => self == previous,
         }
     }

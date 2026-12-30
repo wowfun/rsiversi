@@ -94,10 +94,10 @@ impl Manifest {
             if build.command.is_empty()
                 || build.command.len() > 64
                 || build.command[0].is_empty()
-                || build.command.iter().any(|argument| {
-                    argument.len() > 4096
-                        || argument.contains('\0')
-                })
+                || build
+                    .command
+                    .iter()
+                    .any(|argument| argument.len() > 4096 || argument.contains('\0'))
                 || build.command.iter().map(String::len).sum::<usize>() > 16 * 1024
                 || build.watch.len() > 256
                 || !(1..=600).contains(&build.timeout_seconds)
@@ -280,9 +280,7 @@ pub(super) fn records<'de, D: Deserializer<'de>>(
             let mut records = BTreeMap::new();
             while let Some(key) = map.next_key::<String>()? {
                 identifier(&key, 64).map_err(M::Error::custom)?;
-                if records.len() >= MAXIMUM_NATIVE_ADDONS
-                    || records.contains_key(&key)
-                {
+                if records.len() >= MAXIMUM_NATIVE_ADDONS || records.contains_key(&key) {
                     return Err(M::Error::custom("duplicate or excessive addon records"));
                 }
                 let value: NativeAddonRecord = map.next_value()?;

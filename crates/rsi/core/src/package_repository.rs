@@ -301,9 +301,7 @@ impl Catalog {
             let selection = self
                 .selection(&name, target)
                 .ok_or_else(|| invalid(format!("repository has no {name} package for {target}")))?;
-            if required.is_some_and(|digest| {
-                digest != selection.digest
-            }) {
+            if required.is_some_and(|digest| digest != selection.digest) {
                 return Err(invalid(format!(
                     "repository dependency {name} does not match its exact digest"
                 )));
@@ -418,9 +416,7 @@ impl Catalog {
                 output.write_all(chunk)
             })
             .await?;
-            if bytes != file.bytes
-                || hex::encode(hash.finalize()) != file.digest
-            {
+            if bytes != file.bytes || hex::encode(hash.finalize()) != file.digest {
                 return Err(rsi_packages::Error::Digest.into());
             }
         }

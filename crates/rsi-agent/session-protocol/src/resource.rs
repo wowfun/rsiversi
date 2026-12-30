@@ -213,10 +213,7 @@ impl SessionResourceResponse {
 }
 
 fn text(value: &str, maximum: usize, empty: bool) -> Result<()> {
-    if (!empty && value.is_empty())
-        || value.len() > maximum
-        || value.contains(['\0', '\u{7f}'])
-    {
+    if (!empty && value.is_empty()) || value.len() > maximum || value.contains(['\0', '\u{7f}']) {
         return Err(SessionError::Invalid("invalid resource text".into()));
     }
     Ok(())

@@ -153,7 +153,9 @@ impl rsi_acp_agent::SessionOwner for Owner {
                 Some(restore_seed(record)?)
             }
             Err(rsi_agent_store_protocol::StoreError::NotFound(_))
-                if self.attached.lock()
+                if self
+                    .attached
+                    .lock()
                     .expect("ACP owned Sessions")
                     .contains(&id) =>
             {

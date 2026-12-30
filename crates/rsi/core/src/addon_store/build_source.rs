@@ -132,9 +132,7 @@ impl NativeAddonBuild {
         cancelled: impl Fn() -> bool,
     ) -> Result<NativeAddonReceipt> {
         let check = || {
-            if cancelled()
-                || self.fingerprint()? != fingerprint
-            {
+            if cancelled() || self.fingerprint()? != fingerprint {
                 return Err(NativeAddonError::Conflict);
             }
             Ok(())

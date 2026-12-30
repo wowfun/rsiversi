@@ -230,9 +230,7 @@ impl ReferenceMetadata {
     pub fn validate(&self) -> Result<()> {
         self.source.validate()?;
         self.target.validate()?;
-        if self.text_bytes == 0
-            || self.text_bytes > MAXIMUM_REFERENCE_TEXT_BYTES
-        {
+        if self.text_bytes == 0 || self.text_bytes > MAXIMUM_REFERENCE_TEXT_BYTES {
             return Err(SessionError::Invalid(
                 "invalid frozen reference text length".into(),
             ));

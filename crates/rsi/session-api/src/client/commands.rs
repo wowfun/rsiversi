@@ -30,7 +30,11 @@ impl Handle {
             self.call(Operation::GoalControl, &request).await;
         match result {
             Ok(receipt)
-                if receipt.command.request_id() == &request.request_id && receipt.command.command() == &invocation.command && receipt.command.invocation_sha256() == digest && receipt.command.revision() == successor && receipt.live.validate().is_ok() =>
+                if receipt.command.request_id() == &request.request_id
+                    && receipt.command.command() == &invocation.command
+                    && receipt.command.invocation_sha256() == digest
+                    && receipt.command.revision() == successor
+                    && receipt.live.validate().is_ok() =>
             {
                 Ok(receipt)
             }
@@ -91,9 +95,13 @@ impl Handle {
             self.call(operation, input).await;
         match result {
             Ok(receipt)
-                if receipt.request_id() == &invocation.request_id && receipt.command() == &invocation.command && receipt.invocation_sha256() == digest && (receipt.revision() == successor
-                    || (can_publish_draft
-                        && receipt.revision() == (CommandRevision::Durable { control_seq: 1 }))) =>
+                if receipt.request_id() == &invocation.request_id
+                    && receipt.command() == &invocation.command
+                    && receipt.invocation_sha256() == digest
+                    && (receipt.revision() == successor
+                        || (can_publish_draft
+                            && receipt.revision()
+                                == (CommandRevision::Durable { control_seq: 1 }))) =>
             {
                 Ok(receipt)
             }
@@ -134,9 +142,7 @@ impl Handle {
         let result: rsi_session_protocol::Result<Option<SessionCommandReceipt>> =
             self.call(Operation::CommandStatus, request_id).await;
         match result {
-            Ok(Some(receipt))
-                if receipt.request_id() != request_id =>
-            {
+            Ok(Some(receipt)) if receipt.request_id() != request_id => {
                 Err(malformed(Operation::CommandStatus))
             }
             Err(SessionError::CommandConflict { request_id: actual }) if &actual != request_id => {

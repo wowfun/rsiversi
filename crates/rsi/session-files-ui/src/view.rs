@@ -256,7 +256,7 @@ mod tests {
         }
         *bytes.last_mut().unwrap() = b'x';
         let opened = OpenedFile {
-        version: None,
+            version: None,
             executable: false,
             path: RelativePath::new(&bytes).unwrap(),
             token: 0_u128.into(),

@@ -269,9 +269,7 @@ pub(crate) async fn execute_tree(
     for child in children {
         let Some(kind) = child.kind else { continue };
         if visibility.visible(&child.name, &child.path, kind, &rules) {
-            if total >= options.offset
-                && entries.len() < options.maximum
-            {
+            if total >= options.offset && entries.len() < options.maximum {
                 entries.push(TreeEntry {
                     name: child.name,
                     path: child.path,
@@ -347,7 +345,10 @@ async fn walk_workspace(
                         pending.push_back((child.path, rules.clone()));
                         continue;
                     }
-                    if page.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES || page.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES || page.matches.len() >= MAXIMUM_SEARCH_MATCHES {
+                    if page.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
+                        || page.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
+                        || page.matches.len() >= MAXIMUM_SEARCH_MATCHES
+                    {
                         return Ok(true);
                     }
                     page.scanned_files += 1;
@@ -570,9 +571,7 @@ impl FileLines<'_> {
         let Some((byte, column)) = self.pattern.find(line) else {
             return;
         };
-        if !complete
-            && line.len() - byte <= MAXIMUM_SEARCH_PREVIEW_BYTES
-        {
+        if !complete && line.len() - byte <= MAXIMUM_SEARCH_PREVIEW_BYTES {
             return;
         }
         if self.matches.len() == MAXIMUM_SEARCH_MATCHES {

@@ -19,10 +19,7 @@ pub struct DeviceRecord {
 impl DeviceRecord {
     /// Validates an external or durable label at the registration boundary.
     pub fn validate_label(label: &str) -> Result<()> {
-        if label.trim().is_empty()
-            || label.len() > 128
-            || label.chars().any(char::is_control)
-        {
+        if label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
             return Err(ApiError::Invalid(
                 "device label must be 1..=128 bytes without control characters".into(),
             ));

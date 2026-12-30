@@ -139,11 +139,7 @@ fn run() -> Result<i32, String> {
     Ok(status)
 }
 
-async fn supervise(
-    owner: Arc<Bridge>,
-    app: tauri::AppHandle,
-    listener: Option<LocalClientStream>,
-) {
+async fn supervise(owner: Arc<Bridge>, app: tauri::AppHandle, listener: Option<LocalClientStream>) {
     let disconnected = async {
         if let Some(mut stream) = listener {
             tokio::select! { biased;

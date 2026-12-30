@@ -248,7 +248,6 @@ pub struct ReferenceCompletionPage {
 impl ReferenceCompletionPage {
     /// Client-side structural validation of a completion reply.
     pub fn validate(&self) -> Result<()> {
-        
         if self.items.len() > MAXIMUM_REFERENCE_COMPLETIONS {
             return Err(FilesError::Invalid);
         }

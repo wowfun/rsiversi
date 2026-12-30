@@ -37,9 +37,9 @@ impl PackageImport {
         if let Some(options) = &self.options
             && (!options.is_object()
                 || rsi_counters::observe!(Serialization, serde_json::to_vec(options))
-                        .map_err(error)?
-                        .len()
-                        > 64 * 1024)
+                    .map_err(error)?
+                    .len()
+                    > 64 * 1024)
         {
             return Err(error("invalid importer options"));
         }
@@ -99,10 +99,7 @@ struct Imported {
 fn imported(value: serde_json::Value) -> crate::Result<Imported> {
     rsi_counters::observe!(Serialization);
     let result: Imported = serde_json::from_value(value).map_err(error)?;
-    if result.format != 1
-        || result.directories.is_empty()
-        || result.directories.len() > 128
-    {
+    if result.format != 1 || result.directories.is_empty() || result.directories.len() > 128 {
         return Err(error("import result format or capacity"));
     }
     let mut names = BTreeSet::new();

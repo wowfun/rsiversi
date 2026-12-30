@@ -2284,19 +2284,17 @@ async fn child_catalog_omits_human_waits_and_parent_receives_the_completion() {
             .iter()
             .all(|tool| tool["function"]["name"] != "ask_user")
     );
-    assert!(requests.iter().any(
-        |request| {
-            request["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|message| {
-                    message["content"]
-                        .to_string()
-                        .contains("child returned question to parent")
-                })
-        }
-    ));
+    assert!(requests.iter().any(|request| {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["content"]
+                    .to_string()
+                    .contains("child returned question to parent")
+            })
+    }));
     let lines = String::from_utf8(output.stdout)
         .unwrap()
         .lines()

@@ -122,9 +122,7 @@ pub struct PriceTable(Vec<PriceQuote>);
 impl TryFrom<Vec<PriceQuote>> for PriceTable {
     type Error = SessionError;
     fn try_from(quotes: Vec<PriceQuote>) -> Result<Self> {
-        if quotes.len() > 256
-            || crate::compact_json_len(&quotes)? > 64 * 1024
-        {
+        if quotes.len() > 256 || crate::compact_json_len(&quotes)? > 64 * 1024 {
             return Err(SessionError::Invalid(
                 "price table exceeds 256 quotes or 64 KiB".into(),
             ));

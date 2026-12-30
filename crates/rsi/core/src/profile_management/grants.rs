@@ -122,7 +122,9 @@ impl Manager {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
-        Ok(Ok(self.state.lock()
+        Ok(Ok(self
+            .state
+            .lock()
             .expect("Profile grants")
             .document
             .clone()))

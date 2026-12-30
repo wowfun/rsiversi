@@ -259,9 +259,7 @@ impl StoreDirectory {
             bytes = bytes
                 .checked_add(length)
                 .ok_or(NativeAddonError::Capacity("object bytes"))?;
-            if objects > limits.maximum_objects
-                || bytes > limits.maximum_object_bytes
-            {
+            if objects > limits.maximum_objects || bytes > limits.maximum_object_bytes {
                 return Err(NativeAddonError::Capacity("source objects"));
             }
         }
@@ -342,9 +340,7 @@ fn verify_object((file, length): (File, u64), expected: &str, bytes: u64) -> Res
         read += length as u64;
         hash.update(&buffer[..length]);
     }
-    if read != bytes
-        || hex::encode(hash.finalize()) != expected
-    {
+    if read != bytes || hex::encode(hash.finalize()) != expected {
         return Err(NativeAddonError::DigestMismatch);
     }
     Ok(())

@@ -43,7 +43,6 @@ impl MuxPreface {
 
     /// Parses the closed subprotocol token; malformed or legacy `rsi-mux-v1` inputs uniformly fail as unauthorized.
     pub fn parse(value: &str) -> Result<Self> {
-        
         if value.len() > MUX_PREFACE_BYTES {
             return Err(ApiError::Unauthorized);
         }
@@ -542,7 +541,6 @@ pub fn encode_mux_frame(
 
 /// Decodes and bounds-checks one `/api/v2/mux` 13-byte binary frame without copying payloads.
 pub fn decode_mux_frame(bytes: &[u8]) -> Result<MuxRawFrame<'_>> {
-    
     if bytes.len() < MUX_HEADER_BYTES {
         return Err(ApiError::Invalid("truncated mux frame header".into()));
     }

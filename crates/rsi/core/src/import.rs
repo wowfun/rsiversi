@@ -272,9 +272,7 @@ fn prepare(journal: &mut Journal, source_homes: &Homes, homes: &Homes) -> Result
             &mut copy_budget,
             0,
         )?;
-        if copied != entry.new
-            || fingerprint(from, &entry.name)?.as_ref() != Some(&entry.new)
-        {
+        if copied != entry.new || fingerprint(from, &entry.name)?.as_ref() != Some(&entry.new) {
             return Err(error(
                 "source changed while staging; original and destination payloads are retained",
             ));
@@ -654,9 +652,7 @@ fn tree_kind(
             let mut source =
                 fs::open_relative_file_no_follow(parent, Path::new(name)).map_err(error)?;
             let metadata = source.metadata().map_err(error)?;
-            if !metadata.is_file()
-                || metadata.len() > rsi_packages::MAX_FILE_BYTES
-            {
+            if !metadata.is_file() || metadata.len() > rsi_packages::MAX_FILE_BYTES {
                 return Err(error("import file exceeds bound"));
             }
             #[cfg(unix)]
@@ -679,9 +675,7 @@ fn tree_kind(
                 }
                 size += count as u64;
                 budget.bytes += count as u64;
-                if size > rsi_packages::MAX_FILE_BYTES
-                    || budget.bytes > MAX_BYTES
-                {
+                if size > rsi_packages::MAX_FILE_BYTES || budget.bytes > MAX_BYTES {
                     return Err(error("import byte budget exceeded"));
                 }
                 digest.update(&buffer[..count]);

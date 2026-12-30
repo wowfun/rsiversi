@@ -579,10 +579,7 @@ impl VerifiedCasCache {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let idx = state
-            .entries
-            .iter()
-            .position(|(sha, _, _)| sha == digest)?;
+        let idx = state.entries.iter().position(|(sha, _, _)| sha == digest)?;
         if &state.entries[idx].1 != stamp {
             if let Some((_, _, old)) = state.entries.remove(idx) {
                 state.total_bytes = state.total_bytes.saturating_sub(old.len());
@@ -617,10 +614,7 @@ impl VerifiedCasCache {
         if len > MAXIMUM_VERIFIED_CAS_BYTES {
             return;
         }
-        if let Some(existing) = state
-            .entries
-            .iter()
-            .position(|(sha, _, _)| sha == &digest)
+        if let Some(existing) = state.entries.iter().position(|(sha, _, _)| sha == &digest)
             && let Some((_, _, old)) = state.entries.remove(existing)
         {
             state.total_bytes = state.total_bytes.saturating_sub(old.len());
@@ -642,10 +636,7 @@ impl VerifiedCasCache {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = state
-            .entries
-            .iter()
-            .position(|(sha, _, _)| sha == digest)
+        if let Some(existing) = state.entries.iter().position(|(sha, _, _)| sha == digest)
             && let Some((_, _, old)) = state.entries.remove(existing)
         {
             state.total_bytes = state.total_bytes.saturating_sub(old.len());

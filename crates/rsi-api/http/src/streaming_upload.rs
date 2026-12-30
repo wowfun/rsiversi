@@ -61,7 +61,6 @@ impl Drop for UploadLease {
 
 impl UploadQuotas {
     fn admit(self: &Arc<Self>, credential_origin: &CallOrigin) -> Result<Arc<UploadLease>> {
-        
         let mut guard = self
             .inner
             .lock()
