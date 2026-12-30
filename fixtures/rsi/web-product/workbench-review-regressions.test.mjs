@@ -18573,13 +18573,19 @@ async function checkSessionPreset(context, origin, locale) {
     assert.equal(await label.textContent(),locale === 'en' ? 'Agent Mode' : '智能体模式');
     assert(await label.isVisible());
     await label.click();
-    await page.locator('.rsi-mode-tip:popover-open').waitFor();
+    const tip = page.locator('.rsi-mode-tip:popover-open');
+    await tip.waitFor();
+    assert.match(await tip.textContent(), locale === 'en' ? /start/ : /开始/);
     await label.press('Escape');
     assert(!await page.locator('.rsi-mode-tip').isVisible());
     await page.setViewportSize({width:1440,height:900});
     await label.waitFor();
     assert.equal(await label.getAttribute('aria-label'), locale === 'en' ? 'Session mode · Agent Mode' : '会话模式 · 智能体模式');
     assert.equal(await label.evaluate(el => el.tabIndex),0);
+    const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+    assert.equal(await label.evaluate(el => getComputedStyle(el).fontSize),'12px');
+    if (!coarse) assert.equal((await page.locator('.rsi-topbar').boundingBox()).height,76);
+    assert(await label.locator('span').evaluate(el => el.scrollWidth <= el.clientWidth), 'The wide mode label must fit');
     const heading = await page.locator('#rsi-conversation-heading').textContent();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-header-'+locale+'.png')});
     await page.evaluate(() => {
@@ -18604,7 +18610,13 @@ async function checkSessionPreset(context, origin, locale) {
       const box = await label.boundingBox();
       assert(box);
       if (width === 540) {
-        assert.deepEqual([box.width,box.height],[28,28]);
+        assert.deepEqual([box.width,box.height],coarse ? [44,44] : [28,28]);
+        if (coarse) {
+          await label.tap();
+          await tip.waitFor();
+          await peer.focus();
+          await tip.waitFor({state:'hidden'});
+        }
         if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'header-compact-'+locale+'.png')});
       } else assert(box.width > 28);
     }
@@ -18624,6 +18636,15 @@ async function checkSessionPreset(context, origin, locale) {
     assert.deepEqual(await log('preset-view'), views, 'An existing conversation needs no preset picker read');
     await privateDraft();
     assert.equal(await label.count(),0);
+    await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
+    await report('notes');
+    assert.equal(await label.textContent(),'Notebook');
+    assert.equal(await label.getAttribute('aria-description'),'For taking notes');
+    await label.focus();
+    assert.match(await tip.textContent(), /Notebook\s+For taking notes/);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'mode-hint-'+locale+'.png')});
+    await label.press('Escape');
+    await privateDraft();
     await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
     await report('notes-' + 'x'.repeat(220));
     assert.equal(await label.textContent(),'notes-' + 'x'.repeat(220));

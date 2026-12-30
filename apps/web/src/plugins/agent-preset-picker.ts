@@ -3,10 +3,14 @@ import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { localeStore, presetName, t } from "../kernel/i18n.ts";
 import type { ReadableStore } from "../kernel/store.ts";
 import { sameCommandRevision, type SessionPreset, type WorkbenchController } from "../models/session-store.ts";
-import { visibleModes, type AgentPresetRow } from "../models/setup-store.ts";
+import { modeLabel, visibleModes, type AgentPresetRow, type PresetRoster } from "../models/setup-store.ts";
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 
-export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<SessionPreset | null>) {
+export function mountPresetLabel(
+  host: HTMLElement,
+  preset: ReadableStore<SessionPreset | null>,
+  roster: ReadableStore<PresetRoster | null>,
+) {
   const doc = host.ownerDocument;
   const name = doc.createElement("span");
   const badge = doc.createElement("button");
@@ -16,12 +20,12 @@ export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<Sessio
   const tip = doc.createElement("span");
   tip.className = "rsi-mode-tip";
   tip.setAttribute("role","tooltip");
-  tip.popover = "manual";
+  tip.popover = "auto";
   function show() {
     if (tip.matches(":popover-open")) return;
     const bounds = badge.getBoundingClientRect();
     tip.style.top = bounds.bottom + 4 + "px";
-    tip.style.left = Math.max(8, Math.min(bounds.left, doc.documentElement.clientWidth - 208)) + "px";
+    tip.style.left = Math.max(8, Math.min(bounds.left, doc.documentElement.clientWidth - 308)) + "px";
     tip.showPopover();
   }
   badge.onfocus = badge.onclick = show;
@@ -39,14 +43,23 @@ export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<Sessio
     const current = preset.getSnapshot();
     const id = current?.revision ? null : current?.preset_id;
     host.hidden = !id;
-    if (!id) tip.hidePopover();
-    name.textContent = tip.textContent = id ? presetName(id) : "";
+    if (!id) {
+      tip.hidePopover();
+      return;
+    }
+    const entry = roster.getSnapshot()?.presets.find(row => row.id === id);
+    const mode = entry && modeLabel(entry);
+    name.textContent = mode?.name ?? (entry ? id : presetName(id));
+    const hint = mode?.description || t("preset.headerHint");
+    tip.textContent = name.textContent + "\n" + hint;
     badge.setAttribute("aria-label", t("preset.choose") + " · " + name.textContent);
+    badge.setAttribute("aria-description", hint);
   }
   update();
   const unsubscribe = preset.subscribe(update);
+  const stopRoster = roster.subscribe(update);
   const unlocalize = localeStore.subscribe(update);
-  return () => { unsubscribe(); unlocalize(); };
+  return () => { unsubscribe(); stopRoster(); unlocalize(); };
 }
 
 export function agentPresetPicker(doc: Document, controller: WorkbenchController,

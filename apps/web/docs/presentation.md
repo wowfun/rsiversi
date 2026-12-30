@@ -963,8 +963,13 @@ ordinary new Session uses the saved default, including Chat or a custom mode,
 and otherwise starts in Agent Mode. Explicit authoring opens Agent Mode.
 The picker follows the [Host mode classes](../../../crates/rsi/core/README.md).
 Show coding view affects only coding surfaces. A single choice equal to
-the current one needs no hero picker. In a narrow header the current mode
-retains a 28 px button with an accessible name and a tap tooltip.
+the current one needs no hero picker. The recorded mode uses a 12 px
+label in the title row without raising it. Use the shared roster's name
+and description when available, including for custom modes. A missing
+entry falls back to the localized name or recorded ID without a request.
+The accessible description and tap tooltip explain the mode or when it
+was chosen. Keep the label next to its title. Up to 540 px, clip the
+name and center the glyph in a 28 px button with a 44 px touch area.
 A fork inherits its source preset.
 
 For a selected empty Session, the Host owner with configuration access sees

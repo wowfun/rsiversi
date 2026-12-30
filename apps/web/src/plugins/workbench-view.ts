@@ -2379,7 +2379,7 @@ export function mountWorkbenchApp(
     {focusOnRemoval: () => tools.focus()});
   const releasePresetLabel = slots.register({
     slot:"conversation.session.header.actions", id:"agent-preset", pluginId:"workbench", order:-10,
-    render: host => mountPresetLabel(host, observations!.preset),
+    render: host => mountPresetLabel(host, observations!.preset, controller.setup.presetRoster),
   });
   function bindPermission() {
     const state = controller.store.getSnapshot();

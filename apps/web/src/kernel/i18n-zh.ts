@@ -161,6 +161,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "workspace.noMatches": "未找到匹配的工作区",
     "workspace.default": "默认工作区",
     "workspace.defaultFailed": "无法创建默认工作区。请用“{action}”指定文件夹。",
+    "preset.headerHint": "本次对话开始时选择的会话模式",
     "preset.advanced": "高级设置",
     "preset.enableChat": "启用聊天模式",
     "preset.chatDefaultHint": "请先选择其他默认模式，再关闭聊天模式。",

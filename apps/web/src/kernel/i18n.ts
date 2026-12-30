@@ -167,6 +167,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "workspace.noMatches": "No matching workspaces",
     "workspace.default": "Default workspace",
     "workspace.defaultFailed": "Couldn’t create the default workspace. Use “{action}” to select a folder.",
+    "preset.headerHint": "Selected when this conversation started",
     "preset.advanced": "Advanced settings",
     "preset.enableChat": "Enable Chat mode",
     "preset.chatDefaultHint": "Choose another default mode before turning off Chat.",

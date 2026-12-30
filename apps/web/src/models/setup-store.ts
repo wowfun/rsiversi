@@ -16,17 +16,18 @@ export interface AgentPresetRow {
   broken: string | null;
 }
 
+export function modeLabel(row: AgentPresetRow) {
+  if (row.source !== "system") return row;
+  return {...row, name:systemPresetText(row.id, "name", row.name),
+    description:systemPresetText(row.id, "description", row.description)};
+}
+
 export function visibleModes(roster: PresetRoster, chatEnabled?: boolean): AgentPresetRow[] {
   const visible: AgentPresetRow[] = [];
   for (const row of roster.presets) {
     if (row.visibility === "hidden" || (row.visibility === "legacy" && !roster.legacy_enabled)) continue;
-    if (row.source !== "system") {
-      visible.push(row);
-      continue;
-    }
-    if (row.id === "chat" && !chatEnabled && roster.default !== "chat") continue;
-    visible.push({...row, name:systemPresetText(row.id, "name", row.name),
-      description:systemPresetText(row.id, "description", row.description)});
+    if (row.source === "system" && row.id === "chat" && !chatEnabled && roster.default !== "chat") continue;
+    visible.push(modeLabel(row));
   }
   return visible;
 }
