@@ -154,6 +154,7 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     isolated_facts_share_one_compressed_write().await;
     reading_settled_text_does_not_allocate_per_timing_gap().await;
     warm_index_reads_and_appends_avoid_cloning_unrelated_turns().await;
+    warm_page_lookups_share_only_unchanged_bytes().await;
     index_reads_borrow_the_compressed_tail().await;
     projected_keys_reuse_the_admitted_header().await;
     #[cfg(feature = "parity-counters")]
@@ -350,6 +351,83 @@ async fn warm_index_reads_and_appends_avoid_cloning_unrelated_turns() {
             );
         }
     }
+}
+
+async fn warm_page_lookups_share_only_unchanged_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("cached-page");
+    let id = header.session_id().clone();
+    let turn = "t".repeat(LONG_ID_BYTES);
+    let terminal = SessionFact::new(
+        2,
+        2,
+        SessionFactBody::TurnTerminal {
+            turn_id: TurnId::new(&turn).unwrap(),
+            outcome: TurnOutcome::Completed,
+            result: None,
+        },
+    )
+    .unwrap();
+    rsi_agent_testkit::append_history_fixture(
+        &store,
+        AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![test_fact(&turn).into(), terminal.into()],
+        },
+    )
+    .await
+    .unwrap();
+    // Spill the closed Turn while leaving the next Turns open.
+    for start in [2, 130, 258, 386] {
+        store
+            .append(AppendBatch {
+                session_id: id.clone(),
+                expected_seq: start,
+                header: None,
+                facts: (start + 1..=start + 128)
+                    .map(|seq| {
+                        let fact = if seq == 3 {
+                            text_fact("isolated", "x".repeat(40 * 1024))
+                        } else {
+                            test_fact(&format!("{seq:0LONG_ID_BYTES$}"))
+                        };
+                        SessionFact::new(seq, seq, fact.body().clone())
+                            .unwrap()
+                            .into()
+                    })
+                    .collect(),
+            })
+            .await
+            .unwrap();
+    }
+    let db = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let missing = TurnId::new("missing").unwrap();
+    let lookup = || async { store.read_turn_boundary(&id, &missing).await };
+    assert!(matches!(
+        lookup().await,
+        Err(StoreError::TurnNotFound { .. })
+    ));
+    let before = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed);
+    assert!(matches!(
+        lookup().await,
+        Err(StoreError::TurnNotFound { .. })
+    ));
+    let copies = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
+    println!("cached_page exact_turn_id_allocations={copies}");
+    let changed = db.execute(
+        "UPDATE session_index_pages SET page_blob = zeroblob(length(page_blob)) WHERE page_seq = 0",
+        [],
+    ).unwrap();
+    assert_eq!(changed, 1);
+    let corrupt = lookup().await;
+    assert!(
+        matches!(corrupt, Err(StoreError::Corrupt(_))),
+        "{corrupt:?}"
+    );
+    assert_eq!(copies, 0, "a warm miss decoded the historical Turn again");
 }
 
 async fn index_reads_borrow_the_compressed_tail() {

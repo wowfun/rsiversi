@@ -291,22 +291,7 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let state = crate::session_log::load_any_session_log_state(&db, &id).unwrap();
-    let view = state.view();
-    let mut reader = crate::session_log::ControlReader::new(root.path(), &db, &id);
-    crate::session_log::PARSED.set(0);
-    for seq in [2, 1, 2] {
-        let record = reader.read(view, seq, 1024 * 1024).unwrap();
-        assert_eq!(record.seq(), seq);
-        assert!(reader.read(view, seq, record.encoded_len() - 1).is_err());
-    }
-    assert_eq!(reader.loads, 1);
-    assert_eq!(
-        crate::session_log::PARSED.get(),
-        3,
-        "one envelope per point read"
-    );
+    assert_shared_control_reads(root.path(), &id);
     let page = store.read_facts(&id, 0, 4, 1024 * 1024).await.unwrap();
     for (fact, message) in page.facts[2..].iter().zip([&first, &second]) {
         assert!(
@@ -319,6 +304,25 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
         let suffix = store.read_facts(&id, cursor, 2, 1024 * 1024).await.unwrap();
         assert_eq!(suffix.facts, page.facts[usize::try_from(cursor).unwrap()..]);
     }
+}
+
+fn assert_shared_control_reads(root: &std::path::Path, id: &SessionId) {
+    let db = Connection::open(root.join("sessions.sqlite3")).unwrap();
+    let state = crate::session_log::load_any_session_log_state(&db, id).unwrap();
+    let view = state.view();
+    let mut reader = crate::session_log::ControlReader::new(root, &db, id);
+    crate::session_log::PARSED.set(0);
+    for seq in [2, 1, 2] {
+        let record = reader.read(view, seq, 1024 * 1024).unwrap();
+        assert_eq!(record.seq(), seq);
+        assert!(reader.read(view, seq, record.encoded_len() - 1).is_err());
+    }
+    assert_eq!(reader.loads, 1);
+    assert_eq!(
+        crate::session_log::PARSED.get(),
+        3,
+        "one envelope per point read"
+    );
 }
 
 fn control(seq: u64, body: AgentControlRecordBody) -> AgentControlRecord {

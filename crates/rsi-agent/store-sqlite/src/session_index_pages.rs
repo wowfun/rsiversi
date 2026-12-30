@@ -5,6 +5,7 @@ use super::session_log::{
     IndexedDomainVersion, IndexedTurn, LogSegmentMeta, MAXIMUM_SESSION_INDEX_BLOB_BYTES,
     SegmentSource, SessionIndex, SettledMessageEntry, append_index_frame, append_log_index,
     decompress_frame, index_frame, locate_in_segments_control, locate_in_segments_fact,
+    read_index_page,
 };
 use super::{
     Connection, Result, SessionId, StoreError, TurnId, decode_u64, params, sql_error, sqlite_u64,
@@ -456,7 +457,7 @@ fn covering_page(
 
 #[derive(Default)]
 pub(super) struct PagedIndexCache {
-    pages: VecDeque<(usize, SessionIndexPage)>,
+    pages: VecDeque<(usize, Arc<SessionIndexPage>)>,
 }
 
 impl PagedIndexCache {
@@ -619,27 +620,21 @@ impl PagedIndexCache {
 
 fn decode_page_row(row: &rusqlite::Row<'_>) -> Result<(u64, PageBounds, SessionIndexPage)> {
     let pseq = decode_u64("page_seq", row.get(0).map_err(sql_error)?)?;
-    let (bounds, page) = decode_page_blob(row.get_ref(1).map_err(sql_error)?)?;
+    let (bounds, page) = decode_index_page(page_blob(row, 1)?)?;
     Ok((pseq, bounds, page))
 }
 
-fn decode_page_blob(
-    value: rusqlite::types::ValueRef<'_>,
-) -> Result<(PageBounds, SessionIndexPage)> {
-    let blob = match value {
-        rusqlite::types::ValueRef::Blob(bytes) => bytes,
-        rusqlite::types::ValueRef::Null => {
-            return Err(StoreError::Corrupt(
-                "session_index_pages blob exceeds byte bound".into(),
-            ));
-        }
-        _ => {
-            return Err(StoreError::Corrupt(
-                "session_index_pages blob is not BLOB".into(),
-            ));
-        }
-    };
-    decode_index_page(blob)
+fn page_blob<'a>(row: &'a rusqlite::Row<'_>, column: usize) -> Result<&'a [u8]> {
+    use rusqlite::types::ValueRef;
+    match row.get_ref(column).map_err(sql_error)? {
+        ValueRef::Blob(bytes) => Ok(bytes),
+        ValueRef::Null => Err(StoreError::Corrupt(
+            "session_index_pages blob exceeds byte bound".into(),
+        )),
+        _ => Err(StoreError::Corrupt(
+            "session_index_pages blob is not BLOB".into(),
+        )),
+    }
 }
 
 fn query_single_page_checked(
@@ -647,7 +642,7 @@ fn query_single_page_checked(
     session_id: &SessionId,
     page_seq: usize,
     expected_bounds: PageBounds,
-) -> Result<SessionIndexPage> {
+) -> Result<Arc<SessionIndexPage>> {
     let mut stmt = connection
         .prepare_cached(
             "SELECT CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
@@ -666,7 +661,7 @@ fn query_single_page_checked(
         .next()
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::Corrupt("missing session_index_pages row".into()))?;
-    let (bounds, page) = decode_page_blob(row.get_ref(0).map_err(sql_error)?)?;
+    let (bounds, page) = read_index_page(page_blob(row, 0)?)?;
     if bounds != expected_bounds {
         return Err(StoreError::Corrupt(
             "session_index_pages bounds disagree with session_index directory".into(),
@@ -980,7 +975,7 @@ fn stream_index_pages(
     session_id: &SessionId,
     pages: Range<u64>,
     descending: bool,
-    mut visit: impl FnMut(PageBounds, SessionIndexPage) -> Result<ControlFlow<()>>,
+    mut visit: impl FnMut(PageBounds, &SessionIndexPage) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
     if pages.is_empty() {
         return Ok(());
@@ -1007,8 +1002,8 @@ fn stream_index_pages(
         .map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         super::cold_validation::check()?;
-        let (bounds, page) = decode_page_blob(row.get_ref(0).map_err(sql_error)?)?;
-        if visit(bounds, page)?.is_break() {
+        let (bounds, page) = read_index_page(page_blob(row, 0)?)?;
+        if visit(bounds, &page)?.is_break() {
             break;
         }
     }
@@ -1019,7 +1014,7 @@ fn find_spilled<T>(
     connection: &Connection,
     session_id: &SessionId,
     pages: Range<u64>,
-    select: impl Fn(SessionIndexPage) -> Option<T>,
+    select: impl Fn(&SessionIndexPage) -> Option<T>,
 ) -> Result<Option<T>> {
     let mut found = None;
     stream_index_pages(connection, session_id, pages, true, |_, page| {
@@ -1047,10 +1042,15 @@ pub(super) fn find_turn_anywhere<'a>(
     }
     find_spilled(connection, session_id, 0..index.page_count, |page| {
         page.turns
-            .into_iter()
+            .iter()
             .enumerate()
             .find(|(_, turn)| turn.turn_id == turn_id)
-            .map(|(offset, turn)| (page.first_turn_ord as usize + offset, Cow::Owned(turn)))
+            .map(|(offset, turn)| {
+                (
+                    page.first_turn_ord as usize + offset,
+                    Cow::Owned(turn.clone()),
+                )
+            })
     })
 }
 
@@ -1164,8 +1164,9 @@ pub(super) fn find_settled_message<'a>(
     }
     find_spilled(connection, session_id, 0..index.page_count, |page| {
         page.settled_messages
-            .into_iter()
+            .iter()
             .find(|entry| matches(&entry.message_id))
+            .cloned()
             .map(Cow::Owned)
     })
 }
@@ -1198,14 +1199,14 @@ pub(super) fn latest_settled_for_slot<'a>(
         |bounds, page| {
             if let Some(candidate) = page
                 .settled_messages
-                .into_iter()
+                .iter()
                 .filter(|entry| {
                     entry.accepted_control_seq > latest && entry.queue_slot_id() == slot_id
                 })
                 .max_by_key(|entry| entry.accepted_control_seq)
             {
                 latest = candidate.accepted_control_seq;
-                best = Some(Cow::Owned(candidate));
+                best = Some(Cow::Owned(candidate.clone()));
             }
             Ok(if bounds.2 != 0 && latest >= bounds.2 {
                 ControlFlow::Break(())
@@ -1336,23 +1337,14 @@ fn membership_at<'a>(
     }
     let mut membership = (0, Cow::Borrowed(&[][..]));
     if horizon != 0 && !index.domain_memberships.is_empty() {
-        stream_index_pages(
-            connection,
-            session,
-            0..index.page_count,
-            true,
-            |_, mut page| {
-                let end = page
-                    .domain_memberships
-                    .partition_point(|entry| entry.0 <= horizon);
-                if end == 0 {
-                    return Ok(ControlFlow::Continue(()));
-                }
-                let (seq, names) = page.domain_memberships.swap_remove(end - 1);
-                membership = (seq, Cow::Owned(names));
-                Ok(ControlFlow::Break(()))
-            },
-        )?;
+        stream_index_pages(connection, session, 0..index.page_count, true, |_, page| {
+            let Some((seq, names)) = last_at(&page.domain_memberships, horizon, |entry| entry.0)
+            else {
+                return Ok(ControlFlow::Continue(()));
+            };
+            membership = (*seq, Cow::Owned(names.clone()));
+            Ok(ControlFlow::Break(()))
+        })?;
     }
     Ok(membership)
 }
@@ -1774,10 +1766,8 @@ fn spilled_identities_match_the_merged_index() {
     }
 }
 
-#[test]
-fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
-    let db = page_database();
-    let id = SessionId::new("retained-heads").unwrap();
+#[cfg(test)]
+fn spill_domain_changes(db: &Connection, id: &SessionId) -> SessionIndex {
     let mut hot = SessionIndex::default();
     let version = |control_seq| IndexedDomainVersion {
         control_seq,
@@ -1795,21 +1785,21 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
     hot.domain_versions.insert("a".into(), vec![version(1)]);
     hot.domain_memberships.push((1, vec!["a".into()]));
     hot.generation_selections.push(2);
-    spill_test_segment(&db, &id, &mut hot, 2);
+    spill_test_segment(db, id, &mut hot, 2);
     hot.domain_versions.insert("b".into(), vec![version(3)]);
     hot.domain_memberships
         .push((3, vec!["a".into(), "b".into()]));
     hot.generation_selections.push(4);
-    spill_test_segment(&db, &id, &mut hot, 2);
+    spill_test_segment(db, id, &mut hot, 2);
     hot.domain_versions.get_mut("b").unwrap().push(version(5));
     hot.generation_selections.push(6);
-    spill_test_segment(&db, &id, &mut hot, 2);
+    spill_test_segment(db, id, &mut hot, 2);
     hot.domain_versions.get_mut("a").unwrap().push(version(7));
     hot.generation_selections.push(8);
-    spill_test_segment(&db, &id, &mut hot, 2);
+    spill_test_segment(db, id, &mut hot, 2);
     hot.domain_removals.insert("a".into(), vec![(9, 1)]);
     hot.domain_memberships.push((9, vec!["b".into()]));
-    spill_test_segment(&db, &id, &mut hot, 1);
+    spill_test_segment(db, id, &mut hot, 1);
     hot.domain_versions
         .entry("a".into())
         .or_default()
@@ -1817,8 +1807,16 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
     hot.domain_memberships
         .push((10, vec!["a".into(), "b".into()]));
     // A Fact-only page can receive older metadata when later controls are hot.
-    spill_test_segment(&db, &id, &mut hot, 0);
-    spill_test_segment(&db, &id, &mut hot, 1);
+    spill_test_segment(db, id, &mut hot, 0);
+    spill_test_segment(db, id, &mut hot, 1);
+    hot
+}
+
+#[test]
+fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
+    let db = page_database();
+    let id = SessionId::new("retained-heads").unwrap();
+    let hot = spill_domain_changes(&db, &id);
     let full = load_merged_session_index(&db, &id, Arc::new(hot.clone())).unwrap();
     assert_eq!(full.reviews, hot.reviews);
     for horizon in 0..=10 {

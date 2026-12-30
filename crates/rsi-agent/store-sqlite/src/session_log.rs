@@ -11,7 +11,9 @@ use std::borrow::Cow;
 use super::catalog_records::is_default;
 #[cfg(not(windows))]
 use super::filesystem;
-use super::session_index_pages::{PageBounds, PagedIndexCache};
+use super::session_index_pages::{
+    PageBounds, PagedIndexCache, SessionIndexPage, decode_index_page,
+};
 use super::{
     AgentControlRecord, AgentMessage, Connection, MAXIMUM_SESSION_FACT_BYTES,
     MAXIMUM_STORE_CONTROL_PAGE_BYTES, Path, PathBuf, Result, SessionFact, SessionFactBody,
@@ -727,7 +729,13 @@ pub(super) enum IndexAccess<'a> {
     Scan(&'a mut HistoryScan),
 }
 
-type IndexCache = hashlink::LruCache<Box<[u8]>, DecodedIndex>;
+#[derive(Clone)]
+enum CachedIndex {
+    Hot(DecodedIndex),
+    Page(PageBounds, Arc<SessionIndexPage>),
+}
+
+type IndexCache = hashlink::LruCache<Box<[u8]>, CachedIndex>;
 static INDEX_CACHE: FrameCache<IndexCache> = FrameCache::new();
 
 fn index_cache() -> &'static rsi_counters::Mutex<IndexCache> {
@@ -736,6 +744,34 @@ fn index_cache() -> &'static rsi_counters::Mutex<IndexCache> {
 
 fn cacheable_index(blob: &[u8]) -> bool {
     !blob.is_empty() && rsi_counters::observe!(Budgets, blob.len() <= 64 * 1024)
+}
+
+fn cached_index(blob: &[u8], write: bool) -> Option<CachedIndex> {
+    let mut entries = index_cache().lock().ok()?;
+    if write {
+        entries.remove(blob)
+    } else {
+        entries.get(blob).cloned()
+    }
+}
+
+fn cache_index(key: Box<[u8]>, entry: CachedIndex) {
+    if let Ok(mut entries) = index_cache().lock() {
+        entries.insert(key, entry);
+    }
+}
+
+pub(super) fn read_index_page(blob: &[u8]) -> Result<(PageBounds, Arc<SessionIndexPage>)> {
+    let cacheable = cacheable_index(blob);
+    if cacheable && let Some(CachedIndex::Page(bounds, page)) = cached_index(blob, false) {
+        return Ok((bounds, page));
+    }
+    let (bounds, page) = decode_index_page(blob)?;
+    let page = Arc::new(page);
+    if cacheable {
+        cache_index(blob.into(), CachedIndex::Page(bounds, Arc::clone(&page)));
+    }
+    Ok((bounds, page))
 }
 
 fn release_if_idle<T>(cache: &FrameCache<T>, empty: impl FnOnce() -> T) {
@@ -1031,18 +1067,9 @@ fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedInd
         IndexAccess::Write => (true, None),
         IndexAccess::Scan(scan) => (false, Some(scan)),
     };
-    let cache = (scan.is_none() && cacheable_index(blob)).then(index_cache);
-    if let Some(cache) = cache
-        && let Ok(mut guard) = cache.lock()
-    {
-        let hit = if write {
-            guard.remove(blob)
-        } else {
-            guard.get(blob).cloned()
-        };
-        if let Some(hit) = hit {
-            return Ok(hit);
-        }
+    let cacheable = scan.is_none() && cacheable_index(blob);
+    if cacheable && let Some(CachedIndex::Hot(hit)) = cached_index(blob, write) {
+        return Ok(hit);
     }
     let (frame, raw_len) = index_frame(blob)?;
     let mut fresh = Vec::new();
@@ -1074,11 +1101,8 @@ fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedInd
         control_seq,
         index: Arc::new(index),
     };
-    if !write && let Some(cache) = cache {
-        let key = blob.into();
-        if let Ok(mut guard) = cache.lock() {
-            guard.insert(key, index.clone());
-        }
+    if !write && cacheable {
+        cache_index(blob.into(), CachedIndex::Hot(index.clone()));
     }
     Ok(index)
 }
@@ -1504,10 +1528,8 @@ impl LogRollbackJournal<'_> {
             self.writer.as_mut().and_then(|state| state.intent.take())
         };
         let outcome = publish().map_err(sql_error)?;
-        if let Some((key, index)) = self.pending_index.take()
-            && let Ok(mut cache) = index_cache().lock()
-        {
-            cache.insert(key, index);
+        if let Some((key, index)) = self.pending_index.take() {
+            cache_index(key, CachedIndex::Hot(index));
         }
         if let Some(state) = &mut self.writer {
             state.active = self.active.take();

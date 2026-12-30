@@ -382,10 +382,15 @@ and compressed length and compares both ends with the row's current
 watermarks before exposing either one. Append conflicts still precede decoding.
 A writer uses those admitted ends until it advances the streams in its transaction.
 These checks neither open historical pages nor parse unselected bodies.
-The process cache holds up to 16 entries keyed by at most 64 KiB each.
-It never keys by Session identity alone. An append or seal takes an exact
-hit out of the cache. A reader still holding the same index keeps its
-immutable snapshot through copy-on-write. On a successful SQLite commit,
+The process cache shares up to 16 slots between hot indexes and immutable
+historical pages. Each key covers the exact compressed bytes including any
+page bounds, at most 64 KiB. Only the matching kind can supply a hit.
+Historical lookups still read the current SQLite row in their snapshot.
+A point lookup compares its bounds with the current directory even on
+a hit. Full merges decode directly into owned pages for replay.
+An append or seal takes an exact hot hit out of the cache. A reader
+still holding the same index keeps its immutable snapshot through
+copy-on-write. On a successful SQLite commit,
 the writer can return the last appended Session's hot index under the
 exact bytes it encoded. Its new stream ends come from appending the
 records. Rollback discards this candidate. A merge takes ownership only
@@ -1285,8 +1290,8 @@ are the contiguous suffix ending at the last selected terminal. Its first
 acceptance must own the earliest selected terminal. Only an earlier Turn
 that overlaps this interval can contribute stray Facts, so only overlapping
 histories need a Fact membership scan. Turn lookups borrow hot entries and
-move historical entries out of decoded pages. A spilled Turn must have both
-terminal positions at or before the corresponding spill boundaries. After
+only copy the selected historical entry from a shared page. A spilled Turn
+must have both terminal positions at or before the corresponding spill boundaries. After
 validation, a Last selection with enough completed Turns accepted beyond the
 Fact boundary can use the hot index alone. The overlap check still compares
 global Turn ordinals. Earlier cuts, shorter suffixes and All selections use
