@@ -137,6 +137,9 @@ before opening its text preview. Both providers use the same tool arguments,
 completion text and reported token counts for each paired visual turn. Both
 report an explicit zero for cached input on these scripted turns. Missing
 tools, repeated calls or absent task and file projections fail the capture.
+`command-execution-block` opens the shell result inside its Program group
+when present. Both output markers must appear in the terminal output itself
+before capture. The command text also contains them.
 `todo-and-plan` submits a single checklist with three distinct states,
 enters plan mode with `/plan` and expands the saved checklist. Every view
 must restore the same three tasks and an active plan mode control without

@@ -449,32 +449,21 @@ export async function startConversation(options) {
         if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
         if (surface === 'conversation' || surface === 'todo-and-plan') return;
         if (isShellCommand) {
+          const expand = async selector => {
+            const toggle = page.locator(selector).first();
+            if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+          };
+          await expand(native ? '[data-action="toggle-turn-fold"]' : '[data-turn-process]');
+          await expand('button[data-process-activity]');
+          const program = native ? '[data-action="toggle-subcalls"]' : '[data-program-call] [data-disclosure-row]';
+          if (await page.locator(program).count()) await expand(program);
           if (native) {
-            const turnFold = page.locator('[data-action="toggle-turn-fold"]').first();
-            await turnFold.waitFor();
-            if (await turnFold.getAttribute('aria-expanded') === 'false') await turnFold.click();
-            const process = page.locator('button[data-process-activity]').first();
-            if (await process.getAttribute('aria-expanded') === 'false') await process.click();
-            const details = page.locator('details.rsi-tool-result').first();
-            if (await details.count()) {
-              if (!await details.evaluate(el => el.open)) await details.locator('summary').first().click();
-            } else {
-              const row = page.getByRole('button', {name:/check-1/}).first();
-              if (await row.getAttribute('aria-expanded') === 'false') await row.click();
-            }
-            await page.locator('[data-terminal], .rsi-tool-output').filter({hasText:'check-1'}).first().waitFor();
+            const details = page.locator(`details.rsi-tool-result[data-tool-name="${shellToolName}"]`);
+            if (!await details.evaluate(el => el.open)) await details.locator('summary').click();
           } else {
-            const turnFold = page.locator('[data-turn-process]').first();
-            await turnFold.waitFor();
-            if (await turnFold.getAttribute('aria-expanded') === 'false') await turnFold.click();
-            const next = page.locator('[data-variant="bash"] [data-disclosure-row]:visible, button[data-process-activity][aria-expanded="false"]:visible').first();
-            await next.waitFor();
-            if (await next.getAttribute('data-process-activity') !== null) await next.click();
-            const row = page.locator('[data-variant="bash"] [data-disclosure-row]:visible').first();
-            await row.waitFor();
-            if (await row.getAttribute('aria-expanded') === 'false') await row.click();
-            await page.locator('[data-terminal]').filter({hasText:'check-1'}).first().waitFor();
+            await expand('[data-variant="bash"] [data-disclosure-row]');
           }
+          await page.locator('[data-terminal-output]').filter({hasText:/check-1\s*check-2/}).waitFor();
           return;
         }
         if (isBackgroundJob) {
