@@ -267,6 +267,12 @@ export async function openSidebarSettings(page) {
   await direct.click();
 }
 
+// CSS changes width before the workbench receives the resize event.
+export async function resizeWorkbench(page, viewport) {
+  await page.setViewportSize(viewport);
+  await page.locator('.rsi-pane-left.is-drawer').waitFor({state:viewport.width < 768 ? 'attached' : 'detached'});
+}
+
 export async function waitForWorkbench(page) {
   const path = new URL(page.url()).pathname;
   if (path !== '/' && !path.startsWith('/document/')) {

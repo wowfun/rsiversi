@@ -199,9 +199,11 @@ itself negotiates the service connection.
   Reload the newer value before saving the timeout against it.
   Verify keyboard focus after refusal, reload, save and field reset. A
   delayed save must respect focus moved to Back to plugins.
-  Test the edges and centers of field, Help, Reset and selector touch
-  targets in both languages. Tap the adjoining edges of a help button and
-  its numeric input separately. Tap the edge of a retrieval provider
+  After resizing, wait for the workbench to switch between a navigation
+  pane and a drawer before checking hit targets. Test the edges and centers
+  of field, Help, Reset and selector touch targets in both languages.
+  Tap the adjoining edges of a help button and its numeric input
+  separately. Tap the edge of a retrieval provider
   selector to open its native picker. Escape closes just the picker and
   leaves focus on the selector.
   The MCP shortcut and Connectors must share the same server editor.
@@ -217,8 +219,9 @@ itself negotiates the service connection.
   Open a collapsed official connector from search, clear the query and collapse
   the list. The same connector must remain current and regain focus on Back.
   Opening a custom server from its overview must mark its rail row current.
-  The Host status disclosure must be visible and leave the bottom row
-  tappable. Tab and filter submission follow the visible list order.
+  The Host status disclosure must be visible, tappable across the full phone
+  row and leave the bottom plugin row tappable. Tab and filter submission
+  follow the visible list order.
   Verify a readable summary on keyboard focus and focus restoration when
   the selected entry is filtered out.
   Check enable switches without hover and in forced colors. On desktop

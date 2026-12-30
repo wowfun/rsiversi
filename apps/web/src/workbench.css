@@ -131,6 +131,7 @@
   --rsi-text-tertiary: light-dark(#64686f, #b1b6bc);
   --rsi-text-hint: light-dark(#64686f, #adb2b8);
   --rsi-text-caption: light-dark(#adb2b8, #81858c);
+  --rsi-icon-muted: light-dark(#81858c, #adb2b8);
   --rsi-bg-skeleton: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.08));
   --rsi-button-primary-hover: light-dark(#43454a, #ebeef2);
   --rsi-hover-bg: light-dark(rgb(38 49 72 / 6%), rgb(255 255 255 / 8%));
@@ -841,7 +842,7 @@ pre,
 .rsi-panel-list > button:is(:focus-visible, [aria-current="page"], [aria-expanded="true"]),
 .rsi-panel-row:has(> button:is(:focus-visible, [aria-current="page"])) { background-color: var(--rsi-hover-bg); }
 .rsi-panel-row > button:focus-visible { outline-offset: -2px; }
-.rsi-panel-row [data-panel-pin] .rsi-icon { width: 14px; height: 14px; color: light-dark(#81858c, #adb2b8); }
+.rsi-panel-row [data-panel-pin] .rsi-icon { width: 14px; height: 14px; color: var(--rsi-icon-muted); }
 .rsi-panel-row [data-panel-pin]:focus-visible .rsi-icon { color: var(--rsi-text); }
 @media (hover: hover) {
   .rsi-panel-list > button:hover, .rsi-panel-row:hover { background-color: var(--rsi-hover-bg); }
@@ -1261,7 +1262,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   height: 28px;
   justify-content: center;
   padding: 0;
-  color: light-dark(#81858c, #adb2b8);
+  color: var(--rsi-icon-muted);
   &:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--rsi-text); }
   & .rsi-icon { width: 14px; height: 14px; }
 }
@@ -12988,7 +12989,7 @@ button.rsi-history-notice { cursor: pointer; }
   grid-column: 3;
   width: 16px;
   height: 16px;
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-icon-muted);
 }
 .rsi-mine-more-btn {
   display: inline-flex;
@@ -12996,7 +12997,6 @@ button.rsi-history-notice { cursor: pointer; }
   gap: 4px;
   width: 100%;
   height: 28px;
-  margin-top: 2px;
   padding: 0 6px;
   border: 0;
   border-radius: var(--rsi-radius-sm);
@@ -13133,6 +13133,7 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-mine-resizer { display: none; }
   .rsi-mine-rail { border-inline-end: 0; }
   .rsi-mine-entry-chevron { display: block; }
+  .rsi-plugin-status summary { width: 100%; justify-content: space-between; }
   #rsi-plugins-installed[data-mobile-detail="true"] .rsi-mine-rail { display: none; }
   #rsi-plugins-installed:not([data-mobile-detail="true"]) .rsi-mine-detail-inner { display: none; }
   #rsi-plugins-installed:not([data-mobile-detail="true"]) {
@@ -13165,10 +13166,7 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-mine-search input { font-size: 16px; }
   .rsi-plugins > [data-plugin-panel] > header button,
   .rsi-mine-entry-btn,
-  .rsi-mine-more-btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
+  .rsi-mine-more-btn { min-width: 44px; }
   .rsi-plugins > [data-plugin-panel] > header [data-slot="shell.leading"] button {
     margin-inline-start: -10px;
     margin-block: -6px;

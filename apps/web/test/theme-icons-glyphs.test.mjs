@@ -205,6 +205,14 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
     assert.equal(svg.children.some(c => c.tagName === "use"), false);
   }
 
+  for (const name of ["chevron-down", "chevron-right"]) {
+    const arrow = icon(doc, name);
+    assert.equal(arrow.getAttribute("stroke-width"), "1");
+    assert.equal(icon(doc, name, "medium").getAttribute("stroke-width"), "1.3");
+    assert.equal(arrow.children[0].getAttribute("stroke-linecap"), "butt");
+    assert.equal(arrow.children[0].getAttribute("vector-effect"), "non-scaling-stroke");
+  }
+
   // Per-render gradient ID substitution keeps two copies of a gradient artwork unique.
   const firstArt = icon(doc, pluginArtwork.subagent);
   const secondArt = icon(doc, pluginArtwork.subagent);

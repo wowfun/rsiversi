@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { checkSettingsSwitch, connectWithLocalLaunch, connectWithDeviceReceipt, openSidebarSettings, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
+import { checkSettingsSwitch, connectWithLocalLaunch, connectWithDeviceReceipt, openSidebarSettings, resizeWorkbench, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report, {recursive:true});
@@ -104,7 +104,7 @@ async function exercise(locale, owner) {
   async function fieldTargets() {
     const viewport = page.viewportSize();
     for (const width of [320,390,768]) {
-      await page.setViewportSize({width,height:844});
+      await resizeWorkbench(page, {width,height:844});
       const targets = detail.locator('.rsi-plugin-form :is(input[type=number],select,.rsi-plugin-help-btn,.rsi-field-reset,[data-section="subagent-models"] input,.rsi-subagent-group-head button):visible');
       await targets.first().waitFor();
       const failures = await targets.evaluateAll(nodes => nodes.filter(el => {
@@ -116,7 +116,7 @@ async function exercise(locale, owner) {
       }).map(el => el.name || el.dataset.action || el.className));
       assert.deepEqual(failures,[], 'Independent field targets at ' + width);
     }
-    await page.setViewportSize(viewport);
+    await resizeWorkbench(page, viewport);
   }
   if (owner) {
     await page.locator('[data-action=open-plugins]').click();
@@ -225,10 +225,10 @@ async function exercise(locale, owner) {
       assert.equal(depth.y,live.y,'align both limits when only one has Reset');
     }
     await help.click();
-    await page.setViewportSize(phone);
+    await resizeWorkbench(page, phone);
     await checkBackFocus();
     await capture('subagent-phone');
-    await page.setViewportSize({width:320,height:684});
+    await resizeWorkbench(page, {width:320,height:684});
     await clear.scrollIntoViewIfNeeded();
     await capture('subagent-compact');
     await fieldTargets();
@@ -307,7 +307,14 @@ async function exercise(locale, owner) {
   assert(await experimental.locator('[data-settings-page=timeline]').isHidden());
   assert.match(await experimentalMore.innerText(),/10/);
   const search = shortcuts.getByRole('searchbox');
-  await page.setViewportSize(phone);
+  await resizeWorkbench(page, phone);
+  phase = locale + ' Host status touch area';
+  const statusToggle = page.locator('.rsi-plugin-status summary');
+  await statusToggle.scrollIntoViewIfNeeded();
+  await checkActionTarget(statusToggle);
+  assert(await statusToggle.evaluate(el => el.clientWidth === el.parentElement.clientWidth),
+    'Host plugin status should open from either edge of the row');
+  await shortcuts.locator('[data-settings-page=subagent]').scrollIntoViewIfNeeded();
   phase = locale + ' Add plugin menu navigation';
   const addOptions = page.locator('[data-action=add-plugin-options]');
   const addMenu = page.locator('.rsi-plugins-add-menu');
@@ -320,10 +327,10 @@ async function exercise(locale, owner) {
   await page.keyboard.press('Escape');
   await addMenu.waitFor({state:'hidden'});
   assert(await shortcuts.isVisible() && await focused(addOptions));
-  await page.setViewportSize(desktop);
+  await resizeWorkbench(page, desktop);
   await addOptions.press('ArrowDown');
   assert(await focused(choices.first()));
-  await page.setViewportSize({width:320,height:160});
+  await resizeWorkbench(page, {width:320,height:160});
   assert(await choices.first().evaluate(el => {
     const r = el.getBoundingClientRect();
     return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
@@ -332,7 +339,7 @@ async function exercise(locale, owner) {
   assert(await focused(choices.last()));
   await page.keyboard.press('Escape');
   await addMenu.waitFor({state:'hidden'});
-  await page.setViewportSize(phone);
+  await resizeWorkbench(page, phone);
   phase = locale + ' clear a plugin search by touch or keyboard';
   const clearSearch = shortcuts.getByRole('button', {name:locale==='en'?'Clear search':'清除搜索',exact:true});
   assert(await clearSearch.isHidden());
@@ -392,7 +399,7 @@ async function exercise(locale, owner) {
     await back();
   }
   await search.press('Escape');
-  await page.setViewportSize(desktop);
+  await resizeWorkbench(page, desktop);
   await experimentalMore.press('Enter');
   assert.equal(await experimentalMore.getAttribute('aria-expanded'),'true');
   await shortcuts.locator('[data-aux-row="custom-indexes"]').click();
@@ -408,7 +415,7 @@ async function exercise(locale, owner) {
   await generate.waitFor();
   const effort = input('reasoning_effort');
   await effort.locator('option[value=low]').waitFor({state:'attached'});
-  await page.setViewportSize({width:768,height:844});
+  await resizeWorkbench(page, {width:768,height:844});
   assert.equal(await effort.locator('option:checked').textContent(),zh ? '默认 · low':'Default · low');
   assert(await effort.evaluate(select => {
     const style = getComputedStyle(select);
@@ -417,7 +424,7 @@ async function exercise(locale, owner) {
     const available = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     return context.measureText(select.selectedOptions[0].textContent).width <= available;
   }), 'The inherited effort must remain readable next to the Installed list');
-  await page.setViewportSize(desktop);
+  await resizeWorkbench(page, desktop);
   assert.equal(await generate.isChecked(),titles.value.generate_titles);
   await checkSettingsSwitch(generate);
   await generate.setChecked(!titles.value.generate_titles);
@@ -439,9 +446,9 @@ async function exercise(locale, owner) {
     assert.equal(value.generate_titles,!titles.value.generate_titles);
     if (key==='auto-review') {
       await checkArtwork('auto-review');
-      await page.setViewportSize(phone);
+      await resizeWorkbench(page, phone);
       await capture('auto-review-phone');
-      await page.setViewportSize(desktop);
+      await resizeWorkbench(page, desktop);
     }
     await input('model').selectOption(inherit);
     await saved();
@@ -490,11 +497,11 @@ async function exercise(locale, owner) {
   await input('timeout_ms').fill('3271');
   const listSize = page.getByRole('separator', {name:zh ? '调整插件列表宽度':'Resize plugin list'});
   await listSize.press('End');
-  await page.setViewportSize(phone);
+  await resizeWorkbench(page, phone);
   assert(await listSize.isHidden());
   await checkActionTarget(detail.locator('button[type=submit]'));
   assert.equal(await input('timeout_ms').inputValue(),'3271');
-  await page.setViewportSize(desktop);
+  await resizeWorkbench(page, desktop);
   assert.equal(await listSize.getAttribute('aria-valuenow'),'320');
   assert.equal(await input('timeout_ms').inputValue(),'3271');
   await listSize.press('Home');
@@ -584,7 +591,7 @@ async function exercise(locale, owner) {
   await page.keyboard.press('Escape');
   // Synthetic key delivery can leave the browser-owned picker open in Firefox.
   assert(await focused(provider), 'Picker Escape leaves focus in the settings page');
-  await page.setViewportSize({width:960,height:780});
+  await resizeWorkbench(page, {width:960,height:780});
   await page.mouse.move(0,0);
   assert(await detail.evaluate(section => {
     const back = section.querySelector('.rsi-plugin-back');
@@ -592,7 +599,7 @@ async function exercise(locale, owner) {
     const rect = back.getBoundingClientRect();
     return back.checkVisibility({opacityProperty:true}) && rect.height >= 44 && rect.bottom <= hero.getBoundingClientRect().top;
   }), 'Back must be visible and clear of plugin artwork on tablets');
-  await page.setViewportSize(phone);
+  await resizeWorkbench(page, phone);
   const status = async (provider = 'exa') => {
     const response = await api('retrieval-credential','status','read',{provider});
     assert.equal(response.status,200);
@@ -639,7 +646,7 @@ async function exercise(locale, owner) {
   await input('web_search').selectOption(searchId);
   await save();
   assert.deepEqual((await read('rsi.retrieval')).value,{web_fetch:fetchId,web_search:searchId});
-  await page.setViewportSize({width:390,height:510});
+  await resizeWorkbench(page, {width:390,height:510});
   await detail.evaluate(section => {
     const pane = section.closest('.rsi-mine-detail-pane');
     pane.scrollTop = pane.scrollHeight;
@@ -649,7 +656,7 @@ async function exercise(locale, owner) {
     const back = section.querySelector('.rsi-plugin-back').getBoundingClientRect();
     return pane.scrollTop > 0 && Math.abs(back.top - pane.getBoundingClientRect().top) < 1;
   }), 'Back stays reachable while scrolling a compact settings page');
-  await page.setViewportSize(phone);
+  await resizeWorkbench(page, phone);
   for (const key of [disclosure,deepseek]) {
     await key.scrollIntoViewIfNeeded();
     assert(await key.evaluate(control => {
@@ -735,7 +742,7 @@ async function exercise(locale, owner) {
   const inventory = page.locator('.rsi-plugin-status');
   assert(await inventory.evaluate(el => el.checkVisibility({opacityProperty:true})));
   const servers = await openConnectors(page);
-  await page.setViewportSize(desktop);
+  await resizeWorkbench(page, desktop);
   phase = locale + ' paired HTTP editor';
   const add = servers.locator('[data-action=add-mcp-server]');
   await add.waitFor();
@@ -821,7 +828,7 @@ async function exercise(locale, owner) {
   assert.equal(await input('id').inputValue(),'unsaved');
   await row.getByRole('button').tap();
   assert(await input('enabled').isChecked());
-  await page.setViewportSize(phone);
+  await resizeWorkbench(page, phone);
   await capture('mcp-phone');
   await button(zh ? '移除':'Remove').click();
   await button(zh ? '移除服务器':'Remove server').click();
@@ -846,7 +853,7 @@ async function exercise(locale, owner) {
   await quickAdd.tap();
   await input('id').waitFor();
   assert.equal(await input('id').inputValue(),'');
-  await page.setViewportSize(desktop);
+  await resizeWorkbench(page, desktop);
   await servers.locator('.rsi-plugin-back').click();
   phase = locale + ' folding the current official connector';
   const linear = shortcuts.locator('[data-aux-row=connector-linear]');

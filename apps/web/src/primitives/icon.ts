@@ -34,11 +34,10 @@ export interface Illustration extends IconDef {
 
 export const TERMINAL_ARTWORK: IconDef = {
   viewBox: "0 0 36 36",
-  strokeWidthRegular: 3.5,
-  strokeWidthMedium: 3.5,
+  fillOnly: true,
   nodes: [
-    ["path", "M10 11L16.606 17.606C16.6841 17.6841 16.6841 17.8107 16.606 17.8888L10 24.4948", {stroke:"#679EFE"}],
-    ["path", "M20.1211 24.4946H26.8685", {stroke:"#679EFE"}],
+    ["path", "M10 11L16.606 17.606C16.6841 17.6841 16.6841 17.8107 16.606 17.8888L10 24.4948M20.1211 24.4946H26.8685",
+      {fill:"none", stroke:"#679EFE", "stroke-width":"3.5"}],
   ],
 };
 let gradientUid = 0;
@@ -199,17 +198,17 @@ const ICONS = {
   },
   "chevron-down": {
     viewBox: "1 1 14 14",
-    strokeWidthRegular: 1.25,
-    strokeWidthMedium: 1.5,
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.3,
     nonScaling: true,
-    nodes: [["path", "M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6"]],
+    nodes: [["path", "M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6", {"stroke-linecap": "butt"}]],
   },
   "chevron-right": {
     viewBox: "1 1 14 14",
-    strokeWidthRegular: 1.25,
-    strokeWidthMedium: 1.5,
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.3,
     nonScaling: true,
-    nodes: [["path", "M6 12L9.29289 8.70711C9.68342 8.31658 9.68342 7.68342 9.29289 7.29289L6 4"]],
+    nodes: [["path", "M6 12L9.29289 8.70711C9.68342 8.31658 9.68342 7.68342 9.29289 7.29289L6 4", {"stroke-linecap": "butt"}]],
   },
   trash: {
     viewBox: "0 0 16 16",

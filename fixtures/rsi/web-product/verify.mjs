@@ -15,6 +15,7 @@ import { openSidebarSettings,
   verifySignOut,
   launchBrowserOptions,
   registerWorkspace,
+  resizeWorkbench,
   revealTool,
   selectBlankWorkspace,
   waitForWorkbench,
@@ -91,12 +92,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await selectBlankWorkspace(page, ws.id);
 
     const wide = page.viewportSize();
-    const resize = async layout => {
-      const narrow = layout === 'narrow';
-      await page.setViewportSize(narrow ? {width:390, height:844} : wide);
-      await page.locator('.rsi-pane-left.is-drawer').waitFor({state:narrow ? 'attached' : 'detached'});
-    };
-    await resize('narrow');
+    const narrow = {width:390, height:844};
+    await resizeWorkbench(page, narrow);
     await emulateTheme(page, 'dark');
     await page.locator('button[data-action="toggle-navigation"][aria-expanded=false]:visible').click();
     await page.locator('.rsi-pane-left:not([inert])').waitFor({ state: 'visible' });
@@ -106,7 +103,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator('.rsi-pane-left button[data-action="toggle-navigation"]').click();
     await page.locator('.rsi-pane-left[inert]').waitFor({ state:'attached' });
 
-    await resize('wide');
+    await resizeWorkbench(page, wide);
     await emulateTheme(page, 'light');
     const wideOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert(wideOverflow <= 1, `${name} wide-light horizontal overflow: ${wideOverflow}`);
@@ -132,13 +129,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const initial = await access.getAttribute('data-permission');
     assert(await access.isDisabled(), 'a registered device cannot change owner permissions');
     assert.equal(await access.getAttribute('aria-haspopup'), null);
-    await resize('narrow');
+    await resizeWorkbench(page, narrow);
     const label = access.locator('span');
     assert(await label.isVisible());
     assert(await label.evaluate(el => el.scrollWidth <= el.clientWidth));
     assert.equal(await access.locator('[data-icon="chevron-down"]:visible').count(), 0);
     await page.screenshot({path:join(serviceReport, 'paired-sandbox.png')});
-    await resize('wide');
+    await resizeWorkbench(page, wide);
     assert.equal(await access.getAttribute('data-permission'),initial);
     assert.equal(await page.locator('.rsi-permission-menu').isVisible(),false);
 
@@ -170,7 +167,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const ids = await chips.evaluateAll(nodes => nodes.map(el => el.dataset.fileId));
     assert.equal(ids[0], ids[2]);
     assert.notEqual(ids[0], ids[1]);
-    await resize('narrow');
+    await resizeWorkbench(page, narrow);
     assert(await chips.evaluateAll(items => {
       const width = items[0].parentElement.clientWidth;
       const span = items.at(-1).getBoundingClientRect().right - items[0].getBoundingClientRect().left;
@@ -197,7 +194,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.keyboard.press('Tab');
     assert(await chips.last().locator('.rsi-chip-remove').evaluate(el => el === document.activeElement));
     await page.screenshot({path:join(serviceReport, 'attachments-narrow.png')});
-    await resize('wide');
+    await resizeWorkbench(page, wide);
     const sentImages = page.locator('.rsi-sent-image-thumb img');
     const verifyImages = async () => {
       const displayed = await sentImages.evaluateAll(async list => {

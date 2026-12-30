@@ -65,7 +65,8 @@ export function mountPluginSettings(
   const actions = element("div");
   heading.append(title);
   heading.append(actions);
-  const description = element("p", t("pluginSettings." + page + ".hint"), "rsi-muted-note rsi-plugin-hero-desc");
+  const copy = page in settings ? ".summary" : ".hint";
+  const description = element("p", t("pluginSettings." + page + copy), "rsi-muted-note rsi-plugin-hero-desc");
   hero.append(iconBox, heading, description);
   const preview = element("div");
   panel.replaceChildren(hero, preview, body);

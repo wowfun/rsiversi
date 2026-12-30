@@ -69,8 +69,9 @@ Use #64686f or #b1b6bc for tertiary text on ordinary and selected surfaces.
 Keep the paler caption color for decorative marks.
 The Workspace heading and the View options group labels use the hint color.
 Keep at least 4.5 to 1 contrast against the sidebar in both built-in themes. Workbench modules
-ship their icons inline as regular and medium SVGs. The document bundle
-contains no separate icon sprite. File rows and cards render the 48
+ship their icons inline as regular and medium SVGs. Directional chevrons
+keep flat ends and 1px regular or 1.3px medium strokes at every size.
+The document bundle contains no separate icon sprite. File rows and cards render the 48
 embedded `CodeFileType` glyphs plus 11 traditional
 `FileTypeIcon` categories, and external Markdown links identify 34 well-known
 hosts with `SiteGlyph` marks using longest-suffix host matching.
@@ -4070,9 +4071,9 @@ fetching Host data. The padded search label focuses the field. A nonempty
 query puts Clear search next in the tab order. Clearing restores the
 groups and returns focus to the input. On touch devices the label and
 Add MCP server each provide at least 44 × 44 CSS pixels of hit area.
-On phones the chevron belongs to the row button,
-so tapping the arrow opens the same detail as tapping the label. Keep the
-server switch a separate target. A rail button identifies the current detail
+On phones, use the regular single-pixel chevron inside the row button,
+so tapping the arrow opens the same detail as tapping the label.
+The server switch stays a separate target. A rail button identifies the current detail
 with `aria-current="page"`, including a custom server opened from the server
 overview. Only tabs use `aria-selected`. The collapsed Connectors list keeps
 six official services visible, including the selected one. Custom server
@@ -4088,6 +4089,8 @@ including Host profile opened from Enhancements. Back reveals its origin
 when needed to restore focus. While filtering, collapsed entries in an enabled group
 participate and disabled groups contribute no matches. Tab follows the displayed
 order. A keyboard-focused settings entry shows its summary below the name.
+Reuse this description on ordinary configuration pages. Where a task
+may share data or incur charges, explain that in the detail.
 Back restores focus to the originating row, or to search if the row was
 filtered out. Escape clears a nonempty filter and Enter opens the first visible matching
 entry outside text composition. With no item selected, the right detail pane
@@ -4112,8 +4115,10 @@ Back stays at the top of the pane. Reselecting the current row focuses the detai
 heading without discarding edits. Host plugin status
 is an on-demand disclosure, visible without hover when no detail is selected.
 Below 768px the list and disclosure scroll together under the search field.
-The disclosure follows the last group without covering its actions. Opening
-Plugins or a settings page does not query the Host inventory. Closing Plugins cancels any
+The disclosure follows the last group without covering its actions.
+On phones its summary fills the row and gives touch users at least 44px
+of height. Opening Plugins or a settings page does not query the Host
+inventory. Closing Plugins cancels any
 in-flight inventory read and releases all tabs, shortcuts, disclosures, and
 retired callbacks.
 A configurable Host instance opens its own page with the observed status,
