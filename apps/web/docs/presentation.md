@@ -1343,7 +1343,11 @@ Trajectory can filter the loaded records by message text, reasoning, tool name
 or textual tool output. Filtering is local to the open view. The list receives
 only matches in their original order, including new live records and earlier
 pages. Filtering out an open tool releases its mounted output. Clearing the
-query restores the rows and their disclosure state. The Calls action
+query restores the rows and their disclosure state. Show the no-match
+status below the toolbar in place of the timeline. Keep the search field
+in position when results disappear or return. When a keyboard shortens
+the viewport, keep the focused field and its status visible.
+The Calls action
 expands or collapses Tool results, including results outside the visible
 window. Its plus or minus glyph and tooltip describe the next action.
 Individual overrides survive filtering, scrolling and a switch to Chat

@@ -6324,7 +6324,9 @@ export function mountWorkbenchApp(
       if (current === previous) syncColumns();
       const focused = doc.activeElement;
       if (focused === doc.body && current.rightTab !== previous.rightTab) selectedTab()?.focus();
-      else if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
+      else if (focused && (focused === trajectory?.filter || leftAside.contains(focused))) {
+        focused.scrollIntoView({block:"nearest"});
+      }
     };
     const resetKeys = () => {
       firstEscape = undefined;

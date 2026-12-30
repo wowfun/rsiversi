@@ -3956,6 +3956,11 @@ small.rsi-turn-trigger-head { cursor: default; }
   color: var(--rsi-text-muted);
   font-size: 12px;
 }
+.rsi-trajectory-filter > [role="status"] {
+  display: block;
+  padding-inline: 12px;
+  line-height: 24px;
+}
 .rsi-trajectory-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -4337,7 +4342,14 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-record-resize { height: 44px; }
 }
 @media (height < 440px) {
-  .rsi-trajectory-filter { max-height: 28dvh; overflow-y: auto; }
+  .rsi-trajectory-filter {
+    flex-shrink: 0;
+    max-height: 28dvh;
+    overflow-y: auto;
+    scroll-padding-block: 4px;
+  }
+  /* Leave room for the no-match line when the keyboard opens. */
+  .rsi-trajectory-toolbar input { scroll-margin-block-end: 28px; }
 }
 
 .rsi-empty-state h2 {

@@ -26098,6 +26098,25 @@ async function checkTouchTranscript(context, origin, locale) {
       await search.tap();
       assert(await search.evaluate(el => el === document.activeElement));
       await search.fill('run_code');
+      await page.setViewportSize({width, height:320});
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      const before = await search.boundingBox();
+      await page.keyboard.press('x');
+      const empty = page.getByText(locale === "en" ? "No matching records" : "没有匹配的记录", {exact:true});
+      await empty.waitFor();
+      const visible = el => {
+        const box = el.getBoundingClientRect();
+        const frame = el.closest(".rsi-trajectory-filter").getBoundingClientRect();
+        return box.top >= frame.top - 1 && box.bottom <= frame.bottom + 1;
+      };
+      assert(await search.evaluate(visible) && await empty.evaluate(visible),
+        "the short toolbar shows the focused search and its no-match status");
+      const after = await search.boundingBox();
+      assert(Math.abs(after.x - before.x) <= 1 && Math.abs(after.y - before.y) <= 1,
+        "a changing result count must not move the focused search");
+      await page.keyboard.press('Backspace');
+      assert(await search.evaluate(visible) && await search.evaluate(el => el === document.activeElement));
+      await page.setViewportSize({width, height:700});
       await details.tap();
       const code = page.locator('.rsi-record-program');
       await code.waitFor();
