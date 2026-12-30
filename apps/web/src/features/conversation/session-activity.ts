@@ -1,15 +1,17 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
-import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, panelHeading } from "./panel-activity.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, panelHeading, placePanelRow } from "./panel-activity.ts";
 
 import type { AgentLocation, Subagent, SubagentCatalog } from "../../models/session-observations.ts";
 
 type ActivitySlot = `conversation.session.panel.activity.item.${"status" | "actions" | "details" | "content"}`;
 export type ActivitySlots = Readonly<Partial<Record<ActivitySlot, SlotAuthorityHandle>>>;
 
+type ActivityChange = "roster" | "labels" | "fold";
+
 interface ActivityLevel {
-  update(): void;
+  update(change?: ActivityChange): void;
   dispose(): void;
 }
 
@@ -79,7 +81,7 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
     branch?.host.remove();
     branch = undefined;
   };
-  const syncBranch = () => {
+  const syncBranch = (change: ActivityChange = "roster") => {
     if (!childCount || !disclosure.open) {
       releaseBranch();
       return;
@@ -89,7 +91,7 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
       disclosure.append(host);
       branch = { host, level: mountLevel(host, item.sessionId) };
     }
-    branch.level.update();
+    branch.level.update(change);
   };
   const toggle = () => {
     releaseDetails?.();
@@ -127,27 +129,33 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
   disclosure.addEventListener("toggle", toggle);
   return {
     element,
-    update(next: Subagent, children: number) {
-      const previousStatus = item.status;
+    update(next: Subagent, children: number, change: ActivityChange) {
+      const statusChanged = item.status !== next.status;
+      const updateName = change === "labels" || item.taskName !== next.taskName;
+      const name = next.taskName || next.sessionId;
       item = next;
-      childCount = children;
-      open.textContent = next.taskName || next.sessionId;
-      if (beside) {
-        beside.title = t("childChat.openBeside");
-        beside.setAttribute("aria-label", t("sessionPanel.inspectSubagent", { name: open.textContent }));
+      if (updateName) {
+        open.textContent = name;
+        open.title = t("sessionPanel.openSubagent", {name});
+        if (beside) {
+          beside.title = t("childChat.openBeside");
+          beside.setAttribute("aria-label", t("sessionPanel.inspectSubagent", {name}));
+        }
       }
-      open.title = t("sessionPanel.openSubagent", { name: open.textContent });
-      disclosure.dataset.hasChildren = String(children > 0);
-      summary.textContent = children ? t("sessionPanel.branch", {count: children}) : t("sessionPanel.itemDetails");
-      const label = t("sessionPanel.subagentDetails", { name: open.textContent });
-      summary.setAttribute("aria-label", children ? label + " · " + summary.textContent : label);
-      statusLabel.textContent = t("sessionPanel." + next.status);
-      if (previousStatus !== next.status) {
-        fallback.replaceChildren(statusIcon(doc, next.status), statusLabel);
+      if (updateName || children !== childCount) {
+        childCount = children;
+        disclosure.dataset.hasChildren = String(children > 0);
+        summary.textContent = children ? t("sessionPanel.branch", {count: children}) : t("sessionPanel.itemDetails");
+        const label = t("sessionPanel.subagentDetails", {name});
+        summary.setAttribute("aria-label", children ? label + " · " + summary.textContent : label);
+      }
+      if (change === "labels" || statusChanged) statusLabel.textContent = t("sessionPanel." + next.status);
+      if (statusChanged) {
+        fallback.firstChild!.replaceWith(statusIcon(doc, next.status));
         statusSlot?.update({ props: { ...props, status: next.status } });
         actionsSlot?.update({ props: actionProps(next.status) });
       }
-      syncBranch();
+      syncBranch(change);
     },
     dispose() {
       releaseBranch();
@@ -202,7 +210,7 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
       fold = undefined;
       expanded = false;
     }
-    function update(refresh = true) {
+    function update(change: ActivityChange = "roster") {
       const focused = doc.activeElement;
       const hadFocus = focused && (focused === fold || host.contains(focused));
       const branches = catalog?.byParent;
@@ -212,7 +220,7 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
           fold = doc.createElement("button");
           fold.type = "button";
           fold.className = "rsi-btn-ghost rsi-activity-fold";
-          fold.onclick = () => { expanded = !expanded; update(false); };
+          fold.onclick = () => { expanded = !expanded; update("fold"); };
           host.parentNode!.insertBefore(fold, host);
         }
         const label = expanded ? t("sessionPanel.showFewer") : t("sessionPanel.showAll", {count:agents.length});
@@ -226,19 +234,20 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
 
       const previous = rows;
       rows = new Map();
-      let index = 0;
+      let cursor = host.firstChild;
       for (const agent of fold ? activeFirst(agents, branches!, expanded) : agents) {
         const existing = previous.get(agent.sessionId);
         const row = existing ?? subagentRow(doc, registry, slots, agent, select, mountLevel, dismissOverlay, inspect);
         previous.delete(agent.sessionId);
         rows.set(agent.sessionId, row);
-        if (refresh || !existing) row.update(agent, branches!.get(agent.sessionId)?.length ?? 0);
-        const before = host.children[index++];
-        if (before !== row.element) host.insertBefore(row.element, before ?? null);
-        if (fold && !expanded && index === ACTIVE_ROW_LIMIT) break;
+        if (!existing || change !== "fold") {
+          row.update(agent, branches!.get(agent.sessionId)?.length ?? 0, existing ? change : "labels");
+        }
+        cursor = placePanelRow(host, row.element, cursor);
+        if (fold && !expanded && rows.size === ACTIVE_ROW_LIMIT) break;
       }
       for (const row of previous.values()) row.dispose();
-      if (hadFocus && !focused.isConnected) (fold ?? host.querySelector("button"))?.focus({preventScroll:true});
+      if (hadFocus && !focused.isConnected) (fold ?? host.querySelector("button"))?.focus();
     }
     return {
       update,
@@ -260,23 +269,26 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
     fold(next: boolean) {
       if (folded === next) return;
       folded = next;
-      root?.update();
+      root?.update("fold");
     },
     update(sessionId: string, next: SubagentCatalog) {
       if (session !== sessionId) clear();
       const locale = localeStore.getSnapshot();
-      if (next === catalog && locale === previousLocale) return;
+      const labelsChanged = locale !== previousLocale;
+      if (next === catalog && !labelsChanged) return;
+      const total = next.byParent.get(sessionId)!.length;
+      if (!catalog || labelsChanged) subagents.textContent = t("sessionPanel.subagents");
+      const label = String(total);
+      if (count.textContent !== label) count.textContent = label;
       session = sessionId;
       catalog = next;
       previousLocale = locale;
-      subagents.textContent = t("sessionPanel.subagents");
-      count.textContent = String(next.byParent.get(session)!.length);
       if (element.hasAttribute("data-section-collapsed")) return;
       if (!root) {
-        folded = next.byParent.get(session)!.length > PANEL_ROW_LIMIT;
+        folded = total > PANEL_ROW_LIMIT;
         root = mountLevel(list, session);
       }
-      root.update();
+      root.update(labelsChanged ? "labels" : "roster");
     },
   };
 }

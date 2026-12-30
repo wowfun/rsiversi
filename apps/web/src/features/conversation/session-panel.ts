@@ -183,6 +183,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   }
   let activity: ReturnType<typeof createSessionActivity> | undefined;
   const releaseActivity = () => {
+    if (activity?.element.contains(doc.activeElement)) focusOnRemoval();
     activity?.clear();
     activity?.element.remove();
     activity = undefined;

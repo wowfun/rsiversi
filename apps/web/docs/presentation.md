@@ -4678,9 +4678,12 @@ Each list has its own Show all control before the rows. Its chevron
 points down when collapsed and up when expanded. Expanding reveals
 every sibling, preserving the order within each group. It never fetches
 another subtree or changes a different list's expansion. Folding releases
-the omitted rows and their plugin controls. If a refresh removes the focused
-row, focus moves to the fold control. If the focused fold control disappears,
-focus moves to the first remaining row. An active descendant still
+the omitted rows and their plugin controls. A roster refresh leaves unchanged
+labels in place. A moving row keeps its focused control in view. Removing a
+focused row moves focus to the fold control or the first remaining row. That
+first row also receives focus if the focused fold control disappears. If the
+whole section disappears, focus returns to the Session panel toggle.
+An active descendant still
 counts toward the badge when its branch is closed.
 A queued waking message alone shows Waiting. The row's task name opens its
 conversation. A separate end button opens it in the right pane without

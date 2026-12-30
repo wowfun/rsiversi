@@ -1,7 +1,7 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import type { Subagent, SubagentCatalog, TeamSummary, TeamTask } from "../../models/session-observations.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
-import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, createPanelDetails, panelHeading } from "./panel-activity.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, createPanelDetails, panelHeading, placePanelRow } from "./panel-activity.ts";
 import { icon } from "../../primitives/icon.ts";
 
 export function createSharedTasks(
@@ -223,16 +223,7 @@ export function createSharedTasks(
           else row.button.prepend(symbol);
         }
       }
-      // Leave a displaced task for its own move or removal, keeping its successors in place.
-      if (row.element === cursor || row.element === cursor?.nextSibling) {
-        cursor = row.element.nextSibling;
-      } else if (existing && list.moveBefore) {
-        list.moveBefore(row.element, cursor);
-      } else {
-        const focus = existing && row.element.contains(doc.activeElement) ? doc.activeElement as HTMLElement : null;
-        list.insertBefore(row.element, cursor);
-        focus?.focus({preventScroll:true});
-      }
+      cursor = placePanelRow(list, row.element, cursor);
     }
     for (const row of previous.values()) {
       if (row.element.contains(doc.activeElement)) head.querySelector("button")!.focus();

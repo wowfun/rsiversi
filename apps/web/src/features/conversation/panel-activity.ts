@@ -41,6 +41,21 @@ export function panelHeading(section: HTMLElement, id: string, onToggle?: (colla
   return {head, title};
 }
 
+export function placePanelRow(list: HTMLElement, row: HTMLElement, cursor: ChildNode | null) {
+  // Leave a displaced row for its own move or removal, keeping its successors in place.
+  if (row === cursor || row === cursor?.nextSibling) return row.nextSibling;
+  const active = row.parentNode && row.ownerDocument.activeElement;
+  const focus = active && row.contains(active) ? active as HTMLElement : null;
+  if (row.parentNode && list.moveBefore) {
+    list.moveBefore(row, cursor);
+    focus?.scrollIntoView({block:"nearest"});
+  } else {
+    list.insertBefore(row, cursor);
+    focus?.focus();
+  }
+  return cursor;
+}
+
 export const ACTIVE_ROW_LIMIT = 4;
 export const PANEL_ROW_LIMIT = 10;
 

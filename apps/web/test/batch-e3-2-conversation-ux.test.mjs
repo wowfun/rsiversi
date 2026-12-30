@@ -1493,6 +1493,13 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   panel.resize(1590, 700);
   panel.update({...view, details: {...view.details, subagents: {...subagents}}});
   assert.equal(detail.querySelector("li"), grandchild);
+  setLocale("zh-CN");
+  panel.update(view);
+  assert.match(grandchild.textContent, /Check evidence.*等待中/);
+  assert.match(row.querySelector("summary").getAttribute("aria-label"), /Review.*子智能体（1）/);
+  setLocale("en");
+  panel.update(view);
+  assert.match(grandchild.textContent, /Check evidence.*Waiting/);
   detail.open = false;
   detail.dispatchEvent({type: "toggle"});
   assert.equal(detail.querySelector("li"), null);

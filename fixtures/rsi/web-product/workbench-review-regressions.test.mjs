@@ -3356,7 +3356,8 @@ const mockMux = {
           status:{session_id:"proof-"+(i+3)},
         })),
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
-        ...Array.from({length:12}, (_,i) => ({task_name:"Older "+i, parent_session_id:"sess_a",status:{session_id:"old_"+i}})),
+        ...Array.from({length:12}, (_,i) => ({task_name:"Older "+i, parent_session_id:"sess_a",
+          status:{session_id:"old_"+i,has_waking_message:i===window.__E2E__.wakingChild}})),
       ]}};
     }
     if (path.endsWith("/session/history/11/read")) {
@@ -10816,6 +10817,34 @@ async function checkActivityFold(context,origin,locale) {
     const retired=await page.evaluate(()=>window.__E2E__.folds.map(ctx=>[ctx.props.expanded,ctx.isActionValid()]));
     console.info("fold labels",JSON.stringify(retired));
     assert.deepEqual(retired,[[false,false],[true,false]]);
+
+    await fold.press("Space");
+    await page.setViewportSize({width:390,height:420});
+    const roots = section.locator(":scope > .rsi-panel-subagents > li");
+    const waking = roots.filter({hasText:"Older 11"});
+    const name = await waking.locator(".rsi-subagent-open").evaluateHandle(el => el.firstChild);
+    const side = waking.locator(".rsi-open-subagent");
+    await side.focus();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.wakingChild = 11;
+      env.controller.store.setState(s => ({...s,lastTerminalTurn:"waking"}));
+    });
+    await roots.first().getByText("Older 11",{exact:true}).waitFor();
+    assert(await side.evaluate(el => {
+      const {x,y,width,height} = el.getBoundingClientRect();
+      return el === document.activeElement && el.contains(document.elementFromPoint(x + width / 2,y + height / 2));
+    }), "a waking child keeps its focused action in view");
+    assert(await waking.locator(".rsi-subagent-open").evaluate((el,text) => el.firstChild === text,name),
+      "a status change preserves the existing task name");
+    assert(await section.locator("#parent-facts").isVisible());
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.childRemoved = true;
+      env.controller.store.setState(s => ({...s,lastTerminalTurn:"removed"}));
+    });
+    await section.waitFor({state:"detached"});
+    assert(await toggle.evaluate(el => el === document.activeElement));
   } finally { await page.close(); }
 }
 
