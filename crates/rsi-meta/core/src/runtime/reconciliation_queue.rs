@@ -240,8 +240,8 @@ impl Runtime {
                 std::pin::pin!(std::panic::AssertUnwindSafe(operation).catch_unwind());
             std::future::poll_fn(|cx| {
                 let result = operation.as_mut().poll(cx);
-                if result.is_pending() && permit.take().is_some() {
-                    self.inner.scheduler_wakeup.notify_one();
+                if result.is_pending() {
+                    permit = None;
                 }
                 result
             })
@@ -361,9 +361,9 @@ impl Runtime {
         let mut active = futures_util::stream::FuturesUnordered::new();
         active.push(dispatch(first));
         let mut finished = smallvec::SmallVec::<[Arc<Fiber>; 1]>::new();
-        let mut replies = smallvec::SmallVec::<[Completion; 1]>::new();
+        let mut more_replies = Vec::new();
         loop {
-            if !std::mem::take(&mut more) {
+            if !more || slots.available() == 0 {
                 tokio::select! {
                     biased;
                     () = std::future::poll_fn(|cx| {
@@ -371,23 +371,31 @@ impl Runtime {
                         while let Poll::Ready(Some(fiber)) = active.poll_next_unpin(cx) {
                             finished.push(fiber);
                         }
-                        if finished.is_empty() { Poll::Pending } else { Poll::Ready(()) }
+                        // Only this poll can release a transition slot. New work
+                        // arriving after the last refill has its own wakeup.
+                        if !finished.is_empty() || (more && slots.available() != 0) {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
                     }) => {}
                     () = self.inner.scheduler_wakeup.notified() => {}
                 }
             }
             let active_limit = active.len() + slots.available();
+            let first_reply;
             let idle = {
                 let mut state = self.inner.state.lock().expect("runtime state poisoned");
-                for fiber in &finished {
-                    let reply = state.finish_scheduled_intent(fiber);
-                    if !reply.waiters.is_empty() {
-                        replies.push(reply);
-                    }
-                }
+                let mut replies = finished
+                    .iter()
+                    .map(|fiber| state.finish_scheduled_intent(fiber))
+                    .filter(|reply| !reply.waiters.is_empty());
+                first_reply = replies.next();
+                more_replies.extend(replies);
                 while let Some(id) = state.reconciliations.take(active_limit) {
                     active.push(dispatch(Arc::clone(&state.fibers[&id])));
                 }
+                more = !state.reconciliations.ready.is_empty();
                 let idle = active.is_empty();
                 if idle {
                     self.inner
@@ -397,7 +405,7 @@ impl Runtime {
                 }
                 idle
             };
-            for reply in replies.drain(..) {
+            for reply in first_reply.into_iter().chain(more_replies.drain(..)) {
                 reply.deliver();
             }
             finished.clear();

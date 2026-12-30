@@ -20,6 +20,17 @@ use support::{Echo, EndpointFactory, FactorySpec, PassiveFactory};
 
 const V1: ContractVersion = ContractVersion(1);
 
+fn single_slot_runtime() -> Runtime {
+    Runtime::new(RuntimeLimits {
+        execution: ExecutionLimits {
+            maximum_concurrent_reconciliations: 1,
+            ..ExecutionLimits::default()
+        },
+        ..RuntimeLimits::default()
+    })
+    .unwrap()
+}
+
 #[derive(Debug)]
 struct NoopEndpoint;
 
@@ -83,14 +94,7 @@ impl PluginFactory for SchedulerConsumer {
 
 #[tokio::test]
 async fn retirement_yields_its_only_reconciliation_slot_to_dependents() {
-    let runtime = Runtime::new(RuntimeLimits {
-        execution: ExecutionLimits {
-            maximum_concurrent_reconciliations: 1,
-            ..ExecutionLimits::default()
-        },
-        ..RuntimeLimits::default()
-    })
-    .unwrap();
+    let runtime = single_slot_runtime();
     let cleanups = Arc::new(AtomicUsize::new(0));
     let consumer = runtime
         .root()
@@ -134,14 +138,7 @@ async fn retirement_yields_its_only_reconciliation_slot_to_dependents() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn saturated_reconciliation_handoffs_never_overtake_the_resource_ledger() {
-    let runtime = Runtime::new(RuntimeLimits {
-        execution: ExecutionLimits {
-            maximum_concurrent_reconciliations: 1,
-            ..ExecutionLimits::default()
-        },
-        ..RuntimeLimits::default()
-    })
-    .unwrap();
+    let runtime = single_slot_runtime();
     let mut fibers = Vec::new();
     for index in 0..64 {
         fibers.push(
@@ -227,14 +224,7 @@ impl PluginFactory for AwaitingParent {
 
 #[tokio::test]
 async fn parent_activation_can_await_child_apply_with_one_reconciliation_slot() {
-    let runtime = Runtime::new(RuntimeLimits {
-        execution: ExecutionLimits {
-            maximum_concurrent_reconciliations: 1,
-            ..ExecutionLimits::default()
-        },
-        ..RuntimeLimits::default()
-    })
-    .unwrap();
+    let runtime = single_slot_runtime();
     let captured = Arc::new(Mutex::new(None));
     let parent = tokio::time::timeout(
         std::time::Duration::from_secs(1),
@@ -318,14 +308,7 @@ async fn a_prepared_child_does_not_reenter_the_callers_activation_poll() {
         }
     }
 
-    let runtime = Runtime::new(RuntimeLimits {
-        execution: ExecutionLimits {
-            maximum_concurrent_reconciliations: 1,
-            ..ExecutionLimits::default()
-        },
-        ..RuntimeLimits::default()
-    })
-    .unwrap();
+    let runtime = single_slot_runtime();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let child = runtime
         .prepare(
@@ -377,14 +360,7 @@ impl PluginFactory for AwaitingReconfiguration {
 
 #[tokio::test]
 async fn activation_can_await_other_reconfiguration_with_one_reconciliation_slot() {
-    let runtime = Runtime::new(RuntimeLimits {
-        execution: ExecutionLimits {
-            maximum_concurrent_reconciliations: 1,
-            ..ExecutionLimits::default()
-        },
-        ..RuntimeLimits::default()
-    })
-    .unwrap();
+    let runtime = single_slot_runtime();
     let configurations = Arc::new(Mutex::new(Vec::new()));
     let target = runtime
         .root()
@@ -462,14 +438,7 @@ impl PluginFactory for AwaitingDisposal {
 
 #[tokio::test]
 async fn activation_can_await_other_disposal_with_one_reconciliation_slot() {
-    let runtime = Runtime::new(RuntimeLimits {
-        execution: ExecutionLimits {
-            maximum_concurrent_reconciliations: 1,
-            ..ExecutionLimits::default()
-        },
-        ..RuntimeLimits::default()
-    })
-    .unwrap();
+    let runtime = single_slot_runtime();
     let target = runtime
         .root()
         .apply(
@@ -712,14 +681,7 @@ impl PluginFactory for SpawnedAwaitingParent {
 
 #[tokio::test]
 async fn paused_activation_allows_spawned_child_progress_with_one_slot() {
-    let runtime = Runtime::new(RuntimeLimits {
-        execution: ExecutionLimits {
-            maximum_concurrent_reconciliations: 1,
-            ..ExecutionLimits::default()
-        },
-        ..RuntimeLimits::default()
-    })
-    .unwrap();
+    let runtime = single_slot_runtime();
 
     let parent = tokio::time::timeout(
         std::time::Duration::from_secs(1),
@@ -772,6 +734,44 @@ impl PluginFactory for BlockingCleanupConsumer {
             }),
         )
     }
+}
+
+#[tokio::test]
+async fn shutdown_reuses_a_yielded_slot_for_already_queued_siblings() {
+    let runtime = single_slot_runtime();
+    let release = Arc::new(Notify::new());
+    let entered = [Arc::new(Notify::new()), Arc::new(Notify::new())];
+    for signal in &entered {
+        runtime
+            .root()
+            .apply(
+                resolved(Arc::new(BlockingCleanupConsumer {
+                    spec: FactorySpec::new(FactoryIdentity::linked("held", "1")),
+                    entered: Arc::clone(signal),
+                    release: Arc::clone(&release),
+                })),
+                Value::Null,
+            )
+            .await
+            .unwrap();
+    }
+    let shutdown = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.shutdown().await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        for signal in &entered {
+            signal.notified().await;
+        }
+    })
+    .await
+    .expect("both cleanups can start without another enqueue");
+    assert_eq!(
+        runtime.resource_snapshot().reconciliations.high_watermark,
+        1
+    );
+    release.notify_waiters();
+    assert!(shutdown.await.unwrap().is_clean());
 }
 
 #[derive(Debug)]

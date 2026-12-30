@@ -144,6 +144,11 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         counts[Category::Budgets as usize] + 1,
         "only a pending activation needs to reacquire its slot"
     );
+    assert_eq!(
+        pending[Category::Locking as usize],
+        fresh_locks,
+        "yielding without queued work must not revisit the registry"
+    );
     assert!(deferred.dispose().await.is_clean());
     let (root_admission, child_admission) = apply_child(&runtime).await;
     let batch = (0..COUNT)

@@ -175,7 +175,9 @@ worker slot. Resource snapshots report the single worker from dispatch
 through release of the last claim. Shutdown joins the scheduler at that
 same idle boundary. The worker alone polls transitions and claims subsequent
 work, including nested apply, withdrawal and disposal. New requests
-wake it when they add runnable work. A rerun becomes runnable only
+wake it when they add runnable work. When a transition releases its slot
+during a poll, the worker only revisits the queue if another Fiber was
+already waiting for capacity. A rerun becomes runnable only
 when its current transition finishes. A plugin can enqueue a prepared child and
 await it without reentering another activation from its own poll. Dropping
 that waiter leaves the worker's claim intact. Claiming an intent fixes its
@@ -187,6 +189,8 @@ completed ticket. Under one registry guard, the worker settles transitions
 that finished in the same poll, admits ready work up to capacity, and
 decides whether it can retire. The worker releases the guard before
 polling transitions or delivering completion notifications.
+The first reply belongs to the current poll. Only storage for additional
+replies can survive to the next batch, emptied after delivery.
 
 A transition keeps its scheduler slot through synchronous work. On the
 first pending poll of a nested operation, including activation, preparation,
