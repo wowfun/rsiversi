@@ -92,26 +92,73 @@ async fn activate(
         .await
         .unwrap()
 }
-#[tokio::test]
-async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_exported_in_settings()
-{
-    let fixture = HttpFixture::start(Mode::default()).await;
-    let runtime = Runtime::default();
+async fn install_dependencies(runtime: &Runtime) -> [rsi_meta::FiberHandle; 3] {
     let provider = activate(
-        &runtime,
+        runtime,
         "settings.provider",
         rsi_settings_testkit::MemorySettingsProviderFactory::new(json!({})),
         json!(null),
     )
     .await;
     let settings = activate(
-        &runtime,
+        runtime,
         "settings",
         rsi_settings::SettingsFactory,
         json!(null),
     )
     .await;
-    let capabilities = activate(&runtime, "capabilities", Capabilities, json!(null)).await;
+    let capabilities = activate(runtime, "capabilities", Capabilities, json!(null)).await;
+    [capabilities, settings, provider]
+}
+
+#[tokio::test]
+async fn preparation_retains_one_copy_of_the_local_configuration() {
+    let runtime = Runtime::default();
+    let factory = ResolvedFactory::linked(
+        "mcp",
+        "fixture",
+        UpdateMode::Replayable,
+        Arc::new(McpFactory),
+    );
+    let retained = |config| {
+        let proof = runtime.prepare(factory.clone(), config).unwrap();
+        let usage = runtime.resource_snapshot().retained_plugin_bytes.current;
+        drop(proof);
+        usage
+    };
+    let empty = retained(json!({}));
+    assert_eq!(
+        retained(ConfigValue::Null),
+        empty + "null".len() - "{}".len()
+    );
+    assert_eq!(
+        retained(json!({"servers":[]})),
+        empty + r#""servers":[]"#.len()
+    );
+    assert!(runtime.prepare(factory, json!({"servers":[{
+        "id":"remote","transport":{"kind":"streamable_http","url":"https://example.invalid"}
+    }]})).is_err());
+    assert_eq!(runtime.resource_snapshot().retained_plugin_bytes.current, 0);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_exported_in_settings()
+{
+    let fixture = HttpFixture::start(Mode::default()).await;
+    let runtime = Runtime::default();
+    let [capabilities, settings, provider] = install_dependencies(&runtime).await;
+    let empty = activate(&runtime, "mcp", McpFactory, ConfigValue::Null).await;
+    assert!(
+        runtime
+            .root()
+            .lookup_local::<McpOwnerContract>()
+            .unwrap()
+            .seed()
+            .is_ok()
+    );
+    assert!(empty.dispose().await.is_clean());
+
     let temporary = tempfile::tempdir().unwrap();
     let private = temporary.path().join("private");
     let stdio = json!({"servers":[{"id":"private-local","enabled":false,"transport":{"kind":"stdio","program":private.join("local-program"),"cwd":private.join("local-cwd"),"arguments":["private-launch-argument"],"environment":{"TOKEN":private_slot('a')}}}]});

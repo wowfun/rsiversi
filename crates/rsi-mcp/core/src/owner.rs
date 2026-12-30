@@ -447,19 +447,19 @@ impl LocalContract for McpOwnerContract {
     const KEY: &'static str = "rsi.mcp.owner";
     type Service = McpOwner;
 }
+fn local_config(value: &ConfigValue) -> rsi_meta::Result<McpConfig> {
+    Option::<McpConfig>::deserialize(value)
+        .map(Option::unwrap_or_default)
+        .map_err(|_| meta("Invalid Local MCP configuration"))
+}
+
 /// Ordinary disabled-by-default Host integration, with Local-only stdio configuration.
 #[derive(Debug, Default)]
 pub struct McpFactory;
 #[async_trait]
 impl PluginFactory for McpFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config = if config.is_null() {
-            json!({"servers":[]})
-        } else {
-            config.clone()
-        };
-        let stdio =
-            McpConfig::deserialize(&config).map_err(|_| meta("Invalid Local MCP configuration"))?;
+        let stdio = local_config(config)?;
         stdio.validate().map_err(meta)?;
         if stdio
             .servers
@@ -470,14 +470,14 @@ impl PluginFactory for McpFactory {
                 "Local MCP plugin configuration owns stdio entries; use rsi.mcp Settings for HTTP",
             ));
         }
-        Ok(PreparedActivation::new(config)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<SettingsContract>()
             .requiring_local::<CredentialsResolveContract>()
             .requiring_local::<DuplexProcessContract>()
             .requiring_local::<SandboxContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let stdio = McpConfig::deserialize(plan.config().as_ref()).map_err(meta)?;
+        let stdio = local_config(plan.config())?;
         let registration = plan
             .local::<SettingsContract>()?
             .register_private(SettingsSpec {

@@ -114,8 +114,10 @@ authorization. It uses [PKCE](https://www.rfc-editor.org/rfc/rfc7636#section-4.2
 binds a random state to the selected server's callback and exchanges the code
 once for a bearer token. The [product](../../rsi/core/README.md) owns device
 and configuration authority, lifetime, cancellation and publication.
-The Host Profile can supply additional fixed Local stdio entries. The
-[configuration API](../../rsi/configuration-api/README.md#connector-management)
+The Host Profile can supply additional fixed Local stdio entries. A null
+Profile value means no fixed servers. Preparation checks the supplied
+entries and shares the Runtime's original configuration with activation.
+The [configuration API](../../rsi/configuration-api/README.md#connector-management)
 supplies the caller tier and staged owner-local credential references. A write
 checks the exact registration and revision and validates the merged catalog.
 The owner determines which superseded slots can be released across all three
