@@ -4289,6 +4289,11 @@ Cancel restores the previous switch state and returns focus without saving.
 The owner can [scan known configurations](runtime.md#mcp-server-files), inspect
 candidates by source and import selected rows together. Review keeps conflicts,
 unreadable files and empty sources distinct and preserves choices on conflict.
+Dismissing an import keeps its submitted request in flight. Keep the
+launcher focusable and unavailable until the server list settles. A rejected
+import replaces the progress message on the overview as well as in the
+open dialog. After dismissal, offer Reload to review the current list
+without resubmitting.
 
 At submission compare the proposed server with the displayed definition,
 including any accepted list switch. A new secret always counts as an edit.

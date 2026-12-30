@@ -8,7 +8,7 @@ const tools = {codex:"Codex",claude_code:"Claude Code",kimi_code:"Kimi Code",zco
 const absolute = (value:string) => /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(value);
 
 export function importServers(panel:HTMLElement, mux:MuxClient, signal:AbortSignal, current:Server[],
-    save:(servers:Server[])=>Promise<void>) {
+    save:(servers:Server[])=>Promise<void|string>) {
   const {element,button,field} = pluginControls(panel.ownerDocument);
   const dialog = element("dialog","","rsi-dialog rsi-mcp-dialog");
   dialog.dataset.mcpImport = "true";
@@ -99,14 +99,11 @@ export function importServers(panel:HTMLElement, mux:MuxClient, signal:AbortSign
     confirm.disabled = true;
     const checkable = content.querySelectorAll("input");
     for (const input of checkable) input.disabled = true;
-    try {
-      await save([...selected.values()]);
-      dialog.close();
-    } catch (error) {
-      if (lifetime.signal.aborted) return;
-      sync();
-      notice.textContent = settingsError(error);
-    }
+    const failure = await save([...selected.values()]);
+    if (lifetime.signal.aborted) return;
+    if (!failure) return dialog.close();
+    sync();
+    notice.textContent = failure;
   }
 
   void mcp<Scan[]>(mux,"scan",{},lifetime.signal).then(scans=>{

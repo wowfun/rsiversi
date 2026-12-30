@@ -47,6 +47,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   let snapshot:Servers|undefined;
   let active:string|undefined;
   let busy = false;
+  let importButton:HTMLButtonElement|undefined;
   let acceptEnabled:((enabled:boolean)=>void)|undefined;
   let acceptRefresh:((updated?:Status)=>void)|undefined;
   let dismissAccount:(()=>void)|undefined;
@@ -56,8 +57,15 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     output.textContent = text;
     output.hidden = !text;
   }
+  function setBusy(value:boolean) {
+    busy = value;
+    retry.ariaDisabled = value ? "true" : null;
+    if (importButton) importButton.ariaDisabled = retry.ariaDisabled;
+  }
   function failed(error:unknown) {
-    if (!signal.aborted) offerReload(settingsError(error));
+    const text = settingsError(error,active === undefined ? "mcp.refreshChanged" : undefined);
+    if (!signal.aborted) offerReload(text);
+    return text;
   }
   function offerReload(text:string, output = status) {
     message(text,output);
@@ -73,6 +81,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     panel.querySelector("dialog")?.close();
   }
   function reset(label:string, explanation:string) {
+    importButton = undefined;
     acceptEnabled = undefined;
     acceptRefresh = undefined;
     refreshTarget = undefined;
@@ -101,9 +110,8 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   }
   async function reload() {
     if (busy) return;
-    busy = true;
+    setBusy(true);
     message(t("plugin.state.loading"));
-    retry.ariaDisabled = "true";
     try {
       const current = await readServers(mux,signal);
       if (signal.aborted) return;
@@ -116,7 +124,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
         message();
       }
     } catch (error) {failed(error);}
-    finally {busy = false; retry.ariaDisabled = null;}
+    finally {setBusy(false);}
   }
   function offerRefresh(server:Server|null) {
     refreshTarget = server;
@@ -142,8 +150,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     if (busy || !snapshot || signal.aborted) return;
     const current = snapshot;
     const scope = detail.signal;
-    busy = true;
-    retry.ariaDisabled = "true";
+    setBusy(true);
     try {
       if (server?.transport.kind === "stdio" &&
           !await confirmStdio(panel,server as StdioServer,scope,"refresh")) return;
@@ -163,7 +170,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       }
     } catch (error) {
       if (!scope.aborted) failed(error);
-    } finally {busy = false; retry.ariaDisabled = null;}
+    } finally {setBusy(false);}
   }
   function reconcileDraft(previous:Servers, saved:Servers, switched?:string) {
     if (previous.version.scope_id !== saved.version.scope_id || previous.can_manage_stdio !== saved.can_manage_stdio) return false;
@@ -177,7 +184,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   }
   async function save(change:Change, toggle?:HTMLButtonElement) {
     if (!snapshot || busy || signal.aborted) return;
-    busy = true;
+    setBusy(true);
     const origin = detail;
     const previous = snapshot;
     message(t("pluginSettings.saving"));
@@ -211,7 +218,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
         const enabled = change.action === "upsert" && saved.servers.find(row=>row.id===change.server.id && row.enabled);
         offerRefresh(enabled || null);
       } else if (active !== undefined) retry.hidden = true;
-    } finally {busy = false;}
+    } finally {setBusy(false);}
   }
 
   function overview(current:Servers) {
@@ -220,9 +227,16 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     const add = button(t("mcp.addServer"), () => show(""),"rsi-btn-primary");
     add.dataset.action = "add-mcp-server";
     actions.append(add);
-    if (current.can_manage_stdio) actions.append(button(t("mcp.import"), () => {
-      importServers(panel,mux,detail.signal,current.servers,servers => save({action:"import",servers}));
-    }));
+    if (current.can_manage_stdio) {
+      importButton = button(t("mcp.import"), () => {
+        if (busy) return;
+        const scope = detail.signal;
+        importServers(panel,mux,scope,current.servers,servers =>
+          save({action:"import",servers}).catch(error => {if (!scope.aborted) return failed(error);}));
+      });
+      importButton.ariaDisabled = retry.ariaDisabled;
+      actions.append(importButton);
+    }
     body.append(actions);
     if (current.status.settings_pending) message(t("mcp.pending"));
     if (canRefreshHttp(current)) offerRefresh(null);

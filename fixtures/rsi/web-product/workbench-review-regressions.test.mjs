@@ -9553,6 +9553,9 @@ async function checkConnectorTabs(context, origin, locale) {
           await env.onMcpRead?.(current);
           return current;
         }
+        if (path.includes('/mcp-configuration/save/') && req.change.action === 'import') {
+          await new Promise(resolve=>{env.finishImport=resolve;});
+        }
         if (!env.interruptMcp && path.includes('/mcp-configuration/save/')) {
           const saved = await call(path,req,signal);
           connectorFixture(saved.saved);
@@ -9630,8 +9633,16 @@ async function checkConnectorTabs(context, origin, locale) {
     const dialog = page.locator('dialog[data-mcp-import]');
     await dialog.locator('[name=notes]').check();
     await dialog.getByRole('button').last().click();
+    await page.waitForFunction(() => !!window.__E2E__.finishImport);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'detached'});
+    assert(await importServers.evaluate(el => el.ariaDisabled === 'true' && el === document.activeElement));
+    await importServers.press('Enter');
+    assert.equal(await dialog.count(),0);
+    await page.evaluate(() => window.__E2E__.finishImport());
     const lost = servers.getByRole('status').filter({hasText:/reply was lost|未收到保存结果/});
     await lost.waitFor();
+    assert(await importServers.isEnabled());
     await servers.getByRole('button',{name:/^notes/}).waitFor();
     assert.equal(await servers.getByRole('button',{name:/^docs/}).count(),0);
     await servers.getByRole('button',{name:/^inactive/}).click();

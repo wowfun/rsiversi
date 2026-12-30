@@ -46,14 +46,14 @@ export async function readRetrievalProviders(mux: MuxClient, signal: AbortSignal
   return { search: providerChoices(search), fetch: providerChoices(fetch) };
 }
 
-export function settingsError(error: unknown) {
+export function settingsError(error: unknown, conflict = "pluginSettings.stale") {
   if (error instanceof MuxCallError) {
     if (error.kind === "outcome_unknown") return t("pluginSettings.uncertain");
     const code = (error.detail as { code?: string })?.code;
     switch (code) {
       case "conflict":
       case "concurrent_document_change":
-      case "stale_registration": return t("pluginSettings.stale");
+      case "stale_registration": return t(conflict);
       case "read_only":
       case "unauthorized": return t("pluginSettings.denied");
       case "invalid_input": return t("pluginSettings.invalid");

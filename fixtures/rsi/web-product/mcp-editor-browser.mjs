@@ -64,7 +64,8 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     await rail.locator('[data-settings-page=titles]').press('Tab');
     assert(await rail.locator('[data-action=add-mcp-server]').evaluate(el => el === document.activeElement));
     assert((await serverSettings(page)).can_manage_stdio);
-    await detail.getByRole('button',{name:/^(Import servers|导入服务器)/}).click();
+    const openImport = detail.getByRole('button',{name:/^(Import servers|导入服务器)/});
+    await openImport.click();
     const dialog = page.locator('[data-mcp-import]');
     const choice = name => dialog.locator('input[name="' + name + '"]');
     await dialog.locator('section:nth-of-type(5)').waitFor();
@@ -187,6 +188,25 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     assert.equal(replacement.transport.environment.TOKEN.kind,'credential');
     assert.notDeepEqual(replacement.transport.environment.TOKEN.reference,local.transport.environment.TOKEN.reference);
     assert(!JSON.stringify(updated).includes('fixture-replacement'));
+
+    await detail.getByRole('button',{name:/^(Cancel|取消)$/}).click();
+    await openImport.click();
+    await choice('project').check();
+    const peer = {id:'peer',enabled:false,tools:[],transport:{kind:'streamable_http',url:origin+'/peer'}};
+    const changed = await rsiApi(page,protocols.configuration,'mcp-configuration','save',1,'mutation',
+      {expected:updated.version,change:{action:'upsert',server:peer}});
+    assert.equal(changed.status,200);
+    await dialog.getByRole('button').last().click();
+    const notice = dialog.getByRole('status');
+    await waitUntil(async () => await choice('project').isEnabled() && !!await notice.textContent(), 'import conflict');
+    const rejected = await notice.innerText();
+    assert(await choice('project').isChecked());
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'detached'});
+    assert.equal(await detail.getByRole('status').innerText(),rejected);
+    await detail.getByRole('button',{name:/^(Reload|刷新)$/}).click();
+    await detail.locator('.rsi-mcp-server').filter({hasText:'peer'}).waitFor();
+    assert.deepEqual((await serverSettings(page)).version,changed.body.saved.version);
     assert.deepEqual(errors,[]);
   } catch(error) {
     await capture('mcp-failure');
