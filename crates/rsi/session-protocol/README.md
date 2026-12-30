@@ -655,7 +655,8 @@ of approvals, 256 questions of at most 64 KiB, one owner-only response prompt of
 Standalone and combined approval lists enforce the same count, byte and
 (Session, request) uniqueness checks. After collection the snapshot's exact
 charge combines [immutable approval lengths](../../rsi-approval/protocol/README.md),
-[immutable question lengths](../../rsi-user-questions/protocol/README.md)
+[immutable question lengths](../../rsi-user-questions/protocol/README.md),
+the [admitted response size](../../rsi-agent/turn-protocol/README.md)
 and compact array and object framing. It counts each included request even
 when another snapshot shares its contents. If retained
 snapshots leave insufficient room for admission, the caller receives typed

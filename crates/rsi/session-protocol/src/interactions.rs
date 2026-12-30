@@ -206,16 +206,10 @@ fn validate_snapshot(data: &SnapshotData) -> Result<usize> {
         bytes += request.encoded_len();
     }
     if let Some(choice) = &data.response {
-        if choice.request.calls.is_empty() || choice.deadline_ms.is_none() {
+        if choice.deadline_ms.is_none() {
             return Err(SessionError::Invalid("invalid response choice".into()));
         }
-        bytes += br#","response":"#.len()
-            + choice.framing_bytes()
-            + rsi_api_protocol::measure_json(
-                choice.request.as_ref(),
-                rsi_agent_turn_protocol::MAXIMUM_RESPONSE_PROMPT_BYTES,
-            )
-            .map_err(|_| SessionError::Invalid("response choice exceeds its bound".into()))?;
+        bytes += br#","response":"#.len() + choice.framing_bytes() + choice.request.encoded_len();
     }
     Ok(bytes)
 }

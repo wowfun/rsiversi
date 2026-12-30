@@ -382,7 +382,8 @@ unavailable.
 The response queue borrows call names, IDs and argument runs from the
 settled attempt through scheduling, including overlap decisions. Function
 arguments decode directly from that view. Only freeform arguments need
-owned text at preparation.
+owned text at preparation. A failed review lends the exact prepared
+arguments to [prompt admission](../turn-protocol/README.md) before parking.
 
 Tools that can park declare `exclusive_final`
 scheduling. The executor rejects such a call before publishing any Tool effect

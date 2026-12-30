@@ -337,22 +337,20 @@ async fn take_time_and_first_answer_share_the_deadline_even_before_timer_poll() 
 async fn response_choice_requires_owner_and_exact_live_attempt_without_replay_or_hold() {
     use futures_util::StreamExt as _;
     use rsi_agent_session_protocol::{EffectId, TurnId};
-    use rsi_agent_turn_protocol::{FallbackCall, ResponseFallback, ResponseFallbackPrompt};
+    use rsi_agent_turn_protocol::{ResponseFallback, ResponseFallbackPrompt};
     use rsi_session_protocol::{InteractionRetention, ResponseAnswer};
     let owner = SessionId::new("session-1").unwrap();
     let selected = selection(owner.as_str());
     let broker = ApprovalBroker::new();
     let mut changes = broker.watch_pending(&selected).unwrap();
-    let prompt = ResponseFallbackPrompt {
-        claim_id: 5,
-        session_id: owner.clone(),
-        turn_id: TurnId::new("turn").unwrap(),
-        source_model_effect_id: EffectId::new("response").unwrap(),
-        calls: vec![FallbackCall {
-            name: "write".into(),
-            arguments: serde_json::json!({"path":"one"}),
-        }],
-    };
+    let prompt = ResponseFallbackPrompt::admit(
+        5,
+        owner.clone(),
+        TurnId::new("turn").unwrap(),
+        EffectId::new("response").unwrap(),
+        std::iter::once(("write", &serde_json::json!({"path":"one"}))),
+    )
+    .unwrap();
     let answer = ResponseAnswer {
         claim_id: prompt.claim_id,
         source_model_effect_id: prompt.source_model_effect_id.clone(),

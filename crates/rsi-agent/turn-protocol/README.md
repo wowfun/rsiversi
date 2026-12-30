@@ -12,7 +12,11 @@ claim authority. It must return immediately and may decline the input.
 response on reviewer failure. Its lifetime is bound to the live claim and
 source model effect. No answer is remembered. A denial, withdrawal or Never
 policy precludes asking. Missing, oversized or unanswered requests cannot
-grant a start. Ordinary Tool approvals use their own single-action protocol.
+grant a start. The prompt admits a nonempty ordered batch up to 64 KiB
+of compact JSON. Admission measures borrowed arguments before taking an
+owned copy. The immutable prompt carries its exact size for observation.
+Deserialization admits the same complete body. Ordinary Tool approvals
+use their own single-action protocol.
 
 Resume checks the effective preset of the selected composition pin against
 its creation Header, including any alias resolved during selection.

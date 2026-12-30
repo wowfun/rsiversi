@@ -10,7 +10,6 @@ publish = false
 rsi-agent-auto-review = { path = "../auto-review" }
 rsi-counters.workspace = true
 rsi-spill = { path = "../../rsi-spill/core" }
-rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-execution = { path = "../../rsi-execution/core" }
 rsi-process = { path = "../../rsi-process/core" }
 rsi-agent-model-selection = { path = "../model-selection" }
@@ -37,6 +36,7 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "proce
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-settings = { path = "../../rsi-settings/core" }
 rsi-settings-testkit = { path = "../../rsi-settings/testkit" }
 rsi-workspace-path = { path = "../../rsi-workspace/path" }

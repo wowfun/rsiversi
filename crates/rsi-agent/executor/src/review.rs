@@ -6,8 +6,7 @@ use rsi_agent_session_protocol::{
     auto_review::{EXHAUSTED, Failure, UNAVAILABLE},
 };
 use rsi_agent_turn_protocol::{
-    FallbackCall, MAXIMUM_RESPONSE_PROMPT_BYTES, ModelSupportContract, ResponseFallbackContract,
-    ResponseFallbackPrompt, ResponsePolicy,
+    ModelSupportContract, ResponseFallbackContract, ResponseFallbackPrompt, ResponsePolicy,
 };
 
 type Scheduled<'a> = VecDeque<(ToolInput<'a>, ToolScheduling)>;
@@ -45,8 +44,8 @@ impl ToolInput<'_> {
 }
 
 impl ToolPreparation {
-    fn fallback_call(&self) -> FallbackCall {
-        let (name, arguments) = match self {
+    fn fallback_call(&self) -> (&str, &serde_json::Value) {
+        match self {
             Self::Ready(call) => (&call.name, &call.arguments),
             Self::ShortCircuit(call) => (&call.name, &call.arguments),
             Self::Rejected(body) => {
@@ -58,10 +57,6 @@ impl ToolPreparation {
                 };
                 (name, arguments)
             }
-        };
-        FallbackCall {
-            name: name.clone(),
-            arguments: arguments.clone(),
         }
     }
 
@@ -256,16 +251,15 @@ impl Driver {
         let Some(service) = self.scope.lookup_local::<ResponseFallbackContract>() else {
             return Ok(None);
         };
-        let prompt = ResponseFallbackPrompt {
-            claim_id: claim.claim_id(),
-            session_id: claim.session_id().clone(),
-            turn_id: claim.turn_id().clone(),
-            source_model_effect_id: source.clone(),
-            calls: batch.iter().map(|(call, _)| call.fallback_call()).collect(),
-        };
-        if rsi_api_protocol::measure_json(&prompt, MAXIMUM_RESPONSE_PROMPT_BYTES).is_err() {
+        let Some(prompt) = ResponseFallbackPrompt::admit(
+            claim.claim_id(),
+            claim.session_id().clone(),
+            claim.turn_id().clone(),
+            source.clone(),
+            batch.iter().map(|(call, _)| call.fallback_call()),
+        ) else {
             return Ok(None);
-        }
+        };
         let parking = EXECUTOR_LANE_PARKING
             .try_with(Clone::clone)
             .map_err(|_| TurnError::StaleClaim)?;
