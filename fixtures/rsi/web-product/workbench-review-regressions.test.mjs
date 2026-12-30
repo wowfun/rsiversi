@@ -27792,8 +27792,11 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     const activity=page.locator('[data-panel-section=activity]');
     await activity.locator('.rsi-open-subagent').first().press('Enter');
     if (compact) {
-      assert(await page.locator('[data-action=close-inspector]').evaluate(el => el === document.activeElement),
-        "a side chat opens with keyboard focus inside the drawer");
+      assert(await page.locator('[data-action=close-inspector]').evaluate(el => {
+        const {outlineStyle,outlineWidth,outlineOffset} = getComputedStyle(el);
+        const width = parseFloat(outlineWidth);
+        return el === document.activeElement && outlineStyle === "solid" && width > 0 && parseFloat(outlineOffset) <= -width;
+      }), "the drawer opens with a keyboard focus ring inside the mirrored Collapse button");
     }
     const streamTargets = () => page.evaluate(() => [...window.__E2E__.streams.values()]
       .filter(s=>s.path.endsWith("/session/surface-observe/10/stream") && s.req.input.chat).map(s=>s.req.target).sort());

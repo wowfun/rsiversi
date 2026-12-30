@@ -1615,7 +1615,10 @@ button.rsi-float-title:hover {
   color: var(--rsi-text);
 }
 .rsi-dock-header [data-action="close-inspector"] .rsi-icon { transform: scaleX(-1); }
-.rsi-dock-header :is(button, [role="tab"]):focus-visible { outline-offset: -2px; }
+.rsi-dock-header :is(button, [role="tab"]):focus-visible {
+  outline-style: solid;
+  outline-offset: -2px;
+}
 @media (pointer: coarse) {
   .rsi-dock-header { height: 44px; padding: 0; gap: 0; }
   .rsi-dock-tablist .rsi-dock-tab-title { gap: 3px; }
