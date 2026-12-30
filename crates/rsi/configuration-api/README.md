@@ -310,7 +310,10 @@ configuration and redacted live status only. A request body cannot raise
 the caller's tier. The SSH owner retains its separate target grants.
 
 - `read/1` returns the editable servers, exact private Settings version, caller
-  stdio capability and live status. Profile entries stay fixed.
+  stdio capability and live status. Profile entries stay fixed. On reads and
+  save receipts, `status.settings_pending` also covers a saved version that
+  was superseded before the Host observed live status. When pending, live
+  Tool choices can belong to a different definition of the same server.
 - `scan/1` is owner-only. An explicit request reads the Host's Codex, Claude Code,
   Kimi Code, Z Code and Antigravity user files. It returns inert candidates and
   per-source outcomes. No command runs and no environment values, HTTP headers,

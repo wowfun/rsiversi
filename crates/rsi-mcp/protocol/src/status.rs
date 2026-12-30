@@ -118,7 +118,7 @@ pub struct McpToolChoice {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpStatus {
-    /// Saved HTTP settings differ from the last applied configuration.
+    /// The current or accompanying saved configuration is not confirmed applied.
     pub settings_pending: bool,
     /// A complete current manifest is available to new Sessions.
     pub fresh_ready: bool,

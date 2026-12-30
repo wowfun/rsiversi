@@ -48,8 +48,14 @@ Offline restoration receives its saved Domain seed. HTTP and managed stdio imple
 which validates frames and response identities before publishing results. Its
 registry exposes no permission shortcut around normal ToolPolicy admission.
 Each frozen server carries the [protocol's immutable catalog measurements](../protocol/README.md).
-Observation checks connection health and aggregate catalog limits without
-cloning schemas or assembling a composition seed. Tool/resource
+An endpoint publishes its refresh number, connection state and last verified
+manifest together. A retry clears the previous error and reports disconnected
+until verification completes. The last verified tools stay visible while the
+endpoint is unavailable. Overall readiness uses those same observations and
+the aggregate catalog limits without cloning schemas or assembling a
+composition seed. For an observation paired with a saved definition,
+readiness requires that definition's registration and revision to match
+the applied and current Settings. Tool/resource
 dispatch compares frozen digests, retaining exact schema and target fencing.
 Frozen catalogs enter aggregate validation in ascending server-ID order. The
 protocol checks the complete catalog. Tests compare admission with actual

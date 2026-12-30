@@ -470,7 +470,7 @@ async fn mcp_selection_obeys_the_actual_shared_tool_ceiling_without_partial_publ
         rsi_mcp::McpError::Capacity,
         "1,024 selected Tools plus the resource reader are already impossible before Session creation"
     );
-    assert!(!owner.observation().fresh_ready);
+    assert!(!owner.observation(None).fresh_ready);
     assert!(
         resolver.pin(&preset, None).await.is_err(),
         "1,024 MCP Tools plus ordinary Session Tools must fail the actual shared registrar"

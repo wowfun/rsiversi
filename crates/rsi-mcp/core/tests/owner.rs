@@ -142,13 +142,8 @@ async fn preparation_retains_one_copy_of_the_local_configuration() {
     assert!(runtime.shutdown().await.is_clean());
 }
 
-#[tokio::test]
-async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_exported_in_settings()
-{
-    let fixture = HttpFixture::start(Mode::default()).await;
-    let runtime = Runtime::default();
-    let [capabilities, settings, provider] = install_dependencies(&runtime).await;
-    let empty = activate(&runtime, "mcp", McpFactory, ConfigValue::Null).await;
+async fn check_empty_local(runtime: &Runtime) {
+    let empty = activate(runtime, "mcp", McpFactory, ConfigValue::Null).await;
     assert!(
         runtime
             .root()
@@ -158,6 +153,15 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
             .is_ok()
     );
     assert!(empty.dispose().await.is_clean());
+}
+
+#[tokio::test]
+async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_exported_in_settings()
+{
+    let fixture = HttpFixture::start(Mode::default()).await;
+    let runtime = Runtime::default();
+    let [capabilities, settings, provider] = install_dependencies(&runtime).await;
+    check_empty_local(&runtime).await;
 
     let temporary = tempfile::tempdir().unwrap();
     let private = temporary.path().join("private");
@@ -196,6 +200,9 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
         .await
         .unwrap();
     assert!(owner.settings_pending());
+    let pending = owner.observation(Some(&saved.version()));
+    pending.validate().unwrap();
+    assert_eq!(pending.fresh_error, Some(rsi_mcp::McpError::CatalogChanged));
     assert_eq!(
         owner.http_transport("fixture").unwrap(),
         Some(fixture.config().servers.remove(0).transport)
@@ -213,6 +220,16 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
         .await
         .unwrap();
     assert!(!owner.settings_pending());
+    let superseded = owner.observation(Some(&version));
+    superseded.validate().unwrap();
+    assert!(superseded.settings_pending);
+    assert_eq!(
+        superseded.fresh_error,
+        Some(rsi_mcp::McpError::CatalogChanged)
+    );
+    let current = owner.observation(Some(&saved.version()));
+    current.validate().unwrap();
+    assert!(current.fresh_ready);
     assert!(owner.seed().is_ok());
     let mut managed = stdio;
     managed["servers"][0]["id"] = "editable".into();

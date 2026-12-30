@@ -35,10 +35,10 @@ fn project(
         config.servers.retain(http);
     }
     McpServers {
+        status: owner.observation(Some(&version)),
         version,
         can_manage_stdio,
         servers: config.servers,
-        status: owner.observation(),
     }
 }
 

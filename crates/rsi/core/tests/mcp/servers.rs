@@ -190,6 +190,9 @@ async fn browser_refresh_cannot_launch_a_replacement_command_without_review() {
         .await
         .unwrap();
     assert_eq!(stale["error"], "catalog_changed");
+    assert_eq!(stale["status"]["settings_pending"], true);
+    assert_eq!(stale["status"]["fresh_error"], "catalog_changed");
+    assert_eq!(stale["status"]["fresh_ready"], false);
     assert!(!marker.exists());
     let current = &replaced["saved"]["version"];
     std::fs::remove_file(&fixed).unwrap();
@@ -206,6 +209,8 @@ async fn browser_refresh_cannot_launch_a_replacement_command_without_review() {
         .await
         .unwrap();
     assert!(accepted["error"].is_null());
+    assert_eq!(accepted["status"]["settings_pending"], false);
+    assert_eq!(accepted["status"]["fresh_ready"], true);
     std::fs::remove_file(&marker).unwrap();
 
     let local = Client {

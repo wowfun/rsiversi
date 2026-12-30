@@ -129,8 +129,34 @@ async fn reconnect_never_substitutes_old_schema_and_retains_last_verified_manife
         service.status()[0].last_verified_sha256,
         Some(new.sha256().to_owned())
     );
-    assert!(!service.status()[0].ready);
+    assert_eq!(service.status()[0].error, Some(McpError::Capacity));
     assert!(service.manifest_snapshot().is_err());
+
+    *fixture.mode.lock().unwrap() = Mode {
+        wait_list: true,
+        ..Mode::default()
+    };
+    let retry = service.refresh("fixture", None, CancellationToken::new());
+    tokio::pin!(retry);
+    tokio::select! {
+        outcome = &mut retry => panic!("retry completed before discovery: {outcome:?}"),
+        () = fixture.started.notified() => {}
+    }
+    let pending = service.status().remove(0);
+    assert_eq!(pending.epoch, "4");
+    assert_eq!(pending.last_verified_sha256.as_deref(), Some(new.sha256()));
+    assert_eq!(pending.error, Some(McpError::Disconnected));
+    assert_eq!(
+        service.manifest_snapshot().unwrap_err(),
+        McpError::Disconnected
+    );
+    fixture.release.notify_one();
+    let verified = retry.await.unwrap();
+    assert_eq!(verified, old);
+    let ready = service.status().remove(0);
+    assert!(ready.ready);
+    assert_eq!(ready.epoch, pending.epoch);
+    assert_eq!(ready.last_verified_sha256.as_deref(), Some(old.sha256()));
     service.shutdown().await.unwrap();
     fixture.shutdown().await;
 }

@@ -92,7 +92,7 @@ impl PluginFactory for McpApiFactory {
                     let grant = grant.clone();
                     async move {
                         let _lease = grant.admit(&context.origin)?;
-                        let status = owner.observation();
+                        let status = owner.observation(None);
                         status
                             .validate()
                             .map_err(|_| rsi_api_protocol::ApiError::Unavailable)?;

@@ -13,7 +13,7 @@ use rsi_sandbox::Sandbox;
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex, RwLock,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 use tokio::{
     sync::{Semaphore, oneshot},
@@ -22,9 +22,15 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 #[derive(Debug)]
-struct Verified {
-    manifest: Arc<FrozenServer>,
-    connection: Arc<Connection>,
+struct Epoch {
+    number: u64,
+    last: Option<Arc<FrozenServer>>,
+    connection: Result<Arc<Connection>>,
+}
+impl Epoch {
+    fn disconnect(&mut self) -> Option<Arc<Connection>> {
+        std::mem::replace(&mut self.connection, Err(McpError::Disconnected)).ok()
+    }
 }
 #[derive(Debug)]
 struct Entry {
@@ -32,14 +38,11 @@ struct Entry {
     all_tools: bool,
     target_sha256: String,
     retired: AtomicBool,
-    epoch: AtomicU64,
+    epoch: Mutex<Epoch>,
     refresh: Arc<Semaphore>,
     requests: Arc<Semaphore>,
     stop: CancellationToken,
     tasks: TaskTracker,
-    verified: Mutex<Option<Verified>>,
-    last: Mutex<Option<Arc<FrozenServer>>>,
-    failure: Mutex<Option<McpError>>,
     settlement_failed: Arc<AtomicBool>,
     own_settlement_failed: AtomicBool,
 }
@@ -50,28 +53,30 @@ impl Entry {
             config,
             all_tools,
             retired: AtomicBool::new(false),
-            epoch: AtomicU64::new(0),
+            epoch: Mutex::new(Epoch {
+                number: 0,
+                last: None,
+                connection: Err(McpError::Disconnected),
+            }),
             refresh: Arc::new(Semaphore::new(1)),
             requests: Arc::new(Semaphore::new(
                 crate::transport::MAXIMUM_OUTSTANDING_REQUESTS,
             )),
             stop: CancellationToken::new(),
             tasks: TaskTracker::new(),
-            verified: Mutex::new(None),
-            last: Mutex::new(None),
-            failure: Mutex::new(None),
             settlement_failed,
             own_settlement_failed: AtomicBool::new(false),
         }
     }
-    fn status(&self) -> ServerStatus {
-        let current = self.with_current(|_| Ok(()));
-        let last = self
-            .last
-            .lock()
-            .expect("MCP last manifest poisoned")
-            .clone();
-        ServerStatus {
+    fn epoch(&self) -> std::sync::MutexGuard<'_, Epoch> {
+        self.epoch.lock().expect("MCP epoch poisoned")
+    }
+    fn status(&self) -> (ServerStatus, Option<Arc<FrozenServer>>) {
+        let (number, last, error) = {
+            let epoch = self.epoch();
+            (epoch.number, epoch.last.clone(), self.current(&epoch).err())
+        };
+        let status = ServerStatus {
             id: self.config.id.clone(),
             transport: match self.config.transport {
                 TransportConfig::StreamableHttp { .. } => McpTransportKind::Http,
@@ -93,34 +98,38 @@ impl Entry {
                     .collect()
             }),
             enabled: self.config.enabled,
-            epoch: self.epoch.load(Ordering::Acquire).to_string(),
+            epoch: number.to_string(),
             last_verified_sha256: last.as_ref().map(|manifest| manifest.sha256().to_owned()),
-            ready: current.is_ok(),
-            error: current.err(),
-        }
+            ready: error.is_none(),
+            error,
+        };
+        (status, last)
     }
     fn retire(&self) {
         self.retired.store(true, Ordering::Release);
         self.stop.cancel();
-        if let Some(verified) = self.verified.lock().expect("MCP entry poisoned").as_ref() {
-            verified.connection.close();
+        if let Ok(connection) = &self.epoch().connection {
+            connection.close();
         }
     }
-    fn with_current<T>(&self, read: impl FnOnce(&Verified) -> Result<T>) -> Result<T> {
+    fn current<'a>(
+        &self,
+        epoch: &'a Epoch,
+    ) -> Result<(&'a Arc<FrozenServer>, &'a Arc<Connection>)> {
         if !self.config.enabled || self.retired.load(Ordering::Acquire) {
             return Err(McpError::Disabled);
         }
-        let value = self.verified.lock().expect("MCP entry poisoned");
-        let verified = value.as_ref().ok_or_else(|| {
-            self.failure
-                .lock()
-                .expect("MCP failure poisoned")
-                .unwrap_or(McpError::Disconnected)
-        })?;
-        if let Some(error) = verified.connection.failure() {
+        let connection = epoch.connection.as_ref().map_err(|error| *error)?;
+        if let Some(error) = connection.failure() {
             return Err(error);
         }
-        read(verified)
+        Ok((
+            epoch
+                .last
+                .as_ref()
+                .expect("verified MCP connection has a manifest"),
+            connection,
+        ))
     }
     async fn close_connection(&self, connection: &Connection) -> Result<()> {
         connection.shutdown().await.inspect_err(|_| {
@@ -131,9 +140,9 @@ impl Entry {
     async fn finish_retirement(&self) -> bool {
         // A connecting refresh keeps its permit until its connection is closed.
         let _permit = self.refresh.acquire().await;
-        let value = self.verified.lock().expect("MCP entry poisoned").take();
-        if let Some(value) = value {
-            let _failed = self.close_connection(&value.connection).await;
+        let connection = self.epoch().disconnect();
+        if let Some(connection) = connection {
+            let _failed = self.close_connection(&connection).await;
         }
         self.tasks.close();
         self.tasks.wait().await;
@@ -161,22 +170,6 @@ impl std::fmt::Debug for McpService {
         f.debug_struct("McpService")
             .field("closed", &self.closed.load(Ordering::Acquire))
             .finish_non_exhaustive()
-    }
-}
-struct RefreshGuard {
-    entry: Arc<Entry>,
-    connection: Option<Arc<Connection>>,
-    settled: bool,
-}
-impl Drop for RefreshGuard {
-    fn drop(&mut self) {
-        if !self.settled {
-            if let Some(connection) = &self.connection {
-                connection.close();
-            }
-            *self.entry.failure.lock().expect("MCP failure poisoned") =
-                Some(McpError::Disconnected);
-        }
     }
 }
 impl McpService {
@@ -338,8 +331,44 @@ impl McpService {
         });
         Ok(seed)
     }
-    pub(crate) fn readiness(&self) -> Result<()> {
-        FrozenCatalog::new(&self.current_servers()?).map(|_| ())
+    pub(crate) fn observation(
+        &self,
+        pending: impl FnOnce() -> bool,
+    ) -> rsi_mcp_protocol::McpStatus {
+        let mut fresh_error = self
+            .closed
+            .load(Ordering::Acquire)
+            .then_some(McpError::Disabled);
+        let mut current = Vec::new();
+        let servers = self
+            .entries
+            .read()
+            .expect("MCP entries poisoned")
+            .iter()
+            .map(|entry| {
+                let (status, last) = entry.status();
+                if status.enabled && fresh_error.is_none() {
+                    if status.ready {
+                        current.extend(last);
+                    } else {
+                        fresh_error = status.error;
+                    }
+                }
+                status
+            })
+            .collect();
+        let settings_pending = pending();
+        let fresh_error = if settings_pending {
+            Some(McpError::CatalogChanged)
+        } else {
+            fresh_error.or_else(|| FrozenCatalog::new(&current).err())
+        };
+        rsi_mcp_protocol::McpStatus {
+            settings_pending,
+            fresh_ready: fresh_error.is_none(),
+            fresh_error,
+            servers,
+        }
     }
     fn current_servers(&self) -> Result<Vec<Arc<FrozenServer>>> {
         if self.closed.load(Ordering::Acquire) {
@@ -349,7 +378,11 @@ impl McpService {
         entries
             .iter()
             .filter(|entry| entry.config.enabled)
-            .map(|entry| entry.with_current(|current| Ok(current.manifest.clone())))
+            .map(|entry| {
+                entry
+                    .current(&entry.epoch())
+                    .map(|(manifest, _)| manifest.clone())
+            })
             .collect()
     }
     /// Observes actual bounded endpoint state; no network request is made.
@@ -361,7 +394,7 @@ impl McpService {
             .read()
             .expect("MCP entries poisoned")
             .iter()
-            .map(|entry| entry.status())
+            .map(|entry| entry.status().0)
             .collect()
     }
     pub(crate) async fn probe(
@@ -382,7 +415,7 @@ impl McpService {
             cancellation,
         )
         .await
-        .map(|_| trial.status());
+        .map(|_| trial.status().0);
         trial.retire();
         if trial.finish_retirement().await {
             return Err(McpError::Disconnected);
@@ -537,12 +570,14 @@ impl McpService {
         if entry.target_sha256 != frozen.target_sha256 {
             return Err(McpError::CatalogChanged);
         }
-        let connection = entry.with_current(|current| {
-            if current.manifest.sha256() != frozen.sha256() {
+        let connection = {
+            let epoch = entry.epoch();
+            let (current, connection) = entry.current(&epoch)?;
+            if current.sha256() != frozen.sha256() {
                 return Err(McpError::CatalogChanged);
             }
-            Ok(current.connection.clone())
-        })?;
+            connection.clone()
+        };
         let permit = entry
             .requests
             .clone()
@@ -607,27 +642,29 @@ async fn refresh_owned(
     execution: Option<rsi_execution::ExecutionLease>,
     cancellation: CancellationToken,
 ) -> Result<Arc<FrozenServer>> {
-    entry.epoch.fetch_add(1, Ordering::AcqRel);
-    let previous = entry.verified.lock().expect("MCP entry poisoned").take();
-    if let Some(previous) = previous {
-        entry.close_connection(&previous.connection).await?;
-    }
-    let mut guard = RefreshGuard {
-        entry: entry.clone(),
-        connection: None,
-        settled: false,
+    let previous = {
+        let mut epoch = entry.epoch();
+        epoch.number = epoch.number.wrapping_add(1);
+        epoch.disconnect()
     };
+    if let Some(previous) = previous {
+        entry.close_connection(&previous).await?;
+    }
+    // Until publication this is the only owner. Dropping it closes the
+    // connection. Normal cancellation also waits for transport settlement.
+    let mut candidate = None;
     let work = async {
-        let mut connection = Connection::connect(
-            &entry.config,
-            credentials.clone(),
-            process.clone(),
-            sandbox.clone(),
-            execution.as_ref(),
-        )
-        .await?;
-        guard.connection = Some(connection.clone());
-        let mut discovered = discover(&connection, &entry.config, false, entry.all_tools).await;
+        let mut connection = candidate.insert(
+            Connection::connect(
+                &entry.config,
+                credentials.clone(),
+                process.clone(),
+                sandbox.clone(),
+                execution.as_ref(),
+            )
+            .await?,
+        );
+        let mut discovered = discover(connection, &entry.config, false, entry.all_tools).await;
         if connection.silent_probe()
             && discovered == Err(McpError::Timeout)
             && matches!(
@@ -638,24 +675,25 @@ async fn refresh_owned(
         {
             // Only a silent discovery probe permits one legacy restart. It has
             // executed no Tool, and its process is reaped before reconnecting.
-            entry.close_connection(&connection).await?;
-            connection = Connection::connect(
-                &entry.config,
-                credentials,
-                process,
-                sandbox,
-                execution.as_ref(),
-            )
-            .await?;
-            guard.connection = Some(connection.clone());
-            discovered = discover(&connection, &entry.config, true, entry.all_tools).await;
+            entry.close_connection(connection).await?;
+            connection = candidate.insert(
+                Connection::connect(
+                    &entry.config,
+                    credentials,
+                    process,
+                    sandbox,
+                    execution.as_ref(),
+                )
+                .await?,
+            );
+            discovered = discover(connection, &entry.config, true, entry.all_tools).await;
         }
         let manifest = discovered?;
         if entry.retired.load(Ordering::Acquire) {
             return Err(McpError::Disabled);
         }
         connection.seal_bootstrap();
-        Ok((manifest, connection))
+        Ok(manifest)
     };
     let outcome = tokio::select! {
         biased;
@@ -663,22 +701,18 @@ async fn refresh_owned(
         () = cancellation.cancelled() => Err(McpError::Cancelled),
         outcome = tokio::time::timeout(std::time::Duration::from_secs(30), work) => outcome.map_err(|_| McpError::Timeout).and_then(|result| result),
     };
-    guard.settled = true;
     match outcome {
-        Ok((manifest, connection)) => {
-            *entry.last.lock().expect("MCP last manifest poisoned") = Some(manifest.clone());
-            *entry.failure.lock().expect("MCP failure poisoned") = None;
-            *entry.verified.lock().expect("MCP entry poisoned") = Some(Verified {
-                manifest: manifest.clone(),
-                connection,
-            });
+        Ok(manifest) => {
+            let mut epoch = entry.epoch();
+            epoch.last = Some(manifest.clone());
+            epoch.connection = Ok(candidate.expect("discovery verified an open MCP connection"));
             Ok(manifest)
         }
         Err(error) => {
-            if let Some(connection) = &guard.connection {
+            if let Some(connection) = &candidate {
                 entry.close_connection(connection).await?;
             }
-            *entry.failure.lock().expect("MCP failure poisoned") = Some(error);
+            entry.epoch().connection = Err(error);
             Err(error)
         }
     }

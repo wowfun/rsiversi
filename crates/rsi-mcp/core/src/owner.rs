@@ -109,29 +109,29 @@ pub struct McpOwner {
 impl McpOwner {
     /// Whether saved server settings have been applied to actual endpoint connections.
     pub fn settings_pending(&self) -> bool {
+        self.pending(self.applied_revision.load(Ordering::Acquire), None)
+    }
+    fn pending(&self, applied: u64, expected: Option<&SettingsVersion>) -> bool {
         self.remote_pending.load(Ordering::Acquire)
             || self.settings.get().map_or(true, |snapshot| {
-                self.applied_revision.load(Ordering::Acquire) != snapshot.revision
+                applied != snapshot.revision
+                    || expected.is_some_and(|version| {
+                        version.revision != snapshot.revision
+                            || version.scope_id != snapshot.scope_id
+                    })
             })
     }
     /// Reads actual bounded endpoint observations without endpoint addresses or launch paths.
     pub fn status(&self) -> Vec<ServerStatus> {
         self.service.status()
     }
-    /// Captures bounded overall readiness separately from each endpoint's last observation.
-    pub fn observation(&self) -> rsi_mcp_protocol::McpStatus {
-        let settings_pending = self.settings_pending();
-        let ready = if settings_pending {
-            Err(McpError::CatalogChanged)
-        } else {
-            self.service.readiness()
-        };
-        rsi_mcp_protocol::McpStatus {
-            settings_pending,
-            fresh_ready: ready.is_ok(),
-            fresh_error: ready.err(),
-            servers: self.status(),
-        }
+    /// Derives overall readiness from the reported endpoint observations.
+    /// Pass the saved version when pairing observations with editable definitions.
+    pub fn observation(&self, expected: Option<&SettingsVersion>) -> rsi_mcp_protocol::McpStatus {
+        // Read the applied revision before the endpoints and the monotonic
+        // Settings revision after them so a concurrent commit stays visible.
+        let applied = self.applied_revision.load(Ordering::Acquire);
+        self.service.observation(|| self.pending(applied, expected))
     }
     /// Captures the complete verified Domain input for fresh composition.
     pub fn seed(&self) -> std::result::Result<AgentGenerationSeed, McpError> {
