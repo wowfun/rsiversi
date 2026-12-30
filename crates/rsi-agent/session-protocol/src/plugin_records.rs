@@ -167,15 +167,6 @@ pub struct PluginRecords {
 }
 
 impl PluginRecords {
-    /// Canonical [`DomainIdentity`] (`rsi.plugin-records` v1).
-    #[must_use]
-    #[allow(clippy::missing_panics_doc)]
-    pub fn domain_identity() -> DomainIdentity {
-        rsi_counters::observe!(Fingerprinting);
-        DomainIdentity::new(PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION)
-            .expect("static plugin-records domain identity")
-    }
-
     /// Validates producer count, per-producer `16 MiB` / `16 KiB` bounds, session-wide `64 MiB`
     /// bound, contiguous indices, monotone `fact_anchor` ranges, and explicit references.
     pub fn validate(&self) -> std::result::Result<(), String> {
@@ -254,12 +245,12 @@ impl PluginRecords {
         self.check_references(Some(&mut references))
             .map_err(SessionError::Invalid)?;
         let state = DomainStateValue::encode(self)?;
-        Ok(DomainSnapshot::new(Self::domain_identity(), state).with_references(references))
+        Ok(DomainSnapshot::new(DomainIdentity::PLUGIN_RECORDS, state).with_references(references))
     }
 
     /// Decodes the producers and verifies their bounds and declared reference edges.
     pub fn from_snapshot(snapshot: &DomainSnapshot) -> Result<Self> {
-        if snapshot.identity() != &Self::domain_identity() {
+        if snapshot.identity() != &DomainIdentity::PLUGIN_RECORDS {
             return Err(SessionError::Invalid(
                 "unexpected domain identity for plugin-records".into(),
             ));
@@ -615,6 +606,22 @@ impl PluginRecordSegmentPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_builtin_snapshot_requires_the_exact_journal_identity() {
+        let snapshot = PluginRecords::default().to_snapshot().unwrap();
+        assert_eq!(
+            snapshot.identity(),
+            &DomainIdentity::new("rsi.plugin-records", 1).unwrap()
+        );
+        for identity in [
+            DomainIdentity::AUTO_REVIEW,
+            DomainIdentity::new(PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION + 1).unwrap(),
+        ] {
+            let other = DomainSnapshot::new(identity, snapshot.state().clone());
+            assert!(PluginRecords::from_snapshot(&other).is_err());
+        }
+    }
 
     #[test]
     fn producer_limits_and_malformed_roots_apply_with_and_without_collection() {

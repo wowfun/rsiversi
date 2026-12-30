@@ -5,7 +5,7 @@ use rsi_agent_composition_protocol::{
     GenerationValidator, ToolOutputCatalog,
 };
 use rsi_agent_session_protocol::{
-    DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateView, PluginRecords,
+    DomainIdentity, DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateView,
 };
 use rsi_agent_turn_protocol::PreparedCompositionUpdate;
 
@@ -536,7 +536,7 @@ pub(super) struct Adoption {
     control_seq: u64,
     states: Option<Vec<DomainStateView>>,
     updates: Vec<DomainStateUpdate>,
-    removed: Vec<rsi_agent_session_protocol::DomainIdentity>,
+    removed: Vec<DomainIdentity>,
 }
 
 impl Adoption {
@@ -586,8 +586,6 @@ fn adoption_states(
         .durable_control_seq
         .checked_add(1)
         .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
-    let outputs = ToolOutputCatalog::identity();
-    let records = PluginRecords::domain_identity();
     let domains = composition.domains();
     let baseline = domains.baseline();
     let mut adoption = Adoption {
@@ -607,8 +605,8 @@ fn adoption_states(
         }
         let initial = pending.next_if(|initial| initial.identity().id() == identity.id());
         if initial.is_none()
-            && identity != &records
-            && identity != &rsi_agent_session_protocol::DomainIdentity::AUTO_REVIEW
+            && identity != &DomainIdentity::PLUGIN_RECORDS
+            && identity != &DomainIdentity::AUTO_REVIEW
         {
             adoption.removed.push(identity.clone());
             continue;
@@ -617,7 +615,7 @@ fn adoption_states(
             .validate_snapshot(&state.snapshot)
             .map_err(|error| turn_composition_error(error.into()))?;
         if let Some(initial) = initial
-            && identity == &outputs
+            && identity.id() == ToolOutputCatalog::DOMAIN
             && state.snapshot != *initial
         {
             adoption.apply(DomainStateUpdate::new(state.head.revision, initial.clone()))?;

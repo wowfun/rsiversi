@@ -57,7 +57,7 @@ type Result<T> = std::result::Result<T, DomainError>;
 /// Returns an error if the initial state fails domain validation.
 pub fn plugin_records_domain() -> Result<DomainDefinition<PluginRecords>> {
     DomainDefinition::new(
-        PluginRecords::domain_identity(),
+        DomainIdentity::PLUGIN_RECORDS,
         &PluginRecords::default(),
         DomainValidation::WithReferences(PluginRecords::check_references),
     )
@@ -542,7 +542,7 @@ impl DomainCatalog {
                     .map(drop)
                     .map_err(|error| invalid(identity, &error.to_string()))
             }
-            None if identity == &PluginRecords::domain_identity() => {
+            None if identity == &DomainIdentity::PLUGIN_RECORDS => {
                 PluginRecords::from_snapshot(snapshot)
                     .map(drop)
                     .map_err(|error| invalid(identity, &error.to_string()))
@@ -818,10 +818,7 @@ impl DomainBaseline {
                     }
                     DomainForkPolicy::ResetToInitial => {}
                 },
-                Err(index)
-                    if id == PLUGIN_RECORDS_DOMAIN
-                        && snapshot.identity() == &PluginRecords::domain_identity() =>
-                {
+                Err(index) if snapshot.identity() == &DomainIdentity::PLUGIN_RECORDS => {
                     updates.insert(index, DomainStateUpdate::initial(snapshot.clone()));
                 }
                 Err(_) => return Err(DomainError::Unsupported(snapshot.identity().clone())),
@@ -831,9 +828,7 @@ impl DomainBaseline {
         if !required.is_subset(&proposed)
             || transformed.iter().any(|proposal| {
                 let identity = proposal.snapshot().identity();
-                !(required.contains(identity.id())
-                    || identity.id() == PLUGIN_RECORDS_DOMAIN
-                        && identity == &PluginRecords::domain_identity())
+                !(required.contains(identity.id()) || identity == &DomainIdentity::PLUGIN_RECORDS)
             })
         {
             return Err(DomainError::InvalidState {

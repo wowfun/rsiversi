@@ -914,8 +914,8 @@ A competing load takes precedence, and hydration still checks the Domain cut.
 The committed selection on that cut selects a matching retained pin first. Only a new composition needs an opaque
 seed built from the snapshots. Resume checks still-declared states during
 adoption. Read-only resolution checks them against the selected catalog without
-adopting it. Each path checks the codec and canonical references once per
-retained state for that read. Hydration independently admits the cut it publishes.
+adopting it. Both use the [catalog's admission rules](../composition-protocol/README.md#typed-domain-proposals)
+once per retained state for that read. Hydration independently admits the cut it publishes.
 The Kernel never decodes an integration's manifest
 or installs Tools after the catalog is sealed. A new fork selects the current
 composition and applies the existing per-Domain fork policy; integrations whose

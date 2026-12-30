@@ -356,24 +356,8 @@ The current composition owns code selection; journal data can be adopted by a
 replacement only after its semantic adapter validates it. Old envelope versions
 and artifact-binding fields are unsupported.
 
-`PluginRecords` (`rsi.plugin-records` version 1) is the built-in multi-producer
-CAS envelope for plugin-owned Session records that have no native RSIversi owner.
-One Session admits at most 16 `PluginProducerId` entries, at most 16 MiB of
-immutable Agent-CAS segments per producer (64 MiB total across the Session), and
-an optional recovery `checkpoint` of at most 16 KiB per producer. Every record
-carries its monotone native `fact_anchor: u64` (`<=` the committing Fact tail).
-All CAS segment digests and explicit `SessionId` edges project into
-`ReferenceCollector` for Store GC and `session/purge`. Appends use
-`DomainMutationSource::PluginRecords` and succeed whether the Session is idle or
-running a Turn. Forking retains records with `fact_anchor <= fork_cut` offline
-without starting external plugin processes, while still accepting an online
-producer's `ForkTransform` replacement when registered.
-Record readers decode from the immutable domain value. The decoded producers
-must satisfy the segment limits and declare exactly the snapshot's CAS and
-Session reference edges.
-An offline fork retains complete segment objects through the cut and writes
-only the selected records of a segment spanning it. A shortened producer
-loses its checkpoint. Explicit Session edges survive the cut.
+The [plugin journal](#built-in-rsiplugin-records-cas-domain) owns plugin-specific
+Session records and their reference edges.
 
 `MAXIMUM_LIVE_TURNS` bounds concurrent nonterminal Turns in one Session. Kernel
 admission and durable timing projections share this cardinality limit.
@@ -956,16 +940,37 @@ without rewriting their bytes; runtime version refusal belongs to Store replay.
 
 ## Built-in `rsi.plugin-records` CAS domain
 
-`PluginRecords` bounds multi-producer plugin state to at most 16 producers,
-16 MiB of CAS segment bytes and 100,000 records per producer, 64 MiB of CAS
-segment bytes across a Session, 16 KiB per producer recovery checkpoint, 64
-explicit `SessionId` edges, and a separately enforced ceiling of 256 total
-immutable CAS segments across all producers in one Session (`<= 4,096` records
-and `256 KiB` packing target per multi-record segment). Each committed
+`DomainIdentity::PLUGIN_RECORDS` identifies the version 1 `PluginRecords` envelope
+for plugin-owned Session data. Use that fixed identity for the built-in codec.
+The declared codec still owns its version check. Stored identities enter
+through the standard Domain decoder.
+
+One Session admits at most 16 producers, 64 explicit `SessionId` edges,
+64 MiB of CAS segment data and 256 immutable segments in total. Each producer
+can hold up to 16 MiB of segment data, 100,000 records and one checkpoint
+of at most 16 KiB. Pack up to 4,096 records per segment. A segment over
+256 KiB must contain just one record. Every record
+carries its monotone native `fact_anchor: u64` (`<=` the committing Fact tail).
+All CAS segment digests and explicit `SessionId` edges project into
+`ReferenceCollector` for Store GC and `session/purge`. Appends use
+`DomainMutationSource::PluginRecords` and succeed whether the Session is idle or
+running a Turn. Forking retains records with `fact_anchor <= fork_cut` offline
+without starting external plugin processes, while still accepting an online
+producer's `ForkTransform` replacement when registered.
+Record readers decode from the immutable domain value. The decoded producers
+must satisfy the segment limits and declare exactly the snapshot's CAS and
+Session reference edges.
+An offline fork retains complete segment objects through the cut and writes
+only the selected records of a segment spanning it. A shortened producer
+loses its checkpoint. Explicit Session edges survive the cut.
+
+Each committed
 `DomainMutationSource::PluginRecords` control record binds the canonical
 `request_sha256` of `(producer, expected_revision, records, sessions, checkpoint)`
 so reconnect retries succeed iff the request payload is byte-equivalent and
 fail with `DomainRequestConflict` if any field diverges.
+
+## Workspace review publications
 
 `DomainMutationSource::WorkspaceChangesRecorded` identifies one observer
 publication after an execution interval. The source names the observed Turn

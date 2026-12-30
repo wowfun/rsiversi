@@ -1597,7 +1597,7 @@ async fn lost_generation_ack_requires_canonical_proof_before_installing_the_pin(
 }
 
 #[tokio::test]
-async fn cold_resume_prepares_one_cut_and_checks_each_declared_state_once() {
+async fn cold_resume_reads_one_cut_and_decodes_only_changed_state() {
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let definition = DomainDefinition::new(
         DomainIdentity::new("fixture.counted", 1).unwrap(),
@@ -1609,25 +1609,37 @@ async fn cold_resume_prepares_one_cut_and_checks_each_declared_state_once() {
     )
     .unwrap();
     let domains = DomainCatalog::new([definition.registration()]).unwrap();
-    let source = Arc::new(Source::new(catalog_pin('a', domains)));
-    let store = Arc::new(MemoryStore::new());
-    let run = Run::start(store.clone(), source).await;
-    run.kernel
-        .finish_turn(&run.claim, &TurnOutcome::Completed)
-        .await
-        .unwrap();
-    let session = run.claim.session_id();
-    let before = (
-        store.history_read_counts().1,
-        CHECKS.load(Ordering::Relaxed),
-    );
-    run.kernel.prepare_resume(session).await.unwrap();
-    let after = (
-        store.history_read_counts().1,
-        CHECKS.load(Ordering::Relaxed),
-    );
-    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
-    run.stop().await;
+    let handle = domains.bind(&definition).unwrap();
+    for changed in [false, true] {
+        let source = Arc::new(Source::new(catalog_pin('a', domains.clone())));
+        let store = Arc::new(MemoryStore::new());
+        let run = Run::start(store.clone(), source).await;
+        if changed {
+            run.kernel
+                .commit_domains(&run.claim, mutation(&handle, 1, "set-true"))
+                .await
+                .unwrap();
+        }
+        run.kernel
+            .finish_turn(&run.claim, &TurnOutcome::Completed)
+            .await
+            .unwrap();
+        let session = run.claim.session_id();
+        let before = (
+            store.history_read_counts().1,
+            CHECKS.load(Ordering::Relaxed),
+        );
+        run.kernel.prepare_resume(session).await.unwrap();
+        let after = (
+            store.history_read_counts().1,
+            CHECKS.load(Ordering::Relaxed),
+        );
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1),
+            (1, usize::from(changed))
+        );
+        run.stop().await;
+    }
 }
 
 #[tokio::test]

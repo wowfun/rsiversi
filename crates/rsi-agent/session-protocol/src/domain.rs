@@ -40,6 +40,12 @@ impl DomainIdentity {
         version: 1,
     };
 
+    /// Built-in plugin journal codec.
+    pub const PLUGIN_RECORDS: Self = Self {
+        id: SmolStr::new_static(crate::PLUGIN_RECORDS_DOMAIN),
+        version: crate::PLUGIN_RECORDS_VERSION,
+    };
+
     /// Exact built-in workspace review codec, shared by admission and composition.
     pub const WORKSPACE_REVIEW: Self = Self {
         id: SmolStr::new_static(crate::WORKSPACE_REVIEW_DOMAIN),
@@ -390,7 +396,7 @@ impl DomainMutationSource {
             | Self::Recovery { .. } => Ok(()),
             Self::PluginRecords { request_sha256, .. } => {
                 crate::validate_sha256("plugin-records request_sha256", request_sha256)?;
-                if !replaces(&crate::PluginRecords::domain_identity()) {
+                if !replaces(&DomainIdentity::PLUGIN_RECORDS) {
                     return Err(SessionError::Invalid(
                         "plugin-records commit must replace exactly rsi.plugin-records".into(),
                     ));
