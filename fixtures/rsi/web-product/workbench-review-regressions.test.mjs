@@ -3383,15 +3383,16 @@ const mockMux = {
             {fact_seq:5,role:"system",turn_id:"automatic",text:"",notice:{kind:"context",source:"schedule"}},
           ]}};
       }
-      if (target === "side-process") {
+      if (target === "side-process" || target === "agent-process") {
+        const fromAgent = target === "agent-process";
         const start = new Date(2026,11,31,23,50).getTime();
         return {target,coordinates:req.input.include_coordinates ? {location:{kind:"local"},path:"/repo/a"} : undefined,
           body:{is_root:true,durable_control_seq:5,durable_seq:8,running:false,
             turn_usage:{work:{admitted_ms:start,end:{status:"completed",at_ms:start+2085},started:1,settled:1}},entries:[
-            {fact_seq:5,timestamp_ms:start,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"completion"}},
+            {fact_seq:5,timestamp_ms:start,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:fromAgent?"agent":"completion"}},
             {fact_seq:6,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"job"}},
             {fact_seq:7,role:"system",turn_id:"work",text:"",notice:{kind:"system_prompt"}},
-            {fact_seq:8,timestamp_ms:start+2085,role:"assistant",turn_id:"work",text:"Checked the side task.\\n\\n3. Check build\\n   1. Run tests\\n4. Review output"},
+            {fact_seq:8,timestamp_ms:start+2085,role:"assistant",turn_id:"work",text:fromAgent?"Checklist ready.":"Checked the side task.\\n\\n3. Check build\\n   1. Run tests\\n4. Review output"},
           ]}};
       }
       if (target === "usage-fixture") {
@@ -26597,6 +26598,21 @@ async function checkSideProcess(context, origin, locale) {
     await page.clock.install({time: await page.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
     await page.setViewportSize({width:1440,height:900});
     await openWorkbench(page, origin);
+    if (await page.evaluate(() => matchMedia("(pointer:coarse)").matches)) {
+      await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"agent-process",title:"Agent"}));
+      const child = page.locator('[data-sidebar-chat="agent-process"]');
+      await child.getByText("Checklist ready.", {exact:true}).waitFor();
+      await child.locator('textarea').focus();
+      await page.setViewportSize({width:390,height:400});
+      assert(await child.locator(".rsi-turn-trigger-head").evaluate(async button => {
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const {x,y,width,height} = button.getBoundingClientRect();
+        return height >= 44 && [2, height - 2].every(dy =>
+          button.contains(document.elementFromPoint(x + width/2, y + dy)));
+      }), "a short reply leaves the message source fully tappable above the focused editor");
+      await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs("agent-process"));
+      await page.setViewportSize({width:1440,height:900});
+    }
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"side-process",title:"Work"}));
     const pane = page.locator('[data-sidebar-chat="side-process"]');
     await pane.getByText("Checked the side task.", {exact:true}).waitFor();

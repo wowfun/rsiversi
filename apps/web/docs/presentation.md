@@ -3181,7 +3181,9 @@ Narrow panes give up empty transcript gutters before wrapping messages,
 notifications and actions. On touch screens leave room for the larger
 reply actions. At 320 px and the default text size, a short usage
 reading and the current time fit beside the reply actions. Wrap the
-readings together if space runs out.
+readings together if space runs out. Use tighter spacing around tall touch
+controls so a short reply and its disclosures stay visible together when
+the keyboard reduces the height of the conversation.
 Preserve list markers and starting numbers in side replies, including
 nested lists. In a narrow side conversation the source of a context
 record can continue below its label.
