@@ -500,9 +500,10 @@ Within an unfinished paragraph, heading or bullet,
 completed inline links keep focus when more prose or formatting follows.
 A selection in a text node survives new text appended to that node, including
 a final pass that resolves references elsewhere in the reply. An uninterrupted
-single line of plain prose grows by its suffix without reading back the
-displayed text. A link or list marker split across updates still activates
-the full grammar.
+single line of plain prose in the final paragraph grows by its suffix
+without reading back the displayed text, including after earlier formatted
+blocks. A link or list marker split across updates still activates the
+full grammar with the preceding block in context.
 A link definition in a later block does not restart the reply. Cross-block
 references may remain literal until settlement, when the whole document
 resolves link targets in both the answer and its reasoning. Keyboard focus

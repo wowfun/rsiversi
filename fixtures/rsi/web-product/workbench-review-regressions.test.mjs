@@ -22324,7 +22324,7 @@ async function checkStreamingMarkdown(page) {
     const mixed = show("Intro\n\n- First\n\nNext\n\n1. Last");
     const topMargins = [...mixed.children].map(el => parseFloat(getComputedStyle(el).marginTop));
     const selection = window.getSelection();
-    for (const lead of ["", "### ", "- ", "See [docs](https://example.invalid/) "]) {
+    for (const lead of ["", "### ", "- ", "See [docs](https://example.invalid/) ", "# Intro\n\n", "```ts\n1\n```\n\n"]) {
       const source = lead + "Select this";
       const walker = document.createTreeWalker(show(source), NodeFilter.SHOW_TEXT);
       let text;
@@ -22335,7 +22335,9 @@ async function checkStreamingMarkdown(page) {
       range.setEnd(text, text.length);
       selection.removeAllRanges();
       selection.addRange(range);
-      const partial = source + " while streaming 中文 **now";
+      const prose = source + " while streaming 中文";
+      show(prose);
+      const partial = prose + " **now";
       const body = show(partial);
       if (selection.toString() !== "Select this") throw Error("Appending cleared selected prose after " + lead);
       const extended = partial + "**";

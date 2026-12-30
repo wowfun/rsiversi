@@ -596,6 +596,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
   let wasRunning = true;
   let fallback: HTMLElement | undefined;
   let prose: Text | undefined;
+  let proseStart = 0;
   const stream: MarkdownStream = (markdown, cursor, running = true) => {
     const same = markdown === previous;
     const settle = !running && (wasRunning || !same) && needsSettledMarkdown(markdown);
@@ -616,7 +617,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
     const from = previous.length;
     prior = cursor;
     previous = markdown;
-    if (append && prose && isPlainSingleLineProse(markdown, from)) {
+    if (append && prose && isPlainSingleLineProse(markdown.slice(proseStart), from - proseStart)) {
       prose.appendData(markdown.slice(from));
       return;
     }
@@ -670,8 +671,14 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
     const plain = isPlainSingleLineProse(source);
     const tokens = parse(source, true, plain);
     content(container, tokens, {stream, copy, files}, before, false, container.childNodes.length - retained);
+    const tail = tokens.at(-1);
+    if (tail?.type === "paragraph" && (plain || isPlainSingleLineProse(tail.raw))) {
+      // List markers are relative to this line. Keep the usual parser context
+      // in case the next append turns it into a list, link or other markup.
+      proseStart = previous.length - tail.raw.length;
+      prose = container.lastChild!.firstChild as Text;
+    }
     if (plain && !offset) {
-      prose = container.firstChild!.firstChild as Text;
       retained = 1;
       before = undefined;
       return;

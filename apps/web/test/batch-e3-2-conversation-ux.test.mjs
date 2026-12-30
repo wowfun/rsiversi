@@ -3609,25 +3609,28 @@ test("settling Markdown links retains label text and refreshes changed destinati
 
 test("plain prose appends only the suffix until a split marker needs the grammar", () => {
   const {doc} = createFakeDoc();
-  const host = doc.createElement("div");
-  const update = appendStream(host);
-  update("Find");
-  const text = host.firstChild.firstChild;
-  const appended = [];
-  text.appendData = delta => appended.push(delta);
-  Object.defineProperty(text, "data", {get:() => assert.fail("reread the displayed prefix")});
-  update("Find 中文");
-  update("Find 中文 www");
-  assert.deepEqual(appended, [" 中文", " www"]);
-  update("See www");
-  update("See www.example.com");
-  assert.equal(host.querySelector("a").href, "http://www.example.com");
-  update("https:/");
-  update("https://example.com");
-  assert.equal(host.querySelector("a").href, "https://example.com");
-  update("12345");
-  update("12345. A list");
-  assert.equal(host.querySelector("ol").getAttribute("start"), "12345");
+  for (const prefix of ["", "# Intro\r\n\n", "```js\nlet a = 1;\n```\n\n"]) {
+    const host = doc.createElement("div");
+    const append = appendStream(host);
+    const update = text => append(prefix + text);
+    update("Find");
+    const text = host.lastChild.firstChild;
+    const appended = [];
+    text.appendData = delta => appended.push(delta);
+    Object.defineProperty(text, "data", {get:() => assert.fail("reread the displayed prefix")});
+    update("Find 中文");
+    update("Find 中文 www");
+    assert.deepEqual(appended, [" 中文", " www"]);
+    update("See www");
+    update("See www.example.com");
+    assert.equal(host.querySelector("a").href, "http://www.example.com");
+    update("https:/");
+    update("https://example.com");
+    assert.equal(host.querySelector("a").href, "https://example.com");
+    update("12345");
+    update("12345. A list");
+    assert.equal(host.querySelector("ol").getAttribute("start"), "12345");
+  }
 });
 
 test("unchanged streaming prose needs no new nodes when reasoning settles", () => {
