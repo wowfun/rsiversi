@@ -1791,6 +1791,58 @@ async fn check_retirement_range(without_rowid: bool) {
     assert!(matches!(validate(db), Err(StoreError::Corrupt(_))));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn retirement_cannot_delete_controls_outside_the_admitted_tail() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "more-controls", 1).await;
+    let id = request.targets[0].session_id.clone();
+    let operation = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    let later = AgentControlRecord::new(2, 2, AgentControlRecordBody::InboxPaused).unwrap();
+    {
+        let writer = store.test_catalog().writer.lock().unwrap();
+        let db = writer.connection.as_ref().unwrap();
+        log_tamper::append_raw_control(
+            root.path(),
+            db,
+            &id,
+            2,
+            2,
+            &serde_json::to_string(&later).unwrap(),
+        );
+    }
+    assert_retirement_refused(&store, operation.as_str()).await;
+}
+
+#[tokio::test]
+async fn retirement_cannot_skip_controls_before_finishing_facts() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "control-cursor", 1).await;
+    let operation = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    store.with_writer(|db| {
+        db.execute(
+            "UPDATE store_records SET payload=json_set(payload, '$.pc', 1) WHERE record_key='st:control-cursor'",
+            [],
+        ).unwrap();
+        Ok(())
+    }).await.unwrap();
+    assert_retirement_refused(&store, operation.as_str()).await;
+}
+
+async fn assert_retirement_refused(store: &SqliteStore, operation: &str) {
+    let before = store.purge_status(operation).await.unwrap().unwrap();
+    let result = store.purge_batch(operation).await;
+    assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
+    assert_eq!(
+        store.purge_status(operation).await.unwrap().unwrap(),
+        before
+    );
+}
+
 #[tokio::test]
 async fn batch_rejects_tombstone_receipt_disagreement_before_mutation() {
     let root = private_tempdir();

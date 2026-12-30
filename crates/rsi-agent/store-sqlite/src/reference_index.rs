@@ -465,17 +465,17 @@ fn validate_retirement_bindings(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Returns whether the verified selection still contains any Session rows.
+/// Returns the surviving Sessions and their exact cursors in immutable target order.
 pub(super) fn validate_retirement_binding(
     connection: &Connection,
     operation: &str,
     record: &PurgeOperationRecord,
-) -> Result<bool> {
+) -> Result<Vec<(SessionId, SessionTombstoneRecord)>> {
     static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
             "SELECT t.record_key,
                     CASE WHEN octet_length(t.payload) <= {MAXIMUM_RECORD_PAYLOAD_BYTES}
-                         THEN json_extract(t.payload, '$.st') = ?2 END,
+                         THEN t.payload END,
                     s.session_id IS NOT NULL, {}
              FROM store_records t
              LEFT JOIN sessions s INDEXED BY sqlite_autoindex_sessions_1
@@ -494,24 +494,29 @@ pub(super) fn validate_retirement_binding(
         return Err(invalid());
     }
     let mut statement = connection.prepare_cached(&SQL).map_err(sql_error)?;
-    let mut rows = statement
-        .query(params![operation, status])
-        .map_err(sql_error)?;
+    let mut rows = statement.query([operation]).map_err(sql_error)?;
     let mismatch = || StoreError::Corrupt("retirement selection differs".into());
-    let mut has_sessions = false;
+    let mut remaining = Vec::new();
     for (target, location) in request.targets.into_iter().zip(locations) {
         let row = rows.next().map_err(sql_error)?.ok_or_else(mismatch)?;
         let key = super::text::borrowed_text(row, 0, 260).map_err(sql_error)?;
         if strip_record_prefix(key, ST_PREFIX)? != target.session_id.as_str() {
             return Err(mismatch());
         }
+        let tombstone = SessionTombstoneRecord::decode(
+            super::text::optional_borrowed_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
+                .map_err(sql_error)?,
+        )?;
         let present: bool = row.get(2).map_err(sql_error)?;
-        if row.get::<_, Option<bool>>(1).map_err(sql_error)? != Some(true) || (complete && present)
+        if tombstone.st != status
+            || (complete && present)
+            || tombstone.pf > target.fact_seq
+            || tombstone.pc > target.control_seq
+            || (tombstone.pc != 0 && tombstone.pf != target.fact_seq)
         {
             return Err(invalid());
         }
         if present {
-            has_sessions = true;
             let projection = validation::read_header_projection(row, 3).map_err(sql_error)?;
             let session = validation::HeaderReader::ONE.project(
                 target.session_id.as_str().as_bytes(),
@@ -520,16 +525,18 @@ pub(super) fn validate_retirement_binding(
             )?;
             if session.header.fingerprint() != target.header_sha256
                 || session.durable_fact_seq != target.fact_seq
+                || session.durable_control_seq != target.control_seq
                 || session.header.coordinates().location() != &location
             {
                 return Err(StoreError::Corrupt(
-                    "retiring Header differs from selection".into(),
+                    "retiring Session differs from selection".into(),
                 ));
             }
+            remaining.push((target.session_id, tombstone));
         }
     }
     if rows.next().map_err(sql_error)?.is_some() {
         return Err(mismatch());
     }
-    Ok(has_sessions)
+    Ok(remaining)
 }

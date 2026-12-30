@@ -507,7 +507,7 @@ impl StoreMaintenance for SqliteStore {
                 let transaction = crate::begin_write(&mut sync)?;
                 let mut record = read_purge_operation(&transaction, &operation)?
                     .ok_or_else(|| StoreError::NotFound(operation.clone()))?;
-                let has_sessions = reference_index::validate_retirement_binding(
+                let targets = reference_index::validate_retirement_binding(
                     &transaction,
                     &operation,
                     &record,
@@ -517,8 +517,10 @@ impl StoreMaintenance for SqliteStore {
                         record.receipt(&transaction, &operation)?,
                     ));
                 }
+                let has_sessions = !targets.is_empty();
                 if has_sessions {
-                    let (records, bytes) = delete_batch(&owner.root, &transaction, &operation)?;
+                    let (records, bytes) =
+                        delete_batch(&owner.root, &transaction, &operation, targets)?;
                     record.dr = record.dr.checked_add(u64::from(records)).ok_or_else(|| {
                         StoreError::Corrupt("purge deleted_records overflow".into())
                     })?;
@@ -865,7 +867,12 @@ fn drain_index_pages(
 }
 
 #[allow(clippy::too_many_lines)]
-fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> Result<(u32, i64)> {
+fn delete_batch(
+    root: &Path,
+    transaction: &Transaction<'_>,
+    operation: &str,
+    targets: Vec<(SessionId, SessionTombstoneRecord)>,
+) -> Result<(u32, i64)> {
     let mut removed = 0_u32;
     let mut bytes = 0_i64;
 
@@ -884,36 +891,6 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
     if drain_index_pages(transaction, operation, &mut removed, &mut bytes)? {
         return Ok((removed, bytes));
     }
-
-    let targets = {
-        let mut stmt = transaction
-            .prepare_cached(
-                "SELECT s.session_id,
-                        CASE WHEN octet_length(t.payload) <= ?2 THEN t.payload END
-                 FROM store_records t
-                 JOIN sessions s ON s.session_id = substr(t.record_key, 4)
-                 WHERE substr(t.record_key, 1, 3) = 'st:'
-                   AND json_extract(t.payload, '$.op') = ?1
-                   AND json_extract(t.payload, '$.st') = 'retiring'
-                 ORDER BY t.record_key",
-            )
-            .map_err(sql_error)?;
-        let mut rows = stmt
-            .query(params![
-                operation,
-                i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded tombstone")
-            ])
-            .map_err(sql_error)?;
-        let mut list = Vec::new();
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
-                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            let raw = super::text::optional_borrowed_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
-                .map_err(sql_error)?;
-            list.push((id, SessionTombstoneRecord::decode(raw)?));
-        }
-        list
-    };
 
     let mut full = false;
     let mut charges = transaction
