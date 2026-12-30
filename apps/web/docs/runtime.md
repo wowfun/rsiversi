@@ -405,13 +405,19 @@ background jobs and Agent terminals. Both subscriptions check the Session
 target before applying an update or a stop notice. A mismatch ends only
 the affected subscription.
 `session-surfaces/observe` remains independent for plugin-owned surfaces. The latest page seeds
-the Human input queue at this same cut. Acceptance, replacement, claim,
-discard, pause and resume arrive through the existing control stream. A
-claim ahead of the observed Fact cursor starts the running indication in
-the same update that removes its queue item. The Fact supplies the row.
-A late claim for a Fact already seen cannot restart the Turn. The
-document retains no separate queue journal and requests a missing message body
-only on demand. Replacement and withdrawal compare the operation, slot,
+the Human inbox at this same cut. The Host supplies each item's target and
+optional Turn binding. `InboxDisplay` reconciles local sends with acceptance,
+replacement, promotion, claim and discard by message ID. Keep the queue slot
+through replacement. A promotion moves a steering item into the next Turn
+queue and releases its binding. A claim ahead of the Fact cursor starts the
+running indication and shows an admitting row until the matching Fact supplies
+the transcript entry. Seeing the Fact first also retires the pending row.
+A late control cannot revive it or restart a settled Turn.
+
+A fresh page replaces the durable inbox on open and reconnect. Admitting rows
+are transient, with no queue journal or new subscription. A rejected idle send
+removes its local echo immediately. Retry requires no unsettled input.
+Read a missing message body only on demand. Replacement and withdrawal compare the operation, slot,
 expected message and independently computed request fingerprint against
 the receipt, including a receipt recovered by status lookup. Pagination follows the server's `next_before_seq` even
 across a fully filtered page. A tool intent can precede

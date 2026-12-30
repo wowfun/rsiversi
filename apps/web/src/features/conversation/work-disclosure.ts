@@ -11,9 +11,13 @@ type Disclosure = Extract<FoldedChatItem, {kind: "turn-trigger" | "turn-fold" | 
 
 export function syncTurnOutcome(
   host: HTMLElement, status: HTMLElement | undefined, result: Readonly<TurnUsagePart> | undefined,
-  placement: "before" | "after" = "before",
+  placement: "before" | "after" | "record" | "footer" = "before",
 ) {
-  const label = result && turnOutcome(result);
+  const end = result?.end;
+  const failure = end && "code" in end ? end : undefined;
+  const atFooter = !!failure || end?.status === "interrupted";
+  const show = placement === "record" || (placement === "footer" ? atFooter : !atFooter);
+  const label = show && result && turnOutcome(result);
   if (!label) {
     status?.remove();
     return;
@@ -23,9 +27,24 @@ export function syncTurnOutcome(
     status.className = "rsi-turn-outcome";
     status.setAttribute("role", "status");
   }
-  if (status.textContent !== label) status.textContent = label;
+  const detail = failure?.diagnostic?.trim() || undefined;
+  if (status.firstChild?.nodeValue !== label || status.lastElementChild?.lastElementChild?.textContent !== detail) {
+    status.classList.toggle("rsi-turn-failure", !!failure);
+    status.textContent = label;
+    if (detail) {
+      const doc = host.ownerDocument;
+      const details = doc.createElement("details");
+      const summary = doc.createElement("summary");
+      summary.textContent = t("failure.details");
+      const body = doc.createElement("div");
+      body.textContent = detail;
+      details.append(summary, body);
+      status.append(details);
+    }
+  }
   if (!status.parentNode) {
-    if (placement === "after") host.append(status);
+    if (placement === "footer") host.before(status);
+    else if (placement === "after") host.append(status);
     else host.prepend(status);
   }
   return status;
@@ -61,7 +80,8 @@ export function workDisclosures(
     const disclosureKey = turn?.turnKey ?? item.key;
     const result = turn?.turnId ? resultFor(turn.turnId) : undefined;
     const duration = result && completedDuration(result);
-    const outcome = result && turnOutcome(result, duration);
+    const failure = result?.end && "code" in result.end ? result : undefined;
+    const outcome = failure ? t("fold." + failure.end!.status) : result && turnOutcome(result, duration);
     const limit = item.kind === "tool-fold" ? item.limit : undefined;
     const program = item.kind === "tool-fold" ? item.program : undefined;
     const summary = item.kind === "tool-fold"

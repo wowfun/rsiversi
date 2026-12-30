@@ -2,16 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { WorkbenchController } from "../src/models/session-store.ts";
-import { blockLabel, emptyQueue, queueControl, restoredQueue, submitting } from "../src/models/input-queue.ts";
+import { blockLabel, emptyInbox, inboxControl, restoredInbox, submitting } from "../src/models/input-queue.ts";
 
 function accepted(message_id, seq, text = message_id, type = "human") {
-  return {type:"message_accepted", seq, message:{source:{type}, message_id, content:[{type:"text",text}]}};
+  return {type:"message_accepted", seq, target:"next_turn", bound_turn_id:null, message:{source:{type}, message_id, content:[{type:"text",text}]}};
 }
 
 test("pending arrivals use durable acceptance order and edits keep the first slot", () => {
-  let queue = submitting(submitting(emptyQueue, "a", "A"), "b", "B");
-  const apply = record => { queue = queueControl(queue, true, record); };
-  const ids = () => queue.items.map(row => row.message_id);
+  let queue = submitting(submitting(emptyInbox, "a", "A", "queue"), "b", "B", "queue");
+  const apply = record => { queue = inboxControl(queue, 8, record); };
+  const ids = () => queue.queue.map(row => row.message_id);
   const optimistic = queue;
   apply(accepted("internal", 1, "", "command"));
   assert.equal(queue, optimistic);
@@ -19,48 +19,49 @@ test("pending arrivals use durable acceptance order and edits keep the first slo
   apply(accepted("b", 3));
   assert.deepEqual(ids(), ["peer", "b", "a"]);
   apply(accepted("a", 4));
-  assert.equal(queue.items[1].preview, "B");
+  assert.equal(queue.queue[1].preview, "B");
   apply({type:"inbox_paused",seq:5});
   apply({type:"message_successor",seq:6,predecessor_id:"peer",successor_id:"edit"});
   apply(accepted("edit", 7, "changed"));
   assert.deepEqual(ids(), ["edit","b","a"]);
-  assert.equal(queue.items[0].slot_id, "peer");
-  assert.equal(queue.items[0].accepted_control_seq, 7);
-  assert.equal(queue.items[0].preview, "changed");
+  assert.equal(queue.queue[0].slot_id, "peer");
+  assert.equal(queue.queue[0].accepted_control_seq, 7);
+  assert.equal(queue.queue[0].preview, "changed");
   assert.equal(queue.pausedAt, 7);
   apply({type:"message_discarded", message_id:"a"});
   apply({type:"inbox_resumed"});
   assert.equal(queue.pausedAt, undefined);
-  apply({type:"message_claimed", message_id:"b"});
-  apply({type:"message_claimed", message_id:"edit"});
-  assert.equal(queue, emptyQueue);
-  assert.deepEqual(optimistic.items.map(row => row.accepted_control_seq), [0, 0]);
+  apply({type:"message_claimed", claimed_fact_seq:8, message_id:"b"});
+  apply({type:"message_claimed", claimed_fact_seq:8, message_id:"edit"});
+  assert.equal(queue, emptyInbox);
+  assert.deepEqual(optimistic.queue.map(row => row.accepted_control_seq), [0, 0]);
 });
 
 test("snapshot entries are not duplicated on a submission retry", () => {
-  const queue = restoredQueue([{slot_id:"slot",slot_seq:2,message_id:"edit",accepted_control_seq:4}],5);
-  assert.equal(submitting(queue, "edit", "again"), queue);
-  assert.equal(queueControl(emptyQueue, false, accepted("idle",1)), emptyQueue);
+  const queue = restoredInbox([{slot_id:"slot",slot_seq:2,message_id:"edit",accepted_control_seq:4}],5);
+  assert.equal(submitting(queue, "edit", "again", "queue"), queue);
+  const idle = submitting(emptyInbox, "idle", "hello", "admitting");
+  assert.equal(inboxControl(idle, 0, accepted("idle",1)), idle);
   assert.equal(blockLabel({type:"file",file:{name:"notes.txt"}}), "[notes.txt]");
 });
 
 test("resume uses the displayed cut and stale receipts cannot undo another stop", () => {
-  let queue = restoredQueue([{message_id:"pending",accepted_control_seq:2}],3);
+  let queue = restoredInbox([{message_id:"pending",accepted_control_seq:2}],3);
   const apply = (seq, expected_control_seq) => {
-    queue = queueControl(queue, false, {type:"queue_resume_recorded", seq,
+    queue = inboxControl(queue, 0, {type:"queue_resume_recorded", seq,
       receipt:{expected_control_seq, control_seq:seq}});
   };
   apply(4,3);
   assert.equal(queue.pausedAt, undefined);
-  queue = queueControl(queue,false,{type:"inbox_paused",seq:5});
+  queue = inboxControl(queue,0,{type:"inbox_paused",seq:5});
   assert.equal(queue.pausedAt, 5);
   apply(6,3);
   assert.equal(queue.pausedAt, 6);
-  queue = queueControl(queue,false,{type:"domain_state_committed",seq:7});
+  queue = inboxControl(queue,0,{type:"domain_state_committed",seq:7});
   assert.equal(queue.pausedAt, 7);
   apply(8,7);
   assert.equal(queue.pausedAt, undefined);
-  assert.equal(queue.items[0].message_id, "pending");
+  assert.equal(queue.queue[0].message_id, "pending");
 });
 
 function referenceWorkbench(t, receipt) {
@@ -210,7 +211,7 @@ test("a changed or removed frozen reference cannot replay an uncertain message",
   references.setState([a]);
   await controller.submitPrompt("check");
   assert.deepEqual(references.getSnapshot(), [a]);
-  assert.equal(controller.store.getSnapshot().queue, emptyQueue);
+  assert.equal(controller.store.getSnapshot().inbox, emptyInbox);
   await controller.submitPrompt("check");
   assert.equal(sent[0], sent[1]);
   references.setState([b]);
@@ -221,4 +222,88 @@ test("a changed or removed frozen reference cannot replay an uncertain message",
   await controller.submitPrompt("check");
   assert.notEqual(sent[3].message_id, sent[2].message_id);
   assert.deepEqual(sent[3].content, [{kind:"text",text:"check"}]);
+});
+
+test("two clients converge across a steering replacement, promotion, both claim orders and reconnect", async t => {
+  const target = "same";
+  let snapshot = {entries:[], running:true, durable_control_seq:0, durable_seq:1};
+  function client() {
+    let publish;
+    const controller = new WorkbenchController({
+      connected:true, onStatusChange:() => () => {}, close() {},
+      async call(path) {
+        if (path.includes("/conversation-history/")) return {target, body:snapshot};
+        return {body:[]};
+      },
+      subscribe(path, req, handlers) {
+        if (path.includes("/session/surface-observe/")) publish = handlers.onItem;
+        return () => {};
+      },
+    });
+    t.after(() => controller.dispose());
+    return {
+      open:() => { controller.primaryView?.dispose(); return controller.selectSession(target); },
+      send:body => publish({source:"history",target,body}),
+      state:() => controller.store.getSnapshot(),
+    };
+  }
+  const first = client(), peer = client();
+  const both = [first,peer];
+  await Promise.all(both.map(c => c.open()));
+  const steer = (id,seq) => ({...accepted(id,seq), target:"next_step", bound_turn_id:"one"});
+  const control = (record, clients = both) => clients.forEach(c =>
+    c.send({kind:"control",durable_control_seq:record.seq,record,fact_cursor:1}));
+  const fact = (seq, message_id) => ({kind:"fact",durable_fact_seq:seq,fact:{
+    seq, type:"input_message_claimed", turn_id:"two", source:{type:"human",message_id},
+    content:[{type:"text",text:message_id}],
+  }});
+  const check = (clients, queue, steering, admitting, durable) => {
+    for (const c of clients) {
+      const {entries,inbox} = c.state();
+      const ids = slots => slots.map(slot => slot.message_id);
+      assert.deepEqual([ids(inbox.queue),ids(inbox.steering),ids(inbox.admitting),entries.map(e => e.text)],
+        [queue,steering,admitting,durable]);
+    }
+  };
+  control(steer("original",1));
+  control(accepted("peer",2));
+  control({type:"message_successor",seq:3,predecessor_id:"original",successor_id:"edit"});
+  control(steer("edit",4));
+  check(both,["peer"],["edit"],[],[]);
+  const pending = [...first.state().inbox.steering,...first.state().inbox.queue].map(({preview,...slot}) => slot);
+  snapshot = {...snapshot, pending, durable_control_seq:4};
+  await peer.open();
+  check(both,["peer"],["edit"],[],[]);
+  assert.equal(peer.state().inbox.steering[0].bound_turn_id, "one");
+  control({type:"message_promoted",seq:5,message_id:"edit",target:"next_turn",bound_turn_id:null});
+  check(both,["edit","peer"],[],[],[]);
+  assert.deepEqual(peer.state().inbox.queue.map(s => [s.slot_id,s.slot_seq,s.bound_turn_id]),
+    [["original",1,null],["peer",2,null]]);
+  const claim = {type:"message_claimed",message_id:"edit",claimed_fact_seq:2,seq:6};
+  control(claim,[first]);
+  check([first],["peer"],[],["edit"],[]);
+  peer.send(fact(2,"edit"));
+  check([peer],["peer"],[],[],["edit"]);
+  control(claim,[peer]);
+  snapshot = {...snapshot, pending:[pending[1]], durable_control_seq:6, durable_seq:2,
+    entries:[{role:"user",text:"edit",fact_seq:2,message_id:"edit",turn_id:"two"}]};
+  await first.open();
+  check(both,["peer"],[],[],["edit"]);
+  for (const c of both) c.send(fact(3,"peer"));
+  control({type:"message_claimed",message_id:"peer",claimed_fact_seq:3,seq:7});
+  check(both,[],[],[],["edit","peer"]);
+  for (const c of both) c.send(fact(4,"ahead"));
+  control(accepted("ahead",8));
+  check(both,[],[],[],["edit","peer","ahead"]);
+});
+
+test("only the uncertain retry waits for unsettled inputs", async t => {
+  const {controller,sent} = referenceWorkbench(t);
+  await controller.selectSession("target");
+  await controller.submitPrompt("uncertain");
+  controller.store.setState(s => ({...s,inbox:submitting(emptyInbox,"peer","other","steering")}));
+  assert.deepEqual(await controller.submitPrompt("uncertain"), {restoreText:"uncertain"});
+  assert.equal(sent.length,1);
+  await controller.submitPrompt("different");
+  assert.equal(sent.length,2);
 });

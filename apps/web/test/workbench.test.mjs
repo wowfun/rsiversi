@@ -226,9 +226,9 @@ test("sending during an upload retains the draft and publishes the completed fil
   response.resolve(Response.json(file));
   assert.deepEqual(await upload, file);
   const sending = controller.submitPrompt(draft.text);
-  const [preview] = controller.store.getSnapshot().entries;
-  assert.equal(preview.text,"Read this\n[notes.txt]");
-  assert.equal(preview.promptText,"Read this");
+  const [input] = controller.store.getSnapshot().inbox.admitting;
+  assert.equal(input.preview,"Read this\n[notes.txt]");
+  assert.deepEqual(input.media,{promptText:"Read this",files:[file]});
   await sending;
   assert.deepEqual(sent.map(item => item.content), [[{kind:"text",text:"Read this"},{kind:"file",file}]]);
   controller.dispose();
@@ -950,7 +950,7 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
         return {
           target: payload.target, body: [
             {
-              deadline_ms:null,request:{session_id:payload.target, id: "q-multi",
+              deadline_ms:null,request:{session_id:payload.target, id:"q-multi", turn_id:"t-1",
               questions: [
                 { id: "c1", prompt: "Color?", options: ["Teal", "Blue"] },
                 { id: "c2", prompt: "Why?", options: [] },
@@ -1381,13 +1381,13 @@ async function verifyFirstSend(openNewSession, location = {kind:"local"}) {
   assert.deepEqual(observed, [[id, location.kind === "local" ? "/ws/checkout" : undefined, coordinates]]);
   assert.deepEqual(calls, ["create", "submit", "conversation-history"]);
   assert.equal(controller.store.getSnapshot().draft, draft);
-  assert.deepEqual(controller.store.getSnapshot().entries.map(row => row.text), ["First message"]);
+  assert.deepEqual(controller.store.getSnapshot().inbox.admitting.map(row => row.preview), ["First message"]);
   await controller.cancelActiveTurn();
   assert.equal(calls.at(-1), "cancel");
-  const echo = controller.store.getSnapshot().entries[0];
+  const echo = controller.store.getSnapshot().inbox.admitting[0];
   history.resolve({target:id, body:{durable_control_seq:0, durable_seq:0, running:false, entries:[]}});
   assert.deepEqual(await sending, {});
-  assert.deepEqual(controller.store.getSnapshot().entries, [echo]);
+  assert.deepEqual(controller.store.getSnapshot().inbox.admitting, [echo]);
   controller.dispose();
 }
 
@@ -1708,11 +1708,11 @@ test("a rejected message leaves the selected session's observed running state in
     controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true, activeSessionRunning:running}));
     const sending = controller.submitPrompt("Follow up", "next_turn");
     const pending = controller.store.getSnapshot();
-    assert.equal(pending.entries.length, running ? 0 : 1);
-    assert.equal(running ? pending.queue.items[0].preview : pending.entries[0].text, "Follow up");
+    assert.equal(pending.entries.length, 0);
+    assert.equal(pending.inbox[running ? "queue" : "admitting"][0].preview, "Follow up");
     reply.reject(new MuxCallError("domain", "Submission rejected"));
     assert.deepEqual(await sending, {restoreText:"Follow up"});
-    assert.deepEqual(controller.store.getSnapshot().queue.items, []);
+    assert.deepEqual(controller.store.getSnapshot().inbox[running ? "queue" : "admitting"], []);
     assert.equal(controller.store.getSnapshot().activeSessionRunning, running, "rejection preserves existing activity");
     assert.equal(pending.activeSessionRunning, running, "an optimistic echo cannot start a turn");
     controller.dispose();
@@ -2633,7 +2633,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
 });
 
 test("forking the latest ended turn ignores unfinished attempts and stops on a session change", async () => {
-  const terminal = (seq, id) => ({seq, body:{type:"turn_terminal",turn_id:id}});
+  const terminal = (seq, id) => ({seq, body:{type:"turn_terminal",turn_id:id,outcome:{status:"completed"}}});
   const page = (session, entries, more, extra = {}) => ({target:session,
     body:{durable_control_seq:0, durable_seq:12, entries, next_before_seq:more ? 10 : null, running:false, ...extra}});
   const forks = [];
@@ -2662,7 +2662,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   let projected = 0;
   older.resolve(page("parent", [
     {role:"user",turn_id:"latest",fact_seq:4,get text() { projected++; return "prior"; }},
-  ], false, {last_terminal_turn:"latest"}));
+  ], false, {last_terminal_turn:"latest",turn_usage:{latest:{end:{status:"completed",at_ms:8}}}}));
   assert.equal(await pending,"child");
   assert.equal(projected,0,"a fork lookup reads the cursor without projecting unused messages");
   assert.deepEqual(forks[0],{source_session_id:"parent",point:{kind:"through_turn",turn_id:"latest"},turns:"all"});
@@ -2691,7 +2691,7 @@ test("a sidebar fork reads its own latest completed turn without observing or se
       assert.match(path, /conversation-history/);
       reads.push([req.target,req.input.before,req.input.include_inherited]);
       return {target:req.target,body:{entries:[],durable_seq:12,durable_control_seq:1,
-        ...(req.input.before == null ? {next_before_seq:8} : {last_terminal_turn:"source-turn"})}};
+        ...(req.input.before == null ? {next_before_seq:8} : {last_terminal_turn:"source-turn", turn_usage:{"source-turn":{end:{status:"cancelled"}}}})}};
     },
     subscribe() { assert.fail("unexpected parent subscription"); },
   });
@@ -2812,21 +2812,24 @@ test("human claims in one turn resolve only their own optimistic message", async
     },
   });
   await controller.selectSession("root");
-  controller.store.setState(s => ({...s,entries:["alpha","beta"].map(id => ({
-    id:"optimistic-" + id, role:"user", text:"the same text",
-  }))}));
+  controller.store.setState(s => ({...s,inbox:{...s.inbox,admitting:["alpha","beta"].map(id => ({
+    message_id:id, preview:"the same text",
+  }))}}));
   const claim = (seq, source, text) => publish({source:"history",target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq,
     type:"input_message_claimed", turn_id:"one-turn", source, content:[{type:"text",text}],
   }}});
-  const ids = () => controller.store.getSnapshot().entries.filter(row => row.role === "user").map(e => e.id);
+  const ids = () => {
+    const {entries, inbox} = controller.store.getSnapshot();
+    return [...entries.filter(row => row.role === "user").map(e => e.id), ...inbox.admitting.map(row => row.message_id)];
+  };
   const claimed = () => publish({source:"history",target:"root",body:{kind:"control", durable_control_seq:1,
     record:{type:"message_claimed",message_id:"alpha",claimed_fact_seq:2}}});
   claimed();
   assert(controller.store.getSnapshot().activeSessionRunning);
   claim(1, {type:"plugin_context",contribution_id:"fixture"}, "injected context");
-  assert.deepEqual(ids(), ["optimistic-alpha","optimistic-beta"]);
+  assert.deepEqual(ids(), ["alpha","beta"]);
   claim(2, {type:"human",message_id:"alpha"}, "the same text");
-  assert.deepEqual(ids(), ["user-2","optimistic-beta"]);
+  assert.deepEqual(ids(), ["user-2","beta"]);
   claim(2, {type:"human",message_id:"alpha"}, "the same text");
   claim(3, {type:"human",message_id:"beta"}, "the same text");
   assert.deepEqual(ids(), ["user-2","user-3"]);
@@ -3329,7 +3332,7 @@ test("live history and reattachment retain notice addresses, with one read for a
       {kind:"claimed"}, {kind:"added",message:{content:[{type:"text",text:"addition"}]}},
     ]}},
     {type:"model_attempt_settled",turn_id:"t",purpose:"conversation",effect_id:"retry",
-      attempt:{...attempt,scheduled_retry:{number:2,delay_ms:750}}},
+      attempt:{...attempt,records:[...attempt.records,{k:"event",t:5,e:{type:"failed",error:{kind:"timeout"}}}],scheduled_retry:{number:2,delay_ms:750}}},
     {type:"step_ended",turn_id:"t",outcome:{status:"max_tokens"}},
     {type:"manual_compaction",event:{stage:"settled",attempt}},
   ];

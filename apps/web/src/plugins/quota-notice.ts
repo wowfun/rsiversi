@@ -19,7 +19,7 @@ export function createQuotaNotice(bottom: HTMLElement, owner: SlotAuthorityHandl
 
   function refresh(allowed: boolean) {
     if (!bar.parentNode) return;
-    const message = t("failure.provider.quota");
+    const message = t("failure.quota");
     const fallback = () => {
       const controls = doc.createElement("div");
       const status = doc.createElement("span");

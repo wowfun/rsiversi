@@ -3933,6 +3933,8 @@ Object.assign(window.__E2E__, {
     await checkCommandResult(context, serverOrigin, locale);
     await checkHistoryDocuments(context, serverOrigin, locale);
     await checkAdmissionFailure(context, serverOrigin, locale);
+    await checkTerminalFooter(context,serverOrigin,locale);
+    await checkRoutedInput(context,serverOrigin,locale);
     await checkDeferredReview(context, serverOrigin);
     await checkReopenReview(context, serverOrigin);
     await checkReviewTargets(context, serverOrigin, locale);
@@ -16608,7 +16610,7 @@ async function checkChatFlow(context, origin, locale) {
             const state=env.controller.store.getSnapshot();
             const data=flow.getSnapshot();
             if (!data || data.entries!==state.entries || data.liveEntries!==state.liveEntries ||
-                data.inheritedEntries!==state.inheritedEntries || data.pendingInputs!==state.queue.items) {
+                data.inheritedEntries!==state.inheritedEntries || data.pendingInputs!==state.inbox.steering || data.admittingInputs!==state.inbox.admitting) {
               record.bad=true;
               return;
             }
@@ -17529,12 +17531,12 @@ async function checkQuotaNotice(browser, origin, locale) {
     await page.evaluate(async () => {
       const {setLocale,localeStore} = await import('/document/assets/kernel/i18n.js');
       const original = localeStore.getSnapshot();
-      setLocale(original === 'en' ? 'zh-CN' : 'en');
+      await setLocale(original === 'en' ? 'zh-CN' : 'en');
     });
-    assert.equal(await notice.getByRole('status').innerText(),en ? '请检查服务商额度' : 'Check your provider quota');
+    assert.equal(await notice.getByRole('status').innerText(),en ? '服务商额度已用尽。' : 'The provider’s quota is exhausted.');
     await page.evaluate(async code => {
       const {setLocale} = await import('/document/assets/kernel/i18n.js');
-      setLocale(code);
+      await setLocale(code);
       window.__E2E__.controller.setup.store.setState(s => ({...s,allowed:true}));
     },locale);
     await models.tap();
@@ -18344,7 +18346,7 @@ async function checkSessionPreset(context, origin, locale) {
     assert(await page.locator('.rsi-empty-state').isHidden());
     assert.deepEqual(await log('preset-view'),prior,'First send and queued input need no preset read');
     await observe.evaluate(({handlers, req}) => {
-      const [{message_id}] = window.__E2E__.controller.store.getSnapshot().queue.items;
+      const [{message_id}] = window.__E2E__.controller.store.getSnapshot().inbox.queue;
       handlers.onItem({target:req.target,body:{kind:'control',durable_control_seq:2,record:{type:'message_discarded',message_id}}});
     });
     assert(await page.locator('.rsi-empty-state').isVisible());
@@ -20958,7 +20960,7 @@ async function checkCompactQueue(page, locale) {
       const {message_id, accepted_control_seq} = req.input;
       return {body:{accepted_control_seq, message:{message_id, content:[{type:'text', text:'Edit me'}]}}};
     };
-    controller.store.setState(s => ({...s, queue:{...s.queue, items:Array.from({length:10}, (_, i) => ({
+    controller.store.setState(s => ({...s, inbox:{...s.inbox, queue:Array.from({length:10}, (_, i) => ({
       slot_id:'item'+i, slot_seq:2+i, accepted_control_seq:2+i, message_id:'ask'+i, preview:'Queue row '+i,
     }))}}));
   });
@@ -20997,8 +20999,8 @@ async function checkCompactQueue(page, locale) {
         observer.observe(list, {childList:true});
         for (const slot of ['item0','item5']) {
           if (slot === 'item5') Object.defineProperty(list, 'moveBefore', {value:undefined});
-          controller.store.setState(s => ({...s, queue:{...s.queue,
-            items:s.queue.items.filter(row => row.slot_id !== slot)}}));
+          controller.store.setState(s => ({...s, inbox:{...s.inbox,
+            queue:s.inbox.queue.filter(row => row.slot_id !== slot)}}));
           await new Promise(requestAnimationFrame);
         }
         observer.disconnect();
@@ -21012,7 +21014,7 @@ async function checkCompactQueue(page, locale) {
         const updates = new MutationObserver(() => {});
         updates.observe(el.closest("ul"), {childList:true, subtree:true, attributes:true});
         for (const pausedAt of [20,21]) {
-          controller.store.setState(s => ({...s, queue:{...s.queue,pausedAt}}));
+          controller.store.setState(s => ({...s, inbox:{...s.inbox,pausedAt}}));
         }
         const count = updates.takeRecords().length;
         updates.disconnect();
@@ -23308,11 +23310,16 @@ async function checkMessageTargets(row) {
 async function checkAnswerActions(page, locale, crossMidnight = false) {
   const source = '**Answer** with [a link](https://example.invalid/)';
   await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+  await page.evaluate(() => {
+    const {usage} = window.__E2E__.controller.primaryView;
+    usage.finish("turn-one",{status:"completed",at_ms:1});
+    usage.finish("turn-two",{status:"completed",at_ms:2});
+  });
   await page.evaluate(source => window.__E2E__.controller.store.setState(state => ({
     ...state, entries: [
-      { id: 'answer-one', role: 'assistant', text: 'Earlier reply', factSeq: 2,
+      { id: 'answer-one', role: 'assistant', text: 'Earlier reply', turnId:"turn-one", factSeq: 2,
         timestampMs: new Date(2020, 1, 3, 9, 4).getTime() },
-      { id: 'question-two', role: 'user', text: 'Follow-up', timestampMs: new Date().setHours(10, 3, 0, 0) },
+      { id: 'question-two', role: 'user', turnId:"turn-two", text: 'Follow-up', timestampMs: new Date().setHours(10, 3, 0, 0) },
       { id: 'answer-two', role: 'assistant', text: source, turnId: 'turn-two', factSeq: 5,
         timestampMs: new Date().setHours(10, 5, 0, 0) },
     ],
@@ -23404,7 +23411,7 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   const copy = last.getByRole('button', { name: locale === 'en' ? 'Copy message' : '复制消息' });
   await copy.click();
   assert.equal(await page.evaluate(() => window.__E2E__.copied), source);
-  assert.equal(await old.locator('[data-action="fork-turn"]').count(), 0);
+  assert.equal(await old.locator('[data-action="fork-turn"]').count(), 1);
   assert.equal(await last.locator('[data-action="fork-turn"]').count(), 1);
   if (!hover) {
     const bounds = await copy.boundingBox();
@@ -25824,6 +25831,103 @@ async function checkDesktopMenus(context, origin, locale, platform) {
   }
 }
 
+async function checkRoutedInput(context,origin,locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:480,height:760});
+    await openWorkbench(page,origin);
+    await page.evaluate(en => {
+      const env = window.__E2E__;
+      const {controller} = env;
+      const target = controller.store.getSnapshot().activeSessionId;
+      const stream = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/11/stream") && s.req.input.chat && s.req.target === target);
+      const send = body => stream.handlers.onItem({target,source:"history",body});
+      const control = record => send({kind:"control",durable_control_seq:record.seq,record,fact_cursor:95});
+      controller.store.setState(s=>({...s,entries:[],activeSessionRunning:true}));
+      const message = {message_id:"review",source:{type:"human"},content:[{type:"text",text:en?"Include the project files":"包括项目文件"}]};
+      control({type:"message_accepted",seq:80,target:"next_step",bound_turn_id:"first",message});
+      env.promote = () => control({type:"message_promoted",seq:81,message_id:"review",target:"next_turn",bound_turn_id:null});
+      env.admit = () => control({type:"message_claimed",seq:82,message_id:"review",claimed_fact_seq:96});
+      env.claim = () => send({kind:"fact",durable_fact_seq:96,fact:{seq:96,type:"input_message_claimed",
+        turn_id:"second",source:{type:"human",message_id:"review"},content:message.content}});
+    },locale === "en");
+    const pending = page.locator('[data-pending-input="review"]');
+    const queue = page.locator('[data-queue-slot="review"]');
+    const message = page.getByText(locale === "en" ? "Include the project files" : "包括项目文件",{exact:true});
+    await pending.waitFor();
+    assert.equal(await message.count(),1);
+    assert(await pending.evaluate(el=>el.parentElement.previousElementSibling.classList.contains("rsi-chat-running")));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"steering-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.promote());
+    await queue.waitFor();
+    assert.equal(await pending.count(),0);
+    assert.equal(await message.count(),1);
+    await page.evaluate(()=>window.__E2E__.admit());
+    await pending.waitFor();
+    assert(await pending.evaluate(el=>el.parentElement.nextElementSibling.classList.contains("rsi-chat-running")));
+    assert.equal(await message.count(),1);
+    await page.evaluate(()=>window.__E2E__.claim());
+    assert.equal(await pending.count(),0);
+    assert.equal(await queue.count(),0);
+    assert.equal(await message.count(),1);
+    assert.equal(await page.locator('[data-entry-id="user-96"]').count(),1);
+  } finally { await page.close(); }
+}
+
+async function checkTerminalFooter(context,origin,locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:980,height:870});
+    await openWorkbench(page,origin);
+    await page.evaluate(async en => {
+      const {controller} = window.__E2E__;
+      await controller.selectSession("sess_a");
+      await controller.preferences.setDisplay("transcript_view","verbose");
+      const {usage} = controller.primaryView;
+      usage.include({
+        audit:{started:1,settled:1,admitted_ms:1,tokens:{input_tokens:92,output_tokens:24},
+          end:{status:"failed",code:"provider.timeout",diagnostic:"No response after 45 seconds. <code>plain text</code>"}},
+        auth:{started:1,settled:1,end:{status:"partial_failed",code:"provider.authentication"}},
+        interrupted:{started:1,settled:0,end:{status:"interrupted"}},
+      });
+      controller.store.setState(s => ({...s,activeSessionRunning:true, entries:[
+        {id:"ask",turnId:"audit",role:"user",factSeq:10,text:en ? "Check the project" : "检查项目"},
+        {id:"reply",turnId:"audit",role:"assistant",factSeq:11,timestampMs:1698750000000,text:en ? "I’ll check the files." : "我会检查这些文件。"},
+        {id:"tool",turnId:"audit",role:"tool",factSeq:12,toolName:"read",text:"",toolResult:{value:{text:"test"}}},
+        {id:"auth",turnId:"auth",role:"user",factSeq:15,text:en ? "Try the other provider" : "试用另一个服务商"},
+        {id:"interrupted",turnId:"interrupted",role:"user",factSeq:18,text:en ? "Run the tests" : "运行测试"},
+        {id:"open",turnId:"open",role:"assistant",factSeq:20,text:en ? "Working…" : "处理中…"},
+      ]}));
+    },locale === "en");
+    const chat = page.locator(".rsi-transcript:visible");
+    const footer = chat.locator('[data-turn-tail="audit"]');
+    const branch = '[data-action="fork-turn"]';
+    await footer.locator(branch).waitFor();
+    assert.equal(await chat.locator('[data-entry-id="reply"] .rsi-entry-actions').count(),0);
+    assert.equal(await footer.locator(".rsi-copy-message,time,[data-action=turn-usage],[data-message-action=thumb-up],[data-message-action=thumb-down]").count(),5);
+    assert(await footer.evaluate(el => !!(el.compareDocumentPosition(document.querySelector('[data-entry-id="tool"]')) & Node.DOCUMENT_POSITION_PRECEDING)));
+    assert.equal(await chat.locator(branch).count(),3);
+    const disabled = chat.locator(branch+'[aria-disabled="true"]');
+    assert.equal(await disabled.count(),1);
+    assert.equal(await disabled.evaluate(el=>el.closest("[data-turn-tail]").dataset.turnTail),"interrupted");
+    const failure = chat.locator(".rsi-turn-failure");
+    assert.equal(await failure.count(),2);
+    assert.equal(await failure.locator("code").count(),0);
+    const details = failure.locator("details");
+    assert.equal(await details.count(),1);
+    assert.equal(await details.evaluate(node=>node.open),false);
+    await details.locator("summary").press("Enter");
+    assert.match(await details.innerText(), /45 seconds.*<code>/);
+    await page.mouse.move(0,0);
+    await page.locator("[data-conversation-scroll]").evaluate(el=>el.scrollTop=0);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"footer-"+locale+".png")});
+    await page.locator("#rsi-tab-trajectory").click();
+    await chat.locator(".rsi-record-toggle").first().waitFor();
+    assert.equal(await chat.locator(".rsi-turn-failure details").count(),1);
+  } finally { await page.close(); }
+}
+
 async function checkAdmissionFailure(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -25831,7 +25935,7 @@ async function checkAdmissionFailure(context, origin, locale) {
     await openWorkbench(page, origin);
     const session = id => page.evaluate(id => window.__E2E__.controller.selectSession(id), id);
     await session("admission-failure");
-    const expected = locale === "en" ? "Failed · Check workspace access" : "处理失败 · 请检查工作区是否可访问";
+    const expected = locale === "en" ? "The workspace is unavailable. Check workspace access and try again." : "工作区不可用。请检查工作区权限后重试。";
     const statuses = async pane => {
       const lines = pane.locator(".rsi-turn-outcome[role=status]");
       assert.deepEqual(await lines.allTextContents(),[expected,expected]);
@@ -25841,7 +25945,7 @@ async function checkAdmissionFailure(context, origin, locale) {
     const trigger = chat.locator('[data-turn-trigger="schedule"]');
     await trigger.waitFor();
     await statuses(chat);
-    assert.equal(await trigger.getByRole("status").innerText(),expected);
+    assert.equal(await chat.locator('[data-turn-tail="automatic"]').getByRole("status").innerText(),expected);
     await trigger.locator("button").press("Enter");
     await trigger.locator(".rsi-notice-source").waitFor();
     await statuses(chat);
@@ -27189,7 +27293,7 @@ async function checkSideProcess(context, origin, locale) {
     await answer.waitFor();
     const numbering = await pane.locator(".rsi-entry-body ol").evaluateAll(lists =>
       lists.map(list => [list.start, getComputedStyle(list.firstElementChild).listStyleType]));
-    assert.deepEqual(numbering, [[3, "decimal"], [1, "decimal"]], "Side replies keep ordered list markers");
+    assert.deepEqual(numbering, [[3, "decimal"], [1, "lower-alpha"]], "Side replies use letters for nested ordered lists");
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith("/session/history/12/read"))
       .map(c => [c.req.target, c.req.input.before, c.req.input.limit]));
     const trigger = pane.locator(".rsi-turn-trigger-head");
@@ -28761,7 +28865,7 @@ async function checkQueueMutationRecovery(context, origin, locale) {
         if (nth === 4) return {body:{...receipt,outcome:{result:"replaced",message_id:"unexpected"}}};
         return {body:receipt};
       };
-      controller.store.setState(s => ({...s, queue:{items:[item]}}));
+      controller.store.setState(s => ({...s, inbox:{...s.inbox,queue:[item]}}));
     });
     const open = page.locator('[data-queue-slot=first]');
     const editor = page.locator('.rsi-queue-editor textarea');
@@ -28823,7 +28927,7 @@ async function checkResume(context, origin, locale) {
     });
     const snapshot = pausedAt => page.evaluate(pausedAt => {
       const item = {slot_id:'item', accepted_control_seq:2, message_id:'queued', preview:'Run the integration tests'};
-      window.__E2E__.controller.store.setState(s => ({...s, queue:{items:[item],pausedAt}}));
+      window.__E2E__.controller.store.setState(s => ({...s, inbox:{...s.inbox,queue:[item],pausedAt}}));
     }, pausedAt);
     const button = page.locator('[data-action="queue.resume"]');
     const resume = locale === 'en' ? 'Resume queue' : '继续队列';

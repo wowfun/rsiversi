@@ -31,7 +31,7 @@ import { renderNotice } from "../features/conversation/recorded-notice.ts";
 import { agentBreadcrumb } from "../features/conversation/session-activity.ts";
 import type { createSideChat } from "../features/conversation/side-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
-import type { SessionMetrics } from "../models/usage.ts";
+import { branchable, type SessionMetrics } from "../models/usage.ts";
 import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
@@ -59,6 +59,8 @@ import { sidebarPanels, mountPluginPanel, type PluginPanel } from "./sidebar-pan
 import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
 import { createTeamMode } from "../features/composer/team-mode.ts";
+import { hasUnsettled } from "../models/input-queue.ts";
+import { inboxRows } from "../features/conversation/inbox-rows.ts";
 import { createInputQueue } from "./input-queue.ts";
 import { createGoalBar } from "./goal-bar.ts";
 import { createBackgroundJobs } from "./background-jobs.ts";
@@ -3256,20 +3258,11 @@ export function mountWorkbenchApp(
       article.appendChild(renderHistoricalSurfaceEntry(doc, entry.historicalSurface));
     }
 
-    if (entry.role === "assistant" && !entry.streaming && !(entry.imported && entry.isError)) {
+    if (entry.role === "assistant" && !entry.streaming && (row.inherited || entry.imported || viewMode === "trajectory")
+        && !(entry.imported && entry.isError)) {
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       actions.append(copyButton(doc, "message", () => entry.text, copyText));
-      const editor = controller.primaryView?.feedbackFor(entry);
-      if (editor) actions.append(...messageFeedbackActions(root, controller, editor));
-
-      const turnId = entry.turnId;
-      if (turnId && !entry.imported) {
-        const forkBtn = messageAction("fork", t("view.fork"), () => void controller.forkThroughTurn(turnId));
-        forkBtn.dataset.action = "fork-turn";
-        actions.appendChild(forkBtn);
-      }
-
       row.actions = actions;
       article.appendChild(actions);
     }
@@ -3365,7 +3358,38 @@ export function mountWorkbenchApp(
     let modelRequests:WorkbenchModelState["modelRequests"] | undefined;
     let lastRunning = false;
     const changePreview = ownHistory ? createPanelDetails(doc,"changes") : undefined;
-    const tails = new WeakMap<HTMLElement, {plan?: HTMLElement; edits?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; schedules?:HTMLElement; deliveries?: PresentedFilesView}>();
+    const tails = new WeakMap<HTMLElement, {failure?:HTMLElement; plan?: HTMLElement; edits?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; schedules?:HTMLElement; deliveries?: PresentedFilesView}>();
+
+    function appendActions(actions:HTMLElement, tail:TurnTail) {
+      const {answer,turnId} = tail;
+      if (answer?.text) actions.append(copyButton(doc, "message", () => answer.text, copyText));
+      const result = controller.turnResult(turnId);
+      const end = result?.end;
+      if (end) {
+        const available = branchable(end);
+        const branch = messageAction("fork", t("view.branch"), () => {
+          if (available) void controller.forkThroughTurn(turnId);
+        });
+        branch.dataset.action = "fork-turn";
+        if (!available) {
+          branch.setAttribute("aria-disabled","true");
+          branch.title = t("view.interruptedBranch");
+          branch.setAttribute("aria-description", branch.title);
+        }
+        actions.append(branch);
+      }
+      if (answer) {
+        const editor = controller.primaryView?.feedbackFor(answer);
+        if (editor) actions.append(...messageFeedbackActions(root, controller, editor));
+        if (codingTools) {
+          const inspect = messageAction("list", t("trajectory.jump"), () => inspectEntry(answer,false));
+          inspect.dataset.action = "inspect-trajectory";
+          actions.append(inspect);
+        }
+        clocks.append(actions, answer.timestampMs);
+      }
+      return syncTurnOutcome(actions, undefined, result, "footer");
+    }
 
     function renderTurnTail(actions: HTMLElement, tail?: TurnTail) {
       const previous = tails.get(actions);
@@ -3373,8 +3397,9 @@ export function mountWorkbenchApp(
       const state = controller.store.getSnapshot();
       const session = state.activeSessionId;
       const old = previous?.tail;
-      const sameTurn = tail && previous && previous.session === session && previous.locale === activeLocale
-        && old?.turnId === tail.turnId && old.sessionNumber === tail.sessionNumber;
+      const sameAnswer = tail && previous && previous.session === session && previous.locale === activeLocale
+        && old?.turnId === tail.turnId && old.answer === tail.answer;
+      const sameTurn = sameAnswer && old.sessionNumber === tail.sessionNumber;
       let edits = previous?.edits;
       if (ownHistory && (!sameTurn || old?.edits !== tail?.edits)) {
         edits?.remove();
@@ -3435,9 +3460,15 @@ export function mountWorkbenchApp(
         usage.remove();
       }
       if (old?.compare) actions.querySelector(".rsi-turn-changes")!.remove();
+      let failure = previous?.failure;
+      if (!sameAnswer) failure?.remove();
       if (!tail) {
         tails.delete(actions);
         return;
+      }
+      if (ownHistory && tail.seq && !sameAnswer) {
+        if (previous) actions.replaceChildren();
+        failure = appendActions(actions,tail);
       }
       const comparison = tail.compare
         ? messageAction("file-diff", t("review.turnFiles", {turn:tail.sessionNumber}), () => openComparison(tail.turnId))
@@ -3449,7 +3480,7 @@ export function mountWorkbenchApp(
       }
       statistics.appendTurnControls(actions, tail, comparison);
       if (comparison) updateTurnComparison(comparison, state);
-      tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan, edits,schedules});
+      tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan, edits,schedules,failure});
       return deliveries;
     }
 
@@ -3499,11 +3530,6 @@ export function mountWorkbenchApp(
           gallery.remove();
         };
       },
-      finalReply(entry, turnNumber) {
-        const turn = lastTurns[turnNumber - 1]!;
-        return entry === turn.finalAssistantEntry && !turn.isStreaming
-          && !(lastRunning && turnNumber === lastTurns.length);
-      },
       refreshTurns() {
         previousFoldRev = -1;
         if (displayedChat && !flowSource) renderTranscript("fold");
@@ -3550,7 +3576,7 @@ export function mountWorkbenchApp(
         usageVersion:detailed ? controller.usageVersion : undefined,
         turnUsage:detailed ? turn => controller.turnUsage(turn) : undefined,
         canOfferAction:ownHistory ? turn => controller.canOfferAction(turn) : undefined,
-        turnControls:messages?.hasTurnControls(),
+        turnControls:ownHistory,
       });
     };
 
@@ -3627,6 +3653,7 @@ export function mountWorkbenchApp(
               actions.className = "rsi-entry-actions";
               row.append(actions);
             }
+            row.dataset.turnTail = source.tail.turnId;
             const actions = row.lastElementChild as HTMLElement;
             const files = renderTurnTail(actions, source.tail);
             messages?.renderTurn(row, actions, source.tail, files);
@@ -3683,8 +3710,24 @@ export function mountWorkbenchApp(
             row.closing = closing;
             if (entry.text.includes("`")) row.needsMarkdown = true;
           }
-          const files = row.actions && renderTurnTail(row.actions, item?.tail);
-          messages?.renderTurn(el, row.actions, item?.tail, files);
+          if (item.tail) {
+            el.dataset.turnTail = item.tail.turnId;
+            if (!row.actions) {
+              row.actions = doc.createElement("div");
+              row.actions.className = "rsi-entry-actions";
+              el.append(row.actions);
+            }
+            const files = renderTurnTail(row.actions, item.tail);
+            messages?.renderTurn(el, row.actions, item.tail, files);
+          } else if (el.dataset.turnTail) {
+            delete el.dataset.turnTail;
+            messages?.releaseTurn(el);
+            if (row.actions) {
+              renderTurnTail(row.actions);
+              row.actions.remove();
+              row.actions = undefined;
+            }
+          }
         }
         if (messages) messages.render(row);
         else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
@@ -3879,6 +3922,13 @@ export function mountWorkbenchApp(
   const running = runningStatus(doc, durableRows.retryLabel);
   transcript.append(flowHost, durableRows.root, running.element, surfaceStrip);
 
+  const admittingRows = inboxRows(running.element, "before", userTextRenderer, controller);
+  const steeringRows = inboxRows(running.element, "after", userTextRenderer, controller);
+  function syncInbox(state:WorkbenchModelState, localize = false) {
+    const inbox = displayedChat && !flowSource ? state.inbox : undefined;
+    admittingRows(inbox?.admitting, localize);
+    steeringRows(inbox?.steering, localize);
+  }
   function syncRunning() {
     if (!displayedChat || flowSource || transcript.hidden) return running.hide();
     running.sync(controller.store.getSnapshot(), controller.runningSince);
@@ -3919,7 +3969,7 @@ export function mountWorkbenchApp(
   function flowSnapshot(state: WorkbenchModelState) {
     return {
       entries:flatEntries(state.entries), inheritedEntries:state.inheritedEntries, liveEntries:state.liveEntries,
-      pendingInputs:state.queue.items, cwd:sessionCwd(state),
+      admittingInputs:state.inbox.admitting, pendingInputs:state.inbox.steering, cwd:sessionCwd(state),
     };
   }
 
@@ -3943,6 +3993,7 @@ export function mountWorkbenchApp(
           inheritedHistory.divider.hidden = replaced;
         }
         if (replaced) {
+          syncInbox(controller.store.getSnapshot());
           running.hide();
           userTextRenderer.conceal();
           clearCommandView();
@@ -4111,6 +4162,7 @@ export function mountWorkbenchApp(
         turnOutline.update(lastDurableTurns, 0, false);
       }
     }
+    syncInbox(state, localeChanged);
     if (changed || modeChanged || sessionChanged) syncStatistics();
     if (flowSource) {
       if (sessionChanged) releasePreviousSession();
@@ -5464,7 +5516,7 @@ export function mountWorkbenchApp(
   function isBlank(state: WorkbenchModelState) {
     return !trajectoryQuery && !state.entries.length && !state.inheritedEntries.length &&
       !state.liveEntries.length && state.earlierHistoryBefore === null &&
-      !state.activeSessionRunning && !state.queue.items.length &&
+      !state.activeSessionRunning && !hasUnsettled(state.inbox) &&
       (!state.activeSessionId || state.historyLoaded ||
         (!!state.activeSummary?.draftKind && !(state.draft.creating && state.draft.submitting)));
   }
@@ -5617,12 +5669,13 @@ export function mountWorkbenchApp(
       attachments.update(sessionChanged);
     }
     const archiveChanged = !!next.activeSummary?.archived !== !!prevModel.activeSummary?.archived;
-    if (sessionChanged || next.queue !== prevModel.queue || archiveChanged) inputQueue.render(next);
+    if (sessionChanged || next.inbox !== prevModel.inbox || archiveChanged) inputQueue.render(next);
+    if (next.inbox !== prevModel.inbox) syncInbox(next);
     if (archiveChanged || (next.activeSummary?.archived && (sessionChanged || next.canArchive !== prevModel.canArchive))) {
       renderArchive(next.activeSummary, next.canArchive);
       updateComposer(next);
     }
-    if (!sessionChanged && (next.draft !== prevModel.draft || Boolean(next.queue.items.length) !== Boolean(prevModel.queue.items.length) ||
+    if (!sessionChanged && (next.draft !== prevModel.draft || hasUnsettled(next.inbox) !== hasUnsettled(prevModel.inbox) ||
         next.activeSessionRunning !== prevModel.activeSessionRunning)) preset.sync();
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
         next.activeWorkspaceId !== prevModel.activeWorkspaceId)) updatePermission();
@@ -5733,7 +5786,7 @@ export function mountWorkbenchApp(
       next.loadingEarlierHistory !== prevModel.loadingEarlierHistory || next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
     if (
       historyControlsChanged || next.historyLoaded !== prevModel.historyLoaded ||
-      (!next.entries.length && Boolean(next.queue.items.length) !== Boolean(prevModel.queue.items.length)) ||
+      (!next.entries.length && hasUnsettled(next.inbox) !== hasUnsettled(prevModel.inbox)) ||
       next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind ||
       next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
       (next.viewMode === "trajectory" && next.modelRequests !== prevModel.modelRequests) ||
@@ -5766,7 +5819,7 @@ export function mountWorkbenchApp(
     if (flowSource) {
       const previous = flowSource.get();
       if (previous.entries !== flatEntries(next.entries) || previous.inheritedEntries !== next.inheritedEntries ||
-          previous.liveEntries !== next.liveEntries || previous.pendingInputs !== next.queue.items ||
+          previous.liveEntries !== next.liveEntries || previous.pendingInputs !== next.inbox.steering || previous.admittingInputs !== next.inbox.admitting ||
           previous.cwd !== sessionCwd(next)) {
         const source = flowSource;
         try {

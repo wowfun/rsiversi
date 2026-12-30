@@ -117,10 +117,14 @@ test("history, an older page and live settlement share a cursor and release read
   assert.deepEqual(controller.store.getSnapshot().entries, []);
   assert.deepEqual(reads, [null,8]);
   publish(18,{type:"turn_terminal",turn_id:"error",outcome:{
-    status:"partial_failed", code:"provider.authentication", message:"untrusted diagnostic", media:[{}],
+    status:"partial_failed", code:"provider.authentication", message:"Diagnostic withheld", media:[{}],
   }});
   assert.deepEqual(controller.turnResult("error").end, {status:"partial_failed",code:"provider.authentication"});
   assert.equal(controller.canOfferAction("error"),false);
+  publish(19,{type:"turn_terminal",turn_id:"network",outcome:{
+    status:"failed", code:"provider.timeout", message:"Response interrupted after 45 seconds",
+  }});
+  assert.equal(controller.turnResult("network").end.diagnostic,"Response interrupted after 45 seconds");
   await controller.selectSession("other");
   assert.equal(controller.canOfferAction("current"),false);
   assert.equal(controller.turnUsage("current"), undefined);

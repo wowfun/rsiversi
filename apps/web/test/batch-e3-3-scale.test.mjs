@@ -2352,7 +2352,7 @@ test("Chat localizes visible rows without projecting the whole transcript again"
     assert.equal(zhProjection, first);
     assert.equal(stepSummary(fold), "已完成 · 1 步");
     assert.equal(turnOutcome({admitted_ms:0,end:{status:"completed",at_ms:10}}), "已完成，用时 1 秒");
-    assert.equal(turnOutcome({end:{status:"failed",code:"tool.not_admitted"}}), "处理失败 · 当前会话无法使用模型请求的工具");
+    assert.equal(turnOutcome({end:{status:"failed",code:"tool.not_admitted"}}), "当前会话无法使用模型请求的工具。请检查可用工具后重试。");
 
     const manual = new Map([[turns[0].turnKey, true]]);
     const manualProj = projectFoldedChatItems(turns, policy, manual);
@@ -2626,9 +2626,9 @@ test("settled status uses the recorded interval and omits unobserved time", () =
   assert.equal(result(5), "Completed");
   assert.equal(result(1, 2), "Completed");
   assert.equal(turnOutcome({admitted_ms:0}), undefined);
-  assert.equal(turnOutcome({end:{status:"failed",code:"tool.not_admitted"}}), "Failed · The requested tool is unavailable in this session");
-  assert.equal(turnOutcome({end:{status:"partial_failed",code:"provider.authentication"}}), "Partially failed · Check your provider credentials");
-  assert.equal(turnOutcome({end:{status:"failed",code:"extension.offline"}}), "Failed · extension.offline");
+  assert.equal(turnOutcome({end:{status:"failed",code:"tool.not_admitted"}}), "The requested tool is unavailable in this session. Check the available tools and try again.");
+  assert.equal(turnOutcome({end:{status:"partial_failed",code:"provider.authentication"}}), "The provider rejected your credentials. Check your provider credentials and try again.");
+  assert.equal(turnOutcome({end:{status:"failed",code:"extension.offline"}}), "Something went wrong while processing the request. Try again and report the issue if it persists.");
   for (const [status,label] of Object.entries({
     cancelled:"Stopped", interrupted:"Interrupted", failed:"Failed", partial_failed:"Partially failed",
     blocked:"Blocked", max_tokens:"Output limit reached",

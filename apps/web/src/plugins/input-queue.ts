@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, randomHex, sha256Hex, type MuxClient } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import { blockLabel, type InputQueue, type QueueBlock, type QueueSlot } from "../models/input-queue.ts";
+import { blockLabel, type InboxDisplay, type QueueBlock, type QueueSlot } from "../models/input-queue.ts";
 import { SESSION_API, type WorkbenchModelState } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 
@@ -87,7 +87,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     region.append(header, list);
     const release = slots.register({pluginId:"workbench", id:"queue", slot:"conversation.input.dock", order:10,
       render(host) { host.append(region); }});
-    let queue: InputQueue;
+    let inbox: InboxDisplay;
     let expanded = false;
     let editor: {row: QueueSlot; retire(): void; localize():void} | undefined;
     const rows = new Map<string, HTMLButtonElement>();
@@ -231,8 +231,8 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       }
       localize();
       button.onclick = async () => {
-        if (queue.pausedAt === undefined || button.disabled || button.hidden) return;
-        const input = retry ?? {operation_id:randomHex(), expected_control_seq:queue.pausedAt};
+        if (inbox.pausedAt === undefined || button.disabled || button.hidden) return;
+        const input = retry ?? {operation_id:randomHex(), expected_control_seq:inbox.pausedAt};
         button.disabled = true;
         try {
           const reply = await mux.call<{body:Intent & {control_seq:number}}>(
@@ -245,7 +245,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
             localize("queue.unknown");
           } else {
             retry = undefined;
-            if (receipt.control_seq === input.expected_control_seq + 1 && queue.pausedAt !== undefined && queue.pausedAt <= receipt.control_seq) {
+            if (receipt.control_seq === input.expected_control_seq + 1 && inbox.pausedAt !== undefined && inbox.pausedAt <= receipt.control_seq) {
               resumedThrough = receipt.control_seq;
               return; // The observed Control owns the UI transition.
             }
@@ -263,11 +263,11 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     }
 
     function renderRows() {
-      const many = queue.items.length > 1;
+      const many = inbox.queue.length > 1;
       toggle.hidden = !many;
       list.hidden = many && !expanded && !editor;
       if (many) {
-        count.textContent = t("queue.waiting") + " · " + queue.items.length;
+        count.textContent = t("queue.waiting") + " · " + inbox.queue.length;
         toggle.setAttribute("aria-expanded", String(!list.hidden));
       }
       if (list.hidden) {
@@ -287,7 +287,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
           stale.remove();
         }
       }
-      for (const [index, row] of queue.items.entries()) {
+      for (const [index, row] of inbox.queue.entries()) {
         let button = rows.get(row.slot_id);
         if (!button) {
           button = doc.createElement("button");
@@ -301,7 +301,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         const item = button.parentElement!;
         if (item !== next && next && item.parentElement === list) {
           // A claim often removes the first row. Leave the rest (including an editor) in place.
-          retained ??= new Set(queue.items.map(slot => slot.slot_id));
+          retained ??= new Set(inbox.queue.map(slot => slot.slot_id));
           discardMissing();
         }
         if (item === next) next = next.nextElementSibling;
@@ -324,16 +324,16 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       discardMissing();
     }
 
-    function render(snapshot: InputQueue, archived: boolean) {
-      const itemsChanged = queue?.items !== snapshot.items;
-      queue = snapshot;
+    function render(snapshot: InboxDisplay, archived: boolean) {
+      const itemsChanged = inbox?.queue !== snapshot.queue;
+      inbox = snapshot;
       const focused = doc.activeElement;
       const slot = (focused as HTMLElement | null)?.dataset?.queueSlot ??
         (list.contains(focused) ? editor?.row.slot_id : undefined);
-      if (itemsChanged && editor && !queue.items.some(row => row.message_id === editor!.row.message_id)) editor.retire();
+      if (itemsChanged && editor && !inbox.queue.some(row => row.message_id === editor!.row.message_id)) editor.retire();
       if (editor || slot) expanded = true;
-      header.hidden = queue.items.length === 1 && queue.pausedAt === undefined;
-      if (queue.pausedAt === undefined) {
+      header.hidden = inbox.queue.length === 1 && inbox.pausedAt === undefined;
+      if (inbox.pausedAt === undefined) {
         resumedThrough = undefined;
         if (resume) {
           if (resume.button === focused) focusPrompt();
@@ -344,7 +344,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       } else if (!resume) {
         resume = resumeButton();
         header.append(resume.button);
-      } else if (resumedThrough !== undefined && queue.pausedAt > resumedThrough) {
+      } else if (resumedThrough !== undefined && inbox.pausedAt > resumedThrough) {
         resumedThrough = undefined;
         resume.localize("queue.newer");
         resume.button.disabled = false;
@@ -381,9 +381,9 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     view?.dispose();
     view = undefined;
   }
-  function render({activeSessionId:target, queue, activeSummary}: WorkbenchModelState) {
-    if (target !== view?.target || !queue.items.length) dispose();
-    if (target && queue.items.length) (view ??= mount(target)).render(queue, !!activeSummary?.archived);
+  function render({activeSessionId:target, inbox, activeSummary}: WorkbenchModelState) {
+    if (target !== view?.target || !inbox.queue.length) dispose();
+    if (target && inbox.queue.length) (view ??= mount(target)).render(inbox, !!activeSummary?.archived);
   }
   return {render, dispose, localize: () => view?.localize()};
 }

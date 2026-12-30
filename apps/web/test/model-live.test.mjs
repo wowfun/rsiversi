@@ -116,7 +116,7 @@ test("Chat reuses only the committed reply at the named Fact and keeps its reque
   assert.deepEqual(controller.turnResult("t").tokens, request.tokens);
   assert.deepEqual(state().entries, [{
     id:"assistant-t/e", role:"assistant", turnId:"t", effectId:"e", factSeq:3, timestampMs:33, text:"界🦀",
-    reasoning:undefined, isError:true, notice:{kind:"retry", number:1, delay_ms:500},
+    reasoning:undefined, isError:true, notice:{kind:"retry", number:1, delay_ms:500, cause:"timeout"},
   }]);
   const done = state();
   settle();

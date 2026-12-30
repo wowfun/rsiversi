@@ -11,6 +11,7 @@ import { createInteractionCards, questionTakesComposer } from "../../plugins/int
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import type { AppendClock } from "../../plugins/message-clock.ts";
 import { messageFeedbackActions } from "../../plugins/message-feedback.ts";
+import { inboxRows } from "./inbox-rows.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb } from "./session-activity.ts";
 import { createUsageControls } from "./usage-controls.ts";
@@ -309,7 +310,10 @@ function mountHistory(
   const statistics = createUsageControls(doc);
   region.append(header, body, notice, interactions, readOnly, statistics.popup);
   host.append(region);
-  const {render: renderUser, conceal} = createUserText();
+  const userText = createUserText();
+  const {render: renderUser, conceal} = userText;
+  const admitting = inboxRows(live, "before", userText, controller);
+  const steering = inboxRows(live, "after", userText, controller);
   let visible: boolean | undefined;
   let pending: Map<ConversationEntry, ReturnType<typeof createToolDisclosure>> | undefined;
   function mountPending(mounted: boolean) {
@@ -324,6 +328,9 @@ function mountHistory(
       placeHistory(element: HTMLElement) {
         if (!valid()) return;
         element.append(scroll, live);
+        const {inbox} = view.store.getSnapshot();
+        admitting(inbox.admitting, true);
+        steering(inbox.steering, true);
         mountPending(!!visible);
       },
     };
@@ -366,7 +373,7 @@ function mountHistory(
   size.observe(live);
   let preferences = controller.preferences.displayStore.getSnapshot();
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
-  type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail; outcome?:HTMLElement};
+  type ChatRow = {entry?:ConversationEntry; row:HTMLElement; tail?:TurnTail; outcome?:HTMLElement; failure?:HTMLElement};
   let rows = new Map<string, ChatRow>();
   let stopImages: (() => void) | undefined;
 
@@ -418,22 +425,24 @@ function mountHistory(
         gallery.append(attachmentThumbnail(doc, url, file.name));
       }
       row.append(content);
-      if (!entry.text) return row;
+      if (!entry.text || (entry.role === "assistant" && !inherited && !entry.imported)) return row;
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       actions.append(copyButton(doc, "message", () => entry.text, copy));
       if (entry.role === "assistant") {
-        const editor = !inherited && view.writable && view.feedbackFor(entry);
-        if (editor) actions.append(...messageFeedbackActions(region, controller, editor));
-        const button = action(doc, t("childChat.quote"), "share");
-        button.className = "rsi-message-action rsi-quote-answer";
-        button.onclick = () => { if (button.isConnected) quote(entry.text); };
-        actions.append(button);
+        appendQuote(actions,entry);
       }
       appendClock(actions, entry.timestampMs);
       row.append(actions);
     }
     return row;
+  }
+
+  function appendQuote(actions:HTMLElement, entry:ConversationEntry) {
+    const button = action(doc, t("childChat.quote"), "share");
+    button.className = "rsi-message-action rsi-quote-answer";
+    button.onclick = () => { if (button.isConnected) quote(entry.text); };
+    actions.append(button);
   }
 
   const disclosure = workDisclosures(doc, disclosures, renderHistory, id => view.usage.result(id), appendClock, view);
@@ -446,24 +455,36 @@ function mountHistory(
     const projection = projectFoldedChatItems(turns, {
       viewMode:pref.transcript_view, collapseTiming:pref.collapse_timing, foldedReplies:pref.folded_replies,
     }, disclosures, {
-      lastTurnRunning:activeSessionRunning, earlierTurns:view.earlierTurns,
+      lastTurnRunning:activeSessionRunning, earlierTurns:view.earlierTurns, turnControls:true,
       usageVersion:detailed ? view.usage.version : undefined,
       turnUsage:detailed ? id => view.usage.complete(id) : undefined,
     });
     const next: typeof rows = new Map();
     function retain(key:string, record:ChatRow, tail?:TurnTail) {
-      const {row,usage} = record;
-      const nextUsage = tail?.tokens ? tail : undefined;
-      if (usage?.tokens !== nextUsage?.tokens || usage?.sessionNumber !== nextUsage?.sessionNumber) {
-        if (usage) {
+      const {row,tail:previous} = record;
+      if (tail?.answer !== previous?.answer || tail?.tokens !== previous?.tokens || tail?.sessionNumber !== previous?.sessionNumber) {
+        if (previous) {
           statistics.release(row, body);
-          row.querySelector('[data-action="turn-usage"]')?.remove();
+          record.failure?.remove();
+          row.querySelector(".rsi-entry-actions")?.remove();
         }
-        if (nextUsage?.tokens) {
-          const host = row.querySelector(".rsi-entry-actions") ?? row;
-          statistics.appendTurnControls(host, nextUsage);
+        if (tail) {
+          const actions = doc.createElement("div");
+          actions.className = "rsi-entry-actions";
+          const {answer} = tail;
+          if (answer?.text) {
+            actions.append(copyButton(doc, "message", () => answer.text, copy));
+            const editor = view.writable && view.feedbackFor(answer);
+            if (editor) actions.append(...messageFeedbackActions(region, controller, editor));
+            appendQuote(actions,answer);
+            appendClock(actions, answer.timestampMs);
+          }
+          statistics.appendTurnControls(actions,tail);
+          row.append(actions);
+          record.failure = syncTurnOutcome(actions, undefined, view.usage.result(tail.turnId), "footer");
+          if (!actions.childElementCount) actions.remove();
         }
-        record.usage = nextUsage;
+        record.tail = tail;
       }
       next.set(key, record);
     }
@@ -480,11 +501,11 @@ function mountHistory(
     for (const entry of inheritedEntries) message(entry, false, true);
     for (const item of projection) {
       if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail, item.outcome);
-      else if (item.kind === "turn-tail" && item.tail.tokens) {
+      else if (item.kind === "turn-tail") {
         let record = rows.get(item.key);
         if (!record) {
           record = {row:doc.createElement("li")};
-          record.row.className = "rsi-entry-actions";
+          record.row.className = "rsi-child-turn-tail";
         }
         retain(item.key, record, item.tail);
       }
@@ -608,6 +629,10 @@ function mountHistory(
     if (changed || displayChanged) renderHistory();
     if (displayChanged) composer?.showReadings();
     if (liveEntries !== previous?.liveEntries) renderLive(liveEntries);
+    if (snap.inbox !== previous?.inbox) {
+      admitting(snap.inbox.admitting);
+      steering(snap.inbox.steering);
+    }
     const questionsChanged = snap.questions !== previous?.questions;
     const answering = questionsChanged && composer?.form.hidden && interactions.contains(doc.activeElement);
     if (snap.approvals !== previous?.approvals || questionsChanged) cards.render();
@@ -649,7 +674,7 @@ function mountHistory(
         snap.activeSessionRunning !== previous?.activeSessionRunning || historyLoaded !== previous?.historyLoaded)) {
       composer?.refreshMeter();
     }
-    const message = lastError ?? (historyLoaded && !rows.size && !liveEntries.length ? t("childChat.empty") : "");
+    const message = lastError ?? (historyLoaded && !rows.size && !liveEntries.length && !snap.inbox.admitting.length ? t("childChat.empty") : "");
     if (notice.textContent !== message) {
       notice.textContent = message;
       notice.hidden = !message;

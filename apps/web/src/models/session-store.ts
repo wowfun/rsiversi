@@ -4,8 +4,8 @@ export type { ModelRequest, RequestEvidencePage, RequestSection } from "./model-
 import { appendEntry, flatEntries, prependEntries, transcript, type EntryList } from "./conversation-entries.ts";
 import { questionDrafts } from "./question-drafts.ts";
 import { AttentionStore } from "./attention-store.ts";
-import { emptyQueue, queueControl, removeQueued, restoredQueue, submitting, type InputQueue, type QueueSlot } from "./input-queue.ts";
-import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnEnd, type TurnUsagePage } from "./usage.ts";
+import { emptyInbox, hasUnsettled, inboxControl, removeInput, restoredInbox, submitting, type InboxDisplay, type QueueSlot } from "./input-queue.ts";
+import { branchable, TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnEnd, type TurnUsagePage } from "./usage.ts";
 import { directoryLabel, pathLeaf } from "../primitives/path-label.ts";
 import { completeWorkspacePaths } from "./workspace-files.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
@@ -461,9 +461,10 @@ export type ConversationNotice =
   | {kind:"context"; source:ContextSource}
   | {kind:"system_prompt" | "plugin_compaction" | "compact_command" | "max_tokens"}
   | {kind:"compaction"; summary_seq:number}
-  | {kind:"retry"; number:number; delay_ms:number};
+  | {kind:"retry"; number:number; delay_ms:number; cause:string};
 
 export interface ConversationEntry extends LiveCursors {
+  messageId?:string;
   notice?: ConversationNotice;
   imported?: ImportedRow;
   id: string;
@@ -697,7 +698,7 @@ export const MAX_TERMINAL_TABS = 8;
 export let terminalPane: typeof import("../features/terminal/terminal-pane.ts");
 
 export interface WorkbenchModelState {
-  queue: InputQueue;
+  inbox: InboxDisplay;
   connected: boolean;
   signInRequired: boolean;
   workspaces: WorkspaceItem[];
@@ -892,7 +893,7 @@ function projectSettlement(
   }
   if (retry) {
     entry ??= {id:"system-" + seq, role:"system", factSeq:seq, turnId, text:""};
-    entry.notice = {kind:"retry", number:retry.number, delay_ms:retry.delay_ms};
+    entry.notice = {kind:"retry", number:retry.number, delay_ms:retry.delay_ms, cause:request.failure!.kind};
   }
   if (entry && typeof request.timestamp_ms === "number") entry.timestampMs = request.timestamp_ms;
   return {kind:"model_attempt_settled", turnId, settledId, entry, request};
@@ -962,11 +963,14 @@ function projectConversationFact(
           (files ??= []).push(file);
           promptText ??= joined ?? "";
           joined = appendFileLabel(joined, file);
+        } else if (blockType === "reference" || blockType === "image") {
+          const label = t(blockType === "image" ? "queue.image" : "queue.reference");
+          joined = joined ? joined + "\n" + label : label;
         }
       }
       if (joined) {
         entry = {
-          id: `user-${seq}`,
+          id: `user-${seq}`, messageId,
           role: "user",
           turnId,
           factSeq: seq,
@@ -1053,7 +1057,9 @@ function projectConversationFact(
     const {status} = end;
     if (status === "failed" || status === "partial_failed") {
       failureCode = end.code;
-      turnUsage.finish(turnId, {status, code:failureCode});
+      const message = (factBody.outcome as {message?:string}).message;
+      const diagnostic = message && message !== "Diagnostic withheld" ? message : undefined;
+      turnUsage.finish(turnId, {status, code:failureCode, ...(diagnostic && {diagnostic})});
     } else {
       turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number} : {status});
     }
@@ -1253,7 +1259,7 @@ export interface TurnOutlineEntry {
 
 interface HistoryPageSnapshot {
   earlierTurns: number;
-  queue: InputQueue;
+  inbox: InboxDisplay;
   coordinates?: WorkspaceCoordinates;
   entries: HistoryEntryWire[];
   modelRequests: readonly ModelRequest[];
@@ -1351,7 +1357,7 @@ async function readHistoryPage(
     isRoot: reply.body.is_root === true,
     lastSettledSeq: last_settled_seq,
     unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
-    queue: restoredQueue(reply.body.pending, reply.body.inbox_paused ? durable_control_seq : undefined),
+    inbox: restoredInbox(reply.body.pending, reply.body.inbox_paused ? durable_control_seq : undefined),
     running: Boolean(running),
     lastTerminalTurn: typeof last_terminal_turn === "string" ? last_terminal_turn : undefined,
     durableSeq: durable_seq,
@@ -1362,7 +1368,7 @@ async function readHistoryPage(
 }
 
 type SessionViewState = Pick<WorkbenchModelState,
-  "activeSessionId" | "draft" | "queue" | "entries" | "modelRequests" | "liveEntries" | "historyLoaded" | "lastTerminalTurn" |
+  "activeSessionId" | "draft" | "inbox" | "entries" | "modelRequests" | "liveEntries" | "historyLoaded" | "lastTerminalTurn" |
   "activeSessionRunning" | "completedThrough" | "earlierHistoryBefore" | "inheritedEntries" |
   "loadingEarlierHistory" | "approvals" | "questions" | "lastError"> & {
     archivedBy?: ConversationLabel;
@@ -1521,7 +1527,7 @@ export class SessionViewController {
       this.#writable = page.isRoot || !!(inspected ?? lineage?.agent)?.continuable;
       const liveEntries = this.acceptPage(page);
       this.store.setState(s => ({...s, lineage, liveEntries, historyLoaded:true, entries:transcript(page.entries.map(historyEntry)),modelRequests:page.modelRequests,
-        queue:page.queue, activeSessionRunning:page.running, lastTerminalTurn:page.lastTerminalTurn,
+        inbox:page.inbox, activeSessionRunning:page.running, lastTerminalTurn:page.lastTerminalTurn,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0,before:null} : null),
         lastError:s.draft.error}));
       if (signal.aborted) return;
@@ -1545,7 +1551,7 @@ export class SessionViewController {
       void this.refreshInteractions();
     };
     type InteractionPage = {approvals:Waiting<PendingApprovalItem>[]; questions:Waiting<PendingQuestionItem>[]};
-    type Frame = {source:"history"; body:ChatFact | {kind:"control"; durable_control_seq:number; record:unknown}; stopped?:false}
+    type Frame = {source:"history"; body:ChatFact | {kind:"control"; durable_control_seq:number; fact_cursor:number; record:unknown}; stopped?:false}
       | {source:"model"; body:ModelLivePage; stopped?:false}
       | {source:"interactions"; body:InteractionPage; stopped?:false}
       | {source:"history" | "model" | "interactions"; stopped:true};
@@ -1582,8 +1588,7 @@ export class SessionViewController {
             const {body} = wrapper;
             if (body.questions.some(q => q.request.session_id !== target)) throw Error("Interaction target mismatch");
             const approvals = pending<PendingApprovalItem>(body.approvals);
-            const questions = pending<PendingQuestionItem>(body.questions);
-            this.questionDrafts.reconcile(target, questions);
+            const questions = this.questionDrafts.reconcile(target, pending<PendingQuestionItem>(body.questions));
             this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
               ? s : {...s, approvals, questions});
             return;
@@ -1613,18 +1618,25 @@ export class SessionViewController {
             const record = obs.record as {
               type:"domain_state_committed"; commit:{source:{type:string; turn_id?:string}};
             } | {
-              type:"message_claimed"; claimed_fact_seq:number;
+              type:"message_accepted"; message:{message_id:string};
+            } | {
+              type:"message_claimed"; claimed_fact_seq:number; message_id:string;
+            } | {
+              type:"message_discarded"; message_id:string;
             } | undefined;
             if (record?.type === "domain_state_committed" && record.commit?.source?.type === "workspace_changes_recorded" && record.commit.source.turn_id) {
               primary?.workspaceChange(record.commit.source.turn_id);
             }
-            const queue = queueControl(state.queue, state.activeSessionRunning, record);
+            // Only skew across the two cursors can put the durable Human row ahead of acceptance.
+            const late = record?.type === "message_accepted" && obs.fact_cursor < this.factSeq &&
+              state.entries.findLastIndex(e => e.messageId === record.message.message_id) >= 0;
+            const inbox = inboxControl(state.inbox, this.factSeq, late ? undefined : record);
             if (record?.type === "message_claimed" && record.claimed_fact_seq > this.factSeq) {
               this.#durableTurnRunning = true;
             }
             const running = this.#durableTurnRunning || state.activeSessionRunning;
-            if (queue !== state.queue || running !== state.activeSessionRunning) {
-              this.store.setState(s => ({...s, queue, activeSessionRunning:running}));
+            if (inbox !== state.inbox || running !== state.activeSessionRunning) {
+              this.store.setState(s => ({...s, inbox, activeSessionRunning:running}));
             }
           } else if (obs?.kind === "fact" || obs?.kind === "model_settled") {
             const factSeq = obs.kind === "fact" ? obs.fact?.seq : obs.request.seq;
@@ -1650,14 +1662,9 @@ export class SessionViewController {
               }
               this.store.setState(s => {
                 const liveEntries = retired || toolChanged || terminal ? this.#withPending(reconciler.visibleLiveMessages()) : s.liveEntries;
-                let entries = s.entries;
-                if (entry) {
-                  const pending = signals.messageId && `optimistic-${signals.messageId}`;
-                  const index = pending ? entries.findLastIndex(current => current.id === pending) : -1;
-                  entries = index < 0 ? appendEntry(entries, entry) : entries.with(index, entry);
-                }
                 return {
-                  ...s, ...published, liveEntries, entries,
+                  ...s, ...published, liveEntries, entries:entry ? appendEntry(s.entries, entry) : s.entries,
+                  inbox: signals.messageId ? removeInput(s.inbox,signals.messageId) : s.inbox,
                   modelRequests: request ? joinRequests(s.modelRequests,[request]) : s.modelRequests,
                   lastTerminalTurn: terminal ? signals.turnId : s.lastTerminalTurn,
                   completedThrough: terminal ? factSeq : s.completedThrough,
@@ -1807,8 +1814,8 @@ export class SessionViewController {
     ]);
     if (signal.aborted || read !== this.#interactionRead || (!approvals && !questions)) return;
     if (questions?.some(q => q.session_id !== target)) return;
-    if (questions) this.questionDrafts.reconcile(target,questions);
-    this.store.setState(s => ({...s, approvals: approvals ?? s.approvals, questions: questions ?? s.questions}));
+    const live = questions && this.questionDrafts.reconcile(target,questions);
+    this.store.setState(s => ({...s, approvals: approvals ?? s.approvals, questions: live ?? s.questions}));
   }
 
   async #decide(operation:string, input:unknown) {
@@ -1972,7 +1979,7 @@ export class SessionViewController {
     this.commandRevision = null;
     this.runningTurn = undefined;
     if (this.onDispose && !this.#disposed) this.store.setState(s => ({...s,lineage:undefined,historyLoaded:false,entries:[],modelRequests:[],
-      inheritedEntries:[],liveEntries:[],approvals:[],questions:[],activeSessionRunning:false,queue:emptyQueue,
+      inheritedEntries:[],liveEntries:[],approvals:[],questions:[],activeSessionRunning:false,inbox:emptyInbox,
       earlierHistoryBefore:null,loadingEarlierHistory:false,lastError:null}));
   }
 
@@ -2007,7 +2014,7 @@ export class WorkbenchController {
     recentError: null,
     canArchive: false,
     activeSessionId: null,
-    queue: emptyQueue,
+    inbox: emptyInbox,
     historyLoaded: false,
     activeSessionRunning: false,
     viewMode: "chat",
@@ -2823,7 +2830,7 @@ export class WorkbenchController {
       activeWorkspace: ws,
       ...(wsChanged ? emptyWorkspacePlugins(ws) : {}),
       activeSessionId: null,
-      queue: emptyQueue,
+      inbox: emptyInbox,
       lastTerminalTurn: undefined, completedThrough: undefined,
       reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
       activeSummary: undefined,
@@ -3132,7 +3139,7 @@ export class WorkbenchController {
         state.inheritedEntries.length > 0 ||
         state.liveEntries.length > 0 ||
         state.activeSessionRunning ||
-        state.queue.items.length > 0 ||
+        hasUnsettled(state.inbox) ||
         state.draft.submitting > 0 ||
         this.#observedFactSeq > 0
       ) {
@@ -3207,7 +3214,7 @@ export class WorkbenchController {
       after.entries.length > 0 ||
       after.inheritedEntries.length > 0 ||
       after.activeSessionRunning ||
-      after.queue.items.length > 0
+      hasUnsettled(after.inbox)
     ) {
       const labels = this.#publishedLabels(after.activeSummary);
       if (labels) this.store.setState(s => ({ ...s, ...labels }));
@@ -3371,7 +3378,12 @@ export class WorkbenchController {
     }
   }
 
-  async forkThroughTurn(turnId: string, source?: Pick<SessionSummaryItem,"sessionId" | "workspaceId">): Promise<string | null> {
+  async forkThroughTurn(turnId: string, source?: Pick<SessionSummaryItem,"sessionId" | "workspaceId">,
+    end = this.turnResult(turnId)?.end): Promise<string | null> {
+    if (!branchable(end)) {
+      this.store.setState(s => ({...s,lastError:t(end ? "view.interruptedBranch" : "fork.unavailable")}));
+      return null;
+    }
     const {activeSessionId, activeWorkspaceId} = this.store.getSnapshot();
     const session = source?.sessionId ?? activeSessionId;
     if (!session || !turnId) return null;
@@ -3390,16 +3402,22 @@ export class WorkbenchController {
     try {
       if (session && (attached || source?.workspaceId)) {
         let latest = attached ? current.lastTerminalTurn : undefined;
+        let end = latest ? this.turnResult(latest)?.end : undefined;
         // Inactive rows start at the tail. A long running turn can fill more than one page.
         let before = !attached ? null : typeof current.earlierHistoryBefore === "number" ? current.earlierHistoryBefore : undefined;
         while (!latest && before !== undefined) {
           const page = await readHistoryPage(this.mux, session, before, false, this.#primary?.signal,
             {limit:128, includeInherited:false});
           if (selection !== this.#selectionSeq) return null;
-          latest = (attached ? this.store.getSnapshot().lastTerminalTurn : undefined) ?? page.lastTerminalTurn;
+          latest = attached ? this.store.getSnapshot().lastTerminalTurn : undefined;
+          if (latest) end = this.turnResult(latest)?.end;
+          else if (page.lastTerminalTurn) {
+            latest = page.lastTerminalTurn;
+            end = page.turnUsage?.[latest]?.end;
+          }
           before = page.before ?? undefined;
         }
-        if (latest) return this.forkThroughTurn(latest, source);
+        if (latest && end) return this.forkThroughTurn(latest, source, end);
       }
       throw Error(t("fork.unavailable"));
     } catch (error) {
@@ -3471,8 +3489,8 @@ export class WorkbenchController {
       activeSessionRunning: bindingPending && s.activeSessionRunning,
       lastTerminalTurn: undefined, completedThrough: undefined,
       historyLoaded: false,
-      queue: emptyQueue,
-      entries: bindingPending ? s.entries : [],
+      inbox: bindingPending ? s.inbox : emptyInbox,
+      entries: [],
       modelRequests: bindingPending ? s.modelRequests : [],
       earlierHistoryBefore: null,
       reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
@@ -3490,23 +3508,16 @@ export class WorkbenchController {
       page = await read;
       if (seq !== this.#selectionSeq) return "superseded";
       const current = this.store.getSnapshot();
-      const pending = bindingPending && current.entries.length ? Array.from(current.entries) : undefined;
-
-      const entries = page.entries.map(row => {
-        if (pending?.length && row.message_id) {
-          const id = `optimistic-${row.message_id}`;
-          const index = pending.findIndex(item => item.id === id);
-          if (index >= 0) pending.splice(index, 1);
+      let inbox = page.inbox;
+      // The first history read may lag an in-flight local submission.
+      if (bindingPending) {
+        for (const input of current.inbox.admitting) {
+          if (!page.entries.some(row => row.message_id === input.message_id)) {
+            inbox = submitting(inbox, input.message_id, input.preview!, "admitting", input.media);
+          }
         }
-        return historyEntry(row);
-      });
-      let running = page.running;
-      if (pending?.length) {
-        for (const row of pending) {
-          if (!page.queue.items.some(item => row.id === `optimistic-${item.message_id}`)) entries.push(row);
-        }
-        running ||= current.activeSessionRunning;
       }
+      const running = page.running;
       const liveEntries = view.acceptPage(page, running);
       const resolved = page.coordinates && sessionWorkspace(
         current, current.sessions === sessions ? item : current.sessions.find(row => row.sessionId === sessionId), page.coordinates,
@@ -3514,7 +3525,7 @@ export class WorkbenchController {
       const labels = page.durableSeq ? this.#publishedLabels(current.activeSummary) : undefined;
       this.store.setState(s => ({
         ...s, ...resolved, ...labels,
-        historyLoaded:true, liveEntries, entries:transcript(entries), modelRequests:page.modelRequests, queue:page.queue,
+        historyLoaded:true, liveEntries, entries:transcript(page.entries.map(historyEntry)), modelRequests:page.modelRequests, inbox,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
         activeSessionRunning:running, lastTerminalTurn:page.lastTerminalTurn,
         completedThrough:page.lastTerminalTurn ? page.durableSeq : undefined,
@@ -3782,21 +3793,16 @@ export class WorkbenchController {
     const override = draft.messageModel && {model:draft.messageModel, reasoning_effort:null};
     if (attachments.length) this.#prepareSubmittedPreviews(attachments);
     const message = this.#userMessage(draft.retry, override, delivery, text, hasText, attachments, references);
-    const {input} = message;
-    const messageId = input.message_id;
-    const optimisticId = `optimistic-${messageId}`;
+    if (message === draft.retry && hasUnsettled(snap.inbox)) return false;
+    const messageId = message.input.message_id;
     if (selected()) {
-      const prompt = hasText ? text : attachments.length ? "" : references.map(r => `@${r.label}`).join(" ");
+      let preview = hasText ? text : references.map(r => "@" + r.label).join(" ");
+      const media = attachments.length ? {files:attachments, promptText:preview} : undefined;
+      for (const file of attachments) preview = appendFileLabel(preview || undefined, file);
       store.setState(s => {
-        if (s.activeSessionRunning || s.queue.items.length) {
-          const preview = prompt || attachments.map(file => `[${file.name}]`).join(" ");
-          return {...s, queue:submitting(s.queue, messageId, preview)};
-        }
-        let label = prompt;
-        for (const file of attachments) label = appendFileLabel(label || undefined, file);
-        return {...s, entries:appendEntry(s.entries, {
-          id:optimisticId, role:"user", text:label, ...(attachments.length && {files:attachments,promptText:prompt}),
-        })};
+        const place = s.activeSessionRunning || hasUnsettled(s.inbox)
+          ? message.input.delivery === "steer" ? "steering" : "queue" : "admitting";
+        return {...s, inbox:submitting(s.inbox, messageId, preview, place, media)};
       });
     }
 
@@ -3825,8 +3831,8 @@ export class WorkbenchController {
     if (selected()) {
       store.setState(s => ({
         ...s,
-        queue: removeQueued(s.queue, messageId),
-        entries: transcript(flatEntries(s.entries).filter(e => e.id !== optimisticId)), lastError: draft.error,
+        inbox: removeInput(s.inbox, messageId),
+        lastError: draft.error,
       }));
       if (!side && !historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);
     }
@@ -3839,7 +3845,7 @@ export class WorkbenchController {
     const draft = this.#inactiveSideDrafts.get(id) ?? new ComposerDraft();
     this.#inactiveSideDrafts.delete(id);
     const store = createStore<SessionViewState>({
-      activeSessionId:id, draft, queue:emptyQueue, historyLoaded:false,
+      activeSessionId:id, draft, inbox:emptyInbox, historyLoaded:false,
       lineage:parentSessionId && tree && typeof target !== "string" ? {root:parentSessionId,agent:target,tree} : undefined,
       entries:[], modelRequests:[], inheritedEntries:[], earlierHistoryBefore:null, loadingEarlierHistory:false,
       liveEntries:[], approvals:[], questions:[], activeSessionRunning:false, lastError:null,

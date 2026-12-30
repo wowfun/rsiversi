@@ -1241,12 +1241,15 @@ keyboard shortcut. Activating an extension control keeps the draft in
 place. Incomplete fields in an extension cannot block sending the draft.
 The composer follows the [profile submission preferences](../../../crates/rsi/client-preferences/README.md).
 The workbench shows the submitted message while acceptance is in flight.
-While a turn runs, pending messages appear immediately above the composer
-and follow its reading column. Show one row directly. Multiple items start
+A message has one place in the [inbox display](runtime.md).
+Next-turn inputs appear immediately above the composer and follow its reading
+column. Show steering inputs in Chat below the running status. Show claimed
+inputs above it while awaiting the transcript. Keep a submitted question
+locked while its answer is in any of these locations. Show one row directly. Multiple items start
 collapsed under a count. Expanding mounts the scrollable list. A pending
 local submission shows its text with actions unavailable until accepted.
 An open editor keeps its row visible as other inputs arrive.
-A claim moves the input to the transcript. The current queue
+The current queue
 survives a reconnect or reopening the conversation. Stop requests cancellation
 and pauses the queue. A new waking message lets retained input run first.
 Two separate unmodified Escape presses within 500 ms in the same focused
@@ -1612,8 +1615,12 @@ Only conversation-purpose model output appears as an assistant reply.
 An empty settlement clears its preview. Each preview stays visible until
 its own settlement is read, including when a later fact is already durable.
 Receiving a commit marker alone preserves the mounted reply.
-Each settled answer offers copy, positive and negative feedback, and a fork
-when it belongs to a Turn. Copy preserves the answer's Markdown source.
+A settled Turn has one footer after its last visible work. Copy preserves
+the answer's Markdown source. Feedback, usage, elapsed time and Branch stay
+at this tail when intermediate work expands. Omit actions with no source.
+Use the [Host branch rule](../../../crates/rsi-agent/session-protocol/README.md#branch-cuts)
+for Branch and the sidebar fork. A crash interruption alone leaves a visible
+but unavailable Branch button. An open Turn has no settled footer.
 Message, code and terminal copy buttons confirm the clipboard write in
 place for one second or indicate that it failed. A terminal card uses the
 same clipboard route as the rest of its window, including in side
@@ -2030,7 +2037,7 @@ label when appropriate. A manual reminder remains distinct from the running
 ring, even after the focused reader catches up. In forced colors, status
 marks use the system foreground and the current row is underlined. Row
 padding must not look like a focus indicator.
-The session menu can copy the ID, fork the last completed turn in its own
+The session menu can copy the ID, fork the latest eligible terminal Turn in its own
 workspace, or open the local folder in a detected app. Archived rows offer
 Unarchive. Archiving shows a floating Undo action. A question shows Answer,
 a permission request shows Approval, and the hover card and accessible label
@@ -4925,11 +4932,11 @@ hidden work uses a plain status line. Chat uses the recorded interval from accep
 through normal completion, in whole elapsed seconds with a minimum of one
 second. Missing or reversed timestamps leave a completion label without an
 elapsed time. A stop, interruption, failure, blocked request or output limit
-takes precedence over duration. Failed and partially failed Turns pair that
-status with a short localized explanation of the cause or what to check.
-Unrecognized categories show the stable error code. The status never
-quotes provider responses or credentials. Background model retries that eventually
-succeed do not change the Turn outcome. The reading uses the existing Turn
+takes precedence over duration. Failed and partially failed Turns show a localized cause and an action.
+Unknown causes get generic retry guidance. Do not render a code chip.
+Show collapsed Details only for nonempty owner diagnostics supplied by
+the Host. Retry rows use only the cause. Successful retries leave the
+final outcome unchanged. The reading uses the existing Turn
 evidence and requires no additional metrics request.
 
 When the loaded window begins inside an exchange with no visible human

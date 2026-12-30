@@ -4952,6 +4952,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   overflow-wrap: anywhere;
 }
 
+.rsi-inbox-rows { display: flex; flex-direction: column; }
+.rsi-inbox-rows .rsi-entry-user + .rsi-entry-user { padding-block-start: 0; }
 .rsi-entry-user {
   align-self: flex-end;
   /* Resolve against the parent column so viewport units stop at the transcript. */
@@ -5181,9 +5183,10 @@ rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md
 }
 .rsi-message-action:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--rsi-surface-muted); color: var(--rsi-text); }
 .rsi-message-action[data-message-action^="thumb-"][aria-pressed="true"] svg { fill: currentColor; }
+.rsi-message-action[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
 .rsi-message-action:focus-visible { outline: 2px solid var(--rsi-accent); }
 @media (hover: hover) {
-  .rsi-message-action:hover { background: var(--rsi-surface-muted); }
+  .rsi-message-action:not([aria-disabled="true"]):hover { background: var(--rsi-surface-muted); }
   [data-actions-reveal="hover"]:not(:hover, :focus-within)
     > .rsi-entry-actions:not([data-usage-active], [data-review-active]) {
     opacity: 0;
@@ -15160,6 +15163,25 @@ button.rsi-history-notice { cursor: pointer; }
   font-size: var(--rsi-content-font-size-secondary, 13px);
 }
 .rsi-record-content > .rsi-turn-outcome { margin: 4px 0 0 calc(var(--role-width) + var(--role-gap)); }
+:is(.rsi-transcript, .rsi-child-chat, .rsi-record-content) .rsi-turn-failure {
+  align-self: stretch;
+  border: 0;
+  border-inline-start: 3px solid var(--rsi-danger);
+  border-radius: var(--rsi-radius-md);
+  padding: 10px 14px;
+  margin-block: 8px;
+  background: color-mix(in srgb, var(--rsi-danger) 7%, transparent);
+  color: var(--rsi-text);
+  line-height: 1.55;
+}
+.rsi-turn-failure summary {
+  width: fit-content;
+  margin-block-start: 4px;
+  color: var(--rsi-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.rsi-turn-failure details > div { margin-block-start: 6px; white-space: pre-wrap; }
 .rsi-turn-fold {
   display: flex;
   flex-direction: column;

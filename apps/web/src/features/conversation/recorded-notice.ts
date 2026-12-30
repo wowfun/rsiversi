@@ -1,3 +1,4 @@
+import { failureCopy } from "./failure-copy.ts";
 import { t } from "../../kernel/i18n.ts";
 import { decodeSettledAttempt } from "../../models/model-live.ts";
 import type { ContextSource, ConversationEntry, ConversationNotice, SessionViewController, WorkbenchModelState } from "../../models/session-store.ts";
@@ -158,6 +159,12 @@ export function renderNotice(container:HTMLElement, entry:ConversationEntry, vie
   title.className = "rsi-process-title";
   title.textContent = notice.kind === "context" ? t("history.contextInjection") : noticeLabel(entry);
   node.append(leading, title);
+  if (notice.kind === "retry" && notice.cause) {
+    const cause = doc.createElement("span");
+    cause.className = "rsi-process-source";
+    cause.textContent = failureCopy(notice.cause, true);
+    node.append(cause);
+  }
   if (notice.kind === "context") {
     const sep = doc.createElement("span");
     sep.className = "rsi-process-sep";

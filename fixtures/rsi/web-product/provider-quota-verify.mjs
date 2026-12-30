@@ -62,13 +62,13 @@ try {
     await page.locator('[data-action="send-prompt"]').click();
     const notice = page.locator('[data-slot="shell.quota-notice"]');
     await notice.waitFor();
-    assert.match(await notice.innerText(),/Check your provider quota/);
+    assert.match(await notice.innerText(),/The provider’s quota is exhausted/);
     assert.equal(service.provider.requests.length,1);
     assert.equal(calls.length,0);
     await page.screenshot({path:join(report,'quota-notice.png')});
     await notice.locator('[data-action="dismiss-quota"]').click();
     await notice.waitFor({state:'detached'});
-    const outcome = page.locator(':is(.rsi-turn-outcome, .rsi-turn-fold-toggle)').filter({hasText:'Check your provider quota'});
+    const outcome = page.locator(':is(.rsi-turn-outcome, .rsi-turn-fold-toggle)').filter({hasText:'The provider’s quota is exhausted'});
     await outcome.waitFor();
     const session = page.locator('.rsi-session-item').filter({hasText:"FIXTURE_QUOTA_FAILURE"});
     await session.waitFor();

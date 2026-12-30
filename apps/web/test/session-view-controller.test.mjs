@@ -293,6 +293,9 @@ test("independent side views keep both cursors, live replies, approvals and uplo
   stream("side","surface-observe").onItem({source:"interactions",target:"side",body:{approvals:[],questions:[question("side")]}});
   assert.equal(await a.answerQuestion("q",{answers:["Blue"]}),false);
   assert.equal(await root.answerQuestion("q",{answers:["Red"]}),true);
+  stream("side","surface-observe").onItem({source:"interactions",target:"side",body:{approvals:[],questions:[question("side")]}});
+  assert.deepEqual(root.store.getSnapshot().questions, [], "an answered ask_user stays locked across a stale frame");
+  assert.equal(await root.answerQuestion("q",{answers:["Blue"]}),false);
   assert.deepEqual(requests.at(-1),{op:"answer-question",target:"side",input:{id:"q",answer:{answers:["Red"]}}});
   assert.deepEqual(sent,[["childB",file]]);
   const receipt = {id:"9".repeat(64),name:file.name,bytes:file.size};

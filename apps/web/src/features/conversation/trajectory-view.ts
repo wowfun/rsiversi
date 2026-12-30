@@ -925,7 +925,7 @@ function createRow(
       const turn = data?.turn;
       const first = turn?.first === entry;
       const issue = first ? turn.issue : undefined;
-      if (issue || outcome) outcome = syncTurnOutcome(main, outcome, issue);
+      if (issue || outcome) outcome = syncTurnOutcome(main, outcome, issue, "record");
       if (first && folded !== undefined) {
         if (!turnButton) {
           turnButton = doc.createElement("button");

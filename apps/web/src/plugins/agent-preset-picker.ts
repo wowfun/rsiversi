@@ -142,7 +142,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   function sync(show = visible) {
     const state = controller.store.getSnapshot();
     const queued = !show && projected && projected.target === state.activeSessionId &&
-      state.queue.items.length && !state.activeSessionRunning &&
+      state.inbox.queue.length && !state.activeSessionRunning &&
       controller.setup.store.getSnapshot().allowed && controller.hostOwner.getSnapshot() ? projected : undefined;
     if (!show && !visible && !queued && composer.hidden) return;
     if (queued && !composer.hidden && binding?.target === queued.target) {
@@ -231,7 +231,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     return async (row: AgentPresetRow) => {
       if (current.pending) await current.pending.catch(() => {});
       const state = controller.store.getSnapshot();
-      if (visible && binding === current && state.activeSessionId === current.target && !state.queue.items.length) {
+      if (visible && binding === current && state.activeSessionId === current.target && !state.inbox.queue.length) {
         await setBoundPreset(current, row);
       }
     };

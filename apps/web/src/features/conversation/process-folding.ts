@@ -3,7 +3,8 @@ import { createdTask, type CreatedTask } from "./schedule-card.ts";
 import { sharedEntryCount, type EntryList } from "../../models/conversation-entries.ts";
 import { durationLabel } from "../../primitives/duration.ts";
 import { isCount, type TurnUsagePart, type TokenCounts } from "../../models/usage.ts";
-import { t, turnFailureReason } from "../../kernel/i18n.ts";
+import { t } from "../../kernel/i18n.ts";
+import { failureCopy } from "./failure-copy.ts";
 import type {
   CollapseTiming,
   FoldedReplies,
@@ -52,6 +53,7 @@ export interface FoldingPolicy {
 
 export interface TurnTail {
   seq?: number;
+  answer?: ConversationEntry;
   turnId: string;
   /** One-based Session number, including turns before the loaded history. */
   sessionNumber: number;
@@ -343,8 +345,7 @@ export function turnOutcome(part?: Readonly<TurnUsagePart>, duration = completed
   const end = part?.end;
   if (!end) return;
   if (end.status !== "completed") {
-    const label = t("fold." + end.status);
-    return "code" in end ? label + " · " + turnFailureReason(end.code) : label;
+    return "code" in end ? failureCopy(end.code) : t("fold." + end.status);
   }
   return duration ? t("fold.took", {duration}) : t("fold.completed");
 }
@@ -587,7 +588,10 @@ export function projectFoldedChatItems(
       turnId:turn.turnId, sessionNumber:earlierTurns + turn.ordinal, compare:turn.compare,
       files:turn.presentedFiles, schedules:turn.schedules, plan:turn.plan, edits:turn.edits, tokens,
     };
-    if (seq) tail.seq = seq;
+    if (seq) {
+      tail.seq = seq;
+      if (turn.finalAssistantEntry) tail.answer = turn.finalAssistantEntry;
+    }
     const last = items.at(-1);
     if ((tail.files || tail.edits) && turn.finalAssistantEntry) {
       for (let i = items.length - 1; i >= bodyStart; i--) {

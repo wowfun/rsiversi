@@ -226,7 +226,6 @@ export function createMessageSlots(
   handles: Readonly<Partial<Record<SlotName, SlotAuthorityHandle>>>,
   rows: ReadonlyMap<string, MessageRow>,
   options: {
-    finalReply(entry: ConversationEntry, turnNumber: number): boolean;
     refreshTurns(): void;
     openFile(path: string): void;
     openImage(src: string, alt: string): void;
@@ -253,9 +252,9 @@ export function createMessageSlots(
     return () => present ? handle : undefined;
   };
   const user = watch("conversation.chat.user-actions");
-  const assistant = watch("conversation.chat.assistant-actions");
+  const assistant = watch("conversation.chat.assistant-actions", options.refreshTurns);
   const decoration = watch("conversation.chat.user.before");
-  const hasRenderers = () => !!(user() || assistant() || decoration());
+  const hasRenderers = () => !!(user() || decoration());
   let enabled = hasRenderers();
 
   const content = "conversation.chat.user.content";
@@ -356,7 +355,7 @@ export function createMessageSlots(
 
   const turnControls = watch("conversation.chat.turnTail", options.refreshTurns);
   const mounted = new Map<HTMLElement, {
-    tail: TurnTail; outlet?: SlotOutletController; files?: PresentedFilesView;
+    tail: TurnTail; outlet?: SlotOutletController; extra?: SlotOutletController; files?: PresentedFilesView;
   }>();
 
   const deliveries = watch("deliverables.file.actions", () => {
@@ -368,12 +367,14 @@ export function createMessageSlots(
     if (!old) return;
     mounted.delete(row);
     old.files?.show();
-    if (!old.outlet) return;
-    const host = old.outlet.element;
-    const focused = host.contains(host.ownerDocument.activeElement);
-    old.outlet.dispose();
-    host.remove();
-    if (focused) focusTurn(row);
+    for (const outlet of [old.outlet, old.extra]) {
+      if (!outlet) continue;
+      const host = outlet.element;
+      const focused = host.contains(host.ownerDocument.activeElement);
+      outlet.dispose();
+      host.remove();
+      if (focused) focusTurn(row);
+    }
   }
 
   function focusTurn(row: HTMLElement) {
@@ -384,16 +385,28 @@ export function createMessageSlots(
   function renderTurn(row: HTMLElement, actions: HTMLElement | undefined, tail?: TurnTail, files?: PresentedFilesView) {
     if (!tail?.seq && !files && !mounted.size) return;
     const previous = mounted.get(row);
-    if (previous && tail && previous.tail.turnId === tail.turnId && previous.tail.sessionNumber === tail.sessionNumber
+    const handle = tail?.seq && turnControls();
+    const contribution = tail?.answer && assistant();
+    if (previous && tail && previous.tail.turnId === tail.turnId && (!handle || previous.tail.sessionNumber === tail.sessionNumber)
         && previous.tail.seq === tail.seq && previous.files === files
-        && (!previous.outlet || previous.outlet.element.parentNode === actions)) return;
+        && !!previous.outlet === !!handle && !!previous.extra === !!contribution
+        && (!previous.outlet || previous.outlet.element.parentNode === actions)
+        && (!previous.extra || previous.extra.element.parentNode === actions)) return;
     if (previous) releaseTurn(row);
-    if (!actions || !tail) return;
-    const handle = tail.seq && turnControls();
-    if (!handle && !files) return;
+    if (!actions || !tail || (!handle && !files && !contribution)) return;
     if (mode === "chat") files?.show(deliveries());
+    let extra:SlotOutletController | undefined;
+    if (contribution && tail.answer) {
+      const host = row.ownerDocument.createElement("div");
+      host.dataset.slot = contribution.name;
+      actions.insertBefore(host, actions.querySelector(":scope > time, :scope > .rsi-entry-readings"));
+      extra = contribution.mountOutlet(host, {
+        visible:mode === "chat", instanceId:contribution.name + ":" + tail.answer.id,
+        props:{messageId:tail.answer.id}, focusOnRemoval:() => focusTurn(row),
+      });
+    }
     if (!handle) {
-      mounted.set(row,{tail,files});
+      mounted.set(row,{tail,extra,files});
       return;
     }
     const host = row.ownerDocument.createElement("div");
@@ -407,19 +420,17 @@ export function createMessageSlots(
       }),
       focusOnRemoval:() => focusTurn(row),
     });
-    mounted.set(row,{tail,outlet,files});
+    mounted.set(row,{tail,outlet,extra,files});
   }
 
   function update(row: MessageRow) {
     const {entry, actions, el} = row;
-    if (!actions || !entry.factSeq || entry.imported || entry.streaming || !row.turnNumber) {
+    if (entry.role !== "user" || !actions || !entry.factSeq || entry.imported || entry.streaming || !row.turnNumber) {
       clearActions(row);
       return;
     }
-    const author = entry.role === "user";
-    let extra = author ? user() : assistant();
-    if (extra && !author && !options.finalReply(entry, row.turnNumber)) extra = undefined;
-    const before = author && decoration();
+    const extra = user();
+    const before = decoration();
     if (!extra || row.extra?.element.parentNode !== actions) {
       remove(row, "extra");
       if (extra) {
@@ -490,7 +501,6 @@ export function createMessageSlots(
     }
   }
   return {
-    hasTurnControls: () => !!turnControls(),
     renderTurn,
     releaseTurn,
     clearTurns() {
@@ -501,8 +511,9 @@ export function createMessageSlots(
       if (mode === next) return;
       mode = next;
       const visible = mode === "chat";
-      for (const {outlet,files} of mounted.values()) {
+      for (const {outlet,extra,files} of mounted.values()) {
         outlet?.show(visible);
+        extra?.show(visible);
         files?.show(visible ? deliveries() : undefined);
       }
       refresh();

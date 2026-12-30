@@ -118,7 +118,7 @@ try {
   await prompt.fill('Request the unavailable tool.');
   await page.locator('[data-action="send-prompt"]').click();
   const explanation = page.locator('.rsi-turn-outcome, [data-action="toggle-turn-fold"]')
-    .filter({hasText:'Failed · The requested tool is unavailable in this session'});
+    .filter({hasText:'The requested tool is unavailable in this session. Check the available tools and try again.'});
   for (const phase of ['live','reopen']) {
     if (phase === 'reopen') {
       await page.reload();

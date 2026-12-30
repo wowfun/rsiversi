@@ -11,6 +11,8 @@ function matches(d:Draft, question:PendingQuestionItem) {
 
 export function questionDrafts(mux: MuxClient) {
   let signedOut = false;
+  // A stream snapshot taken before the answer receipt can arrive after it.
+  const answered = new Map<string, {turn:string; ids:Set<string>}>();
   function clear(session:string) {
     try { sessionStorage.removeItem(prefix + session); } catch {}
   }
@@ -53,6 +55,7 @@ export function questionDrafts(mux: MuxClient) {
   return {
     signOut() {
       signedOut = true;
+      answered.clear();
       try {
         for (let i = sessionStorage.length - 1; i >= 0; i--) {
           const key = sessionStorage.key(i);
@@ -72,10 +75,21 @@ export function questionDrafts(mux: MuxClient) {
       write(session, drafts);
     },
     reconcile(session:string, live:PendingQuestionItem[]) {
+      const locked = answered.get(session);
+      if (locked) {
+        const visible = live.filter(q => q.review || q.turn_id !== locked.turn || !locked.ids.has(q.id));
+        if (visible.length === live.length) answered.delete(session);
+        else live = visible;
+      }
       retain(session, draft => live.some(question => matches(draft,question)));
+      return live;
     },
     settled(session:string, question:PendingQuestionItem) {
-      if (!question.review) retain(session, draft => !matches(draft,question));
+      if (question.review || signedOut) return;
+      const last = answered.get(session);
+      if (last && last.turn === question.turn_id) last.ids.add(question.id);
+      else answered.set(session, {turn:question.turn_id, ids:new Set([question.id])});
+      retain(session, draft => !matches(draft,question));
     },
   };
 }
