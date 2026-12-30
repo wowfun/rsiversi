@@ -260,8 +260,8 @@ export function createPermissionPresets(
     }
   };
   menu.onkeydown = event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") event.preventDefault();
       dismiss();
       return;
     }

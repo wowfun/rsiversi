@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from browser_guest import serve_guest, verify_history
+from browser_guest import serve_guest, verify_focus_handoff, verify_history
 from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from provider_input import LIVE_MARKER, configure_provider, live_prompt, live_receipt, provider_cleanup, provider_credentials
@@ -701,6 +701,9 @@ try:
         assert not result['settings'] and not result['unexpectedKeys'],result
         assert result['shortcuts'] == ['Mod+KeyB'], result
         until(lambda: script("return !!document.querySelector('#rsi-navigation[hidden]')"))
+        result['focusHandoff'] = verify_focus_handoff(script, until, painted)
+        if script("return !!document.querySelector('#rsi-inspector[hidden]')"):
+            click('[data-action="open-inspector"]')
         painted()
         x, y = script("""
             const close = document.querySelector('[data-action="close-inspector"]').getBoundingClientRect();

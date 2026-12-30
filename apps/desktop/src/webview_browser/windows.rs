@@ -17,11 +17,12 @@ use windows::{
     Win32::{
         Foundation::{HWND, RECT},
         UI::{
+            Input::KeyboardAndMouse::GetFocus,
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, HWND_TOP, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE,
-                SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_CHILD, WS_CLIPCHILDREN,
-                WS_CLIPSIBLINGS,
+                CreateWindowExW, DestroyWindow, HWND_TOP, IsChild, SW_HIDE, SW_SHOWNORMAL,
+                SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_CHILD,
+                WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
             },
         },
     },
@@ -85,6 +86,15 @@ impl Drop for View {
 }
 
 impl View {
+    pub(super) fn has_focus(&self) -> bool {
+        // SAFETY: Query the current UI input queue and the live child viewport
+        // on its owning thread. Neither borrowed HWND leaves this call.
+        unsafe {
+            let focused = GetFocus();
+            focused == self.viewport.0 || IsChild(self.viewport.0, focused).as_bool()
+        }
+    }
+
     pub(super) fn layout(&self, bounds: Option<BrowserBounds>) -> Result<(), String> {
         // SAFETY: Both windows belong to the current UI thread. Workbench
         // bounds are physical client pixels, the controller fills its parent.

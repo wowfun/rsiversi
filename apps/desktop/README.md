@@ -88,6 +88,9 @@ on distinct non-Host ports. Popups never create engine-owned windows.
 An accepted popup can only request a new tab in the same workspace.
 The [browser presentation](../web/docs/presentation.md) belongs to the
 workbench. Dialogs and menus hide the child without navigating it.
+When the guest holds native keyboard focus, hiding or closing it returns
+focus immediately to the workbench WebView. Layout updates for an
+unfocused guest leave keyboard focus in place.
 On Linux each guest viewport shares the window's content overlay with
 the workbench. The page must reflow to its viewport as the pane shrinks
 or expands, including in a split. Resizing leaves the document loaded

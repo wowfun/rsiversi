@@ -147,3 +147,49 @@ def verify_history(script, until, click):
     settled(failed, 2)
     visit(ready)
     settled(ready)
+
+
+def verify_focus_handoff(script, until, painted):
+    """Only the guest receives pointer input. XTest sends all assertions to native focus."""
+    from contextlib import closing
+    from native_pointer import drag
+    from native_window import XDisplay
+
+    results = {}
+    with closing(XDisplay()) as keys:
+        assert keys.focus(b'RSIversi')
+        for surface, selector, visible in (
+            ('popover', '[data-action="permission-options"]', ':popover-open'),
+            ('settings', '[data-action="open-settings"]', 'dialog[open]'),
+            ('close', '[data-close-browser-tab]', None),
+        ):
+            if surface == 'settings':
+                script("document.querySelector('[data-action=toggle-navigation]').click()")
+                until(lambda: script("return !!document.querySelector('[data-action=open-settings]')"), 5)
+            painted()
+            x, y = script("""
+                const rect = document.querySelector('.rsi-browser-viewport').getBoundingClientRect();
+                return [screenX + rect.x + rect.width/2, screenY + outerHeight - innerHeight + rect.y + rect.height/2];
+            """)
+            drag(x, y, 0, 0)
+            until(lambda: script("return !document.hasFocus()"), 5)
+            script("""
+                window.unexpectedKeys = [];
+                document.querySelector(arguments[0]).click();
+            """, [selector])
+            until(lambda: script("""
+                const shown = arguments[0] ? document.querySelector(arguments[0]) :
+                    !document.querySelector('[data-close-browser-tab]');
+                return !!shown && document.hasFocus();
+            """, [visible]), 5)
+            keys.chord('Tab')
+            until(lambda: script("return window.unexpectedKeys.includes('Tab')"), 5)
+            keys.chord('Escape')
+            until(lambda: script("return window.unexpectedKeys.includes('Escape')"), 5)
+            if visible:
+                until(lambda: script("return !document.querySelector(arguments[0])", [visible]), 5)
+            if surface == 'settings':
+                script("document.querySelector('[data-action=toggle-navigation]').click()")
+            results[surface] = script("return window.unexpectedKeys")
+            assert results[surface] == ['Tab', 'Escape'], results
+    return results

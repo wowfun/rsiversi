@@ -2674,7 +2674,13 @@ async function checkPermissionControls(context,origin,locale) {
     await trigger.click();
     await full.waitFor();
     assert.equal(await auto.count(),0);
+    await page.keyboard.press("Tab");
+    await full.waitFor({state:"hidden"});
+    assert(!await trigger.evaluate(el => el === document.activeElement));
+    await trigger.click();
+    await full.waitFor();
     await page.keyboard.press("Escape");
+    assert(await trigger.evaluate(el => el === document.activeElement));
     await page.locator("[data-action=open-plugins]").click();
     const row = page.locator("[data-settings-page=auto-review]");
     await row.click();

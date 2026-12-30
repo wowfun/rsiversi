@@ -44,7 +44,16 @@ struct Tab {
 }
 
 impl Tab {
+    fn return_focus(&self) {
+        if self.child.get().is_some_and(platform::View::has_focus) {
+            let _ = self.main.set_focus();
+        }
+    }
+
     fn layout(&self, bounds: Option<BrowserBounds>) -> Result<(), String> {
+        if bounds.is_none() {
+            self.return_focus();
+        }
         self.bounds.set(bounds);
         if let Some(child) = self.child.get() {
             child.layout(bounds)?;
@@ -82,6 +91,7 @@ impl Tab {
     }
 
     fn failed(&self) {
+        self.return_focus();
         self.notify(None, false, false, Load::Failed);
         TABS.with_borrow_mut(|tabs| tabs.remove(&self.id));
     }
@@ -140,7 +150,9 @@ fn apply(
         return platform::external(&target(&url)?);
     }
     if let BrowserAction::Close {} = action {
-        TABS.with_borrow_mut(|tabs| tabs.remove(&id));
+        if let Some(tab) = TABS.with_borrow_mut(|tabs| tabs.remove(&id)) {
+            tab.return_focus();
+        }
         return Ok(());
     }
     let tab = TABS.with_borrow(|tabs| tabs.get(&id).cloned());

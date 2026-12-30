@@ -72,6 +72,10 @@ impl Drop for View {
     reason = "Same interface as WebView2, whose layout and navigation calls can fail."
 )]
 impl View {
+    pub(super) fn has_focus(&self) -> bool {
+        self.guest.has_focus()
+    }
+
     pub(super) fn layout(&self, bounds: Option<BrowserBounds>) -> Result<(), String> {
         let viewport = &self.viewport;
         let Some(bounds) = bounds else {

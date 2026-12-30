@@ -75,7 +75,8 @@ from the checkout root before starting the native application.
 
 `verify.py --binary /absolute/rsi-desktop --driver /absolute/WebKitWebDriver
 --assets /absolute/bundle --report /absolute/new-directory` exercises the real
-Linux Tauri window under `xvfb-run -a dbus-run-session --`. Start Xvfb first
+Linux Tauri window under `xvfb-run -a -s "-screen 0 2560x1440x24" dbus-run-session --`.
+Keep the whole window on screen for XTest pointer input. Start Xvfb first
 so the session bus activates accessibility services on the private display.
 Otherwise concurrent runs can share an AT-SPI socket on the caller's display.
 Native keyboard, pointer and close requests use the fixture-owned X display.
@@ -145,7 +146,11 @@ The composed Xvfb screenshot uses Pillow with XCB support.
 A native pointer press in the workbench after opening the guest checks
 that GTK window resizing still receives the expected widget hierarchy.
 XTest focuses the actual guest and checks that only UI shortcuts reach
-the workbench. Settings, address and plain keys stay in the guest.
+the workbench. Settings, address and plain keys stay in the guest. While
+the guest holds focus, the workbench opens an overlay or closes that
+guest without a native pointer event. Tab and Escape must reach the main
+document immediately. This exercises native focus return independently of
+the shortcut handler, which already transfers focus before forwarding.
 The retired `/_frame`, `/_ack` and `/_call/command` routes must reject a POST.
 The fixture streams each executable once for its receipt check and artifact
 report. The report identifies the resident core, the launched Desktop and the

@@ -1232,7 +1232,9 @@ reported mode visible.
 An unavailable chooser leaves the slash input intact.
 A non-owner sees the effective sandbox as a read-only label even in a narrow
 composer. It has no menu affordance. An owner changes it at the displayed revision.
-The same confirmation applies from the picker and the slash command. Escape, a different
+The same confirmation applies from the picker and the slash command.
+Tab leaves the permission menu in the direction of travel and dismisses
+it. Escape returns focus to the trigger. Escape, a different
 Session or a replacement of the displayed revision cancels a pending choice.
 A dismissed menu or dialog cannot submit to another composer, even if the
 original composer is restored before a queued close event arrives. A
