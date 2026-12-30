@@ -249,14 +249,19 @@ export function mountInspectorStart(options: InspectorStartOptions) {
 
     const tools = doc.createElement("div");
     tools.className = "rsi-guide-tools";
-    if (browserEnabled()) {
+    const more = card("guide-more", "more", "guide.more");
+    tools.append(more);
+    function syncBrowser() {
+      if (!browserEnabled()) {
+        more.previousElementSibling?.remove();
+        return;
+      }
       const browser = card("guide-browser", "browser", "guide.browser");
       browser.title = t("guide.browserHint");
       browser.onclick = () => addBrowser();
-      tools.append(browser);
+      tools.prepend(browser);
     }
-    const more = card("guide-more", "more", "guide.more");
-    tools.append(more);
+    syncBrowser();
     container.append(tools);
     more.setAttribute("aria-haspopup", "menu");
     more.setAttribute("aria-expanded", "false");
@@ -277,7 +282,10 @@ export function mountInspectorStart(options: InspectorStartOptions) {
         actions.push({
           id: "toggle-web-browser",
           label: t(browserEnabled() ? "dock.disableBrowser" : "dock.enableBrowser"),
-          onSelect: toggleWebBrowser,
+          onSelect() {
+            toggleWebBrowser();
+            syncBrowser();
+          },
         });
       }
       if (options.entryMenu) {

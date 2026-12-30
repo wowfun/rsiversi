@@ -2232,7 +2232,7 @@ button.rsi-float-title {
     gap: 12px;
     width: min(380px,100%);
   }
-  .rsi-guide-tools > .rsi-guide-card {
+  .rsi-guide-tools > .rsi-guide-card:not(:only-child) {
     flex: 1;
     min-width: 0;
     gap: 8px;

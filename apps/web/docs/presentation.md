@@ -152,6 +152,9 @@ selects the focused tab so browsing the strip cannot start a terminal or load
 a comparison. Tab leaves the strip. Returning by keyboard lands on the
 selected tab even after exploring another tab or its menu. Opening a tab menu also leaves selection unchanged. Browser
 availability controls creation and restoration. Disabling it clears those tabs.
+On Web, changing Browser availability from More tools updates just the
+Browser card in Start, including a split or floating Start. While Start
+remains visible, keep focus on More tools. Leave unrelated panes mounted.
 On Desktop the Browser tab positions a separate native guest over its
 viewport. It withdraws the guest while a workbench dialog is covering the
 panel or a floating panel is moving. When a drag or its return ends, the
@@ -167,7 +170,8 @@ The terminal card has adjacent controls for starting the default shell and
 choosing a different one. All card titles use the same type and line spacing.
 Center the terminal title and chooser in a row at least 20 pixels high.
 Each control owns its full hit area and focus ring. Browser and More tools
-share the final row from 320 pixels wide. Below 320 pixels, stack these
+share the final row from 320 pixels wide. With Browser disabled, the full-width
+More tools card aligns with the other entries. Below 320 pixels, stack these
 actions, align their titles with the other cards and omit captions.
 Reduce the gutters before hiding decorative icons and centering the
 titles. Keep each action at least 44 pixels wide, including both

@@ -14816,6 +14816,23 @@ async function checkInspectorTitles(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkAlignedStartCards(start) {
+  const columns = await start.locator('.rsi-guide-title').evaluateAll(rows =>
+    rows.map(row => row.getBoundingClientRect().left));
+  assert.equal(new Set(columns).size, 1, 'full-width Start actions align their titles');
+}
+
+async function checkStartBrowserToggle(page, start) {
+  const more = start.locator('[data-guide=more]');
+  for (const enabled of [false,true]) {
+    await more.press('Enter');
+    await page.locator('[data-menu-action=toggle-web-browser]').press('Enter');
+    assert.equal(await start.locator('[data-guide=browser]').count(), enabled ? 1 : 0);
+    assert(await more.evaluate(el => el === document.activeElement));
+    if (!enabled) await checkAlignedStartCards(start);
+  }
+}
+
 async function checkInspectorPeers(context, origin, locale) {
   const page=await context.newPage();
   try {
@@ -14838,6 +14855,7 @@ async function checkInspectorPeers(context, origin, locale) {
     const start=page.locator("#rsi-inspector-secondary.rsi-inspector-start");
     await add.press("Enter");
     assert(await page.locator("#rsi-inspector-secondary-selected").evaluate(el=>el===document.activeElement));
+    await checkStartBrowserToggle(page,start);
     await start.locator("[data-guide=browser]").press("Enter");
     const address=page.locator("#rsi-inspector-secondary .rsi-browser-address");
     await address.waitFor();
@@ -26748,9 +26766,7 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     assert(left.y + left.height < right.y && left.height >= 44 && right.height >= 44,
       "the narrow dock stacks its tools without overlap");
     assert.equal(await start.locator(".rsi-guide-desc:visible").count(), 0);
-    const titleStarts = await start.locator('.rsi-guide-title').evaluateAll(rows =>
-      rows.map(row => row.getBoundingClientRect().left));
-    assert.equal(new Set(titleStarts).size, 1, 'stacked Start actions align their titles');
+    await checkAlignedStartCards(start);
     await moreCard.press("Enter");
     await page.locator('[data-menu-action=tasks]').waitFor({timeout:2000});
     assert.equal(await page.locator('[data-menu-action=browser]').count(),0);
@@ -26777,6 +26793,8 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     await divider.press("ArrowRight");
     assert.equal(await saved(),null);
     await page.locator("[data-action=open-inspector]").click();
+    await checkStartBrowserToggle(page,start);
+    assert.equal(await reads(),0);
     await start.locator("[data-guide=files]").press("Enter");
     await page.locator('[data-dock-strip-tab=files][aria-selected=true]').waitFor({timeout:2000});
     await page.locator('.rsi-file-dir-summary').filter({hasText:"docs"}).waitFor({timeout:3000});

@@ -4462,7 +4462,6 @@ export function mountWorkbenchApp(
     browserFeatureEnabled = !browserFeatureEnabled;
     writeWebSidebarBrowserEnabled(browserFeatureEnabled);
     dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
-    if (primaryHost()?.controls?.tab === "guide") renderRightDock();
   }
 
   transcript.addEventListener("focusin", sessionPanel.dismissOverlay);
