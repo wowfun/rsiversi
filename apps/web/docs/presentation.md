@@ -1624,7 +1624,10 @@ page or switching Sessions restores the surrounding panes.
 A Session tab opens beside Chat or in
 More views. A global page opens from the left sidebar alongside Plugins and
 Automation tasks. Escape returns to the conversation and the Open page button
-when available. A written request is editable before sending.
+when available. Keyboard users can cycle through every placement without
+leaving the picker. For a written request, Tab moves to the text field.
+Switching placements on the card keeps its unfinished text available.
+Adding the request to the composer leaves it editable before sending.
 
 After the approved answer loads, its navigation entry stays available even
 when the answer scrolls out of view. Undo, switching Sessions or disabling

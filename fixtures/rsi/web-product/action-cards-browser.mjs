@@ -108,10 +108,23 @@ export async function checkActionCards(context, origin, locale, compact) {
     });
     await button(first,'restore-card').click();
     assert.equal(await first.locator('select option').count(),4);
-    await first.locator('select').selectOption('custom');
+    const picker = first.locator('select');
+    const original = await picker.elementHandle();
+    await picker.press('ArrowDown');
+    assert.equal(await picker.inputValue(), 'custom');
+    assert(await original.evaluate(el => el === document.activeElement),
+      'choosing the written request keeps keyboard focus on the placement picker');
     const draftPage = button(first,'draft-page');
     assert(await draftPage.isDisabled());
-    await first.locator('textarea').fill('Beside the calendar');
+    await page.keyboard.press('Tab');
+    const request = first.locator('textarea');
+    assert(await request.evaluate(el => el === document.activeElement));
+    await request.fill('Beside the calendar');
+    await picker.press('ArrowUp');
+    assert.equal(await picker.inputValue(), 'sidebar-right');
+    assert(await request.isHidden());
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await request.inputValue(), 'Beside the calendar');
     await draftPage.click();
     assert.match(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().draft.text),/Beside the calendar/);
     const view = page.locator('.rsi-card-page');

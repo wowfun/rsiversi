@@ -287,34 +287,44 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
             option.selected = slot === placement;
             select.append(option);
           }
-          select.onchange = () => {
-            placement = select.value as PageSlot | "custom";
-            draw();
-            (row.querySelector("textarea") ?? row.querySelector("select"))?.focus();
-          };
           buttons.append(select);
-          if (placement === "custom") {
-            const input = doc.createElement("textarea");
-            input.className = "rsi-input";
-            input.rows = 2;
-            input.maxLength = 1000;
-            input.placeholder = t("card.customHint");
-            input.setAttribute("aria-label",input.placeholder);
-            input.value = custom;
-            buttons.append(input);
-            const write = button("draft-page","card.draft",()=>appendDraft(t("card.request",{
-              title:card.title,location:custom.trim(),description:card.brief,
-            })),true);
-            write.disabled = !custom.trim();
-            input.oninput = () => {custom = input.value;write.disabled = !custom.trim();};
-          } else {
+          const create = action.name ? "card.review" : "card.create";
+          const primary = button("create-page", create, () => {
             const slot = placement;
-            button("create-page",action.name ? "card.review" : "card.create", () => void run(async () => {
+            if (slot === "custom") {
+              appendDraft(t("card.request", {title:card.title, location:custom.trim(), description:card.brief}));
+              return;
+            }
+            void run(async () => {
               if (action.name) return install(action.name,slot);
               await ledger.save(answer,ledger.revision,{phase:"created",slot});
               if (!signal.aborted && row.isConnected) publishPage(card,slot,true);
-            }),true);
+            });
+          }, true);
+          let editor: HTMLTextAreaElement | undefined;
+          function updatePlacement() {
+            placement = select.value as PageSlot | "custom";
+            const writing = placement === "custom";
+            if (!editor) {
+              if (!writing) return;
+              const input = doc.createElement("textarea");
+              input.className = "rsi-input";
+              input.rows = 2;
+              input.maxLength = 1000;
+              input.placeholder = t("card.customHint");
+              input.setAttribute("aria-label", input.placeholder);
+              input.value = custom;
+              input.oninput = () => {custom = input.value; primary.disabled = !custom.trim();};
+              primary.before(input);
+              editor = input;
+            }
+            editor.hidden = !writing;
+            primary.dataset.action = writing ? "draft-page" : "create-page";
+            primary.textContent = t(writing ? "card.draft" : create);
+            primary.disabled = writing && !custom.trim();
           }
+          select.onchange = updatePlacement;
+          if (placement === "custom") updatePlacement();
         } else if (action.kind === "plugin") {
           status.textContent = action.name;
           button("review-plugin","card.review",()=>void run(()=>install(action.name)),true);
