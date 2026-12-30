@@ -15575,6 +15575,23 @@ async function checkFenceLayers(context, origin, locale) {
     assert.deepEqual(await size.allTextContents(),[title+"3",title+"3…"]);
     await grow(nested,false);
     assert.deepEqual(await size.allTextContents(),[title+"3",title+"3"]);
+    await grow("```ts\n"+"value++;\n".repeat(80)+"```",false);
+    await wrap.focus();
+    await size.evaluate(el=>{
+      const port=document.querySelector("[data-conversation-scroll]");
+      port.scrollTop+=el.getBoundingClientRect().top-port.getBoundingClientRect().top-1;
+    });
+    await page.keyboard.press("Tab");
+    assert(await size.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      const bar=el.closest(".rsi-md-codeblock").querySelector(".rsi-md-codebar");
+      const style=getComputedStyle(el);
+      const ring=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset);
+      return el.matches(":focus-visible") && box.top-ring>=bar.getBoundingClientRect().bottom &&
+        el.contains(document.elementFromPoint(box.left+box.width/2,box.top+1));
+    }),"the sticky code bar must not cover a focused layer button");
+    await page.keyboard.press("Shift+Tab");
+    assert(await wrap.evaluate(el=>el===document.activeElement));
     await grow("```ts\nold",true);
     await grow("```ts\nrevised",true);
     assert.deepEqual((await traces()).slice(-2),[[false,0],[true,7]]);

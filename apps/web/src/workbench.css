@@ -6941,6 +6941,11 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 @media (pointer: coarse) {
   .rsi-md-codeblock :is(.rsi-btn, .rsi-btn-ghost) { min-height: 44px; min-width: 44px; }
 }
+/* Leave room for the sticky bar, including its 44px touch controls and vertical padding. */
+.rsi-md-codeblock > [data-slot] :focus-visible {
+  scroll-margin-block-start: 56px;
+  outline-offset: -2px;
+}
 .rsi-code-wrap { display: inline-grid; place-items: center; }
 .rsi-code-wrap[aria-pressed="true"] { color: var(--rsi-accent); }
 .rsi-md-codeblock pre.is-nowrap { white-space: pre; overflow-x: auto; }

@@ -501,7 +501,8 @@ and enforce the complete client composition contract:
   eligible on the first formatted reply, including one that settles before
   the Markdown parser loads. Emptying a block, correcting a reply,
   unmounting or changing views revokes the old source. Copy and standard
-  layer buttons are at least 44 px on touch.
+  layer buttons are at least 44 px on touch. Tabbing into a layer keeps
+  its focused control and focus ring visible below the sticky code bar.
 - An open, mounted Tool result in the native transcript offers
   `tool.call.toolview` keyed by the recorded Tool name. Its default
   presents `tool.call.images` for image content with `images` in
