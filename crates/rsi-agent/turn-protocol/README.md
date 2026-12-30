@@ -514,6 +514,9 @@ Publication, claim pages, and Store append suffixes share immutable
 `ObservedControl` handles, exposing borrowed records without an escaping bare
 Arc. Clones share both payload and retained-byte reservation; only the last
 clone releases that item's reservation, even after its stream has been dropped.
+A reader that must withhold a terminal diagnostic relinquishes its original
+handle before admitting the replacement. Other readers' clones keep the
+original charged until they too release it.
 An adapter's `ObservationRetention` pool admits each complete page atomically
 and returns `Capacity` immediately when it cannot retain the page. More than
 the protocol's 512 records is `Invalid`, because releasing capacity cannot make

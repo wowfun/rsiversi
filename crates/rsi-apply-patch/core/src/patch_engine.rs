@@ -26,7 +26,7 @@ fn targets(patch: &str, include_deletes: bool) -> Option<Vec<SafePath>> {
         match op {
             ParsedOperation::Delete { .. } if !include_deletes => return None,
             ParsedOperation::Add { path, .. } | ParsedOperation::Delete { path } => {
-                paths.push(path)
+                paths.push(path);
             }
             ParsedOperation::Update {
                 path, move_path, ..

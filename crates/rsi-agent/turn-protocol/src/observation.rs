@@ -61,7 +61,7 @@ impl ModelObservationReservation {
         }
         Ok(ObservedModel(Arc::new(Retained {
             value: Arc::new(value),
-            _lease: self.0,
+            lease: self.0,
         })))
     }
 }
@@ -77,10 +77,7 @@ impl ObservationRetention {
     /// Charges an immutable model snapshot through its final observed clone.
     pub fn retain_model(&self, value: Arc<crate::ModelLiveSnapshot>) -> Result<ObservedModel> {
         let lease = self.reserve(value.encoded_len())?;
-        Ok(ObservedModel(Arc::new(Retained {
-            value,
-            _lease: lease,
-        })))
+        Ok(ObservedModel(Arc::new(Retained { value, lease })))
     }
 
     /// Creates a pool within the standard maximum, large enough for any valid Fact.
@@ -142,10 +139,7 @@ impl ObservationRetention {
             .into_iter()
             .map(|value| {
                 let lease = page.split(encoded_len(&value));
-                wrap(Arc::new(Retained {
-                    value,
-                    _lease: lease,
-                }))
+                wrap(Arc::new(Retained { value, lease }))
             })
             .collect())
     }
@@ -166,10 +160,7 @@ impl ObservationRetention {
     /// Admits one already shared live Fact without copying its payload.
     pub fn retain_fact(&self, fact: Arc<SessionFact>) -> Result<ObservedFact> {
         let lease = self.reserve(fact.encoded_len())?;
-        Ok(ObservedFact(Arc::new(Retained {
-            value: fact,
-            _lease: lease,
-        })))
+        Ok(ObservedFact(Arc::new(Retained { value: fact, lease })))
     }
 }
 
@@ -181,7 +172,7 @@ impl Default for ObservationRetention {
 
 struct Retained<T> {
     value: Arc<T>,
-    _lease: ByteReservation,
+    lease: ByteReservation,
 }
 
 macro_rules! observed_handle {
@@ -224,17 +215,25 @@ observed_handle!(
 );
 impl super::SessionObservation {
     /// Replace only a failed Turn for a reader without diagnostic access.
-    pub fn for_reader(mut self, host_owner: bool) -> Result<Self> {
+    pub fn for_reader(self, host_owner: bool) -> Result<Self> {
         if !host_owner
-            && let Self::Fact { fact, .. } = &mut self
+            && let Self::Fact {
+                fact,
+                durable_fact_seq,
+            } = &self
             && let Some(redacted) = fact
                 .without_failure_detail()
                 .map_err(|error| TurnError::Invalid(error.to_string()))?
         {
             let retention = ObservationRetention {
-                inner: fact.0._lease.state.clone(),
+                inner: fact.0.lease.state.clone(),
             };
-            *fact = retention.retain_fact(Arc::new(redacted))?;
+            let durable_fact_seq = *durable_fact_seq;
+            drop(self);
+            return Ok(Self::Fact {
+                fact: retention.retain_fact(Arc::new(redacted))?,
+                durable_fact_seq,
+            });
         }
         Ok(self)
     }
@@ -287,6 +286,54 @@ mod tests {
         assert_eq!(clone.seq(), 1);
         drop(clone);
         assert_eq!(witness.retained_bytes(), 0);
+    }
+
+    #[test]
+    fn a_public_failure_consumes_only_its_own_lease_without_releasing_other_readers() {
+        use crate::SessionObservation;
+        use rsi_agent_session_protocol::TurnOutcome;
+
+        let value = SessionFact::new(
+            42,
+            99,
+            SessionFactBody::TurnTerminal {
+                turn_id: TurnId::new("turn").unwrap(),
+                outcome: TurnOutcome::Failed {
+                    code: "provider.failed".into(),
+                    message: "invalid second response".into(),
+                },
+                result: None,
+            },
+        )
+        .unwrap();
+        let public = value.without_failure_detail().unwrap().unwrap();
+        let pool = ObservationRetention::new(MAXIMUM_SESSION_FACT_BYTES).unwrap();
+        let held = pool
+            .reserve(MAXIMUM_SESSION_FACT_BYTES - value.encoded_len())
+            .unwrap();
+        let fact = pool.retain_fact(Arc::new(value)).unwrap();
+        let event = SessionObservation::Fact {
+            fact,
+            durable_fact_seq: 47,
+        };
+        assert!(matches!(
+            event.clone().for_reader(false),
+            Err(TurnError::Capacity)
+        ));
+        assert_eq!(pool.retained_bytes(), MAXIMUM_SESSION_FACT_BYTES);
+        let SessionObservation::Fact {
+            fact,
+            durable_fact_seq,
+        } = event.for_reader(false).unwrap()
+        else {
+            panic!("expected a Fact")
+        };
+        assert_eq!(durable_fact_seq, 47);
+        assert_eq!(*fact, public);
+        drop(held);
+        assert_eq!(pool.retained_bytes(), public.encoded_len());
+        drop(fact);
+        assert_eq!(pool.retained_bytes(), 0);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Block-level attribution uses the original claimed inputs, before extensions
 //! can transform the model-visible prompt.
 use rsi_agent_session_protocol::{
-    AgentMessageContent, ImportedReply, InputMessageSource, ManualCompactionEvent, SessionFactBody,
-    SessionHeader, SessionId,
+    AgentMessageContent, ExecutionOwner, ImportedReply, InputMessageSource, ManualCompactionEvent,
+    SessionFactBody, SessionHeader, SessionId,
 };
 
 /// One borrowed item of review evidence.
@@ -49,14 +49,14 @@ pub fn visit_inputs<'a>(
             source, content, ..
         } => {
             let speaker = speaker(
-                header.execution_owner().map(|owner| owner.session_id()),
+                header.execution_owner().map(ExecutionOwner::session_id),
                 source,
             );
             for block in content {
                 match block {
                     AgentMessageContent::Text { text } => visit(speaker, text),
                     AgentMessageContent::Reference { reference } => {
-                        visit(Speaker::Attachment, &reference.preview)
+                        visit(Speaker::Attachment, &reference.preview);
                     }
                     AgentMessageContent::File { .. } => visit(Speaker::Attachment, "[file]"),
                     AgentMessageContent::Image { .. } => visit(Speaker::Attachment, "[image]"),
