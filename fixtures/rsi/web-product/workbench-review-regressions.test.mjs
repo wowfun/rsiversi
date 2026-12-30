@@ -26699,6 +26699,19 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     assert.deepEqual(await changes(),[["setItem","rsi.sidebar.width"],["removeItem","rsi.sidebar.width"]]);
     await page.mouse.up();
     assert.equal(await width(),420);
+    await toggle.press('Enter');
+    await waitForNavigation(page);
+    const duringExpansion = await navigation.evaluate(el => {
+      el.querySelector('[data-action=toggle-navigation]').click();
+      const more = el.querySelector('[data-action=more-panels]');
+      more.click();
+      const menu = more.popoverTargetElement;
+      return [el.dataset.animating, menu.contains(document.activeElement),
+        menu.getBoundingClientRect().width, getComputedStyle(menu).opacity];
+    });
+    assert.deepEqual(duringExpansion, ['expand', true, 288, '1']);
+    await page.keyboard.press('Escape');
+    await waitForNavigation(page);
     await page.setViewportSize({width:1100,height:844});
     await page.locator("[data-action=open-inspector]").click();
     const start = page.locator(".rsi-inspector-start");

@@ -635,8 +635,9 @@ before switching to the 56px rail (or 0px when the Desktop window bar owns the
 toggle) and sliding rail controls into place. The footer fades in without
 horizontal movement. Apply these effects to the New Session slot's rendered
 content as well. Expanding restores the wide controls immediately and fades
-them in. Rapid reversals retain the final choice, toggle focus, and expanded
-state for assistive technology.
+them in. A menu opened during the slide keeps its own width and shows
+its focused action at full opacity. Rapid reversals retain the final choice,
+toggle focus, and expanded state for assistive technology.
 The width transition ends the animation. A 600ms fallback covers interrupted
 or absent transitions. Direct resizing, viewport changes and
 `prefers-reduced-motion: reduce` settle immediately. A 24px bottom scroll-fade

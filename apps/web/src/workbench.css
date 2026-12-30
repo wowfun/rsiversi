@@ -523,22 +523,22 @@ pre,
     transition: width 300ms cubic-bezier(.4,0,.2,1);
   }
   .rsi-pane-left[data-animating="fade"] { width: 56px; }
-  .rsi-pane-left[data-animating="fade"] > :not([data-slot="sidebar.session.action"]),
+  .rsi-pane-left[data-animating="fade"] > :not([data-slot="sidebar.session.action"], [popover]),
   .rsi-pane-left[data-animating="fade"] > [data-slot="sidebar.session.action"] > * {
     pointer-events: none;
     opacity: 0;
     transition: opacity 150ms cubic-bezier(.4,0,.2,1);
   }
-  .rsi-pane-left[data-animating="expand"] > :not([data-slot="sidebar.session.action"]),
+  .rsi-pane-left[data-animating="expand"] > :not([data-slot="sidebar.session.action"], [popover]),
   .rsi-pane-left[data-animating="expand"] > [data-slot="sidebar.session.action"] > * {
     animation: rsi-navigation-in 200ms cubic-bezier(.4,0,.2,1);
   }
-  .rsi-pane-left[data-animating="rail"] > :not([data-slot="sidebar.session.action"], .rsi-directory-host),
+  .rsi-pane-left[data-animating="rail"] > :not([data-slot="sidebar.session.action"], .rsi-directory-host, [popover]),
   .rsi-pane-left[data-animating="rail"] > :is([data-slot="sidebar.session.action"], .rsi-directory-host) > * {
     animation: rsi-rail-in 150ms cubic-bezier(.4,0,.2,1);
   }
   .rsi-pane-left[data-animating="rail"] > .rsi-sidebar-footer { animation-name: rsi-navigation-in; }
-  .rsi-pane-left[data-animating]:not(.is-rail) > * {
+  .rsi-pane-left[data-animating]:not(.is-rail) > :not([popover]) {
     --rsi-sidebar-width: inherit;
     min-width: calc(var(--rsi-sidebar-width) - 16px);
   }
