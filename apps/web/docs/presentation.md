@@ -3163,8 +3163,11 @@ replies with message actions. Preserve a selection in a streaming reply
 while the same text block grows. Folding or expanding earlier steps keeps
 later replies mounted and their text selections intact. Show preparing
 and running tools beside the live reply with their normal labels and
-phase. Keep the reply selected through tool updates. Only an expanded
-foreground shell in a visible pane subscribes to that conversation’s
+phase. Keep the reply selected through tool updates. In a narrow split,
+give the summary and the terminal Copy button their own lines when
+needed. Keep the phase visible. Let the command scroll without
+passing under Copy. Only an expanded foreground shell in a visible
+pane subscribes to that conversation’s
 output. Folding it, hiding the pane, replacing the history or
 completing the call releases the output stream. The side pane
 offers earlier messages and an explicit refresh

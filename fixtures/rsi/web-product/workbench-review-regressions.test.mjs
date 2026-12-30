@@ -3379,8 +3379,9 @@ const mockMux = {
     if (path.endsWith("/session/history/11/read")) {
       if (req.target === "side-shell" && req.input.limit === 1) {
         const seq = req.input.before - 1;
+        const command = "printf command-"+seq + (seq===2 ? "\\npwd".repeat(12) : "");
         return {target:req.target,body:{facts:[{seq,type:"tool_intent",effect_id:"command-"+seq,
-          arguments:{command:"printf command-"+seq,run_in_background:seq===6}}]}};
+          arguments:{command,run_in_background:seq===6}}]}};
       }
       if (req.target === "side-process" && req.input.before === 6 && req.input.limit === 1) {
         return {target:req.target,body:{facts:[{seq:5,timestamp_ms:new Date(2026,11,31,23,50).getTime(),type:"input_message_claimed",
@@ -27720,6 +27721,28 @@ async function checkResumedSideShell(page) {
   if (!await settled.isVisible()) await pane.locator('[data-action="toggle-step-fold"]').press("Enter");
   await inspect(settled,2);
   assert.deepEqual(await reads(),[["side-shell",7,1],["side-shell",5,1],["side-shell",3,1]]);
+  await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"usage-fixture",title:"Usage"},{split:true}));
+  await page.locator(".rsi-dock-split-divider").press("Home");
+  await page.locator(".rsi-inspector-divider").press("Home");
+  await page.waitForFunction(() => document.querySelector("#rsi-inspector").clientWidth <= 300);
+  await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",22));
+  assert(await pane.evaluate(el => {
+    const history = el.querySelector(".rsi-child-history");
+    return history.scrollWidth <= history.clientWidth+1 &&
+      [...history.querySelectorAll(".rsi-tool-result > summary")].every(row =>
+        row.scrollWidth <= row.clientWidth+1 && row.querySelector(".rsi-process-summary").clientWidth >= 44);
+  }), "narrow side tools leave space for the command and keep the phase visible");
+  assert(await settled.evaluate(el => {
+    const banner = el.querySelector("[data-terminal-banner]");
+    const prompt = banner.querySelector(".rsi-terminal-prompt");
+    const copy = banner.querySelector("button");
+    const min = matchMedia("(pointer:coarse)").matches ? 44 : 24;
+    const top = copy.getBoundingClientRect().top;
+    prompt.scrollTop = prompt.scrollHeight;
+    return prompt.scrollTop > 0 && prompt.getBoundingClientRect().bottom <= top &&
+      Math.abs(copy.getBoundingClientRect().top - top) < 1 && copy.clientWidth >= min && copy.clientHeight >= min &&
+      prompt.querySelector(".rsi-terminal-prompt-line").clientWidth >= banner.clientWidth / 2;
+  }), "the narrow prompt can scroll without losing Copy or squeezing words into individual letters");
   await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs("side-shell"));
   assert.deepEqual(await outputs(),[]);
 }
