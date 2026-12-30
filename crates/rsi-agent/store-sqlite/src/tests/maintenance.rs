@@ -103,6 +103,39 @@ async fn extra_edges_on_a_selected_record_roll_back_the_whole_prefix() {
 
 #[cfg(any(unix, windows))]
 #[tokio::test]
+async fn purge_preview_reads_each_target_and_its_incoming_edges_once() {
+    static QUERIES: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(stmt, _) = event
+            && stmt.sql().starts_with("SELECT")
+        {
+            QUERIES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let mut request = seed(&store, "a", 2).await;
+    request.targets.extend(seed(&store, "b", 1).await.targets);
+    store.validate_references().await.unwrap();
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(count));
+    assert!(
+        store
+            .preview_purge(&request)
+            .await
+            .unwrap()
+            .blockers
+            .is_empty()
+    );
+    assert_eq!(QUERIES.load(Ordering::Relaxed), 4);
+    request.targets[1].control_seq += 1;
+    assert!(
+        matches!(&store.preview_purge(&request).await.unwrap().blockers[..],
+        [rsi_agent_store_protocol::PurgeBlocker::Changed {session_id}] if session_id==&request.targets[1].session_id)
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
 async fn maintenance_reuses_receipts_within_each_transaction() {
     static PURGE: AtomicU64 = AtomicU64::new(0);
     static GC: AtomicU64 = AtomicU64::new(0);

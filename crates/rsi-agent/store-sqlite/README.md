@@ -719,6 +719,10 @@ Purging that Session removes the source and target together.
 Maintenance retains a bounded, checksummed execution-location projection for purge
 recovery instead of complete Header copies. It is collected during the same
 admission read as the immutable selection. Protected Headers are never admitted.
+Preview and admission read the Header, both tails, retirement and durable
+work status together for each target. Only admission retains the selected
+locations. Incoming references compare their borrowed source IDs directly
+with the already sorted selection.
 Each purge transaction reads its bounded operation record once and derives
 selection, execution locations, completion and counters from that record.
 A binding check uses the exact stored request and location bytes.

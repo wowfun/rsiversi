@@ -9,9 +9,9 @@ use super::catalog_records::{
 use super::session_index_pages::visit_fact_positions_forward;
 use super::session_log;
 use super::{
-    BTreeSet, Connection, Digest, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
-    Result, SessionId, Sha256, SqliteStore, StoreError, Transaction, async_trait, bounded_text,
-    decode_u64, filesystem, params, read_session_header_row, reference_index, sql_error,
+    Connection, Digest, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path, Result,
+    SessionId, Sha256, SqliteStore, StoreError, Transaction, async_trait, bounded_text, decode_u64,
+    filesystem, params, reference_index, sql_error, validation,
 };
 use rsi_agent_session_protocol::ExecutionLocation;
 use rsi_agent_store_protocol::{
@@ -69,59 +69,72 @@ impl SqliteStore {
     }
 }
 
+enum Selection<'a> {
+    Preview(&'a super::blanks::BlankStore),
+    Admit(&'a mut Vec<ExecutionLocation>),
+}
+
 fn preview(
     connection: &Connection,
-    blanks: Option<&super::blanks::BlankStore>,
     request: &PurgeRequest,
-) -> Result<(PurgePreview, Vec<ExecutionLocation>)> {
-    let selected: BTreeSet<_> = request.targets.iter().map(|t| &t.session_id).collect();
+    mut selection: Selection<'_>,
+) -> Result<PurgePreview> {
+    // A blank can have no catalog row. A tombstone must still exclude it.
+    static TARGET: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+        "SELECT s.session_id IS NOT NULL,
+                EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || id)
+                OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || id || char(1) AND record_key < 'ot:' || id || char(2))
+                OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'pm:' || id || char(1) AND record_key < 'pm:' || id || char(2)),
+                {}
+         FROM (SELECT ?1 AS id)
+         LEFT JOIN sessions s ON s.session_id=id
+         WHERE NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || id)",
+        validation::header_projection()
+    )
+    });
+    let mut targets = connection.prepare_cached(&TARGET).map_err(sql_error)?;
+    let mut incoming = connection
+        .prepare_cached(
+            "SELECT source_key FROM reference_edges
+             WHERE target_key=?1 ORDER BY source_key",
+        )
+        .map_err(sql_error)?;
     let mut blockers = Vec::new();
-    let mut locations = Vec::with_capacity(request.targets.len());
     for target in &request.targets {
         let id = &target.session_id;
-        let found = match read_session_header_row(connection, id) {
-            Ok(value) => Some((value.0, value.1, false)),
-            Err(StoreError::NotFound(_)) => blanks
-                .and_then(|store| store.get(id))
-                .map(|header| (header, 0_u64, true)),
-            Err(error) => return Err(error),
+        let mut rows = targets.query([id.as_str()]).map_err(sql_error)?;
+        let changed = || PurgeBlocker::Changed {
+            session_id: id.clone(),
         };
-        let Some((header, fact_seq, from_blank)) = found else {
-            blockers.push(PurgeBlocker::Changed {
-                session_id: id.clone(),
-            });
+        let Some(row) = rows.next().map_err(sql_error)? else {
+            blockers.push(changed());
             continue;
         };
-        locations.push(header.coordinates().location().clone());
-        let (control, retired) = if from_blank {
-            let retired: bool = connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key=?1)",
-                    [st_key(id.as_str())],
-                    |row| row.get(0),
-                )
-                .map_err(sql_error)?;
-            (0_u64, retired)
-        } else {
-            let meta = catalog_records::read_session_meta(connection, id.as_str())?
-                .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
-            let retired: bool = connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key=?1)",
-                    [st_key(id.as_str())],
-                    |row| row.get(0),
-                )
-                .map_err(sql_error)?;
-            (meta.cs, retired)
-        };
-        if fact_seq != target.fact_seq
-            || control != target.control_seq
-            || header.fingerprint() != target.header_sha256
-            || retired
+        let (header, facts, controls) = if row.get::<_, bool>(0).map_err(sql_error)? {
+            let session = validation::HeaderReader::ONE.project(
+                id.as_str().as_bytes(),
+                validation::read_header_projection(row, 2).map_err(sql_error)?,
+                validation::HeaderFields::Identity,
+            )?;
+            (
+                session.header,
+                session.durable_fact_seq,
+                session.durable_control_seq,
+            )
+        } else if let Selection::Preview(blanks) = &selection
+            && let Some(header) = blanks.get(id)
         {
-            blockers.push(PurgeBlocker::Changed {
-                session_id: id.clone(),
-            });
+            (header, 0, 0)
+        } else {
+            blockers.push(changed());
+            continue;
+        };
+        if facts != target.fact_seq
+            || controls != target.control_seq
+            || header.fingerprint() != target.header_sha256
+        {
+            blockers.push(changed());
             continue;
         }
         if header.protection().is_some() {
@@ -130,46 +143,37 @@ fn preview(
             });
             continue;
         }
-        if !from_blank {
-            let busy = connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || ?1)
-                         OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || ?1 || char(1) AND record_key < 'ot:' || ?1 || char(2))
-                         OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'pm:' || ?1 || char(1) AND record_key < 'pm:' || ?1 || char(2))",
-                    [id.as_str()],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(sql_error)?;
-            if busy {
-                blockers.push(PurgeBlocker::Busy {
-                    session_id: id.clone(),
-                });
-                continue;
-            }
+        if row.get::<_, bool>(1).map_err(sql_error)? {
+            blockers.push(PurgeBlocker::Busy {
+                session_id: id.clone(),
+            });
+            continue;
         }
-        let target_key = ref_target_session(id.as_str());
-        let mut statement = connection
-            .prepare(
-                "SELECT source_key FROM reference_edges
-                 WHERE target_key=?1 ORDER BY source_key",
-            )
+        if let Selection::Admit(locations) = &mut selection {
+            locations.push(header.coordinates().location().clone());
+        }
+        let mut rows = incoming
+            .query([ref_target_session(id.as_str())])
             .map_err(sql_error)?;
-        let mut rows = statement.query([&target_key]).map_err(sql_error)?;
         while let Some(row) = rows.next().map_err(sql_error)? {
-            let raw_source = bounded_text(row, 0, 280).map_err(sql_error)?;
-            let source_str = parse_ref_source_session(&raw_source)?;
-            let source = SessionId::new(source_str.to_owned())
-                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            if !selected.contains(&source) {
+            let raw = super::text::borrowed_text(row, 0, 280).map_err(sql_error)?;
+            let source = parse_ref_source_session(raw)?;
+            if request
+                .targets
+                .binary_search_by(|candidate| candidate.session_id.as_str().cmp(source))
+                .is_err()
+            {
                 blockers.push(PurgeBlocker::Referenced {
-                    source: Some(source),
+                    source: Some(
+                        SessionId::new(source).map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                    ),
                     target: id.clone(),
                 });
                 break;
             }
         }
     }
-    Ok((PurgePreview { blockers }, locations))
+    Ok(PurgePreview { blockers })
 }
 
 fn location_digest(request: &str, locations: &str) -> String {
@@ -359,7 +363,7 @@ impl StoreMaintenance for SqliteStore {
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
-            preview(&transaction, Some(&owner.blanks), &request).map(|(preview, _)| preview)
+            preview(&transaction, &request, Selection::Preview(&owner.blanks))
         })
         .await
     }
@@ -389,7 +393,8 @@ impl StoreMaintenance for SqliteStore {
                     &transaction,
                     request.targets.iter().map(|target| &target.session_id),
                 )?;
-                let (admission, locations) = preview(&transaction, None, &request)?;
+                let mut locations = Vec::with_capacity(request.targets.len());
+                let admission = preview(&transaction, &request, Selection::Admit(&mut locations))?;
                 if !admission.blockers.is_empty() {
                     return Ok((Err(admission), false));
                 }
