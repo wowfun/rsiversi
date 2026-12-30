@@ -41,6 +41,7 @@ impl Parallelism {
     }
 
     pub(super) async fn limit(&self) -> Result<usize, DriveFailure> {
+        const FIELD: &str = "max_parallel_tool_calls";
         let scope = self
             .settings
             .lock()
@@ -50,16 +51,17 @@ impl Parallelism {
         let Some(scope) = scope else {
             return Ok(self.base);
         };
-        let (_, selected) = scope
-            .user_value(Some("max_parallel_tool_calls"))
-            .await
-            .map_err(|error| failed("loop_settings", error.to_string()))?;
-        Ok(selected.map_or(self.base, |value| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            {
-                value.as_f64().expect("validated tool limit") as usize
-            }
-        }))
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let limit = |value: &Value| value.as_f64().expect("validated tool limit") as usize;
+        match scope.get() {
+            Ok(current) => Ok(limit(&current.value[FIELD])),
+            Err(SettingsError::RecoveryRequired(_)) => scope
+                .user_value(Some(FIELD))
+                .await
+                .map(|(_, saved)| saved.as_ref().map_or(self.base, limit)),
+            Err(error) => Err(error),
+        }
+        .map_err(|error| failed("loop_settings", error.to_string()))
     }
 }
 
@@ -69,7 +71,7 @@ struct LoopSettings(Arc<Parallelism>);
 #[async_trait]
 impl PluginFactory for LoopSettings {
     fn prepare(&self, _: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        Ok(PreparedActivation::new(Value::Null).requiring_local::<SettingsContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<SettingsContract>())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
