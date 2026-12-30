@@ -891,3 +891,105 @@ async fn generation_service_is_released_at_its_setup_position() {
     assert_eq!(*trace.lock().unwrap(), ["last", "service", "first"]);
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[tokio::test]
+async fn generation_services_share_one_revision_and_roll_back_only_the_installed_prefix() {
+    use rsi_meta::{LocalService, MetaError, RuntimeLimits};
+
+    #[derive(Debug)]
+    struct Service<const SLOT: u8>(Arc<Mutex<Vec<u8>>>);
+    impl<const SLOT: u8> LocalContract for Service<SLOT> {
+        const KEY: &'static str = "test.service";
+        type Service = Self;
+    }
+    impl<const SLOT: u8> Drop for Service<SLOT> {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push(SLOT);
+        }
+    }
+
+    #[derive(Debug)]
+    struct Install {
+        duplicate: bool,
+        trace: Arc<Mutex<Vec<u8>>>,
+    }
+    #[async_trait]
+    impl PluginFactory for Install {
+        fn prepare(&self, _: &Value) -> Result<PreparedActivation> {
+            Ok(PreparedActivation::unchanged())
+        }
+
+        async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+            let runtime = plan.context().runtime();
+            let mut changes = runtime.subscribe();
+            let before = changes.revision();
+            let result = plan.provide_locals([
+                LocalService::new::<Service<1>>(Arc::new(Service::<1>(self.trace.clone()))),
+                LocalService::new::<Service<2>>(Arc::new(Service::<2>(self.trace.clone()))),
+                if self.duplicate {
+                    LocalService::new::<Service<1>>(Arc::new(Service::<1>(self.trace.clone())))
+                } else {
+                    LocalService::new::<Service<3>>(Arc::new(Service::<3>(self.trace.clone())))
+                },
+            ]);
+            assert_eq!(changes.revision(), before + 1);
+            let accepted = if result.is_ok() { 3 } else { 2 };
+            assert_eq!(runtime.resource_snapshot().effects.current, accepted);
+            assert_eq!(runtime.resource_snapshot().services.current, accepted);
+            assert!(plan.context().lookup_local::<Service<2>>().is_some());
+            assert!(runtime.root().lookup_local::<Service<2>>().is_none());
+            if self.duplicate {
+                assert!(matches!(
+                    result,
+                    Err(MetaError::DuplicateLocalProvider { .. })
+                ));
+            } else if result.is_err() {
+                assert!(matches!(
+                    result,
+                    Err(MetaError::CapacityExhausted {
+                        resource: "effects" | "services"
+                    })
+                ));
+            }
+            self.trace.lock().unwrap().push(0);
+            result
+        }
+    }
+
+    for (services, effects, duplicate) in
+        [(3, 3, false), (2, 3, false), (3, 2, false), (2, 2, true)]
+    {
+        let mut limits = RuntimeLimits::default();
+        limits.topology.maximum_services = services;
+        limits.topology.maximum_effects_per_fiber = effects;
+        let runtime = Runtime::new(limits).unwrap();
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let fiber = runtime
+            .root()
+            .apply(
+                resolved(Arc::new(Install {
+                    duplicate,
+                    trace: trace.clone(),
+                })),
+                Value::Null,
+            )
+            .await
+            .unwrap();
+        if services == 3 && effects == 3 {
+            assert_eq!(fiber.snapshot().state, FiberState::Active);
+            assert!(runtime.root().lookup_local::<Service<2>>().is_some());
+            assert!(fiber.dispose().await.is_clean());
+            assert_eq!(*trace.lock().unwrap(), [0, 3, 2, 1]);
+        } else {
+            assert!(matches!(fiber.snapshot().state, FiberState::Failed(_)));
+            assert_eq!(
+                *trace.lock().unwrap(),
+                [if duplicate { 1 } else { 3 }, 0, 2, 1]
+            );
+        }
+        assert!(runtime.root().lookup_local::<Service<2>>().is_none());
+        assert_eq!(runtime.resource_snapshot().services.current, 0);
+        assert_eq!(runtime.resource_snapshot().effects.current, 0);
+        assert!(runtime.shutdown().await.is_clean());
+    }
+}

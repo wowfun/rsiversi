@@ -105,7 +105,7 @@ struct EffectEntry {
 
 type EffectEntries = Vec<(u64, Option<EffectEntry>)>;
 
-struct EffectRecordState {
+pub(super) struct EffectRecordState {
     claimed: bool,
     activation: bool,
     transaction_reservation: Option<TransactionReservation>,
@@ -138,6 +138,45 @@ async fn cleanup_error(
 }
 
 impl EffectRecordState {
+    fn reserve(&self, runtime: &Runtime) -> Result<(u64, EntryReservation)> {
+        let id = self
+            .next_entry
+            .checked_add(1)
+            .ok_or(MetaError::CapacityExhausted {
+                resource: "effect identities",
+            })?;
+        let transaction = self
+            .transaction_reservation
+            .as_ref()
+            .expect("open transaction owns its reservation");
+        // This record is the sole transaction until publication. Under its
+        // lock, ID 1 proves no previous cleanup could still hold an entry.
+        let first = id == 1 && self.activation;
+        let reservation = EntryReservation::reserve(&transaction.generation, runtime, first)?;
+        Ok((id, reservation))
+    }
+
+    fn push(&mut self, (id, reservation): (u64, EntryReservation), cleanup: EffectCleanup) -> u64 {
+        let effect = EffectEntry {
+            cleanup,
+            _reservation: reservation,
+        };
+        self.next_entry = id;
+        self.effects.push((id, Some(effect)));
+        self.queued += 1;
+        id
+    }
+
+    pub(super) fn append_local(
+        &mut self,
+        runtime: &Runtime,
+        binding: &Arc<LocalBinding>,
+    ) -> Result<()> {
+        let entry = self.reserve(runtime)?;
+        self.push(entry, EffectCleanup::LocalSupply(Arc::clone(binding)));
+        Ok(())
+    }
+
     fn drain(&mut self) -> (EffectEntries, Option<TransactionReservation>) {
         self.queued = 0;
         (
@@ -226,35 +265,20 @@ impl EffectRecord {
         })
     }
 
-    pub(super) fn append(&self, runtime: &Runtime, cleanup: EffectCleanup) -> Result<u64> {
-        let mut state = self.state.lock().expect("effect record poisoned");
+    fn append(&self, runtime: &Runtime, cleanup: EffectCleanup) -> Result<u64> {
+        let mut state = self.open_entries()?;
+        let entry = state.reserve(runtime)?;
+        Ok(state.push(entry, cleanup))
+    }
+
+    pub(super) fn open_entries(&self) -> Result<MutexGuard<'_, EffectRecordState>> {
+        let state = self.state.lock().expect("effect record poisoned");
         if !self.is_open() {
             return Err(MetaError::InvalidInput(
                 "effect transaction is already closed".to_owned(),
             ));
         }
-        let id = state
-            .next_entry
-            .checked_add(1)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "effect identities",
-            })?;
-        let transaction = state
-            .transaction_reservation
-            .as_ref()
-            .expect("open transaction owns its reservation");
-        // This record is the sole transaction until publication. Under its
-        // lock, ID 1 proves no previous cleanup could still hold an entry.
-        let first = id == 1 && state.activation;
-        let reservation = EntryReservation::reserve(&transaction.generation, runtime, first)?;
-        let effect = EffectEntry {
-            cleanup,
-            _reservation: reservation,
-        };
-        state.next_entry = id;
-        state.effects.push((id, Some(effect)));
-        state.queued += 1;
-        Ok(id)
+        Ok(state)
     }
 
     // Setup closes at publication. Its generation stays live until the

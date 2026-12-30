@@ -9,6 +9,25 @@ pub(super) struct LocalSlot {
     pub(super) isolation: LocalIsolationId,
 }
 
+/// A Local service paired with its nominal contract before setup.
+#[derive(Debug)]
+pub struct LocalService {
+    key: &'static str,
+    contract: TypeId,
+    value: Box<dyn Any + Send + Sync>,
+}
+
+impl LocalService {
+    /// Keeps the original object for [`ActivationPlan::provide_locals`].
+    pub fn new<C: LocalContract>(service: Arc<C::Service>) -> Self {
+        Self {
+            key: C::KEY,
+            contract: TypeId::of::<C>(),
+            value: Box::new(service),
+        }
+    }
+}
+
 pub(super) struct LocalBinding {
     pub(super) supply: LocalSupplyId,
     pub(super) key: &'static str,
@@ -17,19 +36,6 @@ pub(super) struct LocalBinding {
 }
 
 impl LocalBinding {
-    fn new<C: LocalContract>(
-        supply: LocalSupplyId,
-        scope: &ContextScope,
-        service: Arc<C::Service>,
-    ) -> Self {
-        Self {
-            supply,
-            key: C::KEY,
-            slot: scope.local_slot(TypeId::of::<C>()),
-            value: Box::new(service),
-        }
-    }
-
     fn service<C: LocalContract>(&self) -> Arc<C::Service> {
         Arc::clone(
             self.value
@@ -128,50 +134,58 @@ impl ActivationPlan {
     /// Installs a Local service for this generation during setup.
     /// Use [`Context::provide_local`] to retain a handle for early withdrawal.
     pub fn provide_local<C: LocalContract>(&self, service: Arc<C::Service>) -> Result<()> {
+        self.provide_locals([LocalService::new::<C>(service)])
+    }
+
+    /// Installs generation services in order under one setup guard.
+    /// A later conflict leaves earlier registrations in the transaction.
+    /// Propagate the error to roll back the activation.
+    pub fn provide_locals<const N: usize>(&self, services: [LocalService; N]) -> Result<()> {
         let context = self.context();
         let runtime = &context.runtime;
-        let (_admission, binding) = runtime.admit_local::<C>(context, service)?;
-        let setup = context
-            .setup_effect
-            .as_ref()
-            .expect("activation owns setup");
-        Supplied::Local(Arc::clone(&binding)).register(runtime, |_, _| {
-            setup.append(runtime, effects::EffectCleanup::LocalSupply(binding))?;
-            Ok(())
-        })
+        let (_admission, bindings) = runtime.admit_locals(context, services)?;
+        runtime.register_locals(context, &bindings)
     }
 }
 
 impl Runtime {
-    fn admit_local<C: LocalContract>(
+    fn admit_locals<const N: usize>(
         &self,
         context: &Context,
-        service: Arc<C::Service>,
+        services: [LocalService; N],
     ) -> Result<(
         crate::service::LeaseGuard<&AdmissionLease>,
-        Arc<LocalBinding>,
+        [Arc<LocalBinding>; N],
     )> {
-        self.inner
-            .limits
-            .payloads
-            .check_identifier("Local contract", C::KEY.len())?;
+        for service in &services {
+            self.inner
+                .limits
+                .payloads
+                .check_identifier("Local contract", service.key.len())?;
+        }
         let admission = self.begin_admission()?;
         let owner = context.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot provide a Local service".to_owned())
         })?;
-        let token = self
+        let mut token = self
             .inner
             .next_local_supply
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_add(1)
+                value.checked_add(N as u64)
             })
             .map_err(|_| MetaError::CapacityExhausted {
                 resource: "Local supply identities",
-            })?
-            + 1;
-        let id = LocalSupplyId::new(owner.fiber, owner.generation, token);
-        let binding = Arc::new(LocalBinding::new::<C>(id, &context.scope, service));
-        Ok((admission, binding))
+            })?;
+        let bindings = services.map(|service| {
+            token += 1;
+            Arc::new(LocalBinding {
+                supply: LocalSupplyId::new(owner.fiber, owner.generation, token),
+                key: service.key,
+                slot: context.scope.local_slot(service.contract),
+                value: service.value,
+            })
+        });
+        Ok((admission, bindings))
     }
 
     pub(super) fn provide_local<C: LocalContract>(
@@ -179,7 +193,8 @@ impl Runtime {
         context: &Context,
         service: Arc<C::Service>,
     ) -> Result<LocalSupplyHandle> {
-        let (_admission, binding) = self.admit_local::<C>(context, service)?;
+        let (_admission, [binding]) =
+            self.admit_locals(context, [LocalService::new::<C>(service)])?;
         let id = binding.supply;
         let effect = Supplied::Local(binding).publish(context)?;
         Ok(LocalSupplyHandle {

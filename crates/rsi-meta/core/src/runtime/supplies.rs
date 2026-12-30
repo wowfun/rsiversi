@@ -16,6 +16,34 @@ pub(super) struct SupplyEntry<B> {
 }
 
 impl<B> SupplyEntry<B> {
+    // Only a vacant slot may consume service and undo capacity. Once the undo
+    // is installed, linking the slot to its generation has no fallible steps.
+    fn admit<T>(
+        runtime: &Runtime,
+        binding: &Arc<B>,
+        active: &mut GenerationData,
+        install: impl FnOnce(&mut GenerationData) -> Result<T>,
+    ) -> Result<(Self, T)> {
+        let reservation = runtime.inner.resources.services.try_reserve(1).ok_or(
+            MetaError::CapacityExhausted {
+                resource: "services",
+            },
+        )?;
+        let undo = install(active)?;
+        Ok((
+            Self {
+                binding: Arc::clone(binding),
+                visibility: if active.published {
+                    SupplyVisibility::Active
+                } else {
+                    SupplyVisibility::Loading
+                },
+                _reservation: reservation,
+            },
+            undo,
+        ))
+    }
+
     pub(super) fn withdraw<K>(
         entry: Entry<'_, K, Self>,
         binding: &Arc<B>,
@@ -94,6 +122,60 @@ impl fmt::Debug for SupplyHandle {
     }
 }
 
+fn register_local<T>(
+    runtime: &Runtime,
+    providers: &mut HashMap<LocalSlot, SupplyEntry<LocalBinding>>,
+    active: &mut GenerationData,
+    binding: &Arc<LocalBinding>,
+    install: impl FnOnce(&mut GenerationData) -> Result<T>,
+) -> Result<T> {
+    let Entry::Vacant(entry) = providers.entry(binding.slot) else {
+        return Err(MetaError::DuplicateLocalProvider {
+            contract: binding.key.into(),
+        });
+    };
+    let (supply, undo) = SupplyEntry::admit(runtime, binding, active, install)?;
+    active.local_services.push(Arc::clone(binding));
+    entry.insert(supply);
+    Ok(undo)
+}
+
+impl Runtime {
+    pub(super) fn register_locals(
+        &self,
+        context: &Context,
+        bindings: &[Arc<LocalBinding>],
+    ) -> Result<()> {
+        let owner = context
+            .owner
+            .expect("admitted Local services have an owner");
+        let setup = context
+            .setup_effect
+            .as_ref()
+            .expect("activation owns setup");
+        let mut guard = self.inner.state.lock().expect("runtime state poisoned");
+        let state = &mut *guard;
+        let (_, mut data) = owner.live_in(&state.fibers)?;
+        let active = data.active.as_mut().ok_or_else(|| owner.stale())?;
+        let mut entries = setup.open_entries()?;
+        // No user code or service destructors run under these guards. The
+        // caller retains every binding through success or partial failure.
+        let before = active.local_services.len();
+        let result = bindings.iter().try_for_each(|binding| {
+            register_local(self, &mut state.local_providers, active, binding, |_| {
+                entries.append_local(self, binding)
+            })
+        });
+        let changed = active.local_services.len() != before;
+        drop(entries);
+        drop(data);
+        if changed {
+            state.advance_revision();
+        }
+        result
+    }
+}
+
 impl Supplied {
     fn owner(&self) -> Owner {
         let (fiber, generation) = match self {
@@ -110,7 +192,7 @@ impl Supplied {
         }
     }
 
-    pub(super) fn register<T>(
+    fn register<T>(
         &self,
         runtime: &Runtime,
         install: impl FnOnce(Owner, &mut GenerationData) -> Result<T>,
@@ -120,38 +202,15 @@ impl Supplied {
         let state = &mut *guard;
         let (_, mut data) = owner.live_in(&state.fibers)?;
         let active = data.active.as_mut().ok_or_else(|| owner.stale())?;
-        let visibility = if active.published {
-            SupplyVisibility::Active
-        } else {
-            SupplyVisibility::Loading
-        };
-        // Only a vacant slot may consume service and undo capacity. Once
-        // ownership is installed, publication has no fallible steps left.
-        let admit = |active: &mut GenerationData| {
-            let reservation = runtime.inner.resources.services.try_reserve(1).ok_or(
-                MetaError::CapacityExhausted {
-                    resource: "services",
-                },
-            )?;
-            let undo = install(owner, active)?;
-            Ok::<_, MetaError>((reservation, undo))
-        };
+        let install = |active: &mut GenerationData| install(owner, active);
         let undo = match self {
-            Self::Local(binding) => {
-                let Entry::Vacant(entry) = state.local_providers.entry(binding.slot) else {
-                    return Err(MetaError::DuplicateLocalProvider {
-                        contract: binding.key.into(),
-                    });
-                };
-                let (reservation, undo) = admit(active)?;
-                active.local_services.push(Arc::clone(binding));
-                entry.insert(SupplyEntry {
-                    binding: Arc::clone(binding),
-                    visibility,
-                    _reservation: reservation,
-                });
-                undo
-            }
+            Self::Local(binding) => register_local(
+                runtime,
+                &mut state.local_providers,
+                active,
+                binding,
+                install,
+            )?,
             Self::Portable(binding) => {
                 let slot = &binding.slot;
                 let Entry::Vacant(entry) = state.providers.entry(Arc::clone(slot)) else {
@@ -159,23 +218,18 @@ impl Supplied {
                         service: binding.slot.key.clone(),
                     });
                 };
-                let (reservation, undo) = admit(active)?;
+                let (supply, undo) = SupplyEntry::admit(runtime, binding, active, install)?;
                 active
                     .services
                     .insert(Arc::clone(slot), Arc::clone(binding));
-                entry.insert(SupplyEntry {
-                    binding: Arc::clone(binding),
-                    visibility,
-                    _reservation: reservation,
-                });
+                entry.insert(supply);
                 undo
             }
         };
+        let published = active.published;
         drop(data);
         state.advance_revision();
-        let wake = if visibility == SupplyVisibility::Loading {
-            SchedulerAction::None
-        } else {
+        let wake = if published {
             match self {
                 Self::Local(binding) => {
                     Runtime::request_appearances_locked(state, [], [&binding.slot], owner.fiber)
@@ -187,6 +241,8 @@ impl Supplied {
                     owner.fiber,
                 ),
             }
+        } else {
+            SchedulerAction::None
         };
         drop(guard);
         runtime.start_reconciliation_requests(wake);

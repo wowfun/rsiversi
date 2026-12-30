@@ -11,6 +11,16 @@ A Local supply registers one safe-Rust object in the exact
 requires the setup transaction to be open. Use `Context::provide_local<C>`
 for an explicit `LocalSupplyId`-fenced disposer or after setup. Both paths
 reserve one slot and one undo entry before insertion.
+
+When one activation already has several services, `ActivationPlan::provide_locals`
+installs their typed `LocalService` values together. The array supplies the
+order. It shares one Runtime admission, owner check, setup guard and registry
+revision. Key lengths and supply identities are checked before taking the
+registry. A conflict or capacity failure stops at that service. Earlier
+services keep their undo entries just as for sequential registration.
+Propagating the error rolls them back with the generation. Remaining values
+drop outside the guards. No other generation can use the new services
+before publication.
 `PreparedActivation::requiring_local<C>` creates a hard managed edge;
 A point-in-time `Context::lookup_local<C>` creates no edge. The registry
 selects the visible provider. A missing slot requires no owner lookup.
