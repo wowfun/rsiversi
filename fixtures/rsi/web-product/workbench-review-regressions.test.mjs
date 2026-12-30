@@ -27045,7 +27045,9 @@ async function checkSideProcess(context, origin, locale) {
     }
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"side-process",title:"Work"}));
     const pane = page.locator('[data-sidebar-chat="side-process"]');
-    await pane.getByText("Checked the side task.", {exact:true}).waitFor();
+    const replyText = "Checked the side task.";
+    const answer = pane.getByText(replyText, {exact:true});
+    await answer.waitFor();
     const numbering = await pane.locator(".rsi-entry-body ol").evaluateAll(lists =>
       lists.map(list => [list.start, getComputedStyle(list.firstElementChild).listStyleType]));
     assert.deepEqual(numbering, [[3, "decimal"], [1, "decimal"]], "Side replies keep ordered list markers");
@@ -27086,12 +27088,18 @@ async function checkSideProcess(context, origin, locale) {
     await trigger.press("Enter");
     await source.waitFor();
     assert.equal(await source.textContent(),"Release review completed.");
-    await work.press("Enter");
+    await work.focus();
+    await answer.evaluate(el => getSelection().selectAllChildren(el));
+    await page.keyboard.press("Enter");
     assert(await work.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.evaluate(() => getSelection().toString()), replyText,
+      "hiding earlier steps keeps the selected reply in place");
     assert.equal(await trigger.getAttribute("aria-expanded"),"true");
     assert.equal(await source.textContent(),"Release review completed.");
     assert.equal(await contextInput.count(),0);
     await work.press("Enter");
+    assert.equal(await page.evaluate(() => getSelection().toString()), replyText);
+    await page.evaluate(() => getSelection().removeAllRanges());
     const clocks = pane.locator(".rsi-turn-trigger-head time, .rsi-entry-actions time");
     assert.deepEqual(await clocks.allTextContents(),["23:50","23:50"]);
     await page.clock.fastForward(61000);

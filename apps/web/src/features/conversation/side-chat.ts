@@ -446,8 +446,7 @@ function mountHistory(
       turnUsage:detailed ? id => view.usage.complete(id) : undefined,
     });
     const next: typeof rows = new Map();
-    let before = scroll.firstElementChild;
-    function insert(key:string, record:ChatRow, tail?:TurnTail) {
+    function retain(key:string, record:ChatRow, tail?:TurnTail) {
       const {row,usage} = record;
       const nextUsage = tail?.tokens ? tail : undefined;
       if (usage?.tokens !== nextUsage?.tokens || usage?.sessionNumber !== nextUsage?.sessionNumber) {
@@ -461,8 +460,6 @@ function mountHistory(
         }
         record.usage = nextUsage;
       }
-      if (row === before) before = row.nextElementSibling;
-      else scroll.insertBefore(row, before);
       next.set(key, record);
     }
     function message(entry:ConversationEntry, reasoning = false, inherited = false, tail?:TurnTail, outcome?:"before"|"after") {
@@ -473,7 +470,7 @@ function mountHistory(
         const result = outcome && entry.turnId ? view.usage.result(entry.turnId) : undefined;
         record.outcome = syncTurnOutcome(record.row, record.outcome, result, outcome);
       }
-      insert(key, record, tail);
+      retain(key, record, tail);
     }
     for (const entry of inheritedEntries) message(entry, false, true);
     for (const item of projection) {
@@ -484,7 +481,7 @@ function mountHistory(
           record = {row:doc.createElement("li")};
           record.row.className = "rsi-entry-actions";
         }
-        insert(item.key, record, item.tail);
+        retain(item.key, record, item.tail);
       }
       else if (item.kind === "turn-trigger" || item.kind === "turn-fold" || item.kind === "step-fold" || item.kind === "tool-fold") {
         let record = rows.get(item.key);
@@ -494,7 +491,7 @@ function mountHistory(
           if (item.kind !== "turn-trigger") record.row.className = "rsi-child-fold-item";
         }
         if (fold !== record.row.firstElementChild) record.row.replaceChildren(fold);
-        insert(item.key, record);
+        retain(item.key, record);
       }
     }
     for (const [key,{row}] of rows) if (next.get(key)?.row !== row) {
@@ -503,6 +500,12 @@ function mountHistory(
       tools.get(row)?.setMounted(false);
       tools.delete(row);
       row.remove();
+    }
+    // Remove retired steps before placing rows so unchanged replies keep their selections.
+    let before = scroll.firstElementChild;
+    for (const {row} of next.values()) {
+      if (row === before) before = row.nextElementSibling;
+      else scroll.insertBefore(row, before);
     }
     rows = next;
   }

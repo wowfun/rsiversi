@@ -3149,7 +3149,9 @@ right pane shows the child's own recorded messages—waking non-human turn
 triggers (`[data-turn-trigger]`), turn-process summaries, masked user text,
 disclosures for context, system prompts and tool results, and assistant
 replies with message actions. Preserve a selection in a streaming reply
-while the same text block grows. The side pane offers earlier messages and an explicit refresh
+while the same text block grows. Folding or expanding earlier steps keeps
+later replies mounted and their text selections intact. The side pane
+offers earlier messages and an explicit refresh
 when paginated, after an error or when using the lineage tree. If refresh
 cannot reopen the child,
 the pane clears its previous rows and cursor. An ordinary question in a
