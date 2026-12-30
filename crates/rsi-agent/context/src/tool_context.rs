@@ -4,10 +4,7 @@ use rsi_agent_session_protocol::{
     MAXIMUM_TOOL_CONTEXT_MESSAGES, SessionFact, SessionFactBody, SessionId, SettledToolContext,
 };
 use rsi_tools_protocol::ToolContextMessage;
-use std::{
-    collections::{BTreeSet, VecDeque},
-    sync::Arc,
-};
+use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Debug, Default)]
 pub(super) struct Pending {
@@ -76,34 +73,57 @@ impl Pending {
     pub fn ingest(
         &mut self,
         source: &SessionId,
-        facts: &[Arc<SessionFact>],
+        fact: &SessionFact,
         inherited: bool,
         budget: &ContextBudget,
     ) -> Result<()> {
-        for fact in facts {
-            match fact.body() {
-                SessionFactBody::ToolResult {
-                    effect_id, result: rsi_tools_protocol::ToolResult { additional_contexts, .. }, ..
-                } | SessionFactBody::ToolRejected { effect_id, additional_contexts, .. } => {
-                    for (index, message) in additional_contexts.iter().enumerate() {
-                        let credit = self.reserve(source, effect_id, message, budget)?;
-                        let input = SettledToolContext {
-                            session: source.clone(),
-                            effect: effect_id.clone(),
-                            ordinal: u16::try_from(index).map_err(|_| ContextError::Capacity)?,
-                            message: message.clone(),
-                        };
-                        self.push(input, credit);
-                    }
-                }
-                SessionFactBody::InputMessageClaimed{source:InputMessageSource::PluginContext{tool:Some(origin),..},content,..}=>self.consume(&origin.session,&origin.effect,origin.ordinal,inherited,|message|
-                    origin.message_id==message.id && origin.source==message.source && content.len()==message.text.len() &&
-                    content.iter().zip(&message.text).all(|(part,text)| matches!(part,AgentMessageContent::Text{text:actual} if actual==text)))?,
-                SessionFactBody::ToolContextsClaimed{messages,..}=>{
-                    for item in messages {self.consume(&item.session,&item.effect,item.ordinal,inherited,|message|message==&item.message)?;}
-                }
-                _=>{}
+        match fact.body() {
+            SessionFactBody::ToolResult {
+                effect_id,
+                result: rsi_tools_protocol::ToolResult {
+                    additional_contexts, ..
+                },
+                ..
             }
+            | SessionFactBody::ToolRejected {
+                effect_id,
+                additional_contexts,
+                ..
+            } => {
+                for (index, message) in additional_contexts.iter().enumerate() {
+                    let credit = self.reserve(source, effect_id, message, budget)?;
+                    let input = SettledToolContext {
+                        session: source.clone(),
+                        effect: effect_id.clone(),
+                        ordinal: u16::try_from(index).map_err(|_| ContextError::Capacity)?,
+                        message: message.clone(),
+                    };
+                    self.push(input, credit);
+                }
+            }
+            SessionFactBody::InputMessageClaimed {
+                source: InputMessageSource::PluginContext { tool: Some(origin), .. },
+                content, ..
+            } => self.consume(
+                &origin.session,
+                &origin.effect,
+                origin.ordinal,
+                inherited,
+                |message| {
+                    origin.message_id == message.id && origin.source == message.source
+                        && content.len() == message.text.len()
+                        && content.iter().zip(&message.text).all(|(part, text)| {
+                            matches!(part, AgentMessageContent::Text {text: actual} if actual == text)
+                        })
+                },
+            )?,
+            SessionFactBody::ToolContextsClaimed { messages, .. } => {
+                for item in messages {
+                    self.consume(&item.session, &item.effect, item.ordinal, inherited,
+                        |message| message == &item.message)?;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -164,36 +184,32 @@ mod tests {
             source: serde_json::json!({"kind":"plugin"}),
             text: vec!["Try a read-only operation".into()],
         };
-        let fact = Arc::new(
-            SessionFact::new(
-                1,
-                1,
-                SessionFactBody::ToolRejected {
-                    turn_id: turn.clone(),
-                    origin: ToolOrigin::Model {
-                        effect_id: EffectId::new("model").unwrap(),
-                    },
-                    program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
-                    effect_id: effect.clone(),
-                    identity: ToolResultIdentity::new("owner", "invoke", "call", "a".repeat(64))
-                        .unwrap(),
-                    name: "bash".into(),
-                    arguments: serde_json::json!({}),
-                    rejection: ToolRejection::PolicyDenied {
-                        contribution_id: ContributionId::new("policy").unwrap(),
-                        reason: "Refused".into(),
-                    },
-                    additional_contexts: vec![message.clone()],
+        let fact = SessionFact::new(
+            1,
+            1,
+            SessionFactBody::ToolRejected {
+                turn_id: turn.clone(),
+                origin: ToolOrigin::Model {
+                    effect_id: EffectId::new("model").unwrap(),
                 },
-            )
-            .unwrap(),
-        );
+                program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
+                effect_id: effect.clone(),
+                identity: ToolResultIdentity::new("owner", "invoke", "call", "a".repeat(64))
+                    .unwrap(),
+                name: "bash".into(),
+                arguments: serde_json::json!({}),
+                rejection: ToolRejection::PolicyDenied {
+                    contribution_id: ContributionId::new("policy").unwrap(),
+                    reason: "Refused".into(),
+                },
+                additional_contexts: vec![message.clone()],
+            },
+        )
+        .unwrap();
         for inherited in [false, true] {
             let budget = ContextBudget::default();
             let mut pending = Pending::default();
-            pending
-                .ingest(&source, std::slice::from_ref(&fact), inherited, &budget)
-                .unwrap();
+            pending.ingest(&source, &fact, inherited, &budget).unwrap();
             let (bytes, _credit) = pending.encode(&budget).unwrap();
             let mut reopened = Pending::restore(&bytes, &budget).unwrap();
             let messages = reopened.messages();
@@ -211,7 +227,7 @@ mod tests {
             reopened
                 .ingest(
                     &source,
-                    &[Arc::new(SessionFact::new(2, 2, claim).unwrap())],
+                    &SessionFact::new(2, 2, claim).unwrap(),
                     inherited,
                     &budget,
                 )
@@ -255,9 +271,7 @@ mod tests {
                 },
             )
             .unwrap();
-            pending
-                .ingest(&session, &[Arc::new(fact)], false, &budget)
-                .unwrap();
+            pending.ingest(&session, &fact, false, &budget).unwrap();
         }
         let bodies = SettledToolContext::claim(pending.messages(), &turn, &step)
             .into_iter()
@@ -271,9 +285,7 @@ mod tests {
         let batch = SessionFact::new(10, 10, bodies.into_iter().next().unwrap()).unwrap();
         let wire = serde_json::to_vec(&batch).unwrap();
         let decoded = serde_json::from_slice(&wire).unwrap();
-        pending
-            .ingest(&session, &[Arc::new(decoded)], false, &budget)
-            .unwrap();
+        pending.ingest(&session, &decoded, false, &budget).unwrap();
         assert!(pending.messages().is_empty());
         assert_eq!(budget.used(), 0);
     }

@@ -430,6 +430,11 @@ page without holes has the same projection as its canonical page, including
 after request preparation. Only exact cursors are candidates for reuse
 across claims or for direct checkpoint encoding. Session Header, builder
 identity and retention limits must all match.
+The in-memory cursor counts Facts and their already known encoded sizes
+during normal tool-context ingestion, including inherited pages. These
+increments start at zero on open or successful restore and never enter a
+checkpoint. They can exclude a small exact prefix from optional maintenance.
+The Store still decides eligibility relative to its current durable cache.
 The default provider encodes an exact Fact prefix as a versioned JSON projection.
 It measures the borrowed projection to reserve its encoded size, then serializes
 directly into that allocation. A claim-filtered sequence hole is invalid for a
@@ -507,6 +512,10 @@ the enclosing model-origin coordinator result enters ordinary Context. Replays
 validate exact nesting, unique active ordinals and full Tool identity (owner,
 invocation, call and request digest) for both model and Program calls; compaction preserves that
 state while its parent call remains retained and drops it with the parent batch.
+
+Parity builds count actual pool acquisitions and checkpoint threshold updates
+through the [shared observers](../../rsi-counters/README.md). The ordinary
+build has no observer state.
 
 The service supplies one `ContextBudgetContract`, inherited by every Agent Scope
 and retained by overlapping executor generations and checkpoint maintenance.

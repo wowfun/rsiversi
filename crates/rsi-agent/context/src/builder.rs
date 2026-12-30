@@ -273,6 +273,8 @@ pub struct ModelContextState {
     cursor: Box<dyn ModelContextCursor>,
     pending: crate::tool_context::Pending,
     inherited_source: Option<rsi_agent_session_protocol::SessionId>,
+    ingested_facts: u64,
+    ingested_bytes: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -359,34 +361,56 @@ impl ModelContextState {
             cursor,
             pending: crate::tool_context::Pending::default(),
             inherited_source: None,
+            ingested_facts: 0,
+            ingested_bytes: 0,
         })
     }
 
     /// Consumes one bounded typed page from the owning execution path.
     pub fn ingest(&mut self, page: ContextPage<'_>) -> Result<()> {
         self.cursor.ingest(page)?;
-        match page {
+        let (source, facts, inherited) = match page {
             ContextPage::ForkSource(source) => {
                 let origin = source
                     .history_origin()
                     .ok_or_else(|| invalid("missing fork history origin"))?;
                 self.inherited_source = Some(origin.parent_session_id.clone());
+                return Ok(());
             }
-            ContextPage::FinishSeed => self.inherited_source = None,
+            ContextPage::FinishSeed => {
+                self.inherited_source = None;
+                return Ok(());
+            }
             ContextPage::ForkSeed(facts) => {
                 let source = self
                     .inherited_source
                     .as_ref()
                     .ok_or_else(|| invalid("missing tool context fork source"))?;
-                self.pending.ingest(source, facts, true, &self.budget)?;
+                (source, facts, true)
             }
             ContextPage::Canonical(facts) | ContextPage::ClaimVisible { facts, .. } => {
-                self.pending
-                    .ingest(self.header.session_id(), facts, false, &self.budget)?;
+                (self.header.session_id(), facts, false)
             }
+        };
+        rsi_counters::observe!(Budgets);
+        self.ingested_facts = self.ingested_facts.saturating_add(facts.len() as u64);
+        for fact in facts {
+            self.ingested_bytes = self.ingested_bytes.saturating_add(fact.encoded_len());
+            self.pending.ingest(source, fact, inherited, &self.budget)?;
         }
         Ok(())
     }
+
+    /// True only if the complete prefix since open or restore cannot justify a checkpoint.
+    pub fn below_checkpoint_minimum(&self, min_facts: u64, min_bytes: usize) -> bool {
+        rsi_counters::observe!(
+            Budgets,
+            self.ingested_facts < min_facts
+                && self.ingested_bytes < min_bytes
+                && self.cursor.is_exact_prefix()
+        )
+    }
+
     /// Settled messages awaiting their next durable Step claim, in source order.
     pub fn pending_tool_inputs(&self) -> Vec<rsi_agent_session_protocol::SettledToolContext> {
         self.pending.messages()
@@ -492,6 +516,8 @@ impl ModelContextState {
         self.cursor = cursor;
         self.pending = pending;
         self.inherited_source = None;
+        self.ingested_facts = 0;
+        self.ingested_bytes = 0;
         Ok(())
     }
 
@@ -506,6 +532,8 @@ impl ModelContextState {
             cursor,
             pending,
             inherited_source: None,
+            ingested_facts: 0,
+            ingested_bytes: 0,
         })
     }
 

@@ -5002,6 +5002,7 @@ dependencies = [
  "rsi-agent-session-protocol",
  "rsi-ai-protocol",
  "rsi-api-protocol",
+ "rsi-counters",
  "rsi-media-protocol",
  "rsi-meta",
  "rsi-sandbox",

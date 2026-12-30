@@ -511,7 +511,10 @@ admission drains immediately. No Fact or control write waits for this timer.
 The scheduler also owns the single reusable execution prefix.
 The driver feeds the complete contiguous ending receipt to that cursor,
 including a Step closed in the terminal transaction. The next claim
-can take that state directly when it precedes acceptance. After restoring a
+can take that state directly when it precedes acceptance. If the exact
+prefix through this terminal is below both thresholds since open or
+restore, the driver retains it without queuing maintenance. Hidden Facts
+or a missing terminal prefix always use the writer. After restoring a
 valid cache or seeding inherited history, the writer selects the durable tail
 only when the combined new history reaches `ExecutorConfig::checkpoint_min_facts`
 (default `1,024`) or `ExecutorConfig::checkpoint_min_bytes` (default `512 KiB`).

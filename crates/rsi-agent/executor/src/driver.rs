@@ -285,22 +285,33 @@ impl Driver {
         };
         if let Ok(ending) = self.finish(claim, job_scope, outcome).await {
             let facts = ending.facts();
-            let can_retain = if facts[0].seq() == fold.through_seq() + 1 {
+            let adjacent = facts[0].seq() == fold.through_seq() + 1;
+            let can_retain = if adjacent {
                 fold.ingest(ContextPage::Canonical(facts)).is_ok()
             } else {
                 fold.through_seq() > 0 && fold.through_seq() < facts[0].seq()
             };
-            self.checkpoints.schedule(
-                CheckpointRequest::new(
-                    claim.clone(),
-                    self.context_limits(),
-                    composition.clone(),
-                    self.context_budget.clone(),
+            if adjacent
+                && can_retain
+                && fold.below_checkpoint_minimum(
                     self.config.checkpoint_min_facts,
                     self.config.checkpoint_min_bytes,
-                ),
-                can_retain.then_some(fold),
-            );
+                )
+            {
+                self.checkpoints.retain(fold);
+            } else {
+                self.checkpoints.schedule(
+                    CheckpointRequest::new(
+                        claim.clone(),
+                        self.context_limits(),
+                        composition.clone(),
+                        self.context_budget.clone(),
+                        self.config.checkpoint_min_facts,
+                        self.config.checkpoint_min_bytes,
+                    ),
+                    can_retain.then_some(fold),
+                );
+            }
             self.retire_tracked_tools(claim, composition, settled_identity.as_ref(), stop);
         }
     }

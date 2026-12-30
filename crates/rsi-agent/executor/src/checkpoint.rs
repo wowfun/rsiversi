@@ -92,18 +92,23 @@ impl CheckpointScheduler {
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, SchedulerState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn retain(&self, fold: ModelContextState) {
+        let _retired = self.lock().retained.replace(fold);
+    }
+
     pub(super) fn take_for_claim(
         &self,
         claim: &TurnClaim,
         builder: &rsi_agent_context::ContextBuilderIdentity,
         limits: ContextLimits,
     ) -> Option<ModelContextState> {
-        let fold = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retained
-            .take()?;
+        let fold = self.lock().retained.take()?;
         let through = fold.through_seq();
         (through < claim.accepted_seq()
             && through <= claim.live_seq()
@@ -114,10 +119,7 @@ impl CheckpointScheduler {
     pub(super) fn schedule(&self, request: CheckpointRequest, retained: Option<ModelContextState>) {
         let _retired;
         let session_id = request.session_id();
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
         if !state.accepting {
             return;
         }
@@ -150,9 +152,7 @@ impl CheckpointScheduler {
         target: u64,
     ) -> Option<Result<Option<ContextCheckpoint>, CheckpointFailure>> {
         let fold = self
-            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retained
             .take_if(|fold| fold.header().session_id() == request.session_id())?;
         // No builder callbacks or encoding under the queue lock. A newer Turn
@@ -164,10 +164,7 @@ impl CheckpointScheduler {
                 request.limits,
             ))
         .then(|| encode(&fold));
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
         if state.retained.is_none() {
             state.retained = Some(fold);
         }
@@ -175,10 +172,7 @@ impl CheckpointScheduler {
     }
 
     pub(super) fn close(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
         state.accepting = false;
         drop(state);
         self.changed.notify_waiters();
@@ -190,10 +184,7 @@ impl CheckpointScheduler {
             // Register the close generation before checking the queue.
             let changed = self.changed.notified();
             let deadline = {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut state = self.lock();
                 let SchedulerState {
                     queue,
                     pending,
@@ -232,10 +223,7 @@ impl CheckpointScheduler {
     }
 
     fn finish(&self, session_id: &SessionId) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
         let active = state.queue.pop_front().expect("checkpoint in flight");
         debug_assert_eq!(&active, session_id);
         if state.pending.contains_key(&active) {

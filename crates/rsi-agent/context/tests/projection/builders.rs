@@ -130,6 +130,45 @@ fn opening_state_admits_the_shared_header_once_per_cursor() {
 }
 
 #[test]
+fn checkpoint_minimum_uses_the_encoded_suffix_and_never_excludes_hidden_facts() {
+    let open = || {
+        ModelContextState::open(
+            Arc::new(DefaultContextBuilder::default()),
+            header("system"),
+            ContextLimits::default(),
+            rsi_agent_context::ContextBudget::default(),
+        )
+        .unwrap()
+    };
+    let mut state = open();
+    let facts = complete_facts();
+    let count = facts.len() as u64;
+    let bytes = facts.iter().map(|f| f.encoded_len()).sum::<usize>();
+    state.ingest(ContextPage::Canonical(&facts)).unwrap();
+    assert!(state.below_checkpoint_minimum(count + 1, bytes + 1));
+    assert!(!state.below_checkpoint_minimum(count, bytes + 1));
+    assert!(!state.below_checkpoint_minimum(count + 1, bytes));
+    let saved = state.checkpoint().unwrap();
+    assert!(state.restore(b"invalid").is_err());
+    assert!(!state.below_checkpoint_minimum(1, 1));
+    state.restore(&saved).unwrap();
+    assert!(state.below_checkpoint_minimum(1, 1));
+    assert!(
+        state
+            .restored(&saved)
+            .unwrap()
+            .below_checkpoint_minimum(1, 1)
+    );
+    state
+        .ingest(ContextPage::ClaimVisible {
+            facts: &[],
+            through_seq: count + 1,
+        })
+        .unwrap();
+    assert!(!state.below_checkpoint_minimum(1, 1));
+}
+
+#[test]
 fn restored_provider_position_must_match_the_envelope_before_replacing_state() {
     let provider = Arc::new(SelectedBuilder {
         identity: ContextBuilderIdentity::new("wrong.context", "1.0.0", "a".repeat(64)).unwrap(),

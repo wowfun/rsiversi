@@ -56,6 +56,7 @@ impl ContextBudget {
         })
     }
     fn acquire(&self, minimum: usize, preferred: usize) -> Result<usize> {
+        rsi_counters::observe!(Budgets);
         let mut granted = 0;
         self.0
             .used
