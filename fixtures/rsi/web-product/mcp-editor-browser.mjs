@@ -46,6 +46,7 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
       mcpServers:{
         command:{command:process.execPath,cwd:home,args:['--version'],env:{API_KEY:'fixture-secret'}},
         docs:{type:'http',url:origin+'/other'},
+        relative:{command:'fixture-command',cwd:'folder'},
       },
       projects:{[service.workspace]:{mcpServers:{project:{type:'http',url:origin+'/project'}}}},
     }));
@@ -76,10 +77,40 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     await choice('docs').first().check();
     assert(await choice('docs').last().isDisabled());
     await choice('command').check();
+    const confirmImport = dialog.locator('footer').getByRole('button').last();
+    await choice('relative').check();
+    assert(await confirmImport.isDisabled());
+    await choice('cwd').fill(home);
+    assert(await confirmImport.isDisabled());
+    await choice('program').fill(process.execPath + 'x');
+    assert.equal(await choice('program').evaluate(el => {
+      const observer = new MutationObserver(() => {});
+      observer.observe(el.closest('dialog'),{subtree:true,attributeFilter:['disabled'],childList:true});
+      el.value = el.value.slice(0,-1);
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      const writes = observer.takeRecords().length;
+      observer.disconnect();
+      return writes;
+    }),0);
+    assert(await confirmImport.isEnabled());
+    await choice('relative').uncheck();
+    assert(await choice('program').isDisabled() && await choice('cwd').isDisabled());
+    await choice('relative').check();
+    assert.equal(await choice('program').inputValue(),process.execPath);
+    assert(await confirmImport.isEnabled());
+    await choice('relative').uncheck();
+    assert(await choice('docs').first().isChecked() && await choice('docs').last().isDisabled());
     await page.setViewportSize({width:390,height:780});
-    assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    assert(await dialog.evaluate(node => {
+      const list = node.querySelector('.rsi-mcp-scan');
+      const offset = list.scrollTop;
+      list.scrollTop = list.scrollHeight;
+      const end = list.querySelector('section:last-of-type').getBoundingClientRect().bottom;
+      list.scrollTop = offset;
+      return node.scrollWidth <= node.clientWidth + 1 && end <= list.getBoundingClientRect().bottom + 1;
+    }));
     await capture('mcp-import');
-    await dialog.getByRole('button').last().click();
+    await confirmImport.click();
     await dialog.waitFor({state:'detached'});
     const saved = await serverSettings(page);
     assert(saved.servers.every(server=>!server.enabled && !server.tools.length));

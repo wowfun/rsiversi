@@ -13598,7 +13598,7 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-mcp-server { width: 100%; justify-content: space-between; text-align: start; overflow-wrap: anywhere; }
 .rsi-mcp-status { margin-block: 6px; color: var(--rsi-text-muted); }
 .rsi-mcp-status:empty { display: none; }
-.rsi-mcp-tools { min-width: 0; margin: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+.rsi-mcp-tools, .rsi-mcp-scan fieldset { min-width: 0; margin: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
 .rsi-mcp-tools legend { padding: 0; font-weight: 600; }
 .rsi-mcp-pair { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-block: 6px; }
 .rsi-mcp-pair > .rsi-input { flex: 1 1 9rem; min-width: 0; }

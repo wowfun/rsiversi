@@ -4290,6 +4290,11 @@ Cancel restores the previous switch state and returns focus without saving.
 The owner can [scan known configurations](runtime.md#mcp-server-files), inspect
 candidates by source and import selected rows together. Review keeps conflicts,
 unreadable files and empty sources distinct and preserves choices on conflict.
+Selecting an entry excludes other sources for that name. A relative
+executable or working directory needs an absolute path before import.
+Editing these paths leaves other choices alone. Deselecting a row keeps
+its edits for the duration of this review. All sources must be reachable
+by scrolling the list independently of the confirmation controls.
 Dismissing an import keeps its submitted request in flight. Keep the
 launcher focusable and unavailable until the server list settles. A rejected
 import replaces the progress message on the overview as well as in the

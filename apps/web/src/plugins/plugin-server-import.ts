@@ -15,7 +15,9 @@ export function importServers(panel:HTMLElement, mux:MuxClient, signal:AbortSign
   const heading = element("h2",t("mcp.review"));
   heading.id = "rsi-mcp-import-title";
   dialog.setAttribute("aria-labelledby",heading.id);
-  const content = element("div","","rsi-mcp-scan");
+  const list = element("div","","rsi-mcp-scan");
+  const content = element("fieldset");
+  list.append(content);
   const notice = element("p", t("plugin.state.loading"));
   notice.setAttribute("role","status");
   const footer = element("footer");
@@ -23,7 +25,7 @@ export function importServers(panel:HTMLElement, mux:MuxClient, signal:AbortSign
   const confirm = button(t("mcp.importSelected",{count:0}), () => void commit(), "rsi-btn-primary");
   confirm.disabled = true;
   footer.append(cancel,confirm);
-  dialog.append(heading,element("p",t("mcp.importHint"),"rsi-muted-note"),content,notice,footer);
+  dialog.append(heading,element("p",t("mcp.importHint"),"rsi-muted-note"),list,notice,footer);
   panel.append(dialog);
   const lifetime = new AbortController();
   const abort = () => dialog.close();
@@ -37,21 +39,19 @@ export function importServers(panel:HTMLElement, mux:MuxClient, signal:AbortSign
   cancel.focus();
 
   const saved = new Set(current.map(s=>s.id));
-  const rows:{server:Server; check:HTMLInputElement; paths:HTMLInputElement[]}[] = [];
   const selected = new Map<string,Server>();
-  function sync() {
-    let valid = true;
-    for (const {server,check,paths} of rows) {
-      check.disabled = saved.has(server.id) || (selected.has(server.id) && selected.get(server.id) !== server);
-      for (const input of paths) {
-        input.disabled = !check.checked;
-        if (check.checked && !absolute(input.value)) valid = false;
+  const limit = 64 - current.length;
+  function review() {
+    let invalid = false;
+    for (const {transport} of selected.values()) {
+      if (transport.kind === "stdio" && (!absolute(transport.program) || !absolute(transport.cwd))) {
+        invalid = true;
+        break;
       }
     }
-    const limit = 64 - current.length;
-    notice.textContent = !valid ? t("mcp.absolute") : selected.size > limit ? t("mcp.pickLimit",{count:limit}) : "";
-    confirm.disabled = !valid || !selected.size || selected.size > limit;
-    confirm.textContent = t("mcp.importSelected",{count:selected.size});
+    const warning = invalid ? t("mcp.absolute") : selected.size > limit ? t("mcp.pickLimit",{count:limit}) : "";
+    if (notice.textContent !== warning) notice.textContent = warning;
+    confirm.disabled = invalid || !selected.size || selected.size > limit;
   }
 
   function source(row:Scan) {
@@ -63,11 +63,13 @@ export function importServers(panel:HTMLElement, mux:MuxClient, signal:AbortSign
       const entry = element("div","","rsi-mcp-candidate");
       const {input:check,row:choice} = field(server.id,server.id,"checkbox");
       entry.append(choice);
-      if (saved.has(server.id)) entry.append(element("span",t("mcp.conflict"),"rsi-pill"));
+      if (saved.has(server.id)) {
+        check.disabled = true;
+        entry.append(element("span",t("mcp.conflict"),"rsi-pill"));
+      }
       if (project) entry.append(element("span",t("mcp.project"),"rsi-pill"));
       if (disabled) entry.append(element("span",t("mcp.disabled"),"rsi-pill"));
       const transport = server.transport;
-      const paths:HTMLInputElement[] = [];
       if (transport.kind === "streamable_http") entry.append(element("code",transport.url));
       else {
         entry.append(element("code",[transport.program,...transport.arguments.map(v=>JSON.stringify(v))].join(" ")));
@@ -78,17 +80,24 @@ export function importServers(panel:HTMLElement, mux:MuxClient, signal:AbortSign
           }
           const {row,input} = field(key,t("mcp."+key));
           input.value = transport[key];
-          input.oninput = () => {transport[key] = input.value;sync();};
-          paths.push(input);
+          input.disabled = true;
+          input.oninput = () => {
+            const previous = transport[key];
+            transport[key] = input.value;
+            if (absolute(previous) !== absolute(transport[key])) review();
+          };
           entry.append(row);
         }
       }
       check.onchange = () => {
         if (check.checked) selected.set(server.id,server);
         else selected.delete(server.id);
-        sync();
+        for (const path of entry.querySelectorAll<HTMLInputElement>('input[type=text]')) path.disabled = !check.checked;
+        const peers = content.querySelectorAll<HTMLInputElement>(`input[type=checkbox][name="${CSS.escape(server.id)}"]`);
+        for (const peer of peers) if (peer !== check) peer.disabled = check.checked;
+        confirm.textContent = t("mcp.importSelected",{count:selected.size});
+        review();
       };
-      rows.push({server,check,paths});
       section.append(entry);
     }
     if (row.skipped) section.append(element("p",t("mcp.skipped"),"rsi-muted-note"));
@@ -96,20 +105,17 @@ export function importServers(panel:HTMLElement, mux:MuxClient, signal:AbortSign
   }
 
   async function commit() {
-    confirm.disabled = true;
-    const checkable = content.querySelectorAll("input");
-    for (const input of checkable) input.disabled = true;
+    confirm.disabled = content.disabled = true;
     const failure = await save([...selected.values()]);
     if (lifetime.signal.aborted) return;
     if (!failure) return dialog.close();
-    sync();
+    confirm.disabled = content.disabled = false;
     notice.textContent = failure;
   }
 
   void mcp<Scan[]>(mux,"scan",{},lifetime.signal).then(scans=>{
     if (lifetime.signal.aborted) return;
     for (const row of scans) source(row);
-    sync();
-    if (!rows.length) notice.textContent = t("mcp.importEmpty");
+    notice.textContent = scans.some(row => row.candidates.length) ? "" : t("mcp.importEmpty");
   },error=>{ if (!lifetime.signal.aborted) notice.textContent = settingsError(error); });
 }
