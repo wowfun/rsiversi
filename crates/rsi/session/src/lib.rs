@@ -52,10 +52,10 @@ pub use plugin::SessionFactory;
 use references::map_reference_error;
 
 use rsi_session_protocol::{
-    AgentSettingsSource, CreateSession, DraftClaim, InteractionRetention, RecentSessionCursor,
-    RecentSessionPage, Result, SessionApprovalControl, SessionError, SessionHandle,
-    SessionHistoryPage, SessionInput, SessionObservationStream, SessionService, SessionSummary,
-    SubmitDirectImage, SubmitInput, TurnReceipt, ValidatedSessionInput,
+    AgentSettingsSource, ConversationReader, CreateSession, DraftClaim, InteractionRetention,
+    RecentSessionCursor, RecentSessionPage, Result, SessionApprovalControl, SessionError,
+    SessionHandle, SessionHistoryPage, SessionInput, SessionObservationStream, SessionService,
+    SessionSummary, SubmitDirectImage, SubmitInput, TurnReceipt, ValidatedSessionInput,
 };
 
 type PurgeCleanupLookup =
@@ -2974,7 +2974,11 @@ impl SessionHandle for LocalSessionHandle {
                     entries: Vec::new(),
                 }));
             }
-            let owner = self.credential_is_host_owner()?;
+            let reader = if self.credential_is_host_owner()? {
+                ConversationReader::HostOwner
+            } else {
+                ConversationReader::Other
+            };
             if exclusive_before_seq.is_none() {
                 let watermarks = self
                     .store
@@ -2988,13 +2992,12 @@ impl SessionHandle for LocalSessionHandle {
                     .get(
                         self.session_id(),
                         limit,
+                        reader,
                         watermarks.durable_fact_seq,
                         watermarks.durable_control_seq,
                     )
                 {
-                    return Ok(rsi_session_protocol::ConversationHistoryPage::for_reader(
-                        cached, owner,
-                    ));
+                    return Ok(cached);
                 }
             }
             let window = self
@@ -3008,17 +3011,20 @@ impl SessionHandle for LocalSessionHandle {
                 .await
                 .map_err(map_store_error)?;
             let projected = Arc::new(rsi_session_protocol::project_conversation_window(
-                window, is_root,
+                window, is_root, reader,
             ));
             if exclusive_before_seq.is_none() {
                 self.conversation_tails
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(self.session_id().clone(), limit, Arc::clone(&projected));
+                    .insert(
+                        self.session_id().clone(),
+                        limit,
+                        reader,
+                        Arc::clone(&projected),
+                    );
             }
-            Ok(rsi_session_protocol::ConversationHistoryPage::for_reader(
-                projected, owner,
-            ))
+            Ok(projected)
         })
         .await
     }

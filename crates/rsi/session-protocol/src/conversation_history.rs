@@ -607,11 +607,21 @@ fn extract_historical_surface(mut args: serde_json::Value) -> Option<serde_json:
     Some(args)
 }
 
+/// Disclosure class supplied by the Host after authorizing a history request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConversationReader {
+    /// Eligible for public failure diagnostics.
+    HostOwner,
+    /// Receives the same outcome category without diagnostic text.
+    Other,
+}
+
 /// Projects a filtered Store conversation window into a compact [`ConversationHistoryPage`].
 #[must_use]
 pub fn project_conversation_window(
     window: rsi_agent_store_protocol::StoreConversationFactWindow,
     is_root: bool,
+    reader: ConversationReader,
 ) -> ConversationHistoryPage {
     let mut page = ConversationHistoryPage {
         reviews: window.reviews,
@@ -634,7 +644,7 @@ pub fn project_conversation_window(
         unmatched_tool_intents: Vec::new(),
         entries: Vec::new(),
     };
-    page.project(window.facts, window.preceding_review.as_ref());
+    page.project(window.facts, window.preceding_review.as_ref(), reader);
     if let Some(running) = window.latest_has_open_turn {
         page.running = running;
     }
@@ -706,8 +716,25 @@ impl ConversationEntryView {
         }
     }
 
-    fn notice(body: SessionFactBody, seq: u64, ms: u64) -> Option<Self> {
+    fn standalone(body: SessionFactBody, seq: u64, ms: u64) -> Option<Self> {
         match body {
+            SessionFactBody::ToolRejected {
+                turn_id,
+                effect_id,
+                name,
+                mut arguments,
+                rejection: rsi_agent_session_protocol::ToolRejection::AutoReview { code, reason },
+                ..
+            } => Some(Self {
+                timestamp_ms: Some(ms),
+                effect_id: Some(effect_id),
+                tool_meta: ConversationToolMeta::take(&name, &mut arguments),
+                tool_name: Some(name),
+                review_failure: Some(code),
+                is_error: true,
+                text: reason,
+                ..Self::at(ConversationEntryRole::Tool, turn_id, seq)
+            }),
             SessionFactBody::StepInputsPrepared {
                 turn_id, decision, ..
             } if decision.authored_content().next().is_some() => Some(Self::system(
@@ -1004,12 +1031,18 @@ impl ConversationTurnEnd {
         }
     }
 
-    fn from_outcome(outcome: rsi_agent_session_protocol::TurnOutcome, ms: u64) -> Self {
-        let detail = |message: String| {
-            (message != rsi_ai_protocol::WITHHELD_DIAGNOSTIC && !message.trim().is_empty())
-                .then_some(message)
-        };
+    fn from_outcome(
+        outcome: rsi_agent_session_protocol::TurnOutcome,
+        ms: u64,
+        reader: ConversationReader,
+    ) -> Self {
         use rsi_agent_session_protocol::TurnOutcome;
+        let detail = |message: String| {
+            (reader == ConversationReader::HostOwner
+                && message != rsi_ai_protocol::WITHHELD_DIAGNOSTIC
+                && !message.trim().is_empty())
+            .then_some(message)
+        };
         match outcome {
             TurnOutcome::Completed => Self::Completed { at_ms: ms },
             TurnOutcome::Blocked => Self::Blocked,
@@ -1029,35 +1062,6 @@ impl ConversationTurnEnd {
 }
 
 impl ConversationHistoryPage {
-    /// Remove optional owner details before handing an otherwise shared page to another reader.
-    pub fn for_reader(mut page: std::sync::Arc<Self>, host_owner: bool) -> std::sync::Arc<Self> {
-        use ConversationTurnEnd::{Failed, PartialFailed};
-        if !host_owner
-            && page.turn_usage.values().any(|row| {
-                matches!(
-                    row.end,
-                    Some(
-                        Failed {
-                            diagnostic: Some(_),
-                            ..
-                        } | PartialFailed {
-                            diagnostic: Some(_),
-                            ..
-                        }
-                    )
-                )
-            })
-        {
-            for row in std::sync::Arc::make_mut(&mut page).turn_usage.values_mut() {
-                if let Some(Failed { diagnostic, .. } | PartialFailed { diagnostic, .. }) =
-                    &mut row.end
-                {
-                    *diagnostic = None;
-                }
-            }
-        }
-        page
-    }
     fn imported(
         &mut self,
         seq: u64,
@@ -1134,6 +1138,7 @@ impl ConversationHistoryPage {
         &mut self,
         facts: Vec<rsi_agent_session_protocol::SessionFact>,
         preceding: Option<&Badge>,
+        reader: ConversationReader,
     ) {
         let mut tool_intents = HashMap::new();
         for fact in facts {
@@ -1182,28 +1187,6 @@ impl ConversationHistoryPage {
                     self.settled(&turn_id, seq, ms, effect_id, purpose, &attempt);
                     self.turn_usage.entry(turn_id).or_default().settle(usage);
                 }
-                SessionFactBody::ToolRejected {
-                    turn_id,
-                    effect_id,
-                    name,
-                    arguments,
-                    origin,
-                    rejection:
-                        rsi_agent_session_protocol::ToolRejection::AutoReview { code, reason },
-                    ..
-                } => {
-                    let intent = ToolIntent::new(seq, name, arguments, origin, None);
-                    self.entries.push(ConversationEntryView {
-                        timestamp_ms: Some(ms),
-                        effect_id: Some(effect_id),
-                        tool_name: Some(intent.name),
-                        tool_meta: intent.tool_meta,
-                        review_failure: Some(code),
-                        is_error: true,
-                        text: reason,
-                        ..ConversationEntryView::at(ConversationEntryRole::Tool, turn_id, seq)
-                    });
-                }
                 SessionFactBody::ToolIntent {
                     turn_id,
                     effect_id,
@@ -1245,13 +1228,17 @@ impl ConversationHistoryPage {
                     self.running = false;
                     self.last_terminal_turn = Some(turn_id.clone());
                     self.turn_usage.entry(turn_id).or_default().end =
-                        Some(ConversationTurnEnd::from_outcome(outcome, ms));
+                        Some(ConversationTurnEnd::from_outcome(outcome, ms, reader));
                 }
                 other => self
                     .entries
-                    .extend(ConversationEntryView::notice(other, seq, ms)),
+                    .extend(ConversationEntryView::standalone(other, seq, ms)),
             }
         }
+        self.finish_tools(tool_intents);
+    }
+
+    fn finish_tools(&mut self, tool_intents: HashMap<(TurnId, EffectId), ToolIntent>) {
         self.unmatched_tool_intents = tool_intents
             .into_iter()
             .filter_map(|((turn, effect), intent)| {
@@ -1691,7 +1678,6 @@ mod tests {
 
     #[test]
     fn diagnostic_visibility_is_per_reader_and_never_exposes_a_credential() {
-        use std::sync::Arc;
         let turn_id = TurnId::new("failed").unwrap();
         for (code, message, visible) in [
             ("AUTH", "masked key xxx...yyy", false),
@@ -1716,9 +1702,9 @@ mod tests {
                 serde_json::to_string(&fact).unwrap().contains(message),
                 visible
             );
-            let page = Arc::new(project_facts(true, 0, 2, 1, None, vec![fact]));
-            let other = ConversationHistoryPage::for_reader(page.clone(), false);
-            let owner = ConversationHistoryPage::for_reader(page, true);
+            let owner = project_facts(true, 0, 2, 1, None, vec![fact.clone()]);
+            let mut other = project_facts(true, 0, 2, 1, None, vec![]);
+            other.project(vec![fact], None, ConversationReader::Other);
             assert!(
                 !serde_json::to_string(&other)
                     .unwrap()
@@ -1809,7 +1795,7 @@ mod tests {
             first_scanned_seq: Some(8),
             facts: Vec::new(),
         };
-        let page = project_conversation_window(window, true);
+        let page = project_conversation_window(window, true, ConversationReader::HostOwner);
         assert!(page.running);
         assert!(page.entries.is_empty());
         let wire = serde_json::to_value(&page).unwrap();
@@ -1958,6 +1944,7 @@ mod tests {
                 facts,
             },
             is_root,
+            ConversationReader::HostOwner,
         )
     }
 
@@ -1981,6 +1968,32 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn auto_rejection_is_a_failure_row_without_intent_or_mounted_surface() {
+        use rsi_agent_session_protocol::{ToolRejection, auto_review::Failure};
+        let fact = SessionFact::new(
+            1, 2, SessionFactBody::ToolRejected {
+                turn_id: TurnId::new("turn").unwrap(),
+                effect_id: EffectId::new("call").unwrap(),
+                origin: ToolOrigin::Model { effect_id: EffectId::new("model").unwrap() },
+                name: "ui_mount".into(),
+                arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview", "code":"private"}),
+                program_role: ToolProgramRole::Callable,
+                identity: identity("call"),
+                additional_contexts: vec![],
+                rejection: ToolRejection::AutoReview {code: Failure::Stopped,reason: "Another call was denied".into()},
+            },
+        ).unwrap();
+        let page = project_facts(true, 0, 2, 1, None, vec![fact]);
+        assert!(page.unmatched_tool_intents.is_empty());
+        let entry = &page.entries[0];
+        assert_eq!(entry.tool_name.as_deref(), Some("ui_mount"));
+        assert_eq!(entry.review_failure, Some(Failure::Stopped));
+        assert!(entry.is_error && entry.historical_surface.is_none() && entry.intent_seq.is_none());
+        assert_eq!(entry.text, "Another call was denied");
+        assert!(!serde_json::to_string(entry).unwrap().contains("private"));
     }
 
     #[test]

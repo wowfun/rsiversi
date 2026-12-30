@@ -49,9 +49,9 @@ pub use conversation_request::{ConversationModelRequest, RequestCompaction, Requ
 mod conversation_history;
 pub use conversation_history::{
     ContextSource, ConversationEntryRole, ConversationEntryView, ConversationHistoryPage,
-    ConversationNotice, ConversationQueuedInput, ConversationSubcall, ConversationToolIntentView,
-    ConversationToolMeta, ConversationTurnEnd, ConversationTurnUsage, ImportedRow,
-    TurnOutlineEntry, project_conversation_window,
+    ConversationNotice, ConversationQueuedInput, ConversationReader, ConversationSubcall,
+    ConversationToolIntentView, ConversationToolMeta, ConversationTurnEnd, ConversationTurnUsage,
+    ImportedRow, TurnOutlineEntry, project_conversation_window,
 };
 mod source;
 pub use source::{SessionSource, SessionSourceContract, SessionSourceLease};

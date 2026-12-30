@@ -246,7 +246,11 @@ async fn check_store(fixture: &Fixture, id: &SessionId, n: usize) -> Vec<String>
         )
         .await
         .unwrap();
-    let edge = rsi_session_protocol::project_conversation_window(edge, true);
+    let edge = rsi_session_protocol::project_conversation_window(
+        edge,
+        true,
+        rsi_session_protocol::ConversationReader::HostOwner,
+    );
     assert!(edge.reviews.is_empty());
     assert_eq!(
         edge.unmatched_tool_intents[0].review,

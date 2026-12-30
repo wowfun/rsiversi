@@ -104,8 +104,10 @@ selected backward page without re-encoding `ModelAttemptSettled` chunks or
 loading unrequested Headers. The same reconciled state supplies the root
 identity for the [history projection](../session-api/README.md), including
 empty drafts. The Host retains up to 16 immutable tail pages
-keyed by Session ID and limit. Readers share the same page while its Fact and
-control watermarks match the Store. An earlier cursor bypasses the cache.
+keyed by Session ID, limit and [reader class](../session-protocol/README.md).
+The Host resolves owner status before each lookup. Readers of the same class
+share the page while both Store watermarks match. No credential or grant
+enters the key. An earlier cursor bypasses the cache.
 The outline uses the projected earlier count and an admitted, read-only
 lookup for the single mark a reader asks to preview. A lookup neither
 attaches a new observer nor materializes the entire history.

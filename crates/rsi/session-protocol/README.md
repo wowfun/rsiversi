@@ -197,7 +197,8 @@ For local Turn evidence the page carries the acceptance timestamp and the
 terminal outcome when their Facts fall in the window. A normal completion
 includes its recorded end time. Failure and partial failure include the
 recorded category code. An owner may also receive a nonempty `diagnostic`
-when the public error policy permits it. Other readers receive no diagnostic.
+when the public error policy permits it. The Host supplies the reader class
+at projection. Other readers' pages omit diagnostics from construction.
 Authentication errors and credential-bearing messages never supply details.
 Other outcomes carry just the classification. Retry notices carry the
 terminal model error category. Readers can join adjacent pages without
@@ -933,7 +934,9 @@ The owner projects [branch cuts](../../rsi-agent/session-protocol/README.md#bran
 and pages review badges by source Fact. It matches the last review before
 a direct Tool intent by model effect, including across the page boundary.
 The decision travels with the intent or settled row. A nested Tool keeps its
-own Program attribution. A failed Turn carries a safe reason.
+own Program attribution. A pre-start Auto rejection projects the recorded
+failure, reason and selected Tool display metadata directly. It creates no
+intent or mounted surface. A failed Turn carries a safe reason.
 Authentication, credential and private provider diagnostics are redacted on
 the Host before projection. The mode catalog reports Auto only while the
 review service is available. A response fallback settles the whole named
