@@ -15032,13 +15032,12 @@ async function checkInspectorTitles(context, origin, locale) {
     assert(closed.every(r=>!r[2]));
     console.info("inspector titles",JSON.stringify(closed));
     const switched=await page.evaluate(async()=>{
-      const {localeStore,setLocale,ensureLocaleLoaded}=await import('/document/assets/kernel/i18n.js');
+      const {localeStore,setLocale}=await import('/document/assets/kernel/i18n.js');
       const original=localeStore.getSnapshot();
       window.__E2E__.app.dock.openBrowserTab();
       const next=original==="en" ? "zh-CN" : "en";
-      setLocale(next);
       try {
-        await ensureLocaleLoaded(next);
+        await setLocale(next);
         return [document.getElementById("rsi-inspector-selected").getAttribute("aria-label"),
           document.querySelector('[data-dock-action="fullscreen"]').title];
       } finally { setLocale(original); }
