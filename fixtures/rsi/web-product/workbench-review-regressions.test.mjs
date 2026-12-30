@@ -27778,11 +27778,24 @@ async function checkTeamBoard(context, origin, locale) {
     assert.equal(await panel.locator(".rsi-session-folder.child.last .rsi-session-folder-parent").textContent(),"/tmp");
     const edit=panel.getByRole("button",{name:locale==="en"?"Edit workspace…":"编辑工作区…"});
     assert.match(await edit.getAttribute("aria-label"), /Repo A/);
-    const offset = await edit.evaluate(el => {
-      const center = node => { const box = node.getBoundingClientRect(); return box.y + box.height / 2; };
-      return Math.abs(center(el.querySelector("svg")) - center(el.parentElement.querySelector(".rsi-session-folder bdi")));
+    const rows = panel.locator(".rsi-shared-tasks li");
+    await rows.first().waitFor();
+    const alignment = await panel.evaluate(el => {
+      const rect = selector => el.querySelector(selector).getBoundingClientRect();
+      const center = box => box.y + box.height / 2;
+      const name = rect('.rsi-session-environment .rsi-session-folder bdi');
+      const settings = '[data-action=edit-workspace]';
+      return {
+        gear: Math.abs(center(rect(settings + ' svg')) - center(name)),
+        labels: [name.left, rect('.rsi-session-folder-name').left, rect('.rsi-team-subject').left],
+        touch: matchMedia('(pointer:coarse)').matches,
+        heights: [rect('[data-action=session-details]').height, rect(settings).height],
+      };
     });
-    assert(offset < 2, `Workspace settings icon is ${offset}px from the workspace name`);
+    assert(alignment.gear < 2, `Workspace settings icon is ${alignment.gear}px from the workspace name`);
+    assert(Math.max(...alignment.labels) - Math.min(...alignment.labels) < 1,
+      `Workspace, folder and task labels at ${alignment.labels}`);
+    if (alignment.touch) assert.equal(alignment.heights[0], alignment.heights[1]);
     await page.evaluate(() => {
       const checks = window.__E2E__.folderChecks = [];
       window.__E2E__.controller.checkWorkspaceFolders = (_id, folders) =>
@@ -27813,8 +27826,6 @@ async function checkTeamBoard(context, origin, locale) {
     await page.keyboard.press("Escape");
     await editor.waitFor({state:"detached"});
     assert(await edit.evaluate(el=>document.activeElement===el));
-    const rows = panel.locator(".rsi-shared-tasks li");
-    await rows.first().waitFor();
     assert.deepEqual(await rows.locator("[data-activity-icon]").evaluateAll(nodes =>
       nodes.map(node => node.dataset.activityIcon)),["running","attention","waiting","done"]);
     const collisions = await panel.evaluate(el=>{

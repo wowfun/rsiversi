@@ -4532,10 +4532,11 @@ focus into the transcript dismisses an overlay that could cover it.
 On touch screens provide at least 44 by 44 pixels for every panel button,
 including actions supplied by extensions. Keep the Environment heading visible
 above the workspace and folder in a touch overlay. The two lines share
-one details button beside Edit workspace. Align the edit icon with the
-workspace name even where its touch area is taller than the name row.
-On touch screens the heading and
-activity controls provide their own vertical spacing. Keep the divider below
+one details button beside Edit workspace. Align the workspace and main
+folder text with the task labels below. On touch screens keep both lines
+inside one control as tall as the adjacent Edit workspace button. Align
+the edit icon with the workspace name. The heading and activity buttons
+provide their own vertical spacing on touch screens. Keep the divider below
 the Environment rows and omit extra space above and below the panel. The Session island groups the
 panel toggle with the Jobs shortcut while
 work runs. Its border glows for running activity and respects reduced motion.

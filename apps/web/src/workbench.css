@@ -14701,6 +14701,7 @@ button.rsi-history-notice { cursor: pointer; }
   height: 16px;
   color: var(--rsi-text-muted);
 }
+.rsi-session-folder .rsi-icon:first-child { margin-inline-end: 4px; }
 .rsi-session-folder .rsi-icon:last-child {
   width: 14px;
   height: 14px;
@@ -14719,9 +14720,13 @@ button.rsi-history-notice { cursor: pointer; }
 }
 .rsi-session-details { padding: 6px 6px 4px; }
 @media (pointer: coarse) {
+  .rsi-session-environment .rsi-session-folder {
+    min-height: 22px;
+    padding-block: 1px;
+  }
   .rsi-session-environment > [data-action="edit-workspace"] {
     align-content: start;
-    padding-block-start: 6px;
+    padding-block-start: 3px;
   }
 }
 .rsi-session-panel-section {
