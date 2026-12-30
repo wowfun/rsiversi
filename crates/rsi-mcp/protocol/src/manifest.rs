@@ -273,6 +273,9 @@ pub fn validate_manifest_catalog<'a>(
 impl McpManifest {
     /// Pure owner codec validation before Domain/Tool registration.
     pub fn validate(&self) -> Result<()> {
+        if self.servers.is_empty() {
+            return Ok(());
+        }
         self.validated_state().map(|_| ())
     }
     fn validated_state(&self) -> Result<rsi_agent_session_protocol::DomainStateValue> {

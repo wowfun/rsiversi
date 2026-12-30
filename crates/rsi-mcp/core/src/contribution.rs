@@ -77,16 +77,13 @@ fn activate_tools(plan: &ActivationPlan, service: &Arc<McpService>) -> rsi_meta:
     let media = plan.local::<MediaContract>()?;
     let inputs = plan.local::<AgentGenerationInputsContract>()?;
     let state = manifest_seed(&inputs)?;
-    let identity = state.identity().clone();
-    let manifest: McpManifest = serde_json::from_value(state.state().value().clone())
-        .map_err(|_| meta("Invalid saved MCP manifest"))?;
-    let definition = DomainDefinition::new(
-        identity,
-        &manifest,
+    let (definition, manifest) = DomainDefinition::from_state(
+        state.identity().clone(),
+        state.state().clone(),
         rsi_agent_composition_protocol::DomainValidation::NoReferences(McpManifest::validate),
     )
-    .map_err(meta)?
-    .with_fork_policy(DomainForkPolicy::ResetToInitial);
+    .map_err(meta)?;
+    let definition = definition.with_fork_policy(DomainForkPolicy::ResetToInitial);
     let context = plan.context().registration_context()?;
     let (_, domain) = definition
         .register(plan.local::<DomainRegistrarContract>()?.as_ref(), &context)

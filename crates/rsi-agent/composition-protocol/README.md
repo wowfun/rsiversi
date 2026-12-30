@@ -346,6 +346,11 @@ prevent carrying a previous operator's Session grants to other Sessions.
 `DomainDefinition<T>` owns one exact domain identity/version, a validated initial
 state, and the pure bounded validator for `T`. Encoding passes through the
 Session protocol's bounded complete-state value before a proposal can exist.
+Given a state already encoded for the selected Domain, `DomainDefinition::from_state`
+retains that exact value as its initial state. One typed decode runs the
+owner's validator, derives the reference set and returns the validated
+value to the contributor. This path preserves the admitted JSON, including
+the exact number representation. It does not infer a codec from the data.
 `DomainCatalog` freezes unique definitions and bounds their combined baseline.
 Each successful registration has a distinct owner. Withdrawal and proposal
 admission compare that owner with the live entry for the name. Reusing a

@@ -682,9 +682,11 @@ fn a_single_validation_pass_can_emit_references_or_check_a_typed_read() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
-    let definition = DomainDefinition::new(
+    let child = SessionId::new("child").unwrap();
+    let initial = DomainStateValue::encode(&child).unwrap();
+    let (definition, restored) = DomainDefinition::<SessionId>::from_state(
         DomainIdentity::new("owner", 1).unwrap(),
-        &SessionId::new("child").unwrap(),
+        initial.clone(),
         DomainValidation::WithReferences(|id, output| {
             CALLS.fetch_add(1, Ordering::Relaxed);
             if id.as_str() == "invalid" {
@@ -697,7 +699,11 @@ fn a_single_validation_pass_can_emit_references_or_check_a_typed_read() {
         }),
     )
     .unwrap();
+    assert_eq!(restored, child);
     let catalog = DomainCatalog::new([definition.registration()]).unwrap();
+    let captured = &catalog.baseline()[0];
+    assert!(std::ptr::eq(initial.value(), captured.state().value()));
+    assert_eq!(captured.references().iter().len(), 1);
     let handle = catalog.bind(&definition).unwrap();
     assert_eq!(CALLS.swap(0, Ordering::Relaxed), 1);
     let next = SessionId::new("next").unwrap();

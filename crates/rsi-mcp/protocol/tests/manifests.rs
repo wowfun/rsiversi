@@ -308,8 +308,11 @@ fn unambiguous_clean_subset_disjoint_fallback_and_v3_corpus_refusal() {
         ),
         ("mcp__alpha__run".to_owned(), "mcp__beta__run".to_owned())
     );
-    let empty = McpManifest::default().snapshot().unwrap();
-    assert_eq!(empty.identity().version(), 4);
+    let empty = McpManifest::default();
+    empty.validate().unwrap();
+    let snapshot = empty.snapshot().unwrap();
+    assert_eq!(snapshot.identity().version(), 4);
+    assert_eq!(snapshot.state().value(), &json!({"servers": []}));
 
     // 5. Immutable codec v3 fixture remains on disk and its v3 tool spelling is rejected by v4 validation.
     let v3_raw = std::fs::read_to_string(concat!(

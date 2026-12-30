@@ -260,18 +260,33 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainDefinition<T
         validation: DomainValidation<T>,
     ) -> Result<Self> {
         let state = encode(&identity, initial)?;
+        Self::from_state(identity, state, validation).map(|(definition, _)| definition)
+    }
+
+    /// Retains the exact encoded value and returns its validated initial state.
+    ///
+    /// # Errors
+    /// Rejects a state that fails decoding or the owner's semantic validator.
+    pub fn from_state(
+        identity: DomainIdentity,
+        state: DomainStateValue,
+        validation: DomainValidation<T>,
+    ) -> Result<(Self, T)> {
         let mut codec = TypedCodec {
             initial: DomainSnapshot::new(identity, state),
             fork_policy: DomainForkPolicy::Inherit,
             validation,
             marker: PhantomData,
         };
-        // The serialized representation is the state that will actually be committed.
-        let references = codec.references(codec.initial.state())?;
+        let mut references = ReferenceCollector::default();
+        let value = codec.decode(codec.initial.state(), Some(&mut references))?;
         codec.initial = codec.initial.with_references(references);
-        Ok(Self {
-            codec: Arc::new(codec),
-        })
+        Ok((
+            Self {
+                codec: Arc::new(codec),
+            },
+            value,
+        ))
     }
     /// Creates a definition with an explicit generation-frozen fork policy.
     #[must_use]

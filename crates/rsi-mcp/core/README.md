@@ -42,6 +42,12 @@ complete set. The Local profile is decoded from borrowed configuration
 during preparation and activation.
 
 The ordinary MCP owner retains connection work through cancellation and retirement.
+The Tool contribution registers the exact [bounded state](../../rsi-agent/composition-protocol/README.md)
+from the selected generation. Its single validated decode supplies both
+the Domain definition and the Tool declarations. An empty list has no
+schema or metadata to measure. Nonempty typed manifests must also fit
+when serialized with all fields required by the codec.
+
 Fresh composition obtains a verified manifest snapshot. Private owners use
 `McpService::manifest_snapshot` to encode directly from the current frozen servers.
 Offline restoration receives its saved Domain seed. HTTP and managed stdio implement the same finite RPC owner,
