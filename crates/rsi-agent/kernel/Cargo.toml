@@ -17,6 +17,7 @@ rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-execution = { path = "../../rsi-execution/core" }
 rsi-workspace-path = { path = "../../rsi-workspace/path" }
 getrandom.workspace = true
+hashlink = "0.12"
 rsi-jobs = { path = "../../rsi-jobs/core" }
 async-trait.workspace = true
 base64.workspace = true

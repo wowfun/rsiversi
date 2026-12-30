@@ -1,5 +1,8 @@
 use super::*;
-use rsi_agent_session_protocol::EvidencePart;
+use rsi_agent_session_protocol::{EvidencePart, EvidenceSection};
+use rsi_agent_store_protocol::EvidenceDigests;
+
+type Reference<'a> = (u64, EvidenceSection, &'a str, u32);
 
 /// Cache misses use one bounded Store read per distinct original sequence.
 /// Fact construction owns inline digest validation; this stage owns external lookups.
@@ -12,7 +15,7 @@ pub(super) async fn validate_references(
     let SessionFactBody::ModelIntent { evidence, .. } = body else {
         return Ok(());
     };
-    let mut originals = BTreeMap::new();
+    let mut references = SmallVec::<[Reference<'_>; 3]>::new();
     for (expected, part) in evidence.parts() {
         if let EvidencePart::Reference {
             seq,
@@ -26,33 +29,45 @@ pub(super) async fn validate_references(
                     "invalid evidence reference sequence or section".into(),
                 ));
             }
-            originals
-                .entry(*seq)
-                .or_insert_with(Vec::new)
-                .push((*section, sha256, *bytes));
+            references.push((*seq, *section, sha256, *bytes));
         }
     }
-    for (seq, parts) in originals {
-        let key = (session.clone(), seq);
-        let cached = cache.lock().expect("evidence cache poisoned").get(&key);
-        let original = if let Some(cached) = cached {
-            cached
-        } else {
-            let original = rsi_agent_store_protocol::EvidenceOriginal::read(store, session, seq)
-                .await
-                .map_err(resolve_error)?
-                .into_digests();
-            cache
-                .lock()
-                .expect("evidence cache poisoned")
-                .insert(key, original.clone());
-            original
-        };
-        for (section, sha256, bytes) in parts {
-            original
-                .validate(section, sha256, bytes)
-                .map_err(resolve_error)?;
+    if references.is_empty() {
+        return Ok(());
+    }
+    references.sort_unstable_by_key(|part| part.0);
+    let mut missing = SmallVec::<[&[Reference<'_>]; 3]>::new();
+    {
+        let mut cache = cache.lock().expect("evidence cache poisoned");
+        for parts in references.chunk_by(|a, b| a.0 == b.0) {
+            if let Some(original) = cache.0.get(&(session.clone(), parts[0].0)) {
+                check(original, parts)?;
+            } else {
+                missing.push(parts);
+            }
         }
+    }
+    for parts in missing {
+        let seq = parts[0].0;
+        let original = rsi_agent_store_protocol::EvidenceOriginal::read(store, session, seq)
+            .await
+            .map_err(resolve_error)?
+            .into_digests();
+        check(&original, parts)?;
+        cache
+            .lock()
+            .expect("evidence cache poisoned")
+            .0
+            .insert((session.clone(), seq), original);
+    }
+    Ok(())
+}
+
+fn check(original: &EvidenceDigests, parts: &[Reference<'_>]) -> TurnResult<()> {
+    for &(_, section, sha256, bytes) in parts {
+        original
+            .validate(section, sha256, bytes)
+            .map_err(resolve_error)?;
     }
     Ok(())
 }
@@ -67,30 +82,16 @@ fn resolve_error(error: rsi_agent_store_protocol::EvidenceResolveError) -> TurnE
 }
 
 const MAX_ORIGINALS: usize = 1024;
-type Key = (SessionId, u64);
-#[derive(Default)]
-pub(super) struct Cache {
-    entries: BTreeMap<Key, rsi_agent_store_protocol::EvidenceDigests>,
-    recent: VecDeque<Key>,
+pub(super) struct Cache(hashlink::LruCache<(SessionId, u64), EvidenceDigests>);
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self(hashlink::LruCache::new(MAX_ORIGINALS))
+    }
 }
+
 impl Cache {
     pub(super) fn remove_session(&mut self, session: &SessionId) {
-        self.entries.retain(|(id, _), _| id != session);
-        self.recent.retain(|(id, _)| id != session);
-    }
-    fn get(&mut self, key: &Key) -> Option<rsi_agent_store_protocol::EvidenceDigests> {
-        let value = self.entries.get(key)?.clone();
-        self.recent.retain(|old| old != key);
-        self.recent.push_back(key.clone());
-        Some(value)
-    }
-    fn insert(&mut self, key: Key, value: rsi_agent_store_protocol::EvidenceDigests) {
-        self.recent.retain(|old| old != &key);
-        self.recent.push_back(key.clone());
-        self.entries.insert(key, value);
-        while self.entries.len() > MAX_ORIGINALS {
-            self.entries
-                .remove(&self.recent.pop_front().expect("entry has recency"));
-        }
+        self.0.retain(|(id, _), _| id != session);
     }
 }

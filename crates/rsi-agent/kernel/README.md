@@ -313,9 +313,11 @@ with their pending message after acknowledgement. Rechecking a revoked lease
 cannot silently substitute a fresh connection or native execution.
 
 Evidence reference admission retains at most 1,024 original digest descriptors
-per Kernel, keyed by Session and Fact sequence. Cache misses read the immutable
-original through the Store protocol resolver. Recovery uses a separate bounded
-cache while loading unfinished Turns; eviction only causes another validated read.
+per Kernel, keyed by Session and Fact sequence. A request checks all cached
+sections by reference in one visit. Missing originals need one Store resolver
+read per distinct sequence outside the cache lock. Recovery uses a separate
+bounded cache while loading unfinished Turns. Evicting the least recently
+used original only causes another validated read.
 
 The current-Turn Jobs read port relays an Executor-published weak status source.
 It authenticates publication against the exact claim and validates the active

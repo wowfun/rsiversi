@@ -14,7 +14,7 @@ pub enum EvidenceResolveError {
 }
 
 /// Text-free descriptors derived from one validated immutable `ModelIntent`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct EvidenceDigests([Option<(String, usize)>; 3]);
 impl EvidenceDigests {
     /// Checks a reference against an original inline section, never another reference.

@@ -123,6 +123,16 @@ async fn evidence_references_require_original_inline_bytes_in_the_same_session()
         store.take_fact_read_cursors().is_empty(),
         "a previously validated immutable original must not be read again"
     );
+    let mut mixed = all_references(second, &original);
+    *mixed.part_mut(EvidenceSection::System).unwrap() = reference(seq, &original)
+        .into_part(EvidenceSection::System)
+        .unwrap();
+    publish_close(&kernel, &claim, "mixed", mixed).await;
+    assert_eq!(
+        store.take_fact_read_cursors(),
+        [second - 1],
+        "only read the uncached original shared by configuration and tools"
+    );
     assert!(
         matches!(kernel.publish(&claim,vec![body(&claim,"chain",reference(second,&original))]).await,Err(TurnError::Invalid(message)) if message.contains("original inline"))
     );
