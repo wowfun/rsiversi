@@ -27271,11 +27271,16 @@ async function checkNarrowSideSplit(page, primary, locale) {
   await handle.press("Home");
   const original = await width(primary);
   assert.equal(await preferred(),.2);
-  await inspector.press("Home");
-  await page.waitForFunction(() => document.querySelector("#rsi-inspector").clientWidth <= 300);
-  const narrow = await width(primary);
-  assert(narrow >= 111 && narrow < original, "narrow primary pane width: " + narrow);
+  const [container,narrow] = await primary.evaluate(pane => {
+    const edge = document.querySelector(".rsi-inspector-divider");
+    edge.focus();
+    edge.dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true,cancelable:true}));
+    return [document.querySelector("#rsi-inspector").clientWidth,pane.getBoundingClientRect().width];
+  });
+  assert(container <= 300);
+  assert(narrow >= 111 && narrow < original, "primary width before resize observers run: " + narrow);
   assert.equal(await preferred(),.2);
+  await page.waitForFunction(() => Number(document.querySelector(".rsi-dock-split-divider").getAttribute("aria-valuemin")) > 20);
   assert.equal(await aria("now"),await aria("min"));
   await checkShare();
   const title = primary.locator(".rsi-turn-trigger-title");

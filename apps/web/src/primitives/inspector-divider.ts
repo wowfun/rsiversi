@@ -122,25 +122,35 @@ function separator(inspector: HTMLElement, className: string, minimum: number) {
 export function createSplitDivider(inspector: HTMLElement, set: (fraction: number) => void, bindDrag: BindDrag) {
   const divider = separator(inspector, "rsi-dock-split-divider", DOCK_SPLIT_MIN_FRACTION * 100);
   divider.setAttribute("aria-valuemax", String(DOCK_SPLIT_MAX_FRACTION * 100));
+  const paneMinimum = 112;
   let minimum = DOCK_SPLIT_MIN_FRACTION;
   let preferred: number;
-  let ratio: number;
+  let ratio = 0;
+  function announce(attribute: string, before: number, after: number) {
+    const percent = Math.round(after * 100);
+    if (percent !== Math.round(before * 100)) divider.setAttribute(attribute, String(percent));
+  }
+  function updateShare() {
+    const visible = Math.max(minimum, Math.min(1 - minimum, preferred));
+    if (ratio === visible) return;
+    announce("aria-valuenow", ratio, visible);
+    ratio = visible;
+  }
   function sync(next: number) {
     preferred = next;
-    const visible = Math.max(minimum, Math.min(1 - minimum, next));
-    if (ratio === visible && divider.isConnected) return;
-    ratio = visible;
-    inspector.style.gridTemplateColumns = `minmax(0, calc(${ratio * 100}% - 0.5px)) 0px minmax(0, 1fr)`;
-    divider.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+    const primary = preferred * 100;
+    const floor = `min(${paneMinimum}px, 50%)`;
+    inspector.style.gridTemplateColumns = `minmax(${floor}, ${primary}fr) 0px minmax(${floor}, ${100 - primary}fr)`;
+    updateShare();
   }
   function resize(width: number) {
     // Keep the minimum share of a 560px split usable when its inspector shrinks.
-    const next = Math.max(DOCK_SPLIT_MIN_FRACTION, Math.min(0.5, 112 / width));
+    const next = Math.max(DOCK_SPLIT_MIN_FRACTION, Math.min(0.5, paneMinimum / width));
     if (next === minimum) return;
+    announce("aria-valuemin", minimum, next);
+    announce("aria-valuemax", 1 - minimum, 1 - next);
     minimum = next;
-    divider.setAttribute("aria-valuemin", String(Math.round(minimum * 100)));
-    divider.setAttribute("aria-valuemax", String(Math.round((1 - minimum) * 100)));
-    sync(preferred);
+    updateShare();
   }
   divider.addEventListener("keydown", event => {
     switch (event.key) {

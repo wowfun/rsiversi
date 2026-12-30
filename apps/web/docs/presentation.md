@@ -253,10 +253,11 @@ viewport keeps an open Tasks view and expanded job output visible. The
 running job shortcut, job heading, Stop and finished group disclosure have
 44 pixel touch targets.
 Choosing the current secondary tab as primary ends the split. The split
-separator exposes the displayed primary share and its limits as percentages.
-Below the split opening width, keep at least 112 CSS pixels for each
-pane, the narrowest share at opening. A narrower inspector limits the
-displayed split without overwriting the preferred ratio. Left and Right
+separator exposes the displayed primary share and its limits as whole
+percentages. Announce changes only when those readings change.
+Below the split opening width, each pane keeps at least 112 CSS pixels,
+the narrowest share at opening. Layout applies that minimum as the
+inspector resizes without overwriting the preferred ratio. Left and Right
 move from the displayed split by five percentage points, stopping at its
 limits. Home and End select the extremes. One pointer
 at a time can drag the inspector edge, split separator or floating header
