@@ -2114,10 +2114,12 @@ order. Directory updates keep sidebar controls mounted so keyboard focus can
 return to the opener. Subsequent local searches use the updated directory. Editing or closing cancels the
 previous search. Composing text with an IME waits for commitment. The same
 debounce starts a [History stream](../../../crates/rsi/history-api/README.md)
-in parallel with saved title matches. Enter submits immediately, as does
-pasting, dropping or replacing the whole query in one committed multi-character
-edit. These actions run one pair of requests. Ordinary typing, synthetic input
-events and IME commits use the same idle delay. An input event that leaves
+in parallel with saved title matches. When local matches are visible, every
+edit uses the same idle delay. Selecting one before the delay expires skips
+both Host searches. Without a local match, pasting, dropping or replacing the
+whole query in one committed multi-character edit starts both requests
+immediately. Typing, synthetic input and IME commits still wait for idle.
+Enter always submits immediately, once per query. An input event that leaves
 the trimmed query unchanged preserves the current results and any search
 already in progress. Enter returns from an opened original to that query.
 Changing the query starts at the top. Starting the body search or appending

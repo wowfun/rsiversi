@@ -407,7 +407,7 @@ export function createHistorySearch(
     else if (row.getAttribute("aria-description") !== hint) row.setAttribute("aria-description", hint);
   }
 
-  function filterRecent(mode: "typing" | "composing" | "submit" = "typing") {
+  function filterRecent(mode: "typing" | "composing" | "commit" | "submit" = "typing") {
     scroll.scrollTop = 0;
     cancel();
     composing = mode === "composing";
@@ -593,7 +593,7 @@ export function createHistorySearch(
       void searchTitles(null);
       search(terms, page);
     };
-    if (mode === "submit") trigger();
+    if (mode === "submit" || (mode === "commit" && !found.length)) trigger();
     else titleTimer = window.setTimeout(trigger, 150);
   }
 
@@ -754,7 +754,7 @@ export function createHistorySearch(
     if (!recent.hidden && currentQuery === input.value.trim()) return;
     const committed = event.isTrusted && (inputType === "insertFromPaste" || inputType === "insertFromDrop"
       || (inputType === "insertText" && data === input.value && /^../u.test(data)));
-    filterRecent(committed ? "submit" : "typing");
+    filterRecent(committed ? "commit" : "typing");
   });
   input.addEventListener("compositionend", () => filterRecent());
   scope.onchange = () => {

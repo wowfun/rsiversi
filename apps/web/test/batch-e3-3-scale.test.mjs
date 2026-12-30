@@ -1963,7 +1963,7 @@ test("history waits for the saved titles and message scan before announcing no m
   }
 });
 
-test("history commits a whole-field edit once and debounces typing, synthetic events and IME", () => {
+test("history shows local matches before searching the Host and commits unmatched field edits once", () => {
   const {doc, win} = createFakeEnv();
   const previous = globalThis.window;
   globalThis.window = win;
@@ -1972,7 +1972,8 @@ test("history commits a whole-field edit once and debounces typing, synthetic ev
   win.clearTimeout = () => { timer = undefined; };
   const calls = [];
   const controller = {
-    store: createStore({ sessions: [] }),
+    store: createStore({ sessions: [{sessionId:"s1", title:"Local title", cwd:"/repo"}] }),
+    selectSession(item) { calls.push(["select", item.sessionId]); },
     mux: { subscribe(_path, {query}) { calls.push(["body",query]); return () => {}; } },
     searchConversations(query) { calls.push(["title",query]); return new Promise(() => {}); },
   };
@@ -2009,6 +2010,19 @@ test("history commits a whole-field edit once and debounces typing, synthetic ev
       submit();
       assert.deepEqual(calls.splice(0), [["title",text],["body",text]]);
     }
+    fill("Local title");
+    const local = search.element.querySelector("[data-history='recent']").querySelector("button");
+    assert.equal(local.textContent, "Local title");
+    assert.ok(timer, "selecting a loaded title can skip both Host requests");
+    local.click();
+    assert.equal(timer, undefined);
+    assert.deepEqual(calls.splice(0), [["select","s1"]]);
+    fill("Local", {inputType:"insertFromPaste"});
+    assert.ok(timer);
+    submit();
+    submit();
+    assert.equal(timer, undefined);
+    assert.deepEqual(calls.splice(0), [["title","local"],["body","Local"]]);
     fill("", {inputType:"insertFromPaste"});
     submit();
     assert.deepEqual(calls, []);
