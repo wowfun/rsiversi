@@ -18,8 +18,9 @@ is the source of saved rules and the selected mode. The owner-only
 control review availability. Invalidate the permission catalog and any
 cached [introduction choices](persistence.md) on reconnect. Use the
 current response identity to answer a live fallback once. Historical
-badges come from the same paged cut as their source responses. Live
-outcomes arrive on the Session control stream.
+rows carry the decision from the Host. The live Session stream supplies
+the latest response decision before its matching Tool intents. Keep it
+only until the next response or the end of the Turn.
 
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
 The UTF-8 release document loads one minified JavaScript shell (`assets/workbench.js`),

@@ -2819,7 +2819,7 @@ button.rsi-job-heading[aria-expanded="true"] { background: var(--rsi-hover-bg); 
   align-self: flex-start;
   align-items: center;
   gap: 4px;
-  margin: 0 0 0 4px;
+  margin: 0;
   justify-content: center;
   flex: 0 0 24px;
   height: 24px;
@@ -2864,7 +2864,7 @@ button.rsi-job-heading[aria-expanded="true"] { background: var(--rsi-hover-bg); 
   }
 }
 @media (hover: hover) {
-  :is(.rsi-tool-result, .rsi-tool-fold):is(:hover,:focus-within) .rsi-tool-inspect {
+  :is(.rsi-disclosure-header, .rsi-tool-fold):is(:hover,:focus-within) .rsi-tool-inspect {
     opacity: 1;
   }
   .rsi-tool-inspect:hover {
@@ -11641,6 +11641,61 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-weight: 400;
   transition: color var(--rsi-transition-fast) ease;
 }
+/* Leave the native summary in charge of keyboard and pointer activation.
+   Its hit area spans the header behind the independent accessory controls. */
+.rsi-disclosure-header, .rsi-tool-fold {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  align-items: center;
+}
+.rsi-disclosure-header {
+  display: grid;
+  grid-template-columns: minmax(0,max-content) minmax(min-content,1fr);
+}
+.rsi-disclosure-header > .rsi-tool-result { display: contents; }
+.rsi-disclosure-header > .rsi-tool-result::details-content {
+  grid-column: 1 / -1;
+  min-width: 0;
+  contain: inline-size;
+}
+.rsi-disclosure-header > .rsi-tool-result > :not(summary) { grid-column: 1 / -1; }
+.rsi-disclosure-row { grid-area: 1 / 1; }
+.rsi-disclosure-row:not(:disabled,[aria-disabled="true"])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  z-index: -1;
+}
+.rsi-tool-seat {
+  display: inline-flex;
+  grid-area: 1 / 2;
+  justify-self: start;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: 8px;
+  max-width: 100%;
+}
+.rsi-tool-seat > [data-slot] { display: contents; }
+.rsi-tool-seat > [data-slot] > span { display: inline-flex; }
+.rsi-review-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--rsi-radius-sm);
+  padding: 2px 4px;
+  font: 500 12px/16px var(--rsi-text-font);
+  color: var(--rsi-text-muted);
+  background: var(--rsi-surface-muted);
+  white-space: nowrap;
+}
+.rsi-review-badge .rsi-icon { width: 14px; height: 14px; }
+.rsi-review-badge:is([data-review="exempt"],[data-review="user_allowed"]) { padding-inline: 0; background: none; }
+.rsi-review-badge[data-tone] { background: color-mix(in srgb, currentColor 9%, transparent); }
+.rsi-review-badge[data-tone="danger"] { color: var(--rsi-danger-ink); }
+.rsi-review-badge[data-tone="warning"] { color: light-dark(#824600,#ffbd77); }
 .rsi-tool-result > summary::-webkit-details-marker { display: none; }
 .rsi-tool-result > summary .rsi-tool-icon-toggle { display: none; }
 .rsi-tool-result[open] > summary { color: var(--rsi-text-muted); }
@@ -11676,12 +11731,12 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-tool-phase { flex-shrink: 0; color: var(--rsi-text-tertiary); font-size: .9em; }
 @media (pointer: coarse) {
   .rsi-tool-result > summary { min-height: 44px; }
-  .rsi-tool-result > summary :is(button,a), .rsi-tool-fold .rsi-tool-inspect { min-height: 44px; min-width: 44px; }
+  .rsi-tool-result > summary :is(button,a), .rsi-tool-seat .rsi-tool-inspect { min-height: 44px; min-width: 44px; }
 }
 .rsi-tool-result > summary bdi {
   display: inline-block;
   flex: 0 1 auto;
-  max-inline-size: 72%;
+  max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -15277,7 +15332,8 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-turn-fold-toggle[data-action="more-subcalls"] .rsi-turn-fold-chevron {
   display: none;
 }
-.rsi-tool-fold { display: flex; align-items: center; min-width: 0; }
+.rsi-tool-fold { display: flex; }
+.rsi-tool-fold > .rsi-disclosure-row { width: auto; }
 .rsi-tool-fold .rsi-tool-icon-base { flex: 0 0 16px; width: 16px; height: 16px; }
 .rsi-tool-fold .rsi-turn-fold-label { flex-shrink: 0; }
 .rsi-step-fold > .rsi-turn-fold-toggle,

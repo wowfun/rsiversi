@@ -3210,6 +3210,7 @@ export function mountWorkbenchApp(
         : undefined;
       row.tool = createToolDisclosure(doc, entry, {
         owner: composition.handles["tool.call.toolview"],
+        annotation: row.inherited ? undefined : composition.handles["tool.call.annotation"],
         copy: copyText,
         files: row.inherited || !codingTools ? undefined : markdownFiles,
         imageView: composition.handles["tool.call.images"],
@@ -3225,7 +3226,7 @@ export function mountWorkbenchApp(
         const session=controller.store.getSnapshot().activeSessionId;
         if (session) body.append(scheduleCard(doc,task,id=>openPanel("schedules",{id,session})));
       }
-      body.append(row.tool.element);
+      body.append(row.tool.root);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
     } else if (entry.imported && entry.isError) {
       body.textContent = t(`history.${entry.imported}`);
@@ -3570,7 +3571,8 @@ export function mountWorkbenchApp(
     const renderTurnFoldEl = workDisclosures(doc, manualDisclosures, () => {
       foldRevision += 1;
       renderTranscript("fold");
-    }, id => ownHistory ? controller.turnResult(id) : undefined, clocks.append, ownHistory ? controller : undefined, ownHistory ? entry => inspectEntry(entry,false) : undefined);
+    }, id => ownHistory ? controller.turnResult(id) : undefined, clocks.append, ownHistory ? controller : undefined, ownHistory ? entry => inspectEntry(entry,false) : undefined,
+      ownHistory ? composition.handles["tool.call.annotation"] : undefined);
 
     const virtualList = createVirtualList<TranscriptItem, "chat" | "trajectory">({
       doc,
@@ -3607,6 +3609,7 @@ export function mountWorkbenchApp(
         statistics.release(el, transcript);
         messages?.releaseTurn(el);
         if (el.dataset.actionCard) actionCards.unmount(el);
+        if (el.classList.contains("rsi-tool-fold")) renderTurnFoldEl.release(el);
         if (el.dataset.entryId) {
           const row = reconciledEntries.get(el.dataset.entryId);
           if (row) {

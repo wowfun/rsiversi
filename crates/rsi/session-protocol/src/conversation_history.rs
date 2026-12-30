@@ -1,5 +1,6 @@
 //! Server-derived conversation transcript projection for fast Chat and Trajectory open.
 
+use rsi_agent_session_protocol::auto_review::{Badge, Decision};
 use rsi_agent_session_protocol::{
     ActivationOutcome, AgentMessageContent, EffectId, ImportedReply, InputMessageSource,
     ManualCompactionEvent, ModelEventPurpose, SessionFactBody, StepOutcome, ToolOrigin, TurnId,
@@ -210,9 +211,9 @@ pub struct ConversationEntryView {
     /// Selected intent field for the compact Tool summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_meta: Option<ConversationToolMeta>,
-    /// Exact model effect for a direct Tool, also the key of any response badge.
+    /// Decision on the direct Tool call, even when its source is on the previous page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_model_effect_id: Option<EffectId>,
+    pub review: Option<Decision>,
     /// Optional structured reason that a reviewed Tool never started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_failure: Option<rsi_agent_session_protocol::auto_review::Failure>,
@@ -323,9 +324,9 @@ pub struct ConversationToolIntentView {
     /// The start of execution was recorded in this window.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub started: bool,
-    /// Direct model effect for joining a review across pages.
+    /// Review decision carried with the intent until its result arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_model_effect_id: Option<EffectId>,
+    pub review: Option<Decision>,
     /// Recorded parent and admission order, carried across page boundaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcall: Option<ConversationSubcall>,
@@ -425,7 +426,7 @@ pub struct ConversationQueuedInput {
 pub struct ConversationHistoryPage {
     /// Automatic review decisions in the scanned range.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reviews: Vec<rsi_agent_session_protocol::auto_review::Badge>,
+    pub reviews: Vec<Badge>,
     /// Number of complete local Turns preceding this window.
     pub earlier_turns: u64,
     /// The attached Session has no execution owner.
@@ -612,23 +613,31 @@ pub fn project_conversation_window(
     window: rsi_agent_store_protocol::StoreConversationFactWindow,
     is_root: bool,
 ) -> ConversationHistoryPage {
-    let mut page = project_facts(
+    let mut page = ConversationHistoryPage {
+        reviews: window.reviews,
+        earlier_turns: window.earlier_turns,
         is_root,
-        window.durable_control_seq,
-        window.before_seq,
-        window.durable_seq,
-        window
+        durable_control_seq: window.durable_control_seq,
+        before_seq: window.before_seq,
+        durable_seq: window.durable_seq,
+        next_before_seq: window
             .has_more
             .then_some(window.first_scanned_seq)
             .flatten(),
-        window.facts,
-    );
-    page.reviews = window.reviews;
-    page.earlier_turns = window.earlier_turns;
+        pending: Vec::new(),
+        inbox_paused: window.inbox_paused,
+        running: false,
+        last_terminal_turn: None,
+        turn_usage: BTreeMap::new(),
+        model_requests: Vec::new(),
+        last_settled_seq: None,
+        unmatched_tool_intents: Vec::new(),
+        entries: Vec::new(),
+    };
+    page.project(window.facts, window.preceding_review.as_ref());
     if let Some(running) = window.latest_has_open_turn {
         page.running = running;
     }
-    page.inbox_paused = window.inbox_paused;
     page.pending = window
         .pending
         .into_iter()
@@ -668,7 +677,7 @@ impl ConversationEntryView {
             tool_name: None,
             tool_meta: None,
             tool_result: None,
-            source_model_effect_id: None,
+            review: None,
             review_failure: None,
             subcall: None,
             historical_surface: None,
@@ -878,7 +887,7 @@ fn claimed_content(content: Vec<AgentMessageContent>) -> (String, Option<String>
 }
 
 struct ToolIntent {
-    source_model_effect_id: Option<EffectId>,
+    review: Option<Decision>,
     intent_seq: u64,
     tool_meta: Option<ConversationToolMeta>,
     started: bool,
@@ -893,8 +902,9 @@ impl ToolIntent {
         name: String,
         mut arguments: serde_json::Value,
         origin: ToolOrigin,
+        badge: Option<&Badge>,
     ) -> Self {
-        let (source_model_effect_id, subcall) = match origin {
+        let (review, subcall) = match origin {
             ToolOrigin::Program {
                 parent_effect_id,
                 ordinal,
@@ -905,7 +915,10 @@ impl ToolIntent {
                     ordinal,
                 }),
             ),
-            ToolOrigin::Model { effect_id } => (Some(effect_id), None),
+            ToolOrigin::Model { effect_id } => (
+                badge.filter(|b| b.source == effect_id).map(|b| b.decision),
+                None,
+            ),
         };
         let tool_meta = ConversationToolMeta::take(&name, &mut arguments);
         let historical_surface = if name == "ui_mount" {
@@ -914,7 +927,7 @@ impl ToolIntent {
             None
         };
         Self {
-            source_model_effect_id,
+            review,
             intent_seq,
             name,
             tool_meta,
@@ -932,7 +945,7 @@ impl ToolIntent {
             name: self.name,
             tool_meta: self.tool_meta,
             started: self.started,
-            source_model_effect_id: self.source_model_effect_id,
+            review: self.review,
             subcall: self.subcall,
             historical_surface: self.historical_surface,
         }
@@ -946,18 +959,17 @@ impl ToolIntent {
         effect: EffectId,
         result: rsi_tools_protocol::ToolResult,
     ) -> ConversationEntryView {
-        let (intent_seq, name, tool_meta, historical_surface, subcall, source_model_effect_id) =
-            match intent {
-                Some(intent) => (
-                    Some(intent.intent_seq),
-                    intent.name,
-                    intent.tool_meta,
-                    intent.historical_surface,
-                    intent.subcall,
-                    intent.source_model_effect_id,
-                ),
-                None => (None, "tool".into(), None, None, None, None),
-            };
+        let (intent_seq, name, tool_meta, historical_surface, subcall, review) = match intent {
+            Some(intent) => (
+                Some(intent.intent_seq),
+                intent.name,
+                intent.tool_meta,
+                intent.historical_surface,
+                intent.subcall,
+                intent.review,
+            ),
+            None => (None, "tool".into(), None, None, None, None),
+        };
         ConversationEntryView {
             timestamp_ms: Some(ms),
             intent_seq,
@@ -965,7 +977,7 @@ impl ToolIntent {
             tool_name: Some(name),
             tool_meta,
             subcall,
-            source_model_effect_id,
+            review,
             historical_surface: if result.is_error {
                 None
             } else {
@@ -976,36 +988,6 @@ impl ToolIntent {
             ..ConversationEntryView::at(ConversationEntryRole::Tool, turn, seq)
         }
     }
-}
-
-fn project_facts(
-    is_root: bool,
-    durable_control_seq: u64,
-    before_seq: u64,
-    durable_seq: u64,
-    next_before_seq: Option<u64>,
-    facts: Vec<rsi_agent_session_protocol::SessionFact>,
-) -> ConversationHistoryPage {
-    let mut page = ConversationHistoryPage {
-        reviews: Vec::new(),
-        earlier_turns: 0,
-        is_root,
-        durable_control_seq,
-        before_seq,
-        durable_seq,
-        next_before_seq,
-        pending: Vec::new(),
-        inbox_paused: false,
-        running: false,
-        last_terminal_turn: None,
-        turn_usage: BTreeMap::new(),
-        model_requests: Vec::new(),
-        last_settled_seq: None,
-        unmatched_tool_intents: Vec::new(),
-        entries: Vec::new(),
-    };
-    page.project(facts);
-    page
 }
 
 impl ConversationTurnEnd {
@@ -1148,7 +1130,11 @@ impl ConversationHistoryPage {
         self.entries.extend(entry);
     }
 
-    fn project(&mut self, facts: Vec<rsi_agent_session_protocol::SessionFact>) {
+    fn project(
+        &mut self,
+        facts: Vec<rsi_agent_session_protocol::SessionFact>,
+        preceding: Option<&Badge>,
+    ) {
         let mut tool_intents = HashMap::new();
         for fact in facts {
             let seq = fact.seq();
@@ -1206,13 +1192,12 @@ impl ConversationHistoryPage {
                         rsi_agent_session_protocol::ToolRejection::AutoReview { code, reason },
                     ..
                 } => {
-                    let intent = ToolIntent::new(seq, name, arguments, origin);
+                    let intent = ToolIntent::new(seq, name, arguments, origin, None);
                     self.entries.push(ConversationEntryView {
                         timestamp_ms: Some(ms),
                         effect_id: Some(effect_id),
                         tool_name: Some(intent.name),
                         tool_meta: intent.tool_meta,
-                        source_model_effect_id: intent.source_model_effect_id,
                         review_failure: Some(code),
                         is_error: true,
                         text: reason,
@@ -1227,9 +1212,13 @@ impl ConversationHistoryPage {
                     origin,
                     ..
                 } => {
+                    let through = self
+                        .reviews
+                        .partition_point(|badge| badge.fact_anchor < seq);
+                    let badge = self.reviews[..through].last().or(preceding);
                     tool_intents.insert(
                         (turn_id, effect_id),
-                        ToolIntent::new(seq, name, arguments, origin),
+                        ToolIntent::new(seq, name, arguments, origin, badge),
                     );
                 }
                 SessionFactBody::ToolStarted {
@@ -1807,6 +1796,7 @@ mod tests {
     #[test]
     fn filtered_window_uses_the_scan_cursor_even_without_a_visible_entry() {
         let window = rsi_agent_store_protocol::StoreConversationFactWindow {
+            preceding_review: None,
             reviews: Vec::new(),
             earlier_turns: 0,
             latest_has_open_turn: Some(true),
@@ -1846,7 +1836,7 @@ mod tests {
             ordinal: 1,
         };
         let project =
-            |args| ToolIntent::new(1, "ui_mount".into(), args, origin()).historical_surface;
+            |args| ToolIntent::new(1, "ui_mount".into(), args, origin(), None).historical_surface;
         let args = json!({
             "kind":"declarative", "surface_id":"report", "actions":{"button":{}},
             "view":{"elements":[{"kind":"text","text":"ready"}],"unknown":4,"title":"Results"}
@@ -1944,6 +1934,33 @@ mod tests {
     fn identity(id: &str) -> ToolResultIdentity {
         ToolResultIdentity::new("owner", id, id, "b".repeat(64)).unwrap()
     }
+    fn project_facts(
+        is_root: bool,
+        durable_control_seq: u64,
+        before_seq: u64,
+        durable_seq: u64,
+        next_before_seq: Option<u64>,
+        facts: Vec<SessionFact>,
+    ) -> ConversationHistoryPage {
+        project_conversation_window(
+            rsi_agent_store_protocol::StoreConversationFactWindow {
+                preceding_review: None,
+                reviews: Vec::new(),
+                earlier_turns: 0,
+                latest_has_open_turn: None,
+                pending: Vec::new(),
+                inbox_paused: false,
+                durable_control_seq,
+                before_seq,
+                durable_seq,
+                has_more: next_before_seq.is_some(),
+                first_scanned_seq: next_before_seq,
+                facts,
+            },
+            is_root,
+        )
+    }
+
     fn intent(seq: u64, id: &str, name: &str) -> SessionFact {
         SessionFact::new(
             seq,
@@ -1964,6 +1981,37 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn review_decisions_follow_only_the_exact_model_origin() {
+        let source = EffectId::new("response").unwrap();
+        let badge = Badge {
+            source: source.clone(),
+            fact_anchor: 4,
+            decision: Decision::Exempt,
+        };
+        let call =
+            |origin| ToolIntent::new(5, "read".into(), json!({}), origin, Some(&badge)).review;
+        assert_eq!(
+            call(ToolOrigin::Model {
+                effect_id: source.clone()
+            }),
+            Some(Decision::Exempt)
+        );
+        assert_eq!(
+            call(ToolOrigin::Model {
+                effect_id: EffectId::new("other").unwrap()
+            }),
+            None
+        );
+        assert_eq!(
+            call(ToolOrigin::Program {
+                parent_effect_id: source,
+                ordinal: 1
+            }),
+            None
+        );
     }
 
     #[test]

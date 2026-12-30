@@ -2250,6 +2250,8 @@ impl fmt::Debug for SessionValidationLease {
 /// Backward window of conversation-relevant durable Facts for derived Chat projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoreConversationFactWindow {
+    /// Last review before the window, for intents split from their model response.
+    pub preceding_review: Option<rsi_agent_session_protocol::auto_review::Badge>,
     /// Source-ordered review outcomes whose model settlement is in the window.
     pub reviews: Vec<rsi_agent_session_protocol::auto_review::Badge>,
     /// Number of imported exchanges and accepted Turns ending before this window.

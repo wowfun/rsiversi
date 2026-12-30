@@ -391,12 +391,12 @@ function mountHistory(
     }
   }
 
-  function rowFor(entry: ConversationEntry, reasoning: boolean, inherited: boolean) {
+  function rowFor(entry: ConversationEntry, reasoning: boolean, inherited: boolean, sourceTitle?:string) {
     const row = doc.createElement("li");
     if (entry.notice) renderNotice(row, entry, inherited ? undefined : view);
     else if (entry.role === "tool") {
-      const tool = createToolDisclosure(doc, entry, {copy, view:inherited ? undefined : view});
-      row.append(tool.element);
+      const tool = createToolDisclosure(doc, entry, {copy, sourceTitle, view:inherited ? undefined : view});
+      row.append(tool.root);
       tool.setMounted(true);
       tools.set(row, tool);
     } else {
@@ -488,10 +488,10 @@ function mountHistory(
       }
       next.set(key, record);
     }
-    function message(entry:ConversationEntry, reasoning = false, inherited = false, tail?:TurnTail, outcome?:"before"|"after") {
-      const key = reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
+    function message(entry:ConversationEntry, reasoning = false, inherited = false, tail?:TurnTail, outcome?:"before"|"after", sourceTitle?:string) {
+      const key = sourceTitle ? "source:" + entry.id : reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
       const old = rows.get(key);
-      const record:ChatRow = old?.entry === entry ? old : {entry, row:rowFor(entry, reasoning, inherited)};
+      const record:ChatRow = old?.entry === entry ? old : {entry, row:rowFor(entry, reasoning, inherited,sourceTitle)};
       if (outcome || record.outcome) {
         const result = outcome && entry.turnId ? view.usage.result(entry.turnId) : undefined;
         record.outcome = syncTurnOutcome(record.row, record.outcome, result, outcome);
@@ -500,7 +500,7 @@ function mountHistory(
     }
     for (const entry of inheritedEntries) message(entry, false, true);
     for (const item of projection) {
-      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail, item.outcome);
+      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail, item.outcome, item.displayText);
       else if (item.kind === "turn-tail") {
         let record = rows.get(item.key);
         if (!record) {
@@ -599,13 +599,13 @@ function mountHistory(
     cursor = nextCursor;
     if (pending) for (const [entry, tool] of pending) {
       if (next?.has(entry)) continue;
-      if (tool.element.contains(doc.activeElement)) body.focus({preventScroll:true});
+      if (tool.root.contains(doc.activeElement)) body.focus({preventScroll:true});
       tool.setMounted(false);
-      tool.element.remove();
+      tool.root.remove();
     }
     if (next) {
       let before = live.firstElementChild;
-      for (const {element} of next.values()) {
+      for (const {root:element} of next.values()) {
         if (element === before) before = before.nextElementSibling;
         else live.insertBefore(element, before);
       }

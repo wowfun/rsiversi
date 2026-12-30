@@ -463,6 +463,11 @@ export type ConversationNotice =
   | {kind:"compaction"; summary_seq:number}
   | {kind:"retry"; number:number; delay_ms:number; cause:string};
 
+export type ReviewDecision = "exempt" | "allowed" | "denied" | "user_allowed" | "user_rejected" | "failed";
+export type ReviewFailure = "AUTO_REVIEW_DENIED" | "AUTO_REVIEW_STOPPED" | "AUTO_REVIEW_USER_REJECTED"
+  | "AUTO_REVIEW_FAILED" | "AUTO_REVIEW_STORAGE_EXHAUSTED";
+interface ReviewBadge {source:string; decision:ReviewDecision}
+
 export interface ConversationEntry extends LiveCursors {
   messageId?:string;
   notice?: ConversationNotice;
@@ -481,6 +486,7 @@ export interface ConversationEntry extends LiveCursors {
   files?: readonly PublishedFileRef[];
   reasoning?: string;
   toolName?: string;
+  review?: ReviewDecision | ReviewFailure;
   toolPhase?: "preparing" | "running";
   toolMeta?: ToolIntentMeta;
   toolResult?: Record<string, unknown>;
@@ -811,6 +817,7 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
 }
 
 interface ToolIntentSummary {
+  review?: ReviewDecision;
   turn_id: string;
   effect_id: string;
   intent_seq: number;
@@ -845,6 +852,7 @@ function pendingToolRow(intent:ToolIntentSummary):ConversationEntry {
   return intent.row ??= {
     id:`pending-tool-${intent.intent_seq}`, role:"tool", turnId:intent.turn_id, effectId:intent.effect_id, text:"",
     intentSeq:intent.intent_seq, toolName:intent.name, toolMeta:intent.tool_meta, subcall:intent.subcall,
+    review:intent.review,
     toolPhase:intent.started ? "running" : "preparing", streaming:true,
   };
 }
@@ -926,6 +934,7 @@ function projectConversationFact(
   turnUsage: TurnUsageWindow,
   pendingTools: PendingTools,
   live: LiveTurnReconciler,
+  review?:ReviewBadge,
 ): ConversationUpdate {
   if (update.kind === "model_settled") {
     const {request} = update;
@@ -1030,10 +1039,18 @@ function projectConversationFact(
     const decoded = decodeSettledAttempt(factBody.attempt, visible);
     const stage = requestStage(factBody, seq, factWrapper.timestamp_ms as number, decoded.usage)!;
     return projectSettlement(stage, decoded, turnUsage, visible ? assistantEntryId(turnId, factBody.effect_id) : undefined);
-  } else if (kind === "tool_intent" && turnId && typeof factBody.effect_id === "string") {
+  } else if ((kind === "tool_intent" || kind === "tool_rejected") && turnId && typeof factBody.effect_id === "string") {
     const name = String(factBody.name ?? "tool");
-    const origin = factBody.origin as ({kind: "model"} | ({kind: "program"} & ConversationSubcall)) | undefined;
-    rememberTool(pendingTools, {
+    const origin = factBody.origin as ({kind:"model";effect_id:string} | ({kind:"program"} & ConversationSubcall)) | undefined;
+    if (kind === "tool_rejected") {
+      const rejection = factBody.rejection as {type:string;code:ReviewFailure;reason:string};
+      if (rejection?.type === "auto_review") {
+        entry = {id:`tool-${seq}`, role:"tool", factSeq:seq, turnId, effectId:factBody.effect_id,
+          toolName:name, toolMeta:toolIntentMeta(name,factBody.arguments), isError:true,
+          text:rejection.reason, review:rejection.code};
+      }
+    } else rememberTool(pendingTools, {
+      ...(origin?.kind === "model" && review?.source === origin.effect_id && {review:review.decision}),
       turn_id: turnId,
       effect_id: factBody.effect_id,
       intent_seq: seq,
@@ -1065,6 +1082,7 @@ function projectConversationFact(
       effectId,
       factSeq: seq,
       intentSeq: intent?.intent_seq,
+      review:intent?.review,
       toolName,
       ...(intent?.tool_meta && { toolMeta: intent.tool_meta }),
       subcall: intent?.subcall,
@@ -1226,6 +1244,8 @@ class ComposerDraft {
 }
 
 interface HistoryEntryWire {
+  review?: ReviewDecision;
+  review_failure?: ReviewFailure;
   role: ConversationEntry["role"];
   notice?: ConversationNotice;
   imported?: ImportedRow;
@@ -1248,6 +1268,7 @@ interface HistoryEntryWire {
 }
 
 function historyEntry(row: HistoryEntryWire): ConversationEntry {
+  const review = row.review_failure ?? row.review;
   return {
     id: row.role !== "assistant" ? `${row.role}-${row.fact_seq}`
       : row.effect_id ? assistantEntryId(row.turn_id!, row.effect_id) : `imported-${row.fact_seq}`,
@@ -1265,6 +1286,7 @@ function historyEntry(row: HistoryEntryWire): ConversationEntry {
     ...(row.files && {files:row.files}),
     ...(row.reasoning !== undefined && { reasoning: row.reasoning }),
     ...(row.tool_name !== undefined && { toolName: row.tool_name }),
+    ...(review && {review}),
     ...(row.tool_meta && {toolMeta:row.tool_meta}),
     ...(row.tool_result !== undefined && { toolResult: row.tool_result }),
     ...(row.historical_surface !== undefined && { historicalSurface: row.historical_surface }),
@@ -1280,6 +1302,7 @@ export interface TurnOutlineEntry {
 }
 
 interface HistoryPageSnapshot {
+  reviews?: ReviewBadge[];
   earlierTurns: number;
   inbox: InboxDisplay;
   coordinates?: WorkspaceCoordinates;
@@ -1312,6 +1335,7 @@ async function readHistoryPage(
     body: {
       earlier_turns?: number;
       entries: HistoryEntryWire[];
+      reviews?: ReviewBadge[];
       last_settled_seq?: number;
       turn_usage?: TurnUsagePage;
       model_requests?:ModelRequest[];
@@ -1372,6 +1396,7 @@ async function readHistoryPage(
   for (const request of model_requests) admitRequestUsage(request);
   return {
     coordinates: reply.coordinates,
+    reviews: reply.body.reviews,
     earlierTurns: earlier_turns,
     entries,
     turnUsage: reply.body.turn_usage,
@@ -1594,6 +1619,7 @@ export class SessionViewController {
       | {source:"model"; body:ModelLivePage; stopped?:false}
       | {source:"interactions"; body:InteractionPage; stopped?:false}
       | {source:"history" | "model" | "interactions"; stopped:true};
+    let review = page.running ? page.reviews?.at(-1) : undefined;
     const reconciler = new LiveTurnReconciler(page.lastSettledSeq);
     const flushLiveEntries = () => {
       if (signal.aborted) return;
@@ -1647,7 +1673,8 @@ export class SessionViewController {
             this.observeRevision({kind:"durable", control_seq:obs.durable_control_seq});
             const state = this.store.getSnapshot();
             const record = obs.record as {
-              type:"domain_state_committed"; commit:{source:{type:string; turn_id?:string}};
+              type:"domain_state_committed"; commit:{source:{type:string; turn_id?:string};
+                updates:{snapshot:{state:{outcome?:{badge:ReviewBadge}}}}[]};
             } | {
               type:"message_accepted"; message:{message_id:string};
             } | {
@@ -1655,8 +1682,10 @@ export class SessionViewController {
             } | {
               type:"message_discarded"; message_id:string;
             } | undefined;
-            if (record?.type === "domain_state_committed" && record.commit?.source?.type === "workspace_changes_recorded" && record.commit.source.turn_id) {
-              primary?.workspaceChange(record.commit.source.turn_id);
+            if (record?.type === "domain_state_committed") {
+              const {source,updates} = record.commit;
+              if (source.type === "workspace_changes_recorded" && source.turn_id) primary?.workspaceChange(source.turn_id);
+              if (source.type === "auto_review") review = updates[0]!.snapshot.state.outcome?.badge;
             }
             // Only skew across the two cursors can put the durable Human row ahead of acceptance.
             const late = record?.type === "message_accepted" && obs.fact_cursor < this.factSeq &&
@@ -1672,7 +1701,8 @@ export class SessionViewController {
           } else if (obs?.kind === "fact" || obs?.kind === "model_settled") {
             const factSeq = obs.kind === "fact" ? obs.fact?.seq : obs.request.seq;
             if (typeof factSeq !== "number" || factSeq <= this.factSeq) return;
-            const signals = projectConversationFact(obs, this.usage, this.#pendingTools, reconciler);
+            const signals = projectConversationFact(obs, this.usage, this.#pendingTools, reconciler, review);
+            if (signals.settledId || signals.kind === "turn_terminal") review = undefined;
             const published = this.factSeq ? undefined : primary?.published();
             this.factSeq = factSeq;
             const terminal = signals.kind === "turn_terminal";
@@ -1799,6 +1829,7 @@ export class SessionViewController {
             merged = merged.with(i, {
               ...entry, toolName:intent.name, toolMeta:intent.tool_meta, intentSeq:intent.intent_seq, subcall:intent.subcall,
               historicalSurface:entry.isError ? undefined : intent.historical_surface,
+              review:intent.review,
             });
             if (--remaining === 0) break;
           }

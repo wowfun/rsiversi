@@ -3,7 +3,7 @@ import { observeJobOutput } from "./job-output.ts";
 import { icon } from "../../primitives/icon.ts";
 import { collectPresentedFiles } from "./presented-files.ts";
 import { workspacePathText, workspaceRelative } from "../files/file-path.ts";
-import { activityIcon, inspectButton, toolActivity } from "./tool-activity.ts";
+import { activityIcon, toolActivity, toolSeat } from "./tool-activity.ts";
 import { recordedCode } from "../../primitives/syntax-highlight.ts";
 import type { CopyText } from "../../primitives/copy-button.ts";
 import { createTerminalBlock, type TerminalBlockHandle } from "../../primitives/terminal-block.ts";
@@ -512,6 +512,7 @@ export function renderToolOutput(
 
 interface DisclosureOptions {
   owner?: SlotAuthorityHandle;
+  annotation?: SlotAuthorityHandle;
   sourceTitle?: string;
   files?: MarkdownFiles;
   imageView?: SlotAuthorityHandle;
@@ -526,7 +527,7 @@ interface DisclosureOptions {
 export function createToolDisclosure(
   doc: Document,
   entry: ConversationEntry,
-  {owner,files,imageView,baseline,onOpenSubagent,getCwd,view,onInspect,sourceTitle,copy}: DisclosureOptions = {},
+  {owner,annotation,files,imageView,baseline,onOpenSubagent,getCwd,view,onInspect,sourceTitle,copy}: DisclosureOptions = {},
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
@@ -655,15 +656,21 @@ export function createToolDisclosure(
     badge.className = "rsi-exit-code";
     badge.textContent = status;
     summary.append(badge);
-  } else if (entry.isError && !sourceTitle) {
+  } else if (entry.isError && !sourceTitle && !entry.review?.startsWith("AUTO_REVIEW_")) {
     const fail = doc.createElement("span");
     fail.className = "rsi-process-summary is-error";
     fail.textContent = t("tool.failed");
     summary.append(fail);
   }
-  const inspect = onInspect && !phase && !sourceTitle ? inspectButton(doc,onInspect) : undefined;
-  if (inspect) summary.append(inspect);
   element.append(summary);
+  const seat = sourceTitle ? undefined : toolSeat(doc,entry,summary,annotation,phase ? undefined : onInspect);
+  const inspect = seat?.button;
+  const root = seat ? doc.createElement("div") : element;
+  if (seat) {
+    root.className = "rsi-disclosure-header";
+    summary.className = "rsi-disclosure-row";
+    root.append(element,seat.element);
+  }
   let body: HTMLDivElement | undefined;
   let outlet: SlotOutletController | undefined;
   let terminalHandle: TerminalBlockHandle | undefined;
@@ -684,7 +691,7 @@ export function createToolDisclosure(
 
   function sync() {
     if (inspect) {
-      const parent = element.open ? element : summary;
+      const parent = element.open ? element : seat!.element;
       if (inspect.parentNode !== parent) parent.append(inspect);
     }
     if (element.open && mounted && phase !== "preparing") {
@@ -711,6 +718,9 @@ export function createToolDisclosure(
         } else {
           output.textContent = t("tool.running");
         }
+      } else if (entry.review?.startsWith("AUTO_REVIEW_")) {
+        output.className = "rsi-tool-output";
+        output.textContent = entry.text;
       } else if (owner) outlet = owner.mountOutlet(output, {
         entryKey: name,
         instanceId: entry.id,
@@ -790,5 +800,10 @@ export function createToolDisclosure(
     }
   }
   element.ontoggle = sync;
-  return {element, setMounted(value: boolean) { mounted = value; sync(); }};
+  return {element, root, setMounted(value:boolean) {
+    if (mounted === value) return;
+    mounted = value;
+    seat?.setMounted(value);
+    sync();
+  }};
 }

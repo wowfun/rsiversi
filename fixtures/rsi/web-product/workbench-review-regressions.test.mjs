@@ -4018,6 +4018,7 @@ Object.assign(window.__E2E__, {
     await checkLiveReasoning(page, locale, false);
     await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
+    await checkReviewHeaders(context, serverOrigin, locale);
     await checkTrajectoryInspection(context, serverOrigin, locale);
     await checkTrajectoryLoading(context, serverOrigin, locale);
     await checkTrajectoryRequests(context, serverOrigin, locale);
@@ -20950,7 +20951,7 @@ async function checkToolResults(page, locale) {
       const {store} = window.__E2E__.controller;
       store.setState(s => ({...s,viewMode:'chat', entries:[{...s.entries[10], intentSeq:9,turnId:"inspect-tool"}]}));
     });
-    const inspect = details(10).locator('[data-action="inspect-tool"]');
+    const inspect = page.locator('[data-entry-id=tool-sample-10] .rsi-tool-seat [data-action="inspect-tool"]');
     await revealStep(page);
     await inspect.focus();
     await inspect.press('Enter');
@@ -27168,7 +27169,7 @@ async function checkTouchTranscript(context, origin, locale) {
     await notices.first().tap();
     const summary = call.locator('summary');
     await touchTargets(summary, 1);
-    await touchTargets(summary.locator('.rsi-tool-inspect'), 1);
+    await touchTargets(page.locator('[data-entry-id=bash] .rsi-tool-seat .rsi-tool-inspect'), 1);
     const processRows=await page.locator('[data-action=toggle-step-fold], button.rsi-history-notice, [data-entry-id=bash] .rsi-tool-result > summary')
       .evaluateAll(rows=>rows.map(el=>el.getBoundingClientRect().toJSON()));
     assert.equal(processRows.length,4);
@@ -27196,6 +27197,97 @@ async function checkTouchTranscript(context, origin, locale) {
     assert(await notices.first().locator('.rsi-process-source').evaluate(el =>
       el.clientHeight <= 2 * parseFloat(getComputedStyle(el).lineHeight)),
       "a large font must leave room for whole words in the source label");
+  } finally { await page.close(); }
+}
+
+async function checkReviewHeaders(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    page.setDefaultTimeout(6000);
+    await page.setViewportSize({width:1200,height:900});
+    await openWorkbench(page, origin);
+    const reviews = ["exempt","user_allowed","AUTO_REVIEW_DENIED","AUTO_REVIEW_STOPPED",
+      "AUTO_REVIEW_USER_REJECTED","AUTO_REVIEW_FAILED","AUTO_REVIEW_STORAGE_EXHAUSTED"];
+    await page.evaluate(reviews => {
+      const env = window.__E2E__;
+      const call = (seq, toolName, fields) => ({
+        id:"sample"+seq,role:"tool",turnId:"t",factSeq:seq+1,effectId:"e"+seq,text:"",toolName,...fields,
+      });
+      env.controller.store.setState(s=>({...s,viewMode:"chat",entries:[
+        {id:"human",role:"user",turnId:"t",factSeq:1,text:"Review the proposed edits."},
+        ...reviews.map((review,i)=>call(i+1, i < 2 ? "read" : "write", {
+          review,isError:i>=2,toolMeta:{path:"example"+i+".txt"},text:i>=2 ? "<blocked>" : "Contents",
+        })),
+        call(8,"run_code",{review:"allowed",toolMeta:{description:"Inspect usage"},toolResult:{value:{result:42}}}),
+        call(9,"read",{subcall:{parent_effect_id:"e8",ordinal:1},toolResult:{value:{path:"nested.txt"}}}),
+        {id:"answer",role:"assistant",turnId:"t",factSeq:11,text:"Finished the review."},
+      ]}));
+    },reviews);
+    await page.locator("[data-entry-id=answer]").waitFor();
+    await revealStep(page);
+    const direct = page.locator("[data-entry-id=sample3] .rsi-disclosure-header");
+    const program = page.locator(".rsi-tool-fold").filter({has:page.locator("[data-action=toggle-subcalls]")});
+    await direct.waitFor();
+    await program.waitFor();
+    assert.deepEqual(await page.locator(".rsi-review-badge").evaluateAll(all=>all.map(el=>el.dataset.review)),[...reviews,"allowed"]);
+    assert(await page.locator(".rsi-review-badge").evaluateAll(all=>all.every(el=>el.title && el.ariaLabel===el.title)));
+    const shot = async name => {
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"shields-"+name+"-"+locale+".png")});
+    };
+    assert(await direct.locator("bdi").evaluate(el=>el.scrollWidth <= el.clientWidth));
+    await shot("wide");
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      window.annotations = [];
+      window.retireAnnotations = env.slots.forGeneration("note@1","note").register({
+        slot:"tool.call.annotation",id:"example",order:1,
+        render(host,ctx) {
+          const {turnId,effectId,name} = ctx.props;
+          const b = document.createElement("button");
+          b.dataset.annotation = effectId;
+          b.textContent = "＋";
+          b.onclick = () => window.annotations.push([turnId,effectId,name]);
+          host.append(b);
+        },
+      });
+    });
+    const blank = async frame => {
+      const box = await frame.boundingBox();
+      await page.mouse.click(box.x+box.width-5,box.y+12);
+    };
+    for (const row of [direct,program]) {
+      const seat = row.locator(":scope > .rsi-tool-seat");
+      assert.equal(await seat.evaluate(el=>getComputedStyle(el).gap),"8px");
+      const action = seat.locator("[data-annotation]");
+      await action.click();
+      await action.press("Enter");
+      assert(await action.evaluate(el=>el===document.activeElement));
+    }
+    assert.deepEqual(await page.evaluate(()=>window.annotations),
+      [["t","e3","write"],["t","e3","write"],["t","e8","run_code"],["t","e8","run_code"]]);
+    assert.equal(await direct.locator("details[open]").count(),0);
+    await blank(direct);
+    assert.equal(await direct.locator(".rsi-tool-output").textContent(),"<blocked>");
+    await direct.locator(".rsi-tool-output").click();
+    assert.equal(await direct.locator("details[open]").count(),1);
+    await blank(direct);
+    assert.equal(await direct.locator("details[open]").count(),0);
+    const toggle = program.locator("[data-action=toggle-subcalls]");
+    const was = await toggle.getAttribute("aria-expanded");
+    await blank(program);
+    assert.notEqual(await toggle.getAttribute("aria-expanded"),was);
+    if (was === "true") await blank(program);
+    await page.locator("[data-entry-id=sample9]").waitFor();
+    assert.equal(await page.locator("[data-annotation=e8]").count(),1);
+    assert.equal(await page.locator("[data-review=allowed]").count(),1);
+    await page.locator("[data-annotation=e8]").focus();
+    await page.evaluate(()=>window.retireAnnotations());
+    assert.equal(await page.locator("[data-annotation]").count(),0);
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+    await page.setViewportSize({width:390,height:844});
+    await shot("compact");
+    assert(await page.locator(".rsi-disclosure-header,.rsi-tool-fold").evaluateAll(rows=>
+      rows.every(row=>row.scrollWidth<=row.clientWidth+1)));
   } finally { await page.close(); }
 }
 

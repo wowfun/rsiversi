@@ -1102,32 +1102,37 @@ impl SessionStore for MemoryStore {
                 || matches!(rsi_agent_store_protocol::store_fact_turn_role(fact.body()),
                     Some((rsi_agent_store_protocol::StoreFactTurnRole::Acceptance,id)) if Some(id) != turn))
             .count() as u64;
+        let mut preceding_review = None;
+        let reviews = session
+            .controls
+            .iter()
+            .filter_map(|entry| {
+                let AgentControlRecordBody::DomainStateCommitted { commit } = entry.body() else {
+                    return None;
+                };
+                if !matches!(
+                    commit.source(),
+                    rsi_agent_session_protocol::DomainMutationSource::AutoReview { .. }
+                ) {
+                    return None;
+                }
+                let badge = rsi_agent_session_protocol::auto_review::Head::from_snapshot(
+                    commit.updates()[0].snapshot(),
+                )
+                .ok()?
+                .outcome?
+                .badge;
+                if badge.fact_anchor < first?.seq() {
+                    preceding_review = Some(badge);
+                    None
+                } else {
+                    (badge.fact_anchor < page.before_seq).then_some(badge)
+                }
+            })
+            .collect();
         Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
-            reviews: session
-                .controls
-                .iter()
-                .filter_map(|entry| {
-                    let AgentControlRecordBody::DomainStateCommitted { commit } = entry.body()
-                    else {
-                        return None;
-                    };
-                    if !matches!(
-                        commit.source(),
-                        rsi_agent_session_protocol::DomainMutationSource::AutoReview { .. }
-                    ) {
-                        return None;
-                    }
-                    let badge = rsi_agent_session_protocol::auto_review::Head::from_snapshot(
-                        commit.updates()[0].snapshot(),
-                    )
-                    .ok()?
-                    .outcome?
-                    .badge;
-                    (first.is_some_and(|f| f.seq() <= badge.fact_anchor)
-                        && badge.fact_anchor < page.before_seq)
-                        .then_some(badge)
-                })
-                .collect(),
+            reviews,
+            preceding_review,
             earlier_turns,
             latest_has_open_turn: latest.then(|| session.has_open_turn()),
             pending: if latest {

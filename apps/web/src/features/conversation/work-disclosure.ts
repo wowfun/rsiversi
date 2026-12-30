@@ -3,7 +3,8 @@ import type { ConversationEntry } from "../../models/session-store.ts";
 import type { TurnUsagePart } from "../../models/usage.ts";
 import type { AppendClock } from "../../plugins/message-clock.ts";
 import { icon } from "../../primitives/icon.ts";
-import { activityIcon, inspectButton } from "./tool-activity.ts";
+import type { SlotAuthorityHandle } from "../../kernel/slots.ts";
+import { activityIcon, toolSeat } from "./tool-activity.ts";
 import { renderTurnTrigger, type NoticeReader } from "./recorded-notice.ts";
 import { completedDuration, stepLabel, stepSummary, turnOutcome, type FoldedChatItem } from "./process-folding.ts";
 
@@ -58,8 +59,17 @@ export function workDisclosures(
   appendClock: AppendClock,
   reader: NoticeReader | undefined,
   inspect?: (entry: ConversationEntry) => void,
+  annotation?:SlotAuthorityHandle,
 ) {
-  return function render(item: Disclosure, existing?: HTMLElement, joined = false): HTMLElement {
+  const seats = new WeakMap<HTMLElement, {entry:ConversationEntry; seat:NonNullable<ReturnType<typeof toolSeat>>}>();
+  function release(el:HTMLElement) {
+    const record = seats.get(el);
+    if (!record) return;
+    record.seat.setMounted(false);
+    record.seat.element.remove();
+    seats.delete(el);
+  }
+  function render(item: Disclosure, existing?: HTMLElement, joined = false): HTMLElement {
     if (item.kind === "turn-trigger") {
       const card = renderTurnTrigger(doc, item.entry, appendClock, reader, existing);
       let previous = card.querySelector<HTMLElement>(":scope > .rsi-turn-fold, :scope > .rsi-turn-outcome");
@@ -138,14 +148,22 @@ export function workDisclosures(
         labelEl.after(sep,detail);
       }
       if (description && detail && detail.textContent !== description) detail.textContent = description;
-      if (entry.isError && !btn.querySelector("[data-tool-failure]")) {
+      if (entry.isError && !entry.review?.startsWith("AUTO_REVIEW_") && !btn.querySelector("[data-tool-failure]")) {
         const failure = doc.createElement("span");
         failure.dataset.toolFailure = "";
         failure.textContent = t("tool.failed");
         (detail ?? labelEl).after(failure);
       }
-      if (inspect && !entry.toolPhase && entry.factSeq && !el.querySelector(".rsi-tool-inspect")) {
-        el.append(inspectButton(doc, () => inspect(entry)));
+      if (seats.get(el)?.entry !== entry) {
+        release(el);
+        const seat = toolSeat(doc,entry,btn,annotation,
+          inspect && !entry.toolPhase && entry.factSeq ? () => inspect(entry) : undefined);
+        if (seat) {
+          btn.classList.add("rsi-disclosure-row");
+          el.append(seat.element);
+          seat.setMounted(true);
+          seats.set(el,{entry,seat});
+        }
       }
     }
     if (limit) {
@@ -179,5 +197,6 @@ export function workDisclosures(
       preview?.remove();
     }
     return el;
-  };
+  }
+  return Object.assign(render,{release});
 }

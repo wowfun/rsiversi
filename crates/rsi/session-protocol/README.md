@@ -930,7 +930,10 @@ read grant. Its lease covers access through the last delivered page. Revoking
 the lease cancels the operation, including reads suspended on a remote host.
 
 The owner projects [branch cuts](../../rsi-agent/session-protocol/README.md#branch-cuts)
-and pages review badges by source Fact. A failed Turn carries a safe reason.
+and pages review badges by source Fact. It matches the last review before
+a direct Tool intent by model effect, including across the page boundary.
+The decision travels with the intent or settled row. A nested Tool keeps its
+own Program attribution. A failed Turn carries a safe reason.
 Authentication, credential and private provider diagnostics are redacted on
 the Host before projection. The mode catalog reports Auto only while the
 review service is available. A response fallback settles the whole named

@@ -211,6 +211,7 @@ async fn check_store(fixture: &Fixture, id: &SessionId, n: usize) -> Vec<String>
     assert!(checkpoint <= MAX_CHECKPOINT);
     assert!(bytes as usize <= n * 512);
     let mut badges = Vec::new();
+    let mut intent = None;
     let mut cursor = 0;
     loop {
         let page = store
@@ -222,12 +223,35 @@ async fn check_store(fixture: &Fixture, id: &SessionId, n: usize) -> Vec<String>
             )
             .await
             .unwrap();
+        if intent.is_none() {
+            intent = page
+                .facts
+                .iter()
+                .find(|fact| matches!(fact.body(), SessionFactBody::ToolIntent { .. }))
+                .map(|f| f.seq());
+        }
         badges.extend(page.reviews.into_iter().rev().map(|r| r.fact_anchor));
         if !page.has_more {
             break;
         }
         cursor = page.first_scanned_seq.unwrap();
     }
+    // Cut directly after a Tool intent. No response fits in this one-Fact window.
+    let edge = store
+        .read_conversation_facts_before(
+            id,
+            intent.unwrap() + 1,
+            1,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    let edge = rsi_session_protocol::project_conversation_window(edge, true);
+    assert!(edge.reviews.is_empty());
+    assert_eq!(
+        edge.unmatched_tool_intents[0].review,
+        Some(Decision::Allowed)
+    );
     assert_eq!(badges.len(), n);
     assert!(badges.windows(2).all(|p| p[0] > p[1]));
     println!(

@@ -1603,6 +1603,7 @@ impl SessionStore for SqliteStore {
         if self.is_blank(session_id)? {
             let before_seq = before_cursor(exclusive_before_seq, 0)?;
             return Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                preceding_review: None,
                 reviews: Vec::new(),
                 earlier_turns: 0,
                 latest_has_open_turn: (exclusive_before_seq == 0).then_some(false),
@@ -1668,6 +1669,7 @@ impl SessionStore for SqliteStore {
                 badges.partition_point(|b| b.fact_anchor < first_scanned_seq.unwrap_or(before_seq));
             let through = badges.partition_point(|b| b.fact_anchor < before_seq);
             Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                preceding_review: badges[..from].last().cloned(),
                 reviews: badges[from..through].to_vec(),
                 earlier_turns,
                 latest_has_open_turn: (exclusive_before_seq == 0).then(|| {

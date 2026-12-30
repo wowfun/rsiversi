@@ -387,6 +387,10 @@ window starts after acceptance or every scanned Fact is filtered out.
 A window requested with an explicit backward cursor omits current inbox
 and activity state. Neither read loads queued content.
 
+Each review appears in the window containing its source model Fact. The
+immediately preceding review is separate so an intent at the page edge
+can identify its decision without fetching an older page.
+
 Conversation windows report the number of earlier local Turns, excluding
 a Turn split by the page edge. A prefix of imported exchanges contributes
 one entry per exchange. Standalone compaction commands own no Turn.

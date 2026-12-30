@@ -562,3 +562,46 @@ test("a retired queue editor appends unsent text only to the originating Session
   assert.equal(controller.store.getSnapshot().draft.text,"edited B");
 });
 
+
+test("review shields follow response effects through live intents, rejections, restart and historical cuts",async t => {
+  const badge = {source:"m",decision:"allowed",fact_anchor:1};
+  const rejection = {type:"auto_review",code:"AUTO_REVIEW_STOPPED",reason:"Another proposed call was denied."};
+  const {controller,stream} = setup((op,{target,input}) => {
+    if (op !== "conversation-history" || target === "side") return;
+    return {target,body:{is_root:true,durable_seq:7,durable_control_seq:2,...(input.before ?
+      {entries:[],reviews:[badge],unmatched_tool_intents:[{turn_id:"t",intent_seq:2,effect_id:"one",
+        review:"allowed",name:"write"}]} : {entries:[
+        {role:"tool",turn_id:"t",effect_id:"one",fact_seq:3,text:""},
+        {role:"tool",turn_id:"t",effect_id:"two",intent_seq:4,fact_seq:5,text:"",review:"allowed"},
+        {role:"tool",turn_id:"t",effect_id:"three",fact_seq:7,review_failure:rejection.code,is_error:true,text:rejection.reason},
+      ],next_before_seq:3})}};
+  });
+  t.after(()=>controller.dispose());
+  const view = controller.openSessionView(undefined,"side");
+  await flush();
+  const send = body => stream("side","surface-observe").onItem({source:"history",target:"side",body});
+  const fact = (seq,type,fields) => send({kind:"fact",fact:{seq,type,turn_id:"t",...fields}});
+  fact(2,"turn_accepted",{text:"edit"});
+  send({kind:"control",durable_control_seq:14,fact_cursor:2,record:{type:"domain_state_committed",
+    commit:{source:{type:"auto_review"},updates:[{snapshot:{state:{outcome:{badge}}}}]}}});
+  const origin = {kind:"model",effect_id:"m"};
+  fact(3,"tool_intent",{effect_id:"one",name:"write",origin});
+  assert.equal(view.store.getSnapshot().liveEntries[0].review,"allowed");
+  fact(4,"tool_result",{effect_id:"one",name:"write"});
+  fact(5,"tool_intent",{effect_id:"two",name:"write",origin:{kind:"model",effect_id:"different"}});
+  fact(6,"tool_result",{effect_id:"two",name:"write"});
+  fact(7,"tool_rejected",{effect_id:"three",name:"bash",origin,rejection});
+  const entries = view.store.getSnapshot().entries;
+  assert.equal(entries.at(-3).review,"allowed");
+  assert.equal(entries.at(-2).review,undefined);
+  assert.equal(entries.at(-1).review,rejection.code);
+  assert.equal(entries.at(-1).isError,true);
+  assert.equal(entries.at(-1).text,rejection.reason);
+
+  const history = controller.openSessionView(undefined,"old");
+  await flush();
+  assert.equal(history.store.getSnapshot().entries.at(-1).review,rejection.code);
+  assert.equal(history.store.getSnapshot().entries.at(1).review,"allowed");
+  await history.loadEarlierHistory();
+  for (const index of [0,1]) assert.equal(history.store.getSnapshot().entries.at(index).review,"allowed");
+});

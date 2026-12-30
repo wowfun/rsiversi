@@ -161,6 +161,10 @@ const ICONS = {
     viewBox: "0 0 24 24",
     nodes: [shieldOutline, ["path", "m8.5 11.5 2.3 2.3 4.7-5.1"]],
   },
+  "shield-off": {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M3 3l18 18M8 3.5 12 2l8 3v6c0 1.8-.4 3.4-1.2 4.8M4 5v6c0 5.5 3.6 9 8 11 1.8-.8 3.3-1.8 4.6-3.1"]],
+  },
   "shield-alert": {
     viewBox: "0 0 24 24",
     nodes: [shieldOutline, ["path", "M12 7v5m0 3v.1"]],
