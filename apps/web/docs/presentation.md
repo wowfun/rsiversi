@@ -401,10 +401,9 @@ the controls wrap. Icon buttons keep a localized name and tooltip. File
 controls and preview mode buttons keep 44 pixel touch targets. The
 document and terminal viewports extend to the edges of the inspector
 on the same background as the conversation. File browsing and the
-terminal grid keep their own content inset. Plain text keeps line targets
-without a numbered gutter or file type bar. Its File actions menu offers
-Find in file, Copy preview text and a line wrap toggle. Code and Markdown
-source offer Copy preview text beside Find. Copy uses the current decoded
+terminal grid keep their own content inset. Plain text, including .txt,
+.log and extensionless files, uses the numbered code viewer with Wrap
+lines, Copy and Find in file. Markdown source offers Copy beside Find. Copy uses the current decoded
 preview, including text outside the viewport, with its original line
 endings and no line numbers. Show success or failure for the requested
 copy. Leave keyboard Copy and native text selection alone. HTML source
@@ -487,20 +486,26 @@ A command-specific result can appear above the composer after acceptance.
 Dismissing it returns focus to the input. Starting another submission,
 leaving native Chat or switching Session clears it. It adds no history row.
 
+Circular corner radii are 3, 6, 9, 12, 14 and 20px. Only engines with
+superellipse support scale them by 1/0.72. Inherited radii share the
+parent shape. The inspector owns its non-inheriting width (420px initial).
+Disable viewport overscroll while retaining horizontal panning under zoom.
+
 In Chat, adjacent Markdown source lines use one line break. Blank lines
 separate paragraphs. A raw HTML tag at the start of a line introduces
 literal source on that line, without activating embedded Markdown links.
 The default reply has a 24px line height. After the first block, prose
-paragraphs and top-level lists have a 16px top margin. Tight list items
-contain their inline text, links and formatting directly. Loose lists
-retain their paragraph blocks. Literal source preserves its own line breaks.
+paragraphs and top-level lists have a 12px top margin. Tight list items
+use inline text with 4px between items. Loose lists retain paragraphs and
+12px spacing. Nested ordered lists use letters then Roman numerals.
+Links and file mentions keep the surrounding ink with a dim underline.
+Inline code has padding on each line and quotes use a rounded bar. Literal source preserves its own line breaks.
 Starting or extending a reply leaves earlier paragraphs styled.
 
 In assistant replies, top-level Markdown headings start one level below
 the conversation title. The first three source levels use the content
-font size plus 7, 5 and 4px respectively. Deeper headings keep the full
-content size and use a heavier weight. Major sections have 32px above
-them, minor sections 16px. A heading at the edge of a reply adds no
+font size plus 6, 3 and 2px respectively. Deeper headings keep the full
+content size. Headings and strong emphasis use weight 500. A heading at the edge of a reply adds no
 outer margin.
 
 Touch layouts give message actions a 44px target and reduce adjacent
@@ -2656,8 +2661,9 @@ discovery for a file already known to be missing.
 A file chooser menu stays attached to its button group in the DOM and
 opens in the top layer within the viewport, including in narrow and
 floating file panes. It fits the application labels when space permits,
-keeps the focused choice visible across resizes, ignores scrolling in
-other panes, supports arrow keys, Home and End, and returns focus on Escape.
+keeps the focused choice visible across resizes, and dismisses on scroll
+only if the anchor moves. It supports arrow keys, Home and End, and
+returns focus on Escape.
 Keep an application submenu inside the popover that opened it so a
 pointer selection reaches the command before the parent can dismiss. Updating
 the same target keeps its open menu and keyboard focus. Leaving that target

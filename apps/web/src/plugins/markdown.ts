@@ -418,6 +418,8 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
     if (token.ordered && token.start !== 1) el.setAttribute("start", String(token.start));
     else if (reuse && token.ordered) el.removeAttribute("start");
     const prior = reuse && old?.type === "list" ? old : undefined;
+    if (token.loose && !prior?.loose) el.setAttribute("data-loose", "");
+    else if (!token.loose && prior?.loose) el.removeAttribute("data-loose");
     if (reuse && token.loose && !prior?.loose) loosenList(el, token.items);
     content(el, token.items, view, prior?.items);
   } else if ("tokens" in token && token.tokens) {

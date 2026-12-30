@@ -15,7 +15,6 @@ function viewerKind(extension: string) {
     case "md": case "mdx": case "markdown": return "markdown";
     case "htm": case "html": return "html";
     case "png": case "jpg": case "jpeg": case "gif": case "webp": case "bmp": case "ico": case "svg": return "image";
-    case "": case "txt": case "log": return "text";
     default: return "code";
   }
 }

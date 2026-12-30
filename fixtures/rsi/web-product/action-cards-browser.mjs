@@ -111,7 +111,9 @@ export async function checkActionCards(context, origin, locale, compact) {
     const label = locale === 'en' ? 'Page location' : '页面位置';
     const picker = first.getByRole('combobox', {name:label});
     assert(await first.getByText(label).isVisible(), 'the page location stays visible outside the options');
-    assert.equal((await button(first,'create-page').boundingBox()).y, (await button(first,'dismiss-card').boundingBox()).y);
+    const [createY, dismissY] = await first.evaluate(card =>
+      ["create-page", "dismiss-card"].map(name => card.querySelector('[data-action="'+name+'"]').getBoundingClientRect().y));
+    assert.equal(createY, dismissY);
     await first.scrollIntoViewIfNeeded();
     await shot('placement');
     const original = await picker.elementHandle();

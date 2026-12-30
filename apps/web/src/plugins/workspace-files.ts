@@ -44,9 +44,7 @@ function parentDirOf(relPath: string): string {
 type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean};
 
 interface InlinePreviewRenderer {
-  readonly sourceText?: string;
   readonly findSource?: () => void;
-  readonly textActions?: ContextAction[];
   render(payload: Record<string, unknown>): Blob | undefined;
   sourcePosition(): SourcePosition | undefined;
   reset(): void;
@@ -465,16 +463,7 @@ export function mountWorkspaceFiles(
       path: selected.path,
       kind: "file",
     };
-    const items = buildActionsForEntry(entry);
-    const actions = inlineView?.renderer.textActions;
-    if (actions) items.unshift(...actions, {
-      id:"copy-source", icon:"copy", label:t("files.copyText"),
-      onSelect() {
-        const text = inlineView?.renderer.sourceText;
-        if (text !== undefined) return transfer(copyText(text), t("message.copied"), t("message.copyFailed"));
-      },
-    });
-    contextMenu.open(previewActionsBtn, items);
+    contextMenu.open(previewActionsBtn, buildActionsForEntry(entry));
   }, listeners);
 
   toggle.addEventListener("click", () => {

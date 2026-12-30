@@ -162,7 +162,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
   menu.className = "rsi-open-in-menu";
   menu.popover = "manual";
   menu.setAttribute("role", "menu");
-  let anchor: {toggle: HTMLButtonElement; path: string} | undefined;
+  let anchor: {toggle: HTMLButtonElement; path: string; bounds: DOMRect} | undefined;
   let disposed = false;
 
   function refresh(container: Element) {
@@ -180,13 +180,21 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
   }
 
   function scrolled(event: Event) {
-    if ((event.target as Node).contains(anchor!.toggle)) closeMenu();
+    if (!anchor || !(event.target as Node).contains(anchor.toggle)) return;
+    // Focus can enqueue a scroll before the menu opens.
+    const {top, right} = anchor.toggle.getBoundingClientRect();
+    if (top !== anchor.bounds.top || right !== anchor.bounds.right) closeMenu();
   }
 
   function positionMenu() {
+    anchor!.bounds = anchor!.toggle.getBoundingClientRect();
+    place();
+  }
+
+  function place() {
     const active = doc.activeElement;
     if (active && menu.contains(active)) active.scrollIntoView({block:"nearest", inline:"nearest"});
-    const {top,right,bottom} = anchor!.toggle.getBoundingClientRect();
+    const {top,right,bottom} = anchor!.bounds;
     const above = top > doc.defaultView!.innerHeight - bottom;
     menu.style.setProperty("--menu-x", `calc(${right}px - 100%)`);
     menu.style.setProperty("--menu-y", above ? `calc(${top - 4}px - 100%)` : `${bottom + 4}px`);
@@ -309,8 +317,8 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       const path = target();
       if (!path || busy || !toggle.parentNode || anchor?.toggle === toggle) return;
       closeMenu();
-      anchor = {toggle, path};
-      positionMenu();
+      anchor = {toggle, path, bounds:toggle.getBoundingClientRect()};
+      place();
       menu.setAttribute("aria-label", toggle.title);
       root.append(menu);
       renderMenuItems(path, fileApps, last);

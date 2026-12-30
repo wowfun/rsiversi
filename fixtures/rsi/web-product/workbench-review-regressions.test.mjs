@@ -311,7 +311,11 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
         el.className = "rsi-inline-preview";
         el.style.minWidth = "0";
         area.append(el);
-        return createLocalPreviewRenderer(el);
+        return createLocalPreviewRenderer(el, i === 0 ? {} : {sourceCopy() {
+          const copy = document.createElement("button");
+          copy.textContent = "Copy";
+          return copy;
+        }});
       });
       document.body.append(area);
       window.showTestDocument = (pane,name,text,line) => panes[pane].render({name,mime:"text/plain",bytes:new TextEncoder().encode(text),line,locale,renderPatch});
@@ -350,6 +354,14 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       [...CSS.highlights.get("rsi-tok-cmt")].some(range=>range.startContainer.parentElement.dataset.line==="10001"),
       [...CSS.highlights.get("rsi-tok-kw")].some(range=>range.startContainer.parentElement.closest("#source-1")),
     ]),[true,true,true]);
+    for (const name of ["plain.txt","output.log","README"]) {
+      await page.evaluate(name=>window.showTestDocument(1,name,"lines\nsecond"),name);
+      await right.locator('.code-line[data-line="2"]').waitFor();
+      assert(await right.locator('.code-line').first().evaluate(line=>getComputedStyle(line,"::before").content !== "none"));
+      assert.equal(await right.locator(".preview-bar button").count(),3);
+      await right.getByRole("button",{name:"Copy",exact:true}).waitFor();
+    }
+    await page.evaluate(()=>window.showTestDocument(1,"plain.ts","const two = 2;"));
     const trigger = left.getByRole("button",{name:locale === "en" ? "Find in file" : "在文件中查找"});
     assert(await trigger.isVisible(), "code Find has a visible action");
     const containment = () => left.evaluate(pane=>
@@ -1534,8 +1546,7 @@ async function checkPreviewRace(browser, origin, locale) {
     await search.press("Escape");
     assert(await viewport.evaluate(focused));
     const action = page.locator('[data-file-action-trigger="preview"]:visible');
-    await action.tap();
-    await page.locator('[data-menu-action="find-source"]').tap();
+    await frame.locator('.preview-bar [aria-expanded]').tap();
     assert(await search.evaluate(focused));
     await search.fill("Draft");
     for (const width of [390,320]) {
@@ -1552,8 +1563,7 @@ async function checkPreviewRace(browser, origin, locale) {
     }
     await search.press("Escape");
     for (const active of [true,false]) {
-      await action.tap();
-      await page.locator('[data-menu-action="wrap-source"]').tap();
+      await frame.locator('.preview-bar [aria-pressed]').tap();
       assert.equal(await frame.locator("pre").evaluate(el => el.classList.contains("is-wrapped")),active);
     }
     const header = page.locator('.rsi-file-preview > header:visible');
@@ -1623,8 +1633,7 @@ async function checkPreviewRace(browser, origin, locale) {
       const {dock} = window.__E2E__.app;
       dock.setFloatRect(dock.store.getSnapshot().floating[0].tab,{x:245,y:520,width:340,height:260});
     });
-    await action.tap();
-    await page.locator('[data-menu-action="find-source"]').tap();
+    await frame.locator('.preview-bar [aria-expanded]').tap();
     await search.fill("Draft");
     assert(await sourceMatchVisible(frame.locator("pre"),1), "A change notice must leave room for the match");
     await frame.locator(".source-find button").last().tap();
@@ -1730,13 +1739,15 @@ async function checkPreviewRace(browser, origin, locale) {
     await action.tap();
     await refresh("while menu open");
     await untilRevision("while menu open");
-    await page.locator('[data-menu-action="find-source"]').tap();
-    assert(await search.isVisible(),"a menu action addresses the current revision");
+    await page.keyboard.press("Escape");
+    await frame.locator('.preview-bar [aria-expanded]').tap();
+    assert(await search.isVisible(),"Find addresses the current revision");
     await search.press("Escape");
     await action.tap();
     await refresh("copy the new revision");
     await untilRevision("copy the new revision");
-    await page.locator('[data-menu-action="copy-source"]').tap();
+    await page.keyboard.press("Escape");
+    await frame.locator('.rsi-copy-source').tap();
     assert.equal(await page.evaluate(()=>window.__E2E__.copied),"Read this line.\n".repeat(250)+"copy the new revision");
     await toggle.press("Enter");
     const browsing = page.locator('.rsi-file-preview .rsi-file-navigator:visible');
@@ -20886,6 +20897,7 @@ async function checkToolResults(page, locale) {
     await page.evaluate(() => { window.__E2E__.holdApp = false; window.__E2E__.finishApp(false); });
     await cards.getByRole('status').getByText(zh ? /请先查看主机桌面/ : /Check the Host desktop/).waitFor();
     await choose.nth(1).press('ArrowDown');
+    await choose.nth(1).evaluate(el => el.closest(".rsi-scroll-body").dispatchEvent(new Event("scroll")));
     await menu.getByRole('menuitem',{name:zh ? '在文件管理器中显示' : 'Reveal in file manager'}).press('Enter');
     assert.match(await local.first().getAttribute('aria-label'), /VS Code/);
     assert.equal(await cards.getByRole('status').count(),0);
@@ -22903,12 +22915,14 @@ async function checkStreamingMarkdown(page) {
     }
     const tight = '- Stable [docs](https://example.invalid/)\n- two';
     const list = show(tight);
+    if (list.querySelector('ul').hasAttribute('data-loose')) throw Error("A tight list acquired loose spacing");
     const stable = list.querySelector('li').firstChild;
     const docs = list.querySelector('a');
     docs.focus();
     selection.setBaseAndExtent(stable, 6, stable, 0);
     const loose = tight + '\n\n- three';
     show(loose);
+    if (list.querySelector('ul').getAttribute('data-loose') !== '') throw Error("Missing loose list marker");
     renderSafeMarkdown(fresh, loose);
     if (list.innerHTML !== fresh.innerHTML) mismatch ??= loose;
     renderSafeMarkdown(list, loose + '\n\n[Note][1]\n\n[1]: https://example.invalid/', undefined, undefined, 'settle');
@@ -25709,6 +25723,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await left.waitFor({state:'hidden'});
     assert(await toggle.evaluate(el => el === document.activeElement));
     await page.setViewportSize({width:1100,height:844});
+    await page.waitForFunction(() => !window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     await left.waitFor();
     await toggle.click();
     await waitForNavigation(page);

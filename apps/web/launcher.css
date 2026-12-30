@@ -1,5 +1,12 @@
 :root {
   color-scheme: light dark;
+  --rsi-corner-radius-scale: 1;
+  --rsi-radius-sm: calc(6px * var(--rsi-corner-radius-scale));
+  --rsi-radius-lg: calc(12px * var(--rsi-corner-radius-scale));
+}
+@supports (corner-shape: superellipse(1.5)) {
+  :root { --rsi-corner-radius-scale: 1.3889; }
+  #launcher-shell * { corner-shape: superellipse(1.5); }
 }
 
 body[data-rsi-launcher] {
@@ -66,7 +73,7 @@ body[data-rsi-launcher] #root:empty {
 
 #launcher-shell [role="alert"] {
   padding: 12px 14px;
-  border-radius: 8px;
+  border-radius: var(--rsi-radius-sm);
   border: 1px solid currentColor;
   color: light-dark(#a51e26, #ff8080);
   margin-bottom: 16px;
@@ -117,7 +124,7 @@ body[data-rsi-launcher] #root:empty {
   box-sizing: border-box;
   min-height: 44px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--rsi-radius-sm);
   border: 1px solid var(--control-border);
   background: var(--surface);
   color: inherit;
@@ -158,7 +165,7 @@ body[data-rsi-launcher] #root:empty {
 #launcher-shell button {
   min-height: 44px;
   padding: 9px 16px;
-  border-radius: 8px;
+  border-radius: var(--rsi-radius-sm);
   border: 1px solid var(--control-border);
   background: var(--surface);
   color: inherit;
@@ -228,7 +235,7 @@ body[data-rsi-launcher] #root:empty {
   color: light-dark(#0f1115, #f9fafb);
   background: var(--surface);
   border: 1px solid light-dark(#dcdde1, #4e5054);
-  border-radius: 16px;
+  border-radius: var(--rsi-radius-lg);
   box-shadow: var(--rsi-elevation-soft);
 }
 #launcher-shell[data-connecting] #status { font-size: 13px; }

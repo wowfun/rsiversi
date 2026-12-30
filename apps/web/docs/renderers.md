@@ -873,7 +873,7 @@ and enforce the complete client composition contract:
     `focusSearch()` moves focus into file search. Both lapse on removal.
   - Each file has `sidebar.right.tab.document.actions` for general
     actions. Once the preview opens, `sidebar.right.tab.document.action`
-    selects by viewer kind (`text`, `code`, `markdown`, `html`, `image`,
+    selects by viewer kind (`code` for plain text and source, `markdown`, `html`, `image`,
     `pdf` or `office`). DOCX, XLSX and PPTX also have
     `sidebar.right.tab.document.office.native.action`. A failed read or
     viewer startup offers `sidebar.right.tab.document.unpreviewable`

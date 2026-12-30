@@ -69,7 +69,7 @@ export function createSourceSearch(text) {
   };
 }
 
-export function mountSource(stage, text, lang, strings, createHighlights, {bar, wrapped = false, line, restore, copyButton} = {}) {
+export function mountSource(stage, text, lang, strings, createHighlights, {bar, wrapped = false, line, restore, copyButton}) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
@@ -219,22 +219,20 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   if (restore?.focused && doc.activeElement === doc.body) stage.focus({preventScroll:true});
 
   let form;
-  const trigger = bar && doc.createElement("button");
-  if (trigger) {
-    trigger.type = "button";
-    trigger.textContent = strings.search;
-    trigger.title = strings.find;
-    trigger.setAttribute("aria-label",strings.find);
-    trigger.setAttribute("aria-expanded","false");
-    trigger.onclick = () => form ? close() : openFind();
-    bar.append(trigger);
-    if (copyButton) bar.append(copyButton);
-  }
+  const trigger = doc.createElement("button");
+  trigger.type = "button";
+  trigger.textContent = strings.search;
+  trigger.title = strings.find;
+  trigger.setAttribute("aria-label",strings.find);
+  trigger.setAttribute("aria-expanded","false");
+  trigger.onclick = () => form ? close() : openFind();
+  bar.append(trigger);
+  if (copyButton) bar.append(copyButton);
   function close() {
     clear();
     form.remove();
     form = undefined;
-    trigger?.setAttribute("aria-expanded","false");
+    trigger.setAttribute("aria-expanded","false");
     stage.focus({preventScroll:true,focusVisible:true});
   }
   function openFind() {
@@ -347,7 +345,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     previous.disabled = next.disabled = true;
     action(results,"×",strings.close,close);
     stage.before(form);
-    trigger?.setAttribute("aria-expanded","true");
+    trigger.setAttribute("aria-expanded","true");
     input.focus();
   }
   // The workbench routes Find after applying saved shortcuts. Standalone readers own their keys.
@@ -360,7 +358,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   }
   scope?.addEventListener("keydown",onKey);
   return {
-    pre, text, openFind,
+    pre, openFind,
     scrollToLine: number => showLine(targetLine(number)),
     toggleWrap() {
       const wrapped = pre.classList.toggle("is-wrapped");
@@ -370,7 +368,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     dispose() {
       stage.removeAttribute("tabindex");
       scope?.removeEventListener("keydown",onKey);
-      trigger?.remove();
+      trigger.remove();
       copyButton?.remove();
       observer.disconnect();
       observer.takeRecords(); // Firefox keeps already queued intersections after disconnect.

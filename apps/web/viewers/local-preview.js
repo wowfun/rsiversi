@@ -47,7 +47,6 @@ const labels = {
       rendered: "Rendered",
       frontmatter: "Frontmatter",
       wrap: "Wrap lines",
-      unwrap: "Turn off wrapping",
     }),
   },
   "zh-CN": {
@@ -90,7 +89,6 @@ const labels = {
       rendered: "渲染视图",
       frontmatter: "前置元数据",
       wrap: "自动换行",
-      unwrap: "关闭自动换行",
     }),
   },
 };
@@ -340,19 +338,16 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       const wrapped = restore?.wrapped ?? false;
       const lang = langFromName(name);
       const shell = node("div", "preview-shell");
-      const stage = node("div", lang === "text" ? "preview-stage is-plain-text" : "preview-stage");
-      const bar = lang === "text" ? null : node("div", "preview-bar");
-      if (bar) {
-        const wrapBtn = makeButton(strings.wrap, () => {
-          wrapBtn.setAttribute("aria-pressed", String(sourceView.toggleWrap()));
-        }, wrapped);
-        bar.append(node("span", "meta-pill", lang.toUpperCase()), node("span", "spacer"), wrapBtn);
-        shell.append(bar);
-      }
-      shell.append(stage);
+      const stage = node("div", "preview-stage");
+      const bar = node("div", "preview-bar");
+      const wrapBtn = makeButton(strings.wrap, () => {
+        wrapBtn.setAttribute("aria-pressed", String(sourceView.toggleWrap()));
+      }, wrapped);
+      bar.append(node("span", "meta-pill", lang.toUpperCase()), node("span", "spacer"), wrapBtn);
+      shell.append(bar, stage);
       hostElement.replaceChildren(shell);
       sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{
-        bar,line,wrapped,restore,copyButton:bar && options.sourceCopy?.(text),
+        bar,line,wrapped,restore,copyButton:options.sourceCopy?.(text),
       });
       onRevealLine = sourceView.scrollToLine;
     }
@@ -1237,17 +1232,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
   if (__RSI_PREVIEW_FRAME__) return { render, reset, revealLine };
   return {
     render,
-    get sourceText() { return sourceView?.text; },
     get findSource() { return sourceView?.openFind; },
-    get textActions() {
-      if (!sourceView?.pre.parentElement.classList.contains("is-plain-text")) return;
-      const strings = labels[hostElement.lang];
-      return [
-        {id:"find-source", icon:"search", label:strings.find, onSelect() { sourceView?.openFind(); }},
-        {id:"wrap-source", label:sourceView.pre.classList.contains("is-wrapped") ? strings.unwrap : strings.wrap,
-          onSelect() { sourceView?.toggleWrap(); }},
-      ];
-    },
     sourcePosition() {
       if (!sourceView) return;
       const {pre} = sourceView;

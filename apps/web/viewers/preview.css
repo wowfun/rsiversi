@@ -65,7 +65,7 @@
     position: absolute; width: 1px; height: 1px; overflow: hidden;
     clip-path: inset(50%); white-space: nowrap; user-select: none;
   }
-  &:has(> .preview-shell > .preview-stage:not(.is-plain-text)) { container: source-find / size; }
+  &:has(> .preview-shell > .preview-stage) { container: source-find / size; }
   @container source-find (height < 13rem) {
     & .preview-bar:has(+ .source-find) { display: none; }
   }
