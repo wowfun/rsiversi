@@ -79,7 +79,8 @@ uninstaller and package behavior suites against isolated prefixes and homes.
 `--edition` applies only to `core` (default `core`; `--edition full` passes
 `--features full` only to `rsi-cli`, keeping `rsi-uninstall` feature-free) and
 records `edition` and target-compiled `capabilities` in `core`'s `package.json`.
-Both editions ship `program`. Assembly compares the embedded capability list with
+Both editions ship the [core capabilities](../../crates/rsi/packages/README.md).
+Assembly compares the embedded capability list with
 the expected target before producing a [package](../../crates/rsi/packages/README.md).
 `--install-deps` applies only to `web` and installs `apps/web` build dependencies
 inside the isolated build environment with `npm ci --prefix apps/web --ignore-scripts --prefer-offline --no-audit --no-fund --loglevel=http`

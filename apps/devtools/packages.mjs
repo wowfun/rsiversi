@@ -147,12 +147,12 @@ export function parseManifest(bytes) {
   return value;
 }
 const requiredManifestFields = ['format','name','version','target','dependencies','files','exports','requires'];
+const coreCapabilities = ['auto-review', 'program', 'session-search'];
 export function coreCapabilitiesFor(edition, manifestTarget = target) {
-  if (edition === 'core') return ['program'];
+  if (edition === 'core') return coreCapabilities.slice();
   if (edition === 'full') {
-    return manifestTarget.startsWith('linux-')
-      ? ['browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'ssh']
-      : ['extension-agent', 'lsp', 'program'];
+    const extra = manifestTarget.startsWith('linux-') ? ['browser', 'deploy-check', 'ssh'] : [];
+    return [...coreCapabilities, 'extension-agent', 'lsp', ...extra].sort();
   }
   throw new Error(`Invalid core edition: ${edition}`);
 }
@@ -176,7 +176,7 @@ export function validateManifest(manifest) {
       let previous = null;
       for (const capability of manifest.capabilities) {
         if (!identifier(capability) || (previous !== null && previous >= capability)) fail();
-        if (manifest.edition === 'core' && capability !== 'program') fail();
+        if (manifest.edition === 'core' && !coreCapabilities.includes(capability)) fail();
         previous = capability;
       }
       if (manifest.edition === 'full' && manifest.capabilities.length === 0) fail();

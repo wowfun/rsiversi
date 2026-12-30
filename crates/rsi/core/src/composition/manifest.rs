@@ -8,7 +8,7 @@
 /// Fixed product build edition (`core` default slim vs `full` feature).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BuildEdition {
-    /// Slim default build (`serve`, `tui`, `acp`, `mcp`, `web`, `schedule`, `goal`, `plugin-host`, `program`).
+    /// Slim default build (`serve`, `tui`, `acp`, `mcp`, `web`, `schedule`, `goal`, `plugin-host`, `program`, `auto-review`, `session-search`).
     Core,
     /// Full build linking all built-in enhancements (`lsp`, `extension-agent`, Linux `browser`/`deploy-check`/`ssh`).
     Full,

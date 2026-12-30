@@ -21,14 +21,14 @@ test('independent native package and pinned signing preserve exact executable by
     await mkdir(repository);
     const manifest = await assemble('core', join(repository,'core'), source, source);
     assert.equal(manifest.edition, 'core');
-    assert.deepEqual(manifest.capabilities, ['program']);
+    assert.deepEqual(manifest.capabilities, ['auto-review', 'program', 'session-search']);
     const fullManifest = await assemble('core', join(root,'core-full'), source, source, {edition:'full'});
     assert.equal(fullManifest.edition, 'full');
     assert.deepEqual(
       fullManifest.capabilities,
       process.platform === 'linux'
-        ? ['browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'ssh']
-        : ['extension-agent', 'lsp', 'program'],
+        ? ['auto-review', 'browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'session-search', 'ssh']
+        : ['auto-review', 'extension-agent', 'lsp', 'program', 'session-search'],
     );
     const uninstaller = process.platform === 'win32' ? 'rsi-uninstall.exe' : 'rsi-uninstall';
     const launcher = process.platform === 'win32' ? 'uninstall.ps1' : 'uninstall.sh';
@@ -176,8 +176,8 @@ test('core assembly verifies embedded binary artifact metadata and rejects misla
     const arch = new Map([['x64', 'x86_64'], ['arm64', 'aarch64']]).get(process.arch);
     const target = `${plat}-${arch}`;
     const fullCaps = process.platform === 'linux'
-      ? ['browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'ssh']
-      : ['extension-agent', 'lsp', 'program'];
+      ? ['auto-review', 'browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'session-search', 'ssh']
+      : ['auto-review', 'extension-agent', 'lsp', 'program', 'session-search'];
 
     const elfHeader = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
     const uninstaller = join(root, 'uninstaller');
@@ -189,7 +189,7 @@ test('core assembly verifies embedded binary artifact metadata and rejects misla
     await assert.rejects(assemble('core', join(root, 'out-unmarked'), unmarked, uninstaller), /missing embedded/);
 
     // Core-marked binary packaged as Full is refused.
-    const coreMeta = JSON.stringify({format: 1, target, edition: 'core', capabilities: ['program']});
+    const coreMeta = JSON.stringify({format: 1, target, edition: 'core', capabilities: ['auto-review', 'program', 'session-search']});
     const coreBin = join(root, 'core-elf');
     await writeFile(coreBin, Buffer.concat([elfHeader, Buffer.from(`RSI_CORE_ARTIFACT_METADATA_V1\0${coreMeta}\0`)]));
     await assert.rejects(
@@ -198,7 +198,7 @@ test('core assembly verifies embedded binary artifact metadata and rejects misla
     );
 
     const packagedCore = await assemble('core', join(root, 'out-core-auto'), coreBin, uninstaller);
-    assert.deepEqual(packagedCore.capabilities, ['program']);
+    assert.deepEqual(packagedCore.capabilities, ['auto-review', 'program', 'session-search']);
 
     // Full-marked binary derives edition & capabilities automatically without needing an explicit option.
     const fullMeta = JSON.stringify({format: 1, target, edition: 'full', capabilities: fullCaps});

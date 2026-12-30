@@ -92,8 +92,10 @@ exact dependencies, named exports and required interface descriptors. A `core`
 package manifest may additionally declare bounded signed-covered edition
 metadata (`edition`: `"core"` or `"full"`, and sorted unique `capabilities`
 identifiers); non-`core` packages must omit those fields, and `capabilities`
-requires `edition`. The default edition can declare `program` for foreground
-TypeScript execution. Only the `full` edition can declare additional capabilities.
+requires `edition`. The default edition can declare `auto-review`, `program` and `session-search`.
+The first and last are compiled capabilities even when disabled in
+[Host settings](../core/README.md#live-agent-settings). Only the `full` edition
+can declare additional capabilities.
 An absent or empty default capability list grants no capabilities during the
 [upgrade comparison](../installation/README.md). Paths are
 portable relative components; links, device names, case-fold collisions and

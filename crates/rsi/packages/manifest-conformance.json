@@ -735,7 +735,7 @@
     }
   },
   {
-    "name": "default edition with foreground program capability",
+    "name": "default edition with foreground program and live settings",
     "valid": true,
     "manifest": {
       "format": 2,
@@ -743,7 +743,7 @@
       "version": "1",
       "target": "linux-x86_64",
       "edition": "core",
-      "capabilities": ["program"],
+      "capabilities": ["auto-review", "program", "session-search"],
       "dependencies": [],
       "requires": [],
       "files": [
@@ -771,7 +771,7 @@
       "version": "1",
       "target": "linux-x86_64",
       "edition": "full",
-      "capabilities": ["browser", "deploy-check", "extension-agent", "lsp", "program", "ssh"],
+      "capabilities": ["auto-review", "browser", "deploy-check", "extension-agent", "lsp", "program", "session-search", "ssh"],
       "dependencies": [],
       "requires": [],
       "files": [

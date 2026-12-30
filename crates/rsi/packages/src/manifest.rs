@@ -258,10 +258,13 @@ impl Manifest {
                     "core capabilities must be strictly sorted and unique",
                 ));
             }
-            if edition == CoreEdition::Core && capability != "program" {
-                return Err(invalid(
-                    "core edition can declare only the program capability",
-                ));
+            if edition == CoreEdition::Core
+                && !matches!(
+                    capability.as_str(),
+                    "auto-review" | "program" | "session-search"
+                )
+            {
+                return Err(invalid("unsupported capability for core edition"));
             }
             previous = Some(capability.as_str());
         }
