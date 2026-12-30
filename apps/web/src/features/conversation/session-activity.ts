@@ -47,9 +47,7 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
     beside.className = "rsi-btn-ghost rsi-open-subagent";
     beside.append(icon(doc, "chevron-right"));
     beside.onclick = () => {
-      if (beside.parentNode !== actions) return;
-      inspect(item);
-      dismissOverlay();
+      if (beside.parentNode === actions) inspect(item);
     };
   }
   element.append(open, status, actions, disclosure);

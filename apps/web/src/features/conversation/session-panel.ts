@@ -99,7 +99,7 @@ export interface SessionPanelOptions {
 }
 
 export function createSessionPanel(options: SessionPanelOptions): SessionPanelController {
-  const { doc, onSelectFoldMode, onEndInsetChange, onVisibilityChange } = options;
+  const { doc, onSelectFoldMode, onEndInsetChange, onVisibilityChange, onInspectSubagent } = options;
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
 
   let pinned: boolean | undefined;
@@ -163,6 +163,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   let sandboxMode: SandboxMode = "";
 
+  const inspectSubagent = onInspectSubagent && ((agent: Subagent) => {
+    onInspectSubagent(agent);
+    dismissOverlay();
+  });
   let sharedTasks: ReturnType<typeof createSharedTasks> | undefined;
   let teamSession: string | undefined;
   let board: TeamSummary | undefined;
@@ -173,7 +177,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       sharedTasks?.clear();
       return;
     }
-    sharedTasks ??= createSharedTasks(doc, options.readTeamTasks, foldGroups, options.onInspectSubagent);
+    sharedTasks ??= createSharedTasks(doc, options.readTeamTasks, foldGroups, inspectSubagent);
     sharedTasks.update(teamSession, board, lastData.details?.subagents);
     ordered.append(sharedTasks.element, t("team.shared"));
   }
@@ -734,7 +738,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const agents = lastData.details?.subagents;
     if (sessionId && agents?.byParent.has(sessionId)) {
       if (!activity) {
-        activity = createSessionActivity(doc, slots, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, foldGroups, options.onInspectSubagent);
+        activity = createSessionActivity(doc, slots, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, foldGroups, inspectSubagent);
         ordered.append(activity.element, t("sessionPanel.subagents"));
       }
       activity.update(sessionId, agents);

@@ -4557,6 +4557,8 @@ way to that body while it is visible. Opening the overlay by keyboard
 moves focus to the panel so Tab reaches its controls first. Escape from
 the panel closes the overlay and returns focus to the toggle. Moving
 focus into the transcript dismisses an overlay that could cover it.
+Opening side chat from Subagents or a task owner also dismisses the
+overlay. A docked panel stays open while there is room.
 On touch screens provide at least 44 by 44 pixels for every panel button,
 including actions supplied by extensions. Keep the Environment heading visible
 above the workspace and folder in a touch overlay. The two lines share

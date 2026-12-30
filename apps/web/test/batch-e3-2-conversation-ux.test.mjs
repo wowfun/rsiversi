@@ -1349,8 +1349,10 @@ test("collapsed groups release the ten-row budget and owner links follow the ros
   setLocale("en");
   const {doc} = createFakeDoc();
   let reads = 0;
+  const inspected = [];
   const panel = createSessionPanel({doc, slots:new SlotRegistry(), storage:null, onSelectSubagent() {}, onSelectFoldMode() {},
-    onInspectSubagent() {}, readTeamTasks: async () => { reads++; return ["Review the notes"]; }});
+    onInspectSubagent: agent => inspected.push(agent.taskName),
+    readTeamTasks: async () => { reads++; return ["Review the notes"]; }});
   doc.body.append(panel.panel);
   panel.resize(1600,700);
   const refresh = name => panel.update({sessionId:"parent", viewMode:"chat", foldMode:"standard", activeSessionRunning:false,
@@ -1373,8 +1375,17 @@ test("collapsed groups release the ten-row budget and owner links follow the ros
   assert.equal(doc.activeElement,owner);
   assert.equal(owner.textContent,"Author");
   assert.equal(reads,1);
+  owner.click();
+  assert.deepEqual(inspected,["Author"]);
+  assert.equal(panel.panel.hidden,false);
   group.click();
   assert.equal(section.querySelectorAll("li").length,4);
+  panel.resize(390,700);
+  panel.toggleButton.click();
+  section.querySelector("li").querySelector("button").click();
+  section.querySelector(".rsi-team-owner-link").click();
+  assert.deepEqual(inspected,["Author","Author"]);
+  assert.equal(panel.panel.hidden,true, "opening the owner dismisses an overlay");
   panel.dispose();
 });
 
