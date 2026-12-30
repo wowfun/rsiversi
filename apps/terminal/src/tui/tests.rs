@@ -992,6 +992,13 @@ async fn extension_inspection_tracks_replacements_without_reopening_a_closed_det
     client.projections = Some(first);
     client.action(Action::Extensions);
     assert_eq!(client.state.menu.as_ref().unwrap().items.len(), 2);
+    client.state.menu.as_mut().unwrap().selected = 1;
+    client.refresh_extensions();
+    assert_eq!(client.state.menu.as_ref().unwrap().selected, 1);
+    let menu = client.state.menu.as_mut().unwrap();
+    menu.items.swap(0, 1);
+    client.refresh_extensions();
+    assert_eq!(client.state.menu.as_ref().unwrap().selected, 0);
     client.action(Action::Extension("fixture.good".into()));
     assert!(
         client

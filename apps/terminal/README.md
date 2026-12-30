@@ -354,7 +354,8 @@ evicted. Completed-output IDs are validated before retention.
 The TUI extension-state action inspects the latest complete projection snapshot,
 with bounded per-producer detail and separate failure text. Fresh drafts subscribe
 without creating a message. A snapshot replaces the previous value and is released
-on attachment replacement. Line-mode text suppresses unsolicited projection
+on attachment replacement. Refresh keeps the highlighted producer when
+the new snapshot still contains it. Line-mode text suppresses unsolicited projection
 payloads; JSONL emits typed replacement events. Projection failure does not stop
 core history observation.
 

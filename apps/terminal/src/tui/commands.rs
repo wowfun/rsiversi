@@ -17,44 +17,42 @@ impl Client {
     }
     pub(super) fn extension_menu(&mut self) {
         self.extension_view = Some(ExtensionView::Menu);
-        self.state.menu = Some(Menu {
-            title: self.projections.as_ref().map_or_else(
-                || "Extension state · waiting for baseline".into(),
-                |snapshot| {
-                    format!(
-                        "Extension state · {:?}{}",
-                        snapshot.snapshot().cursor(),
-                        if self.projection_notice.is_empty() {
-                            ""
-                        } else {
-                            " · unavailable, last snapshot"
-                        }
-                    )
-                },
-            ),
+        let previous = self
+            .state
+            .menu
+            .as_ref()
+            .and_then(|m| m.items.get(m.selected));
+        let mut menu = Menu {
+            title: String::new(),
             selected: 0,
-            items: self.projections.as_ref().map_or_else(Vec::new, |snapshot| {
-                snapshot
-                    .snapshot()
-                    .entries()
-                    .iter()
-                    .map(|entry| {
-                        (
-                            format!(
-                                "{}{}",
-                                entry.producer(),
-                                if entry.failure().is_some() {
-                                    " · producer failed"
-                                } else {
-                                    ""
-                                }
-                            ),
-                            Action::Extension(entry.producer().to_string()),
-                        )
-                    })
-                    .collect()
-            }),
-        });
+            items: Vec::new(),
+        };
+        if let Some(snapshot) = &self.projections {
+            let snapshot = snapshot.snapshot();
+            menu.title = format!("Extension state · {:?}", snapshot.cursor());
+            if !self.projection_notice.is_empty() {
+                menu.title.push_str(" · unavailable, last snapshot");
+            }
+            menu.items.reserve(snapshot.entries().len());
+            for entry in snapshot.entries() {
+                let producer = entry.producer().as_str();
+                if let Some((_, Action::Extension(id))) = previous
+                    && id == producer
+                {
+                    menu.selected = menu.items.len();
+                }
+                let label = if entry.failure().is_some() {
+                    format!("{producer} · producer failed")
+                } else {
+                    producer.to_owned()
+                };
+                menu.items
+                    .push((label, Action::Extension(producer.to_owned())));
+            }
+        } else {
+            menu.title = "Extension state · waiting for baseline".into();
+        }
+        self.state.menu = Some(menu);
     }
     pub(super) fn extension_detail(&mut self, producer: &str) {
         self.extension_view = Some(ExtensionView::Detail(producer.into()));
