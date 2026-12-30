@@ -10,7 +10,8 @@ use crate::{
 use async_trait::async_trait;
 use rsi_host::{Host, HostBuilder};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation, UpdateMode,
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+    UpdateMode,
 };
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
@@ -137,16 +138,18 @@ impl PluginFactory for ConnectionFactory {
             }),
         )?;
         exports.map_err(|error| self.diagnosed(error))?;
-        plan.provide_local::<rsi_api_protocol::ApiClientContract>(api)?;
-        plan.provide_local::<rsi_acp_protocol::service::ExternalConversationsContract>(external)?;
-        plan.provide_local::<rsi_session_protocol::SessionContract>(session)?;
-        plan.provide_local::<rsi_session_files::SessionFilesContract>(files)?;
-        plan.provide_local::<rsi_settings_protocol::SettingsAccessContract>(settings)?;
-        plan.provide_local::<rsi_workspace_protocol::WorkspaceRegistryContract>(workspace)?;
-        plan.provide_local::<rsi_ai_protocol::LanguageModelsContract>(models)?;
-        plan.provide_local::<rsi_spill::SpillReaderContract>(output)?;
-        plan.provide_local::<rsi_media_protocol::MediaContract>(media)?;
-        plan.provide_local::<rsi_client::ConnectionLifetimeContract>(Arc::new(lifetime))
+        plan.provide_locals([
+            LocalService::new::<rsi_api_protocol::ApiClientContract>(api),
+            LocalService::new::<rsi_acp_protocol::service::ExternalConversationsContract>(external),
+            LocalService::new::<rsi_session_protocol::SessionContract>(session),
+            LocalService::new::<rsi_session_files::SessionFilesContract>(files),
+            LocalService::new::<rsi_settings_protocol::SettingsAccessContract>(settings),
+            LocalService::new::<rsi_workspace_protocol::WorkspaceRegistryContract>(workspace),
+            LocalService::new::<rsi_ai_protocol::LanguageModelsContract>(models),
+            LocalService::new::<rsi_spill::SpillReaderContract>(output),
+            LocalService::new::<rsi_media_protocol::MediaContract>(media),
+            LocalService::new::<rsi_client::ConnectionLifetimeContract>(Arc::new(lifetime)),
+        ])
     }
 }
 

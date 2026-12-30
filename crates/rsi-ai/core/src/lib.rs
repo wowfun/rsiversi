@@ -22,7 +22,8 @@ use rsi_ai_provider::{
 use rsi_credentials_protocol::{CredentialsResolve, CredentialsResolveContract};
 use rsi_media_protocol::MediaReadContract;
 use rsi_meta::{
-    ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, Context, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -573,9 +574,11 @@ impl PluginFactory for LanguageRouterFactory {
         let models: Arc<dyn rsi_ai_protocol::LanguageModels> = router.clone();
         let calls: Arc<dyn LanguageCall> = router.clone();
         let registrar: Arc<dyn LanguageRegistrar> = router;
-        plan.provide_local::<LanguageCallContract>(calls)?;
-        plan.provide_local::<LanguageRegistrarContract>(registrar)?;
-        plan.provide_local::<rsi_ai_protocol::LanguageModelsContract>(models)
+        plan.provide_locals([
+            LocalService::new::<LanguageCallContract>(calls),
+            LocalService::new::<LanguageRegistrarContract>(registrar),
+            LocalService::new::<rsi_ai_protocol::LanguageModelsContract>(models),
+        ])
     }
 }
 

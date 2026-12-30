@@ -6,7 +6,7 @@ use rsi_api_protocol::{
     DeviceAuthentication, DeviceId, DeviceRecord, OperationCall, OperationSpec, RegisteredDevice,
 };
 use rsi_credentials_protocol::SecretValue;
-use rsi_meta::{ActivationPlan, ConfigValue, PluginFactory, PreparedActivation};
+use rsi_meta::{ActivationPlan, ConfigValue, LocalService, PluginFactory, PreparedActivation};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::watch;
 #[cfg(target_os = "linux")]
@@ -134,19 +134,21 @@ impl PluginFactory for ServiceFactory {
             launches: Mutex::new(tokio_util::task::TaskTracker::new()),
             launch_device: Arc::default(),
         });
-        plan.provide_local::<rsi_api_protocol::ApiDispatchContract>(service.clone())?;
-        plan.provide_local::<rsi_api_protocol::DeviceAdministrationContract>(service.clone())?;
-        plan.provide_local::<rsi_api_protocol::DeviceAuthenticationContract>(service.clone())?;
-        plan.provide_local::<rsi_api_protocol::ConnectionDescriptionContract>(description)?;
-        plan.provide_local::<crate::application_services::LocalBrowserAdministrationContract>(
-            service.clone(),
-        )?;
-        plan.provide_local::<rsi_api_http::BrowserOwnerContract>(Arc::new(BrowserOwner {
-            devices: service.clone(),
-            launcher: service.clone(),
-            id: tokio::sync::OnceCell::new(),
-        }))?;
-        plan.provide_local::<ServingServiceContract>(service.clone())?;
+        plan.provide_locals([
+            LocalService::new::<rsi_api_protocol::ApiDispatchContract>(service.clone()),
+            LocalService::new::<rsi_api_protocol::DeviceAdministrationContract>(service.clone()),
+            LocalService::new::<rsi_api_protocol::DeviceAuthenticationContract>(service.clone()),
+            LocalService::new::<rsi_api_protocol::ConnectionDescriptionContract>(description),
+            LocalService::new::<crate::application_services::LocalBrowserAdministrationContract>(
+                service.clone(),
+            ),
+            LocalService::new::<rsi_api_http::BrowserOwnerContract>(Arc::new(BrowserOwner {
+                devices: service.clone(),
+                launcher: service.clone(),
+                id: tokio::sync::OnceCell::new(),
+            })),
+            LocalService::new::<ServingServiceContract>(service.clone()),
+        ])?;
         if let Some(pairing) = running
             .host
             .lookup_local::<rsi_api_device_api::BrowserPairingContract>()

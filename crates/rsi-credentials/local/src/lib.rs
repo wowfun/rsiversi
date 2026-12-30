@@ -11,7 +11,9 @@ use rsi_credentials_protocol::{
     CredentialsResolve, CredentialsResolveContract, CredentialsStatus, CredentialsStatusContract,
     ResolvedCredential, Result, SecretValue, validate_environment_name,
 };
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -418,9 +420,11 @@ impl PluginFactory for CredentialsLocalFactory {
         let resolve: Arc<dyn CredentialsResolve> = service.clone();
         let admin: Arc<dyn CredentialsAdmin> = service.clone();
         let status: Arc<dyn CredentialsStatus> = service;
-        plan.provide_local::<CredentialsResolveContract>(resolve)?;
-        plan.provide_local::<CredentialsAdminContract>(admin)?;
-        plan.provide_local::<CredentialsStatusContract>(status)
+        plan.provide_locals([
+            LocalService::new::<CredentialsResolveContract>(resolve),
+            LocalService::new::<CredentialsAdminContract>(admin),
+            LocalService::new::<CredentialsStatusContract>(status),
+        ])
     }
 }
 

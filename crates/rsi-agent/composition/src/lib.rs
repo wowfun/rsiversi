@@ -31,8 +31,8 @@ use rsi_agent_context::{ModelContextBuilder, ModelContextBuilderContract};
 use rsi_agent_presets::{AgentPresetCatalog, AgentPresetId, PresetError};
 use rsi_counters::Mutex;
 use rsi_meta::{
-    ActivationPlan, ConfigValue, Context, FiberState, MetaError, PluginFactory, PreparedActivation,
-    ResolvedFactory, UpdateMode,
+    ActivationPlan, ConfigValue, Context, FiberState, LocalService, MetaError, PluginFactory,
+    PreparedActivation, ResolvedFactory, UpdateMode,
 };
 use rsi_meta_profile::{ProfileError, ProfileGenerationPlan, ProfileResolver};
 use rsi_meta_scope::{ScopeHandle, ScopeRoot};
@@ -1330,11 +1330,13 @@ impl PluginFactory for AgentRegistrarFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        plan.provide_local::<ToolRegistrarContract>(Arc::clone(&self.registrar))?;
-        plan.provide_local::<AgentGenerationInputsContract>(self.inputs.clone())?;
-        plan.provide_local::<AgentPromptScopeContract>(self.prompt_scope.clone())?;
-        plan.provide_local::<DomainRegistrarContract>(Arc::clone(&self.domains))?;
-        plan.provide_local::<ContributionRegistrarContract>(Arc::clone(&self.contributions))
+        plan.provide_locals([
+            LocalService::new::<ToolRegistrarContract>(Arc::clone(&self.registrar)),
+            LocalService::new::<AgentGenerationInputsContract>(self.inputs.clone()),
+            LocalService::new::<AgentPromptScopeContract>(self.prompt_scope.clone()),
+            LocalService::new::<DomainRegistrarContract>(Arc::clone(&self.domains)),
+            LocalService::new::<ContributionRegistrarContract>(Arc::clone(&self.contributions)),
+        ])
     }
 }
 

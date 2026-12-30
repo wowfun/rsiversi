@@ -7,7 +7,9 @@ use rsi_agent_turn_protocol::{
 };
 use rsi_ai_protocol::{ImageCallContract, LanguageCallContract};
 use rsi_media_protocol::MediaContract;
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use rsi_session_protocol::{
     AgentSettingsContract, SessionApprovalControlContract, SessionContract, SessionIngressContract,
     SessionReadContract, SessionTurnIngressContract,
@@ -120,13 +122,15 @@ impl PluginFactory for SessionFactory {
                 Box::pin(async move { cleanup.stop().await.map_err(|error| error.to_string()) })
             }),
         )?;
-        plan.provide_local::<SessionContract>(service.clone())?;
-        plan.provide_local::<SessionIngressContract>(service.clone())?;
-        plan.provide_local::<SessionTurnIngressContract>(service.clone())?;
-        plan.provide_local::<SessionReadContract>(service.clone())?;
-        plan.provide_local::<rsi_agent_turn_protocol::WorkspaceEnvironmentContract>(
-            service.clone(),
-        )?;
-        plan.provide_local::<rsi_session_protocol::SessionDraftControlContract>(service)
+        plan.provide_locals([
+            LocalService::new::<SessionContract>(service.clone()),
+            LocalService::new::<SessionIngressContract>(service.clone()),
+            LocalService::new::<SessionTurnIngressContract>(service.clone()),
+            LocalService::new::<SessionReadContract>(service.clone()),
+            LocalService::new::<rsi_agent_turn_protocol::WorkspaceEnvironmentContract>(
+                service.clone(),
+            ),
+            LocalService::new::<rsi_session_protocol::SessionDraftControlContract>(service),
+        ])
     }
 }

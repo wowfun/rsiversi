@@ -45,7 +45,9 @@ use rsi_agent_turn_protocol::{
 };
 use rsi_agent_turn_protocol::{SettlementHealth, SettlementSessionError};
 use rsi_counters::Mutex;
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1222,16 +1224,20 @@ impl PluginFactory for KernelFactory {
         .map_err(|error| MetaError::Activation(error.to_string()))?;
         lock_state(&kernel.inner).finalizers.runtime = Some(plan.context().runtime_identity());
         let kernel = Arc::new(kernel);
-        plan.provide_local::<TurnServiceContract>(kernel.clone())?;
-        plan.provide_local::<TurnExecutionContract>(kernel.clone())?;
-        plan.provide_local::<TurnFinalizationContract>(kernel.clone())?;
-        plan.provide_local::<rsi_agent_turn_protocol::SessionCommandsContract>(kernel.clone())?;
-        plan.provide_local::<rsi_agent_turn_protocol::SessionProjectionsContract>(kernel.clone())?;
-        plan.provide_local::<rsi_agent_turn_protocol::SessionContinuationsContract>(
-            kernel.clone(),
-        )?;
-        plan.provide_local::<rsi_agent_turn_protocol::TurnJobsContract>(kernel.clone())?;
-        plan.provide_local::<rsi_agent_turn_protocol::SessionResourcesContract>(kernel.clone())?;
+        plan.provide_locals([
+            LocalService::new::<TurnServiceContract>(kernel.clone()),
+            LocalService::new::<TurnExecutionContract>(kernel.clone()),
+            LocalService::new::<TurnFinalizationContract>(kernel.clone()),
+            LocalService::new::<rsi_agent_turn_protocol::SessionCommandsContract>(kernel.clone()),
+            LocalService::new::<rsi_agent_turn_protocol::SessionProjectionsContract>(
+                kernel.clone(),
+            ),
+            LocalService::new::<rsi_agent_turn_protocol::SessionContinuationsContract>(
+                kernel.clone(),
+            ),
+            LocalService::new::<rsi_agent_turn_protocol::TurnJobsContract>(kernel.clone()),
+            LocalService::new::<rsi_agent_turn_protocol::SessionResourcesContract>(kernel.clone()),
+        ])?;
 
         let worker = kernel.start_workers();
         plan.defer(

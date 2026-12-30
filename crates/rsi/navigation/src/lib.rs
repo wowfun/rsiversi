@@ -11,7 +11,8 @@ use rsi_api_protocol::{
 };
 use rsi_counters::Mutex;
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use rsi_navigation_api::{
     ArchiveAction, MetadataReceipt, NavigationCursor, NavigationEntry, NavigationFilter,
@@ -1282,12 +1283,14 @@ impl PluginFactory for NavigationFactory {
             owner.clone(),
         )
         .map_err(activation)?;
-        plan.provide_local::<NavigationContract>(owner.clone())?;
-        plan.provide_local::<rsi_agent_turn_protocol::SessionArchiveContract>(owner.clone())?;
         let cleanup_owner = Arc::new(PurgeCleanup(Arc::downgrade(&owner)));
-        plan.provide_local::<rsi_workspace_protocol::WorkspaceRegistrationCleanupContract>(
-            cleanup_owner.clone(),
-        )?;
+        plan.provide_locals([
+            LocalService::new::<NavigationContract>(owner.clone()),
+            LocalService::new::<rsi_agent_turn_protocol::SessionArchiveContract>(owner.clone()),
+            LocalService::new::<rsi_workspace_protocol::WorkspaceRegistrationCleanupContract>(
+                cleanup_owner.clone(),
+            ),
+        ])?;
         owner.reconcile_accounts().await.map_err(activation)?;
         plan.provide_local::<rsi_session_protocol::SessionPurgeCleanupContract>(cleanup_owner)?;
         plan.defer(

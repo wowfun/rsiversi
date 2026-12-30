@@ -5,7 +5,9 @@
 #![allow(clippy::missing_errors_doc)]
 
 use async_trait::async_trait;
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use rsi_process::{
     MAXIMUM_ACTIVE_PROCESSES, MAXIMUM_PROCESS_CAPTURE_BYTES, ManagedProcess, Process,
     ProcessContract, ProcessError, ProcessSpec, Result,
@@ -871,12 +873,11 @@ impl PluginFactory for ProcessLocalFactory {
             let _ = (config, default_capture);
             Arc::new(Service {})
         };
-        let process: Arc<dyn Process> = service.clone();
-        plan.provide_local::<ProcessContract>(process)?;
-        let duplex: Arc<dyn rsi_process::DuplexProcess> = service.clone();
-        plan.provide_local::<rsi_process::DuplexProcessContract>(duplex)?;
-        let pty: Arc<dyn rsi_process::PtyProcess> = service.clone();
-        plan.provide_local::<rsi_process::PtyProcessContract>(pty)?;
+        plan.provide_locals([
+            LocalService::new::<ProcessContract>(service.clone()),
+            LocalService::new::<rsi_process::DuplexProcessContract>(service.clone()),
+            LocalService::new::<rsi_process::PtyProcessContract>(service.clone()),
+        ])?;
         plan.defer(
             "shutdown local Process provider",
             Box::new(move || {

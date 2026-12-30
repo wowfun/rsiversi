@@ -379,8 +379,8 @@ flush failure rather than waiting forever when the worker or Store cannot make
 progress.
 It hard-requires the mechanical `rsi.agent.store` and standing
 `rsi.agent.composition` Local contracts and publishes the application and
-executor Turn contracts atomically. The Kernel installs all eight Local supplies
-before spawning its flush and settlement workers. The worker handles abort
+executor Turn contracts atomically. The Kernel installs its eight [Local supplies](../../rsi-meta/docs/subsystems/supplies-and-capabilities.md)
+in one registration before spawning its flush and settlement workers. The worker handles abort
 both tasks on drop, including if the Runtime rejects shutdown registration.
 Orderly shutdown takes ownership of both handles and joins them after the
 drain, even if the caller times out.
