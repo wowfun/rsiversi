@@ -1011,7 +1011,9 @@ fn build_builtin_item(
     diagnosis: &RuntimeConfigDiagnosis,
     node_runtime: &RuntimeState,
     live: &LiveHostStatus,
+    switches: (Option<&dyn rsi_settings_protocol::Settings>, bool),
 ) -> EnhancementItem {
+    let mut runtime = None;
     let missing_runtime_config = spec.requires_node_runtime
         && spec.compiled
         && program_missing_runtime_config(diagnosis, node_runtime, live);
@@ -1061,6 +1063,47 @@ fn build_builtin_item(
             EnhancementEditMode::MultiStep(guidance) => {
                 multi_step_readiness(profile_state, guidance)
             }
+            EnhancementEditMode::LiveSetting { namespace, field } => {
+                let (settings, owner) = switches;
+                let enabled = settings
+                    .and_then(|service| service.scope(namespace).ok())
+                    .and_then(|scope| scope.get().ok())
+                    .and_then(|snapshot| snapshot.value[field].as_bool());
+                let editable = enabled.is_some() && owner;
+                runtime = Some(RuntimeState {
+                    desired_enabled: enabled,
+                    observed_state: match enabled {
+                        Some(true) => ObservedState::Active,
+                        Some(false) => ObservedState::Disabled,
+                        None => ObservedState::Absent,
+                    },
+                    restart_required: false,
+                    session_pinned_note: false,
+                });
+                ConfigurationReadiness {
+                    status: if editable {
+                        ConfigurationStatus::Guided
+                    } else {
+                        ConfigurationStatus::Blocked
+                    },
+                    editable_leaf_mode: EditableLeafMode::LiveSetting,
+                    target: None,
+                    proposed_enabled: None,
+                    blocking_reasons: if !owner {
+                        vec!["auth.owner_only".into()]
+                    } else if enabled.is_none() {
+                        vec!["settings.unavailable".into()]
+                    } else {
+                        vec![]
+                    },
+                    next_action: if editable {
+                        NextAction::OpenSettings
+                    } else {
+                        NextAction::None
+                    },
+                    guidance_steps: vec![],
+                }
+            }
             EnhancementEditMode::AgentPreset => ConfigurationReadiness {
                 status: ConfigurationStatus::Guided,
                 editable_leaf_mode: EditableLeafMode::AgentPreset,
@@ -1084,7 +1127,8 @@ fn build_builtin_item(
         },
         package: None,
         configuration,
-        runtime: live.runtime_for(spec.feature_plugin_ids, session_pinned_note),
+        runtime: runtime
+            .unwrap_or_else(|| live.runtime_for(spec.feature_plugin_ids, session_pinned_note)),
     }
 }
 
@@ -1146,6 +1190,9 @@ impl Manager {
         });
 
         // 2. Official built-in enhancements from `composition::manifest::ENHANCEMENTS`.
+        let settings = self
+            .context
+            .lookup_local::<rsi_settings_protocol::SettingsContract>();
         for spec in ENHANCEMENTS {
             items.push(build_builtin_item(
                 spec,
@@ -1154,6 +1201,7 @@ impl Manager {
                 &diagnosis,
                 &node_runtime,
                 &live,
+                (settings.as_deref(), is_market_owner),
             ));
         }
 

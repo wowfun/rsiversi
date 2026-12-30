@@ -8,7 +8,7 @@
 export const MODELS_API = "rsi-ai-models-api/4";
 export const DEVICE_API = "rsi-api-device-api/6";
 export const API_PROTOCOL = "rsi-api-protocol/6";
-export const CONFIG_API = "rsi-configuration-api/19";
+export const CONFIG_API = "rsi-configuration-api/20";
 export const DIRECTORY_PICKER_API_CONTRACT = "rsi-directory-picker-api/11";
 export const HISTORY_API = "rsi-history-api/8";
 export const NAVIGATION_API = "rsi-navigation-api/25";

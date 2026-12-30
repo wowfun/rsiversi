@@ -461,18 +461,16 @@ async fn child_model_comes_from_producing_request_and_tool_authority_expires() {
         header.settings().default_model(),
         claim.header().settings().default_model()
     );
-    let overridden = kernel
-        .spawn_agent(request(
+    assert!(kernel.subagent_models(&caller).unwrap().is_empty());
+    assert!(matches!(
+        kernel.spawn_agent(request(
             caller.clone(),
             "overridden",
             Some(ModelRef::new("other", "new-model").unwrap()),
             None,
-        ))
-        .await
-        .unwrap();
-    let header = store.header(&overridden.session_id).await.unwrap();
-    assert_eq!(header.settings().default_model().model(), "new-model");
-    assert!(header.settings().default_reasoning_effort().is_none());
+        )).await,
+        Err(TurnError::Invalid(message)) if message.contains("not authorized")
+    ));
     assert!(matches!(
         kernel
             .spawn_agent(request(caller.clone(), "orphan-effort", None, Some(high)))
@@ -754,6 +752,12 @@ async fn named_spawn_resolves_once_and_retries_use_the_durable_seed() {
     edited.task_name = "edited-child".into();
     edited.message_id = MessageId::new("edited-message").unwrap();
     edited.model = Some(rsi_ai_protocol::ModelRef::new("explicit", "override").unwrap());
+    assert!(matches!(
+        kernel.spawn_agent(edited.clone()).await,
+        Err(TurnError::Invalid(message)) if message.contains("not authorized")
+    ));
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
+    edited.model = None;
     let edited_digest = named_receipt_v1(&edited);
     let edited = kernel.spawn_agent(edited).await.unwrap();
     let edited_header = store.header(&edited.session_id).await.unwrap();
@@ -765,7 +769,7 @@ async fn named_spawn_resolves_once_and_retries_use_the_durable_seed() {
         edited_header.delegation_policy().unwrap().persona(),
         Some("edited instructions")
     );
-    assert_eq!(edited_header.settings().default_model().model(), "override");
+    assert_eq!(edited_header.settings().default_model().model(), "chosen");
     assert_eq!(
         header.delegation_policy().unwrap().persona(),
         Some("first instructions")

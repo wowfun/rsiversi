@@ -10,7 +10,9 @@ and scheduling belong to the [Turn service](../turn-protocol/README.md).
   Both Tools require `task_name` and `message`. Optional `role`, `model` and
   `reasoning_effort` select existing delegation settings.
 - `list_subagent_models` reports the producing selection and one ordered
-  page of configured routes. If more exist, pass the last route as `after`.
+  page of configured routes authorized by the [child model policy](../turn-protocol/README.md#child-model-selection).
+  Apply the policy before pagination, including when a whole provider page
+  is excluded. If more exist, pass the last route as `after`.
 - `list_agents` lists the root and descendants of the caller's tree, including itself.
   Address a listed Agent by its exact Session ID. `running` and `limit` report
   [shared child capacity](../kernel/README.md) excluding the root.

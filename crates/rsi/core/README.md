@@ -494,7 +494,7 @@ initial Session create/attach selection failures before that handoff. Status
 through system roots supplied by the product, then the absolute configured
 `roots` in the independent `rsi.agent-presets` Settings namespace, then the
 writable `<config>/agent-presets` root. The same namespace layers an optional
-user `default` over the fixed deployment default `standard`; each configured
+user `default` over the fixed deployment default `ptc`; each configured
 root carries an independent `system` or `user` trust label but remains
 read-only. `default set` persists any syntactically valid id; current discovery,
 health, and composition are checked only when a fresh session resolves that
@@ -512,8 +512,9 @@ of the same Settings read that established the match. Other selections and
 configured roots survive. A concurrent Settings change can reject deletion
 before the directory is removed.
 
-The five public presets are Standard, Chat, PTC, Minimal and Creator.
-Linux full also supplies Preview investigation. Standard is the default. Chat and
+The default Agent Mode (`ptc`) and optional Chat are offered. Legacy
+(`standard`) uses direct tool calls and appears when `legacy_enabled` is true.
+Minimal and Linux full Preview investigation are hidden from pickers. Chat and
 Minimal retain model selection, permissions, time, explicit context input and
 conversation compaction. Neither installs automatic workspace instructions,
 skills, delegation or scheduling.
@@ -524,8 +525,7 @@ skills, delegation or scheduling.
 - Minimal offers the platform shell where available and output continuation.
   Commands can read and change files subject to the active access policy.
 
-The [Coding Tools preference](../client-preferences/README.md) controls
-whether the workbench offers the shipped PTC and Minimal presets.
+The [Chat preference](../client-preferences/README.md) controls the Chat option.
 The catalog still reports them, including their source. Configured and
 user presets retain their own behavior even when they share an ID.
 Hiding a choice cannot alter the tools or policy of a running Session.
@@ -1151,7 +1151,7 @@ encode `text`. Paging offsets always count original bytes.
 
 Both editions link [Agent Program](../../rsi-agent/program/README.md).
 The `ptc` preset uses Standard's workspace authorities and a foreground
-TypeScript coordinator. Creator guides Agent preset and Host profile authoring. No preset
+TypeScript coordinator. No preset
 enables a Node process when the Host is idle.
 
 ## Explicit application composition
@@ -1277,3 +1277,11 @@ supplies the product-owned [default workspace policy](../workspace-default-api/R
 Library compositions provide this directory explicitly; they never infer a
 workspace from process CWD. The generic Workspace registry retains its own
 registration and filesystem admission rules.
+
+## Live Agent settings
+
+`rsi.history.agent_search_enabled` and `rsi.auto-review.enabled` default off.
+`rsi.auto-review.safe_calls` defaults on. Both namespaces and
+`rsi.subagent` are Local owner settings. Defaults are resolved in memory,
+without a required user document. [Child selection](../../rsi-agent/turn-protocol/README.md#child-model-selection)
+and [history](../history/README.md) own their effects.

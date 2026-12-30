@@ -219,3 +219,8 @@ A service can select immutable base domains by preset identity when
 constructing `AgentCompositionFactory`. Selection happens once when sealing
 each generation. These definitions obey the usual domain capacity,
 fork policy and uniqueness rules. A preset cannot replace a service-owned codec.
+
+A missing alias uses the [catalog's effective selection](../presets/README.md)
+before constructing the generation. Preparation shares the effective ID's
+generation row. The pin records a distinct requested Session identity when
+needed for draft, activation and cold resume.

@@ -1,3 +1,3 @@
-name = "Standard"
-description = "Work with code, files and information. Search your project, edit files and run commands with the tools available on this host."
-order = 0
+name = "Legacy Mode"
+description = "Call tools directly to work with files and run commands. Formerly Standard mode."
+order = 2

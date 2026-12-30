@@ -219,7 +219,7 @@ with other reserved names and `//` input are literal Human text in both dispatch
 Editing and submission keys follow the [interaction design](docs/tui-design.md).
 `/new` opens a conversation on the attached session's execution target and
 directory through the [workspace selection contract](../../crates/rsi/session-protocol/README.md).
-It uses the Host default unless a preset is supplied. If that default requires a local
+It uses the saved Host default or Agent Mode (`ptc`) unless a preset is supplied. If that default requires a local
 application, use `/new <native-preset-id>` in the SSH workspace.
 The initial Session inspection binds the observation cursor and active Turn. Subsequent Facts drive the visible Turn and
 command preview. A Turn already open at attachment or overlapping another

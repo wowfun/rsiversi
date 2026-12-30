@@ -13,7 +13,9 @@ Desktop systems. Absence means off. Restoring the default removes this
 field. Desktop applies the current accepted preference, including changes
 made in another window. Only the native window can hide or quit.
 The optional switches `coding_tools` and `action_cards_enabled` default to
-on. The first controls coding views and built-in preset choices. The second
+on. The first controls coding views. Optional `chat_enabled` controls Chat
+mode visibility. Only an absent value can be enabled automatically on first
+Chat use or opening an imported conversation without a preset. The second
 controls Personalized recommendations in Display. Turning it off ignores
 proposals and leaves the original answer intact. The optional
 `custom_plugin_indexes` and `connectors_enabled` switches default to off.

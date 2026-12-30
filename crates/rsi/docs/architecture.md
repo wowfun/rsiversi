@@ -90,3 +90,10 @@ package owner for package usage exclusion. The independent
 [uninstall application](../../../apps/uninstall/README.md) parses maintenance
 requests without linking standard application composition;
 [devtools](../../../apps/devtools/README.md) delivers its versioned tool and launcher.
+
+## Live Agent controls
+
+Both editions install the capabilities for Session search and Auto review.
+The owner enables them through [standard Settings](../core/README.md#live-agent-settings).
+A Profile copy, Host restart and new Session are unnecessary. A running
+Step retains the catalog it was offered. Manual history search is independent.

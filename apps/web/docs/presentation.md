@@ -855,7 +855,7 @@ A pin in More has its own 34px square target. Touch rows, pin and unpin offer at
 44 CSS pixels in each dimension. Neither action overlaps the
 launcher beside it or the rows above and below.
 More in the sidebar, the conversation view bar and the inspector guide opens
-the plugin catalog or prepares a Creator request for that part of the UI in
+the plugin catalog or prepares an Agent Mode request for that part of the UI in
 the workspace's private composer. The request appends to existing draft
 text, keeps attachments and leaves submission to the user.
 The resizable inspector first opens at 45% of the frame width. It keeps its
@@ -954,22 +954,14 @@ Each available description appears below its preset name and is available
 to assistive technologies. Touch targets are at least 44 px high. The up and
 down arrows, Home and End move between available choices and skip broken
 presets. Escape returns focus to the trigger.
-The workspace's private draft holds the choice until creation, including across
-workspace switches. Standard, Chat, PTC, Minimal and Creator use localized
-names and descriptions in the chooser and Settings. Configured and user
-entries keep their supplied text. With Coding Tools off, new choices exclude
-[the built-in coding presets](../../../crates/rsi/core/README.md).
-When an accepted change hides the selected default, a configuration
-editor waits for any pending default write, then switches to the available
-Standard preset against the current revision if Coding Tools remains off.
-An editor or chooser opened during the correction shares that roster and
-uses the accepted default and revision. A failed correction leaves the
-current Host choices available for manual selection.
-Loading the initial preference does not read or edit the roster.
-A missing Standard preset or conflicting edit stays visible. Existing Sessions
-keep their fixed preset. The default choice lets the Host resolve its current
-default at creation. A staged choice can be cleared if catalog access
-changes. A fork inherits its source preset.
+A workspace draft keeps its staged choice across workspace switches. An
+ordinary new Session uses the saved default, including Chat or a custom mode,
+and otherwise starts in Agent Mode. Explicit authoring opens Agent Mode.
+The picker follows the [Host mode classes](../../../crates/rsi/core/README.md).
+Show coding view affects only coding surfaces. A single choice equal to
+the current one needs no hero picker. In a narrow header the current mode
+retains a 28 px button with an accessible name and a tap tooltip.
+A fork inherits its source preset.
 
 For a selected empty Session, the Host owner with configuration access sees
 the effective preset when the Host returns an editable revision. The empty
@@ -984,26 +976,15 @@ After a message is queued, the main composer offers the same picker while
 the [published preset remains selectable](../../../crates/rsi/session-api/README.md).
 Only a Host owner with configuration access can change it. A live revision
 updates the button and retires the previous menu choices. The first
-recorded Fact retires the control. A one-time tip compares Standard and
-Chat when both are available. It steps aside while the menu is open.
-Opening the menu during the tip's catalog read shares that
-request. Later openings read the current catalog. The tip shares the
-composer's space so the queued preview and its edit action stay
-visible. Choosing a preset or closing the tip saves a single dismissal
-on this device. Typing or clicking the tip's text hides it just for
-this conversation until reload. Editing, switching Sessions and
-retiring the control never submit queued text.
+recorded Fact retires the control.
 
-Devices with configuration access can also browse Agent presets in Settings.
-Opening that section reads the current Host roster, selection and revision
-in one request. Source groups keep system, configured and user entries distinct.
-When the shipped Creator preset is available, the custom group offers
-“Let the agent help me create a preset” in a full-width dashed row below
-the user cards. It opens a Creator draft without
-sending a prompt, changing the default or clearing the prior conversation.
-The Linux full edition keeps the dedicated [Deploy Check](../../../crates/rsi/deploy-check/README.md)
-preview preset in its own group after these ordinary choices. The preset
-picker identifies it with the same group heading.
+Devices with configuration access can browse Session modes in Settings.
+The initial roster includes the current selection, revision and Legacy switch.
+Built-in cards each occupy a full row. Advanced settings offers Chat and
+Legacy visibility. A hidden default stays selected until explicitly changed.
+The [Chat preference](../../../crates/rsi/client-preferences/README.md)
+distinguishes a first use from an explicit opt-out. The custom group can
+open an Agent Mode authoring draft without submitting text.
 When cards are replaced or the section closes, the old cards can no longer
 select a preset or open a source or guide. A reader that is already open
 survives a roster refresh.

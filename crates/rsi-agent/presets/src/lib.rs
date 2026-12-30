@@ -51,6 +51,10 @@ pub use catalog::{
 #[cfg(unix)]
 pub use owned_root::{OwnedPresetRoot, open_existing_preset_root, open_or_create_preset_root};
 pub use rsi_agent_session_protocol::AgentPresetId;
+
+fn missing_alias(id: &AgentPresetId) -> Option<AgentPresetId> {
+    (id.as_str() == "creator").then(|| AgentPresetId::new("standard").expect("static preset"))
+}
 pub use source::{AgentPresetProfileCompiler, MAX_PROFILE_HEALTH_REASON_BYTES};
 
 /// Linked factory key for the `SQLite` Agent Store.

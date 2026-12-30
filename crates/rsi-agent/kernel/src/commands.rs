@@ -139,12 +139,15 @@ impl SessionCommands for AgentKernel {
             .composition
             .pin_session(&selected, Some(&seed))
             .await
-            .map_err(turn_composition_error)?
-            .for_session_preset(header.agent_preset_id());
-        if pin.preset_id() != &preset {
+            .map_err(turn_composition_error)?;
+        if pin.header_preset_id() != &preset {
             return Err(TurnError::Composition(
                 "Composition did not resolve the selected preset".into(),
             ));
+        }
+        let pin = pin.for_session_preset(header.agent_preset_id());
+        if current == pin.preset_id() {
+            return Ok(page.durable_control_seq);
         }
         let commit = self
             .generation_commit(&header, &pin, &page)
@@ -412,7 +415,7 @@ impl AgentKernel {
             self.inner.continuation_issuer.request_round(lease)?;
         }
         let mut captured = None;
-        if session.domain_control_seq().is_some() {
+        if session.composition_seq().is_some() {
             let admission = self
                 .inner
                 .submission_admission
@@ -423,7 +426,7 @@ impl AgentKernel {
                 .contains_key(header.session_id());
             if cold {
                 let (commit, page) = self
-                    .prepare_cold_generation(header, composition, session.domain_control_seq())
+                    .prepare_cold_generation(header, composition, session.composition_seq())
                     .await?;
                 if let Some(commit) = commit {
                     drop(page);

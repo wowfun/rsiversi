@@ -19,9 +19,9 @@ use std::sync::Arc;
 /// Settings namespace owned by standard Agent-preset selection and roots.
 pub const AGENT_PRESET_SETTINGS_NAMESPACE: &str = "rsi.agent-presets";
 /// Deployment default used when the user has not selected an override.
-pub const DEFAULT_AGENT_PRESET_ID: &str = "standard";
+pub const DEFAULT_AGENT_PRESET_ID: &str = "ptc";
 
-fn standard_preset_id() -> AgentPresetId {
+fn deployment_preset_id() -> AgentPresetId {
     AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).expect("static preset ID")
 }
 /// Directory below the standard configuration root that owns user presets.
@@ -69,6 +69,8 @@ struct RootWire {
 struct SettingsWire {
     #[serde(rename = "default")]
     _default: AgentPresetId,
+    #[serde(default, rename = "legacy_enabled")]
+    _legacy_enabled: bool,
     roots: Vec<RootWire>,
 }
 
@@ -98,7 +100,7 @@ impl AgentPresetManager {
         P: Into<PathBuf>,
     {
         let config = system_roots.into_iter().fold(
-            AgentPresetCatalogConfig::new(standard_preset_id()),
+            AgentPresetCatalogConfig::new(deployment_preset_id()),
             AgentPresetCatalogConfig::with_system_root,
         );
         Self::open_with_config(None, composition, config).await
@@ -489,7 +491,7 @@ impl AgentPresetDefaultOperation {
                 }
             }
         }
-        Ok(standard_preset_id())
+        Ok(deployment_preset_id())
     }
 }
 
@@ -507,7 +509,7 @@ impl AgentPresetDefaultStore for AgentPresetDefaults {
     }
 
     async fn clear_if_selected(&self, id: &AgentPresetId) -> rsi_agent_presets::Result<()> {
-        self.write_choice(None, None, Some(id))
+        self.update_field(None, "default", None, Some(id))
             .await
             .map(drop)
             .map_err(|error| self.error("clear", error))
@@ -568,13 +570,15 @@ impl AgentPresetDefaults {
         expected: Option<&SettingsVersion>,
         selected: Option<&AgentPresetId>,
     ) -> rsi_settings_protocol::Result<SettingsVersion> {
-        self.write_choice(expected, selected, None).await
+        self.update_field(expected, "default", selected.map(|id| json!(id)), None)
+            .await
     }
 
-    async fn write_choice(
+    async fn update_field(
         &self,
         expected: Option<&SettingsVersion>,
-        selected: Option<&AgentPresetId>,
+        field: &str,
+        value: Option<Value>,
         only_if_selected: Option<&AgentPresetId>,
     ) -> rsi_settings_protocol::Result<SettingsVersion> {
         let (version, raw) = self.scope.user_value(None).await?;
@@ -600,16 +604,17 @@ impl AgentPresetDefaults {
                 ));
             }
         };
-        let current = section.get("default").and_then(Value::as_str);
-        if current == selected.map(AgentPresetId::as_str)
-            || only_if_selected.is_some_and(|id| current != Some(id.as_str()))
+        let current = section.get(field);
+        if current == value.as_ref()
+            || only_if_selected
+                .is_some_and(|id| current.and_then(Value::as_str) != Some(id.as_str()))
         {
             return Ok(version);
         }
-        if let Some(id) = selected {
-            section.insert("default".into(), json!(id));
+        if let Some(value) = value {
+            section.insert(field.into(), value);
         } else {
-            section.remove("default");
+            section.remove(field);
         }
         let stored = if section.is_empty() {
             self.scope.clear(version.revision).await?

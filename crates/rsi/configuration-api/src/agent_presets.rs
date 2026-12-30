@@ -13,6 +13,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub enum AgentPresetsOperation {
     /// Ordered, path-free catalog with its current default.
     List,
+    /// Change visibility of shipped legacy modes.
+    SetLegacy,
     /// Identity and compilation health for an explicit preset or the default.
     Resolve,
     /// Exact root source and any editable switches.
@@ -32,7 +34,8 @@ impl AgentPresetsOperation {
     pub fn spec(self) -> OperationSpec {
         const DOCUMENT: usize = 4 * 1024 * 1024;
         let (name, version, effect, maximum_request_bytes, maximum_response_bytes) = match self {
-            Self::List => ("list", 2, OperationEffect::Read, 1024, 16 * 1024 * 1024),
+            Self::SetLegacy => ("set-legacy", 1, OperationEffect::Mutation, 1024, 4096),
+            Self::List => ("list", 3, OperationEffect::Read, 1024, 16 * 1024 * 1024),
             Self::Resolve => ("resolve", 1, OperationEffect::Read, 1024, 4096),
             Self::Document => ("document", 2, OperationEffect::Read, 1024, DOCUMENT),
             Self::Form => ("form", 1, OperationEffect::Read, DOCUMENT, DOCUMENT),
@@ -52,10 +55,34 @@ impl AgentPresetsOperation {
     }
 }
 
+/// Visibility in Session mode pickers. Exact identity access is independent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeVisibility {
+    /// Shown subject to per-mode preferences.
+    Offered,
+    /// Requires the Legacy preference.
+    Legacy,
+    /// Available to explicit callers only.
+    Hidden,
+}
+
+/// A conditional change to the Legacy preference.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetLegacy {
+    /// Exact observed Settings revision.
+    pub version: rsi_settings_protocol::SettingsVersion,
+    /// Whether to offer Legacy Mode.
+    pub enabled: bool,
+}
+
 /// One catalog row; absence of `broken` proves compilation, not activation.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentPresetRow {
+    /// Human picker classification.
+    pub visibility: ModeVisibility,
     /// Exact catalog identity.
     pub id: AgentPresetId,
     /// Winning root class, without the filesystem path.
@@ -91,6 +118,8 @@ pub struct AgentPresetResolution {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentPresetList {
+    /// Whether the owner offers Legacy Mode.
+    pub legacy_enabled: bool,
     /// Effective ID, including a selection that currently has no matching row.
     pub default: AgentPresetId,
     /// Registration and revision of the Settings choice used for this roster.
@@ -281,6 +310,20 @@ impl AgentPresetsClient {
             return Err(ApiError::Invalid("invalid Agent preset catalog".into()));
         }
         Ok(list)
+    }
+
+    /// Updates the Legacy switch against the observed roster version.
+    pub async fn set_legacy(
+        &self,
+        input: &SetLegacy,
+    ) -> Result<std::result::Result<rsi_settings_protocol::SettingsVersion, AgentPresetEditError>>
+    {
+        call_json(
+            self.api.as_ref(),
+            &AgentPresetsOperation::SetLegacy.spec(),
+            input,
+        )
+        .await
     }
 
     /// Resolves one identity independently of roster size.

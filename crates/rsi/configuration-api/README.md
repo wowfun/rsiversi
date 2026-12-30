@@ -12,6 +12,11 @@ the active Host's authoritative owners (`OperationAccess::Credential`,
 caller's configuration grant through `ConfigurationAccess::admit` and never
 invokes writes, downloads, or external processes.
 
+The built-in `auto-review` and `session-search` entries report the current
+owner Settings switch as `live_setting`. Their action opens the corresponding
+settings page. Neither requires copying a Profile, restarting a Host or editing
+a leaf. A device without owner authority cannot change these switches.
+
 Each entry separates four authoritative dimensions without duplicating
 authorization logic or retaining a secondary lifecycle cache:
 
@@ -136,7 +141,8 @@ All `agent-presets` operations retain the caller's configuration grant.
 They use the current Agent composition source and its existing
 [catalog](../../rsi-agent/presets/README.md). Discovery, source I/O, parsing
 and pure compilation run outside the async executor. No operation activates
-a generation. `list/2` returns the ordered catalog with the winning source class
+a generation. `list/3` returns mode visibility (offered, legacy or hidden),
+`legacy_enabled`, and the ordered catalog with the winning source class
 and any diagnostic for each row. The response carries the effective default ID
 once, even when missing from the roster, and the Settings version observed with
 that choice. The version is a precondition for a separately authorized Settings
@@ -164,7 +170,9 @@ ID and revision. The catalog owns source validation and conditional publication.
 A receipt identifies the affected ID. A rejected operation reports a closed
 reason. A lost or mismatched receipt or uncertain publication requires a
 fresh read before another decision. Clients never replay writes automatically.
-A presentation filter such as Coding Tools uses the reported source and ID.
+The owner-only `set-legacy/1` updates the sparse `legacy_enabled` preference
+against the observed Settings version and preserves other selections and roots.
+Picker visibility never changes a saved choice.
 Changing a hidden default requires the same configuration grant and observed
 version as any other selection. A filtered roster never overwrites the catalog.
 Default selection uses the `rsi.agent-presets` Settings namespace. Session

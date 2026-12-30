@@ -68,7 +68,12 @@ async function startProvider(onRequest, scriptedTurn) {
       if (requests.length === 512) { response.writeHead(429).end(); return; }
       const messages = body.messages ?? [];
       const previousReply = messages.findLastIndex(message => message.role === "assistant" && !message.tool_calls?.length);
-      const input = messages.findIndex((message, index) => index > previousReply && message.role === "user");
+      // Failed responses may leave multiple user inputs after the last complete reply.
+      const seed = scriptedTurn?.seed;
+      const scripted = seed ? messages.findLastIndex((message, index) =>
+        index > previousReply && message.role === "user" && text(message.content) === seed) : -1;
+      const input = scripted >= 0 ? scripted
+        : messages.findIndex((message, index) => index > previousReply && message.role === "user");
       const prompt = text(messages[input]?.content).slice(0, 2048);
       let completedTool = false;
       for (let i = input + 1; i < messages.length && !completedTool; ++i) completedTool = messages[i].role === "tool";
@@ -80,7 +85,7 @@ async function startProvider(onRequest, scriptedTurn) {
       });
       const turn = { prompt, completedTool, model: body.model, reasoning_effort: body.reasoning_effort ?? null, images };
       requests.push(turn);
-      onRequest?.(body, turn);
+      if (onRequest) await onRequest(body, turn);
       if (prompt.includes("FIXTURE_QUOTA_FAILURE")) {
         response.writeHead(402,{"content-type":"application/json"});
         response.end(JSON.stringify({error:{message:"Synthetic provider quota failure"}}));

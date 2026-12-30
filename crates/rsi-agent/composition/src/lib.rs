@@ -755,7 +755,9 @@ impl CompositionState {
         allow_application: bool,
     ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
         let prepared = self.prepare(preset_id, allow_application).await?;
-        self.build_prepared(prepared, seed).await
+        self.build_prepared(prepared, seed)
+            .await
+            .map(|pin| pin.for_session_preset(preset_id))
     }
 
     async fn prepare(
@@ -803,7 +805,7 @@ impl CompositionState {
         };
 
         let source = Arc::clone(&self.source);
-        let compile_row = row.clone();
+        let state = Arc::clone(self);
         let compile_preset_id = preset_id.clone();
         let compilation = blocking_with_admission(
             self.executor.clone(),
@@ -812,19 +814,30 @@ impl CompositionState {
                 let snapshot = source.snapshot().map_err(|_| {
                     unavailable(&compile_preset_id, "Agent catalog snapshot unavailable")
                 })?;
+                let effective = snapshot
+                    .presets
+                    .effective_id(compile_preset_id.clone())
+                    .map_err(|_| {
+                        unavailable(&compile_preset_id, "Agent preset discovery failed")
+                    })?;
+                let row = if effective == compile_preset_id {
+                    row
+                } else {
+                    state.row(&effective)?
+                };
                 let compiled = snapshot
                     .presets
-                    .compile_if_present(&compile_preset_id)
-                    .map_err(|error| preset_unavailable(&compile_preset_id, &error))?
-                    .map(|candidate| compile_row.selection(&snapshot, candidate, false))
+                    .compile_if_present(&effective)
+                    .map_err(|error| preset_unavailable(&effective, &error))?
+                    .map(|candidate| row.selection(&snapshot, candidate, false))
                     .transpose()?;
-                Ok((snapshot, compiled))
+                Ok((snapshot, compiled, effective, row))
             },
         );
         let candidate = compilation
             .await
             .map_err(|_| unavailable(&preset_id, "Agent Profile compilation task failed"))?;
-        let (snapshot, compiled) = candidate?;
+        let (snapshot, compiled, preset_id, row) = candidate?;
         let compiled = if let Some(compiled) = compiled {
             compiled
         } else if !allow_application {

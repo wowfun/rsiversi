@@ -173,7 +173,6 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
             "chat",
             "ptc",
             "minimal",
-            "creator",
             #[cfg(all(feature = "full", target_os = "linux"))]
             "deploy-check"
         ]
@@ -197,21 +196,9 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
 }
 
 fn assert_preset_tools(catalog: &rsi_agent_presets::AgentPresetCatalog) {
-    let creator = catalog
-        .compile_shared(&rsi_agent_presets::AgentPresetId::new("creator").unwrap())
-        .unwrap();
-    let prompt = creator
-        .leaves()
-        .iter()
-        .find(|leaf| leaf.plugin().as_str() == "rsi.agent.prompt-assembly")
-        .unwrap();
-    assert_eq!(prompt.config()["sections"][0]["name"], "creator");
-    assert!(
-        !creator
-            .leaves()
-            .iter()
-            .any(|leaf| leaf.plugin().as_str() == "rsi.agent.program.tools")
-    );
+    let creator = rsi_agent_presets::AgentPresetId::new("creator").unwrap();
+    assert!(catalog.compile_if_present(&creator).unwrap().is_none());
+    assert_eq!(catalog.effective_id(creator).unwrap().as_str(), "standard");
     for (id, retrieval) in [("chat", true), ("minimal", false)] {
         let id = rsi_agent_presets::AgentPresetId::new(id).unwrap();
         let compiled = catalog.compile_shared(&id).unwrap();

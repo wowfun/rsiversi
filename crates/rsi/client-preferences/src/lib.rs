@@ -165,7 +165,10 @@ pub struct Preferences<Family = String> {
     /// Enables a tray entry and window hiding when a native tray host is available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop_tray: Option<bool>,
-    /// Show coding views and the built-in programming presets.
+    /// Show Chat mode. Absence permits enabling it on first use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_enabled: Option<bool>,
+    /// Show coding views.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coding_tools: Option<bool>,
     /// Offer interactive proposals in assistant answers.
@@ -212,6 +215,7 @@ impl Default for Preferences {
         Self {
             locale: None,
             desktop_tray: None,
+            chat_enabled: None,
             coding_tools: None,
             action_cards_enabled: None,
             connectors_enabled: None,
@@ -304,6 +308,7 @@ impl PluginFactory for ClientPreferencesFactory {
                 schema: json!({"type":"object","properties":{
                     "locale":{"enum":[null,"en","zh-CN"]},
                     "desktop_tray":{"type":"boolean"},
+                    "chat_enabled":{"type":"boolean"},
                     "coding_tools":{"type":"boolean"},
                     "action_cards_enabled":{"type":"boolean"},
                     "connectors_enabled":{"type":"boolean"},

@@ -16,6 +16,7 @@ use rsi_configuration_api::agent_presets::{
     AgentPresetDelete, AgentPresetDocument, AgentPresetDocumentError, AgentPresetDocumentRequest,
     AgentPresetEditError, AgentPresetFormat, AgentPresetList, AgentPresetPut, AgentPresetReceipt,
     AgentPresetResolution, AgentPresetResolveRequest, AgentPresetRow, AgentPresetsOperation,
+    ModeVisibility, SetLegacy,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -110,7 +111,39 @@ impl PluginFactory for AgentPresetsApiFactory {
             source: plan.local::<AgentCompositionSourceContract>()?,
         };
         let defaults = plan.local::<super::AgentPresetDefaultsContract>()?;
+        let grants = routes.grant.clone();
+        let legacy = defaults.clone();
         let registrations = [
+            routes
+                .registrar
+                .register(
+                    Op::SetLegacy.spec(),
+                    json_handler(move |context, input: SetLegacy| {
+                        let legacy = legacy.clone();
+                        let grants = grants.clone();
+                        async move {
+                            let _lease = grants.admit(&context.origin)?;
+                            grants.require_owner(&context.origin)?;
+                            match legacy
+                                .update_field(
+                                    Some(&input.version),
+                                    "legacy_enabled",
+                                    input.enabled.then_some(serde_json::Value::Bool(true)),
+                                    None,
+                                )
+                                .await
+                            {
+                                Ok(version) => Ok(Ok(version)),
+                                Err(
+                                    rsi_settings_protocol::SettingsError::Conflict { .. }
+                                    | rsi_settings_protocol::SettingsError::StaleRegistration(_),
+                                ) => Ok(Err(AgentPresetEditError::Conflict)),
+                                Err(_) => Err(ApiError::Unavailable),
+                            }
+                        }
+                    }),
+                )
+                .map_err(meta)?,
             routes.register(Op::List, move |source, _: Empty| list(source, &defaults))?,
             routes.register(Op::Resolve, resolve)?,
             routes.register(Op::Document, document)?,
@@ -149,9 +182,17 @@ fn list(
     defaults: &super::AgentPresetDefaults,
 ) -> Reply<AgentPresetList, Never> {
     let snapshot = snapshot(source)?;
-    let (version, selected) = Handle::current()
-        .block_on(defaults.selection())
+    let settings = defaults.scope.get().map_err(|_| ApiError::Unavailable)?;
+    let version = settings.version();
+    let selected = settings
+        .value
+        .get("default")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| *id != super::DEFAULT_AGENT_PRESET_ID)
+        .map(rsi_agent_presets::AgentPresetId::new)
+        .transpose()
         .map_err(|_| ApiError::Unavailable)?;
+    let shipped = crate::composition::manifest::shipped_presets();
     let roster =
         snapshot
             .presets()
@@ -161,12 +202,29 @@ fn list(
                 _ => ApiError::Unavailable,
             })?;
     Ok(Ok(AgentPresetList {
+        legacy_enabled: settings.value["legacy_enabled"] == true,
         default: roster.default,
         version,
         presets: roster
             .presets
             .into_iter()
             .map(|row| AgentPresetRow {
+                visibility: if row.source == rsi_agent_presets::AgentPresetSource::System {
+                    use crate::composition::manifest::PresetVisibility;
+                    match shipped
+                        .iter()
+                        .find(|spec| spec.id == row.id.as_str())
+                        .map(|spec| spec.visibility)
+                    {
+                        Some(PresetVisibility::Legacy) => ModeVisibility::Legacy,
+                        Some(PresetVisibility::Hidden | PresetVisibility::Private) => {
+                            ModeVisibility::Hidden
+                        }
+                        _ => ModeVisibility::Offered,
+                    }
+                } else {
+                    ModeVisibility::Offered
+                },
                 id: row.id,
                 source: preset_source(row.source),
                 name: row.name,

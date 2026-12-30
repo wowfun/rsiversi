@@ -41,11 +41,13 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
     #[cfg(not(feature = "full"))]
     {
         assert_eq!(BuildEdition::CURRENT, BuildEdition::Core);
-        assert_eq!(COMPILED_CAPABILITIES, ["program"]);
+        assert_eq!(
+            COMPILED_CAPABILITIES,
+            ["auto-review", "program", "session-search"]
+        );
         assert!(
-            ENHANCEMENTS
-                .iter()
-                .all(|spec| spec.compiled == (spec.id == "program"))
+            ENHANCEMENTS.iter().all(|spec| spec.compiled
+                == matches!(spec.id, "auto-review" | "program" | "session-search"))
         );
     }
     #[cfg(feature = "full")]
@@ -55,18 +57,26 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
         assert_eq!(
             COMPILED_CAPABILITIES,
             &[
+                "auto-review",
                 "browser",
                 "deploy-check",
                 "extension-agent",
                 "lsp",
                 "program",
+                "session-search",
                 "ssh"
             ]
         );
         #[cfg(not(target_os = "linux"))]
         assert_eq!(
             COMPILED_CAPABILITIES,
-            &["extension-agent", "lsp", "program"]
+            &[
+                "auto-review",
+                "extension-agent",
+                "lsp",
+                "program",
+                "session-search"
+            ]
         );
         let compiled_from_table: Vec<&str> = ENHANCEMENTS
             .iter()
@@ -87,7 +97,7 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
         .collect();
     let expected_public: BTreeSet<String> = shipped_presets()
         .into_iter()
-        .filter(|spec| spec.visibility == PresetVisibility::Public)
+        .filter(|spec| spec.visibility != PresetVisibility::Private)
         .map(|spec| spec.id.to_owned())
         .collect();
     assert_eq!(listed_ids, expected_public);
@@ -110,7 +120,7 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
     assert_eq!(standard_plugins.contains("rsi.browser.tools"), full_linux);
     assert_eq!(listed_ids.contains("deploy-check"), full_linux);
     assert!(listed_ids.contains("ptc"));
-    assert!(listed_ids.contains("creator"));
+    assert!(!listed_ids.contains("creator"));
 
     let protocols: BTreeSet<String> = product_protocols().into_iter().map(|p| p.name).collect();
     #[cfg(not(feature = "full"))]

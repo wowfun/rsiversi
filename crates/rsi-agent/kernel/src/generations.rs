@@ -168,7 +168,7 @@ impl AgentKernel {
         &self,
         header: &SessionHeader,
         composition: &AgentCompositionPin,
-        expected_domain_seq: Option<u64>,
+        expected_composition_seq: Option<u64>,
     ) -> TurnResult<(
         Option<AtomicAgentCommit>,
         rsi_agent_store_protocol::StoreDomainStatePage,
@@ -176,16 +176,18 @@ impl AgentKernel {
         let page = observation::read_domain_states_bounded(&self.inner, header.session_id(), None)
             .await
             .map_err(turn_store_error)?;
-        if expected_domain_seq.is_some_and(|seq| seq != page.domain_control_seq) {
+        if expected_composition_seq.is_some_and(|seq| seq != page.composition_seq()) {
             return Err(TurnError::Composition(
-                "Domain state changed after resume preparation; prepare again".into(),
+                "Composition changed after resume preparation".into(),
             ));
         }
-        if page
-            .generation
-            .as_ref()
-            .and_then(|current| current.selection.preset())
-            != composition.selection().preset()
+        // A resident admission may have been unloaded while waiting for the lease.
+        if expected_composition_seq.is_none()
+            && page
+                .generation
+                .as_ref()
+                .and_then(|current| current.selection.preset())
+                != composition.selection().preset()
         {
             return Err(TurnError::Composition(
                 "Session preset changed since resume preparation".into(),

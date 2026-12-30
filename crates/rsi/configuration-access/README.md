@@ -40,8 +40,8 @@ through `rsi.agent-presets` while preserving its roots, and edit
 select existing models and control generated titles. They do not change provider
 credentials, the approval mode or the [protected deployment boundary](../auxiliary-models/README.md).
 MCP servers require the separate configuration review and save operations.
-Granted devices may change the `rsi.agent-loop`,
-`rsi.shell` and `rsi.subagent` limits. These limits confer no authority to run a
+Granted devices may change the `rsi.agent-loop` and `rsi.shell` limits.
+The [live Agent settings](../core/README.md#live-agent-settings) belong to the Local owner. These limits confer no authority to run a
 command, approve a Tool or change the Host executable or environment.
 Clearing preset settings is Local-only because it can
 change roots. For a field assignment on the preset namespace a device can set
@@ -106,3 +106,8 @@ separate operation. Revocation waits for admitted filesystem syscalls to return.
 
 The status query propagates storage failure instead of reporting an absent grant.
 Cache availability follows [Storage generation health and recovery](../../rsi-storage/core/README.md).
+
+Settings for subagent routing, history search and automated review require
+the Local owner or the managed local Web slot with a live configuration
+grant. Other granted devices cannot change these policies. A generic preset
+replacement must preserve both root authority and Legacy visibility.

@@ -178,10 +178,8 @@ The product compiles shipped Agent presets from an immutable Profile bundle.
 The public presets precede configured and writable user roots. The private ACP
 preset can include the same standard profile without appearing in the roster.
 Listing, inspection and session startup read shipped definitions in memory.
-The shipped PTC and Creator documents contain the complete Standard declaration.
-PTC adds Program tools. Creator adds system guidance for customizing Agent
-presets and Host profiles using the same authorities as Standard. The package
-assembles both at build time.
+The package assembles Agent Mode (`ptc`) from the complete Standard
+declaration plus Program tools at build time.
 Copying PTC into an empty user root preserves that declaration and its
 enabled contributions without dependencies on adjacent preset directories.
 An explicit filesystem location or copy of a shipped preset publishes its

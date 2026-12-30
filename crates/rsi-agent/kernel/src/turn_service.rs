@@ -653,6 +653,24 @@ impl TurnService for AgentKernel {
         .await
     }
 
+    fn subagent_models(
+        &self,
+        caller: &AgentCallerAuthority,
+    ) -> TurnResult<Vec<rsi_ai_protocol::ModelRef>> {
+        let _execution = self.admit_agent_read(caller)?;
+        let Some(source) = caller.source_selection() else {
+            return Ok(Vec::new());
+        };
+        let policy = subagent_policy(self.inner.subagents.as_deref())?;
+        let mut routes: Vec<_> = policy
+            .routes(&source.model, protected_deployment(caller.header()))
+            .cloned()
+            .collect();
+        routes.sort_unstable();
+        routes.dedup();
+        Ok(routes)
+    }
+
     async fn list_agents(&self, caller: &AgentCallerAuthority) -> TurnResult<AgentRoster> {
         let _execution = self.admit_agent_read(caller)?;
         let snapshot = self
@@ -669,7 +687,7 @@ impl TurnService for AgentKernel {
                 usize::deserialize(&saved.value["max_live"])
                     .map_err(|error| TurnError::Invariant(error.to_string()))?
             }
-            None => SubagentLimits::DURABLE.max_live,
+            None => rsi_agent_turn_protocol::SubagentModelPolicy::DEFAULT.max_live,
         };
         let _execution = self.admit_agent_read(caller)?;
         let row = |status: rsi_agent_store_protocol::StoreAgentSessionStatus,
@@ -2022,79 +2040,47 @@ impl AgentKernel {
     }
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct SubagentLimits {
-    max_depth: usize,
-    max_live: usize,
-    #[serde(default)]
-    default_model: Option<rsi_ai_protocol::ModelRef>,
-    #[serde(default)]
-    allowed_models: Option<Vec<rsi_ai_protocol::ModelRef>>,
-}
-
-impl SubagentLimits {
-    pub(super) const DURABLE: Self = Self {
-        max_depth: rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH,
-        max_live: MAXIMUM_DURABLE_AGENT_TREE_NODES - 1,
-        default_model: None,
-        allowed_models: None,
+fn subagent_policy(
+    scope: Option<&dyn rsi_settings_protocol::SettingsScope>,
+) -> TurnResult<rsi_agent_turn_protocol::SubagentModelPolicy> {
+    let Some(scope) = scope else {
+        return Ok(rsi_agent_turn_protocol::SubagentModelPolicy::DEFAULT);
     };
-
-    pub(super) fn authorize_explicit_model(
-        &self,
-        requested: Option<&rsi_ai_protocol::ModelRef>,
-    ) -> TurnResult<()> {
-        if let (Some(model), Some(allowed)) = (requested, &self.allowed_models)
-            && !allowed.contains(model)
-        {
-            return Err(TurnError::Invalid(
-                "subagent model selection is not authorized for this route".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn read(scope: Option<&dyn rsi_settings_protocol::SettingsScope>) -> TurnResult<Self> {
-        let Some(scope) = scope else {
-            return Ok(Self::DURABLE);
-        };
-        let saved = scope
-            .get()
-            .map_err(|error| TurnError::Invariant(error.to_string()))?;
-        serde::Deserialize::deserialize(&*saved.value)
-            .map_err(|error| TurnError::Invariant(error.to_string()))
-    }
-
-    pub(super) fn child_path(
-        &self,
-        tree: &rsi_agent_store_protocol::StoreAgentSubtreeSnapshot,
-        parent: &SessionId,
-        path: &AgentPath,
-        task: &str,
-    ) -> TurnResult<AgentPath> {
-        if tree.descendants.len() >= MAXIMUM_DURABLE_AGENT_TREE_NODES - 1
-            || (tree.descendants.len() >= self.max_live
-                && tree
-                    .descendants
-                    .iter()
-                    .filter(|child| super::observation::has_live_work(&child.status))
-                    .take(self.max_live)
-                    .count()
-                    == self.max_live)
-        {
-            return Err(TurnError::Capacity);
-        }
-        next_child_path(
-            path,
-            task,
-            tree.descendants
-                .iter()
-                .filter(|child| &child.parent_session_id == parent)
-                .map(|child| (child.task_name.as_str(), &child.path)),
-        )
-    }
+    let saved = scope
+        .get()
+        .map_err(|error| TurnError::Invariant(error.to_string()))?;
+    serde::Deserialize::deserialize(&*saved.value)
+        .map_err(|error| TurnError::Invariant(error.to_string()))
 }
 
+fn child_path(
+    max_live: usize,
+    tree: &rsi_agent_store_protocol::StoreAgentSubtreeSnapshot,
+    parent: &SessionId,
+    path: &AgentPath,
+    task: &str,
+) -> TurnResult<AgentPath> {
+    if tree.descendants.len() >= MAXIMUM_DURABLE_AGENT_TREE_NODES - 1
+        || (tree.descendants.len() >= max_live
+            && tree
+                .descendants
+                .iter()
+                .filter(|child| super::observation::has_live_work(&child.status))
+                .take(max_live)
+                .count()
+                == max_live)
+    {
+        return Err(TurnError::Capacity);
+    }
+    next_child_path(
+        path,
+        task,
+        tree.descendants
+            .iter()
+            .filter(|child| &child.parent_session_id == parent)
+            .map(|child| (child.task_name.as_str(), &child.path)),
+    )
+}
 fn next_child_path<'a>(
     parent_path: &AgentPath,
     task_name: &str,
@@ -2139,7 +2125,7 @@ impl AgentKernel {
             role.validate()
                 .map_err(|error| TurnError::Invalid(error.to_string()))?;
         }
-        let limits = SubagentLimits::read(self.inner.subagents.as_deref())?;
+        let limits = subagent_policy(self.inner.subagents.as_deref())?;
         let selection = spawn_selection(&request, limits.default_model.as_ref())?;
         validate_identifier("subagent task name", &request.task_name)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
@@ -2175,7 +2161,20 @@ impl AgentKernel {
         {
             return Ok(existing);
         }
-        limits.authorize_explicit_model(request.model.as_ref())?;
+        if let Some(model) = &request.model {
+            let source = request
+                .caller
+                .source_selection()
+                .expect("spawn_selection validated the source");
+            if !limits
+                .routes(&source.model, protected_deployment(parent_header))
+                .any(|allowed| allowed == model)
+            {
+                return Err(TurnError::Invalid(
+                    "subagent model selection is not authorized for this route".into(),
+                ));
+            }
+        }
         if parent_path.depth() >= limits.max_depth {
             return Err(TurnError::Capacity);
         }
@@ -2191,7 +2190,13 @@ impl AgentKernel {
                     "subagent session identity is already present in this tree".into(),
                 ));
             }
-            limits.child_path(&tree, parent_session_id, parent_path, &request.task_name)?
+            child_path(
+                limits.max_live,
+                &tree,
+                parent_session_id,
+                parent_path,
+                &request.task_name,
+            )?
         };
         let parent_directory = self.current_working_directory(parent_header).await?;
         let record = if let Some(rsi_agent_turn_protocol::SpawnRoleSelection::Reference {
@@ -2230,6 +2235,13 @@ impl AgentKernel {
         let selection = role_selection(&request, record.as_ref())
             .cloned()
             .unwrap_or(selection);
+        if protected_deployment(parent_header)
+            .is_some_and(|deployment| deployment != selection.model.deployment())
+        {
+            return Err(TurnError::Invalid(
+                "child route must use the protected deployment".into(),
+            ));
+        }
         let point = request.caller.fork_point(request.fork_turns);
         let step_fork = matches!(
             point,
@@ -2579,6 +2591,12 @@ fn agent_text_message(
         content: vec![AgentMessageContent::Text { text }],
         options: MessageOptions::default(),
     }
+}
+
+fn protected_deployment(header: &SessionHeader) -> Option<&str> {
+    header
+        .protection()
+        .map(|_| header.settings().default_model().deployment())
 }
 
 fn role_selection<'a>(

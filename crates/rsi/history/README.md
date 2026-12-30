@@ -282,3 +282,8 @@ fetching that bounded set in one ordered query. JSON escaping is charged in thes
 lengths; an oversized aggregate page retains a continuation after its last hit.
 Pagination binds the ordered visible scopes, source identities and reference
 permissions. Only issuing or checking a continuation computes that digest.
+
+The installed Agent contribution reads `rsi.history.agent_search_enabled`
+once at Step preparation. A disabled setting removes `history_search` from
+the Step's exact offered and callable set. Already issued requests finish
+against their captured set. The sidebar and manual search API stay available.

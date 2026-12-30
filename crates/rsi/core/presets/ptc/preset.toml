@@ -1,2 +1,3 @@
-name = "PTC"
-description = "Combine tool calls in TypeScript and return selected results. Requires Node.js on the host."
+name = "Agent Mode"
+description = "Work with files, run commands and combine tool calls in TypeScript."
+order = 0

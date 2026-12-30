@@ -89,11 +89,12 @@ impl PluginFactory for CatalogFactory {
 pub(super) fn settings_spec() -> SettingsSpec {
     SettingsSpec {
                 namespace: AGENT_PRESET_SETTINGS_NAMESPACE.into(),
-                defaults: json!({"default":DEFAULT_AGENT_PRESET_ID,"roots":[]}),
+                defaults: json!({"default":DEFAULT_AGENT_PRESET_ID,"roots":[],"legacy_enabled":false}),
                 base: json!({}),
                 metadata: rsi_settings_protocol::SettingsMetadata {
                     schema: json!({"type":"object","additionalProperties":false,"required":["default","roots"],"properties":{
                         "default":{"type":"string","description":"Default selection for future drafts."},
+                        "legacy_enabled":{"type":"boolean","description":"Offer Legacy Mode in the Session mode picker."},
                         "roots":{"type":"array","description":"Absolute discovery roots; changing roots requires restarting the catalog.","items":{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"},"trust":{"enum":["system","user"]}}}}
                     }}),
                     applies: rsi_settings_protocol::SettingsApply::Restart,

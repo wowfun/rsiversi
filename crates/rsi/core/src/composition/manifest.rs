@@ -34,8 +34,12 @@ impl BuildEdition {
 /// Visibility of one shipped Agent preset in the public catalog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PresetVisibility {
-    /// Advertised in public preset listings and selectable by callers.
-    Public,
+    /// Offered to humans, subject to their visibility preferences.
+    Offered,
+    /// Offered when Legacy mode is enabled.
+    Legacy,
+    /// Available by ID, omitted from human mode pickers.
+    Hidden,
     /// Embedded in the preset bundle for internal owners (e.g. ACP) without appearing in public listings.
     Private,
 }
@@ -57,6 +61,13 @@ pub struct ShippedPresetSpec {
 #[allow(dead_code)] // Consumed at runtime, not in build.rs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnhancementEditMode {
+    /// An installed feature with a live Settings switch.
+    LiveSetting {
+        /// Settings owner.
+        namespace: &'static str,
+        /// Enabled switch in the live section.
+        field: &'static str,
+    },
     /// One primary leaf toggled via `profile-leaves/preview/4` + `commit/4`.
     SingleLeaf {
         /// Standard Host Profile instance ID to prefer when present.
@@ -129,21 +140,29 @@ pub const fn compiled_capabilities_for(target_linux: bool) -> &'static [&'static
     #[cfg(not(feature = "full"))]
     {
         let _ = target_linux;
-        &["program"]
+        &["auto-review", "program", "session-search"]
     }
     #[cfg(feature = "full")]
     {
         if target_linux {
             &[
+                "auto-review",
                 "browser",
                 "deploy-check",
                 "extension-agent",
                 "lsp",
                 "program",
+                "session-search",
                 "ssh",
             ]
         } else {
-            &["extension-agent", "lsp", "program"]
+            &[
+                "auto-review",
+                "extension-agent",
+                "lsp",
+                "program",
+                "session-search",
+            ]
         }
     }
 }
@@ -152,9 +171,37 @@ pub const fn compiled_capabilities_for(target_linux: bool) -> &'static [&'static
 #[allow(dead_code)] // Consumed at runtime, not in build.rs.
 pub const COMPILED_CAPABILITIES: &[&str] = compiled_capabilities_for(cfg!(target_os = "linux"));
 
+const fn live_setting(
+    id: &'static str,
+    namespace: &'static str,
+    field: &'static str,
+    plugins: &'static [&'static str],
+) -> EnhancementSpec {
+    EnhancementSpec {
+        id,
+        compiled: true,
+        platform_supported: true,
+        requires_node_runtime: false,
+        plugin_ids: plugins,
+        feature_plugin_ids: plugins,
+        edit_mode: EnhancementEditMode::LiveSetting { namespace, field },
+        fragment_id: None,
+        instance_ids: &[],
+        preset_id: None,
+        companion_package: None,
+        protocol_names: &[],
+    }
+}
+
 /// Authoritative catalog of official built-in enhancement capabilities.
 #[allow(dead_code)] // Consumed at runtime and in catalog projection, not in build.rs.
 pub const ENHANCEMENTS: &[EnhancementSpec] = &[
+    live_setting(
+        "auto-review",
+        "rsi.auto-review",
+        "enabled",
+        &["rsi.agent.auto-review"],
+    ),
     EnhancementSpec {
         id: "browser",
         compiled: cfg!(all(feature = "full", target_os = "linux")),
@@ -240,6 +287,12 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
         companion_package: None,
         protocol_names: &[],
     },
+    live_setting(
+        "session-search",
+        "rsi.history",
+        "agent_search_enabled",
+        &["rsi.history.tools"],
+    ),
     EnhancementSpec {
         id: "ssh",
         compiled: cfg!(all(feature = "full", target_os = "linux")),
@@ -326,40 +379,34 @@ pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
     let mut presets = vec![
         ShippedPresetSpec {
             id: "standard",
-            visibility: PresetVisibility::Public,
+            visibility: PresetVisibility::Legacy,
             profile: standard_profile!(target_linux),
             metadata: include_bytes!("../../presets/standard/preset.toml"),
         },
         ShippedPresetSpec {
             id: "chat",
-            visibility: PresetVisibility::Public,
+            visibility: PresetVisibility::Offered,
             profile: include_bytes!("../../presets/chat/agent.profile.toml"),
             metadata: include_bytes!("../../presets/chat/preset.toml"),
         },
         ShippedPresetSpec {
             id: "ptc",
-            visibility: PresetVisibility::Public,
+            visibility: PresetVisibility::Offered,
             profile: standard_profile!(target_linux, "../../presets/ptc/agent.profile.toml"),
             metadata: include_bytes!("../../presets/ptc/preset.toml"),
         },
         ShippedPresetSpec {
             id: "minimal",
-            visibility: PresetVisibility::Public,
+            visibility: PresetVisibility::Hidden,
             profile: include_bytes!("../../presets/minimal/agent.profile.toml"),
             metadata: include_bytes!("../../presets/minimal/preset.toml"),
-        },
-        ShippedPresetSpec {
-            id: "creator",
-            visibility: PresetVisibility::Public,
-            profile: standard_profile!(target_linux, "../../presets/creator/agent.profile.toml"),
-            metadata: include_bytes!("../../presets/creator/preset.toml"),
         },
     ];
     #[cfg(feature = "full")]
     if target_linux {
         presets.push(ShippedPresetSpec {
             id: "deploy-check",
-            visibility: PresetVisibility::Public,
+            visibility: PresetVisibility::Hidden,
             profile: include_bytes!("../../presets/deploy-check/agent.profile.toml"),
             metadata: include_bytes!("../../presets/deploy-check/preset.toml"),
         });

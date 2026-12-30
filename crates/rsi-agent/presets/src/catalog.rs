@@ -638,6 +638,15 @@ impl AgentPresetCatalog {
                     .then_with(|| left.id.cmp(&right.id))
             });
         }
+        let mut default = default;
+        if !ids.contains(&default)
+            && let Some(alias) = super::missing_alias(&default)
+        {
+            default = alias;
+            if let Some((_, row)) = presets.iter_mut().find(|(_, row)| row.id == default) {
+                row.is_default = true;
+            }
+        }
         Ok(AgentPresetRoster {
             default,
             presets: presets.into_iter().map(|(_, row)| row).collect(),
@@ -769,6 +778,19 @@ impl AgentPresetCatalog {
     /// Rejects absent, unreadable or invalid current sources, including on cache hits.
     pub fn compile_shared(&self, id: &AgentPresetId) -> Result<Arc<ProfileCandidate>> {
         self.compile_at(&self.resolve_selected(id)?)
+    }
+
+    /// Resolve a Session selection without changing exact authoring lookups.
+    ///
+    /// # Errors
+    /// A discovery failure cannot be treated as a missing preset.
+    pub fn effective_id(&self, requested: AgentPresetId) -> Result<AgentPresetId> {
+        if let Some(alias) = super::missing_alias(&requested)
+            && self.find_selected(&requested)?.is_none()
+        {
+            return Ok(alias);
+        }
+        Ok(requested)
     }
 
     /// Checks only the requested native source before consulting an application provider.

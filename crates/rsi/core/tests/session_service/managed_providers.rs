@@ -153,7 +153,7 @@ async fn service_preset_settings_select_future_headers_through_the_actual_api_sc
             .iter()
             .any(|row| row.id.as_str() == "alternate" && row.broken.is_none())
     );
-    assert_eq!(initial.default.as_str(), "standard");
+    assert_eq!(initial.default.as_str(), "ptc");
     let workspace = connection
         .workspace_registry()
         .get_or_create(&fixture.workspace)
@@ -171,7 +171,7 @@ async fn service_preset_settings_select_future_headers_through_the_actual_api_sc
         .await
         .unwrap();
     let header = original.header().await.unwrap();
-    assert_eq!(header.agent_preset_id().as_str(), "standard");
+    assert_eq!(header.agent_preset_id().as_str(), "ptc");
     let snapshot = settings.read("rsi.agent-presets").await.unwrap();
     assert_eq!(initial.version, snapshot.version());
     let mut replacement = snapshot.value.into_value();

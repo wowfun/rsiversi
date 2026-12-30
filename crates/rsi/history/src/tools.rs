@@ -1,6 +1,35 @@
 use super::{Arc, HistoryContract, ProductHistorySearch, Reply, Request};
 use async_trait::async_trait;
+use rsi_agent_composition_protocol::{
+    BeforeStepContext, BeforeStepContributor, BeforeStepOutput, ContributionError,
+    ContributionKind, ContributionRegistrarContract, ContributionRegistration, ContributionResult,
+    StepToolFilter,
+};
 use rsi_agent_turn_protocol::AgentCallerAuthority;
+use rsi_settings_protocol::{SettingsContract, SettingsScope};
+
+#[derive(Debug)]
+struct HistoryVisibility(Arc<dyn SettingsScope>);
+
+#[async_trait]
+impl BeforeStepContributor for HistoryVisibility {
+    async fn prepare(
+        &self,
+        _: &BeforeStepContext<'_>,
+        _: tokio_util::sync::CancellationToken,
+    ) -> ContributionResult<BeforeStepOutput> {
+        let saved = self
+            .0
+            .get()
+            .map_err(|e| ContributionError::Invalid(e.to_string()))?;
+        Ok(BeforeStepOutput {
+            tools: (saved.value["agent_search_enabled"] != true)
+                .then(|| StepToolFilter::except(&["history_search"])),
+            ..Default::default()
+        })
+    }
+}
+
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
     ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolOutputDeclaration,
@@ -21,6 +50,8 @@ impl PluginFactory for HistoryToolsFactory {
             return Err(meta("history Tool config must be null"));
         }
         Ok(PreparedActivation::unchanged()
+            .requiring_local::<SettingsContract>()
+            .requiring_local::<ContributionRegistrarContract>()
             .requiring_local::<HistoryContract>()
             .requiring_local::<ToolRegistrarContract>())
     }
@@ -52,6 +83,22 @@ impl PluginFactory for HistoryToolsFactory {
             ],
             "additionalProperties":false
         })).map_err(meta)?;
+        let visible = plan
+            .local::<ContributionRegistrarContract>()?
+            .register(
+                &plan.context().registration_context()?,
+                ContributionRegistration::new(
+                    rsi_agent_session_protocol::ContributionId::new("rsi.history.visibility")
+                        .map_err(meta)?,
+                    20,
+                    ContributionKind::BeforeStep(Arc::new(HistoryVisibility(
+                        plan.local::<SettingsContract>()?
+                            .scope("rsi.history")
+                            .map_err(meta)?,
+                    ))),
+                ),
+            )
+            .map_err(meta)?;
         let lease = plan
             .local::<ToolRegistrarContract>()?
             .register_batch(vec![ToolRegistration {
@@ -66,7 +113,12 @@ impl PluginFactory for HistoryToolsFactory {
             .map_err(meta)?;
         plan.defer(
             "release history Tool",
-            Box::new(move || Box::pin(async move { lease.retire().map_err(|e| e.to_string()) })),
+            Box::new(move || {
+                Box::pin(async move {
+                    drop(visible);
+                    lease.retire().map_err(|e| e.to_string())
+                })
+            }),
         )
     }
 }

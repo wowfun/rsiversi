@@ -53,6 +53,11 @@ It validates public and private retained state before returning the authoritativ
 Header together with a pin from the current plugin composition when cold. Applications
 must complete this preparation before creating any durable workspace
 registration or other run-local side effect, and submission consumes the token.
+A cold token binds the latest control position of either a Domain change or
+a generation selection. Loading compares this position before committing the
+prepared selection. A resolved alias can change the effective preset in that
+commit without changing the creation Header. Later source additions do not
+redirect an already committed selection.
 A missing or broken cold preset, unsupported domain codec, missing frozen domain
 state or invalid typed payload therefore fails before workspace mutation,
 resident capacity, Fact materialization, or external effects. A resident

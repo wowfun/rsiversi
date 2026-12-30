@@ -111,6 +111,7 @@ pub struct ConfigurationLease {
 pub struct ConfigurationAccess {
     domain: Domain,
     administration: Arc<dyn DeviceAdministration>,
+    browser_slot: &'static str,
     settings: Arc<dyn SettingsAccess>,
     admission: Mutex<Admission>,
     slots: Arc<Semaphore>,
@@ -120,12 +121,14 @@ pub struct ConfigurationAccess {
 }
 impl ConfigurationAccess {
     fn open(
+        browser_slot: &'static str,
         execution: Execution,
         domain: Domain,
         administration: Arc<dyn DeviceAdministration>,
         settings: Arc<dyn SettingsAccess>,
     ) -> Result<Arc<Self>> {
         let owner = Arc::new(Self {
+            browser_slot,
             domain,
             administration,
             settings,
@@ -152,6 +155,18 @@ impl ConfigurationAccess {
             .map(|id| (id, Gate::default()))
             .collect();
         Ok(owner)
+    }
+
+    /// Checks owner identity in addition to a configuration grant.
+    pub fn require_owner(&self, origin: &CallOrigin) -> Result<()> {
+        if self
+            .administration
+            .owns_managed_slot(self.browser_slot, origin)?
+        {
+            Ok(())
+        } else {
+            Err(ApiError::Unauthorized)
+        }
     }
 
     fn with_grant<T>(
@@ -448,8 +463,8 @@ impl SettingsMutationPolicy for ConfigurationAccess {
                 | "rsi.retrieval"
                 | "rsi.agent-loop"
                 | "rsi.shell"
-                | "rsi.subagent"
                 | "rsi.auxiliary-models" => {}
+                "rsi.history" | "rsi.auto-review" | "rsi.subagent" => self.require_owner(origin)?,
                 "rsi.agent-presets" => match mutation {
                     SettingsMutation::SetFields {
                         parent: None,
@@ -457,7 +472,9 @@ impl SettingsMutationPolicy for ConfigurationAccess {
                     } if fields.keys().all(|key| key == "default") => {}
                     SettingsMutation::Replace(value) => {
                         let fields = value.as_object().ok_or(ApiError::Unauthorized)?;
-                        if fields.keys().any(|key| key != "default" && key != "roots") {
+                        if fields.keys().any(|key| {
+                            key != "default" && key != "roots" && key != "legacy_enabled"
+                        }) {
                             return Err(ApiError::Unauthorized);
                         }
                         let current = self
@@ -465,7 +482,17 @@ impl SettingsMutationPolicy for ConfigurationAccess {
                             .read(namespace)
                             .await
                             .map_err(|_| ApiError::Unavailable)?;
-                        if fields.get("roots") != current.value.get("roots") {
+                        if fields.get("roots") != current.value.get("roots")
+                            || fields
+                                .get("legacy_enabled")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false)
+                                != current
+                                    .value
+                                    .get("legacy_enabled")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(false)
+                        {
                             return Err(ApiError::Unauthorized);
                         }
                     }
@@ -487,8 +514,11 @@ impl LocalContract for ConfigurationAccessContract {
 }
 
 /// Ordinary grant owner using one explicitly selected Storage backend.
-#[derive(Clone, Debug, Default)]
-pub struct ConfigurationAccessFactory;
+#[derive(Clone, Debug)]
+pub struct ConfigurationAccessFactory {
+    /// Local browser slot assigned by the product.
+    pub browser_slot: &'static str,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -531,6 +561,7 @@ impl PluginFactory for ConfigurationAccessFactory {
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let owner = ConfigurationAccess::open(
+            self.browser_slot,
             plan.context().runtime().execution().clone(),
             domain,
             plan.local::<DeviceAdministrationContract>()?,

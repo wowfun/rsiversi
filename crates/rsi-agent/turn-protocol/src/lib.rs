@@ -67,6 +67,8 @@ pub use jobs::{
     MAXIMUM_TURN_JOBS_BYTES, MAXIMUM_TURN_JOBS_ITEMS, TurnJobStatusSource, TurnJobs,
     TurnJobsContract, TurnJobsPage, TurnJobsRequest,
 };
+mod subagent;
+pub use subagent::SubagentModelPolicy;
 mod program;
 pub use program::*;
 mod continuation;
@@ -115,13 +117,14 @@ impl ResumeAdmissionIssuer {
         &self,
         header: SessionHeader,
         composition: AgentCompositionPin,
-        domain_control_seq: Option<u64>,
+        composition_seq: Option<u64>,
     ) -> Result<PreparedResumeSession> {
-        if composition
-            .selection()
-            .preset()
-            .unwrap_or(header.agent_preset_id())
-            != composition.preset_id()
+        if composition.header_preset_id() != header.agent_preset_id()
+            || composition
+                .selection()
+                .preset()
+                .unwrap_or(header.agent_preset_id())
+                != composition.preset_id()
         {
             return Err(TurnError::Invariant(
                 "resume Header and composition preset identities differ".into(),
@@ -132,7 +135,7 @@ impl ResumeAdmissionIssuer {
                 execution: None,
                 header,
                 composition,
-                domain_control_seq,
+                composition_seq,
                 issuer_seal: Arc::clone(&self.seal),
             }),
         })
@@ -184,7 +187,7 @@ pub struct PreparedResumeSession {
 }
 
 struct PreparedResumeSessionInner {
-    domain_control_seq: Option<u64>,
+    composition_seq: Option<u64>,
     execution: Option<rsi_execution::ExecutionLease>,
     header: SessionHeader,
     composition: AgentCompositionPin,
@@ -196,9 +199,9 @@ impl PreparedResumeSession {
     pub fn preset_id(&self) -> &rsi_agent_session_protocol::AgentPresetId {
         self.inner.composition.preset_id()
     }
-    /// Domain cut validated during cold preparation; resident admissions need no cut.
-    pub fn domain_control_seq(&self) -> Option<u64> {
-        self.inner.domain_control_seq
+    /// Latest Domain or generation selection validated for a cold admission.
+    pub fn composition_seq(&self) -> Option<u64> {
+        self.inner.composition_seq
     }
 
     /// Binds this invocation to an exact live target owner; coordinates confer no authority.
@@ -1139,6 +1142,14 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
             "this Turn service does not support Agent commands".into(),
         ))
     }
+    /// Returns the sorted distinct explicit child routes for this caller.
+    fn subagent_models(
+        &self,
+        _caller: &AgentCallerAuthority,
+    ) -> Result<Vec<rsi_ai_protocol::ModelRef>> {
+        Ok(Vec::new())
+    }
+
     /// Lists the caller's complete Agent tree in path order.
     async fn list_agents(&self, _caller: &AgentCallerAuthority) -> Result<AgentRoster> {
         Err(TurnError::Invalid(

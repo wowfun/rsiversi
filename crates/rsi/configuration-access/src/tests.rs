@@ -94,6 +94,7 @@ async fn owner(
     runtime: &Runtime,
 ) -> Arc<ConfigurationAccess> {
     ConfigurationAccess::open(
+        "fixture-browser",
         Execution::native(tokio::runtime::Handle::current()),
         domain.open(runtime).await.unwrap(),
         devices,
@@ -178,6 +179,7 @@ async fn revocation_fences_admission_drains_existing_leases_and_survives_restart
     assert_eq!(waiter.await.unwrap().revision, "2");
     owner.close().await;
     let reopened = ConfigurationAccess::open(
+        "fixture-browser",
         Execution::native(tokio::runtime::Handle::current()),
         domain.open(&runtime).await.unwrap(),
         devices.clone(),
@@ -883,5 +885,42 @@ async fn backend_failure_in_another_domain_closes_cached_grant_admission() {
     }
     owner.close().await;
     devices.close().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn live_policy_switches_require_a_grant_and_the_managed_owner() {
+    let runtime = settings().await;
+    let devices = devices(&runtime).await;
+    let browser = devices
+        .rotate_managed("fixture-browser", "managed")
+        .await
+        .unwrap();
+    let other = devices.register("other").await.unwrap();
+    let owner = owner(
+        TestDomain::new("rsi.configuration.grants"),
+        devices.clone(),
+        &runtime,
+    )
+    .await;
+    for (device, managed) in [(&browser, true), (&other, false)] {
+        let origin = CallOrigin::Device(devices.authenticate(&device.token).unwrap());
+        assert!(owner.admit(&origin).is_err());
+        owner
+            .ensure_local_grant(device.record.id.clone(), owner.grant_revision().unwrap())
+            .await
+            .unwrap();
+        for namespace in ["rsi.history", "rsi.auto-review", "rsi.subagent"] {
+            let decision = SettingsMutationPolicy::admit(
+                &*owner,
+                &origin,
+                namespace,
+                SettingsMutation::Replace(&json!({})),
+            )
+            .await;
+            assert_eq!(decision.is_ok(), managed, "{namespace}");
+        }
+    }
+    owner.close().await;
     assert!(runtime.shutdown().await.is_clean());
 }

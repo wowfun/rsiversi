@@ -787,7 +787,9 @@ export function mountPluginEnhancements(
       return;
     }
 
-    const nextIds = new Set(catalog.items.map(item => item.id));
+    // The Plugins rail owns live Settings switches and their state.
+    const enhancements = catalog.items.filter(item => item.configuration.editable_leaf_mode !== "live_setting");
+    const nextIds = new Set(enhancements.map(item => item.id));
     for (const [id, node] of [...cardNodes.entries()]) {
       if (!nextIds.has(id)) {
         node.remove();
@@ -796,7 +798,7 @@ export function mountPluginEnhancements(
     }
 
     const ordered: HTMLElement[] = [];
-    for (const item of catalog.items) {
+    for (const item of enhancements) {
       let card = cardNodes.get(item.id);
       if (!card) {
         card = element("article", "", "rsi-enhancement-card");

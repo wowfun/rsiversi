@@ -137,8 +137,26 @@ impl PluginFactory for AgentSettingsFactory {
         let subagent = settings
             .register(subagent_settings())
             .map_err(|error| settings_meta(&error))?;
+        let history = settings
+            .register(flags(
+                "rsi.history",
+                "Allow Agents to search the current workspace's saved Sessions.",
+                [("agent_search_enabled", false)],
+            ))
+            .map_err(|e| settings_meta(&e))?;
+        let review = settings
+            .register(flags(
+                "rsi.auto-review",
+                "Offer automatic review and allow low-risk calls to bypass the reviewer.",
+                [("enabled", false), ("safe_calls", true)],
+            ))
+            .map_err(|e| settings_meta(&e))?;
         let team = settings
-            .register(team_settings())
+            .register(flags(
+                "rsi.team",
+                "Enable shared tasks for new root sessions and independent forks.",
+                [("default_enabled", false)],
+            ))
             .map_err(|e| settings_meta(&e))?;
         let service = Service {
             scope: registration.scope.clone(),
@@ -150,7 +168,7 @@ impl PluginFactory for AgentSettingsFactory {
             "withdraw Agent defaults",
             Box::new(move || {
                 Box::pin(async move {
-                    drop((registration, shell, subagent, team));
+                    drop((registration, shell, subagent, history, review, team));
                     Ok(())
                 })
             }),
@@ -206,26 +224,35 @@ fn limits(
     }
 }
 
-fn team_settings() -> SettingsSpec {
+fn flags<const N: usize>(
+    namespace: &str,
+    description: &str,
+    fields: [(&'static str, bool); N],
+) -> SettingsSpec {
+    let mut defaults = json!({});
+    let mut properties = json!({});
+    for (name, default) in fields {
+        defaults[name] = default.into();
+        properties[name] = json!({"type":"boolean","default":default});
+    }
     SettingsSpec {
-        namespace: "rsi.team".into(),
-        defaults: json!({"default_enabled":false}),
+        namespace: namespace.into(),
+        defaults,
         base: json!({}),
         metadata: rsi_settings_protocol::SettingsMetadata {
             applies: rsi_settings_protocol::SettingsApply::Live,
-            description: "Enable shared tasks for new root sessions and independent forks.".into(),
-            schema: json!({"type":"object","additionalProperties":false,"required":["default_enabled"],
-                "properties":{"default_enabled":{"type":"boolean","default":false}}}),
+            description: description.into(),
+            schema: json!({"type":"object","additionalProperties":false,"required":fields.iter().map(|(name,_)|name).collect::<Vec<_>>(),"properties":properties}),
             sensitive_fields: vec![],
         },
-        validator: Arc::new(ValidateWith(|value: &Value| {
-            if value.as_object().is_some_and(|fields| fields.len() == 1)
-                && value["default_enabled"].is_boolean()
+        validator: Arc::new(ValidateWith(move |value: &Value| {
+            if value.as_object().is_some_and(|v| v.len() == N)
+                && fields.iter().all(|(key, _)| value[*key].is_boolean())
             {
                 Ok(())
             } else {
                 Err(SettingsError::InvalidInput(
-                    "expected a boolean Team default_enabled".into(),
+                    "expected named boolean settings".into(),
                 ))
             }
         })),
@@ -245,6 +272,7 @@ fn subagent_settings() -> SettingsSpec {
     SettingsSpec {
         namespace: "rsi.subagent".into(),
         defaults: json!({
+            "enabled": false,
             "max_depth": DEPTH as u64,
             "max_live": (NODES - 1) as u64,
         }),
@@ -259,6 +287,8 @@ fn subagent_settings() -> SettingsSpec {
                 "properties": {
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": DEPTH as u64, "default": DEPTH as u64},
                     "max_live": {"type": "integer", "minimum": 1, "maximum": (NODES - 1) as u64, "default": (NODES - 1) as u64},
+                    "enabled": {"type":"boolean","default":false},
+                    "allow_parent_model": {"type":"boolean"},
                     "default_model": model_ref_schema,
                     "allowed_models": {
                         "type": "array",
@@ -274,55 +304,12 @@ fn subagent_settings() -> SettingsSpec {
 }
 
 fn validate_subagent_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct SubagentConfig {
-        max_depth: u64,
-        max_live: u64,
-        #[serde(default)]
-        default_model: Option<rsi_ai_protocol::ModelRef>,
-        #[serde(default)]
-        allowed_models: Option<Vec<rsi_ai_protocol::ModelRef>>,
-    }
-    let config: SubagentConfig = serde::Deserialize::deserialize(value)
-        .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
-    if config.max_depth > DEPTH as u64 {
-        return Err(SettingsError::InvalidInput(format!(
-            "max_depth must be an integer in 0..={DEPTH}"
-        )));
-    }
-    if !(1..=(NODES - 1) as u64).contains(&config.max_live) {
-        return Err(SettingsError::InvalidInput(format!(
-            "max_live must be an integer in 1..={}",
-            NODES - 1
-        )));
-    }
-    if value.get("default_model").is_some() && config.default_model.is_none() {
-        return Err(SettingsError::InvalidInput(
-            "default_model must be absent or an exact deployment/model object".into(),
-        ));
-    }
-    if value.get("allowed_models").is_some() && config.allowed_models.is_none() {
-        return Err(SettingsError::InvalidInput(
-            "allowed_models must be absent or an array of deployment/model objects".into(),
-        ));
-    }
-    if let Some(allowed) = &config.allowed_models {
-        if allowed.len() > 64 {
-            return Err(SettingsError::InvalidInput(
-                "allowed_models accepts at most 64 entries".into(),
-            ));
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for route in allowed {
-            if !seen.insert((route.deployment(), route.model())) {
-                return Err(SettingsError::InvalidInput(
-                    "allowed_models entries must be unique".into(),
-                ));
-            }
-        }
-    }
-    Ok(())
+    let policy: rsi_agent_turn_protocol::SubagentModelPolicy =
+        serde::Deserialize::deserialize(value)
+            .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
+    policy
+        .validate()
+        .map_err(|message| SettingsError::InvalidInput(message.into()))
 }
 
 fn metadata() -> rsi_settings_protocol::SettingsMetadata {
@@ -483,6 +470,14 @@ mod tests {
     }
 
     async fn check_subagent_defaults(child: &dyn rsi_settings_protocol::SettingsScope) {
+        assert_eq!(child.get().unwrap().value["enabled"], false);
+        assert!(child.replace(0, json!({"enabled":true})).await.is_err());
+        assert!(
+            child
+                .replace(0, json!({"allow_parent_model":null}))
+                .await
+                .is_err()
+        );
         assert!(child.replace(0, json!({"max_live":-1})).await.is_err());
         assert!(child.replace(0, json!({"max_depth":9})).await.is_err());
         assert!(child.replace(0, json!({"max_depth":0})).await.is_ok());
@@ -554,6 +549,21 @@ mod tests {
         let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
         let scope = settings.scope("rsi.agent").unwrap();
         let shell = settings.scope("rsi.shell").unwrap();
+        let history = settings.scope("rsi.history").unwrap();
+        let review = settings.scope("rsi.auto-review").unwrap();
+        assert_eq!(history.get().unwrap().value["agent_search_enabled"], false);
+        assert_eq!(review.get().unwrap().value["enabled"], false);
+        assert_eq!(review.get().unwrap().value["safe_calls"], true);
+        history
+            .replace(0, json!({"agent_search_enabled":true}))
+            .await
+            .unwrap();
+        assert_eq!(history.get().unwrap().value["agent_search_enabled"], true);
+        review
+            .replace(0, json!({"enabled":true,"safe_calls":false}))
+            .await
+            .unwrap();
+        assert_eq!(review.get().unwrap().value["safe_calls"], false);
         let child = settings.scope("rsi.subagent").unwrap();
         let team = settings.scope("rsi.team").unwrap();
         assert!(!defaults.team_default_enabled().unwrap());

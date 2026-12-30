@@ -262,7 +262,7 @@ fn registrations(
         (
             NativeTool::Models(models),
             "list_subagent_models",
-            "List configured model routes and your current selection. If has_more, pass the last model as after.",
+            "List authorized child model routes and your current selection. An empty list means omit model. If has_more, pass the last model as after.",
             json!({"type":"object","properties":{"after":model_schema()},"additionalProperties":false}),
             30_000,
         ),
@@ -509,6 +509,34 @@ const fn message_state_name(state: &MessageState) -> &'static str {
     }
 }
 
+// The complete policy has at most 64 manual routes and two automatic
+// ones. Merge it with the ordered provider pages, including fully hidden pages.
+async fn configured_routes(
+    models: &dyn LanguageModels,
+    allowed: &[rsi_ai_protocol::ModelRef],
+    mut after: Option<rsi_ai_protocol::ModelRef>,
+) -> Result<Vec<rsi_ai_protocol::ModelRef>, rsi_ai_protocol::ModelsError> {
+    let mut routes = Vec::new();
+    let Some(last) = allowed.last() else {
+        return Ok(routes);
+    };
+    while after.as_ref().is_none_or(|cursor| cursor < last) {
+        let mut page = models
+            .list_models(after.as_ref(), MAX_LANGUAGE_MODEL_PAGE)
+            .await?;
+        if page.has_more {
+            after = page.models.last().cloned();
+        }
+        page.models
+            .retain(|route| allowed.binary_search(route).is_ok());
+        routes.extend(page.models);
+        if !page.has_more {
+            break;
+        }
+    }
+    Ok(routes)
+}
+
 #[async_trait]
 impl ToolExecutor for NativeExecutor {
     async fn execute(
@@ -525,12 +553,13 @@ impl ToolExecutor for NativeExecutor {
         match &self.kind {
             NativeTool::Models(models) => {
                 let args: ModelsArguments = parse(arguments)?;
-                match models
-                    .list_models(args.after.as_ref(), MAX_LANGUAGE_MODEL_PAGE)
-                    .await
-                {
-                    Ok(page) => tool_ok(
-                        json!({"selection":caller.source_selection(),"models":page.models,"has_more":page.has_more}),
+                let allowed = match self.turns.subagent_models(&caller) {
+                    Ok(routes) => routes,
+                    Err(error) => return tool_error("list_failed", error.to_string()),
+                };
+                match configured_routes(models.as_ref(), &allowed, args.after).await {
+                    Ok(routes) => tool_ok(
+                        json!({"selection":caller.source_selection(),"models":routes,"has_more":false}),
                     ),
                     Err(error) => tool_error("list_failed", error.to_string()),
                 }
@@ -719,6 +748,65 @@ mod tests {
         assert_eq!(
             map_wait_result(Err(TurnError::Cancelled)).unwrap_err(),
             rsi_tools_protocol::ToolError::Cancelled
+        );
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    use rsi_ai_protocol::{LanguageModelDescription, LanguageModelPage, ModelRef, ModelsError};
+
+    #[derive(Debug)]
+    struct Catalog(Vec<ModelRef>);
+
+    #[async_trait]
+    impl LanguageModels for Catalog {
+        async fn describe_model(
+            &self,
+            _: &ModelRef,
+        ) -> Result<LanguageModelDescription, ModelsError> {
+            unreachable!("discovery should enumerate pages, without a request per route")
+        }
+        async fn list_models(
+            &self,
+            after: Option<&ModelRef>,
+            limit: usize,
+        ) -> Result<LanguageModelPage, ModelsError> {
+            let routes = &self.0[self
+                .0
+                .partition_point(|route| after.is_some_and(|after| route <= after))..];
+            Ok(LanguageModelPage {
+                models: routes.iter().take(limit).cloned().collect(),
+                has_more: routes.len() > limit,
+                display_names: BTreeMap::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn hidden_pages_do_not_end_model_discovery_or_leak_routes() {
+        let catalog = Catalog(
+            (0..=MAX_LANGUAGE_MODEL_PAGE + 2)
+                .map(|i| ModelRef::new("test", format!("model-{i:04}")).unwrap())
+                .collect(),
+        );
+        let allowed = &catalog.0[MAX_LANGUAGE_MODEL_PAGE + 1..];
+        assert_eq!(
+            configured_routes(&catalog, allowed, None).await.unwrap(),
+            allowed
+        );
+        assert_eq!(
+            configured_routes(&catalog, allowed, Some(allowed[0].clone()))
+                .await
+                .unwrap(),
+            &allowed[1..]
+        );
+        assert!(
+            configured_routes(&catalog, &[], None)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 }

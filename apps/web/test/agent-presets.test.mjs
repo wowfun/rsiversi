@@ -35,7 +35,7 @@ test("disabling Coding Tools waits for a pending default save and uses the updat
   const setup = new SetupController({
     async call(path, input) {
       calls.push(input);
-      if (path.endsWith("/agent-presets/list/2/read")) {
+      if (path.endsWith("/agent-presets/list/3/read")) {
         return {presets:[system("standard"), system("minimal")], default:"minimal", version:revision(2)};
       }
       if (input.fields.default === "minimal") return first.promise;
@@ -61,7 +61,7 @@ test("an obsolete preference change, a custom default or a broken Standard canno
   let reads = 0;
   const setup = new SetupController({
     async call(path) {
-      assert(path.endsWith("/agent-presets/list/2/read"));
+      assert(path.endsWith("/agent-presets/list/3/read"));
       if (++reads === 1) current = false;
       return {presets:[standard, selected], default:"ptc", version:revision(1)};
     },
@@ -83,7 +83,7 @@ test("a roster opened during Coding Tools correction uses the acknowledged choic
   let reads = 0;
   const setup = new SetupController({
     async call(path, request) {
-      if (path.endsWith("/agent-presets/list/2/read")) {
+      if (path.endsWith("/agent-presets/list/3/read")) {
         reads++;
         return {presets:[system("standard"), system("ptc")], default:"ptc", version:revision(3)};
       }
@@ -109,7 +109,7 @@ test("a failed correction leaves the current Host choices available", async () =
   let reads = 0;
   const setup = new SetupController({
     async call(path) {
-      if (path.endsWith("/agent-presets/list/2/read")) {
+      if (path.endsWith("/agent-presets/list/3/read")) {
         return {presets:[system("standard"), system("ptc"), system("chat")],
           default:++reads === 1 ? "ptc" : "chat", version:revision(reads)};
       }

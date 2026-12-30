@@ -205,7 +205,9 @@ fn factories() -> Vec<(&'static str, Arc<dyn rsi_meta::PluginFactory>)> {
         ),
         (
             "rsi.configuration.access",
-            Arc::new(rsi_configuration_access::ConfigurationAccessFactory),
+            Arc::new(rsi_configuration_access::ConfigurationAccessFactory {
+                browser_slot: crate::application_services::LOCAL_WEB_SLOT,
+            }),
         ),
         (
             "rsi.settings.api",

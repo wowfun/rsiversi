@@ -31,7 +31,7 @@ static SOURCES: LazyLock<ProfileBundle> = LazyLock::new(|| {
 pub(crate) fn standard_preset_config(paths: &HostPaths) -> AgentPresetCatalogConfig {
     let presets = PRESETS
         .iter()
-        .filter(|preset| preset.visibility == PresetVisibility::Public);
+        .filter(|preset| preset.visibility != PresetVisibility::Private);
     build_preset_config(paths, DEFAULT_AGENT_PRESET_ID, presets)
 }
 

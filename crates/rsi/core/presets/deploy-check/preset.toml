@@ -1,2 +1,3 @@
 name = "Preview investigation"
 description = "Open previews and read page text under your browser rules. Review navigation requests before allowing access."
+order = 4

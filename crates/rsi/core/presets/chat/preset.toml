@@ -1,2 +1,3 @@
-name = "Chat mode"
-description = "Ask questions and discuss ideas. Enable web tools to search and read links. No workspace file tools or commands."
+name = "Chat Mode"
+description = "Ask questions and discuss ideas. Enable web tools to search and read links. No workspace commands or file access."
+order = 1

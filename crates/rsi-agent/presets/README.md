@@ -179,3 +179,10 @@ observer dependency; the standalone Session fragment defaults to no observation.
 to an existing `StorageHubContract` backend (such as `"base"`) so 0-fact ordinary
 root blank Sessions persist compact stubs without creating `sessions.sqlite3`
 before their first durable Fact or control append.
+
+An installed preset may be offered, legacy or hidden in human mode pickers.
+These classes never authorize execution. User and configured sources take
+precedence over shipped metadata. A missing `creator` resolves to `standard`
+at selection, after exact discovery. A malformed winning source remains an
+error. Pins record the effective ID so subsequent user edits cannot change
+the meaning of a selection that already resolved to `standard`.

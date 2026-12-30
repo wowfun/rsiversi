@@ -74,11 +74,12 @@ export interface EnhancementAvailabilityWire {
 
 export interface EnhancementConfigurationWire {
   status: "ready" | "blocked" | "guided" | "unsupported";
-  editable_leaf_mode: "single_leaf" | "multi_step" | "agent_preset" | "package_only" | "none";
+  editable_leaf_mode: "live_setting" | "single_leaf" | "multi_step" | "agent_preset" | "package_only" | "none";
   target: ProfileTarget | null;
   proposed_enabled: boolean | null;
   blocking_reasons: string[];
   next_action:
+    | "open_settings"
     | "preview_leaf_edit"
     | "copy_profile"
     | "request_grant"

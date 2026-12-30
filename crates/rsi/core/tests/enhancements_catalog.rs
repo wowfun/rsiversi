@@ -292,6 +292,46 @@ async fn scenario_1_builtin_readonly_standard_never_claims_ready_and_leaves_empt
     );
     assert_eq!(node.configuration.next_action, NextAction::CopyProfile);
 
+    let settings = running.settings_access().unwrap();
+    for (id, namespace, field) in [
+        ("auto-review", "rsi.auto-review", "enabled"),
+        ("session-search", "rsi.history", "agent_search_enabled"),
+    ] {
+        let row = catalog.items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(
+            row.configuration.editable_leaf_mode,
+            EditableLeafMode::LiveSetting
+        );
+        assert_eq!(row.configuration.next_action, NextAction::OpenSettings);
+        assert_eq!(row.runtime.observed_state, ObservedState::Disabled);
+        let initial = settings.read(namespace).await.unwrap();
+        let enabled = settings
+            .set_fields(
+                namespace,
+                &initial.version(),
+                None,
+                [(field.to_owned(), serde_json::Value::Bool(true))]
+                    .into_iter()
+                    .collect(),
+            )
+            .await
+            .unwrap();
+        let active = read_enhancements_catalog(&running, CallOrigin::Local)
+            .await
+            .unwrap();
+        let active = active.items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(active.runtime.observed_state, ObservedState::Active);
+        assert!(!active.runtime.restart_required);
+        settings.clear(namespace, &enabled.version()).await.unwrap();
+        let disabled = read_enhancements_catalog(&running, CallOrigin::Local)
+            .await
+            .unwrap();
+        assert_eq!(
+            disabled.items.iter().find(|item| item.id == id).unwrap(),
+            row
+        );
+    }
+
     // No item may ever claim Ready while running built-in read-only standard.
     assert!(
         catalog

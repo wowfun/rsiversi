@@ -10,12 +10,8 @@ admission, sibling order and recovery state untouched.
 For a new Agent delegation the Kernel reads the Host's optional
 `rsi.subagent` namespace. `max_depth` counts child edges from the main agent.
 Zero disables new delegation. `max_live` counts active descendants throughout
-the main agent's tree, excluding the main agent. Optional `default_model` sets
-the child model route (without inheriting parent reasoning effort) when a spawn
-omits an explicit model and its role supplies none; omission inherits the
-parent route. Optional `allowed_models` restricts explicit child `model`
-overrides to listed exact `{deployment, model}` routes (an empty list forbids
-explicit overrides; omission leaves model selection unrestricted). A pending wake-up, open turn,
+the main agent's tree, excluding the main agent. The [child model policy](../turn-protocol/README.md#child-model-selection)
+governs discovery and new spawn admission at one Settings revision per call. A pending wake-up, open turn,
 or active activation counts once for that child. Idle retained
 sessions still count toward the separate durable tree bound. Roster reads use
 this same live-work rule while projecting descendants. The count can exceed

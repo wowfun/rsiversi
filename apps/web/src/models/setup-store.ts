@@ -578,7 +578,7 @@ export class SetupController {
 
   async #readRoster(signal?: AbortSignal) {
     const roster = await this.mux.call<PresetRoster>(
-      `/api/v2/${CONFIG_API}/agent-presets/list/2/read`, {}, signal,
+      `/api/v2/${CONFIG_API}/agent-presets/list/3/read`, {}, signal,
     );
     for (const row of roster.presets) {
       if (row.source !== "system") continue;

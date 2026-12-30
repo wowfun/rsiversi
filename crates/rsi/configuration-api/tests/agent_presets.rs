@@ -26,6 +26,7 @@ impl ApiClient for Reply {
     async fn operations(&self) -> Result<OperationCatalog> {
         OperationCatalog::new(vec![
             AgentPresetsOperation::List.spec(),
+            AgentPresetsOperation::SetLegacy.spec(),
             AgentPresetsOperation::Resolve.spec(),
             AgentPresetsOperation::Document.spec(),
             AgentPresetsOperation::Form.spec(),
@@ -62,14 +63,14 @@ fn client(value: Value, domain_error: bool) -> AgentPresetsClient {
 async fn list_keeps_uninstalled_defaults_and_rejects_duplicate_or_excess_rows() {
     let response = |rows: &[Value]| {
         json!({
-            "default":"missing", "version":{"scope_id":"a".repeat(32),"revision":7},
+            "default":"missing", "legacy_enabled":false, "version":{"scope_id":"a".repeat(32),"revision":7},
             "presets":rows,
         })
     };
     let mut rows: Vec<_> = (0..256)
         .map(|index| {
             json!({
-                "id":format!("preset-{index}"), "source":"user",
+                "id":format!("preset-{index}"), "source":"user","visibility":"offered",
                 "name":null, "description":null, "broken":null,
             })
         })

@@ -3169,7 +3169,7 @@ const mockMux = {
     if (path.includes("configuration/status/1")) {
       return { allowed: !window.__E2E__.providerAccessDenied };
     }
-    if (path.includes("agent-presets/list/2")) {
+    if (path.includes("agent-presets/list/3")) {
       if (window.__E2E__.presetRoster) await window.__E2E__.presetRoster.promise;
       const {scope_id, revision, value} = settings["rsi.agent-presets"];
       return {default:value.default, version:{scope_id, revision},presets:[

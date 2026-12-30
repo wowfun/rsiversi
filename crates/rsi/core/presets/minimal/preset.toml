@@ -1,2 +1,3 @@
-name = "Minimal mode"
-description = "Use the terminal and read command output with a smaller tool list. Commands can still read or change files."
+name = "Minimal Mode"
+description = "Run commands and read their output under the current access policy."
+order = 3

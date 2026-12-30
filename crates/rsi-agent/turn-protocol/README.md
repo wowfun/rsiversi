@@ -716,3 +716,28 @@ execution lease. They remain scoped to the Turn, including subsequent Steps.
 An execution interval can observe admitted Tool intents after durable start
 and before execution. A changed interval submits one validated Workspace
 Review proposal through the owner. A review never controls Turn outcome.
+
+## Child model selection
+
+An explicit model replaces the role choice. Without an override, use the
+resolved role, then the fixed default, then the actual producing model and
+effort. Selecting a fixed route clears inherited effort. This order holds
+even with explicit selection disabled. Existing spawn receipts are stable.
+
+| Selection | Parent option | Fixed default | Explicit routes |
+|---|---|---|---|
+| Off | Any | Any | None |
+| On | Omitted | Any | Exact nonempty manual list |
+| On | False | None | Manual plus parent |
+| On | True | None | Manual plus parent |
+| On | False | Set | Manual plus default |
+| On | True | Set | Manual plus default and parent |
+| Protected Session | Any | Any | Intersect the applicable row with its primary deployment |
+
+The manual list holds up to 64 distinct routes. Overlap with an automatically
+included route yields one entry. Disabling selection retains saved choices.
+The protection boundary also applies to role and implicit routes.
+
+Resume preparation compares the effective preset from the selected composition
+pin, including a catalog alias resolved during selection. A live user preset
+takes precedence for fresh selections. An existing pin keeps its identity.

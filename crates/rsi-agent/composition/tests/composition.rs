@@ -1032,3 +1032,43 @@ fn context_factory() -> ResolvedFactory {
         Arc::new(rsi_agent_context::DefaultContextBuilderFactory),
     )
 }
+
+#[tokio::test]
+async fn creator_fallback_pins_the_effective_generation_without_shadowing_a_user_source() {
+    let fixture = Fixture::new(&profile("base")).await;
+    let create = |name: &str| {
+        let path = fixture.temporary.path().join("presets").join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(COMPOSITION_FILE), profile(name)).unwrap();
+        path
+    };
+    create("standard");
+    let creator = AgentPresetId::new("creator").unwrap();
+    let standard = AgentPresetId::new("standard").unwrap();
+    {
+        let alias = fixture.service.pin(&creator, None).await.unwrap();
+        assert_eq!(alias.header_preset_id(), &creator);
+        assert_eq!(alias.preset_id(), &standard);
+        assert_eq!(alias.selection().preset(), Some(&standard));
+        let path = create("creator");
+        let user = fixture.service.pin(&creator, None).await.unwrap();
+        assert_eq!(user.preset_id(), &creator);
+        assert_eq!(user.selection().preset(), None);
+        assert!(!alias.same_generation(&user));
+        let resumed = fixture
+            .service
+            .pin(alias.selection().preset().unwrap(), None)
+            .await
+            .unwrap()
+            .for_session_preset(&creator);
+        assert!(alias.same_generation(&resumed));
+        assert_eq!(resumed.selection(), alias.selection());
+        fs::write(path.join(COMPOSITION_FILE), "broken").unwrap();
+        assert!(fixture.service.pin(&creator, None).await.is_err());
+        fs::remove_dir_all(path).unwrap();
+        let fallback = fixture.service.pin(&creator, None).await.unwrap();
+        assert_eq!(fallback.selection().preset(), Some(&standard));
+        assert!(alias.same_generation(&fallback));
+    }
+    fixture.stop().await;
+}

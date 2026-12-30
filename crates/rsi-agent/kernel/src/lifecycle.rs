@@ -1023,7 +1023,7 @@ impl AgentKernel {
                     return self.inner.resume_issuer.issue(
                         header,
                         composition?,
-                        Some(page.domain_control_seq),
+                        Some(page.composition_seq()),
                     );
                 }
             }
@@ -1073,7 +1073,7 @@ impl AgentKernel {
             load: Some(load),
         };
         let (commit, _) = self
-            .prepare_cold_generation(header, composition, prepared.domain_control_seq())
+            .prepare_cold_generation(header, composition, prepared.composition_seq())
             .await?;
         // Turn Facts are unchanged by the control-only generation commit. Read
         // them while cancellation can still abandon all work without publication.

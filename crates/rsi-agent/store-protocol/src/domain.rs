@@ -255,6 +255,12 @@ pub struct StoreDomainStatePage {
 }
 
 impl StoreDomainStatePage {
+    /// Latest change to the executable selection or its Domain inputs.
+    pub fn composition_seq(&self) -> u64 {
+        self.domain_control_seq
+            .max(self.generation.as_ref().map_or(0, |g| g.control_seq))
+    }
+
     /// Checks the cut and complete-set bounds after [`StoreDomainHead::snapshot_from`]
     /// has resolved each canonical snapshot.
     pub fn validate_positions(&self) -> Result<()> {

@@ -155,6 +155,8 @@ pub enum ConfigurationStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditableLeafMode {
+    /// Owner-managed Settings switch in the installed Profile.
+    LiveSetting,
     /// One toggleable Host Profile leaf with direct reviewed preview/commit.
     SingleLeaf,
     /// Multiple ordered Host Profile leaves or non-default fragment setup.
@@ -171,6 +173,8 @@ pub enum EditableLeafMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NextAction {
+    /// Open the live capability settings.
+    OpenSettings,
     /// Open reviewed single-leaf preview (`profile-leaves/preview/4`).
     PreviewLeafEdit,
     /// Copy the built-in read-only `standard` Host Profile into a writable user Profile.
