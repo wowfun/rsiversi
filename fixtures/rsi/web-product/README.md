@@ -64,6 +64,19 @@ The first workspace, personal Agent and Skill discovery and directory picker
 must stay in the fixture home on both Windows and Linux. The live GUI
 checks the selected first workspace against that root before sending a prompt.
 Scenarios can stage files directly in the first workspace with `defaultWorkspace`.
+Local Web scenarios that set `cleanHome` start without a Host profile,
+`rsi.toml` or a settings document. The owner configures the provider in Models.
+`auto-review-verify.mjs <binary> <assets> <report>` exercises the owner
+switches, Agent Mode, review evidence and disabling Auto in a live Session.
+The isolated provider approves or denies a response or returns an unusable
+answer twice to reach the one-shot approval. With `--live`, use the
+DeepSeek environment below and a clean home. Require actual usage, a
+workspace read, a matching shield after reload and zero fixture-provider
+requests. No key is loaded in the default scenario.
+`agent-settings-verify.mjs` takes the same paths and checks the effective
+catalog on each side of a settings change, child-model policy and the
+direct read-only Plan catalog. It forces program and write attempts and
+requires zero starts for both.
 Single-workspace composer scenarios use the selected default without
 a second registration or a reload. File checks and release signals must
 target the same directory as the conversation. Tests that exercise adding

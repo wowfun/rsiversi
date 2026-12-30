@@ -19,9 +19,9 @@ export function fixtureReply(prompt) {
 }
 
 // Playwright's waitForFunction polls synchronously; do not pass async predicates.
-export async function waitUntil(probe, label, ms = 30_000) {
+export async function waitUntil(probe, label, ms = 30_000, interval = 25) {
   const expires = Date.now() + ms;
-  while (Date.now() < expires) { if (await probe()) return; await pause(25); }
+  while (Date.now() < expires) { if (await probe()) return; await pause(interval); }
   throw new Error(`${label} timeout`);
 }
 
@@ -101,6 +101,12 @@ async function startProvider(onRequest, scriptedTurn) {
       }))}, "tool_calls"));
       const route = spec => fixtureCalls(body.tools.map(t => t.function), spec, 'web-tool-' + requests.length);
       response.writeHead(200, { "content-type": "text/event-stream" });
+      if (scriptedTurn?.review && body.tools?.some(tool => tool.function.name === "verdict")) {
+        const verdicts = scriptedTurn.review(messages.map(message => text(message.content)));
+        if (verdicts) emit([{id:"review-" + requests.length,name:"verdict",input:{verdicts}}]);
+        else response.end(sse({content:"Unable to decide."}));
+        return;
+      }
       const matchedChild = scriptedTurn?.children?.find(item => prompt.includes(item.prompt));
       if (matchedChild) {
         response.end(sse({content:await matchedChild.answer}));
@@ -279,7 +285,7 @@ export async function launchHome(prefix) {
   }
 }
 
-export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, scriptedTurn, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false, defaultWorkspace = false }) {
+export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, scriptedTurn, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false, defaultWorkspace = false, cleanHome = false }) {
   assert(!(embedded && watchAssets), "embedded fixture uses an explicit application Profile");
   const networkEnvironment = liveProxyEnvironment(networkProxy);
   const temporary = await mkdtemp(join(tmpdir(), "rsi-web-"));
@@ -384,11 +390,13 @@ export async function startService({ binary, assets, report, configure, registra
     }
     await mkdir(workspace, {recursive:true});
     if (!defaultWorkspace) await mkdir(documents, {recursive:true});
-    const host = join(config, "host-profiles/fixture");
-    await mkdir(host, { recursive: true });
-    await writeFile(join(config, "rsi.toml"), "format = 1\n[service]\nkind = 'catalog'\nid = 'fixture'\n");
-    await writeFile(join(config, "settings.json"), JSON.stringify({ "rsi.auxiliary-models": {generate_titles:false}, "rsi.agent": { default_model: { deployment: "fixture", model: "fixture-model" } } }));
-    await writeFile(join(host, "host.profile.toml"), `format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "rsi.ai.provider.openai-compatible"\n[steps.config]\ndeployment = "fixture"\nendpoint = "${provider.origin}"\npath = "/v1/chat/completions"\nallow_image_input = true\ncredential = { owner = "rsi.ai.provider.openai-compatible", slot = "default" }\n[steps.config.language_models.fixture-model]\ncontext_window_tokens = 128000\ndefault_output_reserve_tokens = 4096\nmax_output_reserve_tokens = 16384\n[steps.config.reasoning_efforts.fixture-model]\nsupported = ["low", "high"]\ndefault = "low"\n`);
+    if (!cleanHome) {
+      const host = join(config, "host-profiles/fixture");
+      await mkdir(host, { recursive: true });
+      await writeFile(join(config, "rsi.toml"), "format = 1\n[service]\nkind = 'catalog'\nid = 'fixture'\n");
+      await writeFile(join(config, "settings.json"), JSON.stringify({ "rsi.auxiliary-models": {generate_titles:false}, "rsi.agent": { default_model: { deployment: "fixture", model: "fixture-model" } } }));
+      await writeFile(join(host, "host.profile.toml"), `format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "rsi.ai.provider.openai-compatible"\n[steps.config]\ndeployment = "fixture"\nendpoint = "${provider.origin}"\npath = "/v1/chat/completions"\nallow_image_input = true\ncredential = { owner = "rsi.ai.provider.openai-compatible", slot = "default" }\n[steps.config.language_models.fixture-model]\ncontext_window_tokens = 128000\ndefault_output_reserve_tokens = 4096\nmax_output_reserve_tokens = 16384\n[steps.config.reasoning_efforts.fixture-model]\nsupported = ["low", "high"]\ndefault = "low"\n`);
+    }
     const localLauncher = watchAssets || localWeb;
     if (!localLauncher) {
       const application = join(config, "application-profiles/browser-fixture");

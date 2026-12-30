@@ -553,6 +553,34 @@ export async function rsiStream(page, protocol, domain, operation, version, payl
   );
 }
 
+export async function configureDeepSeek(page, model, limits) {
+  await openSidebarSettings(page);
+  await page.locator('[data-settings-tab="models"]').click();
+  const advancedToggle = page.locator('section[aria-label="Advanced settings"] button.rsi-models-fold-toggle');
+  if ((await advancedToggle.getAttribute('aria-expanded')) === 'false') {
+    await advancedToggle.click();
+  }
+  await page.locator('#rsi-prov-family').selectOption('deepseek');
+  await page.locator('#rsi-prov-deployment').fill('live-deepseek');
+  await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com');
+  await page.locator('#rsi-prov-protocol').selectOption('chat-completions');
+  const removeExtraRow = page.locator('[data-action="remove-model-row-1"]');
+  if (await removeExtraRow.count()) await removeExtraRow.click();
+  const toggleRow0 = page.locator('[data-action="toggle-model-row-0"]');
+  if ((await toggleRow0.getAttribute('aria-expanded')) === 'false') {
+    await toggleRow0.click();
+  }
+  await page.locator('#rsi-model-id-0').fill(model);
+  await page.locator('#rsi-model-ctx-0').fill(String(limits.context_window_tokens));
+  await page.locator('#rsi-model-out-0').fill(String(limits.max_output_reserve_tokens));
+  await page.locator('[data-action="save-provider"]').click();
+  await page.waitForFunction(model => {
+    const select = document.querySelector('select[data-setting="default-model"]');
+    return select?.value === `live-deepseek / ${model}` && !select.disabled;
+  }, model);
+  await page.locator('[data-action="close-settings"]').click();
+}
+
 export async function chooseDefaultPreset(page, id) {
   // A conflict replaces the radio. Locator.check() could retry on the new revision.
   const roster = page.locator('.rsi-preset-roster');
