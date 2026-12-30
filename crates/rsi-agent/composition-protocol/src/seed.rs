@@ -9,27 +9,26 @@ use std::sync::{Arc, LazyLock, OnceLock};
 /// Structurally validated complete Domain values supplied before catalog sealing.
 #[derive(Clone, Debug)]
 pub struct AgentGenerationSeed(Arc<Seed>);
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Seed {
     states: Vec<DomainSnapshot>,
-    sha256: [u8; 32],
+    sha256: OnceLock<[u8; 32]>,
 }
 impl Default for AgentGenerationSeed {
     fn default() -> Self {
-        static EMPTY: LazyLock<Arc<Seed>> = LazyLock::new(|| {
-            rsi_counters::observe!(Fingerprinting);
-            rsi_counters::observe!(Hashing);
-            Arc::new(Seed {
-                states: Vec::new(),
-                sha256: Sha256::digest(b"[]").into(),
-            })
-        });
+        static EMPTY: LazyLock<Arc<Seed>> = LazyLock::new(Arc::default);
         Self(Arc::clone(&EMPTY))
     }
 }
 impl PartialEq for AgentGenerationSeed {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.sha256 == other.0.sha256
+        Arc::ptr_eq(&self.0, &other.0)
+            || (self.states().len() == other.states().len()
+                && self
+                    .states()
+                    .iter()
+                    .zip(other.states())
+                    .all(|(a, b)| a.same_encoding(b)))
     }
 }
 impl Eq for AgentGenerationSeed {}
@@ -67,20 +66,26 @@ impl AgentGenerationSeed {
                 ));
             }
         }
-        rsi_counters::observe!(Fingerprinting);
-        rsi_counters::observe!(Hashing);
-        rsi_counters::observe!(Serialization);
-        let mut writer = Sha256::new();
-        serde_json::to_writer(&mut writer, &states)
-            .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?;
         Ok(Self(Arc::new(Seed {
             states,
-            sha256: writer.finalize().into(),
+            sha256: OnceLock::new(),
         })))
     }
-    /// Cached canonical JSON identity; no re-encoding or allocation.
+    /// Computes the canonical JSON identity on first use and shares it across clones.
+    ///
+    /// # Panics
+    /// If a validated Domain snapshot violates its JSON serialization contract.
+    /// The digest writer itself cannot fail.
     pub fn sha256(&self) -> &[u8; 32] {
-        &self.0.sha256
+        self.0.sha256.get_or_init(|| {
+            rsi_counters::observe!(Fingerprinting);
+            rsi_counters::observe!(Hashing);
+            rsi_counters::observe!(Serialization);
+            let mut writer = Sha256::new();
+            serde_json::to_writer(&mut writer, self.states())
+                .expect("validated Domain snapshots serialize to an infallible digest writer");
+            writer.finalize().into()
+        })
     }
     /// Exact bounded snapshots; no provider semantics are interpreted here.
     pub fn states(&self) -> &[DomainSnapshot] {

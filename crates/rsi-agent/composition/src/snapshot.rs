@@ -200,7 +200,7 @@ impl AgentCompositionSource for AgentCompositionSnapshot {
 pub(crate) struct GenerationIdentity {
     pub(crate) manifest: Arc<rsi_agent_composition_protocol::CompositionManifest>,
     pub(crate) selection: rsi_agent_session_protocol::GenerationSelection,
-    seed_sha256: [u8; 32],
+    seed: rsi_agent_composition_protocol::AgentGenerationSeed,
     restoring: bool,
     pub(crate) catalog: Arc<AgentContributionCatalog>,
     pub(crate) effective_digest: Arc<str>,
@@ -240,7 +240,7 @@ impl GenerationIdentity {
         Self {
             manifest,
             selection,
-            seed_sha256: *inputs.seed.sha256(),
+            seed: inputs.seed.clone(),
             restoring: inputs.restoring,
             catalog,
             effective_digest: format!("{:x}", digest.finalize()).into(),
@@ -253,7 +253,7 @@ impl GenerationIdentity {
         seed: &rsi_agent_composition_protocol::AgentGenerationSeed,
         selection: &rsi_agent_session_protocol::GenerationSelection,
     ) -> bool {
-        rsi_counters::observe!(Verification, self.seed_sha256 == *seed.sha256())
+        rsi_counters::observe!(Verification, &self.seed == seed)
             && self.matches_source(catalog, selection)
     }
 }

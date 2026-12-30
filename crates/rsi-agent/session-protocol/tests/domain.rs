@@ -12,6 +12,34 @@ fn bounded_measurement_stops_at_the_compact_wire_limit() {
 }
 
 #[test]
+fn snapshot_encoding_compares_nested_key_order_number_text_and_edges() {
+    let snapshot = |text: &str, version| {
+        DomainSnapshot::new(
+            DomainIdentity::new("settings", version).unwrap(),
+            DomainStateValue::new(serde_json::from_str(text).unwrap()).unwrap(),
+        )
+    };
+    let text = r#"[{"a":1.00,"b":2}]"#;
+    let original = snapshot(text, 1);
+    let mut edges = rsi_agent_session_protocol::ReferenceCollector::default();
+    edges.cas(&"a".repeat(64), 1).unwrap();
+    for other in [
+        original.clone(),
+        snapshot(text, 1),
+        snapshot(r#"[{"b":2,"a":1.00}]"#, 1),
+        snapshot(r#"[{"a":1.0,"b":2}]"#, 1),
+        snapshot(r#"[{"a":1.01,"b":2}]"#, 1),
+        snapshot(text, 2),
+        original.clone().with_references(edges),
+    ] {
+        assert_eq!(
+            original.same_encoding(&other),
+            serde_json::to_vec(&original).unwrap() == serde_json::to_vec(&other).unwrap()
+        );
+    }
+}
+
+#[test]
 fn domain_snapshot_copies_share_canonical_edges_and_keep_the_exact_length() {
     use rsi_agent_session_protocol::{ReferenceCollector, SessionId};
     let empty = DomainSnapshot::new(

@@ -16,17 +16,22 @@ fn seed_identity() {
         DomainIdentity::new("fixture", 1).unwrap(),
         DomainStateValue::new(true.into()).unwrap(),
     );
-    let empty = AgentGenerationSeed::default();
+    let seed = AgentGenerationSeed::new(vec![state.clone()]).unwrap();
+    let original = seed.sha256();
     rsi_counters::snapshot(true);
-    let seed = AgentGenerationSeed::new(vec![state]).unwrap();
+    let restored = AgentGenerationSeed::new(vec![state]).unwrap();
+    assert_eq!(restored, seed);
     let [_, identities, digests, writes, _, checks, _, budgets] = rsi_counters::snapshot(true);
-    assert_eq!((identities, digests, writes), (1, 1, 1));
-    assert!(checks > 0 && budgets > 0);
-    assert_eq!(seed.clone().sha256(), seed.sha256());
     assert_eq!(
-        empty.sha256(),
-        AgentGenerationSeed::new(vec![]).unwrap().sha256()
+        (identities, digests, writes),
+        (0, 0, 0),
+        "a generation hit needs no new identity"
     );
+    assert!(checks > 0 && budgets > 0);
+    assert_eq!(restored.sha256(), original);
+    let [_, identities, digests, writes, ..] = rsi_counters::snapshot(true);
+    assert_eq!((identities, digests, writes), (1, 1, 1));
+    assert_eq!(restored.clone().sha256(), restored.sha256());
     assert_eq!(rsi_counters::snapshot(false), [0; 8]);
 }
 

@@ -3702,6 +3702,29 @@ impl SessionFact {
     }
 }
 
+// Value compares objects as maps, while command and generation identities bind key order.
+fn same_json_encoding(
+    left: &std::sync::Arc<serde_json::Value>,
+    right: &std::sync::Arc<serde_json::Value>,
+) -> bool {
+    fn ordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+        use serde_json::Value::{Array, Object};
+        match (a, b) {
+            (Object(a), Object(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|((ka, va), (kb, vb))| ka == kb && ordered(va, vb))
+            }
+            (Array(a), Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ordered(a, b))
+            }
+            _ => a == b,
+        }
+    }
+    std::sync::Arc::ptr_eq(left, right) || ordered(left, right)
+}
+
 fn checked_json_len(
     value: &serde_json::Value,
     kind: &'static str,

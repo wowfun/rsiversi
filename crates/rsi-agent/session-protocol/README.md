@@ -661,6 +661,11 @@ A receipt has at most five such IDs, a validated SHA-256 digest, two u64
 sequences and fixed tags. The largest canonical receipt fits the 4 KiB
 budget by construction.
 
+`DomainSnapshot::same_encoding` compares the exact codec, state and
+ordered references. It uses the same JSON comparison as command arguments,
+including number spelling and recursive object order. Ordinary Domain
+value equality still compares JSON objects as maps.
+
 A `DomainStateCommit` binds all replacements, inputs, removals and Fact
 coordinates at construction. The control record, receipt, retained outcome
 and retry share that immutable request. A command input shares its immutable

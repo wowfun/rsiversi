@@ -224,6 +224,14 @@ impl DomainSnapshot {
             + self.state.encoded_len()
             + self.references.encoded_len
     }
+    /// Compares exact snapshot bytes without encoding. JSON object order matters here.
+    pub fn same_encoding(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.references == other.references
+            && self.state.encoded_len == other.state.encoded_len
+            && crate::same_json_encoding(&self.state.value, &other.state.value)
+    }
+
     /// Canonical complete snapshot identity, including the codec name and version.
     pub fn sha256(&self) -> Result<String> {
         payload_digest(b"rsi-domain-snapshot-v2\0", self)

@@ -215,23 +215,7 @@ pub struct CommandArguments(std::sync::Arc<serde_json::Value>);
 
 impl PartialEq for CommandArguments {
     fn eq(&self, other: &Self) -> bool {
-        // Value compares maps without regard to the order bound by invocation digests.
-        fn ordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-            use serde_json::Value::{Array, Object};
-            match (a, b) {
-                (Object(a), Object(b)) => {
-                    a.len() == b.len()
-                        && a.iter()
-                            .zip(b)
-                            .all(|((ka, va), (kb, vb))| ka == kb && ordered(va, vb))
-                }
-                (Array(a), Array(b)) => {
-                    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ordered(a, b))
-                }
-                _ => a == b,
-            }
-        }
-        std::sync::Arc::ptr_eq(&self.0, &other.0) || ordered(&self.0, &other.0)
+        crate::same_json_encoding(&self.0, &other.0)
     }
 }
 impl Eq for CommandArguments {}

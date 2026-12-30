@@ -901,15 +901,13 @@ impl CompositionState {
             if !inner.accepting {
                 return Err(AgentCompositionError::ShuttingDown);
             }
-            row.current.lock().expect("composition row poisoned")[usize::from(restoring)]
-                .as_ref()
-                .filter(|generation| {
-                    generation
-                        .identity
-                        .matches(&snapshot.contributions, &seed, &compiled.selection)
-                })
-                .cloned()
-        };
+            row.current.lock().expect("composition row poisoned")[usize::from(restoring)].clone()
+        }
+        .filter(|generation| {
+            generation
+                .identity
+                .matches(&snapshot.contributions, &seed, &compiled.selection)
+        });
         if let Some(generation) = current {
             return Ok(generation.pin.clone());
         }

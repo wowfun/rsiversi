@@ -576,11 +576,13 @@ A bounded `AgentGenerationSeed` carries structurally validated opaque Domain
 snapshots into composition before private registrars and plugin activation. Fresh
 builds use the source snapshot's current seed; restoring builds receive the stored
 current Session state explicitly. The combined seed is at most 128 sorted domains and 2 MiB in
-aggregate, with the existing 256 KiB per-state limit. Construction computes one
-SHA-256 over its canonical JSON, including exact number text and object order.
-The encoder writes directly to the digest. Empty inputs share a single
-process-local seed. Clones and equality reuse the immutable identity without
-serializing payloads. Codec lookup uses the admitted order. `AgentGenerationInputsContract`
+aggregate, with the existing 256 KiB per-state limit. Equality compares
+[exact snapshot encodings](../session-protocol/README.md#session-commands)
+in place, including exact number text, object order and reference edges.
+Unchanged shared values skip the JSON walk. When a build needs the seed's
+SHA-256, its encoder writes the ordered snapshots directly to a digest once.
+Clones share that result. Empty inputs share a single process-local seed.
+Codec lookup uses the admitted order. `AgentGenerationInputsContract`
 is isolated within the hidden generation. Each consuming plugin decodes its own
 state using its Domain codec before declaring Tools or callbacks. The Kernel
 neither interprets provider payloads nor mutates an already sealed catalog.

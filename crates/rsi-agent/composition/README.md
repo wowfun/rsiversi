@@ -178,12 +178,14 @@ with the source catalog. Cold selection overlays the durable baseline on current
 seed defaults: retained state wins, while newly declared owners receive current
 initial inputs. Both a direct pin and an adopted candidate use the same
 preparation path. The two inputs are ordered by Domain name. If every default
-already has a saved value, restoration uses the saved seed and its digest
-directly. An empty saved set may reuse the whole current seed. Only a mixed
-result needs new seed storage and a digest. This work runs before waiting
-for the preset build lock. The generation digest includes the exact
-seed SHA-256 and fresh/restoring mode; a saved external manifest therefore cannot reuse a
-catalog built for another manifest. The immutable seed is supplied inside the
+already has a saved value, restoration reuses the saved seed. An empty saved
+set may reuse the whole current seed. Only a mixed result needs new seed
+storage. This merge runs before waiting for the preset build lock.
+The row compares the admitted immutable snapshots with the cached generation
+outside the catalog locks. A hit needs no seed encoding or digest.
+A new generation binds the exact [seed SHA-256](../composition-protocol/README.md)
+and fresh or restoring mode to its identity. A saved external manifest cannot
+reuse a catalog built for another manifest. The immutable seed is supplied inside the
 same fresh Local isolation as the registrars, before any Profile leaf activates.
 Unchanged definitions may share a pin only when these inputs also match.
 An owner-detected seed codec mismatch survives failed activation as a closed,
