@@ -4102,9 +4102,10 @@ title with version/status tags, description, `36px` action controls, `Settings |
 Overview` underline tabs, flat hairline-divided settings fields with `34px`
 controls, and an optional `260px`
 metadata/facts rail on wide containers) while keeping the left rail visible on
-desktop. Use the full artwork canvas for plugin illustrations, including
-Shell. Plain action glyphs use a smaller canvas to keep their visible
-size consistent with the illustrations. Back remains visible in the top
+desktop. Use the same illustration in an Installed row and its detail,
+including the checked shield for Auto review. Plugin illustrations use
+the full 22px row and 36px detail canvases. Plain action glyphs use a
+smaller canvas to keep their visible size consistent with the illustrations. Back remains visible in the top
 margin without covering the detail header. Its entire keyboard focus ring
 stays inside the scrolling pane, including on touch displays. Below 768px
 Back stays at the top of the pane. Reselecting the current row focuses the detail

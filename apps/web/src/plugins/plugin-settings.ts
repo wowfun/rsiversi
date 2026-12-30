@@ -34,12 +34,12 @@ export const pageArtwork: Record<PluginPage, WorkbenchIcon | Illustration> = {
   loop: pluginArtwork.loop,
   shell: pluginArtwork.terminal,
   titles: pluginArtwork.default,
-  "auto-review": "shield-check",
+  "auto-review": pluginArtwork.autoReview,
   "session-search": "search",
   timeline: "activity",
   translation: "globe",
-  mcp: pluginArtwork.default,
-  diagnostics: pluginArtwork.default,
+  mcp: pluginArtwork.mcp,
+  diagnostics: pluginArtwork.diagnostics,
 };
 
 export function mountPluginSettings(

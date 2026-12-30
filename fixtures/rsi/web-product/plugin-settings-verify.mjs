@@ -69,6 +69,12 @@ async function exercise(locale, owner) {
     await page.keyboard.press('Enter');
     await detail.locator('h2:focus').waitFor();
   }
+  async function checkArtwork(name) {
+    const glyph = '[data-icon="plugin-artwork-' + name + '"][aria-hidden=true]';
+    const width = el => el.getBoundingClientRect().width;
+    assert.equal(await shortcuts.locator('.rsi-mine-entry-icon ' + glyph).evaluate(width), 22);
+    assert.equal(await detail.locator('.rsi-plugin-hero-icon ' + glyph).evaluate(width), 36);
+  }
   async function checkBackFocus() {
     const back = detail.locator('.rsi-plugin-back');
     await back.press('Tab');
@@ -432,6 +438,7 @@ async function exercise(locale, owner) {
     assert.equal(value.reasoning_effort,'high');
     assert.equal(value.generate_titles,!titles.value.generate_titles);
     if (key==='auto-review') {
+      await checkArtwork('auto-review');
       await page.setViewportSize(phone);
       await capture('auto-review-phone');
       await page.setViewportSize(desktop);
@@ -442,13 +449,12 @@ async function exercise(locale, owner) {
     await back();
   }
   await open('diagnostics');
+  await checkArtwork('diagnostics');
   assert(!(await input('diagnostics').isChecked()));
   await input('diagnostics').check();
   await back();
   await open('shell');
-  const terminalArtwork = '[data-icon="plugin-artwork-terminal"]';
-  assert.equal(await page.locator('.rsi-mine-entry-icon ' + terminalArtwork).evaluate(el => el.getBoundingClientRect().width), 22);
-  assert.equal(await detail.locator(terminalArtwork).evaluate(el => el.getBoundingClientRect().width), 36);
+  await checkArtwork('terminal');
   const shell = await read('rsi.shell');
   assert.match(await fieldHint('output_bytes'), zh ? /末尾.*完整输出.*可能.*文件/ : /most recent bytes.*full output may.*file/i);
   assert.match(await fieldHint('timeout_ms'), zh ? /超时后.*直接执行的命令.*后台.*run_code.*命令.*停止/ :
@@ -866,6 +872,7 @@ async function exercise(locale, owner) {
   await page.reload();
   await page.locator('[data-action=open-plugins]').click();
   await open('diagnostics');
+  await checkArtwork('diagnostics');
   assert(!(await input('diagnostics').isChecked()));
   assert.deepEqual(errors,[]);
   await page.close();

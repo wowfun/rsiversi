@@ -13,46 +13,20 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { slotList } from "./slot-list.ts";
-import { pluginArtwork } from "./plugin-artwork.ts";
-import { icon } from "../primitives/icon.ts";
+import { connectorArtwork, pluginArtwork, pluginsEmpty } from "./plugin-artwork.ts";
+import { icon, type Illustration, type WorkbenchIcon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { HOST_PLUGIN_PAGE_SIZE, readHostPlugins, type HostPluginPage } from "../models/plugin-catalog.ts";
 
-const NS = "http://www.w3.org/2000/svg";
 const MINE_WIDTH_MIN = 228;
 const MINE_WIDTH_MAX = 320;
 const BUILTIN_PAGES = ["subagent", "search", "loop", "shell", "titles"] as const;
-type AuxiliaryRow = "enhancements" | "custom-indexes" | "workspace" | "profile";
-
-function createEmptyIllustration(doc: Document): SVGSVGElement {
-  const svg = doc.createElementNS(NS, "svg");
-  svg.setAttribute("viewBox", "0 0 148 148");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("aria-hidden", "true");
-  const specs: readonly [string, string, string?][] = [
-    ["M13.5667 63.5171C9.86666 43.1671 25.2833 24.0505 47.4833 22.8171C69.6833 21.5838 82.0167 38.8505 83.8667 59.2005C85.7167 79.5505 69.6833 93.7338 47.4833 94.3505C25.2833 94.9671 17.2667 83.8671 13.5667 63.5171Z", "var(--rsi-illustration-background)", "translate(-6 0)"],
-    ["M70.3 55.5003C88.1833 44.4003 116.55 56.117 130.117 74.617C144.917 94.9669 134.433 117.167 114.083 122.1C93.1167 127.65 69.0667 117.167 64.1333 98.0503C59.2 80.167 57.35 64.1336 70.3 55.5003Z", "var(--rsi-illustration-background)"],
-    ["M75.2333 135.05C97.3707 135.05 115.317 133.945 115.317 132.583C115.317 131.221 97.3707 130.116 75.2333 130.116C53.0959 130.116 35.15 131.221 35.15 132.583C35.15 133.945 53.0959 135.05 75.2333 135.05Z", "var(--rsi-illustration-shadow)"],
-    ["M24.5573 44.4634L38.5252 42.0005L37.9898 38.964C37.1027 33.9332 40.4621 29.1354 45.493 28.2483C50.5238 27.3613 55.3216 30.7207 56.2087 35.7516L56.7441 38.788L69.4974 36.5393C73.5219 35.8297 77.3603 38.5173 78.0699 42.5419L80.6399 57.117L77.6034 57.6525C72.5726 58.5395 69.2131 63.3373 70.1002 68.3682C70.9873 73.399 75.7851 76.7585 80.8159 75.8714L83.8524 75.336L87.172 94.1622C87.8816 98.1868 85.194 102.025 81.1694 102.735L66.5943 105.305L66.0589 102.268C65.1718 97.2374 60.374 93.878 55.3431 94.7651C50.3123 95.6521 46.9528 100.45 47.8399 105.481L48.3753 108.517L36.2294 110.659C32.2048 111.369 28.3664 108.681 27.6568 104.656L24.9797 89.4739L21.9432 90.0093C16.9124 90.8964 12.1146 87.537 11.2275 82.5061C10.3404 77.4752 13.6999 72.6775 18.7307 71.7904L21.7672 71.255L18.5547 53.036C17.8451 49.0115 20.5328 45.1731 24.5573 44.4634Z", "var(--rsi-illustration-backing)"],
-    ["M61.6667 56.7342H73.3834V53.0342C73.3834 47.9257 77.5249 43.7842 82.6334 43.7842C87.7419 43.7842 91.8834 47.9257 91.8834 53.0342V56.7342H108.533C112.62 56.7342 115.933 60.0475 115.933 64.1342V77.7008H119.633C124.742 77.7008 128.883 81.8424 128.883 86.9508C128.883 92.0593 124.742 96.2008 119.633 96.2008H115.933V112.234C115.933 116.321 112.62 119.634 108.533 119.634H93.1167V115.934C93.1167 110.826 88.9752 106.684 83.8667 106.684C78.7582 106.684 74.6167 110.826 74.6167 115.934V119.634H61.6667C57.5801 119.634 54.2667 116.321 54.2667 112.234V97.4342H50.5667C45.4582 97.4342 41.3167 93.2926 41.3167 88.1842C41.3167 83.0757 45.4582 78.9342 50.5667 78.9342H54.2667V64.1342C54.2667 60.0475 57.5801 56.7342 61.6667 56.7342Z", "var(--rsi-illustration-surface)"],
-    ["M101.75 75.8496H68.45C67.4283 75.8496 66.6 76.6779 66.6 77.6996C66.6 78.7213 67.4283 79.5496 68.45 79.5496H101.75C102.772 79.5496 103.6 78.7213 103.6 77.6996C103.6 76.6779 102.772 75.8496 101.75 75.8496Z", "var(--rsi-illustration-detail)"],
-    ["M94.35 72.7666H93.1167C91.4138 72.7666 90.0334 74.1471 90.0334 75.8499V79.5499C90.0334 81.2528 91.4138 82.6333 93.1167 82.6333H94.35C96.0529 82.6333 97.4334 81.2528 97.4334 79.5499V75.8499C97.4334 74.1471 96.0529 72.7666 94.35 72.7666Z", "var(--rsi-illustration-detail)"],
-    ["M101.75 91.2666H68.45C67.4283 91.2666 66.6 92.0949 66.6 93.1166C66.6 94.1383 67.4283 94.9666 68.45 94.9666H101.75C102.772 94.9666 103.6 94.1383 103.6 93.1166C103.6 92.0949 102.772 91.2666 101.75 91.2666Z", "var(--rsi-illustration-detail)"],
-    ["M77.7 88.1836H76.4667C74.7638 88.1836 73.3834 89.564 73.3834 91.2669V94.9669C73.3834 96.6698 74.7638 98.0503 76.4667 98.0503H77.7C79.4029 98.0503 80.7834 96.6698 80.7834 94.9669V91.2669C80.7834 89.564 79.4029 88.1836 77.7 88.1836Z", "var(--rsi-illustration-detail)"],
-    ["M104.049 27.6679L108.271 26.7704L107.886 24.9609C107.391 22.6289 108.879 20.3367 111.211 19.841C113.543 19.3454 115.835 20.8339 116.331 23.1659L116.716 24.9755L120.938 24.078C122.937 23.6531 124.902 24.9289 125.327 26.9278L126.224 31.1502L124.414 31.5348C122.083 32.0305 120.594 34.3227 121.09 36.6546C121.585 38.9866 123.877 40.4752 126.209 39.9795L128.019 39.5949L128.916 43.8172C129.341 45.8162 128.066 47.7807 126.067 48.2056L109.177 51.7955C107.178 52.2204 105.214 50.9447 104.789 48.9457L103.891 44.7233L105.701 44.3387C108.033 43.843 109.521 41.5508 109.026 39.2189C108.53 36.8869 106.238 35.3984 103.906 35.894L102.096 36.2787L101.199 32.0563C100.774 30.0574 102.05 28.0928 104.049 27.6679Z", "var(--rsi-illustration-detail)"],
-    ["M88.8 13.5664L89.725 17.5747L93.7334 18.4997L89.725 19.4247L88.8 23.4331L87.875 19.4247L83.8667 18.4997L87.875 17.5747L88.8 13.5664Z", "var(--rsi-illustration-detail)"],
-    ["M135.667 58.584L136.407 62.1607L139.983 62.9007L136.407 63.6406L135.667 67.2173L134.927 63.6406L131.35 62.9007L134.927 62.1607L135.667 58.584Z", "var(--rsi-illustration-detail)"],
-    ["M17.8833 111.616L18.7467 115.686L22.8167 116.55L18.7467 117.413L17.8833 121.483L17.02 117.413L12.95 116.55L17.02 115.686L17.8833 111.616Z", "var(--rsi-illustration-detail)"],
-  ];
-  for (const [d, fill, transform] of specs) {
-    const path = doc.createElementNS(NS, "path");
-    path.setAttribute("d", d);
-    path.setAttribute("fill", fill);
-    if (transform) path.setAttribute("transform", transform);
-    svg.append(path);
-  }
-  return svg;
-}
+const auxiliaryArtwork = {
+  enhancements: "role-sparkle",
+  "custom-indexes": pluginArtwork.customIndexes,
+  workspace: pluginArtwork.workspace,
+  profile: "file",
+} as const;
 
 function renderWorkspace(panel: HTMLElement, controller: WorkbenchController, signal: AbortSignal) {
   const {element} = pluginControls(panel.ownerDocument);
@@ -304,13 +278,13 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   empty.setAttribute("role", "status");
   empty.hidden = true;
 
-  function addEntry(parent: HTMLElement, artwork: SVGSVGElement, title = "") {
+  function addEntry(parent: HTMLElement, artwork: WorkbenchIcon | Illustration, title = "") {
     const row = element("span", "", "rsi-mine-entry-row");
     const entry = element("button", "", "rsi-mine-entry-btn");
     entry.type = "button";
     const tile = element("span", "", "rsi-mine-entry-icon");
     const label = element("span", title, "rsi-mine-entry-label");
-    tile.append(artwork);
+    tile.append(icon(doc, artwork));
     const arrow = icon(doc, "chevron-right");
     arrow.classList.add("rsi-mine-entry-chevron");
     entry.append(tile, label, arrow);
@@ -319,45 +293,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     return {row, button:entry, label};
   }
 
-  function experimentalArtwork(kind: AuxiliaryRow | "mcp" | "diagnostics"): SVGSVGElement {
-    if (kind === "enhancements") return icon(doc, "role-sparkle");
-    const svg = doc.createElementNS(NS, "svg");
-    svg.setAttribute("viewBox", "0 0 22 22");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("aria-hidden", "true");
-    svg.classList.add("rsi-icon");
-    const add = (tag: string, attrs: Record<string, string>) => {
-      const el = doc.createElementNS(NS, tag);
-      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-      svg.append(el);
-    };
-    if (kind === "mcp") {
-      add("path", { d: "M9.4 12.6L12.6 9.4", stroke: "#658EFF", "stroke-width": "1.8", "stroke-linecap": "round" });
-      add("path", { d: "M8.3 15.8L6.2 13.7C5.1 12.6 5.1 10.8 6.2 9.7L8.5 7.4C9.6 6.3 11.4 6.3 12.5 7.4", stroke: "#658EFF", "stroke-width": "1.8", "stroke-linecap": "round" });
-      add("path", { d: "M13.7 6.2L15.8 8.3C16.9 9.4 16.9 11.2 15.8 12.3L13.5 14.6C12.4 15.7 10.6 15.7 9.5 14.6", stroke: "#658EFF", "stroke-width": "1.8", "stroke-linecap": "round" });
-    } else if (kind === "diagnostics") {
-      add("path", { d: "M5 11.5V10.5M8 14V8M11 16V6M14 13.5V8.5M17 11.8V10.2", stroke: "#539CFA", "stroke-width": "1.8", "stroke-linecap": "round" });
-    } else if (kind === "custom-indexes") {
-      add("rect", { x: "4.5", y: "4.5", width: "5.2", height: "5.2", rx: "1.2", fill: "#539CFA" });
-      add("rect", { x: "11.5", y: "4.5", width: "5.2", height: "5.2", rx: "1.2", fill: "#539CFA" });
-      add("rect", { x: "4.5", y: "11.5", width: "5.2", height: "5.2", rx: "1.2", fill: "#539CFA" });
-      add("path", { d: "M14.1 11.6V16.6M11.6 14.1H16.6", stroke: "#539CFA", "stroke-width": "1.8", "stroke-linecap": "round" });
-    } else if (kind === "workspace") {
-      add("rect", { x: "4.5", y: "4.5", width: "13", height: "13", rx: "3.2", fill: "#658EFF" });
-      add("circle", { cx: "8.6", cy: "8.4", r: "1.3", fill: "#fff" });
-      add("circle", { cx: "8.6", cy: "13.8", r: "1.3", fill: "#fff" });
-      add("circle", { cx: "13.6", cy: "10.2", r: "1.3", fill: "#fff" });
-      add("path", { d: "M8.6 9.5V12.7M8.6 11.2C11.2 11.2 13.6 11.2 13.6 10.2", stroke: "#fff", "stroke-width": "1.3", "stroke-linecap": "round" });
-    } else {
-      add("path", { d: "M11 4.2L16.4 6.4V10.8C16.4 14.2 14.1 16.9 11 17.8C7.9 16.9 5.6 14.2 5.6 10.8V6.4L11 4.2Z", fill: "#658EFF" });
-      add("path", { d: "M8.7 11.1L10.3 12.7L13.5 9.4", stroke: "#fff", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round" });
-    }
-    return svg;
-  }
-
   function createSettingsRow(page: PluginPage, parent: HTMLElement) {
-    const artwork = page === "mcp" || page === "diagnostics" ? experimentalArtwork(page) : icon(doc, pageArtwork[page]);
-    const {button:btn, label} = addEntry(parent, artwork);
+    const {button:btn, label} = addEntry(parent, pageArtwork[page]);
     btn.dataset.settingsPage = page;
     if (page === "mcp") btn.dataset.pluginTab = "connectors";
     const hint = element("small");
@@ -371,12 +308,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   function createAuxExperimentalRow(
-    key: AuxiliaryRow,
+    key: keyof typeof auxiliaryArtwork,
     onClick: (btn: HTMLButtonElement) => void,
     tabKey?: SubPluginView,
     parent = experimentalMain,
   ) {
-    const {button:btn, label} = addEntry(parent, experimentalArtwork(key));
+    const {button:btn, label} = addEntry(parent, auxiliaryArtwork[key]);
     btn.dataset.auxRow = key;
     if (tabKey) btn.dataset.pluginTab = tabKey;
     btn.addEventListener("click", () => onClick(btn), {signal});
@@ -396,7 +333,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const translationEntry = createSettingsRow("translation", experimentalExtras);
   const searchEntry = createSettingsRow("session-search", experimentalExtras);
   const cards = capabilityCards.map(id => {
-    const {button:entry,label} = addEntry(experimentalExtras, icon(doc,"role-sparkle"));
+    const {button:entry,label} = addEntry(experimentalExtras, "role-sparkle");
     entry.dataset.auxRow = id;
     entry.addEventListener("click", () => openSubView("enhancements",entry), {signal});
     return {button:entry,label,id};
@@ -460,60 +397,15 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     connectors?.show("");
   }
 
-  function connectorArtwork(doc: Document, kind: string): SVGSVGElement {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = doc.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 20 20");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("aria-hidden", "true");
-    svg.classList.add("rsi-icon");
-    const add = (tag: string, attrs: Record<string, string>) => {
-      const el = doc.createElementNS(ns, tag);
-      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-      svg.append(el);
-    };
-    if (kind === "feishu") {
-      add("path", { d: "M3.5 6.2L10.4 9.5L16.5 5.4L14.2 13.8C13.8 15.1 12.4 15.8 11.1 15.3L4.4 12.5C3.5 12.1 3.1 11.1 3.5 10.2V6.2Z", fill: "#1456F0" });
-      add("path", { d: "M3.5 6.2L11.2 11.2L6.7 13.5L3.5 9.8V6.2Z", fill: "#00D6B9" });
-    } else if (kind === "wecom") {
-      add("circle", { cx: "9.4", cy: "9.8", r: "5.4", stroke: "#267EF0", "stroke-width": "1.6" });
-      add("circle", { cx: "14.4", cy: "13.6", r: "1.5", fill: "#00C777" });
-      add("circle", { cx: "15.6", cy: "10.6", r: "1.1", fill: "#FFB800" });
-    } else if (kind === "dingtalk") {
-      add("path", { d: "M5.5 3.6L14.6 7.6C15.5 8 15.6 9.2 14.8 9.8L11.2 12.4L13.2 12.6L9.1 16.8L10.1 13.2L7.2 13L9.4 9.8L5.2 7.6L5.5 3.6Z", fill: "#0089FF" });
-    } else if (kind === "tencentMeeting") {
-      add("path", { d: "M3.2 12.8L6.6 7.4L10 11.6L13.4 7.4L16.8 12.8H14.2L12.6 10.2L10 13.3L7.4 10.2L5.8 12.8H3.2Z", fill: "#006EFF" });
-    } else if (kind === "notion") {
-      add("rect", { x: "3.5", y: "3.5", width: "13", height: "13", rx: "2.4", stroke: "currentColor", "stroke-width": "1.5" });
-      add("path", { d: "M7.2 13.4V6.8L12.8 13.2V6.8", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round" });
-    } else if (kind === "tencentDocs") {
-      add("rect", { x: "4", y: "3.5", width: "12", height: "13", rx: "2.4", fill: "#1E6FFF" });
-      add("path", { d: "M6.8 7.5H13.2M10 7.5V13.5", stroke: "#FFFFFF", "stroke-width": "1.7", "stroke-linecap": "round" });
-    } else {
-      add("circle", { cx: "10", cy: "10", r: "6", stroke: "#5E6AD2", "stroke-width": "1.6" });
-      add("path", { d: "M6 12.5L12.5 6", stroke: "#5E6AD2", "stroke-width": "1.6", "stroke-linecap": "round" });
-    }
-    return svg;
-  }
-
-  const CONNECTOR_CATALOG = [
-    "feishu",
-    "wecom",
-    "dingtalk",
-    "tencentMeeting",
-    "notion",
-    "tencentDocs",
-    "linear",
-  ] as const;
   let currentEntry: HTMLButtonElement | undefined;
   const officialList = element("div", "", "rsi-mine-entries");
   officialList.id = "rsi-official-connectors";
-  const connectorEntries = CONNECTOR_CATALOG.map(id => {
-    const {button:btn, label} = addEntry(officialList, connectorArtwork(doc, id));
+  const connectorEntries = Object.entries(connectorArtwork).map(([id, artwork]) => {
+    const {button:btn, label} = addEntry(officialList, artwork);
     btn.dataset.auxRow = "connector-" + id;
     btn.addEventListener("click", () => {
       openSubView("connectors",btn);
-      connectors?.official(id,connectorArtwork(doc,id));
+      connectors?.official(id, icon(doc, artwork));
     }, {signal});
     return {id, button: btn, label};
   });
@@ -646,10 +538,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const detailPane = element("div", "", "rsi-mine-detail-pane");
   const detailInner = element("div", "", "rsi-mine-detail-inner");
   const emptyState = element("div", "", "rsi-mine-empty-state");
-  const emptySvg = createEmptyIllustration(doc);
   const emptyTitle = element("h3");
   const emptyHint = element("p");
-  emptyState.append(emptySvg, emptyTitle, emptyHint);
+  emptyState.append(icon(doc, pluginsEmpty), emptyTitle, emptyHint);
 
   const detail = doc.createElement("div");
   detail.className = "rsi-plugin-detail";
@@ -731,7 +622,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     const focusedSwitch = doc.activeElement?.getAttribute("role") === "switch";
     customList.replaceChildren();
     for (const server of servers) {
-      const {row, button:btn} = addEntry(customList, icon(doc, pluginArtwork.default), server.id);
+      const {row, button:btn} = addEntry(customList, pluginArtwork.default, server.id);
       row.dataset.server = server.id;
       btn.dataset.auxRow = server.id;
       const sw = element("button", "", "rsi-settings-switch");
@@ -875,7 +766,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   const showItems = slotList<true>(contributed, slots, "plugins.item", (item, host) => {
     const itemTitle = item.title || item.id;
-    const {button:row} = addEntry(host, icon(doc, pluginArtwork.default), itemTitle);
+    const {button:row} = addEntry(host, pluginArtwork.default, itemTitle);
     row.setAttribute("aria-label", itemTitle);
     row.dataset.pluginSection = item.pluginId;
     row.dataset.pluginEntry = item.id;
