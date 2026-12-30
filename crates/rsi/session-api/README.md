@@ -1,6 +1,6 @@
 # rsi-session-api
 
-Version 86 requires a matching Web interface. Programs are foreground Tool calls.
+Version 88 requires a matching Web interface. Programs are foreground Tool calls.
 History and normal Tool settlement carry their results.
 
 Credential-scoped `chat-import-limits` v1 takes null and returns the
@@ -272,11 +272,13 @@ The timestamp is null while held. Answer-question v2 still carries the exact
 closed-review binding. `session/hold-interaction/1/mutation` accepts a
 question ID or an approval ID and owning Session. Its boolean reply says
 whether the live hold took effect. Holds have the same Session reach as answers.
-The separate owner-only `rsi.permission.remember` command follows
-[Session permission](../../rsi-agent/permission/README.md) and never implies
-answer authority. Session API 78 adds the review's optional `can_remember`
-hint. An owner can submit a separate change to the exact owning Session
-after a positive receipt for either allow or deny. For interactions the client checks requested Session ownership,
+`answer-approval` v1 is an authenticated one-time answer. The credential-scoped
+Data mutation `answer-and-remember` v1 additionally requires Host ownership
+and targets the exact owning Session. Its input supplies the approval ID,
+decision, prepared request digest, command request ID and durable control
+sequence. The [Session contract](../session-protocol/README.md) defines
+settlement and recovery. A target grant cannot confer Host ownership or
+extend this mutation to a descendant. For interactions the client checks requested Session ownership,
 then the [snapshot](../session-protocol/README.md) admits counts, unique
 identities and retention. Invalid remote shapes are API errors. Exhausted
 local retention remains a capacity error.

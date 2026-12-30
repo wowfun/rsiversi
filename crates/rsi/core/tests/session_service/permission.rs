@@ -301,14 +301,31 @@ async fn owner_rules_survive_restart_without_changing_the_default_or_granting_pa
             .authenticate(&device.token)
             .unwrap(),
     );
-    let result = wire_at(
-        &running,
-        origin,
-        rsi_session_api::Operation::ExecuteCommand.spec(),
-        json!({"target":id,"input":command}),
-    )
-    .await;
-    assert!(matches!(result, Err(ApiError::Unauthorized)), "{result:?}");
+    let answer = json!({"id":"missing","decision":"deny","request_sha256":"a".repeat(64),
+        "request_id":"device-review","control_seq":1});
+    for (operation, input) in [
+        (rsi_session_api::Operation::ExecuteCommand, json!(command)),
+        (
+            rsi_session_api::Operation::AnswerAndRemember,
+            answer.clone(),
+        ),
+    ] {
+        let result = wire_at(
+            &running,
+            origin.clone(),
+            operation.spec(),
+            json!({"target":id,"input":input}),
+        )
+        .await;
+        assert!(matches!(result, Err(ApiError::Unauthorized)), "{result:?}");
+    }
+    assert_eq!(
+        handle
+            .answer_and_remember(serde_json::from_value(answer).unwrap())
+            .await
+            .unwrap(),
+        rsi_session_protocol::RememberApprovalResult::Unavailable,
+    );
     assert!(policy(&handle).await.get("rules").is_none());
     let receipt = handle.execute_command(command.clone()).await.unwrap();
     let enable = edit(

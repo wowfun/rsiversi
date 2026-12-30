@@ -228,6 +228,14 @@ succeeds, a different decision conflicts, and an evicted or cancelled request
 is unavailable. Receipts are live transport evidence, not durable approval
 Facts, and never recreate a request after Host restart.
 
+For an [answer with a saved decision](../session-protocol/README.md) the
+broker hands the original prepared review to the first successful sender.
+Only this delivery carries a one-shot release. The waiting future still
+observes cancellation and Host stop while the Session attempts its command.
+Completion, command refusal or dropping the Session operation releases the
+answer. No registry lock or deadline spans the command, and ordinary answers
+need no release. An identical settled receipt never grants another save.
+
 `QuestionBroker` is an ordinary Base plugin scoped to one Host generation. It
 admits at most 256 live requests and retains a separate FIFO of 256 settled
 answer receipts. Requests and answers follow the

@@ -332,8 +332,21 @@ async fn target_grants(api: Arc<HttpClient>, session_id: &SessionId) {
             rsi_approval_protocol::ApprovalDecision::Deny,
         ).await,
         Err(rsi_session_protocol::SessionError::Invalid(message))
-            if message.contains("outside the Agent tree")
+            if message.contains("outside the attached Session's subtree")
     ));
+    assert_eq!(
+        handle
+            .answer_and_remember(rsi_session_protocol::RememberApproval {
+                id: "missing".into(),
+                decision: rsi_approval_protocol::ApprovalDecision::Deny,
+                request_sha256: "a".repeat(64),
+                request_id: rsi_agent_session_protocol::DomainRequestId::new("save-rule").unwrap(),
+                control_seq: 1,
+            })
+            .await
+            .unwrap(),
+        rsi_session_protocol::RememberApprovalResult::Unavailable
+    );
     assert!(matches!(
         rsi_session_api::SessionClient::attach_target(
             grant,

@@ -28364,7 +28364,7 @@ async function checkSavedApproval(page, locale, compact) {
   await page.keyboard.press('Enter');
   const revision = {kind:"durable",control_seq:3};
   assert.deepEqual(await page.evaluate(()=>window.__E2E__.choice),[
-    ["proposed",true,"bash"],
+    ["proposed",true,true],
     ["rsi.permission.auto-review",true,revision],
     ["rsi.permission.remember",{action:"forget",scope},revision],
   ]);

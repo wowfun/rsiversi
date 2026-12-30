@@ -495,6 +495,12 @@ fn handle_operations(
                     .await
             }
         ),
+        add!(
+            AnswerAndRemember,
+            |owner, request: rsi_session_protocol::RememberApproval| async move {
+                owner.answer_and_remember(request).await
+            }
+        ),
     ]
 }
 

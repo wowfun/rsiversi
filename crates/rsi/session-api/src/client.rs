@@ -1444,6 +1444,18 @@ impl SessionHandle for Handle {
         )
         .await
     }
+    async fn answer_and_remember(
+        &self,
+        answer: rsi_session_protocol::RememberApproval,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::RememberApprovalResult> {
+        let result = self.call(Operation::AnswerAndRemember, &answer).await?;
+        if let rsi_session_protocol::RememberApprovalResult::Saved { control_seq } = result
+            && answer.control_seq.checked_add(1) != Some(control_seq)
+        {
+            return Err(malformed(Operation::AnswerAndRemember));
+        }
+        Ok(result)
+    }
 }
 impl Handle {
     fn receipt(

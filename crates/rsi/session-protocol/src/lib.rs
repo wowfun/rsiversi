@@ -131,6 +131,41 @@ impl rsi_meta_contract::LocalContract for AgentSettingsContract {
 pub type PendingApproval = rsi_user_questions_protocol::Waiting<ApprovalRequest>;
 pub use rsi_user_questions_protocol::PendingQuestion;
 
+/// Owner-only answer and subsequent exact rule change for one prepared Tool.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RememberApproval {
+    /// Live approval in the targeted Session.
+    pub id: String,
+    /// Choice for both this request and the saved rule.
+    pub decision: ApprovalDecision,
+    /// Prepared digest shown in the requesting client.
+    pub request_sha256: String,
+    /// Independent rule command identity, also used after a lost reply.
+    pub request_id: rsi_agent_session_protocol::DomainRequestId,
+    /// Durable control predecessor for the rule change.
+    pub control_seq: u64,
+}
+
+/// A rule failure never reverses an accepted answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RememberApprovalResult {
+    /// No matching live request accepted this answer.
+    Unavailable,
+    /// Both the answer and the rule succeeded.
+    Saved {
+        /// Committed rule command sequence.
+        control_seq: u64,
+    },
+    /// The answer succeeded but a concurrent edit defeated the save.
+    Changed,
+    /// The answer succeeded but the rule was rejected.
+    Failed,
+    /// The answer succeeded and the caller must consult the rule receipt.
+    Unknown,
+}
+
 /// The same live route used for a one-off answer.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -199,6 +234,17 @@ pub trait SessionApprovalControl: fmt::Debug + Send + Sync + 'static {
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> Result<bool>;
+
+    /// Delivers once, returning the original review only to the successful
+    /// sender. Dropping the release sender lets the executor resume.
+    fn answer_for_rule(
+        &self,
+        _owner: &SessionId,
+        _answer: &RememberApproval,
+        _release: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<Option<ApprovalRequest>> {
+        Ok(None)
+    }
 }
 
 /// Host-generation approval control supplied to the Session domain plugin.
@@ -1405,6 +1451,15 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> Result<bool>;
+
+    /// Answers a live request in this exact Session and attempts its rule
+    /// change before returning control to the waiting Tool.
+    async fn answer_and_remember(
+        &self,
+        _answer: RememberApproval,
+    ) -> Result<RememberApprovalResult> {
+        Err(SessionError::Invalid("saved approvals unavailable".into()))
+    }
 }
 
 /// Opaque process-local ownership against idle draft expiration.

@@ -50,6 +50,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::CompactStatus
             | Operation::SelectModel
             | Operation::ExecuteCommand
+            | Operation::AnswerAndRemember
             | Operation::CommandStatus
             | Operation::DraftSnapshot
             | Operation::DraftObserve

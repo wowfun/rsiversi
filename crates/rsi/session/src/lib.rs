@@ -3302,6 +3302,42 @@ impl SessionHandle for LocalSessionHandle {
         self.approvals.answer(owner, approval_id, decision).await
     }
 
+    async fn answer_and_remember(
+        &self,
+        answer: rsi_session_protocol::RememberApproval,
+    ) -> Result<rsi_session_protocol::RememberApprovalResult> {
+        use rsi_agent_session_protocol::CommandOutcome;
+        use rsi_session_protocol::RememberApprovalResult as Outcome;
+
+        self.require_host_owner()?;
+        let _admission = self.admit_mutation()?;
+        let (_activity, draft) = self.begin_activity()?;
+        if draft.is_some() && !self.reconcile_fresh_read().await? {
+            return Ok(Outcome::Unavailable);
+        }
+        let (release, waiting) = tokio::sync::oneshot::channel();
+        let Some(request) = self
+            .approvals
+            .answer_for_rule(self.session_id(), &answer, waiting)?
+        else {
+            return Ok(Outcome::Unavailable);
+        };
+        let Some(command) = interactions::rule_invocation(answer, &request) else {
+            return Ok(Outcome::Failed);
+        };
+        drop(request);
+        // The suspended Tool must not advance its own control cursor before
+        // this CAS. Cancellation or dropping this operation releases it too.
+        let result = self.dispatch_durable_command(command).await;
+        drop(release);
+        Ok(match result.map(|receipt| receipt.outcome()) {
+            Ok(CommandOutcome::Committed { control_seq }) => Outcome::Saved { control_seq },
+            Err(SessionError::CommandRevisionConflict { .. }) => Outcome::Changed,
+            Err(SessionError::CommandOutcomeUnknown { .. }) => Outcome::Unknown,
+            _ => Outcome::Failed,
+        })
+    }
+
     async fn observe_interactions(&self) -> Result<rsi_session_protocol::InteractionStream> {
         let (read, _admission) = self.begin_stream()?;
         let _draft = self.begin_draft_activity()?;

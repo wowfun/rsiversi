@@ -8,6 +8,46 @@ use rsi_session_protocol::{
 };
 use rsi_user_questions_protocol::{PendingChanges, UserQuestions};
 
+pub(super) fn rule_invocation(
+    answer: rsi_session_protocol::RememberApproval,
+    request: &rsi_approval_protocol::ApprovalRequest,
+) -> Option<rsi_agent_session_protocol::SessionCommandInvocation> {
+    use rsi_agent_session_protocol::{
+        CommandArguments, CommandRevision, ContributionId, SessionCommandInvocation,
+        SessionPermission,
+    };
+    let tool = request.action().strip_prefix("run tool ")?;
+    let review = request.review()?;
+    let execution = review.execution.as_ref();
+    let location = execution.map_or(&rsi_execution::ExecutionLocation::Local, |e| {
+        e.binding().location()
+    });
+    let workspace = execution
+        .map(rsi_execution::ExecutionReview::workspace)
+        .filter(|root| *root != review.cwd);
+    let arguments = serde_json::json!({
+        "action":"save",
+        "rule":{
+            "allow": answer.decision == rsi_approval_protocol::ApprovalDecision::AllowOnce,
+            "scope":{
+                "tool_name":tool, "request_sha256":review.request_sha256, "sandbox":review.sandbox,
+                "coordinates":{"location":location, "path":review.cwd},
+                "target_revision":execution.map(|e| e.binding().target_revision()),
+                "workspace":workspace,
+            },
+        },
+    });
+    Some(SessionCommandInvocation {
+        command: ContributionId::new(SessionPermission::REMEMBER)
+            .expect("permission command identity"),
+        request_id: answer.request_id,
+        expected_revision: CommandRevision::Durable {
+            control_seq: answer.control_seq,
+        },
+        arguments: CommandArguments::new(arguments).ok()?,
+    })
+}
+
 impl super::LocalSessionHandle {
     pub(super) async fn require_approval_owner(&self, owner: &SessionId) -> Result<()> {
         let sessions = self
@@ -99,4 +139,69 @@ pub(super) async fn observe(
             was_empty = empty;
         }
     }))
+}
+
+#[test]
+fn remembered_rule_uses_the_accepted_local_or_ssh_review() {
+    use rsi_agent_session_protocol::{
+        CommandRevision, DomainRequestId, PermissionRule, SessionPermission,
+    };
+    use rsi_approval_protocol::{
+        ApprovalDecision, ApprovalRequest, ApprovalReview, ApprovalSubject,
+    };
+    use rsi_execution::{
+        ExecutionBinding, ExecutionLocation, ExecutionReview, ExecutionTargetId, HostEpoch,
+    };
+    use serde_json::json;
+
+    let ssh = ExecutionLocation::Ssh {
+        target: ExecutionTargetId::parse("1".repeat(32)).unwrap(),
+    };
+    let binding =
+        ExecutionBinding::new(HostEpoch::from_bytes([1; 16]), ssh.clone(), 22, 3, 4, 5).unwrap();
+    let remote = ExecutionReview::new(binding, None, "/w".into()).unwrap();
+    for (execution, location, decision) in [
+        (Some(remote), ssh, ApprovalDecision::Deny),
+        (None, ExecutionLocation::Local, ApprovalDecision::AllowOnce),
+    ] {
+        let answer = rsi_session_protocol::RememberApproval {
+            id: "one".into(),
+            decision,
+            request_sha256: "a".repeat(64),
+            request_id: DomainRequestId::new("remember").unwrap(),
+            control_seq: 19,
+        };
+        let request = ApprovalRequest::new(
+            ApprovalSubject::new("child", "turn", "effect").unwrap(),
+            answer.id.clone(),
+            "run tool bash".into(),
+            "continue?".into(),
+            Some(ApprovalReview {
+                can_remember: true,
+                arguments: json!({"command":"cat README"}),
+                request_sha256: answer.request_sha256.clone(),
+                cwd: "/w/dir".into(),
+                sandbox: "read-only".into(),
+                execution,
+            }),
+        )
+        .unwrap();
+        let command = rule_invocation(answer, &request).unwrap();
+        assert_eq!(command.command.as_str(), SessionPermission::REMEMBER);
+        assert_eq!(
+            command.expected_revision,
+            CommandRevision::Durable { control_seq: 19 }
+        );
+        let rule: PermissionRule =
+            serde_json::from_value(command.arguments.value()["rule"].clone()).unwrap();
+        rule.scope.validate().unwrap();
+        assert_eq!(rule.allow, decision == ApprovalDecision::AllowOnce);
+        assert!(rule.scope.matches(
+            "bash",
+            &"a".repeat(64),
+            &rsi_execution::ExecutionCoordinates::new(location, "/w/dir").unwrap(),
+            rsi_sandbox::SandboxMode::ReadOnly,
+            request.review().unwrap().execution.as_ref()
+        ));
+    }
 }

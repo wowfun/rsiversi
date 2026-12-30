@@ -132,11 +132,12 @@ pub enum Operation {
     AnswerQuestion,
     Approvals,
     AnswerApproval,
+    AnswerAndRemember,
     HoldInteraction,
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 88] = [
+    pub const ALL: [Self; 89] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -224,6 +225,7 @@ impl Operation {
         Self::AnswerQuestion,
         Self::Approvals,
         Self::AnswerApproval,
+        Self::AnswerAndRemember,
         Self::HoldInteraction,
     ];
     /// Returns the local call semantics and default policy.
@@ -388,6 +390,7 @@ impl Operation {
             Self::Approvals => ("approvals", Data, Read, 8192, INTERACTION_REPLY),
             Self::HoldInteraction => ("hold-interaction", Control, Mutation, 128 * 1024, 8192),
             Self::AnswerApproval => ("answer-approval", Control, Mutation, 128 * 1024, 8192),
+            Self::AnswerAndRemember => ("answer-and-remember", Data, Mutation, 128 * 1024, 8192),
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
@@ -405,6 +408,7 @@ impl Operation {
                     | Self::JobKill
                     | Self::IsHostOwner
                     | Self::ExecuteCommand
+                    | Self::AnswerAndRemember
                     | Self::PrepareApplicationCommands
                     | Self::SelectPreset
                     | Self::SelectPublishedPreset
@@ -759,6 +763,7 @@ mod setup_tests {
             Operation::Cancel,
             Operation::GoalControl,
             Operation::ExecuteCommand,
+            Operation::AnswerAndRemember,
             Operation::SelectPreset,
             Operation::SelectPublishedPreset,
             Operation::WorkspaceConversation,

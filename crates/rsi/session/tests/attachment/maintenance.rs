@@ -523,6 +523,10 @@ async fn purge_scenario(scenario: u8) {
         Err(SessionError::ShuttingDown)
     ));
     assert!(matches!(
+        handle.answer_and_remember(remember_request()).await,
+        Err(SessionError::ShuttingDown)
+    ));
+    assert!(matches!(
         handle.observe_goal().await,
         Err(SessionError::ShuttingDown)
     ));

@@ -1,10 +1,13 @@
 # Web document runtime
 
 Only a Host owner sees the option to save the decision for a prepared
-Tool marked `can_remember`. After the one-time answer succeeds, the client
-sends a separate revision-checked change to the Session that owns the
-request. A refused or lost answer never causes a rule write. Unknown rule
-outcomes use the normal command receipt lookup. For session control commands
+Tool marked `can_remember`. Submit this intent once to the owning Session
+with the reviewed digest and its durable command revision. The
+[Host](../../../crates/rsi/session-protocol/README.md) settles the answer
+before it attempts a save. A lost reply may follow a committed write.
+Check the original command receipt once and report any remaining
+uncertainty. Never retry this change against a newer revision.
+For session control commands
 (`session/select-preset`, `session/select-model`, and slash commands), the
 controller tracks the newest observed `CommandRevisionWire` for the active
 Session (`durable` control sequences outrank `draft` revisions), sends that

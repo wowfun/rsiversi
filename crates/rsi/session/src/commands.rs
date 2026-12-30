@@ -329,6 +329,14 @@ impl LocalSessionHandle {
             }
         }
         drop(state);
+        self.dispatch_durable_command(invocation).await
+    }
+
+    /// The caller holds activity on an attached Session.
+    pub(super) async fn dispatch_durable_command(
+        &self,
+        invocation: SessionCommandInvocation,
+    ) -> CommandResult {
         let request_id = invocation.request_id.clone();
         let session = self
             .turns

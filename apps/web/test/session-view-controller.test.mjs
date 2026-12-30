@@ -44,6 +44,41 @@ function setup(call) {
   return {controller,stream,listeners,requests,signals};
 }
 
+test("a confirmed rule uses the open child cursor and clears only its own stale warning", async t => {
+  let reply = "changed";
+  const {controller,requests} = setup((op, {target,input}) => {
+    if (op === "answer-and-remember") return {target,body:{status:reply,control_seq:input.control_seq+1}};
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession("parent");
+  const childView = controller.openSessionView("parent",child("childA"));
+  await flush();
+  controller.hostOwner.setState(true);
+  const save = (id,digest) => controller.answerApproval({subject:{session_id:"childA"},id,
+    review:{can_remember:true,request_sha256:digest.repeat(64)}},false,true);
+  const errors = () => controller.store.getSnapshot().lastError;
+  const start = requests.length;
+  assert(await save("one","a"));
+  const warning = errors();
+  assert(warning);
+  reply = "saved";
+  assert(await save("other","b"));
+  assert.equal(errors(),warning);
+  assert(await save("again","a"));
+  assert.equal(errors(),null);
+  assert.deepEqual(requests.slice(start).map(r=>[r.op,r.target,r.input.control_seq]),[
+    ["answer-and-remember","childA",11],["answer-and-remember","childA",11],["answer-and-remember","childA",12],
+  ]);
+  assert.deepEqual(childView.commandRevision,{kind:"durable",control_seq:13});
+  reply = "failed";
+  assert(await save("two","a"));
+  reply = "saved";
+  const pending = save("retry","a");
+  controller.store.setState(s=>({...s,lastError:"Another upload failed"}));
+  assert(await pending);
+  assert.equal(errors(),"Another upload failed");
+});
+
 test("a side reply settles in the reopened editor or releases the inactive draft", async t => {
   for (const outcome of ["accepted","failed","closed"]) {
     const pending = Promise.withResolvers();

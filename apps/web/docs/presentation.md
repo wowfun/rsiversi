@@ -1701,7 +1701,12 @@ menus and dialogs retain their keyboard handling. Standard tool and policy
 wording follows the selected language. Custom reasons are displayed verbatim.
 Both buttons address the exact owning Session and
 request and are disabled while a decision is being sent. A transport failure
-leaves the request available to retry. An unavailable receipt dismisses the
+leaves a still-live request available to retry. Distinguish an accepted
+answer whose rule failed from an unknown result. Direct the operator to
+the owner's permission rules when a save cannot be confirmed. A successful
+save clears the previous warning for that action while preserving newer
+or unrelated errors.
+An unavailable receipt dismisses the
 stale request and tells the operator it has ended. HTTP-only access reads the two lists independently.
 Pending questions, approvals and reviews follow the active composer's column
 when the Session panel is open or the reading width changes. Question cards

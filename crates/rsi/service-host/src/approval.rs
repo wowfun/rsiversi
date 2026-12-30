@@ -92,13 +92,25 @@ struct Inner {
 struct Pending {
     deadline: crate::deadline::Deadline,
     request: ApprovalRequest,
-    answer: oneshot::Sender<ApprovalOutcome>,
+    answer: oneshot::Sender<Delivery>,
+}
+
+#[derive(Debug)]
+struct Delivery {
+    outcome: ApprovalOutcome,
+    release: Option<oneshot::Receiver<()>>,
+}
+
+enum Settlement {
+    Unavailable,
+    Repeated,
+    Accepted(ApprovalRequest),
 }
 
 struct PendingRegistration<'a> {
     broker: &'a ApprovalBroker,
     key: (String, String),
-    receiver: oneshot::Receiver<ApprovalOutcome>,
+    receiver: oneshot::Receiver<Delivery>,
 }
 
 impl Drop for PendingRegistration<'_> {
@@ -209,19 +221,35 @@ impl ApprovalAnswerer for ApprovalBroker {
             key,
             receiver,
         };
+        let receive = async {
+            let answer = deadline
+                .wait(&mut registration.receiver, || {
+                    self.inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .pending
+                        .get(&registration.key)
+                        .is_some_and(|p| p.deadline.expired())
+                })
+                .await
+                .map_err(|_| ApprovalError::Cancelled)?;
+            let Some(delivery) = answer else {
+                return Ok(Some(ApprovalOutcome {
+                    decision: ApprovalDecision::Deny,
+                    answerer: "rsi.service-host".into(),
+                    reason: Some("Approval timed out".into()),
+                }));
+            };
+            if let Some(release) = delivery.release {
+                let _ = release.await;
+            }
+            Ok(Some(delivery.outcome))
+        };
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(ApprovalError::Cancelled),
             () = self.stopped.cancelled() => Err(ApprovalError::Cancelled),
-            result = deadline.wait(&mut registration.receiver, || {
-                self.inner.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .pending.get(&registration.key).is_some_and(|p| p.deadline.expired())
-            }) => result.map(|answer| Some(answer.unwrap_or_else(|| ApprovalOutcome {
-                decision: ApprovalDecision::Deny,
-                answerer: "rsi.service-host".into(),
-                reason: Some("Approval timed out".into()),
-            }))).map_err(|_| ApprovalError::Cancelled),
+            result = receive => result,
         }
     }
 }
@@ -314,6 +342,38 @@ impl SessionApprovalControl for ApprovalBroker {
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> SessionResult<bool> {
+        Ok(!matches!(
+            self.settle(session_id, approval_id, decision, None)?,
+            Settlement::Unavailable
+        ))
+    }
+
+    fn answer_for_rule(
+        &self,
+        owner: &SessionId,
+        answer: &rsi_session_protocol::RememberApproval,
+        release: oneshot::Receiver<()>,
+    ) -> SessionResult<Option<ApprovalRequest>> {
+        match self.settle(
+            owner,
+            &answer.id,
+            answer.decision,
+            Some((&answer.request_sha256, release)),
+        )? {
+            Settlement::Accepted(request) => Ok(Some(request)),
+            Settlement::Unavailable | Settlement::Repeated => Ok(None),
+        }
+    }
+}
+
+impl ApprovalBroker {
+    fn settle(
+        &self,
+        session_id: &SessionId,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        rule: Option<(&str, oneshot::Receiver<()>)>,
+    ) -> SessionResult<Settlement> {
         if self.stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
@@ -323,8 +383,8 @@ impl SessionApprovalControl for ApprovalBroker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(prior) = inner.settled.get(&key) {
-            return if *prior == decision {
-                Ok(true)
+            return if *prior == decision || rule.is_some() {
+                Ok(Settlement::Repeated)
             } else {
                 Err(SessionError::Invalid(
                     "approval answer conflicts with its settled receipt".into(),
@@ -332,11 +392,29 @@ impl SessionApprovalControl for ApprovalBroker {
             };
         }
         let std::collections::btree_map::Entry::Occupied(entry) = inner.pending.entry(key) else {
-            return Ok(false);
+            return Ok(Settlement::Unavailable);
         };
         if entry.get().deadline.expired() {
-            return Ok(false);
+            return Ok(Settlement::Unavailable);
         }
+        let release = if let Some((digest, release)) = rule {
+            let Some(review) = entry
+                .get()
+                .request
+                .review()
+                .filter(|review| review.can_remember)
+            else {
+                return Err(SessionError::Invalid(
+                    "approval cannot be remembered".into(),
+                ));
+            };
+            if review.request_sha256 != digest {
+                return Ok(Settlement::Unavailable);
+            }
+            Some(release)
+        } else {
+            None
+        };
         let (key, pending) = entry.remove_entry();
         inner.pending_bytes -= pending.request.encoded_len();
         self.changes.notify(&key.0);
@@ -345,8 +423,8 @@ impl SessionApprovalControl for ApprovalBroker {
             answerer: "rsi.service-host".into(),
             reason: None,
         };
-        if pending.answer.send(outcome).is_err() {
-            return Ok(false);
+        if pending.answer.send(Delivery { outcome, release }).is_err() {
+            return Ok(Settlement::Unavailable);
         }
         if inner.settled_order.len() == MAXIMUM_SETTLED_APPROVALS
             && let Some(expired) = inner.settled_order.pop_front()
@@ -355,7 +433,7 @@ impl SessionApprovalControl for ApprovalBroker {
         }
         inner.settled_order.push_back(key.clone());
         inner.settled.insert(key, decision);
-        Ok(true)
+        Ok(Settlement::Accepted(pending.request))
     }
 }
 
@@ -364,6 +442,7 @@ mod tests {
     use super::*;
     use futures_util::{FutureExt as _, StreamExt as _};
     use rsi_approval_protocol::ApprovalSubject;
+    use rsi_session_protocol::RememberApproval;
 
     fn request(id: String) -> ApprovalRequest {
         ApprovalRequest::new(
@@ -374,6 +453,135 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    fn prepared(id: &str) -> (ApprovalRequest, RememberApproval) {
+        let answer = RememberApproval {
+            id: id.into(),
+            decision: ApprovalDecision::Deny,
+            request_sha256: "a".repeat(64),
+            request_id: rsi_agent_session_protocol::DomainRequestId::new("save").unwrap(),
+            control_seq: 7,
+        };
+        let request = ApprovalRequest::new(
+            ApprovalSubject::new("session", "turn", "effect").unwrap(),
+            answer.id.clone(),
+            "run tool read".into(),
+            "continue?".into(),
+            Some(rsi_approval_protocol::ApprovalReview {
+                can_remember: true,
+                request_sha256: answer.request_sha256.clone(),
+                arguments: serde_json::json!({"path":"README.md"}),
+                cwd: "/work".into(),
+                execution: None,
+                sandbox: "read-only".into(),
+            }),
+        )
+        .unwrap();
+        (request, answer)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_first_matching_answer_can_save_and_it_releases_on_drop() {
+        let broker = ApprovalBroker::new();
+        let owner = SessionId::new("session").unwrap();
+        let (request, answer) = prepared("one");
+        let mut waiter = ApprovalAnswerer::answer(&broker, request, CancellationToken::new());
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        let mut stale = answer.clone();
+        stale.request_sha256 = "b".repeat(64);
+        let attempt = |id: &SessionId, input: &RememberApproval| {
+            broker
+                .answer_for_rule(id, input, oneshot::channel().1)
+                .unwrap()
+        };
+        assert!(attempt(&owner, &stale).is_none());
+        assert!(attempt(&SessionId::new("other").unwrap(), &answer).is_none());
+        let (release, wait) = oneshot::channel();
+        let accepted = broker
+            .answer_for_rule(&owner, &answer, wait)
+            .unwrap()
+            .unwrap();
+        assert_eq!(accepted.action(), "run tool read");
+        assert!(attempt(&owner, &answer).is_none());
+        assert!(
+            SessionApprovalControl::answer(&broker, &owner, "one", answer.decision)
+                .await
+                .unwrap()
+        );
+        assert!(!broker.hold(&owner, "one").await.unwrap());
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        tokio::time::advance(std::time::Duration::from_mins(1)).await;
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        drop(release);
+        let result = waiter.now_or_never().unwrap().unwrap().unwrap();
+        assert_eq!(result.decision, answer.decision);
+        assert!(result.reason.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_live_rememberable_review_can_offer_its_rule() {
+        let broker = ApprovalBroker::new();
+        let owner = SessionId::new("session").unwrap();
+        let (review, answer) = prepared("allowed");
+        let mut expired = ApprovalAnswerer::answer(&broker, review, CancellationToken::new());
+        assert!(futures_util::poll!(&mut expired).is_pending());
+        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+        assert!(
+            broker
+                .answer_for_rule(&owner, &answer, oneshot::channel().1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(expired.await.unwrap().unwrap().reason.is_some());
+
+        let mut ordinary = ApprovalAnswerer::answer(
+            &broker,
+            request(answer.id.clone()),
+            CancellationToken::new(),
+        );
+        assert!(futures_util::poll!(&mut ordinary).is_pending());
+        assert!(
+            broker
+                .answer_for_rule(&owner, &answer, oneshot::channel().1)
+                .is_err()
+        );
+        assert!(
+            SessionApprovalControl::answer(&broker, &owner, &answer.id, answer.decision)
+                .await
+                .unwrap()
+        );
+        assert_eq!(ordinary.await.unwrap().unwrap().decision, answer.decision);
+    }
+
+    #[tokio::test]
+    async fn cancellation_and_shutdown_do_not_wait_for_a_rule_write() {
+        for shutdown in [false, true] {
+            let broker = ApprovalBroker::new();
+            let owner = SessionId::new("session").unwrap();
+            let cancellation = CancellationToken::new();
+            let (request, answer) = prepared("cancel");
+            let mut waiter = ApprovalAnswerer::answer(&broker, request, cancellation.clone());
+            assert!(futures_util::poll!(&mut waiter).is_pending());
+            let (release, wait) = oneshot::channel();
+            assert!(
+                broker
+                    .answer_for_rule(&owner, &answer, wait)
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(futures_util::poll!(&mut waiter).is_pending());
+            if shutdown {
+                broker.stop();
+            } else {
+                cancellation.cancel();
+            }
+            assert!(matches!(
+                waiter.now_or_never(),
+                Some(Err(ApprovalError::Cancelled))
+            ));
+            assert!(release.is_closed());
+        }
     }
 
     #[tokio::test]

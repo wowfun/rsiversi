@@ -1814,40 +1814,42 @@ export class SessionViewController {
     }
   }
 
-  async answerApproval(item: PendingApprovalItem, approved: boolean, rememberTool?: string): Promise<boolean> {
-    const {targetSessionId:target, signal} = this;
+  #ruleWarning?: {owner:string; digest:string; message:string};
+
+  async answerApproval(item: PendingApprovalItem, approved: boolean, remember = false): Promise<boolean> {
+    const {signal} = this;
     if (signal.aborted) return false;
+    const owner = item.subject.session_id;
+    const decision = approved ? "allow_once" : "deny";
+    const digest = remember && item.review?.can_remember && this.hostOwner.getSnapshot()
+      ? item.review.request_sha256 : undefined;
+    const warning = this.#ruleWarning;
     try {
-      const accepted = await this.#decide("answer-approval/1", {
-        owner:item.subject.session_id, id:item.id, decision:approved ? "allow_once" : "deny",
-      });
-      if (!signal.aborted) this.store.setState(s => ({
+      const result = digest
+        ? await this.#owner.answerAndRemember(this,owner,{id:item.id,decision,request_sha256:digest})
+        : await this.#decide("answer-approval/1", {owner,id:item.id,decision}) ? "accepted" : "unavailable";
+      const accepted = result !== "unavailable";
+      if (signal.aborted) return accepted;
+      const error = result === "unavailable" ? t("interaction.unavailable")
+        : result === "changed" ? t("approval.changed")
+        : result === "failed" ? t("approval.unsaved")
+        : result === "unknown" ? t("approval.unconfirmed") : undefined;
+      const resolved = result === "saved" && warning === this.#ruleWarning &&
+        warning?.owner === owner && warning.digest === digest;
+      if (resolved) this.#ruleWarning = undefined;
+      else if (accepted && digest && error) this.#ruleWarning = {owner,digest,message:error};
+      this.store.setState(s => ({
         ...s,
-        approvals: s.approvals.filter(a => a.id !== item.id || a.subject.session_id !== item.subject.session_id
+        approvals:s.approvals.filter(a => a.id !== item.id || a.subject.session_id !== owner
           || a.review?.request_sha256 !== item.review?.request_sha256),
-        lastError: accepted ? s.lastError : t("interaction.unavailable"),
+        lastError:error ?? (resolved && s.lastError === warning.message ? null : s.lastError),
       }));
-      if (accepted && rememberTool && item.review?.can_remember && this.hostOwner.getSnapshot()) {
-        const {request_sha256, cwd, sandbox, execution} = item.review;
-        const location = execution?.binding.location ?? {kind:"local"};
-        try {
-          await this.#owner.rememberApproval(item.subject.session_id, target === item.subject.session_id ? this.commandRevision : null, {allow:approved, scope:{
-            tool_name:rememberTool, request_sha256, coordinates:{location,path:cwd}, sandbox,
-            target_revision:execution?.binding.target_revision,
-            workspace:execution?.workspace !== cwd ? execution?.workspace : undefined,
-          }});
-        } catch (error) {
-          if (!signal.aborted) this.store.setState(s => ({
-            ...s, lastError:t("approval.unsaved", {error:error instanceof Error ? error.message : String(error)}),
-          }));
-        }
-      }
       return accepted;
     } catch (err) {
-      if (!signal.aborted) this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
+      if (signal.aborted) return false;
+      const lastError = err instanceof Error ? err.message : String(err);
+      if (digest) this.#ruleWarning = {owner,digest,message:lastError};
+      this.store.setState(s => ({...s,lastError}));
       return false;
     }
   }
@@ -3601,18 +3603,38 @@ export class WorkbenchController {
     await this.#currentView()?.holdInteraction(input);
   }
 
-  async rememberApproval(owner:string, current:CommandRevisionWire | null, rule:PermissionRule) {
-    const revision = current && current.kind === "durable" ? current : (await this.listSessionCommands(owner)).revision;
-    if (revision?.kind !== "durable") throw new Error(t("interaction.unavailable"));
-    await this.dispatchSessionCommand(owner, {
-      command:"rsi.permission.remember", expected_revision:revision,
-      request_id:`cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`,
-      arguments:{action:"save",rule},
-    });
+  async answerAndRemember(source:SessionViewController, target:string,
+    answer:{id:string; decision:"allow_once"|"deny"; request_sha256:string}) {
+    const owner = source.targetSessionId === target ? source : this.#sideViews.get(target);
+    const revision = owner?.commandRevision?.kind === "durable" ? owner.commandRevision
+      : (await this.listSessionCommands(target)).revision;
+    if (revision?.kind !== "durable") throw new Error(t("approval.noRevision"));
+    const request_id = `cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`;
+    const input = {...answer,request_id,control_seq:revision.control_seq};
+    type Result = {status:"unavailable"|"changed"|"failed"|"unknown"} | {status:"saved"; control_seq:number};
+    let result:Result | undefined;
+    try {
+      const reply = await this.mux.call<{target:string;body:Result}>(
+        `/api/v2/${SESSION_API}/session/answer-and-remember/1/mutation`, {target,input});
+      if (reply.target === target) result = reply.body;
+    } catch (error) {
+      if (!uncertainCommandOutcome(error)) throw error;
+    }
+    if (result?.status === "unavailable" || result?.status === "changed" || result?.status === "failed") return result.status;
+    const successor = revision.control_seq + 1;
+    if (result?.status !== "saved" || result.control_seq !== successor) {
+      const receipt = await readCommandReceipt(this.mux,target,request_id,"rsi.permission.remember");
+      if (receipt?.outcome?.kind !== "committed" || receipt.outcome.control_seq !== successor) {
+        if (result?.status === "unknown") return "unknown";
+        throw new Error(t("approval.lost"));
+      }
+    }
+    owner?.observeRevision({kind:"durable",control_seq:successor});
+    return "saved";
   }
 
-  answerApproval(item: PendingApprovalItem, approved: boolean, rememberTool?: string): Promise<boolean> {
-    return this.#currentView()?.answerApproval(item, approved, rememberTool) ?? Promise.resolve(false);
+  answerApproval(item: PendingApprovalItem, approved: boolean, remember = false): Promise<boolean> {
+    return this.#currentView()?.answerApproval(item, approved, remember) ?? Promise.resolve(false);
   }
 
   answerQuestion(questionId: string, answer: QuestionAnswer): Promise<boolean> {

@@ -613,6 +613,26 @@ Live approvals and questions use the [waiting envelope](../../rsi-user-questions
 The envelope contributes to the retained byte count. A hold follows the same
 routing and mutation admission as an answer. Questions require exact root
 ownership.
+
+Only the Host owner can request an answer with a saved decision. Address
+the Session that owns the prepared Tool, even when reviewing it from an
+ancestor. Bind the request to the live approval ID and prepared digest.
+Admit the owning Session before accepting the answer and retain its
+activity through the rule command. A retiring Session or an expired draft
+cannot settle a live review.
+An absent, expired, previously answered or replaced request cannot save
+a rule. The review must offer `can_remember`.
+
+The first accepted answer settles independently. The Session submits the
+[exact rule](../../rsi-agent/permission/README.md#decisions-for-prepared-calls)
+using the accepted review, the caller's command identity and the supplied
+durable predecessor. The waiter can resume after this attempt. A competing
+commit still defeats the save. The reply distinguishes an unavailable answer
+from an accepted one with a saved, stale, failed or uncertain rule. After
+an uncertain write or lost reply, consult that Session's original command
+receipt. Never replay a save against a newer revision or infer from a missing
+receipt that the answer failed.
+
 `observe_interactions` produces one complete initial snapshot of subtree approvals
 and this root's questions, followed by coalesced scoped changes. Each reconnect
 gets a fresh baseline. The observer orders the bounded tree once in

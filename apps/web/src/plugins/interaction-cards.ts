@@ -153,7 +153,7 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
     button.className = allow ? "rsi-btn rsi-btn-primary" : "rsi-btn rsi-btn-danger";
     button.dataset.action = allow ? "approve-tool" : "deny-tool";
     button.addEventListener("click", () => sendDecision(card, bar,
-      () => controller.answerApproval(approval, allow, remember?.checked ? tool : undefined)));
+      () => controller.answerApproval(approval, allow, remember?.checked)));
     bar.append(button);
     return button;
   }

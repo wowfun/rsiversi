@@ -1415,6 +1415,16 @@ async fn concurrent_submissions_reject_a_draft_expired_by_the_first_publication(
     assert_competing_message_publication(true, true).await;
 }
 
+fn remember_request() -> rsi_session_protocol::RememberApproval {
+    rsi_session_protocol::RememberApproval {
+        id: "review".into(),
+        decision: ApprovalDecision::Deny,
+        request_sha256: "a".repeat(64),
+        request_id: rsi_agent_session_protocol::DomainRequestId::new("save-rule").unwrap(),
+        control_seq: 1,
+    }
+}
+
 async fn assert_competing_message_publication(change_created_at: bool, concurrent: bool) {
     let store = Arc::new(MemoryStore::new());
     let preset_id = AgentPresetId::new("image-preset").unwrap();
@@ -1457,6 +1467,10 @@ async fn assert_competing_message_publication(change_created_at: bool, concurren
         );
         assert!(first.is_err());
         assert!(matches!(second, Err(SessionError::NotFound(_))));
+        assert!(matches!(
+            handle.answer_and_remember(remember_request()).await,
+            Err(SessionError::NotFound(_))
+        ));
         assert_eq!(turns.submissions.load(Ordering::Acquire), 1);
         return;
     }
