@@ -91,15 +91,20 @@ function forgetKeyLookup(draft: ProviderEditorDraft): void {
   delete draft.lookup;
 }
 
-function wipeDraftSecret(draft: ProviderEditorDraft | null): void {
-  if (!draft) return;
+function resetKeyEdit(draft: ProviderEditorDraft): void {
   if (draft.keyField) {
     draft.keyField.value = "";
-    delete draft.keyField;
+    draft.keyField.removeAttribute("aria-invalid");
   }
   draft.keyRevealed = false;
   draft.keyEditMode = "readOnly";
   draft.pendingKeyRemoval = false;
+}
+
+function wipeDraftSecret(draft: ProviderEditorDraft | null): void {
+  if (!draft) return;
+  resetKeyEdit(draft);
+  delete draft.keyField;
   forgetKeyLookup(draft);
 }
 
@@ -700,7 +705,6 @@ export function createModelsSettingsController(
     const section = doc.createElement("div");
     section.className = "rsi-models-section";
 
-    // Section header: Title + Intro + subtle Refresh button
     const sectionHeader = doc.createElement("div");
     sectionHeader.className = "rsi-models-section-header";
     const headingGroup = doc.createElement("div");
@@ -849,9 +853,10 @@ export function createModelsSettingsController(
       secretInput.autocomplete = "new-password";
       secretInput.spellcheck = false;
 
-      const keyAddress = () => credentialMapKey(d.provider, d.slot);
-      const coveredByPage = () => Object.hasOwn(setupSnap.credentialByKey, keyAddress());
-      const currentKeyStatus = () => coveredByPage() ? setupSnap.credentialByKey[keyAddress()] : d.lookup?.status;
+      const currentKeyStatus = (setup = setupSnap) => {
+        const key = credentialMapKey(d.provider, d.slot);
+        return Object.hasOwn(setup.credentialByKey, key) ? setup.credentialByKey[key] : d.lookup?.status;
+      };
 
       // Help button & status hint host for API key field
       const keyFieldWrap = doc.createElement("div");
@@ -873,11 +878,12 @@ export function createModelsSettingsController(
       lifetime.signal.addEventListener("abort", () => keyEvents?.abort(), { once: true });
 
       const renderKeyWidget = (focusTarget?: "input" | "replace") => {
-        updateDiscoverState?.();
         const status = currentKeyStatus();
         const available = status?.availability;
         const readOnlyKey = status?.editable === false;
         const stored = hasStoredFileOrKeyringKey(status);
+        if (readOnlyKey || (d.pendingKeyRemoval && status && !stored)) resetKeyEdit(d);
+        updateDiscoverState?.();
 
         // Status hint below field
         const environment = available?.kind === "configured" && available.source.kind === "environment"
@@ -891,19 +897,16 @@ export function createModelsSettingsController(
           hintText = t("settings.models.keyInvalid");
           hintClass = "rsi-models-error";
         } else if (d.pendingKeyRemoval) {
-          hintText = t("settings.models.keyRemovePending");
+          hintText = t("settings.models.keyRemovePending", {slot: `${d.provider}/${d.slot}`});
           hintClass = "rsi-models-notice";
         } else if (readOnlyKey) {
-          hintText = t("settings.models.keyReadOnly");
+          hintText = t(available?.kind === "unavailable" ? "settings.models.keyUnavailable" : "settings.models.keyReadOnly");
           hintClass = "rsi-models-notice";
         } else if (stored && hasDraftKey) {
-          hintText = t("settings.models.keyReplacementPending");
+          hintText = t("settings.models.keyReplacementPending", {slot: `${d.provider}/${d.slot}`});
         } else if (environment && !hasDraftKey) {
           hintText = t("settings.models.keyFallbackDetected", { hint: environment });
           hintClass = "rsi-models-saved-notice";
-        } else if (available?.kind === "unavailable") {
-          hintText = t("settings.models.keyUnavailable");
-          hintClass = "rsi-models-notice";
         } else if (available?.kind === "missing" && !hasDraftKey) {
           if (d.slot === "default") {
             hintText = t("settings.models.keyFallbackMissingEnv", { hint: DEFAULT_KEY[d.provider] });
@@ -925,7 +928,7 @@ export function createModelsSettingsController(
         if (wantDisplay && mountedKey === displayMode) return;
         if (!wantDisplay) {
           secretInput.disabled = readOnlyKey || busy;
-          secretInput.placeholder = readOnlyKey ? t("settings.models.keyReadOnly")
+          secretInput.placeholder = readOnlyKey ? hintText
             : stored && !d.pendingKeyRemoval ? t("settings.models.keyReplacementPlaceholder")
             : environment ? t("settings.models.keyPlaceholderFallback", {hint: environment})
             : t("settings.models.keyPlaceholder");
@@ -1097,7 +1100,7 @@ export function createModelsSettingsController(
       };
 
       const checkKey = () => {
-        if (!slotError.hidden || coveredByPage() || d.lookup) return;
+        if (!slotError.hidden || d.lookup || Object.hasOwn(setupSnap.credentialByKey, credentialMapKey(d.provider, d.slot))) return;
         const lookup: NonNullable<ProviderEditorDraft["lookup"]> = {controller:new AbortController()};
         d.lookup = lookup;
         void controller.setup.readCredentialStatus(d.provider, d.slot, lookup.controller.signal).then(status => {
@@ -1599,21 +1602,29 @@ export function createModelsSettingsController(
             if (!saved) return;
             const stillCurrent = () => {
               const current = controller.setup.store.getSnapshot();
-              if (!current.allowed) return false;
-              if (current.providersSnapshot?.desired_revision === saved.desired_revision) return true;
+              if (!current.allowed) return;
+              if (current.providersSnapshot?.desired_revision === saved.desired_revision) return current;
               if (activeDraft() === d) localValidationError = t("settings.models.conflict");
-              return false;
             };
-            if (!stillCurrent()) return;
+            const applied = stillCurrent();
+            if (!applied) return;
             d.openedAt = saved.desired_revision;
             d.baseDefinition = built.definition;
 
-            if (key) {
-              const keyOk = await saveCredential(controller.setup, d.provider, slot, key);
-              if (!keyOk) return;
-            } else if (shouldClearKey) {
-              const cleared = await unsetCredential(controller.setup, d.provider, slot);
-              if (!cleared) return;
+            if (key || shouldClearKey) {
+              // A status read can finish while the deployment is being saved.
+              const status = currentKeyStatus(applied);
+              if (status?.editable === false) {
+                controller.setup.pushReceipt(key ? "credential-set" : "credential-unset", "failed",
+                  ["settings.models.keyBlocked", {slot: `${d.provider}/${slot}`}]);
+                return;
+              }
+              if (key) {
+                if (!await saveCredential(controller.setup, d.provider, slot, key)) return;
+              } else if (status && !hasStoredFileOrKeyringKey(status)) {
+                controller.setup.pushReceipt("credential-unset", "confirmed",
+                  ["settings.models.keyAbsent", {slot: `${d.provider}/${slot}`}]);
+              } else if (!await unsetCredential(controller.setup, d.provider, slot)) return;
               d.pendingKeyRemoval = false;
             }
 

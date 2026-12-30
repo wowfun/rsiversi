@@ -7776,10 +7776,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   color: var(--rsi-text-hint);
 }
 
-.rsi-models-refresh-btn {
-  flex: none;
-}
-
 .rsi-models-notice {
   margin: 0;
   font-size: 12px;

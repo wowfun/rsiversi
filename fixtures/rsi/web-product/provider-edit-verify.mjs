@@ -125,7 +125,7 @@ try {
   await name.press('Tab');
   await clear.waitFor();
   await clear.click();
-  await first.locator('[data-section="provider-editor"] .rsi-models-notice').filter({hasText:'Apply to clear'}).waitFor();
+  await first.locator('[data-section="provider-editor"] .rsi-models-notice').filter({hasText:'deepseek/other'}).waitFor();
   // Clean up test credential on slot "other" and return editor slot to original.
   const unsetRes = await rsiApi(first, protocols.configuration, 'provider-credentials', 'unset', 3,
     'mutation', {provider:'deepseek', slot:'other'});

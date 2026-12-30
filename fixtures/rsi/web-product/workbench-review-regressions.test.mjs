@@ -13470,6 +13470,25 @@ async function checkProviderLifetime(context, origin, locale) {
     assert.deepEqual(retired,{retained:false,requests:0});
     assert.deepEqual(refresh,{same:true,retained:false});
     assert.deepEqual(current,{sameDraft:true,blank:true});
+    const status = (availability,editable) => page.evaluate(({availability,editable})=>{
+      window.__E2E__.controller.setup.store.setState(s=>({...s,
+        credentialByKey:{"deepseek:default":{availability,editable}},
+      }));
+    },{availability,editable});
+    const savedKey={kind:"configured",source:{kind:"file"}};
+    await page.locator('[data-action="unset-credential"]').click();
+    assert.match(await keyHint.innerText(),/deepseek\/default/);
+    await status({kind:"missing"},true);
+    assert.match(await keyHint.innerText(),/DEEPSEEK_API_KEY/);
+    await status(savedKey,true);
+    await replace.click();
+    await secret.fill("fixture-to-retire");
+    assert.match(await keyHint.innerText(),/deepseek\/default/);
+    await status({kind:"unavailable"},false);
+    assert(await secret.isDisabled());
+    assert.equal(await secret.inputValue(),"");
+    assert.equal(await keyHint.innerText(),locale==="en"?"Key store unavailable":"密钥存储不可用");
+    await status(savedKey,true);
     for (const exit of ["cancel","denied","close"]) {
       if (await page.locator('[data-action="replace-credential"]').isVisible()) {
         await page.locator('[data-action="replace-credential"]').click();
@@ -13485,6 +13504,7 @@ async function checkProviderLifetime(context, origin, locale) {
     }
     for (const [event, revision, result] of [
       ["mismatched", "1", "unknown"],
+      ["locked", "2", "confirmed"],
       ["newer", "3", "confirmed"],
       ["revoked", null, "confirmed"],
     ]) {
@@ -13506,7 +13526,10 @@ async function checkProviderLifetime(context, origin, locale) {
         const env=window.__E2E__;
         if (event==="newer") env.providerRevision="3";
         if (event==="revoked") env.providerAccessDenied=true;
-        if (event!=="mismatched") await env.controller.setup.refreshProviderSettings();
+        if (event==="locked") env.controller.setup.store.setState(s=>({...s,
+          credentialByKey:{"deepseek:default":{availability:{kind:"unavailable"},editable:false}},
+        }));
+        else if (event!=="mismatched") await env.controller.setup.refreshProviderSettings();
         const start=env.rpcLog.length;
         env.providerSave.resolve();
         return start;
@@ -13522,6 +13545,9 @@ async function checkProviderLifetime(context, origin, locale) {
         };
       },before);
       assert.deepEqual(later,{writes:[],allowed:event!=="revoked",revision,result},event);
+      if (event==="locked") {
+        assert.match(await page.locator(".rsi-provider-error").innerText(),/deepseek\/default/);
+      }
       if (event!=="revoked") await page.keyboard.press("Escape");
     }
     assert.equal(await page.locator('.rsi-models-row-card[data-deployment]').count(),0);

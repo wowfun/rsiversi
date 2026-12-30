@@ -3683,8 +3683,10 @@ A result for an old address cannot
 replace the current status. When a writable saved key exists, the API key row
 shows a masked preview with Replace and Clear icon actions; replacing opens a
 password field with a reveal toggle for non-empty drafts and clearing stages
-removal until Save (Cancel discards the staged removal). The masked view
-uses a fixed placeholder. It distinguishes a pending replacement from a saved
+removal until Save (Cancel discards the staged removal). Name the full
+provider and slot in each pending replacement or removal notice, including
+when Advanced settings is closed. The action affects every route sharing
+that key. The masked view uses a fixed placeholder. It distinguishes a pending replacement from a saved
 key without disclosing key characters or length. The editor trims surrounding
 whitespace before Save or discovery. An untouched empty field keeps the
 current credential. Whitespace-only input, quoted keys, pasted environment
@@ -3705,7 +3707,12 @@ provider editor, its keyboard focus and text selection, and any provider
 card contributions intact. Refresh the provider list and key statuses on
 each visit. Keep the editor mounted while its desired and applied revisions,
 application state and access stay the same. A key status change updates its
-badge and relevant key controls. Refresh a provider card contribution only
+badge and relevant key controls. Discard a staged removal if the slot no
+longer has a saved key. Discard unsent edits when its store becomes read-only
+or unavailable and explain the current status. Apply these rules up to the
+credential write, including while saving the route. A confirmed route change
+keeps its receipt even if the key cannot be changed.
+Refresh a provider card contribution only
 when its configured status changes. The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI
