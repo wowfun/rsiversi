@@ -389,8 +389,11 @@ impl SessionHandle for Handle {
         &self,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::InteractionStream> {
         let active = Active::new(&self.active_streams);
-        let snapshot =
-            rsi_session_protocol::InteractionRetention::default().retain(Vec::new(), Vec::new())?;
+        let snapshot = rsi_session_protocol::InteractionRetention::default().retain(
+            Vec::new(),
+            Vec::new(),
+            None,
+        )?;
         Ok(Box::pin(
             futures_util::stream::iter([Ok(snapshot)])
                 .chain(futures_util::stream::pending())
