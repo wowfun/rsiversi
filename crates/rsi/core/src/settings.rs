@@ -22,12 +22,13 @@ use rsi_session_protocol::{AgentSettingsContract, AgentSettingsSource, SessionEr
 struct Service {
     scope: Arc<dyn rsi_settings_protocol::SettingsScope>,
     team: Arc<dyn rsi_settings_protocol::SettingsScope>,
+    review: Arc<dyn rsi_settings_protocol::SettingsScope>,
 }
 
 impl Service {
     fn read_defaults<T>(
         &self,
-        read: impl FnOnce(&serde_json::Map<String, Value>) -> serde_json::Result<T>,
+        read: impl FnOnce(&serde_json::Map<String, Value>, Option<&Value>) -> serde_json::Result<T>,
     ) -> rsi_session_protocol::Result<T> {
         let snapshot = self
             .scope
@@ -38,7 +39,26 @@ impl Service {
             .as_object()
             .filter(|fields| fields.contains_key("default_model"))
             .ok_or(SessionError::SetupRequired)?;
-        read(fields).map_err(|error| SessionError::Backend(error.to_string()))
+        let mut selected = fields.get("permission_default");
+        let fallback;
+        if let Some(permission) = selected
+            && permission["preset"] == "auto"
+            && self
+                .review
+                .get()
+                .map_err(|error| SessionError::Backend(error.to_string()))?
+                .value["enabled"]
+                != true
+        {
+            let mode = if permission["sandbox"] == "read-only" {
+                "read-only"
+            } else {
+                "workspace-write"
+            };
+            fallback = json!({"preset":mode, "sandbox":mode, "approval":permission["approval"]});
+            selected = Some(&fallback);
+        }
+        read(fields, selected).map_err(|error| SessionError::Backend(error.to_string()))
     }
 }
 
@@ -52,11 +72,11 @@ impl AgentSettingsSource for Service {
     }
 
     fn current(&self) -> rsi_session_protocol::Result<FrozenAgentSettings> {
-        self.read_defaults(|fields| {
+        self.read_defaults(|fields, selected| {
             // A selected permission replaces the sandbox field in a frozen session.
             let settings = fields.iter().filter_map(|(key, value)| match key.as_str() {
                 "permission_default" | "skip_confirmations" => None,
-                "sandbox" => Some(("sandbox", fields.get("permission_default").unwrap_or(value))),
+                "sandbox" => Some(("sandbox", selected.unwrap_or(value))),
                 key => Some((key, value)),
             });
             serde::Deserialize::deserialize(serde::de::value::MapDeserializer::new(settings))
@@ -64,13 +84,13 @@ impl AgentSettingsSource for Service {
     }
 
     fn current_policy(&self) -> rsi_session_protocol::Result<(SandboxMode, ApprovalPromptPolicy)> {
-        self.read_defaults(|fields| {
+        self.read_defaults(|fields, selected| {
             #[derive(serde::Deserialize)]
             struct Limits {
                 sandbox: SandboxMode,
                 approval: ApprovalPromptPolicy,
             }
-            if let Some(preset) = fields.get("permission_default") {
+            if let Some(preset) = selected {
                 let limits: Limits = serde::Deserialize::deserialize(preset)?;
                 Ok((limits.sandbox, limits.approval))
             } else {
@@ -161,6 +181,7 @@ impl PluginFactory for AgentSettingsFactory {
         let service = Service {
             scope: registration.scope.clone(),
             team: team.scope.clone(),
+            review: review.scope.clone(),
         };
         let service: Arc<dyn AgentSettingsSource> = Arc::new(service);
         plan.provide_local::<AgentSettingsContract>(service)?;
@@ -399,7 +420,7 @@ fn settings_meta(error: &SettingsError) -> rsi_meta::MetaError {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_settings;
+    use super::{ApprovalPromptPolicy, SandboxMode, validate_settings};
     use rsi_meta::{FiberHandle, ResolvedFactory, Runtime, UpdateMode};
     use rsi_session_protocol::AgentSettingsContract;
     use rsi_settings_protocol::SettingsContract;
@@ -620,6 +641,56 @@ mod tests {
         assert!(defaults.current_policy().is_err());
         assert!(settings_fiber.dispose().await.is_clean());
         assert!(provider.dispose().await.is_clean());
+        assert!(runtime.shutdown().await.is_clean());
+    }
+
+    #[tokio::test]
+    async fn disabled_review_narrows_only_new_auto_defaults_without_rewriting_settings() {
+        let runtime = Runtime::default();
+        let root = runtime.root();
+        let _fibers = install_settings(&runtime, json!({})).await;
+        let defaults = root.lookup_local::<AgentSettingsContract>().unwrap();
+        let settings = root.lookup_local::<SettingsContract>().unwrap();
+        let scope = settings.scope("rsi.agent").unwrap();
+        let review = settings.scope("rsi.auto-review").unwrap();
+        let raw = scope.replace(0,json!({
+            "default_model":{"deployment":"fixture","model":"selected"},
+            "permission_default":{"preset":"auto","sandbox":"danger-full-access","approval":"ask"}
+        })).await.unwrap();
+        for (version, enabled) in [(0, true), (1, false), (2, true)] {
+            review
+                .replace(version, json!({"enabled":enabled}))
+                .await
+                .unwrap();
+            let draft = defaults.current().unwrap();
+            let expected = if enabled {
+                SandboxMode::DangerFullAccess
+            } else {
+                SandboxMode::WorkspaceWrite
+            };
+            assert_eq!(draft.permission().unwrap().is_auto(), enabled);
+            assert_eq!(draft.sandbox(), expected);
+            assert_eq!(
+                defaults.current_policy().unwrap(),
+                (expected, ApprovalPromptPolicy::Ask)
+            );
+            assert_eq!(scope.get().unwrap(), raw);
+        }
+        review.clear(3).await.unwrap();
+        scope
+            .replace(
+                1,
+                json!({
+                    "default_model":{"deployment":"fixture","model":"selected"},
+                    "permission_default":{"preset":"auto","sandbox":"read-only","approval":"never"}
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            defaults.current_policy().unwrap(),
+            (SandboxMode::ReadOnly, ApprovalPromptPolicy::Never)
+        );
         assert!(runtime.shutdown().await.is_clean());
     }
 

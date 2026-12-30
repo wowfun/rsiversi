@@ -2256,6 +2256,7 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_session_protocol::SessionReadContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionDraftControlContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionApprovalControlContract>()?;
+    builder.register_local_contract::<rsi_agent_turn_protocol::ResponseFallbackContract>()?;
     builder.register_local_contract::<rsi_service_host::ApprovalBrokerContract>()?;
     builder.register_local_contract::<CredentialsResolveContract>()?;
     builder.register_local_contract::<CredentialsAdminContract>()?;

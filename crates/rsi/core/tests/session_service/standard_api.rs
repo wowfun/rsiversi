@@ -13,6 +13,14 @@ use std::sync::Arc;
 fn assert_service_contracts_are_isolated(runtime: &rsi_meta::Runtime) {
     let root = runtime.root();
     assert!(
+        root.lookup_local::<rsi_agent_turn_protocol::ResponseFallbackContract>()
+            .is_none()
+    );
+    assert!(
+        root.lookup_local::<rsi_agent_turn_protocol::ModelSupportContract>()
+            .is_none()
+    );
+    assert!(
         root.lookup_local::<rsi::AgentPresetDefaultsContract>()
             .is_none()
     );
@@ -382,6 +390,7 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
             #[cfg(unix)]
             "native-addons",
             "output",
+            "permission",
             "plugin-host",
             "profile-leaves",
             "provider-credentials",

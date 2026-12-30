@@ -396,8 +396,10 @@ values do not change the frozen catalog or launch preview. EndpointId persists i
 The Service also owns an isolated UI registry, Session contributions and the
 authenticated UI API. Its explicit Session binder creates ordinary child Profiles
 from semantic Session scopes; no request can name a Context or Local contract key.
-Each Service isolates its Store contract and Session purge cleanup hook from
-other Services in the Runtime. Canonical Domain references let maintenance
+Each Service isolates its Store contract, Session purge cleanup hook and
+[response fallback](../../rsi-agent/turn-protocol/README.md) from the
+enclosing Runtime and other Services. Only the owning Service's broker
+can publish or answer a pending response. Canonical Domain references let maintenance
 operate without a plugin-code registry.
 Application UI registries remain in their own Local mappings. Service Portable UI
 sources are opt-in Profile entries with an explicit injected service key, using
@@ -1281,7 +1283,12 @@ registration and filesystem admission rules.
 ## Live Agent settings
 
 `rsi.history.agent_search_enabled` and `rsi.auto-review.enabled` default off.
-`rsi.auto-review.safe_calls` defaults on. Both namespaces and
+`rsi.auto-review.safe_calls` defaults on. While review is disabled, the
+[permission](../../rsi-agent/permission/README.md) for a new root Session
+uses at most workspace write in place of a saved Auto default. A narrower
+sandbox and the prompt policy are preserved. This leaves the saved choice
+intact and does not reopen a previously frozen Auto Session.
+Both namespaces and
 `rsi.subagent` are Local owner settings. Defaults are resolved in memory,
 without a required user document. [Child selection](../../rsi-agent/turn-protocol/README.md#child-model-selection)
 and [history](../history/README.md) own their effects.
