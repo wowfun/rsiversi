@@ -2,11 +2,12 @@
 
 The [Workspace contract](../protocol/README.md) owns the shared domain types and semantics.
 
-The ordinary endpoint plugin registers Workspace get, find, list, observation, registration,
-update, check-folders, status, order-seed, display-order, insert-before and deletion operations through the generic API registrar. Closed DTOs,
-bounds and read/mutation policy belong here. The endpoint requires a Workspace
-registry and grants no additional filesystem authority; registration requires an
-absolute path on that registry's host. Deletion removes only the registration.
+The endpoint plugin registers each Workspace operation once. Every finite
+call receives the registry scoped to that request's origin. The inventory
+subscription also observes visibility changes for its caller. Closed DTOs,
+bounds and read/mutation policy belong here. Registration requires an
+absolute path on the registry's host and grants no additional filesystem
+authority. Deletion removes only the registration.
 
 The ordinary client plugin requires one negotiated API client and publishes the
 Workspace registry contract. Each call resolves its exact operation descriptor

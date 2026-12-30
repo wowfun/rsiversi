@@ -9,7 +9,7 @@ use rsi_api_protocol::{
     ApiRegistration, ApiResponseCapacity, ApiStream, Result, RetainedBytes, json_handler,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
-use rsi_workspace_protocol::{WorkspaceIngress, WorkspaceIngressContract};
+use rsi_workspace_protocol::{WorkspaceIngress, WorkspaceIngressContract, WorkspaceRegistry};
 use std::sync::Arc;
 
 #[derive(serde::Deserialize)]
@@ -25,7 +25,7 @@ struct Listing {
 }
 
 async fn list(
-    registry: &dyn rsi_workspace_protocol::WorkspaceRegistry,
+    registry: &dyn WorkspaceRegistry,
     request: ListRequest,
 ) -> rsi_workspace_protocol::Result<Listing> {
     let page = registry.list(request.after, request.limit).await?;
@@ -111,6 +111,21 @@ impl ApiHandler for Observe {
     }
 }
 
+fn scoped<I, O, Fut>(
+    workspace: Arc<dyn WorkspaceIngress>,
+    call: impl Fn(Arc<dyn WorkspaceRegistry>, I) -> Fut + Send + Sync + 'static,
+) -> Arc<dyn ApiHandler>
+where
+    I: serde::de::DeserializeOwned + Send + 'static,
+    O: serde::Serialize + Send + 'static,
+    Fut: Future<Output = rsi_workspace_protocol::Result<O>> + Send + 'static,
+{
+    json_handler(move |context, input| {
+        let response = call(workspace.scoped(context.origin), input);
+        async move { result(response.await) }
+    })
+}
+
 /// Owns exactly this domain generation's API registrations and admitted work.
 #[derive(Debug)]
 pub struct WorkspaceApi {
@@ -122,125 +137,72 @@ impl WorkspaceApi {
         registrar: &dyn ApiRegistrar,
         workspace: Arc<dyn WorkspaceIngress>,
     ) -> Result<Self> {
-        let mut registrations = Vec::new();
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::Find.spec(),
-            json_handler(move |context, input: FindRequest| {
-                let service = service.scoped(context.origin);
-                async move { result(service.find(&input.key).await) }
-            }),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::DisplayOrder.spec(),
-            json_handler(move |context, _: Empty| {
-                let service = service.scoped(context.origin);
-                async move { result(service.display_order().await) }
-            }),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::InsertBefore.spec(),
-            json_handler(move |context, input: InsertBeforeRequest| {
-                let service = service.scoped(context.origin);
-                async move {
-                    result(
-                        service
-                            .insert_before(&input.id, input.before.as_ref())
-                            .await,
-                    )
-                }
-            }),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::OrderSeed.spec(),
-            json_handler(move |context, _: Empty| {
-                let service = service.scoped(context.origin);
-                async move { result(service.order_seed().await) }
-            }),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::Get.spec(),
-            json_handler(move |context, input: IdRequest| {
-                let service = service.scoped(context.origin);
-                async move { result(service.get(&input.id).await) }
-            }),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::List.spec(),
-            json_handler(move |context, input: ListRequest| {
-                let service = service.scoped(context.origin);
-                async move { result(list(service.as_ref(), input).await) }
-            }),
-        )?);
-        registrations.push(registrar.register(
-            Operation::Observe.spec(),
-            Arc::new(Observe(workspace.clone())),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::Register.spec(),
-            json_handler(move |context, input: RegisterRequest| {
-                let service = service.scoped(context.origin);
-                async move {
-                    result(
-                        service
-                            .register_at(
-                                &input.location,
-                                &input.path,
-                                input.accepted_installation_paths,
-                            )
-                            .await,
-                    )
-                }
-            }),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::Status.spec(),
-            json_handler(move |context, input: IdRequest| {
-                let service = service.scoped(context.origin);
-                async move { result(service.status(&input.id).await) }
-            }),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::Update.spec(),
-            json_handler(move |context, input: UpdateRequest| {
-                let service = service.scoped(context.origin);
-                async move {
-                    result(
-                        service
-                            .update(
-                                &input.id,
-                                input.name,
-                                input.folders,
-                                input.accepted_installation_paths,
-                            )
-                            .await,
-                    )
-                }
-            }),
-        )?);
-        let service = workspace.clone();
-        registrations.push(registrar.register(
-            Operation::CheckFolders.spec(),
-            json_handler(move |context, input: CheckFoldersRequest| {
-                let service = service.scoped(context.origin);
-                async move { result(service.check_folders(&input.id, input.folders).await) }
-            }),
-        )?);
-        registrations.push(registrar.register(
-            Operation::Delete.spec(),
-            json_handler(move |context, input: IdRequest| {
-                let service = workspace.scoped(context.origin);
-                async move { result(service.delete_registration(&input.id).await) }
-            }),
-        )?);
+        let registrations = Operation::ALL
+            .into_iter()
+            .map(move |operation| {
+                let service = workspace.clone();
+                let handler = match operation {
+                    Operation::Get => scoped(service, |registry, input: IdRequest| async move {
+                        registry.get(&input.id).await
+                    }),
+                    Operation::Find => scoped(service, |registry, input: FindRequest| async move {
+                        registry.find(&input.key).await
+                    }),
+                    Operation::List => scoped(service, |registry, input: ListRequest| async move {
+                        list(registry.as_ref(), input).await
+                    }),
+                    Operation::Observe => Arc::new(Observe(service)),
+                    Operation::OrderSeed => scoped(service, |registry, _: Empty| async move {
+                        registry.order_seed().await
+                    }),
+                    Operation::DisplayOrder => scoped(service, |registry, _: Empty| async move {
+                        registry.display_order().await
+                    }),
+                    Operation::InsertBefore => {
+                        scoped(service, |registry, input: InsertBeforeRequest| async move {
+                            registry
+                                .insert_before(&input.id, input.before.as_ref())
+                                .await
+                        })
+                    }
+                    Operation::Register => {
+                        scoped(service, |registry, input: RegisterRequest| async move {
+                            registry
+                                .register_at(
+                                    &input.location,
+                                    &input.path,
+                                    input.accepted_installation_paths,
+                                )
+                                .await
+                        })
+                    }
+                    Operation::Update => {
+                        scoped(service, |registry, input: UpdateRequest| async move {
+                            registry
+                                .update(
+                                    &input.id,
+                                    input.name,
+                                    input.folders,
+                                    input.accepted_installation_paths,
+                                )
+                                .await
+                        })
+                    }
+                    Operation::CheckFolders => {
+                        scoped(service, |registry, input: CheckFoldersRequest| async move {
+                            registry.check_folders(&input.id, input.folders).await
+                        })
+                    }
+                    Operation::Status => scoped(service, |registry, input: IdRequest| async move {
+                        registry.status(&input.id).await
+                    }),
+                    Operation::Delete => scoped(service, |registry, input: IdRequest| async move {
+                        registry.delete_registration(&input.id).await
+                    }),
+                };
+                registrar.register(operation.spec(), handler)
+            })
+            .collect::<Result<_>>()?;
         Ok(Self { registrations })
     }
     /// Retires all domain operations and drains their owned mutations.

@@ -182,8 +182,14 @@ async fn commit_result_loss_and_invalid_registration_reply_stay_unknown_without_
             bad_record,
         });
         let endpoint = WorkspaceApi::register(registry.as_ref(), provider.clone()).unwrap();
+        let operations = registry.operations().unwrap();
+        let declared = rsi_workspace_api::Operation::ALL;
+        assert_eq!(operations.len(), declared.len());
+        for op in declared {
+            assert!(operations.contains(&op.spec()));
+        }
         let connection = Arc::new(Client {
-            operations: registry.operations().unwrap(),
+            operations,
             registry: registry.clone(),
             description: ConnectionDescription {
                 wire_version: rsi_api_protocol::API_WIRE_VERSION,
