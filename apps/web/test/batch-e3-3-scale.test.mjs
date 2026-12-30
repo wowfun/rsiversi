@@ -345,6 +345,7 @@ class FakeElement extends FakeNode {
   click() {
     this.dispatchEvent({ type: "click" });
   }
+  scrollIntoView() {}
   focus() {
     this.ownerDocument.activeElement = this;
   }
@@ -1715,6 +1716,7 @@ test("history uses the first distinct excerpt and keeps title repeats in the mat
     const remaining = () => [...extra.querySelectorAll("p")].map(el => el.textContent);
     assert.match(summary.getAttribute("aria-label"), /3/);
     assert.deepEqual(remaining(), [title], "only the original hit has already been rendered");
+    const reveal = t.mock.method(row, "scrollIntoView");
     extra.open = true;
     body.onItem({type:"matches", labels:{}, matches:[hit("Find after opening")]});
     extra.dispatchEvent({type:"toggle"});
@@ -1722,6 +1724,7 @@ test("history uses the first distinct excerpt and keeps title repeats in the mat
     assert.equal(extra.querySelector("p").hidden, false);
     body.onItem({type:"matches", labels:{}, matches:[hit("Find while open")]});
     assert.equal(remaining().at(-1), "Find while open");
+    assert.equal(reveal.mock.callCount(), 1, "arrivals leave the expanded reading position alone");
     extra.open = false;
     extra.dispatchEvent({type:"toggle"});
     body.onItem({type:"matches", labels:{}, matches:[hit(secret)]});

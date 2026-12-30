@@ -10716,7 +10716,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   align-self: safe center;
   margin: 12px;
 }
-.rsi-directory-options-scroll { overscroll-behavior: contain; }
+.rsi-directory-options-scroll {
+  overscroll-behavior: contain;
+  scroll-padding-block: 2em;
+}
 .rsi-directory-options-scroll > * { flex: none; }
 .rsi-directory-options-heading {
   padding: 3px 8px;
@@ -10815,6 +10818,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   padding-top: 4px;
   color: var(--rsi-text);
 }
+.rsi-history-search :is(.rsi-search-result-row, [data-action="close-search"], .rsi-history-controls,
+  footer button, summary) { outline-offset: -2px; }
 .rsi-history-search form {
   display: flex;
   flex: 1 1 auto;
@@ -10847,8 +10852,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   flex: 1;
   min-width: 0;
 }
-/* Leave room for the first result above the archive selector. */
-.rsi-history-search .rsi-search-field { scroll-margin-block: 6px 56px; }
+/* Opening reveals the field. A resize reveals its focused input or Close instead.
+   Leave room for a two-line match below the 6px touch overhang. */
+.rsi-history-search .rsi-search-field { scroll-margin-block: 6px 74px; }
+.rsi-history-search .rsi-search-field > :is(input, button) { scroll-margin-block-end: inherit; }
 .rsi-history-search .rsi-search-field input { padding: 0 2px 2px; }
 .rsi-search-field input:focus { outline: none; }
 @media (pointer: coarse) {
@@ -10981,6 +10988,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
     min-height: 44px;
     min-width: 44px;
   }
+  .rsi-history-results { padding-block-start: 0; }
+  .rsi-history-results [data-history="messages"] details summary { inset-block-start: 0; }
   .rsi-history-results [data-history="messages"] > div:has(> details) { padding-inline-end: 48px; }
 }
 .rsi-history-results [data-history="messages"] p {

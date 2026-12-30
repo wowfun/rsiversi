@@ -350,9 +350,12 @@ export function createHistorySearch(
     row.append(details);
     let pending: [string, Highlight[]][] | undefined;
     details.addEventListener("toggle", () => {
-      if (!details.open || !pending) return;
-      for (const [text, spans] of pending) details.append(renderExcerpt(text, spans));
-      pending = undefined;
+      if (!details.open) return;
+      if (pending) {
+        for (const [text, spans] of pending) details.append(renderExcerpt(text, spans));
+        pending = undefined;
+      }
+      row.scrollIntoView({block:"nearest"});
     });
     return ({hit, highlights}: Match, lastInGroup: boolean) => {
       if (first.hidden && first.textContent !== hit.preview) {

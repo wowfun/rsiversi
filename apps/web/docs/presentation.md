@@ -1868,8 +1868,10 @@ Build the menu on demand.
 Keep the action cluster inside the directory gutter. Highlight its open menu trigger.
 Arrow keys move between actions and Home and End reach either end. Escape
 or selecting an item returns focus to View options. Keep the menu within
-the viewport with vertical scrolling when needed. While scrolling the
-choices, keep the menu background and underlying directory in place.
+the viewport with vertical scrolling when needed. Home reveals the first
+group heading as well as its first option. Leave the focus ring clear of
+the menu edges. While scrolling the choices, keep the menu background
+and underlying directory in place.
 On touch screens each option provides a full 44 pixel target.
 Clicking search expands in place
 over 180ms into a 32px `R12` search field (`0.5px` border) while collapsing the
@@ -2055,9 +2057,12 @@ space for it once, keeping the title and disclosure targets separate.
 Keep the masked title on one line, ellipsized when clipped, with or
 without highlights. The full masked name remains available to assistive
 technology. A message excerpt replaces the workspace hint below the title.
+When the viewport shortens with focus in the search field or on Close,
+keep room for the first match and its disclosure above the archive filter.
 Moving focus from the field or between a result, its disclosure and the
 continuation action keeps the full target visible above the archive filter,
-including when the viewport shortens with the shortcuts still visible.
+including when the shortcuts are still visible. Keep focus outlines on recent
+Sessions and search controls inside their scrollports.
 The Session button keeps a pointer press and keyboard focus even when
 the displayed title changes during a search.
 Other message results follow the title page. Changing the title page keeps
@@ -2084,8 +2089,10 @@ including the repeated hit when a different one takes its place. Label
 the disclosure with the number of additional hits across pages. Publish
 the count and accessible name together after each consecutive group of
 hits for the same conversation in a History frame. Render unseen matches
-when the disclosure opens, retaining the full preview
-for credential masking. Later hits join the list in order while it is open.
+when the disclosure opens, retaining the full preview for credential masking.
+Bring the expanded row into view above the archive filter, keeping its
+disclosure reachable when the excerpts exceed the available space.
+Later hits join in order without moving the reader's position.
 Conceal revealed credentials when an excerpt leaves the results, including
 excerpts attached to a title. Opening an external original replaces the
 previous rows and any previews waiting for a disclosure.

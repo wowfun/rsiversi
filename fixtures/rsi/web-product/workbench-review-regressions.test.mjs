@@ -3932,6 +3932,9 @@ Object.assign(window.__E2E__, {
       const lastOption = directoryMenu.locator('[data-action=filter-only-archived]');
       assert(await lastOption.evaluate(el => el === document.activeElement));
       await touchTargets(lastOption, 1);
+      await touchPage.keyboard.press('Home');
+      assert.equal(await directoryMenu.locator('.rsi-directory-options-scroll').evaluate(list => list.scrollTop),
+        0, 'Home reveals the first group heading in a short menu');
       await touchPage.keyboard.press('Escape');
       await directoryMenu.waitFor({state:'hidden'});
       assert(await directoryView.evaluate(el => el === document.activeElement));
@@ -3941,6 +3944,16 @@ Object.assign(window.__E2E__, {
       await touchTargets(history.locator('[role=searchbox], [data-action=close-search], select'), 3);
       await checkSearchControls(history);
       const historyQuery = history.getByRole('searchbox');
+      await historyQuery.press('Tab');
+      await touchPage.keyboard.press('Tab');
+      assert(await history.locator('.rsi-search-result-row').first().evaluate(row => {
+        const style = getComputedStyle(row);
+        const extent = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        const rect = row.getBoundingClientRect();
+        const list = row.closest('.rsi-history-results').getBoundingClientRect();
+        return row === document.activeElement && style.outlineStyle !== 'none' &&
+          rect.left - extent >= list.left && rect.right + extent <= list.right && rect.top - extent >= list.top;
+      }), 'The first recent Session keeps its keyboard focus outline inside the list');
       await historyQuery.fill('paged query');
       await historyQuery.press('Enter');
       await history.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).tap();
@@ -3950,11 +3963,27 @@ Object.assign(window.__E2E__, {
         return button.scrollWidth <= button.clientWidth &&
           button.getBoundingClientRect().right <= summary.getBoundingClientRect().left;
       }), 'The title must fit beside its disclosure without sharing the touch target');
-      for (const height of [370, 300]) {
-        await touchPage.setViewportSize({width:320, height});
+      const historyDisclosure = history.locator('summary');
+      const settleHistory = () => touchPage.evaluate(() => new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await historyDisclosure.focus();
+      await touchPage.setViewportSize({width:320, height:380});
+      await settleHistory();
+      await historyDisclosure.press('Enter');
+      const expandedHit = history.locator('details p');
+      await expandedHit.waitFor();
+      assert(await expandedHit.evaluate(p => p.getBoundingClientRect().bottom <=
+        p.closest('search').querySelector('select').getBoundingClientRect().top),
+        'Opening a disclosure reveals its excerpt above the archive filter');
+      await touchTargets(historyDisclosure, 1);
+      await historyDisclosure.press('Enter');
+      await expandedHit.waitFor({state:'hidden'});
+      for (const height of [370, 300, 296]) {
         await historyQuery.focus();
-        const disclosure = history.locator('summary');
-        for (const item of [disclosure, history.locator('footer button'), disclosure]) {
+        await touchPage.setViewportSize({width:320, height});
+        await settleHistory();
+        await touchTargets(history.locator('[role=searchbox], [data-action=close-search], summary, select'), 4);
+        for (const item of [historyDisclosure, history.locator('footer button'), historyDisclosure]) {
           await item.focus();
           await touchTargets(item, 1);
           await checkSearchControls(history);
