@@ -4295,10 +4295,18 @@ explicit refresh of all enabled HTTP servers, including fixed ones.
 This applies pending settings and removals without starting local or SSH
 processes. If activating a saved server is pending or fails, the editor
 offers a retry named for that server. HTTP refresh uses the current committed
-configuration. Test connection checks the exact saved version. Ignore results
-for a different endpoint, credential or superseded version. Changing the
-saved switch during a test retires that test and leaves the button available
-only for a clean, enabled server. For a local
+configuration. Test connection checks the exact saved version. Keep progress
+and the result beside Test, including after adding discovered tools. Report
+the tool count in the selected language. Leave
+keyboard focus on the action unless the user moves it, and accept only one
+test at a time. Keep the saved configuration outcome separate from the test
+result. Showing progress must leave the action under the pointer.
+Reloading from a rejected test brings its heading back into view if the
+focus was still on Reload. Editing retires an outstanding test and its message.
+A new test clears the previous test's recovery action.
+Ignore results for a different endpoint, credential or superseded version.
+Changing the saved switch during a test also retires that test. Test is
+available only for a clean, enabled server. For a local
 process retry the operator must explicitly accept the displayed command.
 Bind that confirmation to the [reviewed server settings](../../../crates/rsi/configuration-api/README.md#connector-management).
 If they have changed, offer to reload them for review. Never retry the

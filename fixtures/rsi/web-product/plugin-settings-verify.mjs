@@ -671,7 +671,9 @@ async function exercise(locale) {
   assert(requests > before);
   const applied = requests;
   await probe.click();
-  await servers.getByRole('status').filter({hasText:/Found 1 tools|找到 1 个工具/}).waitFor();
+  await servers.locator('footer').getByRole('status').filter({
+    hasText:zh ? '已连接，找到 1 个工具。' : 'Connected. Found 1 tool.',
+  }).waitFor();
   assert(requests > applied);
   const row = shortcuts.locator('[data-server="example"]');
   const previousServer = await row.elementHandle();

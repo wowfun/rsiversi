@@ -852,6 +852,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "mcp.stdio": "本地命令 (stdio)",
     "mcp.createHelp": "保存并启用服务器后即可查看其工具。",
     "mcp.test": "测试连接",
+    "mcp.testedOne": "已连接，找到 1 个工具。",
     "mcp.tested": "已连接，找到 {count} 个工具。",
     "mcp.applied": "已应用服务器设置。",
     "mcp.savedChanged": "已保存。请重新加载以查看当前的服务器和工具。",

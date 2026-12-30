@@ -9556,11 +9556,13 @@ async function checkConnectorTabs(context, origin, locale) {
           }]}};
         }
         if (path.includes('/mcp-configuration/probe/')) {
-          return new Promise(resolve => {
+          return new Promise((resolve,reject) => {
             env.finishProbe = (name='stale') => {
               delete env.finishProbe;
-              resolve({state:'passed',server:{
-                id:req.id,transport:'stdio',enabled:true,ready:true,credential:null,tools:[{name}],
+              if (name === null) reject(Error('Test rejected'));
+              else resolve({state:'passed',server:{
+                id:req.id,transport:'stdio',enabled:true,ready:true,credential:null,
+                tools:[name].flat().map(name=>({name})),
               }});
               return signal.aborted;
             };
@@ -9683,6 +9685,19 @@ async function checkConnectorTabs(context, origin, locale) {
     assert.deepEqual(await version('reviewedVersion'),await version('savedVersion'));
     await page.setViewportSize({width:1280,height:920});
     const probe = servers.locator('[data-action=probe-mcp]');
+    await probe.scrollIntoViewIfNeeded();
+    const beforeTest = await probe.boundingBox();
+    await probe.press('Enter');
+    await page.waitForFunction(() => !!window.__E2E__.finishProbe);
+    assert(await probe.evaluate((el,r) => el === document.activeElement && el.ariaDisabled === 'true'
+      && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),beforeTest));
+    const program = servers.locator('input[name=program]');
+    await program.fill('edited');
+    assert(await page.evaluate(() => window.__E2E__.finishProbe()));
+    assert(await program.evaluate(el => el === document.activeElement));
+    assert.equal(await servers.locator('input[name=tool][value=stale]').count(),0);
+    assert(await servers.locator('footer').getByRole('status').isHidden());
+    await page.locator('[data-server="command"] .rsi-mine-entry-btn').click();
     await probe.click();
     await page.waitForFunction(() => !!window.__E2E__.finishProbe);
     const toggle = page.locator('[data-server="command"] [role=switch]');
@@ -9740,10 +9755,21 @@ async function checkConnectorTabs(context, origin, locale) {
     assert.equal(await servers.locator('input[name=tool][value=old]').count(),0);
     await probe.click();
     await page.waitForFunction(() => !!window.__E2E__.finishProbe);
-    assert(!await page.evaluate(() => window.__E2E__.finishProbe('verified')));
-    await servers.locator('input[name=tool][value=verified]').waitFor();
+    assert(!await page.evaluate(() => window.__E2E__.finishProbe(Array.from({length:25},(_,i)=>'verified'+i))));
+    await servers.locator('input[name=tool][value=verified24]').waitFor();
+    const result = servers.locator('footer').getByRole('status');
+    assert.equal(await result.innerText(),locale === 'en' ? 'Connected. Found 25 tools.' : '已连接，找到 25 个工具。');
+    assert(await result.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }));
     await probe.click();
     await page.waitForFunction(() => !!window.__E2E__.finishProbe);
+    await page.evaluate(() => window.__E2E__.finishProbe(null));
+    await reload.waitFor();
+    await probe.press('Enter');
+    await page.waitForFunction(() => !!window.__E2E__.finishProbe);
+    assert(await reload.isHidden());
     await page.evaluate(() => {
       window.__E2E__.onMcpRead = current => {
         current.servers = current.servers.filter(s=>s.id!=='inactive');

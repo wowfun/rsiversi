@@ -24,7 +24,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   const lifetime = new AbortController();
   const {signal} = lifetime;
   const doc = panel.ownerDocument;
-  const {element,button,field} = pluginControls(doc);
+  const {element,button,field,requestButton} = pluginControls(doc);
   const status = element("p","","rsi-mcp-status");
   status.setAttribute("role","status");
   const body = element("div","","rsi-plugin-detail-body");
@@ -52,15 +52,16 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   let dismissAccount:(()=>void)|undefined;
   let detail = new AbortController();
 
-  function message(text = "") {
-    status.textContent = text;
-    status.hidden = !text;
+  function message(text = "", output = status) {
+    output.textContent = text;
+    output.hidden = !text;
   }
   function failed(error:unknown) {
     if (!signal.aborted) offerReload(settingsError(error));
   }
-  function offerReload(text:string) {
-    message(text);
+  function offerReload(text:string, output = status) {
+    message(text,output);
+    if (retry.previousSibling !== output) output.after(retry);
     refreshTarget = undefined;
     retry.textContent = t("browser.reload");
     retry.hidden = false;
@@ -84,6 +85,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     body.replaceChildren();
     if (snapshot) {
       retry.hidden = true;
+      if (retry.parentElement !== panel) status.after(retry);
       message();
     }
   }
@@ -95,7 +97,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     if (!snapshot) reset(t(id === "" ? "mcp.addServer" : "plugins.connectors"),"");
     else if (active === undefined) overview(snapshot);
     else edit(snapshot,server);
-    if (focus) title.focus({preventScroll:true});
+    if (focus) title.focus();
   }
   async function reload() {
     if (busy) return;
@@ -271,10 +273,26 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     const submit = element("button",t("settings.save"),"rsi-btn rsi-btn-primary");
     submit.type = "submit";
     submit.disabled = !!server;
-    const test = button(t("mcp.test"),() => void verify());
+    const test = requestButton(t("mcp.test"),verify);
     test.dataset.action = "probe-mcp";
     test.disabled = !server?.enabled;
-    const dirty = () => {submit.disabled = false; test.disabled = true;};
+    const result = element("p","","rsi-mcp-status");
+    result.setAttribute("role","status");
+    let probe:AbortController|undefined;
+    function resetProbe(text = "") {
+      probe?.abort();
+      if (retry.parentElement === footer) {
+        retry.hidden = true;
+        status.after(retry);
+      }
+      message(text,result);
+    }
+    const dirty = () => {
+      if (!submit.disabled) return;
+      submit.disabled = false;
+      test.disabled = true;
+      resetProbe();
+    };
     form.oninput = dirty;
     const fields = serverFields(inputs,server,current.can_manage_stdio,dirty);
     const tools = element("fieldset","","rsi-mcp-tools");
@@ -301,18 +319,13 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     footer.append(button(t("common.cancel"),()=>show()),submit);
     let updateAccount: ((enabled:boolean) => void) | undefined;
     let savedEnabled = server?.enabled ?? false;
-    let probe:AbortController|undefined;
-    function updateTest() {
-      test.disabled = !savedEnabled || !submit.disabled;
-    }
     if (server) {
       acceptEnabled = enabled => {
-        probe?.abort();
-        probe = undefined;
+        resetProbe();
         savedEnabled = enabled;
         updateAccount?.(enabled);
         fields.acceptEnabled(enabled);
-        updateTest();
+        test.disabled = !enabled || !submit.disabled;
       };
       const remove = button(t("mcp.removeItem"), () => {
         const cancel = button(t("common.cancel"),() => {confirm.remove();remove.hidden=false;remove.focus();});
@@ -324,6 +337,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
         cancel.focus();
       },"rsi-btn-ghost");
       footer.prepend(remove,test);
+      footer.append(result);
     }
     form.append(inputs,footer);
     body.append(form);
@@ -339,24 +353,23 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     async function verify() {
       const saved = snapshot;
       if (!server || !saved || test.disabled || busy || scope.aborted) return;
+      resetProbe(t("mcp.checking"));
       probe = new AbortController();
       const signal = AbortSignal.any([scope,probe.signal]);
       const isCurrent = () => !signal.aborted && !busy && snapshot === saved;
-      test.disabled = true;
-      message(t("mcp.checking"));
       try {
-        const result = await probeServer(mux,server,saved.version,signal);
+        const observed = await probeServer(mux,server,saved.version,signal);
         if (!isCurrent()) return;
-        if (result) {
-          choices(result);
-          message(t("mcp.tested",{count:result.tools.length}));
-        } else message(t("mcp.failure"));
-      } catch (error) { if (isCurrent()) failed(error); }
+        if (observed) {
+          choices(observed);
+          const count = observed.tools.length;
+          message(t(count === 1 ? "mcp.testedOne" : "mcp.tested",{count}),result);
+        } else message(t("mcp.failure"),result);
+      } catch (error) { if (isCurrent()) offerReload(settingsError(error),result); }
       finally {
-        if (!signal.aborted) {
-          probe = undefined;
-          updateTest();
-        }
+        probe = undefined;
+        if (!isCurrent()) message("",result);
+        else if (doc.activeElement === test) footer.scrollIntoView({block:"nearest"});
       }
     }
 

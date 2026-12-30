@@ -857,6 +857,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "mcp.stdio": "Local command (stdio)",
     "mcp.createHelp": "Save and enable the server to discover its tools.",
     "mcp.test": "Test connection",
+    "mcp.testedOne": "Connected. Found 1 tool.",
     "mcp.tested": "Connected. Found {count} tools.",
     "mcp.applied": "Server settings applied.",
     "mcp.savedChanged": "Saved. Reload to review the current servers and tools.",
