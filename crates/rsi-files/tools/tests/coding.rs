@@ -548,7 +548,11 @@ async fn workspace_shortcut_binds_every_mutation_to_an_existing_parent_without_e
             classify: true,
         }))
         .unwrap();
-    for (name, path) in [("edit", "../outside"), ("write", "parent/new/file")] {
+    for (name, path) in [
+        ("edit", "../outside"),
+        ("write", "invalid\0/../invalid-target"),
+        ("write", "parent/new/file"),
+    ] {
         let args = if name == "write" {
             json!({"file_path":path,"content":"data"})
         } else {
@@ -563,11 +567,16 @@ async fn workspace_shortcut_binds_every_mutation_to_an_existing_parent_without_e
             .prepare(ToolInvocation::new(name, call).unwrap())
             .unwrap();
         prepared.prepare_execution(admission.clone()).await.unwrap();
-        if name == "edit" {
+        if name == "edit" || path.contains('\0') {
             assert_eq!(
                 prepared.prepared_effect(),
                 &ToolPreparedEffect::RequiresReview
             );
+            if name == "write" {
+                let result = prepared.start(admission.clone()).await.unwrap();
+                assert!(result.is_error);
+                assert!(!root.join("invalid-target").exists());
+            }
             continue;
         }
         assert_eq!(

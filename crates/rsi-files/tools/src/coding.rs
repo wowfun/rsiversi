@@ -16,7 +16,7 @@ use rsi_files_protocol::{
 };
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolProgramRole,
+    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolPlan, ToolProgramRole,
     ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling, safe_tool_chars, safe_tool_text,
 };
 use serde::Deserialize;
@@ -955,7 +955,17 @@ impl ToolExecutor for GrepTool {
     }
 }
 
-fn normalize_lexical_path(joined: &Path) -> Result<PathBuf, (String, String)> {
+fn join_write_path(cwd: &Path, raw_path: &str) -> Result<PathBuf, (String, String)> {
+    if raw_path.is_empty() || raw_path.as_bytes().contains(&0) {
+        return Err((
+            "INVALID_PATH".into(),
+            "file_path must be non-empty without NUL".into(),
+        ));
+    }
+    Ok(cwd.join(raw_path))
+}
+
+fn write_target(joined: &Path) -> Result<(PathBuf, String), (String, String)> {
     let mut normalized = PathBuf::new();
     for comp in joined.components() {
         match comp {
@@ -970,7 +980,17 @@ fn normalize_lexical_path(joined: &Path) -> Result<PathBuf, (String, String)> {
             }
         }
     }
-    Ok(normalized)
+    let file_name = normalized
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            (
+                "INVALID_PATH".into(),
+                "file_path must name a valid UTF-8 regular file".into(),
+            )
+        })?
+        .to_owned();
+    Ok((normalized, file_name))
 }
 
 fn acquire_workspace_root_handle(
@@ -1135,23 +1155,7 @@ fn acquire_confined_target_parent(
     additional: &[PathBuf],
     create_parents: bool,
 ) -> Result<(Directory, String), (String, String)> {
-    if raw_path.is_empty() || raw_path.as_bytes().contains(&0) {
-        return Err((
-            "INVALID_PATH".into(),
-            "file_path must be non-empty without NUL".into(),
-        ));
-    }
-    let normalized = normalize_lexical_path(&cwd.join(raw_path))?;
-    let file_name = normalized
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| {
-            (
-                "INVALID_PATH".into(),
-                "file_path must name a valid UTF-8 regular file".into(),
-            )
-        })?
-        .to_owned();
+    let (normalized, file_name) = write_target(&join_write_path(cwd, raw_path)?)?;
     let target_parent = normalized.parent().ok_or_else(|| {
         (
             "INVALID_PATH".into(),
@@ -1237,14 +1241,8 @@ struct PreparedWrite {
     name: String,
 }
 
-fn workspace_plan(
-    path: &str,
-    cwd: &Path,
-    workspace: &Path,
-    roots: &[PathBuf],
-) -> Option<rsi_tools_protocol::ToolPlan> {
-    let target = normalize_lexical_path(&cwd.join(path)).ok()?;
-    let name = target.file_name()?.to_str()?.to_owned();
+fn workspace_plan(joined: &Path, workspace: &Path, roots: &[PathBuf]) -> Option<ToolPlan> {
+    let (target, name) = write_target(joined).ok()?;
     let (mut directory, relative) = workspace_root(workspace, roots, target.parent()?).ok()?;
     let mut remaining = relative;
     while let Some(Component::Normal(part)) = remaining.components().next() {
@@ -1263,36 +1261,31 @@ fn workspace_plan(
         remaining: remaining.to_owned(),
         name,
     };
-    Some(rsi_tools_protocol::ToolPlan::workspace_mutation(
-        vec![target],
-        handle,
-    ))
+    Some(ToolPlan::workspace_mutation(vec![target], handle))
 }
 
 async fn prepare_write(
     arguments: &Value,
     execution: &ToolExecution,
-) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
-    let Some(path) = arguments
-        .get("file_path")
-        .and_then(Value::as_str)
-        .filter(|p| !p.is_empty())
-    else {
-        return Ok(Default::default());
-    };
+) -> rsi_tools_protocol::Result<ToolPlan> {
     if !execution.classify_workspace_write() {
-        return Ok(Default::default());
+        return Ok(ToolPlan::default());
     }
-    let Ok(lease) = local_lease(execution) else {
-        return Ok(Default::default());
+    let Some(path) = arguments.get("file_path").and_then(Value::as_str) else {
+        return Ok(ToolPlan::default());
     };
-    let path = path.to_owned();
-    let policy = execution.policy().clone();
+    let policy = execution.policy();
+    let Ok(joined) = join_write_path(&policy.cwd, path) else {
+        return Ok(ToolPlan::default());
+    };
+    let Ok(lease) = local_lease(execution) else {
+        return Ok(ToolPlan::default());
+    };
+    let workspace = policy.workspace.clone();
     tokio::task::spawn_blocking(move || {
         workspace_plan(
-            &path,
-            &policy.cwd,
-            &policy.workspace,
+            &joined,
+            &workspace,
             lease
                 .as_deref()
                 .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
@@ -1452,7 +1445,7 @@ impl ToolExecutor for WriteTool {
         &self,
         arguments: &Value,
         execution: &ToolExecution,
-    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
+    ) -> rsi_tools_protocol::Result<ToolPlan> {
         prepare_write(arguments, execution).await
     }
 
@@ -1720,7 +1713,7 @@ impl ToolExecutor for EditTool {
         &self,
         arguments: &Value,
         execution: &ToolExecution,
-    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
+    ) -> rsi_tools_protocol::Result<ToolPlan> {
         prepare_write(arguments, execution).await
     }
 

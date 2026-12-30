@@ -83,6 +83,7 @@ remote execution retain their existing restrictions.
 
 For [Auto](../../rsi-agent/auto-review/README.md), the file Tools can
 prepare a local WorkspaceWrite mutation from a no-follow directory handle.
-The body walks the same handle, creating missing directories only after
-admission. Unresolved or outside targets require review. Inspection Tools
-declare read-only effects.
+Preparation and direct execution both reject empty paths and NUL bytes
+before resolving path components. The body walks the same handle,
+creating missing directories only after admission. Unresolved or outside
+targets require review. Inspection Tools declare read-only effects.
