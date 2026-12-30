@@ -1,7 +1,7 @@
 import type { createWorkspaceBrowser } from "./workspace-browser.ts";
 import { t } from "../kernel/i18n.ts";
 import { HISTORY_API } from "../kernel/wire-contracts.ts";
-import { sameWorkspace, type ConversationLabel, type SessionSummaryItem, type WorkbenchController, type WorkspaceItem } from "../models/session-store.ts";
+import { sessionWorkspaceIds, type ConversationLabel, type SessionSummaryItem, type WorkbenchController, type WorkspaceItem } from "../models/session-store.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import { conversationTitle, matchesTitle, navigationRow } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
@@ -218,7 +218,8 @@ export function createHistorySearch(
   let publication = controller.directorySnapshot;
   let composing = false;
   let index: ReturnType<typeof indexSessions> | undefined;
-  let workspaces: WorkspaceItem[];
+  let workspaces: WorkspaceItem[] | null = null;
+  let workspaceId: ReturnType<typeof sessionWorkspaceIds>;
   let workspaceNames: ReturnType<typeof directory.labels>;
   let refreshWorkspaceHints: () => void;
   let titleTimer: number | undefined;
@@ -386,10 +387,17 @@ export function createHistorySearch(
     };
   }
 
+  function useWorkspaces(source: WorkspaceItem[], labels = directory.labels(source)) {
+    workspaceNames = labels;
+    if (workspaces === source) return false;
+    workspaces = source;
+    workspaceId = sessionWorkspaceIds(source);
+    return true;
+  }
+
   function updateWorkspaceHint(row: HTMLButtonElement, item: SessionSummaryItem) {
-    const coordinates = item.workspaceCoordinates;
-    const location = coordinates?.location;
-    const id = item.workspaceId ?? (location && workspaces.find(ws => sameWorkspace(ws, coordinates))?.id);
+    const location = item.workspaceCoordinates?.location;
+    const id = workspaceId(item);
     let hint = id && workspaceNames.get(id)?.name;
     if (!hint && item.cwd) {
       hint = pathLeaf(item.cwd.replace(/[\\/]+$/, "")) || item.cwd;
@@ -412,9 +420,7 @@ export function createHistorySearch(
     const snapshot = controller.store.getSnapshot();
     activeId = snapshot.activeSessionId;
     canRestore = snapshot.canArchive;
-    const foldersChanged = workspaces !== snapshot.workspaces;
-    workspaces = snapshot.workspaces;
-    workspaceNames = directory.labels(workspaces);
+    const foldersChanged = useWorkspaces(snapshot.workspaces);
     if (sourceSessions !== snapshot.sessions || (hasRemoteDrafts && foldersChanged)) {
       sourceSessions = snapshot.sessions;
       hasRemoteDrafts = sourceSessions.some(privateRemote);
@@ -423,11 +429,19 @@ export function createHistorySearch(
       index = undefined;
     }
     let found: SessionSummaryItem[] = [];
-    if (archivedFilter !== "only") {
+    if (sessions.length && archivedFilter !== "only") {
       if (query) {
         index ??= indexSessions(sessions);
+        let matching: Set<string> | undefined;
+        for (const [id, label] of workspaceNames) {
+          if (label.name.toLowerCase().includes(query)) (matching ??= new Set()).add(id);
+        }
         for (const row of index) {
           if (matchesTitle(row.title, query) || row.path.includes(query) || row.id.includes(query)) found.push(row.item);
+          else if (matching) {
+            const id = workspaceId(row.item);
+            if (id && matching.has(id)) found.push(row.item);
+          }
         }
       } else found = sessions;
     }
@@ -771,8 +785,7 @@ export function createHistorySearch(
       const names = directory.labels(source);
       if (!hasRemoteDrafts || !sourceSessions.some(item => privateRemote(item) && item.workspaceId &&
           names.has(item.workspaceId) !== workspaceNames.has(item.workspaceId))) {
-        workspaces = source;
-        workspaceNames = names;
+        useWorkspaces(source, names);
         refreshWorkspaceHints();
         return;
       }

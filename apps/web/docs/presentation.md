@@ -2024,13 +2024,14 @@ by original folder and execution target. When there is no match, show
 the working directory's final folder and any SSH target. The title's
 tooltip gives the complete working directory with its SSH target when
 applicable. A workspace rename updates visible hints without restarting
-the query or moving focus.
-Typing filters recent conversation titles and paths locally. Saved title
-matches merge into that order by session identity when Navigation returns
-them. An empty first response with no continuation leaves the local
-results and their focus intact. After a
-150 ms pause in typing, Navigation searches saved titles, identities and workspace
-paths, including available pins. Older matches load on request, even when the
+the query or moving focus. The next edit searches the renamed workspace.
+Typing filters recent conversation titles, paths and Session IDs locally.
+A case-insensitive substring of the displayed workspace name also matches.
+Use the same registration or exact folder and execution target as the hint.
+Saved title matches merge into that order by session identity when Navigation
+returns them. An empty first response with no continuation leaves the local
+results and their focus intact. After a 150 ms pause in typing, Navigation
+searches saved titles, identities and workspace paths, including available pins. Older matches load on request, even when the
 preceding scan returned no visible rows. In that case, put the continuation
 after the message matches so a late title response cannot move a result
 out from under a pointer. When a title search observes a changed

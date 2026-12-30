@@ -13,7 +13,7 @@ import {
   orderFlatWorkspaceSessions, readWorkspaceSessionOrder, sessionMove, sortWorkspaceRows, type WorkspaceSessionOrder,
 } from "../models/navigation.ts";
 import {
-  sameWorkspace,
+  sessionWorkspaceIds,
   sortSessionsForFlatList,
   type ConversationLabel,
   type SessionSummaryItem,
@@ -1557,25 +1557,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     for (const [id, workspace] of labels(workspaces)) {
       groups.set(id, {workspace, record: byId.get(id), rows:[], required:[], hasPin:false});
     }
-    let paths: Map<string, WorkspaceItem[]> | undefined;
+    const workspaceId = sessionWorkspaceIds(workspaces);
     let currentListed = false;
     let totalVisibleSessions = 0;
     function append(item: SessionSummaryItem) {
       if (item.draftKind && item.sessionId !== activeSessionId) return;
       if (archivedFilter === "default" && item.archived) return;
       if (archivedFilter === "only" && !item.archived) return;
-      let id = item.workspaceId;
-      if (!id && item.workspaceCoordinates) {
-        if (!paths) {
-          paths = new Map();
-          for (const ws of workspaces) {
-            const samePath = paths.get(ws.path);
-            if (samePath) samePath.push(ws);
-            else paths.set(ws.path, [ws]);
-          }
-        }
-        id = paths.get(item.workspaceCoordinates.path)?.find(ws => sameWorkspace(ws, item.workspaceCoordinates))?.id;
-      }
+      const id = workspaceId(item);
       const key = id && groups.has(id) ? id : "";
       let group = groups.get(key);
       if (!group) {

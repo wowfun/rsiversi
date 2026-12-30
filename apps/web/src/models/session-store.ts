@@ -288,10 +288,35 @@ export interface SessionSkillDescriptor {
 
 export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind" | "archived"> & {cwd?: string};
 
+function workspaceTarget(location: WorkspaceLocation) {
+  return location.kind === "local" ? null : location.target;
+}
+
 export function sameWorkspace(ws: WorkspaceCoordinates, coordinates: WorkspaceCoordinates | undefined): boolean {
-  return !!coordinates && ws.path === coordinates.path && (ws.location.kind === "local"
-    ? coordinates.location.kind === "local"
-    : coordinates.location.kind === "ssh" && ws.location.target === coordinates.location.target);
+  return !!coordinates && ws.path === coordinates.path &&
+    workspaceTarget(ws.location) === workspaceTarget(coordinates.location);
+}
+
+/** Resolve a batch of directory rows without repeatedly scanning registrations. */
+export function sessionWorkspaceIds(workspaces: readonly WorkspaceItem[]) {
+  let machines: Map<string | null, Map<string, string>> | undefined;
+  return (item: SessionSummaryItem) => {
+    const coordinates = item.workspaceCoordinates;
+    if (item.workspaceId || !coordinates?.location) return item.workspaceId;
+    if (!machines) {
+      machines = new Map();
+      for (const ws of workspaces) {
+        const target = workspaceTarget(ws.location);
+        let paths = machines.get(target);
+        if (!paths) {
+          paths = new Map();
+          machines.set(target, paths);
+        }
+        paths.set(ws.path, ws.id);
+      }
+    }
+    return machines.get(workspaceTarget(coordinates.location))?.get(coordinates.path);
+  };
 }
 
 function sessionWorkspace(

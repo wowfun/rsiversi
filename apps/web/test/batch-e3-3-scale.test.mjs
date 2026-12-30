@@ -1419,6 +1419,45 @@ test("search identifies equal paths by execution target and follows a rename wit
   }
 });
 
+test("History matches displayed workspace names against the same registered and inferred Sessions as its hints", () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const local = {id:"l",name:"Violet Nimbus",path:"/shared",location:{kind:"local"}};
+  const remote = {id:"r",name:"星云",path:"/shared",location:{kind:"ssh",target:"node"}};
+  const peer = {...remote,id:"p",name:"Quarry",location:{kind:"ssh",target:"peer"}};
+  const sessions = [
+    {sessionId:"a",workspaceCoordinates:local},
+    {sessionId:"b",workspaceCoordinates:remote},
+    {sessionId:"c",workspaceId:"l",workspaceCoordinates:remote},
+    {sessionId:"d",workspaceId:"removed",workspaceCoordinates:local},
+    {sessionId:"e",workspaceId:"removed",workspaceCoordinates:remote,draftKind:"local"},
+    {sessionId:"f",workspaceCoordinates:peer},
+  ].map(row => ({...row,cwd:"/shared",title:"Note"}));
+  const store = createStore({sessions,workspaces:[local,remote,peer]});
+  const search = createHistorySearch(doc,{store},() => {},historyDirectory());
+  try {
+    const field = search.element.querySelector("input");
+    const matches = query => {
+      field.value = query;
+      field.dispatchEvent({type:"input",isComposing:true});
+      return [...search.element.querySelectorAll(".rsi-search-result-row")].map(button => button.dataset.sessionId);
+    };
+    assert.deepEqual(matches("violet nimbus"),["a","c"]);
+    assert.deepEqual(matches("星云"),["b"]);
+    assert.deepEqual(matches("NODE"),["b"]);
+    assert.deepEqual(matches("quarry"),["f"]);
+    store.setState(s => ({...s,workspaces:[{...local,name:"Alpine"},remote,peer]}));
+    search.syncDirectory();
+    assert.deepEqual(matches("violet"),[]);
+    assert.deepEqual(matches("ALPINE"),["a","c"]);
+    assert.deepEqual(matches("/shared"),["a","b","c","d","f"]);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
 test("private SSH drafts follow their exact workspace grant even without a Session publication", () => {
   const {doc, win} = createFakeEnv();
   const previous = globalThis.window;
