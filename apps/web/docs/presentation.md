@@ -2014,7 +2014,10 @@ before the results, keeping the archive selector visible. The search section
 fills the sidebar viewport even with no matches, so refining a query preserves
 the field's position. Enter submits the query. Closing the sidebar releases
 search text, results and pending requests.
-An empty search shows the loaded directory in order. A title result uses
+An empty search shows the loaded directory in order. Highlight the current
+Session and mark its button with `aria-current="page"` in title and message
+results. A Session switch alone updates that marker in place, without
+rerunning the search or moving focus. A title result uses
 its workspace's directory label as both its visible hint and accessible
 description. Match by registration or, for an unregistered Session,
 by original folder and execution target. When there is no match, show

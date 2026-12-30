@@ -233,6 +233,16 @@ export function createHistorySearch(
   let canRestore = false;
   const recentRows = new Map<string, HTMLButtonElement>();
   let currentQuery = "";
+  let activeId: string | null;
+
+  function identify(open: HTMLButtonElement, id: string) {
+    open.dataset.sessionId = id;
+    if (id === activeId) open.setAttribute("aria-current", "page");
+  }
+
+  function sessionButton(id: string) {
+    return recentRows.get(id) ?? rows.get(id)?.row.firstElementChild;
+  }
 
   function clearTitles() {
     recentRows.clear();
@@ -400,6 +410,7 @@ export function createHistorySearch(
     const terms = words && words.length > 1 ? [...new Set(words)] : words;
     clearResults();
     const snapshot = controller.store.getSnapshot();
+    activeId = snapshot.activeSessionId;
     canRestore = snapshot.canArchive;
     const foldersChanged = workspaces !== snapshot.workspaces;
     workspaces = snapshot.workspaces;
@@ -455,7 +466,6 @@ export function createHistorySearch(
         clearTitles();
         start = offset;
       }
-      const activeId = controller.store.getSnapshot().activeSessionId;
       const end = Math.min(start + 32, found.length);
       let position = 0;
       for (let i = start; i < end; ++i) {
@@ -473,8 +483,8 @@ export function createHistorySearch(
           const before = recent.children[position] ?? null;
           // Saved pages replace records by identity in the same slot and only append new rows.
           row = button("", () => select(found[i]!));
-          row.className = "rsi-btn rsi-search-result-row" + (id === activeId ? " is-active" : "");
-          row.dataset.sessionId = id;
+          row.className = "rsi-btn rsi-search-result-row";
+          identify(row, id);
           updateTitle(row, item);
           recentRows.set(id, row);
           if (merging || item.archived) {
@@ -485,7 +495,7 @@ export function createHistorySearch(
             group.append(card);
             recent.insertBefore(group, before);
           } else recent.insertBefore(row, before);
-        } else row.classList.toggle("is-active", id === activeId);
+        }
         position++;
         updateArchive(row, id, item.archived);
         if (id === focused && doc.activeElement !== row) row.focus();
@@ -685,9 +695,8 @@ export function createHistorySearch(
         activate();
       }, true);
       if (kind === "native") {
-        if (!candidate) open.dataset.sessionId = id;
+        if (!candidate) identify(open, id);
         rows.set(id, {row});
-        if (id === controller.store.getSnapshot().activeSessionId) row.className = "is-active";
         if (label) {
           title = conversationTitle(label.title, label.draftKind);
           if (!candidate || open.textContent !== title) markTitle(open, title, terms);
@@ -752,7 +761,12 @@ export function createHistorySearch(
   function syncDirectory() {
     const next = controller.directorySnapshot;
     if (!next || publication === next) {
-      const source = controller.store.getSnapshot().workspaces;
+      const {activeSessionId, workspaces:source} = controller.store.getSnapshot();
+      if (activeId !== activeSessionId) {
+        if (activeId) sessionButton(activeId)?.removeAttribute("aria-current");
+        activeId = activeSessionId;
+        if (activeId) sessionButton(activeId)?.setAttribute("aria-current", "page");
+      }
       if (source === workspaces) return;
       const names = directory.labels(source);
       if (!hasRemoteDrafts || !sourceSessions.some(item => privateRemote(item) && item.workspaceId &&

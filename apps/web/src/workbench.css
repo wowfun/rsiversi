@@ -10773,7 +10773,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-history-results .rsi-btn:hover,
   .rsi-history-results [data-history="messages"] > div:hover { background-color: var(--rsi-hover-bg); }
 }
-.rsi-history-results [data-history="messages"] > div:focus-within { background-color: var(--rsi-hover-bg); }
+.rsi-history-results .rsi-search-result-row[aria-current],
+.rsi-history-results [data-history="messages"] > div:is(:focus-within, :has(> [aria-current])) {
+  background-color: var(--rsi-hover-bg);
+}
 /* The archive selector sticks to the outer scroller while shortcuts are visible. */
 .rsi-sidebar-scroll[data-search] { scroll-padding-block-end: 44px; }
 .rsi-sidebar-scroll[data-search] > .rsi-sidebar-directory {
@@ -10804,7 +10807,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   text-align: start;
   cursor: pointer;
 }
-.rsi-history-results .is-active { background-color: var(--rsi-hover-bg); }
 .rsi-history-search {
   position: relative;
   display: flex;

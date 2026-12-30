@@ -1497,6 +1497,12 @@ test("history renders the current native label with its first excerpt without an
     assert.deepEqual(lookups, []);
     assert.deepEqual(Array.from(rows, row => row.children[0].textContent),
       ["Fresh title", "Saved title", "remote", "missing", "remote"]);
+    controller.store.setState(s => ({...s,activeSessionId:"missing"}));
+    search.syncDirectory();
+    assert.equal(rows[3].firstElementChild.getAttribute("aria-current"), "page");
+    controller.store.setState(s => ({...s,activeSessionId:"remote"}));
+    search.syncDirectory();
+    assert.ok([...rows].every(row => !row.firstElementChild.hasAttribute("aria-current")));
     assert.equal(rows[1].querySelector("summary").textContent, "+1");
     const extra = rows[1].querySelector("details");
     assert.ok(!extra.querySelector("p"));
@@ -1623,8 +1629,9 @@ test("history promotes the same focused title button and never leaves a duplicat
   globalThis.window = win;
   const titles = Promise.withResolvers();
   let body, selected;
+  const store = createStore({activeSessionId:"one",sessions:[{sessionId:"one",title:"Find local",cwd:"/ws"}]});
   const search = createHistorySearch(doc, {
-    store: createStore({sessions:[{sessionId:"one",title:"Find local",cwd:"/ws"}]}),
+    store,
     searchConversations: () => titles.promise,
     mux: {subscribe(_path, _input, handlers) {body = handlers; return () => {};}},
     selectSession: item => { selected = item; },
@@ -1635,6 +1642,7 @@ test("history promotes the same focused title button and never leaves a duplicat
     form.dispatchEvent({type:"submit"});
     const target = form.querySelector("[data-session-id='one']");
     const originalRow = target.parentElement;
+    assert.equal(target.getAttribute("aria-current"), "page");
     target.focus();
     titles.resolve({entries:[
       {session:"one",metadata:{title:"Find saved"},path:"/ws"},
@@ -1651,9 +1659,21 @@ test("history promotes the same focused title button and never leaves a duplicat
     assert.ok(target.parentElement === originalRow);
     assert.ok(doc.activeElement === target);
     assert.equal(target.textContent, "Find current");
+    assert.equal(target.getAttribute("aria-current"), "page");
+    const other = form.querySelector("[data-session-id='id0']");
+    store.setState(s => ({...s,activeSessionId:"id0"}));
+    search.syncDirectory();
+    assert.equal(target.getAttribute("aria-current"), null);
+    assert.equal(other.getAttribute("aria-current"), "page");
+    assert.ok(doc.activeElement === target);
     form.querySelector("[data-action='more-conversations']").click();
-    assert.ok(doc.activeElement === form.querySelector("[data-session-id='id31']"));
+    const last = form.querySelector("[data-session-id='id31']");
+    assert.ok(doc.activeElement === last);
     assert.ok(form.querySelector("[data-history='messages']").contains(target));
+    store.setState(s => ({...s,activeSessionId:"one"}));
+    search.syncDirectory();
+    assert.equal(target.getAttribute("aria-current"), "page");
+    assert.ok(doc.activeElement === last);
     assert.equal(form.querySelectorAll("[data-session-id='one']").length, 1);
     target.click();
     assert.deepEqual(selected, {sessionId:"one",title:"Find current",archived:true});
