@@ -770,8 +770,12 @@ contention remains a pre-admission refusal. Domain snapshots carry their canonic
 reference sets; maintenance and reference rebuilding need no executable plugin.
 Subsequent batches authenticate that operation's immutable binding and only the
 canonical records selected for deletion, in the same bounded writer transaction.
-Removal requires the exact outgoing edges for each record. The last Header
-delete also checks for any leftover edges from that Session. Corruption in a
+A forward scan of each selected Fact and control range supplies the stored
+edge charges before decoding bodies. Only records with outgoing edges
+need an individual comparison. Each required edge must match at its own
+source. Deleting the admitted prefix in the same transaction must remove
+exactly that many rows, so an extra edge at any position aborts the batch.
+The last Header delete also checks for any leftover edges from that Session. Corruption in a
 later batch prevents that batch, without undoing earlier completed batches.
 Transactional append rejects new references to tombstoned Sessions. Batches do not
 replay unrelated or unselected surviving history.

@@ -519,12 +519,9 @@ impl StoreMaintenance for SqliteStore {
                 }
                 if has_sessions {
                     let (records, bytes) = delete_batch(&owner.root, &transaction, &operation)?;
-                    record.dr = record
-                        .dr
-                        .checked_add(decode_u64("deleted records", records)?)
-                        .ok_or_else(|| {
-                            StoreError::Corrupt("purge deleted_records overflow".into())
-                        })?;
+                    record.dr = record.dr.checked_add(u64::from(records)).ok_or_else(|| {
+                        StoreError::Corrupt("purge deleted_records overflow".into())
+                    })?;
                     record.db = record
                         .db
                         .checked_add(decode_u64("deleted payload bytes", bytes)?)
@@ -675,6 +672,7 @@ fn mark_operation_tombstones_purged(transaction: &Transaction<'_>, operation: &s
     Ok(())
 }
 
+const MAXIMUM_BATCH_RECORDS: u32 = 512;
 const MAXIMUM_BATCH_PAYLOAD: i64 = 64 * 1024 * 1024 + 256 + 2 * 64;
 
 const ACTIVE_SECONDARY_PREFIXES: &[(&str, bool)] = &[
@@ -685,20 +683,53 @@ const ACTIVE_SECONDARY_PREFIXES: &[(&str, bool)] = &[
     (AN_PREFIX, false),
 ];
 
-fn edge_payload_bytes(
+// Source keys sort in stream order. Only read ahead to the next nonempty
+// source, even when a byte limit stops the batch before its record limit.
+const EDGE_CHARGES: &str =
+    "SELECT substr(source_key, -16), SUM(octet_length(source_key)+octet_length(target_key))
+     FROM reference_edges WHERE source_key BETWEEN ?1 AND ?2
+     GROUP BY source_key ORDER BY source_key";
+
+fn edge_charges<'a>(
+    statement: &'a mut rusqlite::Statement<'_>,
+    first: &str,
+    last: &str,
+) -> Result<impl FnMut(u64) -> Result<i64> + 'a> {
+    let mut rows = statement.query([first, last]).map_err(sql_error)?;
+    let mut next = None;
+    Ok(move |seq| {
+        if next.is_none()
+            && let Some(row) = rows.next().map_err(sql_error)?
+        {
+            let suffix = super::text::borrowed_text(row, 0, 16).map_err(sql_error)?;
+            let at = u64::from_str_radix(suffix, 16)
+                .map_err(|_| StoreError::Corrupt("invalid reference position".into()))?;
+            next = Some((at, row.get(1).map_err(sql_error)?));
+        }
+        Ok(next
+            .take_if(|(at, _)| *at == seq)
+            .map_or(0, |(_, bytes)| bytes))
+    })
+}
+
+fn delete_edges(
     transaction: &Transaction<'_>,
-    session: &str,
-    position: ReferenceSource,
-) -> Result<i64> {
-    let source = position.key(session);
-    transaction
-        .prepare_cached(
-            "SELECT COALESCE(SUM(octet_length(source_key)+octet_length(target_key)),0)
-             FROM reference_edges WHERE source_key=?1",
-        )
-        .map_err(sql_error)?
-        .query_row([&source], |row| row.get(0))
-        .map_err(sql_error)
+    first: &str,
+    last: &str,
+    expected: u64,
+) -> Result<()> {
+    // Each expected edge already matched at its own source. Any surplus
+    // in this snapshot is therefore an extra edge, including at empty sources.
+    let deleted = transaction
+        .prepare_cached("DELETE FROM reference_edges WHERE source_key BETWEEN ?1 AND ?2")
+        .and_then(|mut statement| statement.execute([first, last]))
+        .map_err(sql_error)?;
+    if deleted as u64 != expected {
+        return Err(StoreError::Corrupt(
+            "extra reference edges on the selected records".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Authoritative secondary-table selection query shared between `delete_batch` and query-plan tests.
@@ -745,16 +776,16 @@ fn drain_secondary_records(
     operation: &str,
     prefix: &str,
     multi: bool,
-    removed: &mut i64,
+    removed: &mut u32,
     bytes: &mut i64,
 ) -> Result<bool> {
-    if *removed >= 512 {
+    if *removed >= MAXIMUM_BATCH_RECORDS {
         return Ok(true);
     }
     let select_sql = secondary_deletion_sql(prefix, multi);
     let mut stmt = transaction.prepare(&select_sql).map_err(sql_error)?;
     let mut rows = stmt
-        .query(params![operation, 512 - *removed])
+        .query(params![operation, MAXIMUM_BATCH_RECORDS - *removed])
         .map_err(sql_error)?;
     let mut keys = Vec::new();
     let mut full = false;
@@ -783,22 +814,22 @@ fn drain_secondary_records(
             del.execute([key]).map_err(sql_error)?;
         }
     }
-    Ok(full || *removed == 512)
+    Ok(full || *removed == MAXIMUM_BATCH_RECORDS)
 }
 
 fn drain_index_pages(
     transaction: &Transaction<'_>,
     operation: &str,
-    removed: &mut i64,
+    removed: &mut u32,
     bytes: &mut i64,
 ) -> Result<bool> {
-    if *removed >= 512 {
+    if *removed >= MAXIMUM_BATCH_RECORDS {
         return Ok(true);
     }
     let select_sql = secondary_deletion_sql("session_index_pages", true);
     let mut stmt = transaction.prepare(&select_sql).map_err(sql_error)?;
     let mut rows = stmt
-        .query(params![operation, 512 - *removed])
+        .query(params![operation, MAXIMUM_BATCH_RECORDS - *removed])
         .map_err(sql_error)?;
     let mut keys = Vec::new();
     let mut full = false;
@@ -830,12 +861,12 @@ fn drain_index_pages(
             del.execute(params![sid, pseq]).map_err(sql_error)?;
         }
     }
-    Ok(full || *removed == 512)
+    Ok(full || *removed == MAXIMUM_BATCH_RECORDS)
 }
 
 #[allow(clippy::too_many_lines)]
-fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> Result<(i64, i64)> {
-    let mut removed = 0_i64;
+fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> Result<(u32, i64)> {
+    let mut removed = 0_u32;
     let mut bytes = 0_i64;
 
     for &(prefix, multi) in ACTIVE_SECONDARY_PREFIXES {
@@ -885,6 +916,9 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
     };
 
     let mut full = false;
+    let mut charges = transaction
+        .prepare_cached(EDGE_CHARGES)
+        .map_err(sql_error)?;
     for (id, mut tombstone) in targets {
         let id_str = id.as_str();
         let mut state = session_log::load_any_session_log_state(transaction, &id)?;
@@ -911,7 +945,13 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
 
         let mut reader = session_log::ControlReader::new(root, transaction, &id);
 
-        if purged_fact < state.durable_seq && removed < 512 && !full {
+        if purged_fact < state.durable_seq && removed < MAXIMUM_BATCH_RECORDS {
+            let end = state
+                .durable_seq
+                .min(purged_fact.saturating_add(u64::from(MAXIMUM_BATCH_RECORDS - removed)));
+            let first = ReferenceSource::Fact(purged_fact + 1).key(id_str);
+            let last = ReferenceSource::Fact(end).key(id_str);
+            let mut charge = edge_charges(&mut charges, &first, &last)?;
             let mut admitted_facts = Vec::new();
             visit_fact_positions_forward(
                 transaction,
@@ -919,15 +959,11 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 &state.index,
                 &mut reader.pages,
                 purged_fact + 1,
-                state.durable_seq,
+                end,
                 |position| {
                     let item_bytes = i64::try_from(position.meta.logical_bytes())
                         .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                        .saturating_add(edge_payload_bytes(
-                            transaction,
-                            id_str,
-                            ReferenceSource::Fact(position.seq),
-                        )?);
+                        .saturating_add(charge(position.seq)?);
                     if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
                         return Err(StoreError::Corrupt(
                             "purge Fact exceeds stored payload bound".into(),
@@ -940,12 +976,10 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                     admitted_facts.push(position);
                     bytes += item_bytes;
                     removed += 1;
-                    if removed == 512 {
-                        return Ok(ControlFlow::Break(()));
-                    }
                     Ok(ControlFlow::Continue(()))
                 },
             )?;
+            drop(charge);
             if !admitted_facts.is_empty() {
                 let facts = session_log::read_fact_positions(
                     &mut session_log::FactReader::new(root, transaction),
@@ -955,60 +989,58 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                     &admitted_facts,
                     session_log::FactReadMode::All,
                 )?;
+                let mut expected = 0;
                 for fact in facts {
-                    let seq = fact.seq();
-                    let expected = reference_index::verify_fact(transaction, &id, &fact)?;
-                    let source = ReferenceSource::Fact(seq).key(id_str);
-                    let deleted_edges = transaction
-                        .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
-                        .map_err(sql_error)?
-                        .execute([&source])
-                        .map_err(sql_error)?;
-                    if deleted_edges as u64 != expected {
-                        return Err(StoreError::Corrupt(
-                            "extra reference edges on the selected record".into(),
-                        ));
-                    }
-                    purged_fact = seq;
+                    expected += reference_index::verify_fact(transaction, &id, &fact)?;
+                    purged_fact = fact.seq();
                 }
+                let through = if full {
+                    ReferenceSource::Fact(purged_fact).key(id_str)
+                } else {
+                    last
+                };
+                delete_edges(transaction, &first, &through, expected)?;
             }
         }
 
-        while purged_control < state.control_seq && removed < 512 && !full {
-            let seq = purged_control + 1;
-            let position = reader.locate(state.view(), seq, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
-            let item_bytes = i64::try_from(position.meta.encoded_bytes())
-                .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                .saturating_add(edge_payload_bytes(
-                    transaction,
-                    id_str,
-                    ReferenceSource::Control(seq),
-                )?);
-            if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
-                return Err(StoreError::Corrupt(
-                    "purge control exceeds stored payload bound".into(),
-                ));
+        if purged_control < state.control_seq && removed < MAXIMUM_BATCH_RECORDS && !full {
+            let end = state
+                .control_seq
+                .min(purged_control.saturating_add(u64::from(MAXIMUM_BATCH_RECORDS - removed)));
+            let first = ReferenceSource::Control(purged_control + 1).key(id_str);
+            let last = ReferenceSource::Control(end).key(id_str);
+            let mut charge = edge_charges(&mut charges, &first, &last)?;
+            let mut expected = 0;
+            for seq in purged_control + 1..=end {
+                let position =
+                    reader.locate(state.view(), seq, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
+                let item_bytes = i64::try_from(position.meta.encoded_bytes())
+                    .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
+                    .saturating_add(charge(seq)?);
+                if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
+                    return Err(StoreError::Corrupt(
+                        "purge control exceeds stored payload bound".into(),
+                    ));
+                }
+                if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
+                    full = true;
+                    break;
+                }
+                let control = reader.read_at(state.view(), &position)?;
+                expected += reference_index::verify_control(transaction, &id, &control)?;
+                purged_control = seq;
+                bytes += item_bytes;
+                removed += 1;
             }
-            if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
-                full = true;
-                break;
+            drop(charge);
+            if purged_control != tombstone.pc {
+                let through = if full {
+                    ReferenceSource::Control(purged_control).key(id_str)
+                } else {
+                    last
+                };
+                delete_edges(transaction, &first, &through, expected)?;
             }
-            let control = reader.read_at(state.view(), &position)?;
-            let expected = reference_index::verify_control(transaction, &id, &control)?;
-            let source = ReferenceSource::Control(seq).key(id_str);
-            let deleted_edges = transaction
-                .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
-                .map_err(sql_error)?
-                .execute([&source])
-                .map_err(sql_error)?;
-            if deleted_edges as u64 != expected {
-                return Err(StoreError::Corrupt(
-                    "extra reference edges on the selected record".into(),
-                ));
-            }
-            purged_control = seq;
-            bytes += item_bytes;
-            removed += 1;
         }
 
         if (purged_fact, purged_control) != (tombstone.pf, tombstone.pc) {
@@ -1024,7 +1056,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
 
         if purged_fact == state.durable_seq
             && purged_control == state.control_seq
-            && removed < 512
+            && removed < MAXIMUM_BATCH_RECORDS
             && !full
             && drain_index_pages(transaction, operation, &mut removed, &mut bytes)?
         {
@@ -1033,7 +1065,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
 
         if purged_fact == state.durable_seq
             && purged_control == state.control_seq
-            && removed < 512
+            && removed < MAXIMUM_BATCH_RECORDS
             && !full
         {
             let pages_left: bool = transaction
@@ -1045,8 +1077,12 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 .map_err(sql_error)?;
             if !pages_left {
                 let header = session_log::read_header_json(transaction, &id)?;
-                let header_bytes = i64::try_from(header.len()).unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-                    + edge_payload_bytes(transaction, id_str, ReferenceSource::Header)?;
+                let header_source = ReferenceSource::Header.key(id_str);
+                let header_bytes = i64::try_from(header.len())
+                    .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
+                    .saturating_add(edge_charges(&mut charges, &header_source, &header_source)?(
+                        0,
+                    )?);
                 if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
                     return Err(StoreError::Corrupt(
                         "purge header exceeds stored payload bound".into(),
@@ -1057,7 +1093,6 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 } else {
                     let expected =
                         reference_index::verify_stored_header(transaction, &id, &header)?;
-                    let header_source = ReferenceSource::Header.key(id_str);
                     let (src_lower, src_upper) = ref_source_session_bounds(id_str);
                     let extra: bool = transaction
                         .query_row(
@@ -1074,16 +1109,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                             "extra retiring reference coverage".into(),
                         ));
                     }
-                    let deleted_edges = transaction
-                        .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
-                        .map_err(sql_error)?
-                        .execute([&header_source])
-                        .map_err(sql_error)?;
-                    if deleted_edges as u64 != expected {
-                        return Err(StoreError::Corrupt(
-                            "extra reference edges on the selected record".into(),
-                        ));
-                    }
+                    delete_edges(transaction, &header_source, &header_source, expected)?;
                     transaction
                         .execute("DELETE FROM sessions WHERE session_id=?1", [id_str])
                         .map_err(sql_error)?;
@@ -1100,7 +1126,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             }
         }
 
-        if full || removed == 512 {
+        if full || removed == MAXIMUM_BATCH_RECORDS {
             break;
         }
     }
@@ -1111,4 +1137,42 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
         ));
     }
     Ok((removed, bytes))
+}
+
+#[test]
+fn sparse_edge_charges_include_every_key_byte_and_only_the_admitted_prefix_is_deleted() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    crate::validation::initialize_or_validate_schema(&mut connection, true).unwrap();
+    let tx = connection.transaction().unwrap();
+    let key = |seq| ReferenceSource::Control(seq).key("owner");
+    for (seq, target) in [(2, "0:one"), (2, "0:two"), (16, "0:three"), (20, "0:later")] {
+        tx.execute(
+            "INSERT INTO reference_edges VALUES(?1,?2,0)",
+            params![key(seq), target],
+        )
+        .unwrap();
+    }
+    let first = key(1);
+    let last = key(20);
+    let mut statement = tx.prepare(EDGE_CHARGES).unwrap();
+    let mut charge = edge_charges(&mut statement, &first, &last).unwrap();
+    let selected = (1..=18)
+        .map(&mut charge)
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    let mut expected = [0; 18];
+    // Source has five Session bytes, a separator, a stream code and 16 hex digits.
+    expected[1] = 2 * (23 + 5);
+    expected[15] = 23 + 7;
+    assert_eq!(selected, expected);
+    drop(charge);
+    delete_edges(&tx, &first, &key(18), 3).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT source_key FROM reference_edges", [], |row| row
+            .get::<_, String>(
+            0
+        ))
+        .unwrap(),
+        key(20)
+    );
 }

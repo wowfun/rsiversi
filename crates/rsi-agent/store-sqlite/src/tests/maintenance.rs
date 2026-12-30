@@ -41,6 +41,68 @@ async fn refused_maintenance_preserves_sessions_and_cas() {
 
 #[cfg(any(unix, windows))]
 #[tokio::test]
+async fn purging_unreferenced_history_queries_edges_by_range() {
+    static QUERIES: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(stmt, _) = event
+            && stmt.sql().contains("reference_edges")
+        {
+            QUERIES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    async fn queries(turns: u64) -> u64 {
+        let root = private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let request = seed(&store, "edge-range", turns).await;
+        let id = request.operation_id.clone();
+        store.begin_purge(request).await.unwrap().unwrap();
+        store
+            .with_writer(|writer| {
+                writer
+                    .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count))
+                    .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(store.purge_batch(id.as_str()).await.unwrap().complete);
+        QUERIES.swap(0, Ordering::Relaxed)
+    }
+    let one = queries(1).await;
+    assert_ne!(one, 0);
+    assert_eq!(queries(50).await, one);
+}
+
+#[tokio::test]
+async fn extra_edges_on_a_selected_record_roll_back_the_whole_prefix() {
+    for (stream, seq) in [("fact", 13), ("control", 8)] {
+        let root = private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let request = seed(&store, "extra-middle", 10).await;
+        let id = request.operation_id.clone();
+        store.begin_purge(request).await.unwrap().unwrap();
+        store
+            .with_writer(move |db| {
+                db.execute(EXTRA_EDGE, params!["extra-middle", stream, seq])
+                    .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let before = store.purge_status(id.as_str()).await.unwrap().unwrap();
+        assert!(matches!(
+            store.purge_batch(id.as_str()).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(
+            store.purge_status(id.as_str()).await.unwrap().unwrap(),
+            before
+        );
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
 async fn maintenance_reuses_receipts_within_each_transaction() {
     static PURGE: AtomicU64 = AtomicU64::new(0);
     static GC: AtomicU64 = AtomicU64::new(0);
