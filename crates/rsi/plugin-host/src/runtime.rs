@@ -713,7 +713,7 @@ impl RequestCallbacks for PluginHostCallbacks {
     async fn parallel_safe(
         &self,
         registration: &str,
-        _call: &rsi_ai_protocol::ToolCall,
+        _call: &rsi_agent_session_protocol::RequestedToolCall<'_>,
         _stop: &CancellationToken,
     ) -> bool {
         self.parallel_safe_regs.contains(registration)

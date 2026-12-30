@@ -148,8 +148,8 @@ impl Batch<'_> {
 
     async fn prepare(
         &self,
-        first: ToolInput,
-        remaining: &mut VecDeque<(ToolInput, ToolScheduling)>,
+        first: ToolInput<'_>,
+        remaining: &mut VecDeque<(ToolInput<'_>, ToolScheduling)>,
         mut admitted: watch::Receiver<usize>,
         ready: mpsc::Sender<(usize, DriveResult<ToolPreparation>)>,
     ) {
@@ -199,8 +199,8 @@ impl Batch<'_> {
     #[allow(clippy::too_many_lines)]
     async fn run(
         &self,
-        first: ToolInput,
-        remaining: &mut VecDeque<(ToolInput, ToolScheduling)>,
+        first: ToolInput<'_>,
+        remaining: &mut VecDeque<(ToolInput<'_>, ToolScheduling)>,
         batch_limit: usize,
         fold: &mut ModelContextState,
     ) -> DriveResult<Vec<Arc<SessionFact>>> {
@@ -332,8 +332,8 @@ impl Driver {
         composition: &AgentCompositionPin,
         jobs: Option<&JobScopeAuthority>,
         fold: &mut ModelContextState,
-        first: ToolInput,
-        remaining: &mut VecDeque<(ToolInput, ToolScheduling)>,
+        first: ToolInput<'_>,
+        remaining: &mut VecDeque<(ToolInput<'_>, ToolScheduling)>,
         batch_limit: usize,
         policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,

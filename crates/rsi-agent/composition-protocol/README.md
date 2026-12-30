@@ -141,7 +141,8 @@ the hook or the body.
 
 A captured application request may retain callbacks beside its Tool runtime and
 system guidance. An application may classify its own Tool calls for overlap using
-the producing registration and exact model arguments. The executor consults this
+the producing registration and [borrowed model call](../session-protocol/README.md).
+The executor consults this
 callback when admitting siblings, including after a pool drains at an exclusive
 barrier. A call with no overlap decision runs exclusively. Input preparation receives the final borrowed claim Facts
 after ordinary contributions, the native Turn/Step and captured Fact horizon. It

@@ -588,7 +588,7 @@ impl Driver {
             let catalog = &prepared.catalog;
             for (index, call) in calls.enumerate() {
                 if catalog.sdk_only
-                    && tools.program_role(&call.name)
+                    && tools.program_role(call.name)
                         == Some(rsi_tools_protocol::ToolProgramRole::Callable)
                 {
                     return Err(failed(
@@ -596,13 +596,13 @@ impl Driver {
                         format!("Use tools.{} inside run_code", call.name),
                     ));
                 }
-                if !catalog.admits(&call.name) {
+                if !catalog.admits(call.name) {
                     return Err(failed(
                         "tool.not_admitted",
                         format!("Tool '{}' was not selected for this Step", call.name),
                     ));
                 }
-                let scheduling = tools.scheduling(&call.name).ok_or_else(|| {
+                let scheduling = tools.scheduling(call.name).ok_or_else(|| {
                     failed(
                         "tool.not_found",
                         format!("Tool '{}' is absent from the sealed catalog", call.name),
@@ -1221,7 +1221,7 @@ impl Driver {
         composition: &AgentCompositionPin,
         job_scope: Option<&JobScopeAuthority>,
         fold: &mut ModelContextState,
-        call: ToolInput,
+        call: ToolInput<'_>,
         scheduling: ToolScheduling,
         turn_policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,
@@ -1325,7 +1325,7 @@ impl Driver {
         origin: &rsi_agent_session_protocol::ToolOrigin,
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
-        call: ToolInput,
+        call: ToolInput<'_>,
         scheduling: ToolScheduling,
         classify: bool,
         turn_policy: ResolvedTurnPolicy,
@@ -1351,17 +1351,17 @@ impl Driver {
                 match call.kind {
                     ToolCallKind::Function => ToolInvocation::from_json(
                         effect_id.as_str(),
-                        call.id,
-                        call.name,
+                        call.id.to_owned(),
+                        call.name.to_owned(),
                         &call.arguments,
                     )
                     .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?,
                     ToolCallKind::Freeform => ToolInvocation::new(
                         effect_id.as_str(),
                         ToolCall {
-                            id: call.id,
-                            name: call.name,
-                            arguments: Value::String(call.arguments),
+                            id: call.id.to_owned(),
+                            name: call.name.to_owned(),
+                            arguments: Value::String(call.arguments.into_owned()),
                         },
                     )
                     .map_err(|error| tool_failure(&error))?,

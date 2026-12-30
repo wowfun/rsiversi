@@ -22,60 +22,6 @@ use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
 use thiserror::Error;
 
-/// Computes a process-local comparison digest without encoding the value.
-/// Rust hash inputs are not stable across builds or architectures.
-pub fn transient_digest(value: &(impl std::hash::Hash + ?Sized)) -> [u8; 32] {
-    use std::hash::Hasher;
-    struct Fingerprint([u64; 4]);
-    impl Fingerprint {
-        #[inline]
-        fn mix(mut x: u64) -> u64 {
-            x ^= x >> 30;
-            x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            x ^= x >> 27;
-            x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
-            x ^ (x >> 31)
-        }
-    }
-    impl Hasher for Fingerprint {
-        fn write(&mut self, bytes: &[u8]) {
-            let mut chunks = bytes.chunks_exact(8);
-            for chunk in &mut chunks {
-                let word = u64::from_le_bytes(chunk.try_into().expect("8-byte chunk"));
-                self.0[0] = Self::mix(self.0[0] ^ word);
-                self.0[1] = Self::mix(self.0[1].wrapping_add(word).rotate_left(17));
-                self.0[2] = Self::mix(self.0[2] ^ word.rotate_left(31));
-                self.0[3] = Self::mix(self.0[3].wrapping_add(word ^ 0x9e37_79b9_7f4a_7c15));
-            }
-            let rem = chunks.remainder();
-            if !rem.is_empty() {
-                let mut tail = [0u8; 8];
-                tail[..rem.len()].copy_from_slice(rem);
-                let word = u64::from_le_bytes(tail) ^ ((rem.len() as u64) << 56);
-                self.0[0] = Self::mix(self.0[0] ^ word);
-                self.0[1] = Self::mix(self.0[1].wrapping_add(word).rotate_left(23));
-                self.0[2] = Self::mix(self.0[2] ^ word.rotate_left(41));
-                self.0[3] = Self::mix(self.0[3].wrapping_add(word ^ 0x517c_c1b7_2722_0a95));
-            }
-        }
-        fn finish(&self) -> u64 {
-            self.0[0] ^ self.0[1] ^ self.0[2] ^ self.0[3]
-        }
-    }
-    let mut state = Fingerprint([
-        0x243f_6a88_85a3_08d3,
-        0x1319_8a2e_0370_7344,
-        0xa409_3822_299f_31d0,
-        0x082e_fa98_ec4e_6c89,
-    ]);
-    value.hash(&mut state);
-    let mut out = [0u8; 32];
-    for (index, lane) in state.0.into_iter().enumerate() {
-        out[index * 8..(index + 1) * 8].copy_from_slice(&Fingerprint::mix(lane).to_le_bytes());
-    }
-    out
-}
-
 /// Maximum concurrent nonterminal Turns in one Session.
 pub const MAXIMUM_LIVE_TURNS: usize = 256;
 
@@ -107,7 +53,7 @@ mod queue;
 pub use model_attempt::{
     MAXIMUM_MODEL_ATTEMPT_BYTES, MODEL_ATTEMPT_TERMINAL_RESERVE, ModelAttemptBuilder,
     ModelAttemptLog, ModelAttemptPrefix, ModelEventCursor, ModelLiveRecord, ModelPrefixDecoder,
-    ModelStreamRecord, ScheduledModelRetry,
+    ModelStreamRecord, RequestedToolCall, ScheduledModelRetry,
 };
 pub use queue::*;
 mod program;

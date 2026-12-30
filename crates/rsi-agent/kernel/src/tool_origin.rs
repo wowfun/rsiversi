@@ -1,8 +1,41 @@
 //! Bounded source proofs; ordinary model prose never enters this state.
 
 use super::*;
-use rsi_agent_session_protocol::{ModelAttemptLog, ModelSelection, transient_digest};
+use rsi_agent_session_protocol::{ModelAttemptLog, ModelSelection};
 use rsi_ai_protocol::{ModelRef, ToolCallKind};
+use sha2::Sha256;
+use std::hash::{Hash as _, Hasher};
+
+// Private to the current response. Replay derives both sides anew, so
+// typed Hash equality suffices without a second canonical JSON encoding.
+#[derive(Hash)]
+enum Arguments<'a> {
+    Text(&'a str),
+    Json(&'a serde_json::Value),
+}
+
+fn argument_proof(value: &serde_json::Value) -> [u8; 32] {
+    proof(match value {
+        serde_json::Value::String(text) => Arguments::Text(text),
+        other => Arguments::Json(other),
+    })
+}
+
+fn proof(value: Arguments<'_>) -> [u8; 32] {
+    struct Input(Sha256);
+    impl Hasher for Input {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.update(bytes);
+        }
+        fn finish(&self) -> u64 {
+            u64::from_be_bytes(self.0.clone().finalize()[..8].try_into().unwrap())
+        }
+    }
+    rsi_counters::observe!(Fingerprinting);
+    let mut input = Input(rsi_counters::observe!(Hashing, Sha256::new()));
+    value.hash(&mut input);
+    input.0.finalize().into()
+}
 
 #[derive(Clone)]
 pub(super) struct ToolSource {
@@ -67,15 +100,16 @@ impl ToolSource {
             .tool_calls()
             .map_err(|error| invalid(&error.to_string()))?
         {
-            let value = match call.kind {
-                ToolCallKind::Function => {
-                    rsi_tools_protocol::parse_tool_arguments(&call.arguments).ok()
-                }
-                ToolCallKind::Freeform => Some(serde_json::Value::String(call.arguments)),
+            let arguments = match call.kind {
+                ToolCallKind::Function => rsi_tools_protocol::parse_tool_arguments(&call.arguments)
+                    .ok()
+                    .as_ref()
+                    .map(argument_proof),
+                ToolCallKind::Freeform => Some(proof(Arguments::Text(&call.arguments))),
             };
             let proof = Call {
                 name: Arc::from(call.name),
-                arguments: value.as_ref().map(transient_digest),
+                arguments,
             };
             if calls.insert(Arc::from(call.id), proof).is_some() {
                 return Err(invalid("duplicate call ID"));
@@ -87,7 +121,7 @@ impl ToolSource {
     }
 
     pub(super) fn pending_count(&self) -> u32 {
-        self.calls.len() as u32
+        u32::try_from(self.calls.len()).expect("bounded by model content blocks")
     }
 
     pub(super) fn completed_from(&self, source: &EffectId) -> bool {
@@ -148,7 +182,7 @@ impl ToolSource {
         if call.name.as_ref() != name
             || call
                 .arguments
-                .is_none_or(|expected| expected != transient_digest(arguments))
+                .is_none_or(|expected| expected != argument_proof(arguments))
         {
             return Err(invalid("call name or arguments disagree"));
         }
@@ -496,14 +530,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn freeform_proof_matches_only_the_exact_text() {
+        let mut batch = settle([
+            tool(0, "call", "patch", ToolCallKind::Freeform),
+            delta(0, "{}"),
+            LanguageEvent::ContentFinished { index: 0 },
+        ])
+        .unwrap();
+        let effect = EffectId::new("source-model").unwrap();
+        for value in [serde_json::json!({}), serde_json::json!("[]")] {
+            assert!(batch.consume(&effect, "call", "patch", &value).is_err());
+        }
+        batch
+            .consume(&effect, "call", "patch", &serde_json::json!("{}"))
+            .unwrap();
+    }
+
+    #[test]
     fn argument_fingerprint_ignores_nested_object_order_but_preserves_array_order() {
         let a: serde_json::Value =
             serde_json::from_str(r#"{"z":1,"a":{"y":2,"x":[3,4]}}"#).unwrap();
         let b: serde_json::Value =
             serde_json::from_str(r#"{"a":{"x":[3,4],"y":2},"z":1}"#).unwrap();
-        assert_eq!(transient_digest(&a), transient_digest(&b));
+        assert_eq!(argument_proof(&a), argument_proof(&b));
         let changed: serde_json::Value =
             serde_json::from_str(r#"{"a":{"x":[4,3],"y":2},"z":1}"#).unwrap();
-        assert_ne!(transient_digest(&a), transient_digest(&changed));
+        assert_ne!(argument_proof(&a), argument_proof(&changed));
     }
 }

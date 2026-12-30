@@ -386,7 +386,7 @@ async fn application_classifies_actual_arguments_again_after_an_exclusive_barrie
         async fn parallel_safe(
             &self,
             registration: &str,
-            call: &rsi_ai_protocol::ToolCall,
+            call: &rsi_agent_session_protocol::RequestedToolCall<'_>,
             _: &CancellationToken,
         ) -> bool {
             assert_eq!(registration, "first-registration");

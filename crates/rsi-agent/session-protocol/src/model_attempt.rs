@@ -8,6 +8,7 @@ use rsi_ai_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Complete encoded settlement body ceiling, including identities and terminal reserve.
@@ -476,6 +477,19 @@ impl<'de> Deserialize<'de> for ModelAttemptLog {
     }
 }
 
+/// A complete Tool proposal in a settled model response.
+#[derive(Debug)]
+pub struct RequestedToolCall<'a> {
+    /// Provider's call identity.
+    pub id: &'a str,
+    /// Tool name from the opening event.
+    pub name: &'a str,
+    /// Argument syntax.
+    pub kind: rsi_ai_protocol::ToolCallKind,
+    /// Unmodified argument text, borrowed when the stream supplied a single fragment.
+    pub arguments: Cow<'a, str>,
+}
+
 impl ModelAttemptLog {
     fn validate_data(data: StreamData) -> Result<Self> {
         if data.v != 2 {
@@ -597,20 +611,18 @@ impl ModelAttemptLog {
     }
 
     /// Projects requested calls in source order. Interrupted attempts yield no calls.
-    pub fn tool_calls(&self) -> Result<impl ExactSizeIterator<Item = rsi_ai_protocol::ToolCall>> {
-        let calls = match self.terminal() {
+    pub fn tool_calls(&self) -> Result<impl ExactSizeIterator<Item = RequestedToolCall<'_>>> {
+        use rsi_ai_protocol::ContentStart;
+        let mut calls = Vec::new();
+        if !matches!(
+            self.terminal(),
             LanguageEvent::Finished {
                 reason: rsi_ai_protocol::FinishReason::ToolCalls,
                 ..
-            } => self.requested_calls()?,
-            _ => Vec::new(),
-        };
-        Ok(calls.into_iter())
-    }
-
-    fn requested_calls(&self) -> Result<Vec<rsi_ai_protocol::ToolCall>> {
-        use rsi_ai_protocol::{ContentStart, ToolCall};
-        let mut calls = Vec::new();
+            }
+        ) {
+            return Ok(calls.into_iter());
+        }
         let mut positions = Vec::new();
         for record in self.records() {
             match record {
@@ -622,11 +634,11 @@ impl ModelAttemptLog {
                     // with text and reasoning blocks, even when runs are interleaved.
                     positions.push(calls.len());
                     if let ContentStart::ToolCall { id, name, kind } = content {
-                        calls.push(ToolCall {
-                            id: id.clone(),
-                            name: name.clone(),
+                        calls.push(RequestedToolCall {
+                            id,
+                            name,
                             kind: *kind,
-                            arguments: String::new(),
+                            arguments: Cow::Borrowed(""),
                         });
                     }
                 }
@@ -644,13 +656,13 @@ impl ModelAttemptLog {
                                 maximum: rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES,
                             });
                         }
-                        call.arguments.push_str(fragment);
+                        call.arguments += fragment.as_str();
                     }
                 }
                 _ => {}
             }
         }
-        Ok(calls)
+        Ok(calls.into_iter())
     }
 
     /// Restores semantic output without materializing individual delta events.
@@ -1884,7 +1896,11 @@ mod tests {
                 let first = calls.next().unwrap();
                 assert_eq!(first.id, "z");
                 assert_eq!(first.arguments, "{}");
-                assert_eq!(calls.next().unwrap().id, "a");
+                assert!(matches!(first.arguments, Cow::Owned(_)));
+                let single = calls.next().unwrap();
+                assert_eq!(single.id, "a");
+                assert!(matches!(single.arguments, Cow::Borrowed("{}")));
+                assert_eq!(single.name, "read");
             } else {
                 assert_eq!(calls.len(), 0);
             }

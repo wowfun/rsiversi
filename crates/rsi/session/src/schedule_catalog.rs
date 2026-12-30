@@ -9,6 +9,7 @@ use rsi_session_protocol::{
     RecentSessionCursor, SCHEDULE_CATALOG_PAGE_SIZE, ScheduleCatalogStream, ScheduleCatalogUpdate,
     ScheduledSession,
 };
+use std::hash::{BuildHasher, RandomState};
 
 type DeliveryWatch = tokio::sync::watch::Receiver<rsi_agent_schedule::DeliveryHolds>;
 
@@ -249,7 +250,8 @@ impl LocalSessionService {
         let service = self.clone();
         Ok(async_stream::try_stream! {
             // Keep a digest per page; prompt text lives only in the page being yielded.
-            let mut digests: Vec<[u8; 32]> = Vec::new();
+            let hasher = RandomState::new();
+            let mut digests = Vec::new();
             let mut initial = true;
             loop {
                 let mut count = 0u32;
@@ -270,7 +272,8 @@ impl LocalSessionService {
                         |group| !group.reminders.is_empty(),
                     ).await?;
                     if sessions.is_empty() { break; }
-                    let digest = rsi_agent_session_protocol::transient_digest(&sessions);
+                    rsi_counters::observe!(Fingerprinting);
+                    let digest = rsi_counters::observe!(Hashing, hasher.hash_one(&sessions));
                     let index = count;
                     count = count.checked_add(1).ok_or(SessionError::Capacity)?;
                     if digests.get(index as usize) != Some(&digest) {

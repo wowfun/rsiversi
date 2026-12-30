@@ -377,7 +377,14 @@ when a retained Tool still holds the typed execution extensions.
 reacquires it before returning a result, so waiting descendants do not consume
 the fixed execution capacity. Reacquisition is bounded by the Tool execution's
 cancellation; cancellation exits without publishing a result when admission is
-unavailable. Tools that can park declare `exclusive_final`
+unavailable.
+
+The response queue borrows call names, IDs and argument runs from the
+settled attempt through scheduling, including overlap decisions. Function
+arguments decode directly from that view. Only freeform arguments need
+owned text at preparation.
+
+Tools that can park declare `exclusive_final`
 scheduling. The executor rejects such a call before publishing any Tool effect
 unless it is last in provider source order, and injects the lane-parking
 authority only into that scheduling class. `Exclusive` and `ParallelSafe`

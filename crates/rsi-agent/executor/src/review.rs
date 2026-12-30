@@ -10,7 +10,7 @@ use rsi_agent_turn_protocol::{
     ResponseFallbackPrompt, ResponsePolicy,
 };
 
-type Scheduled = VecDeque<(ToolInput, ToolScheduling)>;
+type Scheduled<'a> = VecDeque<(ToolInput<'a>, ToolScheduling)>;
 type DriveResult<T> = std::result::Result<T, DriveFailure>;
 
 pub(super) fn failure(error: TurnError) -> DriveFailure {
@@ -30,7 +30,7 @@ fn withdrawn() -> DriveFailure {
     )
 }
 
-impl ToolInput {
+impl ToolInput<'_> {
     pub(super) async fn scheduling(
         &mut self,
         composition: &AgentCompositionPin,
@@ -111,7 +111,7 @@ impl Driver {
         composition: &AgentCompositionPin,
         source: &EffectId,
         primary: &ModelSelection,
-        scheduled: &mut Scheduled,
+        scheduled: &mut Scheduled<'_>,
         tools: &[rsi_ai_protocol::ToolDefinition],
         turn_policy: ResolvedTurnPolicy,
         policy: &ResponsePolicy,

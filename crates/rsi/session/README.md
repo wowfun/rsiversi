@@ -601,9 +601,10 @@ Archive changes and delivery holds only affect existing groups. An empty
 catalog still observes task edits, authorization changes and owner replacement.
 Subscribe to the Local Schedule controller and Navigation slots before
 the scan. Other plugins' lifecycle changes leave the scan asleep.
-For each page of nonempty groups the observer compares a
-[transient digest](../../rsi-agent/session-protocol/README.md) of the visible
-fields, including delivery holds and archive state. Calendar rules contribute
+For each page of nonempty groups the observer compares a process-local
+hash of the visible fields, including delivery holds and archive state.
+A random seed belongs to one subscription. Only the UI update decision
+uses this value. Calendar rules contribute
 their expression and zone. The observer encodes no JSON for comparison and
 keeps no prompts from completed pages.
 Cursor ownership and bounds belong to the

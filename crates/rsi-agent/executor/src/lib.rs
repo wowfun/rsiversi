@@ -21,8 +21,8 @@ use futures_util::{FutureExt as _, StreamExt as _};
 use rsi_agent_composition_protocol::AgentCompositionPin;
 use rsi_agent_context::{ContextLimits, ContextPage, ModelContextState};
 use rsi_agent_session_protocol::{
-    EffectId, EffectKind, MAXIMUM_AGENT_DIAGNOSTIC_BYTES, SessionFact, SessionFactBody, SessionId,
-    TurnId, TurnOutcome,
+    EffectId, EffectKind, MAXIMUM_AGENT_DIAGNOSTIC_BYTES, RequestedToolCall, SessionFact,
+    SessionFactBody, SessionId, TurnId, TurnOutcome,
 };
 use rsi_agent_turn_protocol::{
     PublishAttempt, TurnClaim, TurnError, TurnExecution, TurnExecutionContract, TurnFinalization,
@@ -31,7 +31,7 @@ use rsi_agent_turn_protocol::{
 use rsi_ai_protocol::{
     DispatchStatus, ErrorKind, FinishReason, ImageAssembler, ImageCall, ImageCallContract,
     ImageEvent, ImageRequest, LanguageCall, LanguageCallContract, LanguageEvent, ModelRef,
-    PreparedCallSnapshot, ToolCall as ModelToolCall, ToolCallKind,
+    PreparedCallSnapshot, ToolCallKind,
 };
 use rsi_approval_protocol::{
     Approval, ApprovalContract, ApprovalDecision, ApprovalError, ApprovalRequest, ApprovalSubject,
@@ -371,8 +371,8 @@ struct PreparedToolEffect {
     prepared: Box<dyn PreparedToolCall>,
 }
 
-enum ToolInput {
-    Model(ModelToolCall),
+enum ToolInput<'a> {
+    Model(RequestedToolCall<'a>),
     Prepared(Box<ToolPreparation>),
     Nested(ToolCall),
 }

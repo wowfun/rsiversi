@@ -185,7 +185,7 @@ pub trait RequestCallbacks: fmt::Debug + Send + Sync + 'static {
     async fn parallel_safe(
         &self,
         _registration: &str,
-        _call: &rsi_ai_protocol::ToolCall,
+        _call: &rsi_agent_session_protocol::RequestedToolCall<'_>,
         _stop: &CancellationToken,
     ) -> bool {
         false
@@ -409,7 +409,7 @@ impl AgentCompositionPin {
     /// Resolves a captured application's overlap decision immediately before admission.
     pub async fn call_scheduling(
         &self,
-        call: &rsi_ai_protocol::ToolCall,
+        call: &rsi_agent_session_protocol::RequestedToolCall<'_>,
         registered: rsi_tools_protocol::ToolScheduling,
         stop: &CancellationToken,
     ) -> rsi_tools_protocol::ToolScheduling {
@@ -420,7 +420,7 @@ impl AgentCompositionPin {
             && let Ok(index) = app
                 .view
                 .bindings()
-                .binary_search_by(|b| b.name.cmp(&call.name))
+                .binary_search_by(|b| b.name.as_str().cmp(call.name))
             && callbacks
                 .parallel_safe(&app.view.bindings()[index].registration, call, stop)
                 .await

@@ -14,12 +14,6 @@ apply. These records carry no execution identity, claims, model events,
 usage, tools or references. Readers group them by source Session and
 sequence, using `imported-<seq>` as the conversation Turn key.
 
-For ephemeral comparisons within one process, `transient_digest` folds a
-typed value's Rust `Hash` representation into a deterministic 256-bit
-in-memory digest without cryptographic hashing. These bytes never cross
-a process or persistence boundary. Durable identities keep their specified
-encodings.
-
 Session, Turn and Effect IDs and the other identifiers defined by
 `string_identity!` carry immutable text. Clones keep short names inline and
 share longer names without a new buffer. Their constructors accept text
@@ -442,6 +436,9 @@ block-level projections without expanding or copying each original event.
 Only a completed `ToolCalls` attempt exposes the ordered calls for admission
 and execution. The stream grammar assigns contiguous block indices in source
 order. Argument runs join their call by that index under the Tool input bound.
+Names, IDs and single-fragment arguments borrow the settlement. Multi-fragment
+arguments join once per projection. The executor borrows the view until
+Tool preparation consumes it.
 This projection alone grants no authority to execute a call. Recovery can
 check for a Tool start directly in the admitted records, including a call
 whose arguments never finished.

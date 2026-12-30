@@ -1120,7 +1120,7 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
         async fn parallel_safe(
             &self,
             registration: &str,
-            _call: &rsi_ai_protocol::ToolCall,
+            _call: &rsi_agent_session_protocol::RequestedToolCall<'_>,
             _stop: &CancellationToken,
         ) -> bool {
             self.parallel_regs.contains(registration)
