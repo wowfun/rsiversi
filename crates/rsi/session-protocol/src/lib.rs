@@ -1396,9 +1396,9 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         answer: rsi_user_questions_protocol::QuestionAnswer,
     ) -> Result<bool>;
 
-    /// Lists live pending approvals for this complete Agent tree.
+    /// Lists live pending approvals for this Session and its descendants.
     async fn pending_approvals(&self) -> Result<Vec<PendingApproval>>;
-    /// Settles the exact approval tuple after validating its owner in this Agent tree.
+    /// Settles the exact approval tuple after validating its owner in this subtree.
     async fn answer_approval(
         &self,
         owner: &SessionId,

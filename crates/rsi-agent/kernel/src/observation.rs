@@ -390,22 +390,6 @@ pub(super) fn has_live_work(status: &rsi_agent_store_protocol::StoreAgentSession
     status.has_open_turn || status.has_active_activation || status.has_waking_message
 }
 
-pub(super) async fn descendant_session_ids(
-    store: &Arc<dyn SessionStore>,
-    parent_session_id: &SessionId,
-) -> TurnResult<Vec<SessionId>> {
-    let snapshot = store
-        .read_agent_subtree_snapshot(parent_session_id)
-        .await
-        .map_err(turn_store_error)?;
-    let mut descendants = snapshot.descendants;
-    descendants.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(descendants
-        .into_iter()
-        .map(|descendant| descendant.status.session_id)
-        .collect())
-}
-
 pub(super) async fn control_tail(
     inner: &Arc<KernelInner>,
     session_id: &SessionId,

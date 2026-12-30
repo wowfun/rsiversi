@@ -57,7 +57,7 @@ the ToolIntent against its completed source Conversation before issuing that
 authority; settling the Tool invalidates it. Kernel lineage checks constrain
 spawn, message, list, wait, and interrupt operations. The standard Session
 adapter routes an approval answer only after validating the explicit owning
-Session within the caller's durable Agent tree, then dispatches the exact
+Session within the attached Session's durable subtree, then dispatches the exact
 (Session, approval identity) tuple.
 
 Program-origin Tool facts instead prove their exact still-started coordinator,

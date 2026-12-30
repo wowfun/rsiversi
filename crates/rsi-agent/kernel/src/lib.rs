@@ -1089,10 +1089,10 @@ mod working_directory;
 
 use observation::{
     activation_outcome, activation_terminal_controls, completion_message, completion_message_id,
-    control_tail, descendant_session_ids, durable_observation_next, fill_observation_page,
-    list_direct_agent_children, message_receipt, observation_next, observe_agent_wait_change,
-    read_facts_bounded, read_header_bounded, read_mailbox_selection, read_observed_facts,
-    read_turn_boundary_bounded, read_turn_facts_bounded, read_validated_header_bounded,
+    control_tail, durable_observation_next, fill_observation_page, list_direct_agent_children,
+    message_receipt, observation_next, observe_agent_wait_change, read_facts_bounded,
+    read_header_bounded, read_mailbox_selection, read_observed_facts, read_turn_boundary_bounded,
+    read_turn_facts_bounded, read_validated_header_bounded,
 };
 use recovery::{
     is_terminal_fact, load_control_state, read_stored_outcome, repair_unfinished_session,

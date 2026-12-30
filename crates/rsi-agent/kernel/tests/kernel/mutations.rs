@@ -202,6 +202,10 @@ async fn tree_control_requires_validation_even_when_metadata_is_readable() {
         kernel.prepare_resume(&id).await,
         Err(TurnError::Invariant(message)) if message.contains("injected mechanical validation failure")
     ));
+    observed.failed_validation.lock().unwrap().take();
+    let reads = observed.header_read_attempts.load(Ordering::Acquire);
+    assert_eq!(kernel.tree_sessions(&id).await.unwrap(), [id]);
+    assert_eq!(observed.header_read_attempts.load(Ordering::Acquire), reads);
 }
 
 #[derive(Debug, Default)]

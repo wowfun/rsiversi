@@ -1092,7 +1092,8 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
             "tree membership observation is unavailable".into(),
         ))
     }
-    /// Lists the exact root followed by every durable descendant in stable tree order.
+    /// Lists the requested Session followed by its durable descendants in Store order.
+    /// A child selection excludes its ancestors and siblings.
     async fn tree_sessions(&self, session_id: &SessionId) -> Result<Vec<SessionId>> {
         let _ = session_id;
         Err(TurnError::Invalid(

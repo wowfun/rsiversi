@@ -554,13 +554,22 @@ impl TurnService for AgentKernel {
     }
 
     async fn tree_sessions(&self, session_id: &SessionId) -> TurnResult<Vec<SessionId>> {
-        let header = read_validated_header_bounded(&self.inner, session_id)
+        let store = &self.inner.store;
+        let _proof = store
+            .prepare_session(session_id)
             .await
             .map_err(turn_store_error)?;
-        let root_session_id = header.agent_root_id();
-        let mut sessions = vec![root_session_id.clone()];
-        sessions.extend(descendant_session_ids(&self.inner.store, root_session_id).await?);
-        Ok(sessions)
+        let tree = store
+            .read_agent_subtree_snapshot(session_id)
+            .await
+            .map_err(turn_store_error)?;
+        Ok(std::iter::once(tree.session.session_id)
+            .chain(
+                tree.descendants
+                    .into_iter()
+                    .map(|row| row.status.session_id),
+            )
+            .collect())
     }
 
     #[allow(clippy::too_many_lines)] // Spawn validates and commits one indivisible child Header, lineage, and first mailbox message.

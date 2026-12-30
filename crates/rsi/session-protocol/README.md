@@ -587,9 +587,9 @@ durable tail, and returned Facts are always ascending. The page carries the
 control watermark from that same read for clients resuming observation. The Session
 interface exposes the Store page directly. Durable Facts and
 Agent-control records are the historical authority; subscriptions are
-reconnectable. Approval listing and answers cover the exact durable Agent tree
-rooted at the attached root Session, so a child request is never hidden behind
-a root-only client surface.
+reconnectable. Approval listing, observation, holds and answers use the
+durable subtree rooted at the attached Session. A parent can handle its
+children's requests. Attaching to a child excludes its ancestors and siblings.
 
 Human ingress carries immutable `NextTurn` or `Steer` intent; the Kernel alone
 resolves its current route. Applications set `SubmitInput.origin` to
@@ -611,9 +611,9 @@ snapshot. An attaching client inspects, reads history at the captured Fact
 boundary, then observes with both captured cursors across subsequent Turns.
 Live approvals and questions use the [waiting envelope](../../rsi-user-questions/protocol/README.md).
 The envelope contributes to the retained byte count. A hold follows the same
-routing and mutation admission as an answer, including current subtree
-membership for an approval and exact root ownership for a question.
-`observe_interactions` produces one complete initial snapshot of tree approvals
+routing and mutation admission as an answer. Questions require exact root
+ownership.
+`observe_interactions` produces one complete initial snapshot of subtree approvals
 and this root's questions, followed by coalesced scoped changes. Each reconnect
 gets a fresh baseline. The observer orders the bounded tree once in
 `ApprovalSessions` and shares those identities with its watch and reads until
@@ -641,7 +641,7 @@ collection. It holds identities and live services, never a Fresh composition pin
 a draft yields an empty baseline and follows its durable publication. No periodic
 Header validation or per-Session polling is needed. Approval answers carry an
 explicit owning Session identity. The adapter checks its membership in the
-current durable tree once and dispatches the exact (Session, approval id) tuple.
+current durable subtree once and dispatches the exact (Session, approval id) tuple.
 Durable Headers and parent links are immutable, and tree membership only grows;
 there is no removal or reparenting between validation and answer dispatch.
 Identical ids in sibling Sessions remain independent. Question answers return live receipt acceptance, not a durable Tool

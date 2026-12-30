@@ -19,7 +19,7 @@ impl super::LocalSessionHandle {
             return Ok(());
         }
         Err(super::SessionError::Invalid(
-            "approval owner is outside the Agent tree".into(),
+            "approval owner is outside the attached Session's subtree".into(),
         ))
     }
 }

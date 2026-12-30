@@ -327,6 +327,10 @@ async fn durable_tree_membership_for_approval_routing_survives_a_cold_restart() 
     let restarted = kernel(store).await;
     let restarted_worker = restarted.start_workers();
     assert_eq!(
+        restarted.tree_sessions(&child_id).await.unwrap(),
+        std::slice::from_ref(&child_id)
+    );
+    assert_eq!(
         restarted.tree_sessions(&root_id).await.unwrap(),
         [root_id, child_id]
     );
@@ -408,7 +412,7 @@ async fn only_a_live_ancestor_can_interrupt_a_descendant_turn() {
         .unwrap();
     let grandchild_caller = control_tool_caller(&kernel, &grandchild_claim).await;
 
-    let leaf_id = SessionId::new("session-interrupt-leaf").unwrap();
+    let leaf_id = SessionId::new("session-interrupt-deep-leaf").unwrap();
     kernel
         .spawn_agent(SpawnAgentRequest {
             output_contract: None,
@@ -441,6 +445,10 @@ async fn only_a_live_ancestor_can_interrupt_a_descendant_turn() {
         .unwrap()
         .unwrap();
     let leaf_caller = control_tool_caller(&kernel, &leaf_claim).await;
+    assert_eq!(
+        kernel.tree_sessions(&child_id).await.unwrap(),
+        [child_id.clone(), leaf_id.clone(), grandchild_id.clone()]
+    );
 
     // Finish `grandchild_claim` before walking depth 4..=8 so at most 3 turns (`root_claim`,
     // `leaf_claim`, and one active `deep_claim`) run concurrently within the 3-lane per-tree cap.

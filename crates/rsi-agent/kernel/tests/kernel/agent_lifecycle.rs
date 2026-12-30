@@ -2652,6 +2652,10 @@ async fn sibling_messages_cross_one_tree_but_only_ancestors_can_interrupt() {
             .collect::<Vec<_>>(),
         [parent.session_id(), child.session_id(), &sibling_id]
     );
+    assert_eq!(
+        kernel.tree_sessions(child.session_id()).await.unwrap(),
+        std::slice::from_ref(child.session_id())
+    );
     let send = |target: &SessionId| SendAgentMessage {
         caller: caller.clone(),
         target_session_id: target.clone(),
