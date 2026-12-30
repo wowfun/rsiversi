@@ -18909,7 +18909,13 @@ async function checkHeroOptions(context, origin, locale) {
     const actions = row.locator('[data-slot="conversation.hero.options"]');
     const label = locale === 'en' ? 'Check setup' : '检查配置';
     const button = actions.getByRole('button',{name:label, exact:true});
+    const card = page.locator('.rsi-surface-strip').getByRole('button', {name:/Workspace A Card$/});
+    await card.click();
+    await card.waitFor({state:'hidden'});
     const before = await workspace.boundingBox();
+    const choices = await row.boundingBox();
+    const composer = await page.locator('.rsi-composer').boundingBox();
+    assert.equal(composer.y - choices.y - choices.height, 8, 'Keep transcript padding out of the blank composer');
     await page.evaluate(label => {
       const {slots} = window.__E2E__;
       window.__option = {mounts:[], clicks:[]};

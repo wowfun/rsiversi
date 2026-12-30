@@ -944,7 +944,9 @@ screens the active area extends 8px above and below each control. The
 editor spans the card to its leading edge and insets text by 14px.
 The initial editor keeps room for two lines on desktop. An active conversation
 can use a shorter composer until the input grows.
-The blank workspace picker and composer paint together in the scroll area.
+The blank workspace picker and composer share the scroll area.
+Leave 8px between the choices and composer on phones. Only populated
+transcripts need extra clearance for touch controls above the editor.
 In an empty Session the heading, choices and composer share the same
 column and leave room for the docked Session panel. The panel must
 leave every Add and completion option visible and clickable.

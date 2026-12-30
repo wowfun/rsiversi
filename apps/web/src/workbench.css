@@ -4840,7 +4840,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
-.rsi-new-conversation .rsi-scroll-body { padding-block-end: 32px; will-change: transform; }
+.rsi-new-conversation .rsi-scroll-body { padding-block-end: 32px; }
+@media (pointer: fine) {
+  .rsi-new-conversation .rsi-scroll-body { will-change: transform; }
+}
 .rsi-new-conversation .rsi-transcript {
   flex: none;
   gap: 0;
@@ -15376,7 +15379,7 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-transcript-rows > :is(.rsi-step-fold, .rsi-entry-system) + :is(.rsi-entry-system, .rsi-entry-tool) {
     margin-block-start: -4px;
   }
-  :where(.rsi-conversation-body):not(.rsi-tracing) .rsi-transcript {
+  :where(.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body):not(.rsi-tracing) .rsi-transcript {
     padding-block-end: 12px;
     & .rsi-entry-tool + .rsi-entry-assistant:not([data-reasoning], [data-empty-reply]) { padding-block-start: 0; }
   }
