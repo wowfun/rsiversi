@@ -29459,6 +29459,30 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         return {id:task?.reminder.id??request.id,revision:task?.revision,deleted:task?0:1};
       };
     });
+    assert.deepEqual(await page.locator(".rsi-schedule-rows").evaluate(list=>{
+      const {streams,scheduleGroup}=window.__E2E__;
+      const {handlers}=[...streams.values()].find(s=>s.path.endsWith("/scheduled-tasks-observe/6/stream"));
+      function publish(reminders) {
+        handlers.onItem({kind:"page",index:0,sessions:[{...scheduleGroup,reminders}]});
+        handlers.onItem({kind:"complete",pages:1});
+      }
+      const reminders=Array.from({length:16},(_,i)=>{
+        const {rule}=scheduleGroup.reminders[0];
+        return {rule:{...rule,id:"same-time-"+i},executing:false};
+      });
+      publish(reminders);
+      const last=list.lastElementChild.querySelector("button");
+      let blur=0;
+      last.onblur=()=>blur++;
+      last.focus();
+      const writes=window.catalogWrites(".rsi-schedule-rows",{attributes:false,childList:true,subtree:false},
+        ()=>publish(reminders.slice(1)));
+      const result={writes,blur,focus:document.activeElement===last};
+      publish([reminders.at(-1),...reminders.slice(1,-1)]);
+      result.moved=list.firstElementChild.contains(last) && document.activeElement===last;
+      publish(scheduleGroup.reminders);
+      return result;
+    }),{writes:1,blur:0,focus:true,moved:true},"other schedule rows stay mounted after a removal");
     const editor=page.locator("aside .rsi-schedule-editor");
     const field=name=>editor.locator('[name="'+name+'"]');
     await action("select-reminder").click();

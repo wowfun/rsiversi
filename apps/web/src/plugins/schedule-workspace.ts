@@ -651,6 +651,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const hadDetailFocus = detail.contains(focused);
     canClear = false;
     let cursor = list.firstElementChild;
+    let tail: Set<Element> | undefined;
     for (const entry of entries){
       const {rule,executing,workspace,group}=entry;
       if(rule.consumed && !executing && !workspace?.pending) canClear=true;
@@ -690,14 +691,27 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         }
       }
       if(reveal?.id===rule.id && reveal.session===group?.position.session_id) updateDetail(view);
-      if (view.li === cursor) cursor = cursor.nextElementSibling;
+      // A gap can be a deletion or a change in next-run order. Keep just the unmatched suffix.
+      if (tail) tail.add(view.li);
+      else if (view.li === cursor) cursor = cursor.nextElementSibling;
+      else if (previous) tail = new Set([view.li]);
       else list.insertBefore(view.li, cursor);
     }
-    while (cursor) {
-      const next = cursor.nextElementSibling;
-      rows.delete((cursor as HTMLLIElement).dataset.key!);
-      cursor.remove();
-      cursor = next;
+    function discardMissing() {
+      while (cursor && !tail?.has(cursor)) {
+        const stale = cursor;
+        cursor = stale.nextElementSibling;
+        rows.delete((stale as HTMLLIElement).dataset.key!);
+        stale.remove();
+      }
+    }
+    discardMissing();
+    if (tail) for (const item of tail) {
+      if (item === cursor) {
+        cursor = cursor.nextElementSibling;
+        discardMissing();
+      } else if (list.moveBefore && item.isConnected) list.moveBefore(item, cursor);
+      else list.insertBefore(item, cursor);
     }
     if (selected && !selected.li.isConnected && !removed) {
       // Only a catalog removal leaves the draft without a way to reopen it.

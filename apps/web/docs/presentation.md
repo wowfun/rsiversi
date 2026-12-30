@@ -2853,7 +2853,10 @@ catalog cannot open a task or start a conversation.
 The list starts with active rules. One list interleaves Session and Workspace
 tasks in next-run order. A delivery cooldown can move an earlier scheduled
 occurrence behind another task. Equal times keep catalog order, with linked
-Session rules first. Filtering keeps this order. Users can switch to paused, ended or all
+Session rules first. Filtering keeps this order. When a task leaves the list,
+surviving rows keep their nodes and keyboard focus. A changed next-run
+time moves the existing row to its new position.
+Users can switch to paused, ended or all
 rules and search by title, linked Session ID or prompt. The link and the
 search result use the same conversation. A Session reminder links to its
 source. A Workspace task that creates a new Session each time links to
