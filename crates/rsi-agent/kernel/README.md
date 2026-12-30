@@ -255,7 +255,10 @@ captures lock-free atomic liveness fences for the claim and started model
 effect; per-delta live publishes check those fences atomically without acquiring
 the global Kernel state mutex, and authoritative claim retirement, executor
 withdrawal, session eviction, turn removal, or model settlement flips the fences
-immediately (discarded speculative turn-staging clones never invalidate them).
+immediately. The resident Turn owns the cancellation token and the authority
+to invalidate its fences on drop. A speculative Fact batch carries neither.
+Successful installation moves the same token and claim under the state lock,
+preserving cancellation delivered during staging.
 Evidence accumulates within the
 Session protocol's per-attempt bound, and snapshots share immutable blocks.
 Store, Context and observer payload credits remain independent.

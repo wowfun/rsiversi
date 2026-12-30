@@ -176,7 +176,7 @@ impl AgentKernel {
                 TurnError::Invariant("stopped Turn disappeared across admitted commit".into())
             })?;
             turn.cancel_requested = true;
-            turn.cancellation.cancel();
+            turn.cancellation().cancel();
         }
         session.durable_seq = last.seq();
         session.flush_status.send_replace(FlushStatus {

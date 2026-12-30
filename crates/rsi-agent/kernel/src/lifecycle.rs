@@ -332,7 +332,7 @@ impl AgentKernel {
         self.inner.process_pending_changed.notify_waiters();
         for session in sessions.values() {
             for turn in session.turns.values() {
-                turn.cancellation.cancel();
+                turn.cancellation().cancel();
             }
         }
         for load in loads {

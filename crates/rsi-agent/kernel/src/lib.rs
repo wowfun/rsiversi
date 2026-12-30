@@ -748,16 +748,15 @@ struct TurnControl {
     current_step: Option<rsi_agent_session_protocol::StepId>,
     terminal_seq: Option<u64>,
     cancel_requested: bool,
-    cancellation: CancellationToken,
+    resident_cancellation: Option<CancellationToken>,
     claim: Option<ClaimOwner>,
     prepared_lane: Option<Arc<TreeClaimLane>>,
     effects: BTreeMap<EffectId, ActiveEffect>,
-    authoritative: bool,
 }
 
 impl Drop for TurnControl {
     fn drop(&mut self) {
-        if self.authoritative {
+        if self.resident_cancellation.is_some() {
             if let Some(owner) = &self.claim {
                 owner.mutations.live_fence.store(false, Ordering::Release);
             }
@@ -838,6 +837,12 @@ enum ActiveEffect {
 }
 
 impl TurnControl {
+    fn cancellation(&self) -> &CancellationToken {
+        self.resident_cancellation
+            .as_ref()
+            .expect("the resident Turn owns cancellation")
+    }
+
     // Both live acceptance and recovery have selected an acceptance Fact.
     fn accepted(header: &SessionHeader, fact: &SessionFact) -> Self {
         let mut control = Self::new(fact.timestamp_ms(), fact.seq());
@@ -893,11 +898,10 @@ impl TurnControl {
             current_step: None,
             terminal_seq: None,
             cancel_requested: false,
-            cancellation: CancellationToken::new(),
+            resident_cancellation: Some(CancellationToken::new()),
             claim: None,
             prepared_lane: None,
             effects: BTreeMap::new(),
-            authoritative: true,
         }
     }
 }
@@ -1012,7 +1016,7 @@ fn apply_committed_flush(
         match fact.body() {
             SessionFactBody::CancelRequested { turn_id, .. } => {
                 if let Some(turn) = session.turns.get(turn_id) {
-                    committed_cancellations.push(&turn.cancellation);
+                    committed_cancellations.push(turn.cancellation());
                 }
             }
             SessionFactBody::TurnTerminal { turn_id, .. } => terminal = Some(turn_id.clone()),

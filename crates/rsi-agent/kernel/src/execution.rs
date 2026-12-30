@@ -1190,7 +1190,7 @@ impl TurnExecution for AgentKernel {
     fn cancellation(&self, claim: &TurnClaim) -> TurnResult<CancellationToken> {
         let state = lock_state(&self.inner);
         let turn = state.validate_claim(claim)?;
-        Ok(turn.cancellation.clone())
+        Ok(turn.cancellation().clone())
     }
 
     fn release(&self, claim: &TurnClaim) -> TurnResult<()> {

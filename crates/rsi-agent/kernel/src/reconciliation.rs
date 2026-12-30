@@ -30,7 +30,7 @@ impl KernelInner {
                 if let SessionFactBody::CancelRequested { turn_id, .. } = fact.body()
                     && let Some(turn) = session.turns.get(turn_id)
                 {
-                    turn.cancellation.cancel();
+                    turn.cancellation().cancel();
                 }
             }
             session.flush_status.send_replace(FlushStatus {

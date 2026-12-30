@@ -1093,7 +1093,7 @@ impl TurnService for AgentKernel {
                     already_terminal: false,
                 });
             }
-            let cancellation = turn.cancellation.clone();
+            let cancellation = turn.cancellation().clone();
             let fact = next_fact(&self.inner, session, body).map_err(turn_kernel_error)?;
             let cancel_seq = fact.seq();
             push_pending(&self.inner, session, fact.clone()).map_err(turn_kernel_error)?;

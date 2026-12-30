@@ -35,7 +35,7 @@ pub(super) fn apply_recovered_fact(
                 ));
             }
             turn.cancel_requested = true;
-            turn.cancellation.cancel();
+            turn.cancellation().cancel();
         }
         SessionFactBody::TurnTerminal { turn_id, .. } => {
             let turn = turns
@@ -758,11 +758,10 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         application: turn.application.clone(),
         terminal_seq: turn.terminal_seq,
         cancel_requested: turn.cancel_requested,
-        cancellation: turn.cancellation.clone(),
+        resident_cancellation: None,
         claim: None,
         prepared_lane: None,
         effects: turn.effects.clone(),
-        authoritative: false,
     }
 }
 
@@ -791,8 +790,7 @@ pub(super) fn install_staged_turn(turn: &mut TurnControl, mut staged: TurnContro
     staged.claim_composition = turn.claim_composition.take();
     staged.execution = turn.execution.take();
     staged.prepared_lane = turn.prepared_lane.take();
-    turn.authoritative = false;
-    staged.authoritative = true;
+    staged.resident_cancellation = turn.resident_cancellation.take();
     *turn = staged;
 }
 

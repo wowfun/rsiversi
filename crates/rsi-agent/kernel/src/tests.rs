@@ -1583,13 +1583,13 @@ async fn flush_releases_and_cancels_only_the_committed_prefix() {
     }
     let retained = session.pending.back().unwrap().encoded_len();
     apply_committed_flush(session, AppendCommit { durable_seq: 3 }, pending);
-    assert!(session.turns[claim.turn_id()].cancellation.is_cancelled());
-    assert!(!session.turns[&next].cancellation.is_cancelled());
+    assert!(session.turns[claim.turn_id()].cancellation().is_cancelled());
+    assert!(!session.turns[&next].cancellation().is_cancelled());
     assert_eq!(session.pending.len(), 1);
     assert_eq!(session.pending_bytes, retained);
     assert_eq!(pending.load(Ordering::Acquire), unrelated + retained);
     apply_committed_flush(session, AppendCommit { durable_seq: 4 }, pending);
-    assert!(session.turns[&next].cancellation.is_cancelled());
+    assert!(session.turns[&next].cancellation().is_cancelled());
     assert_eq!(session.pending_bytes, 0);
     assert_eq!(pending.load(Ordering::Acquire), unrelated);
 }
@@ -1620,6 +1620,8 @@ async fn staged_facts_keep_claim_resources_selected_after_the_snapshot() {
     let first = kernel.composition(&claim).unwrap();
     assert!(first.output_contract().is_some());
     let background = Arc::new(kernel.background_jobs(&claim).unwrap());
+    let cancellation = kernel.cancellation(&claim).unwrap();
+    cancellation.cancel();
     {
         let mut state = lock_state(&kernel.inner);
         let turn = claimed_turn_mut(&mut state, &claim);
@@ -1630,6 +1632,8 @@ async fn staged_facts_keep_claim_resources_selected_after_the_snapshot() {
             .set(Ok(background.clone()))
             .unwrap();
         install_staged_turn(turn, staged);
+        assert_eq!(turn.cancellation(), &cancellation);
+        assert!(turn.cancellation().is_cancelled());
         let retained = turn.claim.as_ref().unwrap().background.get().unwrap();
         assert!(Arc::ptr_eq(&background, retained.as_ref().unwrap()));
     }

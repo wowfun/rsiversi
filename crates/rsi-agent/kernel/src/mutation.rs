@@ -215,7 +215,7 @@ impl ClaimMutationState {
 fn reopen_drained_gate(turn: &mut TurnControl, gate: &Arc<ClaimMutationGate>) {
     if !gate.is_retiring()
         && turn.terminal_seq.is_none()
-        && !turn.cancellation.is_cancelled()
+        && !turn.cancellation().is_cancelled()
         && let Some(owner) = &mut turn.claim
         && Arc::ptr_eq(&owner.mutations, gate)
     {
@@ -385,7 +385,7 @@ impl AgentKernel {
             .expect("validated claim owner")
             .mutations;
         let mut admission = gate.lock();
-        if (turn.cancellation.is_cancelled() && !tool_settlement) || cancellation.is_cancelled() {
+        if (turn.cancellation().is_cancelled() && !tool_settlement) || cancellation.is_cancelled() {
             return Err(TurnError::Cancelled);
         }
         if admission.admission != MutationAdmission::Open {

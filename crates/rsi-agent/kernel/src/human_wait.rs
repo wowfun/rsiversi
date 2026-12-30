@@ -153,7 +153,7 @@ impl AgentKernel {
                         .expect("validated claim")
                         .tree_lane
                         .clone(),
-                    turn.cancellation.clone(),
+                    turn.cancellation().clone(),
                     boundary,
                 )
             };
