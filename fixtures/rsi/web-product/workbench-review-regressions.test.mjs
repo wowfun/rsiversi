@@ -27728,11 +27728,27 @@ async function checkResumedSideShell(page) {
   if (!await settled.isVisible()) await pane.locator('[data-action="toggle-step-fold"]').press("Enter");
   await inspect(settled,2);
   assert.deepEqual(await reads(),[["side-shell",7,1],["side-shell",5,1],["side-shell",3,1]]);
-  await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"usage-fixture",title:"Usage"},{split:true}));
+  await page.evaluate(() => {
+    const {controller,app} = window.__E2E__;
+    controller.setup.store.setState(s => ({...s,configuredModels:[{deployment:"lab",model:"fast"}]}));
+    app.dock.openChatTab({id:"usage-fixture",title:"Usage"},{split:true});
+    app.dock.setSplitRatio(.3);
+  });
+  await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",22));
+  const checkControls = async () => assert(await pane.locator(".rsi-child-composer-bar").evaluate(bar => {
+    const min = matchMedia("(pointer:coarse)").matches ? 44 : 24;
+    const stop = bar.querySelector(".rsi-child-composer-right > button");
+    const text = document.createRange();
+    text.selectNodeContents(stop);
+    const buttons = bar.querySelectorAll(":scope > button, .rsi-child-composer-right > button");
+    return text.getClientRects().length === 1 && bar.scrollWidth <= bar.clientWidth+1 &&
+      buttons.length === 4 && [...buttons].every(button => button.offsetWidth >= min && button.offsetHeight >= min);
+  }), "a running split keeps Stop on one line and all four controls usable");
+  await checkControls();
   await page.locator(".rsi-dock-split-divider").press("Home");
   await page.locator(".rsi-inspector-divider").press("Home");
   await page.waitForFunction(() => document.querySelector("#rsi-inspector").clientWidth <= 300);
-  await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",22));
+  await checkControls();
   assert(await pane.evaluate(el => {
     const history = el.querySelector(".rsi-child-history");
     return history.scrollWidth <= history.clientWidth+1 &&

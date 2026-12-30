@@ -3232,8 +3232,11 @@ even if the catalog becomes empty. Without an override the button shows
 the side Session’s current model when available, and otherwise identifies
 whose model will be used. In a narrow split, the Models icon replaces a
 label that cannot fit. The accessible name still identifies the model
-and the tooltip keeps the complete route or default. The footer offers the same activity,
-usage and context breakdowns when the Host supplies complete readings.
+and the tooltip keeps the complete route or default. Keep Stop and
+Send together on one line. Move them below the attachment and Models
+controls when a split lacks room for all four targets. The footer
+offers the same activity, usage and context breakdowns when the Host
+supplies complete readings.
 Each pane owns its controls and dismissal focus. Hiding it closes both
 Session and Turn breakdowns. A delayed footer reading leaves an open Turn
 breakdown intact. On phones the prompt and its controls retain separate
