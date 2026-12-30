@@ -706,6 +706,22 @@ fn a_single_validation_pass_can_emit_references_or_check_a_typed_read() {
     assert_eq!(captured.references().iter().len(), 1);
     let handle = catalog.bind(&definition).unwrap();
     assert_eq!(CALLS.swap(0, Ordering::Relaxed), 1);
+    catalog.validate_snapshot(captured).unwrap();
+    let stored: DomainSnapshot =
+        serde_json::from_value(serde_json::to_value(captured).unwrap()).unwrap();
+    catalog.validate_complete_states([&stored]).unwrap();
+    assert_eq!(
+        CALLS.swap(0, Ordering::Relaxed),
+        0,
+        "the exact baseline is already admitted"
+    );
+    let stripped = DomainSnapshot::new(definition.identity().clone(), initial);
+    assert!(catalog.validate_snapshot(&stripped).is_err());
+    assert_eq!(
+        CALLS.swap(0, Ordering::Relaxed),
+        1,
+        "reference changes require validation"
+    );
     let next = SessionId::new("next").unwrap();
     let proposal = handle.propose(DomainRevision::default(), &next).unwrap();
     assert_eq!(proposal.snapshot().references().iter().len(), 1);
@@ -722,6 +738,37 @@ fn a_single_validation_pass_can_emit_references_or_check_a_typed_read() {
     );
     assert!(handle.decode(&raw).is_err());
     assert!(catalog.validate_snapshot(&raw).is_err());
+}
+
+#[test]
+fn admission_checks_order_sensitive_state_even_when_the_json_objects_compare_equal() {
+    use rsi_agent_composition_protocol::DomainValidation;
+    use rsi_agent_session_protocol::{DomainSnapshot, DomainStateValue};
+    use serde_json::{Value, json};
+
+    let definition = DomainDefinition::new(
+        DomainIdentity::new("ordered", 1).unwrap(),
+        &json!({"first": 1, "last": 2}),
+        DomainValidation::NoReferences(|value: &Value| {
+            if value
+                .as_object()
+                .and_then(|map| map.keys().next())
+                .is_some_and(|key| key == "first")
+            {
+                Ok(())
+            } else {
+                Err("unexpected order".into())
+            }
+        }),
+    )
+    .unwrap();
+    let catalog = DomainCatalog::new([definition.registration()]).unwrap();
+    let reordered = DomainSnapshot::new(
+        definition.identity().clone(),
+        DomainStateValue::new(json!({"last": 2, "first": 1})).unwrap(),
+    );
+    assert_eq!(catalog.baseline()[0], reordered);
+    assert!(catalog.validate_snapshot(&reordered).is_err());
 }
 
 #[test]

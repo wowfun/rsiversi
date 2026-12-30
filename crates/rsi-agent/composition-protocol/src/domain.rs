@@ -164,33 +164,6 @@ impl<T: DeserializeOwned + Send + Sync + 'static> Codec for TypedCodec<T> {
     }
 }
 
-// Schema objects are canonicalized before hashing. Equal JSON is sufficient
-// for this immutable catalog, unlike an arbitrary plugin codec.
-struct OutputCodec(DomainSnapshot);
-
-impl fmt::Debug for OutputCodec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.identity().fmt(f)
-    }
-}
-
-impl Codec for OutputCodec {
-    fn initial(&self) -> &DomainSnapshot {
-        &self.0
-    }
-
-    fn fork_policy(&self) -> DomainForkPolicy {
-        DomainForkPolicy::Inherit
-    }
-
-    fn references(&self, state: &DomainStateValue) -> Result<ReferenceCollector> {
-        if rsi_counters::observe!(Verification, state != self.0.state()) {
-            decode::<ToolOutputCatalog>(self.identity(), state)?;
-        }
-        Ok(ReferenceCollector::default())
-    }
-}
-
 impl ToolOutputCatalog {
     /// Seals the active Tools and checks the generation's historical declarations.
     ///
@@ -220,13 +193,13 @@ impl ToolOutputCatalog {
     /// # Errors
     /// Rejects a catalog that cannot be stored in one Session Domain.
     pub fn registration(&self) -> Result<DomainRegistration> {
-        let identity = Self::identity();
-        let state = encode(&identity, self)?;
-        // Check the representation that will actually be committed.
-        decode::<Self>(&identity, &state)?;
-        Ok(DomainRegistration {
-            codec: Arc::new(OutputCodec(DomainSnapshot::new(identity, state))),
-        })
+        let definition = DomainDefinition::new(
+            Self::identity(),
+            self,
+            // ToolOutputCatalog validates every declaration on deserialization.
+            DomainValidation::NoReferences(|_| Ok(())),
+        )?;
+        Ok(definition.registration())
     }
 }
 
@@ -553,6 +526,7 @@ impl DomainCatalog {
         rsi_counters::observe!(Verification);
         let identity = snapshot.identity();
         match binding {
+            Some(binding) if snapshot.same_encoding(binding.entry.codec.initial()) => Ok(()),
             Some(binding) if binding.identity() == identity => {
                 let references = binding.entry.codec.references(snapshot.state())?;
                 if &references != snapshot.references() {

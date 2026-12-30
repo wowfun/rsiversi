@@ -8,10 +8,8 @@ must also fit [one Domain state](../session-protocol/README.md).
 The catalog has two read boundaries.
 Recovery validates the complete baseline, including aggregate limits.
 At generation sealing, Composition compares the saved seed with the current
-catalog's validated snapshot. An exact match needs no second schema decode
-or digest. The same rule applies when replay checks the frozen state.
-Equality includes the complete JSON values, the version and the canonical
-references. Historical output catalogs have no reference edges, including
+catalog's validated snapshot. Matching declarations need no second schema
+decode or digest. Historical output catalogs have no reference edges, including
 after the last Tool retires. Object key order has no bearing on
 a Tool output schema. A changed historical catalog is validated in full before
 it can be replaced.
@@ -396,8 +394,12 @@ the registrar, including copies retained by failed plugins. The pure
 `DomainCatalogBuilder` supplies this adapter's bounded data model, not a second
 lifecycle owner.
 
-Reading an opaque state does not require its codec. Typed decode and execution
-validation require the exact declared Domain version and run its validator.
+Reading opaque state does not require its codec. Typed reads decode and
+validate with the exact declared Domain version. For execution admission
+the catalog already holds the validated initial snapshot of each definition.
+An exact match of name, version, ordered JSON and reference edges reuses
+that validation. Otherwise the definition decodes the state and checks its
+references. A new generation establishes its own baseline.
 Without a declaration the catalog can still admit the [built-in journal](../session-protocol/README.md#built-in-rsiplugin-records-cas-domain)
 through its own codec. A declaration under that name remains authoritative,
 including when it rejects the stored version. Validators and serializers are synchronous
