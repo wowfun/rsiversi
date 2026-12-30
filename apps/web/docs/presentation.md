@@ -3212,12 +3212,17 @@ folded while work is running. An empty roster occupies no space. A visible
 job shows the description or command and elapsed time up to now or
 settlement. Hover or focus shows the command in a separate monospace block,
 preserving line breaks and indentation, with status below. Elapsed time stays
-on the row. The terminal preview preserves ANSI color and emphasis. Stop requires
+on the row. For a job with output, the heading and its chevron form
+one disclosure and share its focus ring. The separate Stop button stays
+available without changing that disclosure. The terminal preview preserves
+ANSI color and emphasis. Stop requires
 a second press on the same live job. Losing focus or pressing Escape disarms it. A failed subscription
 offers Retry. A live job with an originating Tool or a finished job with
 retained output opens a bounded terminal preview (`[data-terminal]`, omitting the
 duplicate card run-state dot while wrapping command and output lines inside a
-`288px`-capped output scroller with Copy). One row can be open at a time.
+`288px`-capped output scroller with Copy). Align wrapped lines of a
+command with the command text so each prompt marks a new line of input.
+One row can be open at a time.
 The preview shows the complete sampled standard output and error in separately
 named groups. A keyboard user can scroll the sample without expanding a
 middle fold. Keep the focus ring clear of the first column. Copy takes the command. Keep the current scroll position and

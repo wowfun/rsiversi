@@ -27992,6 +27992,19 @@ async function checkPanelJobs(context, origin, locale) {
     const clock = region.locator('time');
     const elapsed = await clock.textContent();
     await page.waitForFunction(value => document.querySelector('.rsi-job-heading time').textContent !== value,elapsed);
+    const arrow = await region.locator('.rsi-job-chevron').boundingBox();
+    const disclose = () => page.mouse.click(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2);
+    await disclose();
+    assert.equal(await heading.getAttribute('aria-expanded'), 'true');
+    const stop = region.locator('.rsi-job-stop');
+    await stop.click();
+    assert.equal(await stop.getAttribute('data-armed'), '');
+    assert.equal(await heading.getAttribute('aria-expanded'), 'true');
+    await stop.press('Escape');
+    assert.equal(await stop.getAttribute('data-armed'), null);
+    await disclose();
+    assert.equal(await heading.getAttribute('aria-expanded'), 'false');
+    assert(!await region.locator('.rsi-job-output').count());
     await heading.press('Enter');
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -28001,6 +28014,14 @@ async function checkPanelJobs(context, origin, locale) {
     });
     assert.deepEqual(await region.locator('pre').allTextContents(),['ready','warnings: 0']);
     assert.equal(await region.locator('pre span').first().textContent(),'ready');
+    const wrapped = await region.locator('.rsi-terminal-command').evaluate(command => {
+      const range = document.createRange();
+      range.selectNodeContents(command);
+      const fragments = Array.from(range.getClientRects());
+      return fragments.filter((rect, i) => !i || rect.top !== fragments[i - 1].top).map(rect => rect.left);
+    });
+    assert(wrapped.length > 1 && Math.max(...wrapped) - Math.min(...wrapped) < 1,
+      'wrapped job commands align beneath the command text');
     await checkTerminalCodeFont(region.locator("[data-terminal]"));
     if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'jobs-'+locale+'.png')});
     await checkTerminalCopy(region.locator("[data-terminal]"),command,locale);

@@ -126,11 +126,9 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       if (heading instanceof HTMLButtonElement) {
         heading.type = "button";
         heading.setAttribute("aria-expanded", "false");
-        const chevron = doc.createElement("span");
-        chevron.className = "rsi-job-chevron";
-        chevron.setAttribute("aria-hidden", "true");
-        chevron.append(icon(doc, "chevron-down"));
-        node.append(chevron);
+        const chevron = icon(doc, "chevron-down");
+        chevron.classList.add("rsi-job-chevron");
+        heading.append(chevron);
         heading.onclick = () => {
           hover.close();
           const closing = selected === created;
