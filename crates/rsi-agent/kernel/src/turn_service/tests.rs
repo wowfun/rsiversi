@@ -85,13 +85,13 @@ async fn nested_admission_orders_shared_tree_and_sibling_keys_without_relocking(
     let parent = SessionId::new("a").unwrap();
     let child = SessionId::new("b").unwrap();
     let lease = admission
-        .acquire_until(&mut [&root, &child, &parent], &admission.closed)
+        .acquire_all(&mut [&root, &child, &parent])
         .await
         .unwrap();
     let other = SessionId::new("other").unwrap();
     let second = SessionId::new("second").unwrap();
     let mut keys = [&second, &other, &root];
-    let competing = admission.acquire_until(&mut keys, &admission.closed);
+    let competing = admission.acquire_all(&mut keys);
     tokio::pin!(competing);
     assert!(futures_util::poll!(&mut competing).is_pending());
     drop(lease);

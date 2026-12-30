@@ -50,6 +50,7 @@ use rsi_meta::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -348,7 +349,7 @@ struct SubmissionGuard {
 
 struct SubmissionAdmission {
     slots: Arc<Semaphore>,
-    pending: Arc<Semaphore>,
+    pending: Semaphore,
     sessions: Arc<SubmissionSessions>,
     closed: CancellationToken,
 }
@@ -357,14 +358,14 @@ impl SubmissionAdmission {
     fn new() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(MAXIMUM_ACTIVE_SESSIONS)),
-            pending: Arc::new(Semaphore::new(MAXIMUM_PENDING_SUBMISSIONS)),
+            pending: Semaphore::new(MAXIMUM_PENDING_SUBMISSIONS),
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
             closed: CancellationToken::new(),
         }
     }
 
     async fn acquire(&self, session: &SessionId) -> TurnResult<SubmissionAdmissionLease> {
-        self.acquire_until(&mut [session], &self.closed).await
+        self.acquire_all(&mut [session]).await
     }
 
     // Only an already admitted mutation may enter after producer shutdown.
@@ -373,8 +374,7 @@ impl SubmissionAdmission {
         session: &SessionId,
         _proof: &mutation::AgentMutationLease,
     ) -> TurnResult<SubmissionAdmissionLease> {
-        self.acquire_until(&mut [session], &CancellationToken::new())
-            .await
+        self.reserve(&mut [session]).await
     }
 
     async fn acquire_pair(
@@ -383,10 +383,7 @@ impl SubmissionAdmission {
         parent: Option<&SessionId>,
     ) -> TurnResult<SubmissionAdmissionLease> {
         match parent {
-            Some(parent) => {
-                self.acquire_until(&mut [session, parent], &self.closed)
-                    .await
-            }
+            Some(parent) => self.acquire_all(&mut [session, parent]).await,
             None => self.acquire(session).await,
         }
     }
@@ -409,86 +406,63 @@ impl SubmissionAdmission {
         key
     }
 
-    fn with_callback<T>(
-        &self,
-        id: &SessionId,
-        action: impl FnOnce(&mut CallbackState) -> T,
-    ) -> Option<T> {
-        let key = self
-            .sessions
+    fn lookup(&self, id: &SessionId) -> Option<Arc<SubmissionKey>> {
+        self.sessions
             .lock()
             .expect("submission registry lock")
             .get(id)
-            .and_then(Weak::upgrade)?;
-        match key.maintenance.lock().expect("maintenance lock").as_mut() {
-            Some(MaintenanceOwner::Callback(callback)) => Some(action(callback)),
-            _ => None,
-        }
+            .and_then(Weak::upgrade)
     }
 
-    fn defer_claim(&self, id: &SessionId) -> bool {
-        self.with_callback(id, |callback| callback.deferred = true)
-            .is_some()
-    }
-
-    async fn acquire_until(
+    async fn acquire_all(
         &self,
         sessions: &mut [&SessionId],
-        closed: &CancellationToken,
     ) -> TurnResult<SubmissionAdmissionLease> {
-        if closed.is_cancelled() {
-            return Err(TurnError::ShuttingDown);
+        tokio::select! {
+            biased;
+            () = self.closed.cancelled() => Err(TurnError::ShuttingDown),
+            lease = self.reserve(sessions) => lease,
         }
+    }
+
+    async fn reserve(&self, sessions: &mut [&SessionId]) -> TurnResult<SubmissionAdmissionLease> {
         rsi_counters::observe!(Budgets);
-        let _pending = Arc::clone(&self.pending)
-            .try_acquire_owned()
+        let _pending = self
+            .pending
+            .try_acquire()
             .map_err(|_| TurnError::Capacity)?;
         let mut deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
         sessions.sort_unstable();
-        let mut guards = Vec::with_capacity(sessions.len());
+        let mut guards = SmallVec::with_capacity(sessions.len());
         for group in sessions.chunk_by(|a, b| a == b) {
             let id = group[0];
             let key = self.register(id);
             rsi_counters::observe!(Locking);
             let waiting = Arc::clone(&key.mutex).lock_owned();
             tokio::pin!(waiting);
-            let guard = tokio::select! {
-                biased;
-                () = closed.cancelled() => return Err(TurnError::ShuttingDown),
-                guard = &mut waiting => guard,
-                () = tokio::time::sleep_until(deadline) => {
-                    if !matches!(
-                        *key.maintenance.lock().expect("maintenance lock"),
-                        Some(MaintenanceOwner::Compaction(_))
-                    ) {
-                        return Err(TurnError::Capacity);
-                    }
-                    // The earlier idle command may outlive the ordinary submission deadline.
-                    // Keep this prompt's FIFO position until that exact key becomes available.
-                    let guard = tokio::select! { biased;
-                        () = closed.cancelled() => return Err(TurnError::ShuttingDown),
-                        guard = waiting => guard,
-                    };
-                    deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
-                    guard
+            let guard = if let Ok(guard) = tokio::time::timeout_at(deadline, &mut waiting).await {
+                guard
+            } else {
+                if !matches!(
+                    *key.maintenance.lock().expect("maintenance lock"),
+                    Some(MaintenanceOwner::Compaction(_))
+                ) {
+                    return Err(TurnError::Capacity);
                 }
+                // Do not lose FIFO position to a later command while an idle compaction runs.
+                let guard = waiting.await;
+                deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
+                guard
             };
             guards.push(SubmissionGuard { _guard: guard, key });
         }
         rsi_counters::observe!(Budgets);
-        let slot = tokio::select! {
-            biased;
-            () = closed.cancelled() => return Err(TurnError::ShuttingDown),
-            result = tokio::time::timeout_at(deadline, Arc::clone(&self.slots).acquire_owned()) => {
-                match result {
-                    Ok(Ok(slot)) => slot,
-                    Ok(Err(_)) => return Err(TurnError::ShuttingDown),
-                    Err(_) => return Err(TurnError::Capacity),
-                }
-            }
-        };
+        let slot = tokio::time::timeout_at(deadline, Arc::clone(&self.slots).acquire_owned())
+            .await
+            .map_err(|_| TurnError::Capacity)?
+            .map_err(|_| TurnError::ShuttingDown)?;
         Ok(SubmissionAdmissionLease {
-            _guards: guards,
+            guards,
             _slot: slot,
         })
     }
@@ -498,9 +472,34 @@ impl SubmissionAdmission {
     }
 }
 
+impl SubmissionKey {
+    fn with_callback<T>(&self, action: impl FnOnce(&mut CallbackState) -> T) -> Option<T> {
+        match self.maintenance.lock().expect("maintenance lock").as_mut() {
+            Some(MaintenanceOwner::Callback(callback)) => Some(action(callback)),
+            _ => None,
+        }
+    }
+
+    fn defer_claim(&self) -> bool {
+        self.with_callback(|callback| callback.deferred = true)
+            .is_some()
+    }
+}
+
 struct SubmissionAdmissionLease {
-    _guards: Vec<SubmissionGuard>,
+    guards: SmallVec<[SubmissionGuard; 1]>,
     _slot: OwnedSemaphorePermit,
+}
+
+impl SubmissionAdmissionLease {
+    fn key(&self, id: &SessionId) -> &Arc<SubmissionKey> {
+        &self
+            .guards
+            .iter()
+            .find(|guard| guard.key.id == *id)
+            .expect("admitted Session")
+            .key
+    }
 }
 
 struct KernelState {
@@ -550,15 +549,6 @@ impl Drop for ResumeAdmissionGuard {
             });
         if remove {
             state.sessions.remove(&self.session_id);
-        }
-    }
-}
-
-impl FreshReservationGuard {
-    fn new(inner: &Arc<KernelInner>, session_id: SessionId) -> Self {
-        Self {
-            inner: Arc::clone(inner),
-            session_id,
         }
     }
 }
@@ -631,6 +621,7 @@ struct PendingCreation {
 }
 
 struct SessionRuntime {
+    _submission_key: Arc<SubmissionKey>,
     review: Option<auto_review::Authority>,
     program_scope: std::sync::OnceLock<Arc<rsi_agent_turn_protocol::ProgramScope>>,
     workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
@@ -897,11 +888,12 @@ impl SessionRuntime {
     fn fresh(
         prepared: PreparedFreshSession,
         controls: Vec<AgentControlRecord>,
+        key: Arc<SubmissionKey>,
     ) -> TurnResult<Self> {
         let workspace = prepared.workspace_environment().cloned();
         let review = auto_review::fresh(&prepared)?.map(auto_review::Authority::new);
         let (header, composition, resources) = prepared.into_parts();
-        let mut session = Self::new(header, composition, 0);
+        let mut session = Self::new(header, composition, 0, key);
         session.review = review;
         session.workspace_environment = workspace;
         session.creation = Some(PendingCreation {
@@ -915,6 +907,7 @@ impl SessionRuntime {
         header: impl Into<Arc<SessionHeader>>,
         composition: AgentCompositionPin,
         durable_seq: u64,
+        key: Arc<SubmissionKey>,
     ) -> Self {
         let (updates, _) = watch::channel(LiveWatermarks {
             live_seq: durable_seq,
@@ -925,6 +918,7 @@ impl SessionRuntime {
             permanent_error: None,
         });
         Self {
+            _submission_key: key,
             header: header.into(),
             review: None,
             program_scope: std::sync::OnceLock::new(),

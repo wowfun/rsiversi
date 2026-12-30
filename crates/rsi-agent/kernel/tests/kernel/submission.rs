@@ -261,6 +261,16 @@ async fn caller_turn_id_is_idempotent_live_and_after_restart_but_body_changes_co
 
     let restarted = kernel(Arc::clone(&store)).await;
     let restarted_worker = restarted.start_workers();
+    let reads = store.activity_read_counts().2;
+    let different = SubmitTurn {
+        turn_id: TurnId::new("another-turn").unwrap(),
+        ..request()
+    };
+    assert!(matches!(
+        restarted.submit(different).await,
+        Err(TurnError::Invalid(_))
+    ));
+    assert_eq!(store.activity_read_counts().2 - reads, 1);
     assert_eq!(restarted.submit(request()).await.unwrap(), first);
     let stored = store
         .read_turn_boundary(&first.session_id, &turn_id)

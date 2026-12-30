@@ -58,6 +58,21 @@ impl KernelState {
         Ok(session)
     }
 
+    fn admit_fresh(&self, id: &SessionId) -> TurnResult<()> {
+        if self.sessions.contains_key(id)
+            || self.loading_sessions.contains_key(id)
+            || self.fresh_reservations.contains(id)
+        {
+            return Err(TurnError::Invalid(
+                "fresh submission selected an existing or reserved session".into(),
+            ));
+        }
+        if self.at_session_capacity() {
+            return Err(TurnError::Capacity);
+        }
+        Ok(())
+    }
+
     fn at_session_capacity(&self) -> bool {
         rsi_counters::observe!(
             Budgets,
@@ -791,7 +806,8 @@ impl AgentKernel {
                     || self
                         .inner
                         .submission_admission
-                        .defer_claim(&message.session_id)
+                        .lookup(&message.session_id)
+                        .is_some_and(|key| key.defer_claim())
                 {
                     continue;
                 }
@@ -889,41 +905,20 @@ impl AgentKernel {
             .ok_or(TurnError::StaleClaim)
     }
 
-    pub(super) async fn reserve_fresh_session(
+    pub(super) fn reserve_fresh_session(
         &self,
-        header: &SessionHeader,
-        durable_absence_known: bool,
+        id: &SessionId,
     ) -> TurnResult<FreshReservationGuard> {
-        let session_id = header.session_id();
-        {
-            let mut state = lock_state(&self.inner);
-            if !state.accepting {
-                return Err(TurnError::ShuttingDown);
-            }
-            if state.sessions.contains_key(session_id)
-                || state.loading_sessions.contains_key(session_id)
-                || state.fresh_reservations.contains(session_id)
-            {
-                return Err(TurnError::Invalid(
-                    "fresh submission selected an existing or reserved session".into(),
-                ));
-            }
-            if state.at_session_capacity() {
-                return Err(TurnError::Capacity);
-            }
-            state.fresh_reservations.insert(session_id.clone());
+        let mut state = lock_state(&self.inner);
+        if !state.accepting {
+            return Err(TurnError::ShuttingDown);
         }
-        let reservation = FreshReservationGuard::new(&self.inner, session_id.clone());
-        if durable_absence_known {
-            return Ok(reservation);
-        }
-        match read_header_bounded(&self.inner, session_id).await {
-            Err(StoreError::NotFound(_)) => Ok(reservation),
-            Ok(_) => Err(TurnError::Invalid(
-                "fresh submission selected an existing session".into(),
-            )),
-            Err(error) => Err(turn_store_error(error)),
-        }
+        state.admit_fresh(id)?;
+        state.fresh_reservations.insert(id.clone());
+        Ok(FreshReservationGuard {
+            inner: Arc::clone(&self.inner),
+            session_id: id.clone(),
+        })
     }
 
     pub(super) async fn pin_cold_composition(
@@ -1108,7 +1103,12 @@ impl AgentKernel {
             .map_err(turn_kernel_error)?;
         // Job status reads the cached digest under the Kernel lock.
         header.fingerprint();
-        let mut session = SessionRuntime::new(header, composition, loaded.fact_seq);
+        let mut session = SessionRuntime::new(
+            header,
+            composition,
+            loaded.fact_seq,
+            Arc::clone(admission.key(&load_guard.session_id)),
+        );
         session.working_directory = self.stored_working_directory(&session.header).await?;
         session.workspace_environment = self
             .workspace_environment(&load_guard.session_id, None)
@@ -1220,6 +1220,7 @@ impl AgentKernel {
 
     pub(super) fn accept_turn(
         &self,
+        admission: &SubmissionAdmissionLease,
         session_selection: SubmitSession,
         turn_id: TurnId,
         body: SessionFactBody,
@@ -1228,81 +1229,51 @@ impl AgentKernel {
         let _execution_admission =
             execution_admission::admit(session_selection.header(), execution.as_ref())?;
         let session_id = session_selection.session_id().clone();
-        let baseline = match &session_selection {
-            SubmitSession::Fresh(prepared) => {
-                let controls = initial_controls(prepared)?;
-                prepared.header().fingerprint();
-                controls
-            }
-            SubmitSession::Resume(_) => vec![],
+        let mut fresh = if let SubmitSession::Fresh(prepared) = session_selection {
+            let controls = initial_controls(&prepared)?;
+            prepared.header().fingerprint();
+            Some(SessionRuntime::fresh(
+                prepared,
+                controls,
+                Arc::clone(admission.key(&session_id)),
+            )?)
+        } else {
+            None
         };
+
         let mut state = lock_state(&self.inner);
         if !state.accepting {
-            if matches!(&session_selection, SubmitSession::Fresh(_)) {
-                state.fresh_reservations.remove(&session_id);
-            }
             return Err(TurnError::ShuttingDown);
         }
-        let inserted_fresh = matches!(&session_selection, SubmitSession::Fresh(_));
-        match session_selection {
-            SubmitSession::Fresh(prepared) => {
-                if state.sessions.contains_key(&session_id)
-                    || !state.fresh_reservations.remove(&session_id)
-                {
-                    return Err(TurnError::Invalid(
-                        "fresh submission lacks its exact resident reservation".into(),
-                    ));
-                }
-                let resident = SessionRuntime::fresh(prepared, baseline)?;
-                self.check_review(resident.review.as_ref())?;
-                state.sessions.insert(session_id.clone(), resident);
-            }
-            SubmitSession::Resume(prepared) => {
-                let _parts = self.inner.resume_issuer.consume(prepared)?;
-                if !state.sessions.contains_key(&session_id) {
-                    return Err(TurnError::SessionNotFound(session_id.to_string()));
-                }
-            }
-        }
-        let staged = (|| {
-            let session = state
+        let session = if let Some(resident) = fresh.as_mut() {
+            state.admit_fresh(&session_id)?;
+            self.check_review(resident.review.as_ref())?;
+            resident
+        } else {
+            state
                 .sessions
                 .get_mut(&session_id)
-                .expect("fresh was inserted and resume was checked");
-            if let Some(error) = &session.permanent_flush_error {
-                return Err(TurnError::Flush(error.clone()));
-            }
-            let resident = session.turns.len();
-            if rsi_counters::observe!(
-                Budgets,
-                resident > MAXIMUM_LIVE_TURNS
-                    || resident == MAXIMUM_LIVE_TURNS && session.pending_terminal_seq().is_none()
-            ) {
-                return Err(TurnError::Capacity);
-            }
-            if session.turns.contains_key(&turn_id) {
-                return Err(TurnError::Invariant(
-                    "duplicate turn identity escaped submission retry handling".into(),
-                ));
-            }
-            let fact = next_fact(&self.inner, session, body).map_err(turn_kernel_error)?;
-            push_pending(&self.inner, session, fact.clone()).map_err(turn_kernel_error)?;
-            Ok(fact)
-        })();
-        let fact = match staged {
-            Ok(fact) => fact,
-            Err(error) => {
-                if inserted_fresh {
-                    state.sessions.remove(&session_id);
-                }
-                return Err(error);
-            }
+                .ok_or_else(|| TurnError::SessionNotFound(session_id.to_string()))?
         };
+        if let Some(error) = &session.permanent_flush_error {
+            return Err(TurnError::Flush(error.clone()));
+        }
+        let resident = session.turns.len();
+        if rsi_counters::observe!(
+            Budgets,
+            resident > MAXIMUM_LIVE_TURNS
+                || resident == MAXIMUM_LIVE_TURNS && session.pending_terminal_seq().is_none()
+        ) {
+            return Err(TurnError::Capacity);
+        }
+        if session.turns.contains_key(&turn_id) {
+            return Err(TurnError::Invariant(
+                "duplicate turn identity escaped submission retry handling".into(),
+            ));
+        }
+        let fact = next_fact(&self.inner, session, body).map_err(turn_kernel_error)?;
+        push_pending(&self.inner, session, fact.clone()).map_err(turn_kernel_error)?;
         let accepted_seq = fact.seq();
-        let session = state
-            .sessions
-            .get_mut(&session_id)
-            .expect("accepted session exists");
         let mut turn = TurnControl::accepted(&session.header, &fact);
         turn.review.clone_from(&session.review);
         turn.execution = execution;
@@ -1310,6 +1281,9 @@ impl AgentKernel {
         session.turn_order.push(turn_id.clone());
         publish_live_watermarks(session);
         let wait = DurabilityWait::new(session, accepted_seq);
+        if let Some(session) = fresh {
+            state.sessions.insert(session_id.clone(), session);
+        }
         enqueue(&mut state, session_id.clone(), turn_id.clone());
         drop(state);
         self.inner.claim_changed.notify_waiters();
@@ -1323,13 +1297,13 @@ impl AgentKernel {
         ))
     }
 
-    pub(super) async fn existing_submission(
+    async fn existing_submission(
         &self,
-        header: &SessionHeader,
+        request: &SubmitSession,
         turn_id: &TurnId,
         body: &SessionFactBody,
-        header_is_durable: bool,
-    ) -> TurnResult<(Option<(SubmittedTurn, Option<DurabilityWait>)>, bool)> {
+    ) -> TurnResult<Option<(SubmittedTurn, Option<DurabilityWait>)>> {
+        let header = request.header();
         let session_id = header.session_id();
         {
             let state = lock_state(&self.inner);
@@ -1353,25 +1327,22 @@ impl AgentKernel {
                     if accepted.body() != body {
                         return Err(submission_conflict(session_id, turn_id));
                     }
-                    return Ok((
-                        Some((
-                            SubmittedTurn {
-                                session_id: session_id.clone(),
-                                turn_id: turn_id.clone(),
-                                accepted_seq: turn.accepted_seq,
-                            },
-                            Some(DurabilityWait::new(session, turn.accepted_seq)),
-                        )),
-                        true,
-                    ));
+                    return Ok(Some((
+                        SubmittedTurn {
+                            session_id: session_id.clone(),
+                            turn_id: turn_id.clone(),
+                            accepted_seq: turn.accepted_seq,
+                        },
+                        Some(DurabilityWait::new(session, turn.accepted_seq)),
+                    )));
                 }
             }
         }
 
-        if !header_is_durable {
+        if matches!(request, SubmitSession::Fresh(_)) {
             let durable_header = match read_header_bounded(&self.inner, session_id).await {
                 Ok(header) => header,
-                Err(StoreError::NotFound(_)) => return Ok((None, false)),
+                Err(StoreError::NotFound(_)) => return Ok(None),
                 Err(error) => return Err(turn_store_error(error)),
             };
             if &durable_header != header {
@@ -1381,7 +1352,12 @@ impl AgentKernel {
         let boundary = match read_turn_boundary_bounded(&self.inner, session_id, turn_id).await {
             Ok(boundary) => boundary,
             Err(StoreError::NotFound(_) | StoreError::TurnNotFound { .. }) => {
-                return Ok((None, true));
+                if matches!(request, SubmitSession::Resume(_)) {
+                    return Ok(None);
+                }
+                return Err(TurnError::Invalid(
+                    "fresh submission selected an existing session".into(),
+                ));
             }
             Err(error) => return Err(turn_store_error(error)),
         };
@@ -1390,17 +1366,14 @@ impl AgentKernel {
         if accepted.body() != body {
             return Err(submission_conflict(session_id, turn_id));
         }
-        Ok((
-            Some((
-                SubmittedTurn {
-                    session_id: session_id.clone(),
-                    turn_id: turn_id.clone(),
-                    accepted_seq,
-                },
-                None,
-            )),
-            true,
-        ))
+        Ok(Some((
+            SubmittedTurn {
+                session_id: session_id.clone(),
+                turn_id: turn_id.clone(),
+                accepted_seq,
+            },
+            None,
+        )))
     }
 
     pub(super) async fn submit_body(
@@ -1428,10 +1401,7 @@ impl AgentKernel {
             .submission_admission
             .acquire(header.session_id())
             .await?;
-        let header_is_durable = matches!(&session, SubmitSession::Resume(_));
-        let (existing, durable_session_exists) = self
-            .existing_submission(header, &turn_id, &body, header_is_durable)
-            .await?;
+        let existing = self.existing_submission(&session, &turn_id, &body).await?;
         if let Some((receipt, pending)) = existing {
             drop(submission_admission);
             if let Some(wait) = pending {
@@ -1444,7 +1414,11 @@ impl AgentKernel {
             }
             return Ok(receipt);
         }
-        if self.maintenance_cancellation(header.session_id()).is_some() {
+        if submission_admission
+            .key(header.session_id())
+            .with_callback(|_| ())
+            .is_some()
+        {
             return Err(TurnError::SessionBusy);
         }
         let (resume_admission, submission_admission) = match &session {
@@ -1456,15 +1430,7 @@ impl AgentKernel {
                 (Some(resume), admission)
             }
         };
-        let fresh_reservation = match &session {
-            SubmitSession::Fresh(prepared) => Some(
-                self.reserve_fresh_session(prepared.header(), !durable_session_exists)
-                    .await?,
-            ),
-            SubmitSession::Resume(_) => None,
-        };
-        let result = self.accept_turn(session, turn_id, body);
-        drop(fresh_reservation);
+        let result = self.accept_turn(&submission_admission, session, turn_id, body);
         drop(resume_admission);
         drop(submission_admission);
         let (receipt, wait) = result?;

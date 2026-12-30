@@ -6,6 +6,18 @@ pub(super) enum InboxCancel {
     Stop { keep_inbox: bool },
 }
 
+impl SubmissionKey {
+    fn stop_compaction(&self) -> bool {
+        let owner = self.maintenance.lock().expect("maintenance lock");
+        let Some(MaintenanceOwner::Compaction(command)) = owner.as_ref() else {
+            return false;
+        };
+        let active = !command.is_cancelled();
+        command.cancel();
+        active
+    }
+}
+
 impl AgentKernel {
     #[expect(
         clippy::too_many_lines,
@@ -24,24 +36,19 @@ impl AgentKernel {
         }
         let keep_inbox = matches!(target, InboxCancel::Stop { keep_inbox: true });
         let mut stop_turns = matches!(target, InboxCancel::Stop { .. });
-        let mut stopped_command = stop_turns && {
-            let key = self.inner.submission_admission.register(id);
-            key.maintenance
-                .lock()
-                .expect("maintenance lock")
-                .as_ref()
-                .is_some_and(|owner| {
-                    let MaintenanceOwner::Compaction(command) = owner else {
-                        return false;
-                    };
-                    let active = !command.is_cancelled();
-                    command.cancel();
-                    active
-                })
-        };
+        let mut stopped_command = stop_turns
+            && self
+                .inner
+                .submission_admission
+                .lookup(id)
+                .is_some_and(|key| key.stop_compaction());
         let mut admission = self.inner.submission_admission.acquire(id).await?;
         self.flush_resident_admitted(id).await?;
-        if stop_turns && let Some(stop) = self.maintenance_cancellation(id) {
+        if stop_turns
+            && let Some(stop) = admission
+                .key(id)
+                .with_callback(|callback| callback.stop.clone())
+        {
             stopped_command |= !stop.is_cancelled();
             stop.cancel();
             // An idle callback has no Turn to pause. Retained waking input runs at release.

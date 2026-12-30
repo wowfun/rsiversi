@@ -429,7 +429,8 @@ impl TurnService for AgentKernel {
     fn maintenance_cancellation(&self, id: &SessionId) -> Option<CancellationToken> {
         self.inner
             .submission_admission
-            .with_callback(id, |callback| callback.stop.clone())
+            .lookup(id)?
+            .with_callback(|callback| callback.stop.clone())
     }
     async fn reserve_manual_compaction(
         &self,
@@ -456,11 +457,10 @@ impl TurnService for AgentKernel {
         loop {
             changes.mark_seen();
             let finished = {
-                let _admission = self.inner.submission_admission.acquire(session_id).await?;
-                let finished = self
-                    .inner
-                    .submission_admission
-                    .with_callback(session_id, |callback| callback.finished.clone());
+                let admission = self.inner.submission_admission.acquire(session_id).await?;
+                let finished = admission
+                    .key(session_id)
+                    .with_callback(|callback| callback.finished.clone());
                 if finished.is_none() && maintenance::driver_idle(self, session_id).await? {
                     return Ok(());
                 }
@@ -1441,7 +1441,7 @@ impl AgentKernel {
         };
         let fresh_reservation =
             if matches!(&request.session, SubmitSession::Fresh(_)) && durable_header.is_none() {
-                Some(self.reserve_fresh_session(requested_header, true).await?)
+                Some(self.reserve_fresh_session(&session_id)?)
             } else {
                 None
             };
@@ -1689,7 +1689,7 @@ impl AgentKernel {
             .submission_admission
             .acquire_pair(&session_id, header.completion_parent())
             .await?;
-        if self.inner.submission_admission.defer_claim(&session_id) {
+        if admissions.key(&session_id).defer_claim() {
             return Err(TurnError::StaleClaim);
         }
         let execution = self
@@ -2158,14 +2158,11 @@ impl AgentKernel {
             && parent_session_id != root_session_id
         {
             admission
-                .acquire_until(
-                    &mut [
-                        &request.child_session_id,
-                        parent_session_id,
-                        root_session_id,
-                    ],
-                    &admission.closed,
-                )
+                .acquire_all(&mut [
+                    &request.child_session_id,
+                    parent_session_id,
+                    root_session_id,
+                ])
                 .await?
         } else {
             admission

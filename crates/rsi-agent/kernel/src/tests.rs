@@ -97,10 +97,18 @@ async fn session_fixture(name: &str) -> (AgentKernel, SessionHeader, AgentCompos
     (kernel, header, pin)
 }
 
-fn fresh_session(header: SessionHeader, pin: AgentCompositionPin) -> SessionRuntime {
+fn fresh_session(
+    kernel: &AgentKernel,
+    header: SessionHeader,
+    pin: AgentCompositionPin,
+) -> SessionRuntime {
+    let key = kernel
+        .inner
+        .submission_admission
+        .register(header.session_id());
     let prepared = PreparedFreshSession::new(header, pin).unwrap();
     let controls = lifecycle::initial_controls(&prepared).unwrap();
-    SessionRuntime::fresh(prepared, controls).unwrap()
+    SessionRuntime::fresh(prepared, controls, key).unwrap()
 }
 
 fn accepted_fact(seq: u64, turn: &TurnId) -> Arc<SessionFact> {
@@ -126,7 +134,12 @@ async fn a_pending_terminal_frees_exactly_one_turn_slot() {
     let (kernel, header, pin) = session_fixture("turn-limit").await;
     let id = header.session_id().clone();
     let full = MAXIMUM_LIVE_TURNS as u64;
-    let mut session = SessionRuntime::new(Arc::new(header.clone()), pin.clone(), full);
+    let mut session = SessionRuntime::new(
+        Arc::new(header.clone()),
+        pin.clone(),
+        full,
+        kernel.inner.submission_admission.register(&id),
+    );
     for seq in 1..=full {
         let turn_id = TurnId::new(format!("turn-{seq}")).unwrap();
         apply_recovered_fact(
@@ -160,7 +173,13 @@ async fn a_pending_terminal_frees_exactly_one_turn_slot() {
         .await
         .unwrap()
         .unwrap();
-    let accept = |name: &str| {
+    let accept = async |name: &str| {
+        let admission = kernel
+            .inner
+            .submission_admission
+            .acquire(header.session_id())
+            .await
+            .unwrap();
         let prepared = kernel
             .inner
             .resume_issuer
@@ -170,12 +189,12 @@ async fn a_pending_terminal_frees_exactly_one_turn_slot() {
         let body = accepted_fact(1, &turn_id).body().clone();
         #[cfg(feature = "parity-counters")]
         let before = budgets();
-        let result = kernel.accept_turn(SubmitSession::Resume(prepared), turn_id, body);
+        let result = kernel.accept_turn(&admission, SubmitSession::Resume(prepared), turn_id, body);
         #[cfg(feature = "parity-counters")]
         assert!(budgets() > before);
         result
     };
-    assert!(matches!(accept("next"), Err(TurnError::Capacity)));
+    assert!(matches!(accept("next").await, Err(TurnError::Capacity)));
     kernel
         .publish(
             &claim,
@@ -187,8 +206,8 @@ async fn a_pending_terminal_frees_exactly_one_turn_slot() {
         )
         .await
         .unwrap();
-    assert_eq!(accept("next").unwrap().0.accepted_seq, full + 2);
-    assert!(matches!(accept("one-more"), Err(TurnError::Capacity)));
+    assert_eq!(accept("next").await.unwrap().0.accepted_seq, full + 2);
+    assert!(matches!(accept("one-more").await, Err(TurnError::Capacity)));
 }
 
 #[tokio::test]
@@ -197,7 +216,7 @@ async fn claim_fact_page_keeps_captured_suffix_across_flush() {
     let executor = TurnExecution::register(&kernel, "captured-reader".into()).unwrap();
     let session_id = header.session_id().clone();
     let turn_id = TurnId::new("captured-turn").unwrap();
-    let mut session = fresh_session(header.clone(), pin);
+    let mut session = fresh_session(&kernel, header.clone(), pin);
     let deferred = TurnId::new("queued-turn").unwrap();
     let fact = accepted_fact(1, &turn_id);
     for (id, entry) in [
@@ -282,7 +301,15 @@ async fn invalid_claim_quarantines_only_its_session_and_releases_its_prepared_la
         .pin(header.agent_preset_id(), None)
         .await
         .unwrap();
-    let mut session = SessionRuntime::new(header.clone(), pin, 1);
+    let mut session = SessionRuntime::new(
+        header.clone(),
+        pin,
+        1,
+        kernel
+            .inner
+            .submission_admission
+            .register(header.session_id()),
+    );
     let pool = Arc::new(Semaphore::new(1));
     let lane = Arc::new(TreeClaimLane {
         pool: pool.clone(),
@@ -325,7 +352,15 @@ async fn invalid_claim_quarantines_only_its_session_and_releases_its_prepared_la
         .pin(healthy_header.agent_preset_id(), None)
         .await
         .unwrap();
-    let mut healthy = SessionRuntime::new(healthy_header.clone(), healthy_pin, 1);
+    let mut healthy = SessionRuntime::new(
+        healthy_header.clone(),
+        healthy_pin,
+        1,
+        kernel
+            .inner
+            .submission_admission
+            .register(healthy_header.session_id()),
+    );
     healthy
         .turns
         .insert(turn_id.clone(), TurnControl::new(1, 1));
@@ -782,7 +817,7 @@ async fn fresh_and_cold_admission_count_the_same_mixed_capacity() {
         let mut state = lock_state(&kernel.inner);
         state.sessions.insert(
             resident.session_id().clone(),
-            fresh_session(resident, active_pin),
+            fresh_session(&kernel, resident, active_pin),
         );
         state.loading_sessions.insert(
             SessionId::new("load").unwrap(),
@@ -799,7 +834,7 @@ async fn fresh_and_cold_admission_count_the_same_mixed_capacity() {
     #[cfg(feature = "parity-counters")]
     let before = budgets();
     assert!(matches!(
-        kernel.reserve_fresh_session(&header, true).await,
+        kernel.reserve_fresh_session(header.session_id()),
         Err(TurnError::Capacity)
     ));
     #[cfg(feature = "parity-counters")]
@@ -826,7 +861,7 @@ async fn fresh_and_cold_admission_count_the_same_mixed_capacity() {
     assert!(budgets() > before);
 
     lock_state(&kernel.inner).fresh_reservations.pop_first();
-    let _reservation = kernel.reserve_fresh_session(&header, true).await.unwrap();
+    let _reservation = kernel.reserve_fresh_session(header.session_id()).unwrap();
 }
 
 use std::task::{Context, Wake, Waker};
@@ -856,7 +891,7 @@ fn sample_at_wake<F: Fn() -> u64 + Send + Sync + 'static>(
 async fn a_resident_stop_does_not_reauthorize_withdrawn_auto_execution() {
     let (kernel, header, pin) = session_fixture("resident-stop").await;
     let id = header.session_id().clone();
-    let mut resident = fresh_session(header, pin);
+    let mut resident = fresh_session(&kernel, header, pin);
     resident.review = Some(auto_review::Authority::new(
         rsi_agent_session_protocol::ApprovalPromptPolicy::Never,
     ));
@@ -1010,6 +1045,54 @@ async fn submission_admission_wait_is_bounded() {
     tokio::time::advance(DURABILITY_WAIT_TIMEOUT).await;
     assert!(matches!(waiter.await.unwrap(), Err(TurnError::Capacity)));
     drop(leases);
+}
+
+#[tokio::test]
+async fn resident_turn_reuses_its_admission_key_without_holding_a_slot() {
+    let (kernel, header, pin) = session_fixture("key-reuse").await;
+    let admission = &kernel.inner.submission_admission;
+    let id = header.session_id().clone();
+    let lease = admission.acquire(&id).await.unwrap();
+    let key = Arc::downgrade(&admission.register(&id));
+    lock_state(&kernel.inner)
+        .sessions
+        .insert(id.clone(), fresh_session(&kernel, header, pin));
+    drop(lease);
+    assert_eq!(admission.slots.available_permits(), MAXIMUM_ACTIVE_SESSIONS);
+    let next = admission.acquire(&id).await.unwrap();
+    assert!(key.ptr_eq(&Arc::downgrade(&admission.register(&id))));
+    lock_state(&kernel.inner).sessions.remove(&id);
+    assert!(key.upgrade().is_some());
+    drop(next);
+    assert!(admission.sessions.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_releases_a_multi_key_waiter_before_granting_a_newly_free_slot() {
+    let admission = SubmissionAdmission::new();
+    let occupied = admission
+        .slots
+        .clone()
+        .acquire_many_owned(u32::try_from(MAXIMUM_ACTIVE_SESSIONS).unwrap())
+        .await
+        .unwrap();
+    let child = SessionId::new("child").unwrap();
+    let parent = SessionId::new("parent").unwrap();
+    {
+        let waiting = admission.acquire_pair(&child, Some(&parent));
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert_eq!(admission.sessions.lock().unwrap().len(), 2);
+        admission.close();
+        drop(occupied);
+        assert!(matches!(waiting.await, Err(TurnError::ShuttingDown)));
+    }
+    assert!(admission.sessions.lock().unwrap().is_empty());
+    assert_eq!(
+        admission.pending.available_permits(),
+        MAXIMUM_PENDING_SUBMISSIONS
+    );
+    assert_eq!(admission.slots.available_permits(), MAXIMUM_ACTIVE_SESSIONS);
 }
 
 #[tokio::test]
@@ -1319,7 +1402,7 @@ fn store_admission_refusals_are_capacity_and_retryable_human_waits() {
 async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
     let (kernel, header, pin) = session_fixture("busy-flush").await;
     let id = header.session_id().clone();
-    let mut session = fresh_session(header, pin);
+    let mut session = fresh_session(&kernel, header, pin);
     let first = accepted_fact(1, &TurnId::new("busy-turn").unwrap());
     push_pending(&kernel.inner, &mut session, first).unwrap();
     session.retry_failures = MAXIMUM_CONSECUTIVE_FLUSH_FAILURES - 1;
@@ -1412,7 +1495,7 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
 async fn flush_io_retries_are_capped_then_stop_with_the_suffix_intact() {
     let (kernel, header, pin) = session_fixture("retry-io").await;
     let id = header.session_id().clone();
-    let mut session = fresh_session(header, pin);
+    let mut session = fresh_session(&kernel, header, pin);
     let fact = accepted_fact(1, &TurnId::new("first").unwrap());
     push_pending(&kernel.inner, &mut session, fact.clone()).unwrap();
     lock_state(&kernel.inner)
@@ -1579,7 +1662,12 @@ async fn claimed_model_with_output(
     {
         let mut state = lock_state(&kernel.inner);
         state.executors.insert(executor_id.into(), registration_id);
-        let mut session = SessionRuntime::new(Arc::clone(&header), pin, 1);
+        let mut session = SessionRuntime::new(
+            Arc::clone(&header),
+            pin,
+            1,
+            kernel.inner.submission_admission.register(&session_id),
+        );
         session.turns.insert(turn_id, turn);
         state.sessions.insert(session_id, session);
     }
@@ -1591,7 +1679,7 @@ async fn claimed_model_with_output(
 async fn write_behind_stops_at_the_first_terminal_and_before_the_next_overflow() {
     let (kernel, header, pin) = session_fixture("write-behind").await;
     let id = header.session_id().clone();
-    let mut session = fresh_session(header, pin);
+    let mut session = fresh_session(&kernel, header, pin);
     let turn_id = TurnId::new("first").unwrap();
     let first = accepted_fact(1, &turn_id);
     let terminal = SessionFact::new(

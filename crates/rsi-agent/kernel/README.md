@@ -464,12 +464,14 @@ Submission admission bounds active operations and pending operations separately,
 to 256 each. Excess pending work returns `Capacity` before registering Session
 keys. An operation locks its sorted, deduplicated Session keys (target, optional
 parent and shared root when applicable) before taking one active slot.
-Same-Session waiters consume no active slots.
-All acquisition waits share one minute. Closing production cancels ordinary
-waiters; proof-bearing retained settlement remains bounded but may finish after
-closure. Owned commits keep their admission until settlement. Keyed entries
-are removed on last-owner release, matching the exact allocation to protect a
-concurrently registered replacement.
+Same-Session waiters consume no active slots. One shutdown signal covers
+the entire acquisition, including any wait behind an idle compaction.
+Proof-bearing retained settlement remains bounded but may finish after
+closure. Owned commits keep their admission until settlement.
+
+A resident Session keeps its admission key across operations. The key
+holds no slot or lock while idle. The last owner removes the exact
+allocation, leaving any concurrently registered replacement intact.
 
 Agent mutations prepare and acquire target admission before their final source
 check. That check, under the short Kernel state lock, verifies the exact claim,
@@ -764,8 +766,12 @@ in-process settlement failure and by a bounded five-second fallback scan, so a
 durable descendant terminal does not require process restart to settle its
 ancestors.
 Installed Sessions, hydration leaders and fresh reservations share a
-256-Session limit. Fresh creation reserves capacity before any outstanding
-Store identity check. Cold admission reserves before loading control state.
+256-Session limit. A fresh submission checks for a durable identity once
+under its Session key. An existing identity permits an exact Turn retry
+only. Direct Turn acceptance checks capacity and publishes the prepared
+Session and Fact together under one state lock. Mailbox creation reserves
+capacity across its asynchronous commit. Cold admission reserves before
+loading control state.
 Followers for the same Session share the leader's reservation. A resident
 submission checks authority and takes its reservation under one state lock.
 Resuming work rechecks any live Auto authority. A stop targeting a resident Turn needs no
@@ -773,13 +779,8 @@ new execution authority and stays available after withdrawal. A stop that
 requires cold recovery reads one current domain cut under submission admission
 for both generation selection and adoption. Cold installation still requires
 all execution checks because it can wake other queued Turns.
-Submission admission is likewise keyed by Session identity: retries for one
-Session serialize across their Store checks, while independent Sessions may
-progress concurrently under a process-wide bound of 256 admission slots. Slot
-capacity is acquired only by the current owner of a Session key, so queued
-same-Session retries do not consume unrelated active slots. Slot and
-same-Session admission waits share the one-minute durability deadline, and
-shutdown closes both wait paths before the final flush.
+Slot and same-Session admission waits share the one-minute durability
+deadline. Shutdown closes both wait paths before the final flush.
 An application maintenance callback reserves the driver under this same key,
 then releases the submission mutex so mailbox edits and submissions can commit
 under the ordinary admission deadline. Only idle compaction holds that mutex
