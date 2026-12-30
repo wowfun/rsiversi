@@ -86,7 +86,7 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
     READS.store(0, Ordering::Relaxed);
     assert!(
         session_log::ControlReader::new(root.path(), &db, &id)
-            .read_message(&state, &[], &message)
+            .read_message(state.view(), &message)
             .unwrap()
             .is_some()
     );
@@ -103,8 +103,7 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
     let damaged_state = session_log::load_any_session_log_state(&db, &id).unwrap();
     assert!(matches!(
         session_log::ControlReader::new(root.path(), &db, &id).read_message(
-            &damaged_state,
-            &[],
+            damaged_state.view(),
             &message
         ),
         Err(StoreError::Corrupt(message)) if message.contains("mailbox identity")

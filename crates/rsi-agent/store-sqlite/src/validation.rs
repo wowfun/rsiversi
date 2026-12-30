@@ -458,7 +458,7 @@ impl HeaderReader {
         row: HeaderRow<'_>,
         fields: HeaderFields,
     ) -> Result<StoreRecentSession> {
-        let meta = catalog_records::ActivityMeta::decode_bytes(row.meta_json)?;
+        let meta = catalog_records::BorrowedSessionMeta::decode_bytes(row.meta_json)?;
         let durable_seq = meta.fs;
         let control_seq = meta.cs;
         let directory_control_seq = i64::try_from(meta.ds)
@@ -1162,7 +1162,7 @@ pub(super) fn read_indexed_agent_message(
 ) -> Result<StoreAgentMessage> {
     let state = session_log::load_any_session_log_state(connection, session_id)?;
     super::session_log::ControlReader::new(root, connection, session_id)
-        .read_message(&state, &[], message_id)?
+        .read_message(state.view(), message_id)?
         .ok_or_else(|| {
             StoreError::Corrupt("canonical mailbox control has no indexed message".into())
         })

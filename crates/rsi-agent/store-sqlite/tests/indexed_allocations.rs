@@ -9,7 +9,7 @@
 use rsi_agent_session_protocol::*;
 use rsi_agent_store_protocol::{
     AppendBatch, AtomicAgentCommit, AtomicSessionAppend, MAXIMUM_STORE_CONTROL_PAGE_BYTES,
-    MAXIMUM_STORE_FACT_PAGE_BYTES, MailboxRead, SessionStore, StoreError,
+    MAXIMUM_STORE_FACT_PAGE_BYTES, MailboxRead, MailboxSelection, SessionStore, StoreError,
 };
 use rsi_agent_store_sqlite::SqliteStore;
 use rsi_ai_protocol::ModelRef;
@@ -155,8 +155,8 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     reading_settled_text_does_not_allocate_per_timing_gap().await;
     warm_index_reads_and_appends_avoid_cloning_unrelated_turns().await;
     warm_page_lookups_share_only_unchanged_bytes().await;
-    index_reads_borrow_the_compressed_tail().await;
     projected_keys_reuse_the_admitted_header().await;
+    index_reads_borrow_the_compressed_tail().await;
     #[cfg(feature = "parity-counters")]
     history_locks_and_summary_key_decodes_are_independent_of_row_count().await;
 }
@@ -230,6 +230,40 @@ async fn history_locks_and_summary_key_decodes_are_independent_of_row_count() {
     assert_eq!(decodes[0], decodes[1], "same workspace summary key decodes");
 }
 
+async fn read_empty_mailbox(store: &SqliteStore, id: &SessionId) {
+    let message = MessageId::new("missing").unwrap();
+    assert_eq!(store.read_watermarks(id).await.unwrap().durable_fact_seq, 1);
+    assert!(!store.agent_message_exists(id, &message).await.unwrap());
+    let summary = store.read_agent_mailbox_summary(id).await.unwrap();
+    assert_eq!(summary.durable_fact_seq, 1);
+    assert_eq!(summary.pending_count, 0);
+    for query in [MailboxSelection::Step, MailboxSelection::Exact(message)] {
+        let cut = store.read_mailbox_selection(id, query).await.unwrap();
+        assert_eq!(cut.durable_fact_seq, 1);
+        assert!(cut.pending.is_empty() && cut.selected.is_none());
+    }
+    let mailbox = store
+        .read_agent_mailbox(id, MailboxRead::All)
+        .await
+        .unwrap();
+    assert_eq!(mailbox.durable_fact_seq, 1);
+    assert!(mailbox.pending.is_empty());
+    assert!(
+        store
+            .read_queue_slot(id, &QueueSlotId::new("slot").unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .read_queue_mutation(id, &QueueOperationId::new("mutation").unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 async fn projected_keys_reuse_the_admitted_header() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
@@ -260,6 +294,7 @@ async fn projected_keys_reuse_the_admitted_header() {
         let history = store.list_history_sources(None, 1).await.unwrap();
         assert_eq!(history.entries[0].0, id);
         assert_eq!(history.last_scanned.as_ref(), Some(&id));
+        read_empty_mailbox(&store, &id).await;
         TITLE_ALLOCATIONS.load(Ordering::Relaxed) - before
     };
     list().await;
@@ -272,7 +307,7 @@ async fn projected_keys_reuse_the_admitted_header() {
     let (_, allocated) = end_peak(baseline);
     let copies = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
     println!(
-        "projected_keys pairs=16 allocated={allocated} exact_key_allocations={copies} unused_title_allocations={title_copies}"
+        "projected_keys rounds=16 allocated={allocated} exact_key_allocations={copies} unused_title_allocations={title_copies}"
     );
     assert_eq!(title_copies, 0);
     assert_eq!(
@@ -444,6 +479,18 @@ async fn warm_page_lookups_share_only_unchanged_bytes() {
     assert_eq!(copies, 0, "a warm miss decoded the historical Turn again");
 }
 
+fn compressed_tail_bytes(root: &std::path::Path, id: &SessionId) -> usize {
+    let db = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
+    let size: [u8; 4] = db
+        .query_row(
+            "SELECT substr(log_blob, 1, 4) FROM sessions WHERE session_id = ?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    u32::from_le_bytes(size) as usize
+}
+
 async fn index_reads_borrow_the_compressed_tail() {
     use std::fmt::Write as _;
     let root = tempfile::tempdir().unwrap();
@@ -464,15 +511,7 @@ async fn index_reads_borrow_the_compressed_tail() {
         })
         .await
         .unwrap();
-    let db = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let size: [u8; 4] = db
-        .query_row(
-            "SELECT substr(log_blob, 1, 4) FROM sessions WHERE session_id = ?1",
-            [id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let tail = u32::from_le_bytes(size) as usize;
+    let tail = compressed_tail_bytes(root.path(), &id);
     assert!(tail > 8192);
     let point = ForkPoint::before(&turn);
     let read = || async {
@@ -505,6 +544,7 @@ async fn index_reads_borrow_the_compressed_tail() {
             .unwrap();
         assert_eq!(history[0].as_ref().unwrap().facts.len(), 1);
         assert!(history[1].as_ref().unwrap().facts.is_empty());
+        read_empty_mailbox(&store, &id).await;
         assert_eq!(store.queue_mutation_count(&id).await.unwrap(), 0);
         assert_eq!(store.read_domain_watermarks(&id).await.unwrap().fact_seq, 1);
         assert_eq!(
@@ -541,7 +581,7 @@ async fn index_reads_borrow_the_compressed_tail() {
     let (_, allocated) = end_peak(baseline);
     TAIL_BYTES.store(0, Ordering::Relaxed);
     let copies = TAIL_ALLOCATIONS.load(Ordering::Relaxed);
-    println!("indexed_reads reads=80 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
+    println!("indexed_reads rounds=8 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
     assert_eq!(copies, 0, "index reads copied the compressed tail");
 }
 

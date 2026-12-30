@@ -323,7 +323,7 @@ pub(super) fn apply_atomic_sqlite_append(
             }
             rsi_agent_store_protocol::StoreFactAppend::Claimed(claim) => {
                 let entry = controls
-                    .read_pending(&state, &[], claim.message_id)?
+                    .read_pending(state.view(), claim.message_id)?
                     .ok_or_else(|| StoreError::Corrupt("claim acceptance is not pending".into()))?;
                 let target = if claim.promoted {
                     // The promotion control still enforces eligibility in sequence.
@@ -743,7 +743,7 @@ impl ControlIndexer<'_, '_, '_> {
             StagedFactBody::Inline(fact) => {
                 let row = pending_for_settlement(self.transaction, &key)?;
                 let entry = self.controls.pending_message(
-                    self.state,
+                    self.state.view(),
                     self.control_staged,
                     message_id.as_str(),
                     &row,
@@ -808,7 +808,7 @@ impl ControlIndexer<'_, '_, '_> {
         let pending_row = pending_for_settlement(self.transaction, &key)?;
         if reason == MessageDiscardReason::Replaced {
             let predecessor = self.controls.pending_message(
-                self.state,
+                self.state.view(),
                 self.control_staged,
                 message_id.as_str(),
                 &pending_row,
@@ -948,7 +948,7 @@ pub(super) fn message_exists_in_state(
 impl session_log::ControlReader<'_> {
     pub(super) fn read_or_staged<'a>(
         &mut self,
-        state: &SessionLogState,
+        state: session_log::LogView<'_>,
         staged: &'a [AgentControlRecord],
         target_seq: u64,
         maximum: usize,
@@ -964,12 +964,12 @@ impl session_log::ControlReader<'_> {
             }
             return Ok(Cow::Borrowed(record));
         }
-        self.read(state.view(), target_seq, maximum).map(Cow::Owned)
+        self.read(state, target_seq, maximum).map(Cow::Owned)
     }
 
     pub(super) fn pending_message(
         &mut self,
-        state: &SessionLogState,
+        state: session_log::LogView<'_>,
         staged: &[AgentControlRecord],
         id: &str,
         row: &PendingMessageRecord<'_>,
@@ -997,13 +997,11 @@ impl session_log::ControlReader<'_> {
 
     pub(super) fn settled_message(
         &mut self,
-        state: &SessionLogState,
-        staged: &[AgentControlRecord],
+        state: session_log::LogView<'_>,
         entry: &SettledMessageEntry,
     ) -> Result<StoreAgentMessage> {
-        let acceptance = self.read_or_staged(
+        let acceptance = self.read(
             state,
-            staged,
             entry.accepted_control_seq,
             MAXIMUM_SESSION_FACT_BYTES,
         )?;
@@ -1013,19 +1011,15 @@ impl session_log::ControlReader<'_> {
                 control_seq: entry.settled_control_seq,
             }
         } else {
-            let settled = self.read_or_staged(
-                state,
-                staged,
-                entry.settled_control_seq,
-                MAXIMUM_SESSION_FACT_BYTES,
-            )?;
+            let settled =
+                self.read(state, entry.settled_control_seq, MAXIMUM_SESSION_FACT_BYTES)?;
             let AgentControlRecordBody::MessageClaimed {
                 message_id,
                 activation_id,
                 turn_id,
                 step_id,
                 claimed_fact_seq,
-            } = settled.into_owned().into_body()
+            } = settled.into_body()
             else {
                 return Err(StoreError::Corrupt(
                     "settled claim message does not point to a MessageClaimed control".into(),
@@ -1044,7 +1038,7 @@ impl session_log::ControlReader<'_> {
             }
         };
         build_store_agent_message(
-            acceptance.into_owned(),
+            acceptance,
             &entry.message_id,
             entry.accepted_control_seq,
             entry.slot.as_ref(),
@@ -1055,43 +1049,40 @@ impl session_log::ControlReader<'_> {
 
     pub(super) fn read_pending(
         &mut self,
-        state: &SessionLogState,
-        staged: &[AgentControlRecord],
+        state: session_log::LogView<'_>,
         message_id: &MessageId,
     ) -> Result<Option<StoreAgentMessage>> {
         let key = pm_key(self.session_id.as_str(), message_id.as_str());
         let Some(row) = read_pending_row(self.connection, &key)? else {
             return Ok(None);
         };
-        self.pending_message(state, staged, message_id.as_str(), &row)
+        self.pending_message(state, &[], message_id.as_str(), &row)
             .map(Some)
     }
 
     pub(super) fn read_message(
         &mut self,
-        state: &SessionLogState,
-        staged: &[AgentControlRecord],
+        state: session_log::LogView<'_>,
         message_id: &MessageId,
     ) -> Result<Option<StoreAgentMessage>> {
-        if let Some(pending) = self.read_pending(state, staged, message_id)? {
+        if let Some(pending) = self.read_pending(state, message_id)? {
             return Ok(Some(pending));
         }
-        self.read_settled(state, staged, message_id)
+        self.read_settled(state, message_id)
     }
 
     pub(super) fn read_settled(
         &mut self,
-        state: &SessionLogState,
-        staged: &[AgentControlRecord],
+        state: session_log::LogView<'_>,
         message_id: &MessageId,
     ) -> Result<Option<StoreAgentMessage>> {
         super::session_index_pages::find_settled_message(
             self.connection,
             self.session_id,
-            &state.index,
+            state.index,
             |id| id == message_id.as_str(),
         )?
-        .map(|settled| self.settled_message(state, staged, &settled))
+        .map(|settled| self.settled_message(state, &settled))
         .transpose()
     }
 }

@@ -552,9 +552,7 @@ async fn commit_notification_error_preserves_a_published_log_extension() {
     drop(store);
     let committed = {
         let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-        crate::catalog_records::read_live_session_meta(&db, &id)
-            .unwrap()
-            .lb
+        crate::catalog_records::with_live_session_meta(&db, &id, |meta| Ok(meta.lb)).unwrap()
     };
     assert!(committed > before);
     assert_eq!(std::fs::metadata(&path).unwrap().len(), committed);
@@ -596,11 +594,10 @@ async fn checkpoint_commit_errors_preserve_only_the_published_generation() {
         drop(store);
         let generation = {
             let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-            crate::catalog_records::read_live_session_meta(&db, &id)
-                .unwrap()
-                .ck
-                .unwrap()
-                .generation
+            crate::catalog_records::with_live_session_meta(&db, &id, |meta| {
+                Ok(meta.ck.unwrap().generation)
+            })
+            .unwrap()
         };
         assert_eq!(generation, if published { 2 } else { 1 });
         assert_eq!(

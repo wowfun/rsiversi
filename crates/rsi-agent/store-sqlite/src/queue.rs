@@ -38,18 +38,20 @@ pub(super) fn read(
     session: &SessionId,
     operation: &QueueOperationId,
 ) -> Result<Option<rsi_agent_store_protocol::StoreQueueReceipt>> {
-    let state = session_log::load_live_session_log_state(connection, session)?;
-    let Some(seq) = find_queue_mutation_seq(connection, session, &state.index, operation.as_str())?
-    else {
-        return Ok(None);
-    };
-    let record = session_log::ControlReader::new(root, connection, session).read(
-        state.view(),
-        seq,
-        MAXIMUM_RECEIPT_CONTROL_BYTES,
-    )?;
-    rsi_agent_store_protocol::StoreQueueReceipt::from_record(record.into_body(), operation)
-        .map(Some)
+    session_log::with_live_log(root, connection, session, |_, state| {
+        let Some(seq) =
+            find_queue_mutation_seq(connection, session, state.index, operation.as_str())?
+        else {
+            return Ok(None);
+        };
+        let record = session_log::ControlReader::new(root, connection, session).read(
+            state,
+            seq,
+            MAXIMUM_RECEIPT_CONTROL_BYTES,
+        )?;
+        rsi_agent_store_protocol::StoreQueueReceipt::from_record(record.into_body(), operation)
+            .map(Some)
+    })
 }
 
 pub(super) fn insert(

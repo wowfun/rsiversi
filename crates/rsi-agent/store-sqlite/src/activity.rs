@@ -1,5 +1,5 @@
 use super::blanks::BlankStore;
-use super::catalog_records::{ActivityMeta, MAXIMUM_SESSION_META_BYTES};
+use super::catalog_records::{BorrowedSessionMeta, MAXIMUM_SESSION_META_BYTES};
 use super::session_store::session_id_from_row;
 use super::text::{borrowed_bytes, decoded_text, optional_borrowed_bytes};
 use super::{
@@ -180,7 +180,7 @@ impl SqliteStore {
                     Ok(()) => {
                         let meta_raw = optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
                             .map_err(sql_error)?;
-                        ActivityMeta::decode_bytes(meta_raw).map(|meta| StoreActivityCut {
+                        BorrowedSessionMeta::decode_bytes(meta_raw).map(|meta| StoreActivityCut {
                             session_id: session,
                             durable_fact_seq: meta.fs,
                             has_open_turn,
@@ -455,7 +455,7 @@ fn activity_row(
 ) -> Result<StoreActivityRow> {
     let coordinates =
         row_coordinates(row, coordinates, previous.map(|item| &item.coordinates))?.into_owned();
-    let meta = ActivityMeta::decode_bytes(
+    let meta = BorrowedSessionMeta::decode_bytes(
         optional_borrowed_bytes(row, 4, MAXIMUM_SESSION_META_BYTES).map_err(sql_error)?,
     )?;
     let working_directory = super::validation::indexed_working_directory(
@@ -676,12 +676,13 @@ mod tests {
 
     #[test]
     fn activity_metadata_borrows_plain_strings_and_decodes_escaped_values() {
-        let meta = ActivityMeta::decode(Some(r#"{"t":"讨论","wd":"C:\\work","ck":{"gen":1,"fp":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","seq":1,"enc":1}}"#)).unwrap();
+        let meta = BorrowedSessionMeta::decode(Some(r#"{"t":"讨论","wd":"C:\\work","ck":{"gen":1,"fp":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","seq":1,"enc":1}}"#)).unwrap();
         assert!(matches!(meta.t.unwrap().0, Cow::Borrowed("讨论")));
         assert!(matches!(meta.ck.unwrap().fp.0, Cow::Borrowed(_)));
         assert_eq!(meta.wd.unwrap().0, r"C:\work");
         assert!(
-            ActivityMeta::decode(Some(r#"{"ck":{"gen":1,"fp":"short","seq":1,"enc":1}}"#)).is_err()
+            BorrowedSessionMeta::decode(Some(r#"{"ck":{"gen":1,"fp":"short","seq":1,"enc":1}}"#))
+                .is_err()
         );
     }
 

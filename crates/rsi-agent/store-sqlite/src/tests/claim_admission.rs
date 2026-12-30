@@ -138,7 +138,7 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
         let state = crate::session_log::load_any_session_log_state(&db, &session).unwrap();
         let staged = &append.controls[..1];
         let mut reader = crate::session_log::ControlReader::new(root.path(), &db, &session);
-        let mut lookup = |seq, maximum| reader.read_or_staged(&state, staged, seq, maximum);
+        let mut lookup = |seq, maximum| reader.read_or_staged(state.view(), staged, seq, maximum);
         let record = &staged[0];
         assert!(
             matches!(lookup(record.seq(), record.encoded_len()).unwrap(),

@@ -206,7 +206,7 @@ fn query_inbox_controls(connection: &Connection, id: &SessionId) -> Result<Store
         .next()
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
-    let meta = catalog_records::ActivityMeta::decode_bytes(
+    let meta = catalog_records::BorrowedSessionMeta::decode_bytes(
         crate::text::optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
             .map_err(sql_error)?,
     )?;
@@ -256,6 +256,51 @@ fn visit_pending(
     Ok(count)
 }
 
+fn complete_selection(
+    db: &Connection,
+    session: &SessionId,
+    selection: &MailboxSelection,
+    mut result: StoreMailboxSelection,
+) -> Result<StoreMailboxSelection> {
+    if !matches!(selection, MailboxSelection::Exact(_)) {
+        let waking = match selection {
+            MailboxSelection::Wake(id) => Some(id.as_str()),
+            _ => None,
+        };
+        let command = match (
+            selection,
+            result.selected.as_ref().map(|entry| &entry.message.source),
+        ) {
+            (MailboxSelection::Wake(_), Some(AgentMessageSource::Command { source })) => {
+                Some(source)
+            }
+            _ => None,
+        };
+        visit_pending(db, session, |message, rec| {
+            let ready = rec.rc.is_some();
+            if ready && !matches!(selection, MailboxSelection::Submit(_)) {
+                result.has_ordinary_pending_turn |= rec.src != AgentMessageSourceKind::Continuation;
+                let sibling = command
+                    .zip(rec.cmd.as_ref())
+                    .is_some_and(|(source, request)| source.includes_input(request, message));
+                if waking != Some(message) && !sibling {
+                    return Ok(());
+                }
+            }
+            result.pending.push(StoreSelectedMessage {
+                message_id: MessageId::new(message)
+                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                target: append::mailbox_target(ready),
+                accepted_control_seq: rec.ac,
+                source_kind: rec.src,
+            });
+            Ok(())
+        })?;
+    }
+    result.validate()?;
+    Ok(result)
+}
+
 fn read_pending_metadata(
     connection: &Connection,
     session_id: &SessionId,
@@ -300,7 +345,7 @@ impl SqliteStore {
         .await
     }
 
-    async fn with_mailbox_snapshot<T: Default + Send + 'static>(
+    async fn with_mailbox_reader<T: Default + Send + 'static>(
         &self,
         session: &SessionId,
         read: impl FnOnce(&Connection, &SessionId) -> Result<T> + Send + 'static,
@@ -309,13 +354,7 @@ impl SqliteStore {
             return Ok(T::default());
         }
         let id = session.clone();
-        self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let result = read(&transaction, &id)?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(result)
-        })
-        .await
+        self.with_reader(move |db| read(db, &id)).await
     }
 
     fn can_have_records(&self, id: &SessionId) -> bool {
@@ -351,11 +390,14 @@ fn live_watermarks(
     connection: &Connection,
     session_id: SessionId,
 ) -> Result<StoreSessionWatermarks> {
-    let meta = catalog_records::read_live_session_meta(connection, &session_id)?;
+    let (durable_fact_seq, durable_control_seq) =
+        catalog_records::with_live_session_meta(connection, &session_id, |meta| {
+            Ok((meta.fs, meta.cs))
+        })?;
     Ok(StoreSessionWatermarks {
         session_id,
-        durable_fact_seq: meta.fs,
-        durable_control_seq: meta.cs,
+        durable_fact_seq,
+        durable_control_seq,
     })
 }
 
@@ -1293,20 +1335,21 @@ impl SessionStore for SqliteStore {
     ) -> Result<Option<StoreAgentMessage>> {
         let slot = slot.clone();
         let root = Arc::clone(&self.inner.root);
-        self.with_mailbox_snapshot(session, move |db, session| {
-            let state = session_log::load_live_session_log_state(db, session)?;
-            let mut controls = session_log::ControlReader::new(&root, db, session);
-            let pending = append::pending_for_slot(db, session, slot.as_str())?;
-            let after = pending.as_ref().map_or(0, |(_, row)| row.ac);
-            if let Some(settled) =
-                latest_settled_for_slot(db, session, &state.index, slot.as_str(), after)?
-            {
-                return controls.settled_message(&state, &[], &settled).map(Some);
-            }
-            pending
-                .as_ref()
-                .map(|(id, row)| controls.pending_message(&state, &[], id, row))
-                .transpose()
+        self.with_mailbox_reader(session, move |db, session| {
+            session_log::with_live_log(&root, db, session, |_, state| {
+                let mut controls = session_log::ControlReader::new(&root, db, session);
+                let pending = append::pending_for_slot(db, session, slot.as_str())?;
+                let after = pending.as_ref().map_or(0, |(_, row)| row.ac);
+                if let Some(settled) =
+                    latest_settled_for_slot(db, session, state.index, slot.as_str(), after)?
+                {
+                    return controls.settled_message(state, &settled).map(Some);
+                }
+                pending
+                    .as_ref()
+                    .map(|(id, row)| controls.pending_message(state, &[], id, row))
+                    .transpose()
+            })
         })
         .await
     }
@@ -1318,14 +1361,14 @@ impl SessionStore for SqliteStore {
     ) -> Result<Option<rsi_agent_store_protocol::StoreQueueReceipt>> {
         let operation = operation.clone();
         let root = Arc::clone(&self.inner.root);
-        self.with_mailbox_snapshot(session, move |db, session| {
+        self.with_mailbox_reader(session, move |db, session| {
             super::queue::read(&root, db, session, &operation)
         })
         .await
     }
 
     async fn queue_mutation_count(&self, session: &SessionId) -> Result<usize> {
-        self.with_mailbox_snapshot(session, |db, session| {
+        self.with_mailbox_reader(session, |db, session| {
             let state = session_log::load_live_session_index(db, session)?;
             Ok(super::queue::count(&state.index))
         })
@@ -2565,9 +2608,11 @@ impl SessionStore for SqliteStore {
 
     async fn agent_message_exists(&self, session: &SessionId, message: &MessageId) -> Result<bool> {
         let message = message.clone();
-        self.with_mailbox_snapshot(session, move |db, session| {
-            let state = session_log::load_live_session_index(db, session)?;
-            append::message_exists_in_state(db, session, &state.index, &message)
+        let root = Arc::clone(&self.inner.root);
+        self.with_mailbox_reader(session, move |db, session| {
+            session_log::with_live_log(&root, db, session, |_, state| {
+                append::message_exists_in_state(db, session, state.index, &message)
+            })
         })
         .await
     }
@@ -2578,64 +2623,33 @@ impl SessionStore for SqliteStore {
         selection: MailboxSelection,
     ) -> Result<StoreMailboxSelection> {
         let root = Arc::clone(&self.inner.root);
-        self.with_mailbox_snapshot(session_id, move |db, session| {
-            let (meta, selected) =
-                if let Some(id) = selection.message() {
-                    let state = session_log::load_live_session_log_state(db, session)?;
-                    let selected = session_log::ControlReader::new(&root, db, session)
-                        .read_message(&state, &[], id)?;
-                    (state.meta, selected)
-                } else {
-                    (catalog_records::read_live_session_meta(db, session)?, None)
+        self.with_mailbox_reader(session_id, move |db, session| {
+            let select = |durable_fact_seq, durable_control_seq, inbox_paused, selected| {
+                let result = StoreMailboxSelection {
+                    inbox_paused,
+                    selected,
+                    durable_fact_seq,
+                    durable_control_seq,
+                    ..Default::default()
                 };
-            let mut result = StoreMailboxSelection {
-                inbox_paused: meta.inbox_paused,
-                selected,
-                durable_fact_seq: meta.fs,
-                durable_control_seq: meta.cs,
-                ..Default::default()
+                complete_selection(db, session, &selection, result)
             };
-            if !matches!(selection, MailboxSelection::Exact(_)) {
-                let waking = match &selection {
-                    MailboxSelection::Wake(id) => Some(id.as_str()),
-                    _ => None,
-                };
-                let command = match (
-                    &selection,
-                    result.selected.as_ref().map(|entry| &entry.message.source),
-                ) {
-                    (MailboxSelection::Wake(_), Some(AgentMessageSource::Command { source })) => {
-                        Some(source)
-                    }
-                    _ => None,
-                };
-                visit_pending(db, session, |message, rec| {
-                    let ready = rec.rc.is_some();
-                    if ready && !matches!(selection, MailboxSelection::Submit(_)) {
-                        result.has_ordinary_pending_turn |=
-                            rec.src != AgentMessageSourceKind::Continuation;
-                        let sibling =
-                            command
-                                .zip(rec.cmd.as_ref())
-                                .is_some_and(|(source, request)| {
-                                    source.includes_input(request, message)
-                                });
-                        if waking != Some(message) && !sibling {
-                            return Ok(());
-                        }
-                    }
-                    result.pending.push(StoreSelectedMessage {
-                        message_id: MessageId::new(message)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        target: append::mailbox_target(ready),
-                        accepted_control_seq: rec.ac,
-                        source_kind: rec.src,
-                    });
-                    Ok(())
-                })?;
+            if let Some(id) = selection.message() {
+                session_log::with_live_log(&root, db, session, |_, state| {
+                    let selected = session_log::ControlReader::new(&root, db, session)
+                        .read_message(state, id)?;
+                    select(
+                        state.durable_seq,
+                        state.control_seq,
+                        state.inbox_paused,
+                        selected,
+                    )
+                })
+            } else {
+                catalog_records::with_live_session_meta(db, session, |meta| {
+                    select(meta.fs, meta.cs, meta.inbox_paused, None)
+                })
             }
-            result.validate()?;
-            Ok(result)
         })
         .await
     }
@@ -2646,40 +2660,41 @@ impl SessionStore for SqliteStore {
         query: MailboxRead,
     ) -> Result<StoreAgentMailbox> {
         let root = Arc::clone(&self.inner.root);
-        self.with_mailbox_snapshot(session_id, move |db, session| {
-            let state = session_log::load_live_session_log_state(db, session)?;
-            let mut mailbox = StoreAgentMailbox {
-                inbox_paused: state.meta.inbox_paused,
-                durable_control_seq: state.control_seq,
-                durable_fact_seq: state.durable_seq,
-                ..Default::default()
-            };
-            let mut remaining = MAXIMUM_STORE_MAILBOX_PAGE_BYTES;
-            let mut controls = session_log::ControlReader::new(&root, db, session);
-            mailbox.pending_count = visit_pending(db, session, |message, rec| {
-                let requested =
-                    matches!(&query, MailboxRead::WithMessage(id) if id.as_str() == message);
-                if remaining == 0 && !requested {
-                    return Ok(());
-                }
-                let entry = controls.pending_message(&state, &[], message, &rec)?;
-                if entry.take_page_bytes(&mut remaining)? {
-                    if requested {
-                        mailbox.selected = Some(entry.clone());
+        self.with_mailbox_reader(session_id, move |db, session| {
+            session_log::with_live_log(&root, db, session, |_, state| {
+                let mut mailbox = StoreAgentMailbox {
+                    inbox_paused: state.inbox_paused,
+                    durable_control_seq: state.control_seq,
+                    durable_fact_seq: state.durable_seq,
+                    ..Default::default()
+                };
+                let mut remaining = MAXIMUM_STORE_MAILBOX_PAGE_BYTES;
+                let mut controls = session_log::ControlReader::new(&root, db, session);
+                mailbox.pending_count = visit_pending(db, session, |message, rec| {
+                    let requested =
+                        matches!(&query, MailboxRead::WithMessage(id) if id.as_str() == message);
+                    if remaining == 0 && !requested {
+                        return Ok(());
                     }
-                    mailbox.pending.push(entry);
-                } else if requested {
-                    mailbox.selected = Some(entry);
+                    let entry = controls.pending_message(state, &[], message, &rec)?;
+                    if entry.take_page_bytes(&mut remaining)? {
+                        if requested {
+                            mailbox.selected = Some(entry.clone());
+                        }
+                        mailbox.pending.push(entry);
+                    } else if requested {
+                        mailbox.selected = Some(entry);
+                    }
+                    Ok(())
+                })?;
+                if let MailboxRead::WithMessage(id) = query
+                    && mailbox.selected.is_none()
+                {
+                    mailbox.selected = controls.read_settled(state, &id)?;
                 }
-                Ok(())
-            })?;
-            if let MailboxRead::WithMessage(id) = query
-                && mailbox.selected.is_none()
-            {
-                mailbox.selected = controls.read_settled(&state, &[], &id)?;
-            }
-            mailbox.validate_index()?;
-            Ok(mailbox)
+                mailbox.validate_index()?;
+                Ok(mailbox)
+            })
         })
         .await
     }
@@ -2688,38 +2703,39 @@ impl SessionStore for SqliteStore {
         &self,
         session_id: &SessionId,
     ) -> Result<StoreAgentMailboxSummary> {
-        self.with_mailbox_snapshot(session_id, |db, session| {
-            let meta = catalog_records::read_live_session_meta(db, session)?;
-            let mut summary = StoreAgentMailboxSummary {
-                inbox_paused: meta.inbox_paused,
-                durable_control_seq: meta.cs,
-                durable_fact_seq: meta.fs,
-                ..Default::default()
-            };
-            summary.pending_count = visit_pending(db, session, |message, rec| {
-                if rec.rc.is_none() {
-                    summary.first_pending_step_source.get_or_insert(rec.src);
-                    if rec.src == AgentMessageSourceKind::Command
-                        && rec.delivery() == MessageDelivery::NextStep
-                    {
-                        summary.injected_commands += 1;
-                    }
-                }
-                let ids = if rec.src == AgentMessageSourceKind::Continuation {
-                    &mut summary.pending_continuation_ids
-                } else if rec.rc.is_none() && rec.permits_promotion() {
-                    &mut summary.pending_promotable_message_ids
-                } else {
-                    return Ok(());
+        self.with_mailbox_reader(session_id, |db, session| {
+            catalog_records::with_live_session_meta(db, session, |meta| {
+                let mut summary = StoreAgentMailboxSummary {
+                    inbox_paused: meta.inbox_paused,
+                    durable_control_seq: meta.cs,
+                    durable_fact_seq: meta.fs,
+                    ..Default::default()
                 };
-                ids.push(
-                    MessageId::new(message)
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                );
-                Ok(())
-            })?;
-            summary.validate()?;
-            Ok(summary)
+                summary.pending_count = visit_pending(db, session, |message, rec| {
+                    if rec.rc.is_none() {
+                        summary.first_pending_step_source.get_or_insert(rec.src);
+                        if rec.src == AgentMessageSourceKind::Command
+                            && rec.delivery() == MessageDelivery::NextStep
+                        {
+                            summary.injected_commands += 1;
+                        }
+                    }
+                    let ids = if rec.src == AgentMessageSourceKind::Continuation {
+                        &mut summary.pending_continuation_ids
+                    } else if rec.rc.is_none() && rec.permits_promotion() {
+                        &mut summary.pending_promotable_message_ids
+                    } else {
+                        return Ok(());
+                    };
+                    ids.push(
+                        MessageId::new(message)
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    );
+                    Ok(())
+                })?;
+                summary.validate()?;
+                Ok(summary)
+            })
         })
         .await
     }
@@ -3085,8 +3101,8 @@ impl SessionStore for SqliteStore {
                 }
                 let promoted_any = owner.blanks.commit(transaction, &promoted).map_err(|error| {
                     if sync.is_autocommit()
-                        && let Ok(saved) = catalog_records::read_live_session_meta(&sync, &write.session_id)
-                        && saved.ck.as_ref().map_or(0, |ck| ck.generation) == old_gen
+                        && let Ok(saved) = catalog_records::with_live_session_meta(&sync, &write.session_id, |meta| Ok(meta.ck.map_or(0, |ck| ck.generation)))
+                        && saved == old_gen
                     {
                         session_log::remove_checkpoint_file_best_effort(
                             &owner.root,

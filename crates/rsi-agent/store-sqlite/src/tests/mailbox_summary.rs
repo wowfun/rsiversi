@@ -419,11 +419,13 @@ async fn slot_lookup_crosses_fact_only_pages_and_skips_older_settlements() {
 #[tokio::test]
 async fn mailbox_reads_use_one_session_cut_and_skip_unrequested_payloads() {
     use rsi_agent_store_protocol::{MailboxRead, MailboxSelection};
+    static STATEMENTS: AtomicU64 = AtomicU64::new(0);
     static HEADS: AtomicU64 = AtomicU64::new(0);
     static LOGS: AtomicU64 = AtomicU64::new(0);
     static PENDING: AtomicU64 = AtomicU64::new(0);
     fn count(event: TraceEvent<'_>) {
         if let TraceEvent::Stmt(statement, _) = event {
+            STATEMENTS.fetch_add(1, Ordering::Relaxed);
             let sql = statement.sql();
             if sql.contains("FROM sessions") {
                 HEADS.fetch_add(1, Ordering::Relaxed);
@@ -438,6 +440,7 @@ async fn mailbox_reads_use_one_session_cut_and_skip_unrequested_payloads() {
     }
     let counts = || {
         [
+            STATEMENTS.swap(0, Ordering::Relaxed),
             HEADS.swap(0, Ordering::Relaxed),
             LOGS.swap(0, Ordering::Relaxed),
             PENDING.swap(0, Ordering::Relaxed),
@@ -470,7 +473,7 @@ async fn mailbox_reads_use_one_session_cut_and_skip_unrequested_payloads() {
     assert_eq!(exact.durable_control_seq, mailbox.durable_control_seq);
     assert_eq!(
         [step_queries, page_queries, counts()],
-        [[1, 0, 1], [1, 1, 1], [1, 1, 1]]
+        [[2, 1, 0, 1], [2, 1, 1, 1], [2, 1, 1, 1]]
     );
 }
 

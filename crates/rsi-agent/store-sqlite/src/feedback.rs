@@ -24,7 +24,7 @@ pub(super) fn read(
         return Ok(None);
     };
     let record = session_log::ControlReader::new(root, connection, session).read_or_staged(
-        state,
+        state.view(),
         staged,
         seq,
         MAXIMUM_SESSION_FACT_BYTES,

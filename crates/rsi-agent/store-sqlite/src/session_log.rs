@@ -1875,6 +1875,7 @@ pub(super) struct LogView<'a> {
     pub(super) index: &'a SessionIndex,
     pub(super) durable_seq: u64,
     pub(super) control_seq: u64,
+    pub(super) inbox_paused: bool,
     log_bytes: u64,
     tail: Option<TailView<'a>>,
 }
@@ -1891,6 +1892,7 @@ impl SessionLogState {
             index: &self.index,
             durable_seq: self.durable_seq,
             control_seq: self.control_seq,
+            inbox_paused: self.meta.inbox_paused,
             log_bytes: self.meta.lb,
             tail: self.tail_frame.as_ref().map(|frame| match frame {
                 TailFrame::Stored(bytes) => TailView::Stored(bytes),
@@ -1906,7 +1908,7 @@ pub(super) fn load_live_session_index(
 ) -> Result<DecodedIndex> {
     let mut statement = prepare_state_query(connection, true)?;
     with_state_row(&mut statement, session_id, |row| {
-        let meta = super::catalog_records::ActivityMeta::from_row(row)?;
+        let meta = super::catalog_records::BorrowedSessionMeta::from_row(row)?;
         let (index, _) = decode_log_index(
             meta.fs,
             meta.cs,
@@ -2671,7 +2673,7 @@ impl<'a> WindowReader<'a> {
     ) -> Result<T> {
         with_state_row(&mut self.statement, id, |row| {
             on_snapshot();
-            let meta = super::catalog_records::ActivityMeta::from_row(row)?;
+            let meta = super::catalog_records::BorrowedSessionMeta::from_row(row)?;
             let access = match &mut self.facts.scan {
                 Some(scan) => IndexAccess::Scan(scan),
                 None => IndexAccess::Read,
@@ -2684,6 +2686,7 @@ impl<'a> WindowReader<'a> {
                     index: &decoded.index,
                     durable_seq: decoded.durable_seq,
                     control_seq: decoded.control_seq,
+                    inbox_paused: meta.inbox_paused,
                     log_bytes: meta.lb,
                     tail: tail.map(TailView::Stored),
                 },

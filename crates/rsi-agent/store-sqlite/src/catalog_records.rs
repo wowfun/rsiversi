@@ -143,7 +143,7 @@ pub(super) struct SessionMeta<T> {
 }
 
 pub(super) type SessionCatalogMeta = SessionMeta<String>;
-pub(super) type ActivityMeta<'a> = SessionMeta<MetaText<'a>>;
+pub(super) type BorrowedSessionMeta<'a> = SessionMeta<MetaText<'a>>;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(transparent)]
@@ -247,22 +247,28 @@ pub(super) fn read_session_meta(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Option<SessionCatalogMeta>> {
-    query_session_meta(connection, session_id, false)
+    query_session_meta(connection, session_id, false, |row| {
+        SessionCatalogMeta::from_row(row)
+    })
 }
 
-pub(super) fn read_live_session_meta(
+pub(super) fn with_live_session_meta<T>(
     connection: &Connection,
-    session_id: &super::SessionId,
-) -> Result<SessionCatalogMeta> {
-    query_session_meta(connection, session_id.as_str(), true)?
-        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
+    session_id: &SessionId,
+    read: impl FnOnce(BorrowedSessionMeta<'_>) -> Result<T>,
+) -> Result<T> {
+    query_session_meta(connection, session_id.as_str(), true, |row| {
+        read(BorrowedSessionMeta::from_row(row)?)
+    })?
+    .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
 }
 
-fn query_session_meta(
+fn query_session_meta<T>(
     connection: &Connection,
     session_id: &str,
     live: bool,
-) -> Result<Option<SessionCatalogMeta>> {
+    read: impl FnOnce(&rusqlite::Row<'_>) -> Result<T>,
+) -> Result<Option<T>> {
     let mut statement = connection
         .prepare_cached(
             "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END
@@ -277,10 +283,7 @@ fn query_session_meta(
             live
         ])
         .map_err(sql_error)?;
-    rows.next()
-        .map_err(sql_error)?
-        .map(SessionCatalogMeta::from_row)
-        .transpose()
+    rows.next().map_err(sql_error)?.map(read).transpose()
 }
 
 pub(super) fn write_session_meta(
@@ -962,7 +965,7 @@ mod scalar_meta_tests {
         ] {
             let meta = SessionCatalogMeta::decode(Some(raw)).unwrap();
             assert_eq!(meta.encode().unwrap(), raw);
-            let borrowed = ActivityMeta::decode(Some(raw)).unwrap();
+            let borrowed = BorrowedSessionMeta::decode(Some(raw)).unwrap();
             assert_eq!(borrowed.fs, meta.fs);
             if let Some(title) = meta.t {
                 let Cow::Borrowed(value) = borrowed.t.unwrap().0 else {
@@ -983,7 +986,7 @@ mod scalar_meta_tests {
                 Err(StoreError::Corrupt(_))
             ));
             assert!(matches!(
-                ActivityMeta::decode(Some(raw)),
+                BorrowedSessionMeta::decode(Some(raw)),
                 Err(StoreError::Corrupt(_))
             ));
         }

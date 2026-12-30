@@ -122,8 +122,8 @@ Point reads can reuse the same entries during a scan. Adding a new entry
 never waits for a scan to finish. Hits leave insertion order unchanged.
 Every projection still checks its own identity and metadata against the header.
 Only summaries and recent-session lists need to own the prompt title.
-Identity, access and History reads borrow unescaped titles while validating
-the same metadata. History continues from the last scanned row even when
+Identity, access, History, watermark and mailbox reads borrow unescaped
+titles while validating the same metadata. History continues from the last scanned row even when
 that row is blank and has no visible entry.
 Recent and History pages compare the bounded SQLite text keys byte for byte
 with the admitted Header ID and canonical execution coordinates. An exact
@@ -147,9 +147,8 @@ ID before decoding catalog Headers or metadata. A damaged Header or title
 outside the returned page cannot block it.
 Activity continuation keeps its head row open
 until the page query starts in that snapshot. An empty head rules out
-all matching catalog rows. Ordered Fact, control
-and Domain state pages borrow the checked Session row until the read
-finishes. The active SQLite statement pins the snapshot across nested page
+all matching catalog rows. Ordered Fact, control, mailbox and Domain state
+pages borrow the checked Session row until the read finishes. The active SQLite statement pins the snapshot across nested page
 lookups on that reader. Completion and errors release the row before the
 connection returns to the pool. Operations spanning independent selections
 and staged writes retain explicit transactions. Turn ordinals
@@ -564,7 +563,9 @@ On a validated Session, Step selection, inspection and summary read pending
 metadata without loading acceptance bodies. Step selection and summary skip
 the compressed log. Pending scans borrow identifiers from the current row and
 retain only the fields the caller needs. Body selections and payload pages read
-their watermarks and inbox state from the same log query. Payload inspection
+their watermarks and inbox state from the same log query. They borrow the
+compressed tail for the duration of the lookup. Metadata-only reads keep the
+metadata row open while selecting pending messages. Payload inspection
 walks pending rows in acceptance order, counts the entire bounded queue and
 decodes only the prefix (including the first non-fitting candidate) and any
 requested identity. A requested pending message is decoded once, including
