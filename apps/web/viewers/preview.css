@@ -32,6 +32,10 @@
   & :is(.preview-bar, .source-find) button:disabled { opacity: 0.45; cursor: default; }
   & .preview-bar .meta-pill { color: var(--muted); font-variant-numeric: tabular-nums; }
   & .preview-stage { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; }
+  & .preview-stage:where([tabindex]):focus-visible {
+    outline: 2px solid var(--rsi-focus-ring, var(--active));
+    outline-offset: -2px;
+  }
   & .code-pre {
     padding: 8px 0;
     padding-inline-end: 12px;

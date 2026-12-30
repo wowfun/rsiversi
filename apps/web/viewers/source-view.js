@@ -86,7 +86,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   const pre = doc.createElement("pre");
   pre.className = "code-pre";
   pre.classList.toggle("is-wrapped",wrapped);
-  pre.tabIndex = 0;
+  stage.tabIndex = 0;
   const {starts,lines} = sourcePages(text);
   const pageText = page => text.slice(starts[page],starts[page+1]);
   const pageOf = number => Math.floor((number - 1) / PAGE);
@@ -216,7 +216,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   stage.replaceChildren(pre);
   if (target) showLine(target);
   else if (restoring) stage.scrollTo(restore.left,restore.top);
-  if (restore?.focused && doc.activeElement === doc.body) pre.focus({preventScroll:true});
+  if (restore?.focused && doc.activeElement === doc.body) stage.focus({preventScroll:true});
 
   let form;
   const trigger = bar && doc.createElement("button");
@@ -235,7 +235,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     form.remove();
     form = undefined;
     trigger?.setAttribute("aria-expanded","false");
-    pre.focus({preventScroll:true});
+    stage.focus({preventScroll:true,focusVisible:true});
   }
   function openFind() {
     if (form) {
@@ -368,6 +368,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       return wrapped;
     },
     dispose() {
+      stage.removeAttribute("tabindex");
       scope?.removeEventListener("keydown",onKey);
       trigger?.remove();
       copyButton?.remove();

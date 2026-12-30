@@ -391,8 +391,10 @@ endings and no line numbers. Show success or failure for the requested
 copy. Leave keyboard Copy and native text selection alone. HTML source
 offers Find directly in its isolated preview bar. Primary+F opens Find from the
 focused source or its toolbar. Enter and Shift+Enter move between matches,
-and Escape returns focus to the source. Find reveals the matched text
-in the source pane, including matches deep in a wrapped line. A visible
+and Escape returns focus to the source. The source viewport is one
+Tab stop. Keep its keyboard focus ring visible inside the viewport
+at every scroll position. Find reveals the matched text in the source
+pane, including matches deep in a wrapped line. A visible
 match stays in place. If the match cannot fit, show its start.
 Changing Wrap keeps the active result visible without restarting Find.
 Refining a query updates the active range in place. Closing Find or

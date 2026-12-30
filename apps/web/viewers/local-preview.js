@@ -1254,7 +1254,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       const stage = pre.parentElement;
       return {
         top:stage.scrollTop, left:stage.scrollLeft,
-        wrapped:pre.classList.contains("is-wrapped"), focused:pre === doc.activeElement,
+        wrapped:pre.classList.contains("is-wrapped"), focused:stage === doc.activeElement,
       };
     },
     reset,

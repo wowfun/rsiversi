@@ -122,17 +122,17 @@ try {
   const late = sourceFrame.locator('[data-line="4900"].is-target');
   await late.waitFor();
   assert(await late.evaluate(el => el.getBoundingClientRect().top < window.innerHeight && el.getBoundingClientRect().top >= 0));
-  const pre = sourceFrame.locator("pre");
-  assert.equal(await pre.textContent(),sourceText);
+  const viewport = sourceFrame.locator(".preview-stage");
+  assert.equal(await viewport.locator("pre").textContent(),sourceText);
   const rendered = await sourceFrame.locator(".code-line").count();
   assert(rendered < 1000, String(rendered));
-  await pre.press("Control+f");
+  await viewport.press("Control+f");
   const find = sourceFrame.getByRole("searchbox");
   await find.fill("ROW5999 =");
   await sourceFrame.locator('[data-line="5999"]').waitFor();
   assert.equal(await find.evaluate(()=>String([...CSS.highlights.get("source-match")][0])), "row5999 =");
   await find.press("Escape");
-  assert(await pre.evaluate(el => el === document.activeElement));
+  assert(await viewport.evaluate(el => el === document.activeElement));
   const shellChanges = await page.locator("#rsi-inspector-content").evaluateHandle(shell => {
     const changes = [];
     const observer = new MutationObserver(entries => {
@@ -150,7 +150,7 @@ try {
   assert.equal(documentReads-reads,1);
   assert.equal(presence.length,1);
   await page.screenshot({path:join(report,"source-view.png")});
-  await pre.press("Control+f");
+  await viewport.press("Control+f");
   await find.fill("row12 =");
   await sourceFrame.locator('[data-line="12"]').waitFor();
   await find.press("Escape");
@@ -169,11 +169,11 @@ try {
   await page.screenshot({path:join(report, 'workspace-link-return.png')});
   const wrap = sourceFrame.getByRole("button",{name:"Wrap",exact:false});
   await wrap.click();
-  await pre.press("Control+f");
+  await viewport.press("Control+f");
   await find.fill("row3100 =");
   await sourceFrame.locator('[data-line="3100"]').waitFor();
   await find.press("Escape");
-  const offset = () => pre.evaluate(el=>el.parentElement.scrollTop);
+  const offset = () => viewport.evaluate(el=>el.scrollTop);
   const atRevision = await offset();
   assert(atRevision > 0);
   const update = join(ws.coordinates.path,"update.pending");

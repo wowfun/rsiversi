@@ -364,7 +364,13 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     await trigger.click();
     assert.equal(await trigger.getAttribute("aria-expanded"),"false");
     assert.equal(await find.count(),0);
-    await source.press("Control+f");
+    const viewport = left.locator(".preview-stage");
+    await trigger.press("Tab");
+    assert(await viewport.evaluate(el=>el.contains(document.activeElement)));
+    await page.keyboard.press("Tab");
+    assert(await left.evaluate(el=>!el.contains(document.activeElement)), "a scrollable source has only one Tab stop");
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Control+f");
     const disabled = left.locator(".source-find button:disabled");
     assert.equal(await disabled.count(),2);
     await find.fill("absent");
@@ -406,7 +412,11 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.equal(await left.locator("output").textContent(),locale === "en" ? "Invalid pattern" : "无效的正则表达式");
     assert.equal(await disabled.count(),2);
     await find.press("Escape");
-    assert.equal(await source.evaluate(el=>document.activeElement===el),true);
+    assert(await viewport.evaluate(el=>{
+      const style = getComputedStyle(el);
+      const width = parseFloat(style.outlineWidth);
+      return el === document.activeElement && width > 0 && parseFloat(style.outlineOffset) <= -width;
+    }), "Escape returns keyboard focus inside the visible source viewport");
 
     const original = await source.textContent();
     const slots = source.locator(".code-chunk");
@@ -482,7 +492,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert(layout.eager < 100);
     await reveal(8);
     assert.equal(await source.evaluate(pre=>pre.scrollHeight),layout.total);
-    await source.press("Control+f");
+    await viewport.press("Control+f");
     assert(await find.evaluate(input => {
       const type = value => {
         input.value = value;
@@ -568,13 +578,14 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     const modes = left.locator(".preview-bar button[aria-pressed]");
     assert.equal(await modes.count(),2);
     assert.equal(await modes.last().getAttribute("aria-pressed"),"true");
-    await source.press("Control+f");
+    await viewport.press("Control+f");
     await find.fill("Ready");
     await modes.last().click();
     assert.equal(await find.inputValue(),"Ready");
     await modes.first().click();
     await left.getByRole("heading",{name:"Ready"}).waitFor();
     assert.equal(await trigger.count(),0,"rendered Markdown has no stale source action");
+    assert.equal(await viewport.getAttribute("tabindex"),null,"rendered Markdown releases the source Tab stop");
     await left.evaluate(pane=>{
       pane.querySelector(".preview-bar button:last-child").click();
       pane.querySelector(".preview-bar button:first-child").click();
@@ -1135,7 +1146,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     assert(await sourceMatchVisible(outer.locator("pre"),1), "Find must leave room for a result in a short frame");
     await input.press("Escape");
     assert(await linked.isVisible());
-    await outer.locator("pre").press("Control+f");
+    await outer.locator(".preview-stage").press("Control+f");
     assert(await input.evaluate(el => el === document.activeElement));
     await input.press("Escape");
     await outer.locator(".preview-bar button").first().click();
@@ -1344,7 +1355,7 @@ async function checkDesktopPaneShortcuts(browser, origin, locale) {
     const files = page.locator("#rsi-file-navigator");
     await files.locator(".rsi-file-dir-summary").click();
     await files.getByRole("button",{name:"notes.txt",exact:true}).click();
-    const source = page.locator(".rsi-file-preview pre");
+    const source = page.locator(".rsi-file-preview .preview-stage");
     await source.press("Control+f");
     await page.locator("search.rsi-history-search").waitFor();
     assert.equal(await page.locator(".source-find").count(),0,"the saved command owns this shortcut");
@@ -1482,13 +1493,14 @@ async function checkPreviewRace(browser, origin, locale) {
     const focused = el => document.activeElement === el;
     assert(await toggle.evaluate(focused), "the opened file focuses its navigator toggle");
     await page.keyboard.press("Control+f");
+    const viewport = frame.locator(".preview-stage");
     const search = frame.locator(".source-find input");
     assert(await search.isVisible(), "Find starts at the active file toolbar");
     await search.fill("Draft");
     await page.keyboard.press("Control+f");
     assert.equal(await search.evaluate(field => field.selectionEnd - field.selectionStart), 5);
     await search.press("Escape");
-    assert(await frame.locator("pre").evaluate(focused));
+    assert(await viewport.evaluate(focused));
     const action = page.locator('[data-file-action-trigger="preview"]:visible');
     await action.tap();
     await page.locator('[data-menu-action="find-source"]').tap();
@@ -1584,7 +1596,7 @@ async function checkPreviewRace(browser, origin, locale) {
     await search.fill("Draft");
     assert(await sourceMatchVisible(frame.locator("pre"),1), "A change notice must leave room for the match");
     await frame.locator(".source-find button").last().tap();
-    assert(await frame.locator("pre").evaluate(focused));
+    assert(await viewport.evaluate(focused));
     await page.evaluate(()=>{
       const {dock} = window.__E2E__.app;
       dock.dockTab(dock.store.getSnapshot().floating[0].tab);
@@ -1647,43 +1659,42 @@ async function checkPreviewRace(browser, origin, locale) {
       document.querySelector('.rsi-file-viewer .rsi-inline-preview pre')?.textContent.endsWith(v),version);
     await refresh("before edit");
     await untilRevision("before edit");
-    const pre = frame.locator("pre");
-    const offset = await pre.evaluate(node=>{
+    const offset = await viewport.evaluate(node=>{
       node.focus();
-      node.parentElement.scrollTop = 1320;
-      return node.parentElement.scrollTop;
+      node.scrollTop = 1320;
+      return node.scrollTop;
     });
     assert(offset > 1000);
     await refresh("after edit");
     await untilRevision("after edit");
-    assert(await pre.evaluate(focused), "a refreshed source retains keyboard focus");
-    assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset);
+    assert(await viewport.evaluate(focused), "a refreshed source retains keyboard focus");
+    assert.equal(await viewport.evaluate(node=>node.scrollTop),offset);
     await refresh("after slow edit",true);
     await frame.waitFor({state:"hidden"});
     assert.equal(await frame.evaluate(el=>el.getClientRects().length),0,"a reset reader occupies no layout box");
     await page.evaluate(()=>window.__E2E__.finishRead());
     await untilRevision("after slow edit");
-    assert(await pre.evaluate(focused), "return keyboard focus after loading");
+    assert(await viewport.evaluate(focused), "return keyboard focus after loading");
     await refresh("late edit",true);
     await frame.waitFor({state:"hidden"});
     await close.focus();
     await page.evaluate(()=>window.__E2E__.finishRead());
     await untilRevision("late edit");
-    assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset);
+    assert.equal(await viewport.evaluate(node=>node.scrollTop),offset);
     assert(await close.evaluate(focused), "a late revision does not steal focus");
     await files.click();
     await refresh("first");
     await fileTab.click();
     await untilRevision("first");
-    assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset,"position before a hidden invalidation");
+    assert.equal(await viewport.evaluate(node=>node.scrollTop),offset,"position before a hidden invalidation");
     await refresh("switched during read",true);
     await frame.waitFor({state:"hidden"});
     await files.click();
     await page.evaluate(()=>window.__E2E__.finishRead());
     await fileTab.click();
     await untilRevision("switched during read");
-    assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset,"position after a background read");
-    assert(!(await pre.evaluate(focused)), "returning to a tab never revives stale focus");
+    assert.equal(await viewport.evaluate(node=>node.scrollTop),offset,"position after a background read");
+    assert(!(await viewport.evaluate(focused)), "returning to a tab never revives stale focus");
     await action.tap();
     await refresh("while menu open");
     await untilRevision("while menu open");
@@ -1783,7 +1794,7 @@ async function checkPreviewRace(browser, origin, locale) {
     assert.deepEqual(fills, [28,28], "selected tabs and pressed tools keep their visual height inside touch targets");
     for (let step=0;step<6;step++) await splitHandle.press("ArrowRight");
     assert.deepEqual(await tabs(),[true,true],"the two titles fit after restoring the split width");
-    await secondary.locator("pre").press("Control+f");
+    await secondary.locator(".preview-stage").press("Control+f");
     await secondary.locator(".source-find input").fill("answer");
     assert.equal(await primary.locator(".source-find").count(),0);
     await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","code_font_size",16));
@@ -1791,7 +1802,7 @@ async function checkPreviewRace(browser, origin, locale) {
       assert.equal(await pane.locator("pre").evaluate(el => getComputedStyle(el).fontSize),"16px");
     }
     assert(await secondary.locator(".source-find input").evaluate(focused));
-    await primary.locator("pre").press("Control+f");
+    await primary.locator(".preview-stage").press("Control+f");
     assert(await primary.locator(".source-find input").evaluate(focused));
     assert.equal(await secondary.locator(".source-find input").inputValue(),"answer");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"split-find-"+locale+".png")});
@@ -1881,7 +1892,7 @@ async function checkLinkedPreview(browser, origin, locale) {
     const source = reader.locator(".code-pre");
     assert.equal(await source.evaluate(el => getComputedStyle(el).fontSize),"14px");
     assert.equal(await reader.locator(".rsi-copy-source").count(),0,"opaque source has no clipboard bridge");
-    await source.press("Control+f");
+    await reader.locator(".preview-stage").press("Control+f");
     const search = reader.locator(".source-find input");
     await search.fill("Replacement");
     const before = await page.evaluate(() => window.__E2E__.replacementReads);
