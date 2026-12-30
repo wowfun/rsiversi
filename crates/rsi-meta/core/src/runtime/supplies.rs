@@ -137,9 +137,7 @@ impl Supplied {
                     });
                 };
                 let (reservation, undo) = admit(active)?;
-                active
-                    .local_services
-                    .insert(binding.slot, Arc::clone(binding));
+                active.local_services.push(Arc::clone(binding));
                 entry.insert(SupplyEntry {
                     binding: Arc::clone(binding),
                     visibility,

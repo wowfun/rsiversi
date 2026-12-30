@@ -738,6 +738,23 @@ async fn injected_slices_keep_their_nominal_identity_and_declaration_order() {
     let second = context
         .provide_local::<Slice<2>>(Arc::clone(&value2))
         .unwrap();
+    let supply_tokens = || {
+        let inspection = runtime
+            .inspect(rsi_meta::InspectionRequest::default())
+            .unwrap();
+        inspection.fibers[0]
+            .supplies
+            .items
+            .iter()
+            .map(|row| row.supply_token)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(supply_tokens(), [first.id().token(), second.id().token()]);
+    assert!(first.dispose().await.is_clean());
+    let first = context
+        .provide_local::<Slice<1>>(Arc::clone(&value1))
+        .unwrap();
+    assert_eq!(supply_tokens(), [second.id().token(), first.id().token()]);
     let consumer = runtime
         .root()
         .apply(resolved(Arc::clone(&read)), Value::Null)

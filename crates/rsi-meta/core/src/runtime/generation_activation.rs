@@ -48,7 +48,7 @@ impl Runtime {
             transactions: BTreeMap::new(),
             effect_owner: Arc::new(GenerationEffects::new(self, fiber)),
             services: BTreeMap::new(),
-            local_services: BTreeMap::new(),
+            local_services: LocalSupplies::new(),
             local_listeners: BTreeMap::new(),
             children: Vec::new(),
             retired_owned_report: CleanupReport::default(),
@@ -225,7 +225,7 @@ impl Runtime {
         let wake = Self::request_appearances_locked(
             &mut state,
             active.services.keys(),
-            active.local_services.keys(),
+            active.local_services.iter().map(|service| &service.slot),
             Some(fiber.id),
         );
         data.state = FiberState::Active;
@@ -250,11 +250,15 @@ impl Runtime {
                 return Err(owner.stale());
             }
         }
-        for (slot, service) in &active.local_services {
-            if !state.local_providers.get(slot).is_some_and(|entry| {
-                entry.visibility == SupplyVisibility::Loading
-                    && Arc::ptr_eq(&entry.binding, service)
-            }) {
+        for service in &active.local_services {
+            if !state
+                .local_providers
+                .get(&service.slot)
+                .is_some_and(|entry| {
+                    entry.visibility == SupplyVisibility::Loading
+                        && Arc::ptr_eq(&entry.binding, service)
+                })
+            {
                 return Err(owner.stale());
             }
         }
@@ -265,10 +269,10 @@ impl Runtime {
                 .expect("checked under registry lock")
                 .visibility = SupplyVisibility::Active;
         }
-        for slot in active.local_services.keys() {
+        for service in &active.local_services {
             state
                 .local_providers
-                .get_mut(slot)
+                .get_mut(&service.slot)
                 .expect("checked under registry lock")
                 .visibility = SupplyVisibility::Active;
         }

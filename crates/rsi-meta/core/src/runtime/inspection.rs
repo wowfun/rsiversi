@@ -174,7 +174,7 @@ pub struct InspectedFiber {
     pub order: Option<Vec<u64>>,
     /// Prepared dependency collection, Portable then Local.
     pub dependencies: InspectedCollection<InspectedDependency>,
-    /// Owned supply collection, Portable then Local.
+    /// Owned supplies, Portable first and then Local in registration order.
     pub supplies: InspectedCollection<InspectedSupply>,
     /// Effect transactions in identity order.
     pub effects: InspectedCollection<InspectedEffect>,
@@ -467,17 +467,14 @@ fn supplies(
             supply_token: supply.supply.token(),
             generation_published: active.published,
         });
-    let local = active
-        .local_services
-        .iter()
-        .map(|(slot, supply)| InspectedSupply {
-            service: InspectedService::Local {
-                key: supply.key.into(),
-                isolation: slot.isolation,
-            },
-            supply_token: supply.supply.token(),
-            generation_published: active.published,
-        });
+    let local = active.local_services.iter().map(|supply| InspectedSupply {
+        service: InspectedService::Local {
+            key: supply.key.into(),
+            isolation: supply.slot.isolation,
+        },
+        supply_token: supply.supply.token(),
+        generation_published: active.published,
+    });
     InspectedCollection {
         total: active.services.len() + active.local_services.len(),
         items: portable.chain(local).take(maximum).collect(),

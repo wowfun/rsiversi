@@ -31,9 +31,12 @@ alone owns the type-erased service holder. Supplying or looking up the
 service preserves the original object's `Arc` identity, including for
 unsized services.
 
-A Local binding keeps the exact slot selected at registration. The
-registration, setup undo, generation retirement and final publication check
-use that same slot. The supply identity names its owner and generation.
+A Local binding keeps the exact slot selected at registration. Only the
+Runtime registry indexes Local supplies by slot. The owning generation keeps
+the bindings in registration order for publication, inspection and retirement.
+Withdrawing a binding removes only that insertion. Re-registering its marker
+appends the new binding. Setup undo uses that same identity, which names its
+owner and generation.
 A generation and its activation plan share one immutable selection of Local
 providers, indexed by marker type. Inspection and missing-provider reports
 follow declaration order. A captured selection keeps the original objects
@@ -85,7 +88,7 @@ effects and calls retain their original bindings and cannot withdraw a
 replacement. An Active registration uses one committed cleanup entry. A
 Loading registration joins the activation's setup record.
 
-At retirement the driver takes the generation’s supply maps. Inspection
+At retirement the driver takes the generation’s supplies. Inspection
 reports only the remaining staged and published supplies. The driver withdraws the
 claimed bindings together, fences dependents and drains Portable calls
 before running effects. Each service releases its endpoint at its

@@ -191,7 +191,7 @@ impl Runtime {
     fn withdraw_generation_services(
         &self,
         services: &BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
-        locals: &BTreeMap<LocalSlot, Arc<LocalBinding>>,
+        locals: &[Arc<LocalBinding>],
         except: Option<FiberId>,
     ) -> Vec<ReconciliationTicket> {
         if services.is_empty() && locals.is_empty() {
@@ -214,7 +214,7 @@ impl Runtime {
                     }
                 }
             }
-            for binding in locals.values() {
+            for binding in locals {
                 if let std::collections::hash_map::Entry::Occupied(entry) =
                     state.local_providers.entry(binding.slot)
                     && Arc::ptr_eq(&entry.get().binding, binding)

@@ -3,7 +3,7 @@
 use super::supplies::{Supplied, SupplyEffect};
 use super::*;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct LocalSlot {
     pub(super) contract: TypeId,
     pub(super) isolation: LocalIsolationId,
@@ -216,28 +216,28 @@ impl Runtime {
         let slot = binding.slot;
         let (tickets, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
+            let std::collections::hash_map::Entry::Occupied(entry) =
+                state.local_providers.entry(slot)
+            else {
+                return Ok(());
+            };
+            if !Arc::ptr_eq(&entry.get().binding, binding) {
+                return Ok(());
+            }
+            let visibility = entry.remove().visibility;
             if let Some(fiber) = state.fibers.get(&owner.fiber) {
                 let mut data = fiber.data.lock().expect("fiber state poisoned");
-                if data.generation == owner.generation
-                    && let Some(active) = data.active.as_mut()
-                    && active
+                if let Some(active) = data.active.as_mut()
+                    && let Some(index) = active
                         .local_services
-                        .get(&slot)
-                        .is_some_and(|current| Arc::ptr_eq(current, binding))
+                        .iter()
+                        .position(|service| Arc::ptr_eq(service, binding))
                 {
-                    active.local_services.remove(&slot);
+                    active.local_services.remove(index);
                 }
             }
-            let visibility = state
-                .local_providers
-                .get(&slot)
-                .filter(|current| Arc::ptr_eq(&current.binding, binding))
-                .map(|current| current.visibility);
-            if visibility.is_some() {
-                state.local_providers.remove(&slot);
-                state.advance_revision();
-            }
-            if visibility == Some(SupplyVisibility::Active) {
+            state.advance_revision();
+            if visibility == SupplyVisibility::Active {
                 Self::request_withdrawals_locked(
                     &mut state,
                     &[],

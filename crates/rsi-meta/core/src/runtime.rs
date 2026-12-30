@@ -222,6 +222,8 @@ impl RetainedConfig {
     }
 }
 
+type LocalSupplies = smallvec::SmallVec<[Arc<LocalBinding>; 1]>;
+
 struct GenerationData {
     attempt_id: u64,
     bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
@@ -232,7 +234,7 @@ struct GenerationData {
     transactions: BTreeMap<u64, Arc<EffectRecord>>,
     effect_owner: Arc<GenerationEffects>,
     services: BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
-    local_services: BTreeMap<LocalSlot, Arc<LocalBinding>>,
+    local_services: LocalSupplies,
     local_listeners: BTreeMap<EventListenerId, LocalListener>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
@@ -245,7 +247,7 @@ struct GenerationData {
 struct ClaimedCleanup {
     retirement: Option<CancellationToken>,
     services: BTreeMap<ServiceSlot, Arc<ProviderBinding>>,
-    local_services: BTreeMap<LocalSlot, Arc<LocalBinding>>,
+    local_services: LocalSupplies,
     has_listeners: bool,
     lease: Arc<AdmissionLease>,
     children: Vec<Arc<Fiber>>,
