@@ -181,7 +181,7 @@ async fn exercise(scenario: Scenario) {
                 "selection-step"
             })
             .unwrap(),
-            agent_preset_id: None,
+            agent_preset_id: direct_tools(),
         })
         .await
         .unwrap();

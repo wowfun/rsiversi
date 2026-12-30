@@ -37,7 +37,7 @@ async fn create(daemon: &DaemonFixture, fixture: &Fixture, id: &str) -> Arc<dyn 
                 .unwrap()
                 .id,
             session_id: SessionId::new(id).unwrap(),
-            agent_preset_id: None,
+            agent_preset_id: direct_tools(),
         })
         .await
         .unwrap()

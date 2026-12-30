@@ -1,6 +1,6 @@
 use super::*;
 use rsi_agent_session_protocol::{
-    CommandArguments, DomainRequestId, SessionCommandInvocation, ToolRejection, TurnOutcome,
+    CommandArguments, DomainRequestId, SessionCommandInvocation, TurnOutcome,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -92,16 +92,13 @@ async fn plan_tasks_start_a_new_session_then_steer_with_the_original_command_ide
 }
 
 async fn denied_call(Json(request): Json<serde_json::Value>) -> Response {
-    if let Some(reply) = request["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|message| message["role"] == "tool")
-    {
-        assert_eq!(reply["tool_call_id"], "plan-bash");
-        assert!(reply["content"].to_string().contains("Plan mode"));
-        return review_response(None);
-    }
+    assert!(
+        request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["function"]["name"] != "bash")
+    );
     let call = serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"plan-bash","type":"function","function":{"name":"bash","arguments":"{\"command\":\"printf forbidden > should-not-exist\"}"}}]},"finish_reason":null}]});
     let finish = serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1}});
     Response::builder()
@@ -133,32 +130,18 @@ async fn standard_plan_policy_denies_bash_before_intent_start_or_filesystem_effe
     run_message_to_terminal(&handle, "attempt-denied-bash").await;
     let history = handle.history_before(None, 64).await.unwrap();
     assert!(!history.has_more);
-    let rejected = history
-        .facts
-        .iter()
-        .filter(|fact| matches!(fact.body(), SessionFactBody::ToolRejected { .. }))
-        .collect::<Vec<_>>();
-    assert_eq!(rejected.len(), 1);
-    assert!(
-        matches!(rejected[0].body(), SessionFactBody::ToolRejected { name, rejection: ToolRejection::PolicyDenied { contribution_id, .. }, .. } if name == "bash" && contribution_id.as_str() == "rsi.plan-policy.tools")
-    );
     assert!(!history.facts.iter().any(|fact| matches!(
         fact.body(),
         SessionFactBody::ToolIntent { .. }
             | SessionFactBody::ToolStarted { .. }
+            | SessionFactBody::ToolRejected { .. }
             | SessionFactBody::ToolResult { .. }
     )));
-    assert!(
-        matches!(
-            history.facts.last().unwrap().body(),
-            SessionFactBody::TurnTerminal {
-                outcome: TurnOutcome::Completed,
-                ..
-            }
-        ),
-        "unexpected terminal: {:?}",
-        history.facts.last().unwrap().body()
-    );
+    assert!(matches!(history.facts.last().unwrap().body(),
+        SessionFactBody::TurnTerminal {
+            outcome: TurnOutcome::Failed {code, message}, ..
+        } if code == "tool.not_admitted" && message.contains("bash")
+    ));
     assert!(!fixture.workspace.join("should-not-exist").exists());
     assert!(running.shutdown().await.is_clean());
     provider.abort();

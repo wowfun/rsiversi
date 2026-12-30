@@ -314,7 +314,11 @@ async fn evidence_matches_actual_request_reuses_original_sections_and_survives_r
         .unwrap()
         .tool_summary_text()
         .unwrap();
-    assert!(expected_summary.contains("directory_list"));
+    assert!(expected_summary.contains("run_code"));
+    assert!(
+        !expected_summary.contains("directory_list"),
+        "only top-level tools are in the summary"
+    );
     assert!(expected_summary.contains(&format!(
         "Compared with request {original_seq}: same tool definitions and choice."
     )));

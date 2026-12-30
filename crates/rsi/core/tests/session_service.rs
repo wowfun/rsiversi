@@ -328,6 +328,10 @@ async fn wire_at(
     Ok(serde_json::from_slice(reply.json.as_bytes()).unwrap())
 }
 
+fn direct_tools() -> Option<rsi_agent_session_protocol::AgentPresetId> {
+    Some(rsi_agent_session_protocol::AgentPresetId::new("standard").unwrap())
+}
+
 async fn create_standard_session(
     running: &RunningRsi,
     fixture: &Fixture,
@@ -354,7 +358,7 @@ async fn create_in_workspace(
             fork: None,
             workspace_id,
             session_id,
-            agent_preset_id: None,
+            agent_preset_id: direct_tools(),
         })
         .await
         .unwrap()
@@ -1146,9 +1150,8 @@ mod workspace_review;
 mod directory_picker;
 
 #[tokio::test]
-async fn builtin_ptc_needs_a_configured_runtime_but_standard_does_not() {
-    let (endpoint, provider) = provider().await;
-    let fixture = fixture(&endpoint);
+async fn default_agent_mode_opens_without_a_configured_runtime() {
+    let fixture = fixture("http://127.0.0.1:1");
     let running = fixture.boot().await;
     let workspace = running
         .workspace_registry()
@@ -1156,22 +1159,30 @@ async fn builtin_ptc_needs_a_configured_runtime_but_standard_does_not() {
         .get_or_create(&fixture.workspace)
         .await
         .unwrap();
-    let service = running.session_service().unwrap();
-    assert!(matches!(
-        service
-            .create(CreateSession {
-                fork: None,
-                workspace_id: workspace.id,
-                session_id: SessionId::new("ptc-unavailable").unwrap(),
-                agent_preset_id: Some(
-                    rsi_agent_session_protocol::AgentPresetId::new("ptc").unwrap()
-                )
-            })
-            .await,
-        Err(rsi_session_protocol::SessionError::Invalid(_))
-    ));
+    let session = running
+        .session_service()
+        .unwrap()
+        .create(CreateSession {
+            fork: None,
+            workspace_id: workspace.id,
+            session_id: SessionId::new("zero-configuration").unwrap(),
+            agent_preset_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        session.header().await.unwrap().agent_preset_id().as_str(),
+        "ptc"
+    );
+    assert!(
+        session
+            .history_before(None, 1)
+            .await
+            .unwrap()
+            .facts
+            .is_empty()
+    );
     assert!(running.shutdown().await.is_clean());
-    provider.abort();
 }
 
 async fn session_wire(

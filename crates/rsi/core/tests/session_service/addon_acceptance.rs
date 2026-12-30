@@ -272,12 +272,11 @@ async fn prepare_durable_state(
     );
     assert_eq!(evidence.tool_calls.load(Ordering::SeqCst), 0);
     let history = old.history_before(None, 64).await.unwrap();
-    assert!(
-        history
-            .facts
-            .iter()
-            .any(|fact| matches!(fact.body(), SessionFactBody::ToolRejected { .. }))
-    );
+    assert!(matches!(history.facts.last().unwrap().body(),
+        SessionFactBody::TurnTerminal {
+            outcome: rsi_agent_session_protocol::TurnOutcome::Failed {code,message}, ..
+        } if code == "tool.not_admitted" && message.contains("fixture_echo")
+    ));
     assert!(!history.facts.iter().any(|fact| matches!(
         fact.body(),
         SessionFactBody::ToolIntent { .. } | SessionFactBody::ToolStarted { .. }
