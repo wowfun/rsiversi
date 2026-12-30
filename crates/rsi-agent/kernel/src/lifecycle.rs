@@ -490,11 +490,8 @@ impl AgentKernel {
             let state = lock_state(&self.inner);
             state.sessions.get(session_id).and_then(|session| {
                 session
-                    .pending
-                    .iter()
-                    .rev()
-                    .find(|fact| is_terminal_fact(fact))
-                    .map(|terminal| DurabilityWait::new(session, terminal.seq()))
+                    .pending_terminal_seq()
+                    .map(|seq| DurabilityWait::new(session, seq))
             })
         };
         if let Some(wait) = wait {
@@ -565,82 +562,60 @@ impl AgentKernel {
         session_id: &SessionId,
         result: std::result::Result<rsi_agent_store_protocol::AppendCommit, StoreError>,
     ) -> Option<PreparedFlushBatch> {
-        let mut next_batch = None;
-        let mut pruned_turns = Vec::new();
-        let mut evict_session = false;
-        let mut released_process_capacity = false;
-        let mut latched_permanent_failure = false;
-        {
+        let (terminal, next_batch) = {
             let mut state = lock_state(&self.inner);
             let session = state.sessions.get_mut(session_id)?;
             session.flush_inflight = false;
             match result {
                 Ok(commit) => {
-                    pruned_turns =
+                    let terminal =
                         apply_committed_flush(session, commit, &self.inner.process_pending_bytes);
-                    next_batch = Self::prepare_flush_batch(session_id, session);
-                    released_process_capacity = true;
-                    evict_session = session.admission_reservations == 0
+                    let next = Self::prepare_flush_batch(session_id, session);
+                    if session.admission_reservations == 0
                         && session.turns.is_empty()
-                        && session.pending.is_empty();
-                }
-                Err(StoreError::ValidationBusy | StoreError::ReadCapacity) => {
-                    // Shared admission and read-lock contention do not establish a
-                    // permanent fault in this Session. Caller durability waits remain bounded.
-                    session.retry_not_before = Some(Instant::now() + MINIMUM_RETRY_BACKOFF);
-                }
-                Err(StoreError::Io(_)) => {
-                    session.retry_failures = session.retry_failures.saturating_add(1);
-                    if session.retry_failures >= MAXIMUM_CONSECUTIVE_FLUSH_FAILURES {
-                        session.permanent_flush_error = Some(format!(
-                            "Store append failed {MAXIMUM_CONSECUTIVE_FLUSH_FAILURES} consecutive times"
-                        ));
-                        latched_permanent_failure = true;
-                        let _previous = session.flush_status.send_replace(FlushStatus {
-                            durable_seq: session.durable_seq,
-                            permanent_error: session.permanent_flush_error.clone(),
-                        });
-                    } else {
-                        let shift = session.retry_failures.saturating_sub(1).min(6);
-                        let multiplier = 1_u32 << shift;
-                        let backoff = MINIMUM_RETRY_BACKOFF
-                            .checked_mul(multiplier)
-                            .unwrap_or(MAXIMUM_RETRY_BACKOFF)
-                            .min(MAXIMUM_RETRY_BACKOFF);
-                        session.retry_not_before = Some(Instant::now() + backoff);
+                        && session.pending.is_empty()
+                    {
+                        state.sessions.remove(session_id);
+                    } else if terminal && let Some(turn_id) = session.oldest_claimable().cloned() {
+                        enqueue(&mut state, session_id.clone(), turn_id);
                     }
+                    (terminal, next)
                 }
                 Err(error) => {
-                    session.permanent_flush_error = Some(error.to_string());
-                    latched_permanent_failure = true;
-                    let _previous = session.flush_status.send_replace(FlushStatus {
+                    let message = match error {
+                        StoreError::ValidationBusy | StoreError::ReadCapacity => {
+                            session.retry_not_before = Some(Instant::now() + MINIMUM_RETRY_BACKOFF);
+                            return None;
+                        }
+                        StoreError::Io(_) => {
+                            let prior = session.retry_failures;
+                            session.retry_failures += 1;
+                            if session.retry_failures < MAXIMUM_CONSECUTIVE_FLUSH_FAILURES {
+                                let delay = (MINIMUM_RETRY_BACKOFF * (1_u32 << prior))
+                                    .min(MAXIMUM_RETRY_BACKOFF);
+                                session.retry_not_before = Some(Instant::now() + delay);
+                                return None;
+                            }
+                            format!(
+                                "Store append failed {MAXIMUM_CONSECUTIVE_FLUSH_FAILURES} consecutive times"
+                            )
+                        }
+                        error => error.to_string(),
+                    };
+                    session.permanent_flush_error = Some(message.clone());
+                    session.flush_status.send_replace(FlushStatus {
                         durable_seq: session.durable_seq,
-                        permanent_error: session.permanent_flush_error.clone(),
+                        permanent_error: Some(message),
                     });
+                    (false, None)
                 }
             }
-            if !pruned_turns.is_empty() {
-                if let Some(turn_id) = session.oldest_claimable().cloned() {
-                    enqueue(&mut state, session_id.clone(), turn_id);
-                }
-                for turn_id in &pruned_turns {
-                    state.queued.remove(&(session_id.clone(), turn_id.clone()));
-                }
-                state.claim_queue.retain(|(queued_session, queued_turn)| {
-                    queued_session != session_id || !pruned_turns.contains(queued_turn)
-                });
-            }
-            if evict_session {
-                state.sessions.remove(session_id);
-            }
-        }
-        if !pruned_turns.is_empty() {
+        };
+        if terminal {
             self.inner.settlement_requested.notify_one();
             self.request_ready_scan();
         }
-        if released_process_capacity || latched_permanent_failure {
-            self.inner.process_pending_changed.notify_waiters();
-        }
+        self.inner.process_pending_changed.notify_waiters();
         next_batch
     }
 
@@ -1248,12 +1223,12 @@ impl AgentKernel {
             if let Some(error) = &session.permanent_flush_error {
                 return Err(TurnError::Flush(error.clone()));
             }
-            let live_turns = session
-                .turns
-                .values()
-                .filter(|turn| turn.terminal.is_none())
-                .count();
-            if live_turns >= MAXIMUM_LIVE_TURNS {
+            let resident = session.turns.len();
+            if rsi_counters::observe!(
+                Budgets,
+                resident > MAXIMUM_LIVE_TURNS
+                    || resident == MAXIMUM_LIVE_TURNS && session.pending_terminal_seq().is_none()
+            ) {
                 return Err(TurnError::Capacity);
             }
             if session.turns.contains_key(&turn_id) {

@@ -193,7 +193,7 @@ fn live_job_source(
     turn: &TurnControl,
 ) -> Option<(u64, Arc<dyn TurnJobStatusSource>)> {
     let owner = turn.claim.as_ref()?;
-    if turn.terminal.is_some()
+    if turn.terminal_seq.is_some()
         || owner.mutations.is_retiring()
         || state.executors.get(owner.identity.executor_id()) != Some(&owner.registration)
     {

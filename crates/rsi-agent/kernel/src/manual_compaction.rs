@@ -52,7 +52,7 @@ pub(super) async fn reserve(
             || state
                 .sessions
                 .get(id)
-                .is_some_and(|s| s.turns.values().any(|t| t.terminal.is_none()))
+                .is_some_and(SessionRuntime::has_open_turn)
         {
             return Ok(ManualCompactionAdmission::Busy);
         }

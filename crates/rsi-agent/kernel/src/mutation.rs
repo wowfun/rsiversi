@@ -214,7 +214,7 @@ impl ClaimMutationState {
 
 fn reopen_drained_gate(turn: &mut TurnControl, gate: &Arc<ClaimMutationGate>) {
     if !gate.is_retiring()
-        && turn.terminal.is_none()
+        && turn.terminal_seq.is_none()
         && !turn.cancellation.is_cancelled()
         && let Some(owner) = &mut turn.claim
         && Arc::ptr_eq(&owner.mutations, gate)
@@ -323,7 +323,7 @@ impl Drop for AgentMutationLease {
                     // Retirement already closed the gate. The final retained
                     // owner releases this exact claim without cancelling twice.
                     turn.claim = None;
-                    if turn.terminal.is_none() {
+                    if turn.terminal_seq.is_none() {
                         enqueue(&mut state, self.session_id.clone(), self.turn_id.clone());
                     }
                 }
@@ -539,10 +539,11 @@ impl AgentKernel {
                     already_terminal: true,
                 });
             };
-            if turn.terminal.is_some() || turn.cancel_requested {
+            let already_terminal = turn.terminal_seq.is_some();
+            if already_terminal || turn.cancel_requested {
                 return Ok(CancelResult {
                     accepted: false,
-                    already_terminal: turn.terminal.is_some(),
+                    already_terminal,
                 });
             }
             next_fact(

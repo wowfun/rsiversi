@@ -483,7 +483,7 @@ async fn next_turn_is_not_claimable_until_the_previous_terminal_is_durable() {
         .publish(
             &first_claim,
             vec![SessionFactBody::TurnTerminal {
-                turn_id: first.turn_id,
+                turn_id: first.turn_id.clone(),
                 outcome: TurnOutcome::Completed,
                 result: None,
             }],
@@ -497,6 +497,13 @@ async fn next_turn_is_not_claimable_until_the_previous_terminal_is_durable() {
     });
     tokio::task::yield_now().await;
     assert!(!waiting.is_finished());
+    assert_eq!(
+        kernel
+            .outcome(&first.session_id, &first.turn_id)
+            .await
+            .unwrap(),
+        None
+    );
     kernel
         .flush(&first_claim, terminal.last().unwrap().seq())
         .await
@@ -508,6 +515,13 @@ async fn next_turn_is_not_claimable_until_the_previous_terminal_is_durable() {
         .unwrap()
         .unwrap();
     assert_eq!(next.turn_id(), &second.turn_id);
+    assert_eq!(
+        kernel
+            .outcome(&first.session_id, &first.turn_id)
+            .await
+            .unwrap(),
+        Some(TurnOutcome::Completed)
+    );
     kernel.shutdown(worker).await.unwrap();
 }
 

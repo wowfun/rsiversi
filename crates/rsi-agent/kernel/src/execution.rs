@@ -1386,7 +1386,7 @@ fn try_publish_once(
         )
     };
     let StagedExecutionFacts {
-        turn: mut staged,
+        turn: staged,
         facts,
         bytes: added_bytes,
     } = stage_execution_facts(kernel, claim, original, base_seq, bodies)?;
@@ -1436,9 +1436,6 @@ fn try_publish_once(
         .published(claim, facts.into_iter().map(Arc::new).collect())
         .expect("this Kernel owns the validated issuance");
     let facts = receipt.facts();
-    if staged.terminal.is_some() {
-        staged.terminal_seq = facts.last().map(|fact| fact.seq());
-    }
     install_staged_turn(
         session
             .turns

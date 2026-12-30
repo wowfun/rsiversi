@@ -65,7 +65,7 @@ impl AgentKernel {
                     let Some(turn) = session.turns.get(turn_id) else {
                         continue;
                     };
-                    if turn.terminal.is_some() || turn.cancel_requested {
+                    if turn.terminal_seq.is_some() || turn.cancel_requested {
                         continue;
                     }
                     facts.push(Arc::new(

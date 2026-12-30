@@ -1081,7 +1081,7 @@ impl TurnService for AgentKernel {
                     session: session_id.to_string(),
                     turn: turn_id.to_string(),
                 })?;
-            if turn.terminal.is_some() {
+            if turn.terminal_seq.is_some() {
                 return Ok(CancelResult {
                     accepted: false,
                     already_terminal: true,
@@ -1201,11 +1201,8 @@ impl TurnService for AgentKernel {
                 .get(session_id)
                 .filter(|session| session.permanent_flush_error.is_none())
             {
-                if let Some(turn) = session.turns.get(turn_id) {
-                    return Ok(turn
-                        .terminal_seq
-                        .filter(|terminal_seq| *terminal_seq <= session.durable_seq)
-                        .and_then(|_| turn.terminal.clone()));
+                if session.turns.contains_key(turn_id) {
+                    return Ok(None);
                 }
                 if session.durable_seq == 0 {
                     return Err(turn_not_found(session_id, turn_id));

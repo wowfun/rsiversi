@@ -151,9 +151,11 @@ impl AgentKernel {
                 .map(Arc::new)
                 .collect::<Vec<_>>();
         let terminal = facts.last().expect("ending contains its terminal").clone();
-        let outcome = match terminal.body() {
-            SessionFactBody::TurnTerminal { outcome, .. } => outcome.clone(),
-            _ => unreachable!("terminal canonicalization preserves its body kind"),
+        let SessionFactBody::TurnTerminal {
+            outcome, result, ..
+        } = terminal.body()
+        else {
+            unreachable!("terminal canonicalization preserves its body kind");
         };
 
         let mailbox = self
@@ -169,7 +171,7 @@ impl AgentKernel {
         }
         let expected_control_seq = mailbox.durable_control_seq;
 
-        let activation_outcome = activation_outcome(&outcome, terminal_result(&terminal));
+        let activation_outcome = activation_outcome(outcome, result.clone());
         let settled_controls = activation_terminal_controls(
             expected_control_seq,
             terminal.timestamp_ms(),
@@ -192,8 +194,8 @@ impl AgentKernel {
                 (claim.header(), reply),
                 &activation_id,
                 mailbox.inbox_paused,
-                &outcome,
-                terminal_result(&terminal),
+                outcome,
+                result.as_ref(),
                 terminal.timestamp_ms(),
             )
             .await?,
@@ -284,7 +286,7 @@ impl AgentKernel {
         activation_id: &rsi_agent_session_protocol::ActivationId,
         child_paused: bool,
         outcome: &TurnOutcome,
-        result: Option<rsi_agent_session_protocol::AgentResultRef>,
+        result: Option<&rsi_agent_session_protocol::AgentResultRef>,
         timestamp_ms: u64,
     ) -> TurnResult<Option<AtomicSessionAppend>> {
         let (header, reply) = child;
@@ -329,7 +331,7 @@ impl AgentKernel {
             source: AgentMessageSource::Completion {
                 child_session_id: child_session_id.clone(),
                 activation_id: activation_id.clone(),
-                outcome: activation_outcome(outcome, result),
+                outcome: activation_outcome(outcome, result.cloned()),
             },
             content: vec![AgentMessageContent::Text {
                 text: completion_text,
@@ -421,10 +423,7 @@ impl AgentKernel {
                 durable_seq: terminal_seq,
                 permanent_error: session.permanent_flush_error.clone(),
             });
-            session.turns.remove(claim.turn_id());
-            session
-                .turn_order
-                .retain(|turn_id| turn_id != claim.turn_id());
+            session.remove_turn(claim.turn_id());
             publish_live_watermarks(session);
             (
                 session.oldest_claimable().cloned(),
@@ -435,9 +434,6 @@ impl AgentKernel {
                     && !session.flush_inflight,
             )
         };
-        state
-            .queued
-            .remove(&(claim.session_id().clone(), claim.turn_id().clone()));
         if let Some(turn_id) = next {
             enqueue(&mut state, claim.session_id().clone(), turn_id);
         }
@@ -496,9 +492,11 @@ impl AgentKernel {
                 let terminal = boundary.terminal().ok_or_else(|| {
                     TurnError::Invariant("waiting activation Turn is not terminal".into())
                 })?;
-                let outcome = match terminal.body() {
-                    SessionFactBody::TurnTerminal { outcome, .. } => outcome.clone(),
-                    _ => unreachable!("Store boundary validates terminal Fact kind"),
+                let SessionFactBody::TurnTerminal {
+                    outcome, result, ..
+                } = terminal.body()
+                else {
+                    unreachable!("Store boundary validates terminal Fact kind");
                 };
                 let header = read_validated_header_bounded(&self.inner, &session_id)
                     .await
@@ -506,7 +504,7 @@ impl AgentKernel {
                 let parent_session_id = header.completion_parent().cloned();
                 let reply = if parent_session_id.is_some()
                     && matches!(outcome, TurnOutcome::Completed)
-                    && terminal_result(terminal).is_none()
+                    && result.is_none()
                 {
                     completion_reply::read(&self.inner, &session_id, &turn_id, terminal.seq()).await
                 } else {
@@ -543,7 +541,7 @@ impl AgentKernel {
                     timestamp_ms,
                     AgentControlRecordBody::ActivationSettled {
                         activation_id: active.activation_id.clone(),
-                        outcome: activation_outcome(&outcome, terminal_result(terminal)),
+                        outcome: activation_outcome(outcome, result.clone()),
                     },
                     &mailbox.pending_promotable_message_ids,
                 )?;
@@ -560,8 +558,8 @@ impl AgentKernel {
                         (&header, reply),
                         &active.activation_id,
                         mailbox.inbox_paused,
-                        &outcome,
-                        terminal_result(terminal),
+                        outcome,
+                        result.as_ref(),
                         timestamp_ms,
                     )
                     .await?,
@@ -717,12 +715,5 @@ impl AgentKernel {
         } else {
             health.global_error = Some(diagnostic);
         }
-    }
-}
-
-fn terminal_result(terminal: &SessionFact) -> Option<rsi_agent_session_protocol::AgentResultRef> {
-    match terminal.body() {
-        SessionFactBody::TurnTerminal { result, .. } => result.clone(),
-        _ => None,
     }
 }

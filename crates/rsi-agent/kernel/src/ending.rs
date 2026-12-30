@@ -10,19 +10,19 @@ pub(super) fn ending_facts(
     proposed: &TurnOutcome,
 ) -> TurnResult<Vec<SessionFact>> {
     let outcome = super::structured::completion_outcome(&original, proposed);
+    let result = super::structured::result_reference(claim, &original, &outcome);
     let terminal = canonicalize_terminal(
         SessionFactBody::TurnTerminal {
             turn_id: claim.turn_id().clone(),
-            outcome: outcome.clone(),
-
-            result: super::structured::result_reference(claim, &original, &outcome),
+            outcome,
+            result,
         },
         original.cancel_requested,
     );
     let SessionFactBody::TurnTerminal { outcome, .. } = &terminal else {
         unreachable!("terminal body")
     };
-    let mut bodies = Vec::with_capacity(3);
+    let mut bodies = Vec::with_capacity(1 + usize::from(original.current_step.is_some()));
     if let Some(step_id) = &original.current_step {
         bodies.push(SessionFactBody::StepEnded {
             turn_id: claim.turn_id().clone(),

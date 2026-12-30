@@ -191,7 +191,7 @@ impl AgentKernel {
         let mut staged = {
             let state = lock_state(&self.inner);
             let turn = state.validate_claim(claim)?;
-            if turn.terminal.is_some() || turn.conclusion.is_some() {
+            if turn.terminal_seq.is_some() || turn.conclusion.is_some() {
                 return Err(TurnError::Invalid(
                     "domain work follows the Turn ending boundary".into(),
                 ));

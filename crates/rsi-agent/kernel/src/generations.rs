@@ -511,7 +511,8 @@ pub(super) async fn prepare_adoption(
 }
 
 fn settled(turn: &TurnControl) -> TurnResult<()> {
-    if turn.terminal.is_some() || turn.conclusion.is_some() || turn.cancellation.is_cancelled() {
+    if turn.terminal_seq.is_some() || turn.conclusion.is_some() || turn.cancellation.is_cancelled()
+    {
         return Err(TurnError::Cancelled);
     }
     turn_state::ensure_no_active_effect(turn)?;

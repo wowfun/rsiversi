@@ -746,7 +746,6 @@ struct TurnControl {
     accepted_seq: u64,
     activation_id: Option<rsi_agent_session_protocol::ActivationId>,
     current_step: Option<rsi_agent_session_protocol::StepId>,
-    terminal: Option<TurnOutcome>,
     terminal_seq: Option<u64>,
     cancel_requested: bool,
     cancellation: CancellationToken,
@@ -892,7 +891,6 @@ impl TurnControl {
             accepted_seq,
             activation_id: None,
             current_step: None,
-            terminal: None,
             terminal_seq: None,
             cancel_requested: false,
             cancellation: CancellationToken::new(),
@@ -908,7 +906,7 @@ impl SessionRuntime {
     fn message_turn(&self) -> Option<(&TurnId, &TurnControl)> {
         self.turns
             .iter()
-            .find(|(_, turn)| turn.activation_id.is_some() && turn.terminal.is_none())
+            .find(|(_, turn)| turn.activation_id.is_some() && turn.terminal_seq.is_none())
     }
 
     fn steer_target(&self) -> Option<&TurnId> {
@@ -917,7 +915,7 @@ impl SessionRuntime {
     }
 
     fn has_open_turn(&self) -> bool {
-        self.turns.values().any(|turn| turn.terminal.is_none())
+        self.turns.values().any(|turn| turn.terminal_seq.is_none())
     }
 
     fn fresh(prepared: PreparedFreshSession, controls: Vec<AgentControlRecord>) -> Self {
@@ -981,28 +979,28 @@ impl SessionRuntime {
     }
 
     fn oldest_claimable(&self) -> Option<&TurnId> {
-        for turn_id in &self.turn_order {
-            let turn = self.turns.get(turn_id)?;
-            if turn.terminal.is_none() {
-                return Some(turn_id);
-            }
-            if turn
-                .terminal_seq
-                .is_some_and(|terminal_seq| terminal_seq > self.durable_seq)
-            {
-                return None;
-            }
-        }
-        None
+        let head = self.turn_order.first()?;
+        self.turns.get(head)?.terminal_seq.is_none().then_some(head)
+    }
+
+    fn pending_terminal_seq(&self) -> Option<u64> {
+        self.turns.get(self.turn_order.first()?)?.terminal_seq
+    }
+
+    fn remove_turn(&mut self, turn_id: &TurnId) {
+        self.turns.remove(turn_id);
+        self.turn_order.retain(|id| id != turn_id);
     }
 }
 
+/// Returns whether the committed prefix ended a Turn.
 fn apply_committed_flush(
     session: &mut SessionRuntime,
     commit: AppendCommit,
     process_pending_bytes: &AtomicUsize,
-) -> Vec<TurnId> {
+) -> bool {
     let mut committed_cancellations = Vec::new();
+    let mut terminal = None;
     let mut released = 0;
     while session
         .pending
@@ -1011,10 +1009,14 @@ fn apply_committed_flush(
     {
         let fact = session.pending.pop_front().expect("front existed");
         released += fact.encoded_len();
-        if let SessionFactBody::CancelRequested { turn_id, .. } = fact.body()
-            && let Some(turn) = session.turns.get(turn_id)
-        {
-            committed_cancellations.push(&turn.cancellation);
+        match fact.body() {
+            SessionFactBody::CancelRequested { turn_id, .. } => {
+                if let Some(turn) = session.turns.get(turn_id) {
+                    committed_cancellations.push(&turn.cancellation);
+                }
+            }
+            SessionFactBody::TurnTerminal { turn_id, .. } => terminal = Some(turn_id.clone()),
+            _ => {}
         }
     }
     if released != 0 {
@@ -1033,22 +1035,11 @@ fn apply_committed_flush(
     for cancellation in committed_cancellations {
         cancellation.cancel();
     }
-    let pruned_turns = session
-        .turns
-        .iter()
-        .filter(|(_, turn)| {
-            turn.terminal_seq
-                .is_some_and(|terminal_seq| terminal_seq <= commit.durable_seq)
-        })
-        .map(|(turn_id, _)| turn_id.clone())
-        .collect::<Vec<_>>();
-    for turn_id in &pruned_turns {
-        session.turns.remove(turn_id);
+    if let Some(turn_id) = terminal {
+        session.remove_turn(&turn_id);
+        return true;
     }
-    session
-        .turn_order
-        .retain(|turn_id| !pruned_turns.contains(turn_id));
-    pruned_turns
+    false
 }
 
 mod admission;

@@ -12,7 +12,7 @@ pub(super) fn apply_recovered_fact(
         SessionFactBody::TurnAccepted { turn_id, .. }
         | SessionFactBody::MessageTurnAccepted { turn_id, .. }
         | SessionFactBody::ImageRequested { turn_id, .. } => {
-            if turns.len() >= MAXIMUM_LIVE_TURNS {
+            if rsi_counters::observe!(Budgets, turns.len() >= MAXIMUM_LIVE_TURNS) {
                 return Err(KernelError::Invariant(
                     "durable session exceeds the live turn bound".into(),
                 ));
@@ -29,7 +29,7 @@ pub(super) fn apply_recovered_fact(
             let turn = turns
                 .get_mut(turn_id)
                 .ok_or_else(|| KernelError::Invariant("cancel references unknown turn".into()))?;
-            if turn.terminal.is_some() || turn.cancel_requested {
+            if turn.terminal_seq.is_some() || turn.cancel_requested {
                 return Err(KernelError::Invariant(
                     "durable cancellation is duplicate or follows terminal".into(),
                 ));
@@ -76,7 +76,7 @@ pub(super) fn apply_executor_body(
     body: &SessionFactBody,
     seq: u64,
 ) -> TurnResult<()> {
-    if turn.terminal.is_some() {
+    if turn.terminal_seq.is_some() {
         return Err(TurnError::Invalid("Fact follows a terminal turn".into()));
     }
     if turn.conclusion.is_some()
@@ -140,7 +140,7 @@ pub(super) fn apply_executor_body(
                 .validate()
                 .map_err(|error| TurnError::Invalid(error.to_string()))?;
 
-            turn.terminal = Some(outcome.clone());
+            turn.terminal_seq = Some(seq);
             turn.effects.clear();
             turn.region = None;
         }
@@ -161,7 +161,7 @@ pub(super) fn apply_claimed_input(
     step_id: &rsi_agent_session_protocol::StepId,
     seq: u64,
 ) -> TurnResult<()> {
-    if turn.terminal.is_some()
+    if turn.terminal_seq.is_some()
         || turn.conclusion.is_some()
         || turn.current_step.as_ref() != Some(step_id)
     {
@@ -756,7 +756,6 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         current_step: turn.current_step.clone(),
         selected_tools: turn.selected_tools.clone(),
         application: turn.application.clone(),
-        terminal: turn.terminal.clone(),
         terminal_seq: turn.terminal_seq,
         cancel_requested: turn.cancel_requested,
         cancellation: turn.cancellation.clone(),
@@ -982,7 +981,7 @@ pub(super) fn retire_claim(turn: &mut TurnControl) -> bool {
         return false;
     }
     turn.claim = None;
-    turn.terminal.is_none()
+    turn.terminal_seq.is_none()
 }
 
 pub(super) fn lock_state(inner: &KernelInner) -> std::sync::MutexGuard<'_, KernelState> {

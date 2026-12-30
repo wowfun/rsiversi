@@ -122,6 +122,76 @@ fn accepted_fact(seq: u64, turn: &TurnId) -> Arc<SessionFact> {
 }
 
 #[tokio::test]
+async fn a_pending_terminal_frees_exactly_one_turn_slot() {
+    let (kernel, header, pin) = session_fixture("turn-limit").await;
+    let id = header.session_id().clone();
+    let full = MAXIMUM_LIVE_TURNS as u64;
+    let mut session = SessionRuntime::new(Arc::new(header.clone()), pin.clone(), full);
+    for seq in 1..=full {
+        let turn_id = TurnId::new(format!("turn-{seq}")).unwrap();
+        apply_recovered_fact(
+            &mut session.turns,
+            &mut session.turn_order,
+            &header,
+            &accepted_fact(seq, &turn_id),
+        )
+        .unwrap();
+    }
+    let extra = accepted_fact(full + 1, &TurnId::new("over-limit").unwrap());
+    #[cfg(feature = "parity-counters")]
+    let budgets = || rsi_counters::snapshot(false)[rsi_counters::Category::Budgets as usize];
+    #[cfg(feature = "parity-counters")]
+    let before = budgets();
+    assert!(matches!(
+        apply_recovered_fact(&mut session.turns, &mut session.turn_order, &header, &extra),
+        Err(KernelError::Invariant(_))
+    ));
+    #[cfg(feature = "parity-counters")]
+    assert!(budgets() > before);
+
+    let _executor = TurnExecution::register(&kernel, "turn-limit".into()).unwrap();
+    {
+        let mut state = lock_state(&kernel.inner);
+        enqueue(&mut state, id.clone(), session.turn_order[0].clone());
+        state.sessions.insert(id, session);
+    }
+    let claim = kernel
+        .claim("turn-limit", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let accept = |name: &str| {
+        let prepared = kernel
+            .inner
+            .resume_issuer
+            .issue(header.clone(), pin.clone(), None)
+            .unwrap();
+        let turn_id = TurnId::new(name).unwrap();
+        let body = accepted_fact(1, &turn_id).body().clone();
+        #[cfg(feature = "parity-counters")]
+        let before = budgets();
+        let result = kernel.accept_turn(SubmitSession::Resume(prepared), turn_id, body);
+        #[cfg(feature = "parity-counters")]
+        assert!(budgets() > before);
+        result
+    };
+    assert!(matches!(accept("next"), Err(TurnError::Capacity)));
+    kernel
+        .publish(
+            &claim,
+            vec![SessionFactBody::TurnTerminal {
+                turn_id: claim.turn_id().clone(),
+                outcome: TurnOutcome::Completed,
+                result: None,
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(accept("next").unwrap().0.accepted_seq, full + 2);
+    assert!(matches!(accept("one-more"), Err(TurnError::Capacity)));
+}
+
+#[tokio::test]
 async fn claim_fact_page_keeps_captured_suffix_across_flush() {
     let (kernel, header, pin) = session_fixture("captured-session").await;
     let executor = TurnExecution::register(&kernel, "captured-reader".into()).unwrap();
@@ -1080,12 +1150,9 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
     lock_state(&kernel.inner)
         .sessions
         .insert(id.clone(), session);
+    let busy = |error| assert!(kernel.complete_flush(&id, Err(error)).is_none());
     for _ in 0..=MAXIMUM_CONSECUTIVE_FLUSH_FAILURES {
-        assert!(
-            kernel
-                .complete_flush(&id, Err(StoreError::ReadCapacity))
-                .is_none()
-        );
+        busy(StoreError::ReadCapacity);
     }
     assert!(
         lock_state(&kernel.inner).sessions[&id]
@@ -1120,17 +1187,9 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
         session.retry_failures = MAXIMUM_CONSECUTIVE_FLUSH_FAILURES - 1;
         (fact, session.pending_bytes)
     };
-    assert!(
-        kernel
-            .complete_flush(&id, Err(StoreError::ValidationBusy))
-            .is_none()
-    );
+    busy(StoreError::ValidationBusy);
     tokio::time::advance(Duration::from_secs(1)).await;
-    assert!(
-        kernel
-            .complete_flush(&id, Err(StoreError::ReadCapacity))
-            .is_none()
-    );
+    busy(StoreError::ReadCapacity);
     assert!(
         lock_state(&kernel.inner).sessions[&id]
             .permanent_flush_error
@@ -1142,11 +1201,7 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
             .unwrap(),
     )
     .await;
-    assert!(
-        kernel
-            .complete_flush(&id, Err(StoreError::ReadCapacity))
-            .is_none()
-    );
+    busy(StoreError::ReadCapacity);
     {
         let mut state = lock_state(&kernel.inner);
         let session = state.sessions.remove(&id).unwrap();
@@ -1173,6 +1228,46 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
             .fetch_sub(bytes, Ordering::AcqRel);
     }
     assert!(kernel.shutdown(kernel.start_workers()).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn flush_io_retries_are_capped_then_stop_with_the_suffix_intact() {
+    let (kernel, header, pin) = session_fixture("retry-io").await;
+    let id = header.session_id().clone();
+    let mut session = fresh_session(header, pin);
+    let fact = accepted_fact(1, &TurnId::new("first").unwrap());
+    push_pending(&kernel.inner, &mut session, fact.clone()).unwrap();
+    lock_state(&kernel.inner)
+        .sessions
+        .insert(id.clone(), session);
+    let select = || {
+        let mut state = lock_state(&kernel.inner);
+        AgentKernel::prepare_flush_batch(&id, state.sessions.get_mut(&id).unwrap())
+    };
+    let fail = || {
+        assert!(select().is_some());
+        assert!(
+            kernel
+                .complete_flush(&id, Err(StoreError::Io("offline".into())))
+                .is_none()
+        );
+        assert!(select().is_none());
+    };
+    for delay in [100, 200, 400, 800, 1600, 3200, 5000].map(Duration::from_millis) {
+        fail();
+        let deadline = Instant::now() + delay;
+        assert_eq!(
+            lock_state(&kernel.inner).sessions[&id].retry_not_before,
+            Some(deadline)
+        );
+        tokio::time::advance(delay).await;
+    }
+    fail();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(select().is_none());
+    let state = lock_state(&kernel.inner);
+    assert!(state.sessions[&id].permanent_flush_error.is_some());
+    assert!(Arc::ptr_eq(&state.sessions[&id].pending[0], &fact));
 }
 
 async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {

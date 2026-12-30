@@ -673,21 +673,37 @@ The live scheduler is a bounded working set, not a mirror of durable history.
 Recovery streams lexical pages of sessions selected by the Store's open-turn
 index, retains only nonterminal control, repairs it, and releases the idle
 session. Closed historical sessions are not visited. Admission, recovery and
-claim release queue eligible Turns. Only a terminal receipt can expose a new
-head Turn to claim waiters. It also requests a mailbox scan, even
+claim release queue eligible Turns. Claiming consumes the candidate, and only
+nonterminal work can return on release. Only a terminal receipt can expose a
+new head Turn to claim waiters. It also requests a mailbox scan, even
 without a resident successor or while another root is preparing. Direct and
 activation endings wake the scheduler after releasing Session admission.
 Other receipts advance durability and deliver committed cancellations without
 rescheduling the current Turn.
-Runtime terminal commits prune Turn control and evict idle Sessions. Historical
-queries page through the Store on demand.
+
+The terminal Fact owns the outcome. Activation settlement and parent
+delivery borrow it. Each durable control owns the result it publishes.
+Only the head Turn can reach a pending terminal. It records the sequence
+for control writers. The receipt advances the durable watermark and
+removes the Turn under the same state lock. Outcome queries then use the
+indexed Store.
+Permanent flush failures defer to canonical history. Runtime terminal commits
+evict idle Sessions.
+
+The per-Session Turn limit counts open Turns. A head awaiting its terminal
+receipt releases one admission slot while keeping its successor ineligible
+for a claim. Replay removes a terminal immediately, so its resident count
+already reflects that boundary.
 
 The write-behind worker parks without a periodic timer at zero
 reserved bytes. It subscribes to process-capacity changes before checking
 that counter. The first reservation from zero wakes it to arm a 200 ms
 deadline. Further reservations leave the deadline in place. Explicit
 barriers for pending Facts request an immediate scan, and slow Store I/O
-cannot cause back-to-back catch-up ticks. Permanent flush
+cannot cause back-to-back catch-up ticks. Store and read contention retry
+after 100 ms without charging the I/O failure count. Consecutive I/O failures
+double that delay up to five seconds. The eighth latches a permanent failure.
+A successful receipt restarts the count. Permanent flush
 failure is sticky on the session and terminates both explicit durability waits
 and attached observations with `TurnError::Flush`; later submissions to that
 session receive the same failure. Store diagnostics crossing the Turn seam are

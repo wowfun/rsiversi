@@ -244,7 +244,7 @@ impl KernelState {
         origin: Option<&ToolOrigin>,
     ) -> TurnResult<&TurnControl> {
         let turn = self.validate_claim(claim)?;
-        if turn.cancel_requested || turn.terminal.is_some() {
+        if turn.cancel_requested || turn.terminal_seq.is_some() {
             return Err(TurnError::Invalid(
                 "contribution capture follows cancellation or the Turn ending boundary".into(),
             ));
