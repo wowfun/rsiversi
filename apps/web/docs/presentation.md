@@ -4285,6 +4285,15 @@ The owner can [scan known configurations](runtime.md#mcp-server-files), inspect
 candidates by source and import selected rows together. Review keeps conflicts,
 unreadable files and empty sources distinct and preserves choices on conflict.
 
+At submission compare the proposed server with the displayed definition,
+including any accepted list switch. A new secret always counts as an edit.
+If there is nothing to save, focus that result in the form, including
+on submission with Enter. Restore Test for an enabled server.
+Leave the saved version, any pending refresh and the live
+connection alone. A real edit still uses the displayed version. Changes
+only to Tool selections or resource templates do not change an approved
+command or require confirming it again.
+
 A save updates the committed server separately from its live connection state.
 Show pending reload and failure with a retry action. Keep Test connection
 available after saving a secret. Discard submitted secret text, reconcile a

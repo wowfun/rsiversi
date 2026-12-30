@@ -855,6 +855,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "mcp.test": "测试连接",
     "mcp.testedOne": "已连接，找到 1 个工具。",
     "mcp.tested": "已连接，找到 {count} 个工具。",
+    "mcp.unchanged": "没有需要保存的更改。",
     "mcp.applied": "已应用服务器设置。",
     "mcp.savedChanged": "已保存。请重新加载以查看当前的服务器和工具。",
     "mcp.pending_reload": "已保存。请刷新以应用更改。",

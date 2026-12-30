@@ -147,6 +147,11 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     assert(await value.evaluate(el => el.required));
     await input('argument').last().locator('..').getByRole('button').click();
     assert(!await value.evaluate(el => el.required));
+    const submit = detail.locator('button[type=submit]');
+    await submit.press('Enter');
+    assert(await submit.isDisabled() && await detail.locator('[data-action=probe-mcp]').isDisabled());
+    assert(await detail.locator('footer').getByRole('status').evaluate(el => el === document.activeElement));
+    assert.deepEqual((await serverSettings(page)).version,current.version);
     await page.setViewportSize({width:320,height:660});
     await input('argument').fill('-v');
     await detail.locator('button[type=submit]').click();

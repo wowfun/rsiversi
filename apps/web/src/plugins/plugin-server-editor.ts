@@ -91,6 +91,7 @@ function httpFields(host:HTMLElement, stored?:HttpServer["transport"]) {
   update();
   return (secrets:Record<string,string>):HttpServer["transport"] => {
     const endpoint:HttpServer["transport"] = {kind:"streamable_http", url:url.input.value.trim()};
+    if (stored?.credential === null) endpoint.credential = null;
     if (method.value === "bearer") {
       if (token.input.value) secrets.bearer = token.input.value;
       else if (stored?.credential) endpoint.credential = stored.credential;
@@ -206,39 +207,32 @@ export function serverFields(host:HTMLElement, current:Server|undefined, canMana
   id.input.pattern = "[a-zA-Z0-9._\\-]{1,64}";
   id.input.readOnly = !!current;
   const enable = field("enabled",t("mcp.enable"),"checkbox");
-  let enabled = current?.enabled ?? false;
-  enable.input.checked = enabled;
+  enable.input.checked = current?.enabled ?? false;
   const templates = field("resource_templates",t("mcp.templates"),"checkbox");
   templates.input.checked = current?.resource_templates ?? false;
   host.append(id.row);
   const transport = canManageStdio && !current ? selector(host, "transport", ["streamable_http","stdio"],"streamable_http") : null;
   const details = element("div","","rsi-plugin-form");
   host.append(details,enable.row,templates.row);
-  let commandChanged = false;
-  const changed = () => {commandChanged = true;dirty();};
-  details.oninput = changed;
   function fields() {
     details.replaceChildren();
     const saved = current?.transport;
     return (saved?.kind ?? transport?.value) === "stdio"
-      ? stdioFields(details,changed,saved?.kind === "stdio" ? saved : undefined)
+      ? stdioFields(details,dirty,saved?.kind === "stdio" ? saved : undefined)
       : httpFields(details,saved?.kind === "streamable_http" ? saved : undefined);
   }
   let read = fields();
-  if (transport) transport.onchange = () => {read = fields();changed();};
+  if (transport) transport.onchange = () => {read = fields();};
   return {
     id:id.input,
-    acceptEnabled(value:boolean) {
-      enabled = enable.input.checked = value;
-    },
+    enabled:enable.input,
     draft(tools:string[]) {
       const secrets:Record<string,string> = Object.create(null);
       const transport = read(secrets);
       if (!transport) return;
       const server = {id:id.input.value,enabled:enable.input.checked,resource_templates:templates.input.checked,
         tools, transport} as Server;
-      const confirm = server.transport.kind === "stdio" && server.enabled && (!enabled || commandChanged);
-      return {server,secrets,confirm};
+      return {server,secrets};
     },
   };
 }

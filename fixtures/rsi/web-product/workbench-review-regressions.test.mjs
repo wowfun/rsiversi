@@ -9713,7 +9713,14 @@ async function checkConnectorTabs(context, origin, locale) {
     assert(await program.evaluate(el => el === document.activeElement));
     assert.equal(await servers.locator('input[name=tool][value=stale]').count(),0);
     assert(await servers.locator('footer').getByRole('status').isHidden());
-    await page.locator('[data-server="command"] .rsi-mine-entry-btn').click();
+    const beforeUndo = await calls();
+    await program.fill('fixture-command');
+    const submit = servers.locator('button[type=submit]');
+    await submit.press('Enter');
+    assert(!await confirm.isVisible());
+    assert(await submit.isDisabled() && await probe.isEnabled());
+    assert(await servers.locator('footer').getByRole('status').evaluate(el => el === document.activeElement));
+    assert.equal(await calls(),beforeUndo);
     await probe.click();
     await page.waitForFunction(() => !!window.__E2E__.finishProbe);
     const toggle = page.locator('[data-server="command"] [role=switch]');

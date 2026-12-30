@@ -682,6 +682,16 @@ async function exercise(locale) {
   await servers.getByRole('status').filter({hasText:/Server settings applied|已应用服务器设置/}).waitFor();
   const latest = await serverSettings(page);
   assert(latest.servers[0].tools.includes('read_example'));
+  phase = locale + ' restored server URL';
+  const contacted = requests;
+  await input('url').fill(origin + '/changed');
+  await input('url').fill(origin + '/mcp');
+  await input('url').press('Enter');
+  const unchanged = servers.locator('footer').getByRole('status');
+  assert.equal(await unchanged.innerText(), zh ? '没有需要保存的更改。' : 'No changes to save.');
+  assert(await focused(unchanged) && await probe.isEnabled());
+  assert.deepEqual((await serverSettings(page)).version,latest.version);
+  assert.equal(requests,contacted);
   phase = locale + ' selecting a server from the overview';
   await openConnectors(page);
   await servers.locator('.rsi-mcp-server').click();

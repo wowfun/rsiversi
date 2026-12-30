@@ -860,6 +860,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "mcp.test": "Test connection",
     "mcp.testedOne": "Connected. Found 1 tool.",
     "mcp.tested": "Connected. Found {count} tools.",
+    "mcp.unchanged": "No changes to save.",
     "mcp.applied": "Server settings applied.",
     "mcp.savedChanged": "Saved. Reload to review the current servers and tools.",
     "mcp.pending_reload": "Saved. Refresh to apply your changes.",

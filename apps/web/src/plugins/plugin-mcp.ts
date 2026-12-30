@@ -278,6 +278,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     test.disabled = !server?.enabled;
     const result = element("p","","rsi-mcp-status");
     result.setAttribute("role","status");
+    result.tabIndex = -1;
     let probe:AbortController|undefined;
     function resetProbe(text = "") {
       probe?.abort();
@@ -324,7 +325,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
         resetProbe();
         savedEnabled = enabled;
         updateAccount?.(enabled);
-        fields.acceptEnabled(enabled);
+        fields.enabled.checked = enabled;
         test.disabled = !enabled || !submit.disabled;
       };
       const remove = button(t("mcp.removeItem"), () => {
@@ -378,14 +379,26 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       if (busy || scope.aborted) return;
       const draft = fields.draft(Array.from(tools.querySelectorAll<HTMLInputElement>("input:checked"),input => input.value));
       if (!draft) return;
-      if (!server && snapshot!.servers.some(row=>row.id===draft.server.id)) {
+      const proposed = draft.server;
+      if (!server && snapshot!.servers.some(row=>row.id===proposed.id)) {
         message(t("mcp.conflict"));fields.id.focus();return;
       }
-      if (draft.confirm && !await confirmStdio(panel,draft.server as StdioServer,scope,"save",Object.keys(draft.secrets))) return;
+      const secretNames = Object.keys(draft.secrets);
+      const sameTransport = !secretNames.length && sameConfigurationValue(proposed.transport,server?.transport);
+      if (server && sameTransport && proposed.enabled === savedEnabled &&
+          proposed.resource_templates === server.resource_templates && sameConfigurationValue(proposed.tools,server.tools)) {
+        message(t("mcp.unchanged"),result);
+        submit.disabled = true;
+        test.disabled = !savedEnabled;
+        result.focus();
+        return;
+      }
+      const confirm = proposed.transport.kind === "stdio" && proposed.enabled && (!savedEnabled || !sameTransport);
+      if (confirm && !await confirmStdio(panel,proposed as StdioServer,scope,"save",secretNames)) return;
       inputs.disabled = submit.disabled = true;
       for (const password of form.querySelectorAll<HTMLInputElement>('input[type="password"]')) password.value = "";
       try {
-        await save({action:"upsert",server:draft.server,secrets:draft.secrets,confirm_stdio:draft.confirm});
+        await save({action:"upsert",server:proposed,secrets:draft.secrets,confirm_stdio:confirm});
       } catch (error) {
         if (scope.aborted) return;
         inputs.disabled = submit.disabled = false;
