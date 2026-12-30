@@ -2834,7 +2834,17 @@ button.rsi-job-heading[aria-expanded="true"] { background: var(--rsi-hover-bg); 
 }
 .rsi-tool-result > .rsi-tool-inspect::after { content: attr(aria-label); }
 @media (pointer: coarse) {
-  .rsi-tool-result > .rsi-tool-inspect { height: 44px; margin-block: 4px; }
+  .rsi-tool-result > .rsi-tool-inspect {
+    position: relative;
+    min-width: 44px;
+    margin-block: 11px;
+  }
+  .rsi-tool-result > .rsi-tool-inspect::before {
+    content: "";
+    position: absolute;
+    inset-inline: -1px;
+    height: 44px;
+  }
 }
 @media (hover: hover) {
   :is(.rsi-tool-result, .rsi-tool-fold):is(:hover,:focus-within) .rsi-tool-inspect {
@@ -2886,6 +2896,7 @@ button.rsi-job-heading[aria-expanded="true"] { background: var(--rsi-hover-bg); 
 }
 .rsi-terminal-more:is(:hover,:focus-visible) { color: var(--rsi-text); }
 @media (pointer: coarse) {
+  .rsi-tool-terminal { margin-block-start: 0; }
   .rsi-terminal-more { min-height: 44px; }
   .rsi-terminal-card button.rsi-terminal-copy {
     min-width: 44px;
@@ -5096,7 +5107,7 @@ rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md
   }
 }
 @media (pointer: coarse) {
-  .rsi-entry-assistant > .rsi-entry-actions { margin-inline: -10px -16px; }
+  .rsi-entry-assistant > .rsi-entry-actions { margin-block-start: 12px; margin-inline: -10px -16px; }
   .rsi-entry-actions { row-gap: 16px; }
   .rsi-message-action {
     box-sizing: border-box;
@@ -15118,6 +15129,18 @@ button.rsi-history-notice { cursor: pointer; }
 }
 @media (pointer: coarse) {
   .rsi-turn-fold-toggle { min-height: 44px; }
+  /* Use the transcript gap between adjacent 44px disclosures. */
+  .rsi-transcript-rows > .rsi-turn-fold + .rsi-step-fold {
+    padding-block-start: 0;
+    margin-block-start: -2px;
+  }
+  .rsi-transcript-rows > :is(.rsi-step-fold, .rsi-entry-system) + :is(.rsi-entry-system, .rsi-entry-tool) {
+    margin-block-start: -4px;
+  }
+  :where(.rsi-conversation-body):not(.rsi-tracing) .rsi-transcript {
+    padding-block-end: 12px;
+    & .rsi-entry-tool + .rsi-entry-assistant:not([data-reasoning], [data-empty-reply]) { padding-block-start: 0; }
+  }
   /* Share the gaps on either side of the standalone 33px header. */
   .rsi-transcript-rows > .rsi-entry-user + .rsi-turn-fold > .rsi-turn-fold-toggle:only-child {
     min-height: max(44px, 44px + var(--rsi-content-font-delta, 0px));

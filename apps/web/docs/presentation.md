@@ -1308,7 +1308,11 @@ Inspect to reveal the original call in Trajectory. With the row open,
 keep that action visible after the output. The same controls work for
 nested calls. On touch screens reserve an independent 44 px target for each
 group, reasoning, context, system and tool disclosure and its Inspect action.
-Keep these targets clear of adjacent rows and message actions.
+Keep these targets clear of adjacent rows and message actions. In Chat
+use the spaces between consecutive process rows for their touch targets.
+Keep the open Inspect pill 22 px tall within a 44 px target. Its hit area
+starts below the output and ends before the answer. Wrapping action rows
+must leave the last button clear of the composer.
 Step groups lead with a disclosure chevron. A group containing context
 and one kind of tool names the tool activity. For a settled group with
 only reasoning, label the group Analysis and the individual disclosure

@@ -26163,6 +26163,12 @@ async function checkTouchTranscript(context, origin, locale) {
     const summary = call.locator('summary');
     await touchTargets(summary, 1);
     await touchTargets(summary.locator('.rsi-tool-inspect'), 1);
+    const processRows=await page.locator('[data-action=toggle-step-fold], button.rsi-history-notice, [data-entry-id=bash] .rsi-tool-result > summary')
+      .evaluateAll(rows=>rows.map(el=>el.getBoundingClientRect().toJSON()));
+    assert.equal(processRows.length,4);
+    for (let i=1;i<processRows.length;i++){
+      assert.equal(processRows[i].top,processRows[i-1].bottom,'adjacent disclosures share the gap without overlapping');
+    }
     await summary.tap();
     const banner = call.locator('[data-terminal-banner]');
     await banner.waitFor();
@@ -26171,7 +26177,15 @@ async function checkTouchTranscript(context, origin, locale) {
     assert(await banner.evaluate(el => el.scrollWidth === el.clientWidth),
       "a long directory must leave room for the command and Copy");
     await touchTargets(banner.locator('.rsi-terminal-copy'), 1);
-    await touchTargets(call.locator(':scope > .rsi-tool-inspect'), 1);
+    const inspect=call.locator(':scope > .rsi-tool-inspect');
+    await touchTargets(inspect, 1);
+    assert(await inspect.evaluate(button=>{
+      const pill=button.getBoundingClientRect();
+      const center=pill.top+pill.height/2;
+      const output=button.previousElementSibling.getBoundingClientRect();
+      const reply=document.querySelector('[data-entry-id=reply] .rsi-entry-body').getBoundingClientRect();
+      return pill.height===22 && output.bottom<=center-22 && center+22<=reply.top;
+    }), 'Inspect keeps its compact outline and a clear touch area between output and answer');
     await page.evaluate(() => window.__E2E__.controller.preferences.save('appearance','content_font_size',22));
     assert(await notices.first().locator('.rsi-process-source').evaluate(el =>
       el.clientHeight <= 2 * parseFloat(getComputedStyle(el).lineHeight)),
