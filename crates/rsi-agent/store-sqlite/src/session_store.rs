@@ -2787,9 +2787,7 @@ impl SessionStore for SqliteStore {
         }
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            reference_index::available(&transaction, &id)?;
-            Ok(catalog_records::read_active_activation(&transaction, &id)?.map(Into::into))
+            Ok(catalog_records::read_live_activation(connection, &id)?.map(Into::into))
         })
         .await
     }

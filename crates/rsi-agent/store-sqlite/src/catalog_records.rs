@@ -688,6 +688,41 @@ impl ActiveActivationRecord {
         }
         Ok(record)
     }
+
+    fn from_row(row: &rusqlite::Row<'_>) -> Result<Self> {
+        Self::decode(
+            super::text::optional_borrowed_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES)
+                .map_err(sql_error)?,
+        )
+    }
+}
+
+pub(super) fn read_live_activation(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<Option<ActiveActivationRecord>> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END, record_key IS NOT NULL
+             FROM (SELECT ?1 AS id)
+             LEFT JOIN store_records ON record_key = 'aa:' || id
+             WHERE NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || id)",
+        )
+        .map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![
+            session_id.as_str(),
+            i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded activation")
+        ])
+        .map_err(sql_error)?;
+    let row = rows
+        .next()
+        .map_err(sql_error)?
+        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+    row.get::<_, bool>(1)
+        .map_err(sql_error)?
+        .then(|| ActiveActivationRecord::from_row(row))
+        .transpose()
 }
 
 pub(super) fn read_active_activation(
@@ -708,12 +743,7 @@ pub(super) fn read_active_activation(
         .map_err(sql_error)?;
     rows.next()
         .map_err(sql_error)?
-        .map(|row| {
-            ActiveActivationRecord::decode(
-                super::text::optional_borrowed_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES)
-                    .map_err(sql_error)?,
-            )
-        })
+        .map(ActiveActivationRecord::from_row)
         .transpose()
 }
 

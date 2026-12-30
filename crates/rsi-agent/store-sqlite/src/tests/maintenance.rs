@@ -450,7 +450,12 @@ async fn point_reads_check_retirement_with_the_selected_row() {
             .unwrap()
             .is_none()
     );
-    assert_eq!([intent, domain, READS.load(Ordering::Relaxed)], [1; 3]);
+    let compaction = READS.swap(0, Ordering::Relaxed);
+    assert!(store.active_activation(id).await.unwrap().is_none());
+    assert_eq!(
+        [intent, domain, compaction, READS.load(Ordering::Relaxed)],
+        [1; 4]
+    );
     let missing = SessionId::new("no-history").unwrap();
     assert!(
         store

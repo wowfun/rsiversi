@@ -840,7 +840,9 @@ offline writes always use the point check.
 Ordinary warm reads do not dispatch a separate retirement query. Standalone
 validation and preparation still check availability before returning a lease.
 Indexed model-intent, Domain request, creator, queue-slot and queue-count
-reads select the live Session row directly. Manual compaction looks up a
+reads select the live Session row directly. An active activation lookup
+selects the optional record and checks the tombstone in one statement,
+including on a miss. Manual compaction looks up a
 tombstone separately only on a miss, to distinguish an unknown Session
 from a retired one. Checkpoint publication checks the live row in its writer
 transaction before creating the checkpoint file.
