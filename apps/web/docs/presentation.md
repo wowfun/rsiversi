@@ -985,8 +985,14 @@ recorded Fact retires the control.
 
 Devices with configuration access can browse Session modes in Settings.
 The initial roster includes the current selection, revision and Legacy switch.
-Built-in cards each occupy a full row. Advanced settings offers Chat and
-Legacy visibility. A hidden default stays selected until explicitly changed.
+The introduction explains when the default applies and when it can be
+changed. Built-in cards each occupy a full row. Advanced settings sits
+beside the Built-in heading and offers Chat and Legacy visibility. Its
+popover and focus target stay mounted while the choices change. A hidden
+default stays selected until explicitly changed. Only while built-in Chat
+is the default, its disabled switch explains how to unlock it. Keep that
+instruction readable at full contrast and include it in the accessible
+description.
 The [Chat preference](../../../crates/rsi/client-preferences/README.md)
 distinguishes a first use from an explicit opt-out. The custom group can
 open an Agent Mode authoring draft without submitting text.

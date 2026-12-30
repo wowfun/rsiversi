@@ -40,6 +40,8 @@ export function mountPresetSettingsSection(
   roster.setAttribute("aria-label", t("preset.future"));
   const header = doc.createElement("div");
   header.className = "rsi-mode-heading";
+  const builtIn = doc.createElement("h4");
+  builtIn.textContent = t("preset.system");
   const advanced = doc.createElement("button");
   advanced.type = "button";
   advanced.className = "rsi-btn-ghost";
@@ -51,24 +53,20 @@ export function mountPresetSettingsSection(
   panel.setAttribute("role","dialog");
   panel.setAttribute("aria-label", t("preset.advanced"));
   advanced.popoverTargetElement = panel;
-  advanced.hidden = true;
-  header.append(heading, advanced, panel);
-  host.append(header, intro, notice, roster);
+  header.hidden = true;
+  header.append(builtIn, advanced, panel);
+  host.append(heading, intro, notice, header, roster);
   let catalog: PresetRoster;
   let profile = preferences.store.getSnapshot();
 
-  const chat = preferenceSwitch(panel, "preset.enableChat");
   const hint = doc.createElement("small");
-  hint.id = "rsi-chat-default-hint";
-  hint.textContent = t("preset.chatDefaultHint");
-  chat.setAttribute("aria-describedby", hint.id);
-  chat.previousElementSibling!.append(hint);
+  const chat = preferenceSwitch(panel, "preset.enableChat", undefined, hint);
   const legacy = preferenceSwitch(panel, "preset.enableLegacy");
 
   function switches() {
     if (!catalog) return;
     const isChat = catalog.default === "chat" && catalog.presets.some(row => row.id === "chat" && row.source === "system");
-    hint.hidden = !isChat;
+    hint.textContent = isChat ? t("preset.chatDefaultHint") : "";
     chat.checked = isChat || profile.chat_enabled === true;
     chat.disabled = !!selection || isChat || !profile.version;
     legacy.checked = catalog.legacy_enabled;
@@ -130,6 +128,7 @@ export function mountPresetSettingsSection(
       if (!pending.signal.aborted) render(fresh, openCopy, feedback);
     } catch (error) {
       if (pending.signal.aborted) return;
+      header.hidden = true;
       roster.replaceChildren();
       message([feedback, String(error)].filter(Boolean).join(" "));
     }
@@ -137,7 +136,7 @@ export function mountPresetSettingsSection(
 
   function render(fresh:PresetRoster, openCopy?:string, feedback?:string) {
     catalog = fresh;
-    advanced.hidden = false;
+    header.hidden = false;
     switches();
     roster.replaceChildren();
     let list: HTMLUListElement | undefined;
@@ -147,11 +146,14 @@ export function mountPresetSettingsSection(
     for (const row of rows) {
       if (!list || row.source !== source) {
         source = row.source;
-        const group = doc.createElement("h4");
-        group.textContent = t("preset." + source);
+        if (source !== "system") {
+          const group = doc.createElement("h4");
+          group.textContent = t("preset." + source);
+          roster.append(group);
+        }
         list = doc.createElement("ul");
         list.dataset.source = source;
-        roster.append(group, list);
+        roster.append(list);
       }
       const view = appendCard(list, row, row.id === catalog.default);
       if (row.id === openCopy) trigger = view;
@@ -166,7 +168,7 @@ export function mountPresetSettingsSection(
       create.type = "button";
       create.dataset.action = "create-agent-preset";
       create.className = "rsi-btn-ghost rsi-preset-create";
-      create.append(icon(doc, "plus"), t("preset.creatorDraft"));
+      create.append(icon(doc, "add"), t("preset.creatorDraft"));
       create.onclick = () => {
         if (!selection && host.contains(create)) actions.startAuthoringDraft();
       };

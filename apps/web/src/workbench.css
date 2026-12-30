@@ -7538,7 +7538,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 .rsi-preference-switch input:checked { background: var(--rsi-accent); }
 .rsi-preference-switch input:checked::before { margin-inline-start: 17px; }
-.rsi-preference-switch:has(> input:disabled) { opacity: .65; cursor: default; }
+.rsi-preference-switch:has(> input:disabled) { cursor: default; }
+.rsi-preference-switch input:disabled { opacity: .65; }
 @media (forced-colors: active) {
   .rsi-preference-switch input { appearance: auto; }
   .rsi-preference-switch input::before { display: none; }
@@ -10234,12 +10235,16 @@ select.rsi-models-input {
   .rsi-remote-owner { grid-template-columns: 23px minmax(0, 1fr); }
 }
 .rsi-mode-heading {
-  display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  max-width: 720px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  max-width: 720px; margin-bottom: 10px;
 }
 .rsi-mode-heading button {
-  display: flex; align-items: center; gap: 6px; min-height: 32px; padding-inline: 8px;
-  border-radius: var(--rsi-radius-md); font-size: 13px; color: var(--rsi-text-muted);
+  display: flex; align-items: center; gap: 4px; margin-inline-start: auto;
+  min-height: 28px; padding: 0 6px; border: 0; border-radius: var(--rsi-radius-md);
+  font-size: 12px; line-height: 20px; color: var(--rsi-text-hint);
+}
+@media (pointer: coarse) {
+  .rsi-mode-heading button { min-height: 44px; margin-block: -8px; }
 }
 .rsi-mode-heading button:focus-visible { outline-offset: -2px; }
 .rsi-mode-heading button .rsi-icon { width: 12px; height: 12px; }
@@ -10255,16 +10260,17 @@ select.rsi-models-input {
   font-size: 14px; cursor: pointer; min-height: 48px; padding: 12px 0;
 }
 .rsi-mode-advanced .rsi-field + .rsi-field { border-top: var(--rsi-hairline-width) solid var(--rsi-border-l2); }
-.rsi-mode-advanced small { display: block; margin-top: 4px; color: var(--rsi-text-muted); }
-.rsi-preset-intro, .rsi-preset-roster { --rsi-text-tertiary: var(--rsi-text-hint); }
+.rsi-mode-advanced small:not(:empty) { display: block; margin-top: 4px; color: var(--rsi-text-muted); }
+.rsi-mode-heading, .rsi-preset-intro, .rsi-preset-roster { --rsi-text-tertiary: var(--rsi-text-hint); }
 .rsi-preset-intro { margin: 4px 0 24px; color: var(--rsi-text-tertiary); font-size: 14px; line-height: 22px; }
 .rsi-preset-roster { min-width: 0; max-width: 720px; padding: 0; margin: 0; border: 0; }
-.rsi-preset-roster h4 { margin: 0 0 10px; line-height: normal; color: var(--rsi-text-tertiary); font-size: 12px; font-weight: 500; }
+.rsi-mode-heading h4, .rsi-preset-roster h4 { margin: 0; line-height: normal; color: var(--rsi-text-tertiary); font-size: 12px; font-weight: 500; }
 .rsi-preset-roster ul {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(min(268px, 100%), 1fr));
   gap: 12px; padding: 0; margin: 0; list-style: none;
 }
 .rsi-preset-roster ul[data-source="system"] { grid-template-columns: minmax(0, 1fr); }
+.rsi-preset-roster h4 { margin-bottom: 10px; }
 .rsi-preset-roster h4:not(:first-child) { margin-top: 32px; }
 .rsi-preset-roster li {
   min-width: 0; display: flex; flex-direction: column;
@@ -10284,7 +10290,7 @@ select.rsi-models-input {
   position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit;
 }
 .rsi-preset-identity { display: flex; align-items: center; gap: 6px; }
-.rsi-preset-identity strong { min-width: 0; font-size: 15px; line-height: 21px; font-weight: 600; }
+.rsi-preset-identity strong { min-width: 0; font-size: 15px; line-height: 21px; font-weight: 500; }
 .rsi-preset-identity code {
   flex: none; margin-inline-start: auto; padding-inline-start: 6px; max-width: 35%;
   font: 11px/21px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--rsi-text-tertiary);

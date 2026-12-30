@@ -18483,10 +18483,14 @@ async function checkSessionModes(context, origin, locale) {
     const roster = page.locator(".rsi-preset-roster");
     await roster.locator("input[value=ptc]:checked").waitFor({state:"attached"});
     assert.equal(await roster.getByRole("radio").count(), 1);
+    assert.equal(await page.locator(".rsi-mode-heading h4").innerText(), locale === "en" ? "Built-in" : "内置");
+    assert((await trigger.boundingBox()).y > (await page.locator(".rsi-preset-intro").boundingBox()).y);
     await trigger.press("Enter");
     await panel.waitFor();
     assert(!await legacy.isChecked());
     assert(!await chat.isChecked());
+    const chatHint = () => chat.evaluate(el => document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
+    assert.equal(await chatHint(), "");
     await capture("advanced");
     await legacy.check();
     await roster.locator("input[value=standard]").waitFor({state:"attached"});
@@ -18505,6 +18509,9 @@ async function checkSessionModes(context, origin, locale) {
     await panel.waitFor();
     assert(await chat.isChecked());
     assert(await chat.isDisabled());
+    assert(await panel.locator("small").isVisible());
+    assert.equal(await chat.evaluate(el => getComputedStyle(el.closest("label")).opacity), "1");
+    assert.equal(await chatHint(), await panel.locator("small").innerText());
     await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(false));
     assert(await legacy.isDisabled());
     await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(true));
