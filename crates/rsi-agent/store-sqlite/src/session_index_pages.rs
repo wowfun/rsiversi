@@ -163,24 +163,31 @@ pub(super) fn hot_max_domain_seq(index: &SessionIndex) -> u64 {
 }
 
 /// Spills immutable historical prefixes of `index` into `session_index_pages` while raw JSON
-/// exceeds `SESSION_INDEX_SPILL_RAW_BYTES`, then appends the hot index to the catalog blob.
+/// exceeds `SESSION_INDEX_SPILL_RAW_BYTES`, then appends the hot index to the catalog blob
+/// and returns its starting offset.
 pub(super) fn append_session_index(
     tx: &Connection,
     session_id: &SessionId,
     index: &mut SessionIndex,
     blob: &mut Vec<u8>,
-) -> Result<()> {
+    raw_tail: &mut Vec<u8>,
+) -> Result<usize> {
     if *index == SessionIndex::default() {
-        return Ok(());
+        return Ok(blob.len());
     }
     let threshold = current_spill_threshold(session_id);
+    let tail_len = raw_tail.len();
     loop {
         rsi_counters::observe!(Serialization);
-        let json = serde_json::to_vec(index)
+        serde_json::to_writer(&mut *raw_tail, index)
             .map_err(|error| StoreError::Invalid(format!("encoding session index: {error}")))?;
+        let json = &raw_tail[tail_len..];
         if json.len() <= threshold || index.segments.is_empty() {
-            return append_log_index(blob, &json);
+            let start = append_log_index(blob, json)?;
+            raw_tail.truncate(tail_len);
+            return Ok(start);
         }
+        raw_tail.truncate(tail_len);
         spill_one_page(tx, session_id, index)?;
     }
 }

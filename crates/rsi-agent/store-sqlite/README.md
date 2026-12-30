@@ -384,10 +384,12 @@ A writer uses those admitted ends until it advances the streams in its transacti
 These checks neither open historical pages nor parse unselected bodies.
 The process cache holds up to 16 entries keyed by at most 64 KiB each.
 It never keys by Session identity alone. An append or seal takes an exact
-cache hit out of the cache and keeps a newly decoded index private. Any
-reader still holding the same index keeps its immutable snapshot through
-copy-on-write. A merge takes ownership only when the catalog actually
-refers to historical pages.
+hit out of the cache. A reader still holding the same index keeps its
+immutable snapshot through copy-on-write. On a successful SQLite commit,
+the writer can return the last appended Session's hot index under the
+exact bytes it encoded. Its new stream ends come from appending the
+records. Rollback discards this candidate. A merge takes ownership only
+when the catalog actually refers to historical pages.
 
 Sealed log frames belong to the reading snapshot. Their path, offset and
 length do not establish their contents. Readers open the committed log,
@@ -410,7 +412,9 @@ compressed. Hot indexes and immutable index pages share their existing
 length framing and admission limits.
 
 On a cache hit the writer keeps the complete compressed blocks in the
-catalog buffer and replaces only the suffix and index. On a miss it
+catalog buffer and replaces only the suffix and index. It encodes the
+hot index in spare space after the raw tail, then restores the tail length.
+The same 2 MiB writer limit covers both retained capacities. On a miss it
 decodes the entire bounded stream into space for both the committed bytes
 and the incoming batch. The decoded length must match the index before
 appending. Sealing checks record framing, Fact and control coordinates

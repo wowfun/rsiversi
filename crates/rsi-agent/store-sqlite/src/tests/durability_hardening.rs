@@ -681,9 +681,12 @@ async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
                 .collect();
             index.queue_mutations.insert("pending".into(), 3);
             let mut log = Vec::new();
-            append_session_index(db, &id, &mut index, &mut log)?;
+            let mut raw = b"retained tail".to_vec();
+            let start = append_session_index(db, &id, &mut index, &mut log, &mut raw)?;
+            assert_eq!(raw, b"retained tail");
             let (tail, hot) = crate::catalog_records::decode_log_blob(&log)?;
             assert!(tail.is_none());
+            assert_eq!(hot, &log[start..]);
             assert_eq!(*crate::session_log::decode_session_index(hot)?, index);
             let bytes: Vec<u8> = db
                 .query_row(

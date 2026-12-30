@@ -321,8 +321,7 @@ async fn warm_index_reads_and_appends_avoid_cloning_unrelated_turns() {
         copies, 0,
         "a warm lookup cloned an unrelated indexed Turn ID"
     );
-    let mut allocations = [0; 2];
-    for (observed, expected_seq) in allocations.iter_mut().zip([128, 129]) {
+    for expected_seq in [128, 129] {
         let seq = expected_seq + 1;
         let fact = test_fact(&format!("fresh-{seq}"));
         let batch = AppendBatch {
@@ -343,13 +342,14 @@ async fn warm_index_reads_and_appends_avoid_cloning_unrelated_turns() {
         println!(
             "append at={expected_seq} allocated={allocated} exact_turn_id_allocations={copies}"
         );
-        *observed = copies;
+        assert_eq!(copies, 0, "an append cloned or decoded historical Turn IDs");
+        if expected_seq == 129 {
+            assert!(
+                allocated < 128 * LONG_ID_BYTES,
+                "a second append allocated another buffer for the full index"
+            );
+        }
     }
-    assert_eq!(allocations[0], 0, "a writer cloned the cached index");
-    assert!(
-        allocations[1] <= 128,
-        "a writer cloned a freshly decoded index"
-    );
 }
 
 async fn index_reads_borrow_the_compressed_tail() {

@@ -269,6 +269,10 @@ fn initial_position() -> u64 {
     1
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde borrows the field for skip_serializing_if"
+)]
 fn is_initial_position(value: &u64) -> bool {
     *value == initial_position()
 }
@@ -694,7 +698,16 @@ pub(super) enum IndexAccess<'a> {
     Scan(&'a mut HistoryScan),
 }
 
-static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, DecodedIndex>> = FrameCache::new();
+type IndexCache = hashlink::LruCache<Box<[u8]>, DecodedIndex>;
+static INDEX_CACHE: FrameCache<IndexCache> = FrameCache::new();
+
+fn index_cache() -> &'static rsi_counters::Mutex<IndexCache> {
+    INDEX_CACHE.get_or_init(|| rsi_counters::Mutex::new(IndexCache::new(INDEX_CACHE_CAPACITY)))
+}
+
+fn cacheable_index(blob: &[u8]) -> bool {
+    !blob.is_empty() && rsi_counters::observe!(Budgets, blob.len() <= 64 * 1024)
+}
 
 fn release_if_idle<T>(cache: &FrameCache<T>, empty: impl FnOnce() -> T) {
     if let Some(pool) = cache.get()
@@ -887,7 +900,8 @@ fn decode_frame_prefix<'a>(
     Ok(&raw[..expected_len])
 }
 
-pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8]) -> Result<()> {
+/// Returns the first index byte, excluding any leading catalog or page header.
+pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8]) -> Result<usize> {
     if json.is_empty()
         || rsi_counters::observe!(Budgets, json.len() > MAXIMUM_SESSION_INDEX_RAW_BYTES)
     {
@@ -909,7 +923,7 @@ pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8])
             "session index exceeds 2 MiB compressed byte bound".into(),
         ));
     }
-    Ok(())
+    Ok(start)
 }
 
 const TAIL_BLOCK: usize = 192 * 1024;
@@ -951,7 +965,7 @@ impl TailBuffers {
     }
 }
 
-pub(super) fn append_log_index(blob: &mut Vec<u8>, json: &[u8]) -> Result<()> {
+pub(super) fn append_log_index(blob: &mut Vec<u8>, json: &[u8]) -> Result<usize> {
     let header: &[u8] = if blob.is_empty() { &[0; 4] } else { &[] };
     append_index_frame(blob, header, json)
 }
@@ -988,12 +1002,7 @@ fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedInd
         IndexAccess::Write => (true, None),
         IndexAccess::Scan(scan) => (false, Some(scan)),
     };
-    let cache =
-        (scan.is_none() && rsi_counters::observe!(Budgets, blob.len() <= 64 * 1024)).then(|| {
-            INDEX_CACHE.get_or_init(|| {
-                rsi_counters::Mutex::new(hashlink::LruCache::new(INDEX_CACHE_CAPACITY))
-            })
-        });
+    let cache = (scan.is_none() && cacheable_index(blob)).then(index_cache);
     if let Some(cache) = cache
         && let Ok(mut guard) = cache.lock()
     {
@@ -1356,6 +1365,7 @@ struct RollbackEntry {
 pub(super) struct LogRollbackJournal<'a> {
     pub active: Option<ActiveTail>,
     writer: Option<&'a mut AppendState>,
+    pending_index: Option<(Box<[u8]>, DecodedIndex)>,
     staging_dir: Option<Directory>,
     entries: Vec<RollbackEntry>,
     has_batch_intent: bool,
@@ -1465,6 +1475,11 @@ impl LogRollbackJournal<'_> {
             self.writer.as_mut().and_then(|state| state.intent.take())
         };
         let outcome = publish().map_err(sql_error)?;
+        if let Some((key, index)) = self.pending_index.take()
+            && let Ok(mut cache) = index_cache().lock()
+        {
+            cache.insert(key, index);
+        }
         if let Some(state) = &mut self.writer {
             state.active = self.active.take();
             if entries.len() == 1 && retained.is_some() {
@@ -2386,6 +2401,8 @@ fn append_records_to_state(
         scratch = tail.raw;
         scratch.clear();
     }
+    state.durable_seq = next_fact - 1;
+    state.control_seq = next_control - 1;
     let pending = (!frames.is_empty()).then(|| PendingLogWrite {
         session_id: session_id.clone(),
         prev_log_bytes,
@@ -2404,11 +2421,12 @@ pub(super) fn stage_session_log(
 ) -> Result<Option<PendingLogWrite>> {
     let (pending, mut open) =
         append_records_to_state(tx, session_id, &mut state, records, journal.is_none())?;
-    super::session_index_pages::append_session_index(
+    let start = super::session_index_pages::append_session_index(
         tx,
         session_id,
         Arc::make_mut(&mut state.index),
         &mut open.log,
+        &mut open.raw,
     )?;
     let log = &open.log;
     let meta = state.meta.encode()?;
@@ -2431,6 +2449,17 @@ pub(super) fn stage_session_log(
         .map_err(sql_error)?;
     }
     if let Some(journal) = journal {
+        let key = &log[start..];
+        journal.pending_index = cacheable_index(key).then(|| {
+            (
+                key.into(),
+                DecodedIndex {
+                    index: state.index,
+                    durable_seq: state.durable_seq,
+                    control_seq: state.control_seq,
+                },
+            )
+        });
         journal.active = ActiveTail::retain(session_id, open);
     }
     Ok(pending)

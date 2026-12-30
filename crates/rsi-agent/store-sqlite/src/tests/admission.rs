@@ -232,34 +232,37 @@ async fn index_reads_check_the_current_tail_after_warming_the_index() {
 }
 
 #[tokio::test]
-async fn active_tail_does_not_mask_changed_bytes_at_the_same_head() {
-    let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
-    store.append(active_batch("active", 1)).await.unwrap();
-    {
-        let writer = store.test_catalog().writer.lock().unwrap();
-        let db = writer.connection.as_ref().unwrap();
-        let mut log: Vec<u8> = db
-            .query_row("SELECT log_blob FROM sessions", [], |r| r.get(0))
-            .unwrap();
-        log[4] ^= 1;
-        db.execute("UPDATE sessions SET log_blob = ?1", [&log])
-            .unwrap();
+async fn committed_buffers_do_not_mask_changed_bytes_at_the_same_head() {
+    for corrupt_index in [false, true] {
+        let root = private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        store.append(active_batch("active", 1)).await.unwrap();
+        {
+            let writer = store.test_catalog().writer.lock().unwrap();
+            let db = writer.connection.as_ref().unwrap();
+            let mut log: Vec<u8> = db
+                .query_row("SELECT log_blob FROM sessions", [], |r| r.get(0))
+                .unwrap();
+            let at = if corrupt_index { log.len() - 1 } else { 4 };
+            log[at] ^= 1;
+            db.execute("UPDATE sessions SET log_blob = ?1", [&log])
+                .unwrap();
+        }
+        assert!(matches!(
+            store.append(active_batch("active", 2)).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert!(
+            store
+                .test_catalog()
+                .writer
+                .lock()
+                .unwrap()
+                .append
+                .active
+                .is_none()
+        );
     }
-    assert!(matches!(
-        store.append(active_batch("active", 2)).await,
-        Err(StoreError::Corrupt(_))
-    ));
-    assert!(
-        store
-            .test_catalog()
-            .writer
-            .lock()
-            .unwrap()
-            .append
-            .active
-            .is_none()
-    );
 }
 
 #[test]
