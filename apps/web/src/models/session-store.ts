@@ -2146,7 +2146,7 @@ export class WorkbenchController {
       this.#ownerRead?.abort();
       this.#ownerRead = undefined;
       this.hostOwner.setState(null);
-      this.setup.forgetPresets();
+      this.setup.disconnect();
       this.preferences.disconnect();
       this.attention.disconnect();
       this.#stopWorkspaceObserve?.();
@@ -5591,6 +5591,7 @@ export class WorkbenchController {
     this.#stopSshTargets();
     this.#recentRead?.abort();
     this.#ownerRead?.abort();
+    this.setup.disconnect();
     this.preferences.disconnect();
     this.attention.disconnect();
     this.#stopWorkspaceObserve?.();

@@ -65,6 +65,47 @@ test("permission edits share the model revision, reconcile conflicts and lost re
   }
 });
 
+test("Auto warnings are per preset and per Host, while disabling the plugin narrows the next draft", async () => {
+  let read;
+  const writes = [];
+  let revision = 0;
+  let stops = 0;
+  const setup = new SetupController({
+    subscribe(path, request, handlers) {
+      assert(path.endsWith("/settings/observe/1/stream"));
+      assert.equal(request.namespace,"rsi.auto-review");
+      read = enabled => handlers.onItem({scope_id:"switch", revision:1,value:{enabled,safe_calls:true}});
+      return () => stops++;
+    },
+    async call(path, input) {
+      assert.equal(input.namespace,"rsi.agent");
+      if (path.endsWith("/settings/read/1/read")) {
+        return {scope_id:"first",revision,value:{sandbox:"read-only",skip_confirmations:["danger-full-access"]}};
+      }
+      writes.push(input);
+      return {scope_id:"first",revision:++revision,value:input.fields};
+    },
+  });
+  await setup.refreshAgentDefaults();
+  assert.equal(read,undefined);
+  const saved = await setup.setDefaultPermission("auto", true);
+  assert.equal(saved.outcome,"confirmed");
+  read(true);
+  assert.equal(setup.effectivePermission,"auto");
+  read(false);
+  assert.equal(setup.effectivePermission,"workspace-write");
+  read(true);
+  await setup.skipConfirmation("auto");
+  assert.deepEqual(writes,[{namespace:"rsi.agent", expected:{scope_id:"first",revision:0},
+    fields:{permission_default:{preset:"auto",sandbox:"danger-full-access",approval:"ask"},
+      skip_confirmations:["danger-full-access","auto"]}}]);
+  setup.disconnect();
+  assert.equal(stops,1);
+  assert.equal(setup.effectivePermission,null);
+  assert.deepEqual(setup.store.getSnapshot().skipConfirmations,[]);
+  assert.equal(setup.autoReview.getSnapshot(),null);
+});
+
 test("clearing a conversation default resets its model and effort once at the same revision", async () => {
   for (const outcome of ["confirmed", "conflict", "outcome_unknown"]) {
     const winner = {deployment:"other",model:"new"};

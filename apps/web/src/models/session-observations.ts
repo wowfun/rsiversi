@@ -92,7 +92,7 @@ function sameBoard(a: TeamSummary, b: TeamSummary) {
     });
 }
 
-type SessionPermission = PermissionPolicy & {auto_review?:boolean; rules?: PermissionRule[]};
+type SessionPermission = PermissionPolicy & {rules?: PermissionRule[]};
 export interface ProjectedPermission {value: SessionPermission; revision: CommandRevisionWire}
 
 type Projection<Producer, Value> = {producer: Producer; content:{kind:string; value?:Value | null}};

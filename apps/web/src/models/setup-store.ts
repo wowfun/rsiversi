@@ -53,6 +53,8 @@ const PROVIDER_KINDS = ["deepseek", "openai", "openai-compatible", "anthropic", 
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
 
 export type PermissionMode = "read-only" | "workspace-write" | "danger-full-access";
+export type PermissionPreset = PermissionMode | "auto";
+export type ReviewSettings = Configuration<{enabled:boolean; safe_calls:boolean}>;
 export interface PermissionPolicy {
   preset: string | null;
   sandbox: PermissionMode;
@@ -63,6 +65,7 @@ type AgentDefaults = Configuration<{
   default_reasoning_effort?: string | null;
   sandbox?: PermissionMode;
   permission_default?: PermissionPolicy;
+  skip_confirmations?: string[];
 }>;
 
 export interface ModelRefWire {
@@ -276,7 +279,9 @@ export interface SetupModelState {
   modelDisplayNames: Record<string, string>;
   latestDescription: LanguageModelDescriptionWire | null;
   agentSettingsVersion: SettingsVersionWire | null;
-  defaultPermission: PermissionMode | null;
+  defaultPermission: PermissionPreset | null;
+  autoFallback: PermissionMode;
+  skipConfirmations: readonly string[];
   defaultModel: ModelRefWire | null;
   defaultReasoningEffort: string | null;
   receipts: SetupReceipt[];
@@ -317,6 +322,8 @@ export class SetupController {
     latestDescription: null,
     agentSettingsVersion: null,
     defaultPermission: null,
+    autoFallback:"workspace-write",
+    skipConfirmations: [],
     defaultModel: null,
     defaultReasoningEffort: null,
     receipts: [],
@@ -325,6 +332,8 @@ export class SetupController {
 
   #modelRead?: AbortController;
   #catalogRead?: {signal: AbortSignal; done: Promise<void>};
+  readonly autoReview = createStore<ReviewSettings | null>(null);
+  #stopReview?: () => void;
   readonly presetRoster = createStore<PresetRoster | null>(null);
   #presetRead?: Promise<PresetRoster>;
   readonly #descriptions = new Map<string, LanguageModelDescriptionWire>();
@@ -494,6 +503,7 @@ export class SetupController {
     if (previous?.scope_id === scope_id) {
       if (previous.revision >= revision) return;
     } else if (previous?.scope_id !== startedIn) return;
+    if (value.permission_default?.preset === "auto") this.watchAutoReview();
     const model = value.default_model;
     const defaultModel = isModelRef(model) ? model : null;
     this.store.setState(s => ({
@@ -501,8 +511,49 @@ export class SetupController {
       agentSettingsVersion: {scope_id, revision},
       defaultModel,
       defaultReasoningEffort: typeof value.default_reasoning_effort === "string" ? value.default_reasoning_effort : null,
-      defaultPermission: value.permission_default?.sandbox ?? value.sandbox ?? null,
+      defaultPermission: value.permission_default?.preset === "auto" ? "auto" : value.permission_default?.sandbox ?? value.sandbox ?? null,
+      autoFallback:value.permission_default?.sandbox === "read-only" ? "read-only" : "workspace-write",
+      skipConfirmations:value.skip_confirmations ?? [],
     }));
+  }
+
+  get effectivePermission() {
+    const {defaultPermission, autoFallback} = this.store.getSnapshot();
+    return defaultPermission === "auto" && !this.autoReview.getSnapshot()?.value.enabled ? autoFallback : defaultPermission;
+  }
+
+  // The switch is irrelevant to the usual blank start until someone opens a permission surface.
+  watchAutoReview() {
+    if (this.#stopReview) return;
+    this.#stopReview = this.mux.subscribe<ReviewSettings>(
+      `/api/v2/${SETTINGS_API}/settings/observe/1/stream`, {namespace:"rsi.auto-review"}, {
+        onItem:snapshot => this.autoReview.setState(snapshot),
+        onError:() => this.#clearReview(),
+        onEnd:() => this.#clearReview(),
+      },
+    );
+  }
+
+  #clearReview() {
+    this.#stopReview = undefined;
+    this.autoReview.setState(null);
+  }
+
+  disconnect() {
+    this.forgetPresets();
+    this.#stopReview?.();
+    this.#clearReview();
+    this.store.setState(s => ({...s, agentSettingsVersion:null, skipConfirmations:[], defaultPermission:null}));
+  }
+
+  async defaultReviewer(signal: AbortSignal) {
+    const {value} = await this.mux.call<Configuration<{
+      model?: ModelRefWire;
+      auto_review?: {model?: ModelRefWire | "primary" | "auxiliary"};
+    }>>(`/api/v2/${SETTINGS_API}/settings/read/1/read`, {namespace:"rsi.auxiliary-models"}, signal);
+    const choice = value.auto_review?.model;
+    const route = choice === "auxiliary" ? value.model : choice === "primary" ? undefined : choice;
+    return route ?? this.store.getSnapshot().defaultModel;
   }
 
   async refreshAgentDefaults(signal?: AbortSignal): Promise<void> {
@@ -731,10 +782,23 @@ export class SetupController {
     return receipt.outcome === "confirmed";
   }
 
-  setDefaultPermission(mode: PermissionMode): Promise<SetupReceipt> {
+  setDefaultPermission(mode: PermissionPreset, remember = false): Promise<SetupReceipt> {
+    const sandbox = mode === "auto" ? "danger-full-access" : mode;
     return this.#writeAgentDefaults("default-permission", {
-      permission_default: {preset:mode, sandbox:mode, approval:mode === "danger-full-access" ? "never" : "ask"},
+      permission_default: {preset:mode, sandbox, approval:mode === "danger-full-access" ? "never" : "ask"},
+      ...remember && this.#skip(mode),
     }, "settings.permission.saved");
+  }
+
+  #skip(mode: PermissionPreset) {
+    const {skipConfirmations} = this.store.getSnapshot();
+    return {skip_confirmations:[...skipConfirmations,mode]};
+  }
+
+  async skipConfirmation(mode: PermissionPreset) {
+    if (this.store.getSnapshot().skipConfirmations.includes(mode)) return;
+    const receipt = await this.#writeAgentDefaults("default-permission", this.#skip(mode), "settings.permission.saved");
+    if (receipt.outcome !== "confirmed") this.pushReceipt(receipt.operation,receipt.outcome,receipt.message);
   }
 
   async #writeAgentDefaults(

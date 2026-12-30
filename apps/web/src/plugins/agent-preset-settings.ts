@@ -1,3 +1,4 @@
+import { preferenceSwitch } from "../primitives/preference-switch.ts";
 import { icon } from "../primitives/icon.ts";
 import { systemPresetGuide, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
@@ -56,27 +57,13 @@ export function mountPresetSettingsSection(
   let catalog: PresetRoster;
   let profile = preferences.store.getSnapshot();
 
-  function modeSwitch(key:string) {
-    const label = doc.createElement("label");
-    label.className = "rsi-field rsi-preference-switch";
-    const name = doc.createElement("span");
-    name.className = "rsi-field-text";
-    name.textContent = t(key);
-    const input = doc.createElement("input");
-    input.type = "checkbox";
-    input.setAttribute("role", "switch");
-    input.setAttribute("aria-label", name.textContent);
-    label.append(name, input);
-    panel.append(label);
-    return input;
-  }
-  const chat = modeSwitch("preset.enableChat");
+  const chat = preferenceSwitch(panel, "preset.enableChat");
   const hint = doc.createElement("small");
   hint.id = "rsi-chat-default-hint";
   hint.textContent = t("preset.chatDefaultHint");
   chat.setAttribute("aria-describedby", hint.id);
   chat.previousElementSibling!.append(hint);
-  const legacy = modeSwitch("preset.enableLegacy");
+  const legacy = preferenceSwitch(panel, "preset.enableLegacy");
 
   function switches() {
     if (!catalog) return;

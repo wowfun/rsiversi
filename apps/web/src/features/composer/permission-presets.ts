@@ -2,30 +2,22 @@ import { icon } from "../../primitives/icon.ts";
 import { moveMenuFocus } from "../../primitives/menu-navigation.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import type { ProjectedPermission, SessionObservations } from "../../models/session-observations.ts";
-import { sameWorkspace, type PermissionRule, type PermissionScope, type WorkbenchModelState, type WorkbenchController } from "../../models/session-store.ts";
-import type { PermissionMode } from "../../models/setup-store.ts";
-import { showConfirmation } from "./confirmation.ts";
+import { SESSION_API, sameWorkspace, type PermissionRule, type PermissionScope, type WorkbenchModelState, type WorkbenchController } from "../../models/session-store.ts";
+import type { ModelRefWire, PermissionPolicy, PermissionPreset } from "../../models/setup-store.ts";
+import type { PermissionConfirmationHost } from "./confirmation.ts";
 
-export const PERMISSION_PRESETS = [
-  ["read-only", sandboxLabels["read-only"], "composer.permission.readOnlyDesc"],
-  ["workspace-write", sandboxLabels["workspace-write"], "composer.permission.workspaceWriteDesc"],
-  ["danger-full-access", sandboxLabels["danger-full-access"], "composer.permission.fullAccessDesc"],
-] as const;
+export const PermissionModeRegistry = {
+  "read-only": {label:sandboxLabels["read-only"], detail:"composer.permission.readOnlyDesc", icon:"eye"},
+  "workspace-write": {label:sandboxLabels["workspace-write"], detail:"composer.permission.workspaceWriteDesc", icon:"shield"},
+  auto: {label:"composer.permission.auto", detail:"composer.permission.autoDesc", icon:"shield-check"},
+  "danger-full-access": {label:sandboxLabels["danger-full-access"], detail:"composer.permission.fullAccessDesc", icon:"shield-alert"},
+} as const;
+export const permissionModes = Object.keys(PermissionModeRegistry) as PermissionPreset[];
 
-export function confirmFullAccess(doc: Document, future: boolean, onClose: (confirmed:boolean) => void) {
-  return showConfirmation(doc, {
-    action: "confirm-full-access",
-    title: t(future ? "settings.permission.riskTitle" : "composer.permission.riskTitle"),
-    message: t(future ? "settings.permission.riskBody" : "composer.permission.riskBody"),
-    confirm: t("composer.permission.riskConfirm"),
-    acknowledge: t("composer.permission.riskAcknowledge"),
-    danger: true,
-  }, onClose);
-}
-
+type PermissionCatalog = {modes: PermissionPolicy[]; reviewer?: ModelRefWire};
 type Composer = WorkbenchModelState["draft"];
 type Target = ProjectedPermission | Composer;
-type Edit = PermissionMode | boolean | {action:"forget"; scope:PermissionScope};
+type Edit = PermissionPreset | {action:"forget"; scope:PermissionScope};
 
 type Policy = ProjectedPermission["value"];
 type PermissionOption = HTMLButtonElement & {rule?: PermissionRule};
@@ -39,15 +31,17 @@ function sameDecision(a: PermissionRule, b: PermissionRule) {
 
 function samePolicy(a: Policy, b: Policy) {
   return a === b || (a.sandbox === b.sandbox && a.preset === b.preset && a.approval === b.approval &&
-    a.auto_review === b.auto_review && a.rules?.length === b.rules?.length &&
+    a.rules?.length === b.rules?.length &&
     (!a.rules || a.rules.every((rule, i) => sameDecision(rule, b.rules![i]!))));
 }
 
 export function createPermissionPresets(
   doc: Document,
-  save: WorkbenchController["executeSessionCommand"],
+  controller: Pick<WorkbenchController, "setup" | "mux" | "executeSessionCommand">,
   updateSend: () => void,
+  confirmations: PermissionConfirmationHost,
 ) {
+  const {setup} = controller;
   const button = doc.createElement("button");
   button.type = "button";
   button.className = "rsi-btn-ghost rsi-permission-trigger";
@@ -61,19 +55,24 @@ export function createPermissionPresets(
   menu.setAttribute("role", "menu");
   let session: SessionObservations | undefined;
   let composer: Composer | undefined;
-  let defaultPermission: PermissionMode | null = null;
+  let defaultPermission: PermissionPreset | null = null;
+  let catalog: PermissionCatalog | undefined;
+  let loading: AbortController | undefined;
   let confirming: {dialog: HTMLDialogElement; policy: Target} | undefined;
   const currentTarget = () => session ? session.permission.getSnapshot() : composer;
 
-  async function commit(current: Target, edit: Edit) {
+  async function commit(current: Target, edit: Edit, remember = false) {
     const draft = composer;
     if (!draft) return;
     draft.selectingPermission = true;
     render();
     updateSend();
-    const command = typeof edit === "string" ? "rsi.permission.select"
-      : typeof edit === "boolean" ? "rsi.permission.auto-review" : "rsi.permission.remember";
-    await save(command, edit, "revision" in current ? current.revision : null);
+    const command = typeof edit === "string" ? "rsi.permission.select" : "rsi.permission.remember";
+    const scope = remember && setup.store.getSnapshot().agentSettingsVersion?.scope_id;
+    const applied = await controller.executeSessionCommand(command, edit, "revision" in current ? current.revision : null);
+    if (applied && scope && scope === setup.store.getSnapshot().agentSettingsVersion?.scope_id && typeof edit === "string") {
+      void setup.skipConfirmation(edit);
+    }
     draft.selectingPermission = false;
     if (draft === composer) render();
     updateSend();
@@ -87,23 +86,23 @@ export function createPermissionPresets(
   function choose(edit: Edit, selected = false) {
     const current = currentTarget();
     if (!current || (session && session.owner.getSnapshot() !== true)) return;
+    const reviewer = session ? catalog?.reviewer : null;
     dismiss();
     if (selected) return;
-    if (edit !== "danger-full-access" && edit !== true) {
+    if (edit !== "danger-full-access" && edit !== "auto") {
       void commit(current, edit);
       return;
     }
-    const finish = (confirmed:boolean) => {
-      if (confirming?.dialog !== dialog) return;
+    const dialog = confirmations.ask(edit, "session", reviewer, remember => {
       confirming = undefined;
-      if (confirmed && current === currentTarget()) void commit(current, edit);
-    };
-    const dialog = edit === true ? showConfirmation(doc, {
-      action:"confirm-auto-review", title:t("composer.permission.autoTitle"),
-      message:t("composer.permission.autoBody"), confirm:t("composer.permission.autoEnable"),
-      acknowledge:t("composer.permission.autoAcknowledge"),
-    }, finish) : confirmFullAccess(doc, false, finish);
-    confirming = {dialog, policy:current};
+      if (current === currentTarget()) void commit(current, edit, remember);
+    });
+    if (dialog) {
+      confirming = {dialog, policy:current};
+      dialog.addEventListener("close", () => {
+        if (confirming?.dialog === dialog) confirming = undefined;
+      }, {once:true});
+    }
   }
 
   function option(title:string, description:string, role:string, edit:Edit, checked = false) {
@@ -116,6 +115,12 @@ export function createPermissionPresets(
     const label = doc.createElement("span");
     label.className = "rsi-permission-label";
     label.textContent = title;
+    if (edit === "auto") {
+      const exp = doc.createElement("span");
+      exp.textContent = "EXP";
+      exp.className = "rsi-exp-badge";
+      label.append(exp);
+    }
     const detail = doc.createElement("span");
     detail.className = "rsi-permission-desc";
     detail.textContent = description;
@@ -127,39 +132,66 @@ export function createPermissionPresets(
     return row;
   }
 
-  // An unrelated Session revision changes the command target without changing its choices.
-  let displayed: {policy: Policy | undefined; enabled: boolean; preset: PermissionMode | null} | undefined;
+  function message(text:string) {
+    const note = doc.createElement("span");
+    note.className = "rsi-permission-desc";
+    note.setAttribute("role", "status");
+    note.textContent = text;
+    menu.replaceChildren(note);
+  }
+
+  async function loadCatalog(target: string) {
+    loading = new AbortController();
+    const {signal} = loading;
+    try {
+      const result = await controller.mux.call<{target:string; body:PermissionCatalog}>(
+        `/api/v2/${SESSION_API}/permission/catalog/1/read`, {target,input:null},signal);
+      if (signal.aborted) return;
+      catalog = result.body;
+      populate();
+      menu.querySelector<HTMLButtonElement>("button[autofocus]")?.focus();
+    } catch {
+      if (!signal.aborted) message(t("composer.permission.catalogError"));
+    }
+  }
+
+  // A revision can advance without changing the options or the focused rule.
+  let displayed: Policy | undefined;
   function populate(refresh = false) {
     const policy = session?.permission.getSnapshot()?.value;
-    const enabled = !session || session.owner.getSnapshot() === true;
-    if (!refresh && displayed?.enabled === enabled && (policy && displayed.policy
-      ? samePolicy(displayed.policy, policy)
-      : !session && displayed.preset === defaultPermission)) return;
-    displayed = {policy, enabled, preset:defaultPermission};
+    if (session && !catalog) {
+      if (!loading) {
+        message(t("workspace.loading"));
+        if (session.owner.getSnapshot() === true) void loadCatalog(session.target);
+        else session.requestOwner();
+      }
+      return;
+    }
+    if (!refresh && policy && displayed && samePolicy(displayed, policy)) return;
+    displayed = policy;
     const focused = doc.activeElement?.parentNode === menu ? doc.activeElement as PermissionOption : undefined;
     menu.replaceChildren();
     let restore: HTMLButtonElement | undefined;
     let initial: HTMLButtonElement | undefined;
-    for (const [mode, title, detail] of PERMISSION_PRESETS) {
+    for (const mode of permissionModes) {
+      if (catalog ? !catalog.modes.some(item => item.preset === mode)
+        : mode === "auto" && !setup.autoReview.getSnapshot()?.value.enabled) continue;
+      const {label, detail} = PermissionModeRegistry[mode];
       const checked = policy
-        ? policy.sandbox === mode && (!policy.preset || policy.preset === mode) &&
-          policy.approval === (mode === "danger-full-access" ? "never" : "ask")
+        ? mode === "auto" ? policy.preset === "auto"
+          : policy.sandbox === mode && (!policy.preset || policy.preset === mode) &&
+            policy.approval === (mode === "danger-full-access" ? "never" : "ask")
         : session === undefined && defaultPermission === mode;
-      const row = option(t(title), t(detail), "menuitemradio", mode, checked);
+      const row = option(t(label), t(detail), "menuitemradio", mode, checked);
       if (!initial || checked) initial = row;
       row.dataset.permissionPreset = mode;
-      row.disabled = !enabled;
       if (focused?.dataset.permissionPreset === mode) restore = row;
     }
-    initial!.autofocus = true;
-    if (policy && enabled && (policy.approval === "ask" || policy.auto_review)) {
-      const auto = option(t(policy.auto_review ? "composer.permission.autoActive" : "composer.permission.auto"),
-        t(policy.approval === "never" ? "composer.permission.autoPaused" : "composer.permission.autoDesc"),
-        "menuitemcheckbox", !policy.auto_review, !!policy.auto_review);
-      auto.dataset.action = "auto-review";
-      if (focused?.dataset.action === "auto-review") restore = auto;
+    if (initial) {
+      initial.autofocus = true;
+      initial.tabIndex = 0;
     }
-    const rules = (enabled && policy?.rules) || [];
+    const rules = policy?.rules ?? [];
     const showRequest = rules.length > 1 && rules.some(rule => rule.scope.request_sha256 !== rules[0]!.scope.request_sha256);
     for (const rule of rules) {
       const {scope, allow} = rule;
@@ -176,7 +208,7 @@ export function createPermissionPresets(
       forget.rule = rule;
       if (focused?.rule && sameDecision(focused.rule, rule)) restore = forget;
     }
-    if (focused) (restore ?? initial!).focus();
+    if (focused) (restore ?? initial)?.focus();
   }
 
   function render(refresh = false) {
@@ -185,32 +217,28 @@ export function createPermissionPresets(
     if (hidden !== button.hidden) button.hidden = hidden;
     if (hidden) return;
     const policy = current?.value;
-    const sandbox = session ? policy?.sandbox : defaultPermission ?? undefined;
+    const preset = session ? policy?.preset === "auto" ? "auto" : policy?.sandbox : defaultPermission ?? undefined;
     const owner = session ? session.owner.getSnapshot() : true;
     const disabled = composer?.selectingPermission === true || owner === false;
     if (button.disabled !== disabled) button.disabled = disabled;
     const target = owner === false ? null : menu;
-    const changed = button.dataset.permission !== sandbox || button.popoverTargetElement !== target;
-    const reviewing = policy?.auto_review === true && policy.approval === "ask";
-    if (!refresh && !changed && reviewing === (button.dataset.auto !== undefined)) return;
+    const changed = button.dataset.permission !== preset || button.popoverTargetElement !== target;
+    if (!refresh && !changed) return;
     if (changed) {
-      if (sandbox) button.dataset.permission = sandbox;
+      if (preset) button.dataset.permission = preset;
       else delete button.dataset.permission;
       button.popoverTargetElement = target;
       if (target) {
         button.setAttribute("aria-haspopup", "menu");
-        const glyph = sandbox === "read-only" ? "eye" : sandbox === "danger-full-access" ? "shield-alert" : "shield";
-        button.replaceChildren(icon(doc, glyph), caption, chevron);
+        button.replaceChildren(icon(doc, preset ? PermissionModeRegistry[preset].icon : "shield"), caption, chevron);
       } else {
         button.removeAttribute("aria-haspopup");
         button.replaceChildren(caption);
       }
     }
-    const selected = sandbox ? t(sandboxLabels[sandbox]) : t("composer.permission.open");
-    if (reviewing) button.dataset.auto = t("composer.permission.autoShort");
-    else delete button.dataset.auto;
-    caption.textContent = reviewing ? selected + " · " + t("composer.permission.auto") : selected;
-    button.setAttribute("aria-label", sandbox ? t("composer.permissions") + " · " + caption.textContent : selected);
+    const selected = preset ? t(PermissionModeRegistry[preset].label) : t("composer.permission.open");
+    caption.textContent = selected;
+    button.setAttribute("aria-label", preset ? t("composer.permissions") + " · " + caption.textContent : selected);
     button.title = owner === false ? t("composer.permission.readOnlyOwner") : caption.textContent;
   }
   function refreshLabels() {
@@ -220,10 +248,13 @@ export function createPermissionPresets(
   }
   menu.onbeforetoggle = event => {
     if (event.newState === "open") {
-      session?.requestOwner();
+      if (!session) setup.watchAutoReview();
       menu.setAttribute("aria-label", t("composer.permission.title"));
       populate();
     } else {
+      loading?.abort();
+      loading = undefined;
+      catalog = undefined;
       displayed = undefined;
       menu.replaceChildren();
     }
@@ -240,13 +271,13 @@ export function createPermissionPresets(
   return {
     button, menu, refreshLabels,
     get confirmation() { return confirming?.dialog; },
-    bind(next: SessionObservations | undefined, draft?: Composer, nextDefault: PermissionMode | null = null) {
+    bind(next: SessionObservations | undefined, draft?: Composer, nextDefault: PermissionPreset | null = null) {
       const current = next ? next.permission.getSnapshot() : draft;
       const changed = next !== session || (!next && draft !== composer);
       const close = changed || !current || next?.owner.getSnapshot() === false;
       if (close && menu.matches(":popover-open")) menu.hidePopover();
-      if (confirming && (close || confirming.policy !== current)) {
-        confirming.dialog.close();
+      if (confirming && (close || confirming.policy !== current || (!next && nextDefault !== defaultPermission))) {
+        confirmations.cancel(confirming.dialog);
         confirming = undefined;
       }
       session = next;
@@ -259,7 +290,8 @@ export function createPermissionPresets(
       session = undefined;
       composer = undefined;
       defaultPermission = null;
-      confirming?.dialog.remove();
+      loading?.abort();
+      confirmations.cancel(confirming?.dialog);
       confirming = undefined;
     },
   };

@@ -5,7 +5,8 @@ import { chatImportRow } from "./chat-import.ts";
 import { deviceLocale, localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
 import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type Appearance, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
-import { PERMISSION_PRESETS, confirmFullAccess } from "../features/composer/permission-presets.ts";
+import type { PermissionConfirmationHost } from "../features/composer/confirmation.ts";
+import { PermissionModeRegistry, permissionModes } from "../features/composer/permission-presets.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
@@ -66,7 +67,7 @@ export function renderGeneralSettings(panel: HTMLElement, slots: SlotRegistry) {
 export function registerGeneralSettings(
   slots: SlotRegistry, shortcuts: HTMLButtonElement, openShortcuts: () => void,
   controller: WorkbenchController, bridge: DesktopBridgeClient, browserEnabled: () => boolean,
-  showUpdate: (phase?: DesktopUpdatePhase) => void,
+  showUpdate: (phase?: DesktopUpdatePhase) => void, confirmations: PermissionConfirmationHost,
 ) {
   const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
   function group(id: string, order: number, label: string, items: SlotName) {
@@ -97,7 +98,7 @@ export function registerGeneralSettings(
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:host => appearanceRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:host => fontSizeRow(host, controller)}),
     builtins.register({slot:"settings.general.group.display.item", id:"default-permission", order:10,
-      render:host => permissionRow(host, controller)}),
+      render:host => permissionRow(host, controller, confirmations)}),
     builtins.register({slot:"settings.general.group.display.item", id:"transcript-view", order:12, render:host => transcriptViewRows(host, controller)}),
     displaySelectSetting("performance-usage", 30, "performance_usage", "settings.performance.title", "settings.performance.description", [
       ["compact", "settings.performance.compact"],
@@ -496,52 +497,60 @@ function preferenceSelect(
   return {field, select, text};
 }
 
-function permissionRow(host: HTMLElement, controller: WorkbenchController) {
+function permissionRow(host: HTMLElement, {setup}: WorkbenchController, confirmations: PermissionConfirmationHost) {
   const doc = host.ownerDocument;
   const {field, select, text} = preferenceSelect(doc, "default_permission",
     "settings.permission.title", "settings.permission.description",
-    PERMISSION_PRESETS.map(([mode, label]) => [mode, label]));
+    permissionModes.map(mode => [mode, mode === "auto" ? "composer.permission.autoOption" : PermissionModeRegistry[mode].label]));
+  const auto = select.querySelector<HTMLOptionElement>('[value="auto"]')!;
   const status = doc.createElement("small");
   status.setAttribute("role", "status");
   text.append(status);
   host.append(field);
 
-  const {setup} = controller;
   let dialog: HTMLDialogElement | undefined;
   const sync = () => {
-    const {defaultPermission, allowed, agentSettingsVersion, busyOperation} = setup.store.getSnapshot();
-    select.value = defaultPermission ?? "";
+    const {allowed, agentSettingsVersion, busyOperation} = setup.store.getSnapshot();
+    const enabled = setup.autoReview.getSnapshot()?.value.enabled;
+    auto.disabled = auto.hidden = !enabled;
+    select.value = setup.effectivePermission ?? "";
     select.disabled = !allowed || !agentSettingsVersion || Boolean(busyOperation);
     field.hidden = !agentSettingsVersion;
+    if (!allowed || !agentSettingsVersion || (!enabled && dialog?.querySelector('[data-action="confirm-auto-review"]'))) {
+      confirmations.cancel(dialog);
+    }
   };
   select.onchange = () => {
-    const mode = PERMISSION_PRESETS[select.selectedIndex]?.[0];
+    const mode = permissionModes[select.selectedIndex];
     const before = setup.store.getSnapshot();
     sync();
-    if (!mode || mode === before.defaultPermission) return;
+    if (!mode || mode === before.defaultPermission || (mode === "auto" && auto.disabled)) return;
     delete status.dataset.settingLabel;
     delete status.dataset.outcome;
     status.textContent = "";
-    const save = async () => {
-      const receipt = await setup.setDefaultPermission(mode);
+    const save = async (remember:boolean) => {
+      if (before.agentSettingsVersion !== setup.store.getSnapshot().agentSettingsVersion) {
+        status.dataset.outcome = "failed";
+        settingLabel(status, "settings.permission.changed");
+        return;
+      }
+      const receipt = await setup.setDefaultPermission(mode, remember);
       status.dataset.outcome = receipt.outcome;
       if (typeof receipt.message === "string") status.textContent = receipt.message;
       else settingLabel(status, receipt.message[0]);
     };
-    if (mode !== "danger-full-access") void save();
-    else dialog = confirmFullAccess(doc, true, confirmed => {
-      dialog = undefined;
-      if (!confirmed) return;
-      if (before.agentSettingsVersion === setup.store.getSnapshot().agentSettingsVersion) void save();
-      else {
-        status.dataset.outcome = "failed";
-        settingLabel(status, "settings.permission.changed");
-      }
-    });
+    if (mode === "danger-full-access" || mode === "auto") {
+      dialog = confirmations.ask(mode,"default",null,save);
+    } else void save(false);
   };
-  sync();
-  const unsubscribe = setup.store.subscribe(sync);
-  return () => { select.onchange = null; unsubscribe(); dialog?.remove(); };
+  const follow = () => {
+    if (setup.store.getSnapshot().agentSettingsVersion) setup.watchAutoReview();
+    sync();
+  };
+  follow();
+  const unsubscribe = setup.store.subscribe(follow);
+  const stopReview = setup.autoReview.subscribe(sync);
+  return () => { select.onchange = null; unsubscribe(); stopReview(); confirmations.cancel(dialog); };
 }
 
 function buildDisplaySelectField<K extends keyof DisplayPreferences>(

@@ -1218,9 +1218,10 @@ Each control offers a 44 pixel touch target.
 The permission control and the installed `/permission` suggestion share one
 chooser for the current [Session policy](../../../crates/rsi-agent/permission/README.md).
 Before a Session exists the Host owner can open Permissions in a registered
-workspace. The button names the action without guessing the Session
-policy from Settings. The menu offers the standard choices with none
-checked. Opening, dismissing and cancelling confirmation keep the private
+workspace. The button previews the accepted default. The registry
+offers configured choices for a new Session and the Host catalog for an
+existing Session. Auto uses its own preset ID even though the sandbox
+matches Full access. Opening, dismissing and cancelling confirmation keep the private
 composer in place and create no Session. Choosing a mode uses one private
 draft and the revision returned at creation. Only the resulting Session
 projection identifies a selected mode. Unsupported choices surface the
@@ -1230,8 +1231,8 @@ blocking the next composer. A delayed policy observation leaves the last
 reported mode visible.
 An unavailable chooser leaves the slash input intact.
 A non-owner sees the effective sandbox as a read-only label even in a narrow
-composer. It has no menu affordance. An owner changes it at the displayed revision. Full
-access requires explicit confirmation with Cancel focused. Escape, a different
+composer. It has no menu affordance. An owner changes it at the displayed revision.
+The same confirmation applies from the picker and the slash command. Escape, a different
 Session or a replacement of the displayed revision cancels a pending choice.
 A dismissed menu or dialog cannot submit to another composer, even if the
 original composer is restored before a queued close event arrives. A
@@ -2326,6 +2327,15 @@ recent sessions. On an unassigned draft, Send opens the same choices
 as the workspace button. Both open the directory picker directly when
 there are no registered workspaces. Otherwise Add workspace opens it.
 The prompt stays in the composer for review after registration.
+
+A [workspace check](../../../crates/rsi-workspace/api/README.md) that flags
+an installation folder, or a rejected registration or folder edit that
+names such paths, opens one warning dialog for the affected folders. It
+explains that updates can replace these files. Focus Cancel. Display every
+path in full. **Add anyway** applies only to the reviewed paths in the
+current proposal. A different decision from the Host requires a new
+review. Closing the dialog returns to the proposal without adding it.
+
 A startup workspace listing shares the first draft with the workspace that
 receives it. Opening an existing Session leaves that draft unassigned. Registering and choosing another workspace while the listing
 is in flight preserves that selection and its draft. Losing the last
@@ -3631,7 +3641,7 @@ offers Reload. A successful reload returns focus to its model selector.
 Keep any later focus choice and leave retired panels alone.
 
 The auxiliary default follows the primary conversation model. The Installed
-pages for Session titles, Auto review, Timeline reports and Translation each
+pages for Session titles, Auto permission mode, Timeline reports and Translation each
 offer the shared, primary and fixed routes. Effort choices preview the
 [selected route](../../../crates/rsi/auxiliary-models/README.md) using the
 default conversation model outside a Session. An unavailable saved model or
@@ -3641,7 +3651,7 @@ generation switch, applies immediately with the revision from the settings
 read. A conflict or uncertain result offers Reload before another edit.
 Show the relevant sharing, cost and review implications beside these choices.
 Keep the shared hint short enough to see both selector labels at desktop
-width. Explain the default for titles and that Auto review follows the
+width. Explain the default for titles and that Auto permission mode follows the
 conversation by default. When a read or save finishes, the controls and
 read-only notice reflect current access. Preserve a confirmed save when
 access changes during the write. The timeline
@@ -4024,8 +4034,11 @@ artwork icon, title and an update dot or enabled switch only when supported) gro
 `data-mine-group="installed"`, `"builtin"` (Subagent, Web search and fetch,
 Agent loop, Shell and Session titles), `"connectors"` (with a `+` `Add MCP
 server` header action and configured server entries), and `"experimental"`.
-Experimental includes the Auto review, Timeline reports and Translation
-model selectors. Keep the Connectors shortcut visible in the initial phone
+Experimental offers Session search for the [agent history tool](../../../crates/rsi/history/README.md)
+and model selectors for Auto permission mode, Timeline reports and Translation.
+The Session search switch writes `rsi.history.agent_search_enabled` for
+the Host owner. Manual searches stay available. Use the actual hidden
+count for Show more and reveal matching rows while filtering. Keep the Connectors shortcut visible in the initial phone
 view of a clean profile. Use the sparkle icon for official enhancements.
 Filtering inside the left rail matches names, summaries, package IDs, and English setting keys locally without
 fetching Host data. The padded search label focuses the field. A nonempty
@@ -4039,8 +4052,11 @@ with `aria-current="page"`, including a custom server opened from the server
 overview. Only tabs use `aria-selected`. The collapsed Connectors list keeps
 six official services visible, including the selected one. Custom server
 switches remain available outside the disclosure. Experimental has a
-separate disclosure for Host profile, Timeline reports and Translation.
-Its selected item stays visible alongside the main entries and the count
+separate disclosure for Host profile, Timeline reports, Translation,
+Session search and direct links to the six built-in capability cards
+in Enhancements. A fresh profile shows **Show 10 more**. These links
+load the catalog on demand, using the same detail and review controls
+as Enhancements. The selected item stays visible and the count
 reflects the remaining choices. The two disclosures retain their state
 across tab visits. A direct link reveals its target and focuses the detail,
 including Host profile opened from Enhancements. Back reveals its origin
@@ -4131,7 +4147,7 @@ control are independent of the source form. Closing Discover releases
 observation. Reopening restores the most recent [operation](../../../crates/rsi/configuration-api/README.md#package-selection)
 without submitting the change again.
 Installed opens individual settings for Shell, Agent loop, Subagent,
-Web search and fetch, the four auxiliary tasks, MCP and local diagnostics.
+Web search and fetch, the four auxiliary tasks, Session search, MCP and local diagnostics.
 An extension section starts at least 12px below the preceding
 configuration. An empty section takes no space. An Installed detail page offers
 `plugins.item.control` beside its title, keyed by the page ID. It releases
@@ -4189,29 +4205,24 @@ limit has a Reset action, its header wraps or a help disclosure opens.
 Explain when the [delegation model rules](../../../crates/rsi-agent/kernel/README.md)
 use the configured default or parent route. Distinguish an explicit choice
 by the parent agent from a model supplied by the Subagent's role.
-A separate native selector shows which models agents can request explicitly
-(Any, None or Selected). Its description follows the current choice.
-Switching away from Selected keeps the draft for a switch back. If the
-saved list would be cleared on Save, explain that consequence beside the
-selector before saving. Selected reveals an allowlist of exact deployment/model
-routes grouped by deployment, keeping unavailable saved routes visible so they
-can be removed. A spaced slash separates the deployment and model in every
-choice, including unavailable routes. Editing a numeric limit leaves the
-model list alone. Saving the limits or default model keeps the existing
-checkboxes when the Host returns the same choices. Changing the policy or saving
-keeps the loaded default model options in place. Retired checkboxes cannot change the
-current selection. While discovery is pending or failed, identify saved
-routes without declaring them unavailable. Only a successful catalog can
-establish that a route is missing. When the catalog arrives, keep keyboard
-focus on the same route if the user is editing the saved choices.
-Retrying discovery returns focus to the default model selector and keeps
-unsaved choices. Until Save, the user can
-reselect a saved default or unchecked route even after a retry or switching
-away from Selected and back. Selected requires a nonempty list.
-If the Host declares
-a maximum, exceeding it keeps the choices visible and explains how many may
-be saved. Clearing either choice resets its field so unused optional keys
-stay absent from settings.
+The Host owner can switch explicit selection on or off immediately.
+Keep the saved manual list and any draft edits when it is off.
+Follow the [selection policy](../../../crates/rsi-agent/turn-protocol/README.md#child-model-selection).
+Lock the checked **Default** row to the fixed model, or to **Follow the
+parent conversation** if there is no fixed model. When a fixed model
+is selected, the parent is a separate choice. Keep an inherited exact
+manual list intact until an explicit policy edit.
+
+Group exact routes by provider in collapsible sections. **Select all**
+and **Clear** affect the current group and keep the default checked.
+Distinguish unavailable saved routes from pending or failed discovery.
+Keep them editable and retain keyboard focus when the catalog arrives.
+A retry restores focus to the default model selector without losing the
+draft. Show the Host limit when a manual selection exceeds it. Limit
+edits and changing the master switch leave the model list alone. Resetting
+the fixed model restores inheritance. Save the parent preference and
+manual routes together when editing the allowlist.
+
 Web search and fetch presents two provider sections (`Web search provider` and
 `Web fetch provider`) whose provider selectors map onto `rsi.retrieval`
 (`web_search` and `web_fetch`) and read `retrieval/providers/2` dynamically
@@ -4394,26 +4405,39 @@ In both built-in themes, font size descriptions and font field hints have at
 least 4.5 to 1 contrast against their backgrounds. Select arrows have at
 least 3 to 1 contrast against the control. The language selector and font
 size stepper have a 36px surface with 44px hit areas on touch screens.
-Default permission edits the versioned `rsi.agent.permission_default`
-setting for future Sessions. A Full access confirmation explicitly names
-that scope. Full access for either scope and Auto-Review for the current
-Session require a fresh, initially focused risk acknowledgement. Confirm is
-unavailable until the checkbox is checked. Cancelling, changing the target
-or closing the dialog clears the choice. A private blank composer previews the accepted Host default
-permission and updates live when Settings changes it; re-picking that already
-active default closes the menu without creating a Session, while choosing a
-different preset materializes the draft with that policy. An existing draft or
-conversation retains its own policy.
-The chooser shows the accepted Host value. A conflicting update or a lost
-reply triggers one read of the current setting, never a second write. A lost
-reply remains unconfirmed. A read-only refusal explains the missing access.
-Neither permission choice enters browser storage.
+### Permission mode confirmations
 
-Auto-Review requires explicit confirmation in the current Session. It
-uses the active model to review actions within the current sandbox. Show
-that an unavailable review denies the call. The owner can save an exact
-prepared action for this Session or revoke it in the permission menu.
-Answer receipt and rule persistence report their outcomes separately.
+Default permission edits the versioned `rsi.agent.permission_default`
+setting for future Sessions. The chooser, General settings and `/permission`
+share a registry and one confirmation host. The risk introduction for
+Full access explains that commands can run outside the workspace without
+a sandbox. Auto is experimental. It permits the same reach after a
+response-wide review, subject to the Host policy. Identify the review
+model, link to settings and explain the typical 30–40% extra token cost.
+Name the affected scope. Focus the risk acknowledgement first and require
+it before confirming. Cancelling, changing the target or closing the
+dialog clears the choice. A separate “Don’t remind me next time” option
+dismisses only this preset’s introduction. It cannot turn on review.
+Changing the current mode leaves the default unchanged. Re-picking the
+current default in a private composer creates no Session. A lost save or
+conflict reads the Host result once and reports any uncertainty.
+
+Plugins → Experimental offers Auto permission mode. The owner can switch
+it on and change “Allow safe calls without review” independently. Disabling
+it follows the [Host policy](../../../crates/rsi-agent/permission/README.md).
+For new Sessions, show the [effective default](../../../crates/rsi/core/README.md#live-agent-settings)
+when the saved Auto default is unavailable.
+A pending review fallback shows all proposed calls together and offers one
+allow or reject decision for that response. No remember action is offered.
+Exact prepared approval rules remain separately editable in the permission
+menu. Answer receipt and rule persistence report their outcomes separately.
+
+Place review shields on the atomic tool header or the outer program header
+for the originating response. Distinguish a denied action, its stopped
+siblings, a user rejection, failed review and storage exhaustion. Keep
+the shield, inspector and other controls 8 px apart in a single accessory
+area. Clicking blank header space toggles the disclosure. Accessory clicks
+and keyboard focus are independent of the toggle.
 
 The unauthenticated launcher shell detects `en` and `zh-CN` from browser
 language preferences.
@@ -5010,8 +5034,7 @@ limit. One blank line separates quotes and precedes any body text. At this
 boundary typed line breaks survive, as does whitespace at the end of the body.
 The composer includes a compact two-level **`ModelSelection`** menu inside
 `.rsi-model-menu`,
-**`PermissionPresets`** (`Read Only`, `Workspace Write`, and risk-confirmed
-`Full access` via native modal `<dialog>`), and an accessible native
+the [permission chooser](#permission-mode-confirmations), and an accessible native
 `<dialog closedby="any">` **`ImageLightbox`** (`showModal()`,
 `overscroll-behavior: contain`, dismissal on backdrop press, and
 `25%–400%` zoom controls) wired to composer image thumbnails, sent message

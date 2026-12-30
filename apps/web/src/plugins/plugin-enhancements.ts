@@ -17,14 +17,18 @@ export interface EnhancementNavCallbacks {
   openDiscover(): void;
 }
 
-export const KNOWN_ITEMS = new Set([
-  "node-runtime",
+export const capabilityCards = [
   "browser",
   "deploy-check",
   "extension-agent",
   "lsp",
   "program",
   "ssh",
+] as const;
+
+export const KNOWN_ITEMS = new Set([
+  "node-runtime",
+  ...capabilityCards,
   "web",
   "desktop",
   "ssh-helper",
@@ -779,6 +783,18 @@ export function mountPluginEnhancements(
     }
   }
 
+  let revealId: string | undefined;
+  function reveal(id?: string) {
+    revealId = id;
+    if (!catalog || !id) return;
+    revealId = undefined;
+    const heading = cardNodes.get(id)?.querySelector("h3");
+    if (!heading || panel.hidden) return;
+    heading.tabIndex = -1;
+    heading.focus({preventScroll:true});
+    heading.scrollIntoView({block:"start"});
+  }
+
   function renderList() {
     renderBanners();
     if (!catalog) {
@@ -808,6 +824,7 @@ export function mountPluginEnhancements(
       ordered.push(card);
     }
     list.replaceChildren(...ordered);
+    if (revealId) reveal(revealId);
   }
 
   function reconcileActiveReview(next: EnhancementCatalogWire) {
@@ -880,6 +897,7 @@ export function mountPluginEnhancements(
   void loadCatalog();
 
   return {
+    reveal,
     refresh: () => {
       if (!isMutationBusy()) void loadCatalog(reconciliation !== null);
     },

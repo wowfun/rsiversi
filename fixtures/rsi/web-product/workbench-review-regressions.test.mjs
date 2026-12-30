@@ -2638,11 +2638,152 @@ async function checkSidebarBrowser(browser, origin, locale) {
   }
 }
 
+async function checkPermissionControls(context,origin,locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1260,height:824});
+    await openWorkbench(page,origin);
+    const shot = async name => {
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,name+"-"+locale+".png")});
+    };
+    const owner = value => page.evaluate(value => window.__E2E__.controller.hostOwner.setState(value),value);
+    await owner(true);
+    const mutations = ns => page.evaluate(name => window.__E2E__.rpcLog.filter(row =>
+      row.path.endsWith("/mutation") && row.req?.namespace === name).map(row => row.req.fields),ns);
+    const trigger = page.locator("[data-action=permission-options]");
+    const auto = page.locator("[data-permission-preset=auto]");
+    const full = page.locator("[data-permission-preset=danger-full-access]");
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.commands = [];
+      env.controller.executeSessionCommand = async (...args) => { env.commands.push(args); return true; };
+      env.controller.listSessionCommands = async () => ({revision:{kind:"durable",control_seq:8},
+        commands:[{id:"rsi.permission.select",name:"permission",description:"",inputKind:"none"}]});
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/11/stream') && s.req.input.records);
+      stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
+        cursor:{kind:'durable',control_seq:8,fact_seq:8},entries:[
+          {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox:'workspace-write',approval:'ask'}}}]}});
+      env.slots.forGeneration("risk@1","risk").register({
+        slot:"permission.confirmation.content",id:"example",key:"auto",order:1,
+        render(host,ctx) {
+          host.textContent = ctx.props.scope + " · " + ctx.props.preset;
+          host.dataset.testExtension = "permission";
+        },
+      });
+    });
+    await trigger.click();
+    await full.waitFor();
+    assert.equal(await auto.count(),0);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-action=open-plugins]").click();
+    const row = page.locator("[data-settings-page=auto-review]");
+    await row.click();
+    const enable = page.locator('[data-plugin-settings=auto-review] input[name=enabled]');
+    const safe = page.locator('input[name=safe_calls]');
+    await safe.waitFor();
+    assert(!await enable.isChecked());
+    assert(await safe.isChecked());
+    await owner(false);
+    assert(await enable.isDisabled() && await safe.isDisabled());
+    await owner(true);
+    await enable.check();
+    await safe.uncheck();
+    assert(await safe.evaluate(input => {
+      const {left,top,bottom} = input.getBoundingClientRect();
+      const label = input.previousElementSibling.getBoundingClientRect();
+      return left > label.right && bottom > label.top && top < label.bottom;
+    }));
+    await shot("plugin-review");
+    assert.deepEqual(await mutations("rsi.auto-review"),[{enabled:true},{safe_calls:false}]);
+    const more = page.locator('[data-mine-group=experimental] .rsi-mine-more-btn');
+    assert.match(await more.innerText(), /10/);
+    await more.click();
+    const catalogReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.endsWith("/enhancements/catalog/1/read")).length);
+    assert.equal(await catalogReads(),0);
+    for (const id of ["program","lsp"]) {
+      await page.locator('[data-aux-row="'+id+'"]').click();
+      await page.locator('[data-enhancement-id="'+id+'"] h3:focus').waitFor();
+    }
+    assert.equal(await catalogReads(),1);
+    await page.locator("[data-settings-page=session-search]").click();
+    const search = page.locator("input[name=agent_search_enabled]");
+    await search.check();
+    await shot("plugin-session-search");
+    await page.setViewportSize({width:390,height:844});
+    await shot("plugin-search-mobile");
+    await page.setViewportSize({width:1260,height:824});
+    await owner(false);
+    assert(await search.isDisabled());
+    await owner(true);
+    await search.uncheck();
+    assert.deepEqual(await mutations("rsi.history"),[{agent_search_enabled:true},{agent_search_enabled:false}]);
+    await page.locator("[data-action=close-plugins]").click();
+
+    const prompt = page.locator('[data-composer-input]');
+    await prompt.fill("/permission");
+    await page.locator('[data-trigger-kind=command]').filter({hasText:'/permission'}).click();
+    await auto.click();
+    const risk = page.locator("dialog.rsi-risk-dialog[open]");
+    const skip = risk.locator("[name=skip_confirmation]");
+    const confirm = risk.locator("[data-action=confirm-auto-review]");
+    const ack = risk.locator("input").first();
+    assert(await ack.evaluate(el => el === document.activeElement));
+    assert.equal(await risk.locator("[data-test-extension=permission]").textContent(),"session · auto");
+    await skip.check();
+    assert(await confirm.isDisabled());
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await mutations("rsi.agent"),[]);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.commands),[]);
+
+    await trigger.click();
+    await auto.click();
+    await risk.locator(".rsi-review-model button").click();
+    await enable.waitFor();
+    await page.locator("[data-action=close-plugins]").click();
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.commands),[]);
+    await openSettingsPage(page);
+    const select = page.locator("#rsi-setting-display-default_permission");
+    await select.selectOption("auto");
+    await confirm.waitFor();
+    assert.equal(await risk.locator("[data-test-extension=permission]").textContent(),"default · auto");
+    await risk.locator(".rsi-review-model strong").filter({hasText:/deepseek/i}).waitFor();
+    await shot("settings-auto");
+    await ack.check();
+    await skip.check();
+    await confirm.click();
+    await page.waitForFunction(() => document.querySelector("#rsi-setting-display-default_permission")?.value === "auto");
+    assert.deepEqual(await mutations("rsi.agent"),[{permission_default:{preset:"auto",sandbox:"danger-full-access",approval:"ask"},skip_confirmations:["auto"]}]);
+    await page.keyboard.press("Escape");
+    await trigger.click();
+    await auto.click();
+    assert.equal(await risk.count(),0);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.commands),
+      [["rsi.permission.select","auto",{kind:"durable",control_seq:8}]]);
+    await trigger.click();
+    await full.click();
+    await risk.waitFor();
+    assert(await risk.locator("[data-action=confirm-full-access]").isDisabled());
+    await owner(false);
+    assert.equal(await risk.count(),0);
+    assert.equal((await mutations("rsi.auto-review")).length,2);
+    await owner(true);
+    await page.evaluate(() => {window.__E2E__.permissionCatalog={modes:[{preset:"read-only", sandbox:"read-only",approval:"ask"}]};});
+    await trigger.click();
+    await page.locator("[data-permission-preset=read-only]").waitFor();
+    assert.equal(await auto.count() + await full.count(),0);
+    assert.equal(await page.locator("[data-permission-preset]").count(),1);
+  } finally { await page.close(); }
+}
+
 async function checkPermissionLifetime(page) {
   const result = await page.evaluate(async () => {
     const {createPermissionPresets} = await import('/document/assets/features/composer/permission-presets.js');
     const writes = [];
-    const picker = createPermissionPresets(document, async (command, mode) => { writes.push([command, mode]); return true; }, () => {});
+    const {createPermissionConfirmationHost} = await import('/document/assets/features/composer/confirmation.js');
+    const {setup} = window.__E2E__.controller;
+    const picker = createPermissionPresets(document, {setup, async executeSessionCommand(command, mode) {
+      writes.push([command, mode]); return true;
+    }}, () => {}, createPermissionConfirmationHost(document, setup, () => {}));
     document.body.append(picker.button, picker.menu);
     const a = {}, b = {};
     const confirmAccess = draft => {
@@ -2709,6 +2850,8 @@ const mcp = {
 const settings = {
   "rsi.client": {scope_id:"c".repeat(32), revision:0,
   value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}},
+  "rsi.auto-review": {scope_id:"e".repeat(32),revision:0,value:{enabled:false,safe_calls:true}},
+  "rsi.history": {scope_id:"d".repeat(32),revision:0,value:{agent_search_enabled:false}},
   "rsi.auxiliary-models": {scope_id:"b".repeat(32), revision:0, value:{generate_titles:true}, overridden:[]},
   "rsi.agent-presets": {scope_id:"a".repeat(32), revision:1, value:{default:"ptc"}},
   "rsi.agent": {scope_id:"f".repeat(32), revision:3, value:{
@@ -2876,6 +3019,15 @@ const mockMux = {
       sessionPresets.set(req.target,view);
       return {target:req.target, body:view.revision.control_seq};
     }
+    if (path.endsWith("/permission/catalog/1/read")) {
+      const enabled = settings["rsi.auto-review"].value.enabled;
+      const presets = ["read-only","workspace-write",...enabled ? ["auto"] : [],"danger-full-access"];
+      return {target:req.target,body:window.__E2E__.permissionCatalog ?? {
+        modes:presets.map(preset => ({preset,sandbox:preset === "auto" ? "danger-full-access" : preset,
+          approval:preset === "danger-full-access" ? "never" : "ask"})),
+        reviewer:enabled ? settings["rsi.agent"].value.default_model : undefined,
+      }};
+    }
     if (path.endsWith("/session/is-host-owner/1/read")) return {target:req.target, body:window.__E2E__.owner !== false};
     if (path.endsWith("/session/commands/2/read")) return {target:req.target, body:{revision:{kind:"durable",control_seq:12},
       commands:[{id:"rsi.plan-policy.command",name:"plan",description:"Plan",draft_safe:true,
@@ -2976,13 +3128,13 @@ const mockMux = {
     if (path.endsWith("/enhancements/catalog/1/read")) return {
       host_epoch: "fixture", edition: "full", compiled_capabilities: [], selected_profile: null,
       profile_writable: false, package_authority: "owner", package_unavailable_reason: null, restart_required: false,
-      items: [{
-        id:"node-runtime", category:"runtime", package:null,
+      items: ["node-runtime","browser","deploy-check","extension-agent","lsp","program","ssh"].map(id => ({
+        id, category:id === "node-runtime" ? "runtime" : "enhancement", package:null,
         availability:{compiled:true,platform_supported:true,requires_node_runtime:true,missing_runtime_config:true},
         configuration:{status:"blocked",editable_leaf_mode:"single_leaf",target:null,proposed_enabled:null,
           blocking_reasons:["profile.read_only"],next_action:"copy_profile",guidance_steps:["copy_writable_profile"]},
         runtime:{desired_enabled:false,observed_state:"disabled",restart_required:false,session_pinned_note:false},
-      }],
+      })),
     };
     if (path.endsWith("/profile-leaves/catalog/4/read")) {
       const page = {root:wsA, host_epoch:"catalog-epoch", profiles:[], leaves:[], next:null};
@@ -3325,6 +3477,9 @@ const mockMux = {
       } else if (req.parent) next.value[req.parent] = {...value[req.parent],...req.fields};
       else Object.assign(next.value,req.fields);
       settings[req.namespace] = next;
+      for (const row of streams.values()) {
+        if (row.path.includes("settings/observe/") && row.req.namespace === req.namespace) row.handlers.onItem(next);
+      }
       return next;
     }
     if (path.includes("session/model-selection/1")) {
@@ -3689,7 +3844,7 @@ const bridge = {
 
 const controller = new WorkbenchController(mockMux);
 // A restored inspector can subscribe and read synchronously during mount.
-window.__E2E__ = {controller,slots,bridge,rpcLog,sessionPresets,streams,scheduleGroup,wsA,wsB};
+window.__E2E__ = {controller,slots,bridge,rpcLog,sessionPresets,streams,scheduleGroup,wsA,wsB,settings};
 const app = mountWorkbenchApp(document.getElementById("root"), { controller, slots, bridge });
 await controller.initialize();
 await controller.selectSession("sess_a");
@@ -3811,6 +3966,7 @@ Object.assign(window.__E2E__, {
 
     await openWorkbench(page, serverOrigin);
     await checkPermissionLifetime(page);
+    await checkPermissionControls(context,serverOrigin,locale);
     assert.equal(await page.locator('.rsi-window-bar').count(),0,'Windows Web keeps ordinary browser controls');
     assert.equal(await page.locator('.rsi-topbar [data-action=new-session]').count(),0);
 
@@ -12947,7 +13103,7 @@ async function checkClientServices(context, origin, locale) {
     await timelineDetail.locator("h2:focus").waitFor();
     assert.equal(await filter.inputValue(),"");
     assert.equal(await more.getAttribute("aria-expanded"),"false");
-    assert.match(await more.innerText(),/2/);
+    assert.match(await more.innerText(),/9/);
     assert(await timeline.isVisible());
     assert.equal(await timeline.getAttribute("aria-current"),"page");
     await timelineDetail.locator(".rsi-plugin-back").press("Enter");
@@ -23689,7 +23845,9 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await main.locator('h1').evaluate(el => document.activeElement === el), true);
     assert.equal(await inventoryReads(), unopened);
     const settings = main.locator('[data-settings-page]');
-    assert.equal(await settings.count(), 10);
+    assert.equal(await settings.count(), 11);
+    assert.equal(await main.locator('[data-settings-page="session-search"] .rsi-mine-entry-label').textContent(),
+      locale === 'en' ? 'Session search' : '会话检索');
     const headerRefresh = main.locator('[data-action="refresh-plugins"]');
     const actions = main.locator('header :is([data-action="refresh-plugins"], [data-action="add-plugin"], [data-action="add-plugin-options"])');
     if (!compact) {
@@ -23764,7 +23922,7 @@ async function checkPlugins(page, locale, compact) {
     await filter.press('Escape');
     assert.equal(await filter.inputValue(), '');
     assert.deepEqual(await settings.filter({visible:false}).evaluateAll(rows => rows.map(row => row.dataset.settingsPage)),
-      ["timeline","translation"]);
+      ["timeline","translation","session-search"]);
     await page.evaluate(() => {
       const {slots} = window.__E2E__.app;
       const plugin = slots.forGeneration("build@1", "build");
@@ -24012,12 +24170,12 @@ async function checkPlugins(page, locale, compact) {
     const profileTab = page.locator('[data-plugin-tab="profile"]');
     const experimentalMore = main.locator('[data-mine-group="experimental"] .rsi-mine-more-btn');
     assert(await profileTab.isHidden());
-    assert.match(await experimentalMore.innerText(), /3/);
+    assert.match(await experimentalMore.innerText(), /10/);
     if (compact) {
       assert((await experimentalMore.boundingBox()).height >= 44);
       await experimentalMore.tap();
     } else await experimentalMore.press("Enter");
-    assert.equal(await settings.filter({visible:true}).count(), 10);
+    assert.equal(await settings.filter({visible:true}).count(), 11);
     assert.equal(await profileReads(), reads);
     await experimentalMore.press('Enter');
     await filter.fill('enhancements');
@@ -24026,7 +24184,7 @@ async function checkPlugins(page, locale, compact) {
     await main.locator("#rsi-plugins-profile h2:focus").waitFor();
     if (!compact) {
       assert(await profileTab.isVisible());
-      assert.match(await experimentalMore.innerText(), /2/);
+      assert.match(await experimentalMore.innerText(), /9/);
     }
     assert.equal(await profileTab.getAttribute('aria-current'), 'page');
     assert.equal(await workspace.getAttribute('aria-current'), null);
@@ -29449,6 +29607,7 @@ async function checkSavedApproval(page, locale, compact) {
     const src = streams.find(s => s.path.endsWith('/session/surface-observe/11/stream') && s.req.input.chat);
     const rule = {allow:true,scope};
     env.controller.hostOwner.setState(true);
+    env.settings["rsi.auto-review"].value.enabled = true;
     env.showRules = (control_seq, rules) => {
       env.rules = rules;
       const value = {sandbox:scope.sandbox,approval:"ask",rules};
@@ -29485,7 +29644,7 @@ async function checkSavedApproval(page, locale, compact) {
   await allow.click();
   const trigger = page.locator('[data-action=permission-options]');
   await trigger.click();
-  const auto = page.locator('[data-action=auto-review]');
+  const auto = page.locator('[data-permission-preset=auto]');
   assert.equal(await auto.getAttribute("aria-checked"),"false");
   await report("rule-menu");
   await auto.click();
@@ -29493,7 +29652,7 @@ async function checkSavedApproval(page, locale, compact) {
   await enable.waitFor();
   await report("rule-confirm");
   assert(await enable.isDisabled());
-  await page.locator('.rsi-risk-acknowledgement input').check();
+  await page.locator('.rsi-risk-acknowledgement input').first().check();
   await enable.click();
   await trigger.click();
   const forget = page.locator('[data-action=forget-tool]');
@@ -29505,7 +29664,7 @@ async function checkSavedApproval(page, locale, compact) {
   const revision = {kind:"durable",control_seq:3};
   assert.deepEqual(await page.evaluate(()=>window.__E2E__.choice),[
     ["proposed",true,true],
-    ["rsi.permission.auto-review",true,revision],
+    ["rsi.permission.select","auto",revision],
     ["rsi.permission.remember",{action:"forget",scope},revision],
   ]);
 

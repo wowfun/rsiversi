@@ -14,6 +14,10 @@ model choice stays with its side conversation even before typing. It alone
 does not trigger an unsent-work warning. Acceptance releases the reply and
 its model override, including when the pane has closed.
 
+The Host also owns `rsi.agent.skip_confirmations`. A confirmed dismissal
+appends the preset ID once. Forget the in-memory copy on reconnect. Never
+cache a batch fallback or an approval in browser storage.
+
 The Host owns `rsi.client.chat_enabled` and `rsi.agent-presets.legacy_enabled`.
 Only a missing Chat preference can be enabled on first use. The window writes
 `localStorage["rsi.composer.preset.dismissed"] = "1"` after a user
@@ -132,9 +136,16 @@ Only explicit submission saves feedback. Session feedback appends one
 trimmed comment when provided. Unsaved edits and acknowledgements stay
 in the open document. See [runtime](runtime.md) for retry behavior.
 
+The Host owns experimental switches and the Subagent model policy.
+Approval of [installation paths](../../../crates/rsi-workspace/api/README.md)
+lasts for one registration or edit. The client keeps no record of consent.
+
 Device layout and Files search choices live in browser-local
 `localStorage` (zero Host disk allocation, zero SQLite columns, zero OPFS locks):
 
+- `rsi.open-in-app.choice` records only the application ID after an
+  explicit, acknowledged local launch. Reusing the choice leaves it
+  untouched. File paths and workspace targets stay out of this preference.
 - `rsi.files.search.v1.<workspace-id>` stores only non-default Files search
   choices after an edit. Hidden entries default to off and ignore files
   to on. The custom rule list includes disabled entries. Restore removes

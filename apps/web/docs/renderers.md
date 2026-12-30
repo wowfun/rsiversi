@@ -503,6 +503,14 @@ and enforce the complete client composition contract:
   unmounting or changing views revokes the old source. Copy and standard
   layer buttons are at least 44 px on touch. Tabbing into a layer keeps
   its focused control and focus ring visible below the sticky code bar.
+- `permission.confirmation.content` is a root slot keyed by the selected
+  preset. It receives `preset` and `scope` for additional explanatory
+  content. The dialog owner retains acknowledgment,
+  dismissal and the decision. Opening model settings retires the confirmation.
+- `tool.call.annotation` is an inline Session list beside the built-in review
+  shield in a mounted atomic or program header. It receives the owning
+  `turnId`, `effectId` and Tool `name`. The seat is outside the disclosure
+  button and retires with the row. A decoration never grants approval.
 - An open, mounted Tool result in the native transcript offers
   `tool.call.toolview` keyed by the recorded Tool name. Its default
   presents `tool.call.images` for image content with `images` in

@@ -48,6 +48,7 @@ import {
 } from "../src/features/composer/model-selection.ts";
 import { createStore } from "../src/kernel/store.ts";
 import { createTeamMode } from "../src/features/composer/team-mode.ts";
+import { createPermissionConfirmationHost } from "../src/features/composer/confirmation.ts";
 import { createPermissionPresets } from "../src/features/composer/permission-presets.ts";
 import { ModelLiveDecoder } from "../src/models/model-live.ts";
 import { loadMarkdownGrammar, needsSettledMarkdown, renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
@@ -2720,12 +2721,28 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
   composer.dispose();
 });
 
+function permissionPicker(doc, executeSessionCommand, update, catalog = {
+  modes:["read-only", "workspace-write", "danger-full-access"].map(preset => ({preset})),
+}) {
+  const setup = {
+    autoReview:createStore(null),
+    store:createStore({skipConfirmations:[]}),
+    watchAutoReview() {},
+  };
+  const mux = {async call(path,{target}) {
+    assert(path.endsWith("/permission/catalog/1/read"));
+    return {target, body:catalog};
+  }};
+  return createPermissionPresets(doc, {setup, mux, executeSessionCommand}, update,
+    createPermissionConfirmationHost(doc, setup, () => {}));
+}
+
 test("blank permissions do not span composers or allow submission during preparation", async () => {
   const {doc} = createFakeDoc();
   const saves = [];
   const pending = Promise.withResolvers();
   const busy = [];
-  const picker = createPermissionPresets(doc, (command, mode, revision) => {
+  const picker = permissionPicker(doc, (command, mode, revision) => {
     assert.equal(command, "rsi.permission.select");
     saves.push({mode, revision});
     return pending.promise;
@@ -3097,7 +3114,7 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   const applied = [];
   const draft = {};
   const acknowledgement = Promise.withResolvers();
-  const perms = createPermissionPresets(doc, (command, mode, revision) => {
+  const perms = permissionPicker(doc, (command, mode, revision) => {
     assert.equal(command, "rsi.permission.select");
     applied.push({mode, revision});
     return acknowledgement.promise;
@@ -3115,34 +3132,35 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   assert(!perms.button.disabled);
   assert.equal(perms.button.getAttribute("aria-haspopup"), "menu");
   assert.equal(perms.button.popoverTargetElement, perms.menu);
-  const full = () => {
+  const full = async () => {
     assert.equal(perms.menu.childElementCount, 0);
     perms.menu.showPopover();
+    await Promise.resolve();
     perms.menu.children[2].click();
   };
   const dialog = () => doc.body.querySelector(".rsi-risk-dialog");
-  full();
+  await full();
   assert(dialog().open);
   assert.equal(applied.length, 0, "wait for explicit confirmation");
   dialog().close("cancel");
   assert.equal(applied.length, 0);
-  full();
+  await full();
   current = {...current,revision:{kind:"draft",revision:4}};
   perms.bind(session, draft);
   assert(!dialog(), "a new revision cancels an unconfirmed request");
   assert.equal(applied.length, 0);
-  full();
+  await full();
   const previous = dialog();
   perms.bind(undefined);
   previous.close("confirm");
   assert.equal(applied.length, 0, "a dismissed Session cannot apply a decision");
   perms.bind(session, draft);
-  full();
+  await full();
   const unchecked = dialog();
   assert(unchecked.querySelector('[data-action="confirm-full-access"]').disabled);
   unchecked.close("confirm");
   assert.equal(applied.length, 0, "an unchecked confirmation cannot raise permissions");
-  full();
+  await full();
   const checkbox = dialog().querySelector("input");
   checkbox.checked = true;
   checkbox.dispatchEvent({ type: "change" });
@@ -3983,7 +4001,7 @@ test("only contiguous appends can retain the frozen Markdown prefix", () => {
 test("composer permission control follows Host defaultPermission live when unset and respects explicit selection", () => {
   setLocale("zh-CN");
   const {doc} = createFakeDoc();
-  const control = createPermissionPresets(doc, async () => true, () => {});
+  const control = permissionPicker(doc, async () => true, () => {});
   const draft = { text: "", attachments: [], references: [] };
   control.bind(undefined, draft, "workspace-write");
   assert.equal(control.button.dataset.permission, "workspace-write");
@@ -3992,7 +4010,7 @@ test("composer permission control follows Host defaultPermission live when unset
   assert.equal(control.button.dataset.permission, "danger-full-access");
   assert.match(control.button.textContent, /完全访问/);
   const explicitSession = {
-    permission: { getSnapshot: () => ({ value: { sandbox: "read-only", approval: "ask", auto_review: false, rules: [] } }) },
+    permission: { getSnapshot: () => ({ value: { sandbox: "read-only", approval: "ask", rules: [] } }) },
     owner: { getSnapshot: () => true },
     requestOwner() {},
   };

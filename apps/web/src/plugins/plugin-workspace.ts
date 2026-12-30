@@ -3,7 +3,7 @@ import { pluginControls } from "./plugin-controls.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
-import { mountPluginEnhancements } from "./plugin-enhancements.ts";
+import { capabilityCards, mountPluginEnhancements } from "./plugin-enhancements.ts";
 import { focusPluginDetail, mountPluginConfig, mountPluginDetail } from "./plugin-detail.ts";
 import type { Server } from "../models/mcp-servers.ts";
 import { mountMcpSettings } from "./plugin-mcp.ts";
@@ -394,7 +394,14 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const profileAux = createAuxExperimentalRow("profile", btn => openSubView("profile", btn, true), "profile", experimentalExtras);
   const timelineEntry = createSettingsRow("timeline", experimentalExtras);
   const translationEntry = createSettingsRow("translation", experimentalExtras);
-  const entries = [...builtinEntries, diagnosticsEntry, reviewEntry, connectorsEntry, timelineEntry, translationEntry];
+  const searchEntry = createSettingsRow("session-search", experimentalExtras);
+  const cards = capabilityCards.map(id => {
+    const {button:entry,label} = addEntry(experimentalExtras, icon(doc,"role-sparkle"));
+    entry.dataset.auxRow = id;
+    entry.addEventListener("click", () => openSubView("enhancements",entry), {signal});
+    return {button:entry,label,id};
+  });
+  const entries = [...builtinEntries, diagnosticsEntry, reviewEntry, connectorsEntry, timelineEntry, translationEntry, searchEntry];
 
   const featureTitle = element("h2");
   featureTitle.tabIndex = -1;
@@ -593,7 +600,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     {group:builtinGroup, list:builtinGroup},
     {group:connectorsGroup, list:customList, more:disclosure(officialList, connectorEntries, 6)},
     {group:experimentalGroup, list:experimentalMain,
-      more:disclosure(experimentalExtras, [profileAux, timelineEntry, translationEntry], 0)},
+      more:disclosure(experimentalExtras, [profileAux, timelineEntry, translationEntry, searchEntry, ...cards], 0)},
   ];
   groupsScroll.append(...groups.map(row => row.group), empty);
 
@@ -778,6 +785,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         panel.className = "rsi-plugin-detail";
         stopProfile = mountPluginProfile(panel, controller.mux, () => backToList(profileAux.button));
       } else if (view === "enhancements") {
+        const back = button(t("pluginSettings.back"), () => backToList(currentEntry ?? enhancementsAux.button),
+          "rsi-btn-ghost rsi-plugin-back");
+        back.prepend(icon(doc,"chevron-right"));
         enhancements = mountPluginEnhancements(panel, controller.mux, {
           openProfile: () => {
             clearUnmatchedFilter(profileAux.button);
@@ -785,15 +795,17 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
           },
           openDiscover: () => void openDiscover(),
         });
+        panel.prepend(back);
       }
     } else {
       if (view === "workspace" && !workspaceActions) updateWorkspace();
-      if (view === "enhancements") enhancements?.refresh();
+      if (view === "enhancements" && trigger === enhancementsAux.button) enhancements?.refresh();
     }
     syncRailSelection(trigger);
     if (focusHeading || (doc.defaultView?.innerWidth ?? 1024) < 768) {
       focusPluginDetail(panel);
     }
+    if (view === "enhancements") enhancements?.reveal(trigger === enhancementsAux.button ? undefined : trigger.dataset.auxRow);
   }
 
   function entryFor(section: string, entry: string) {
@@ -1239,6 +1251,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     for (const {page, button: btn, label, hint} of entries) {
       label.textContent = page === "mcp" ? t("plugins.connectors") : t("pluginSettings." + page);
       btn.title = hint.textContent = t("pluginSettings." + page + ".summary");
+    }
+    for (const {id,label,button} of cards) {
+      label.textContent = t("enhancements.item." + id + ".title");
+      button.title = t("enhancements.item." + id + ".summary");
     }
     for (const item of connectorEntries) {
       item.label.textContent = t("plugins.connector." + item.id);

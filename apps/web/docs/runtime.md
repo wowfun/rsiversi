@@ -13,7 +13,13 @@ controller tracks the newest observed `CommandRevisionWire` for the active
 Session (`durable` control sequences outrank `draft` revisions), sends that
 latest known revision as `expected_revision`, and on `command_revision_conflict`
 reconciles against the Host's actual revision and retries once. The [permission domain](../../../crates/rsi-agent/permission/README.md)
-is the source of saved rules and the automatic review switch.
+is the source of saved rules and the selected mode. The owner-only
+[Host settings](../../../crates/rsi/core/README.md#live-agent-settings)
+control review availability. Invalidate the permission catalog and any
+cached [introduction choices](persistence.md) on reconnect. Use the
+current response identity to answer a live fallback once. Historical
+badges come from the same paged cut as their source responses. Live
+outcomes arrive on the Session control stream.
 
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
 The UTF-8 release document loads one minified JavaScript shell (`assets/workbench.js`),
@@ -398,8 +404,7 @@ A token reading with an inexact JavaScript total is unavailable in both
 Chat and Trajectory, including when loading a history page.
 Only history advances the durable cursor. The subscription starts after
 first paint at the snapshot's exact `(durable_seq, durable_control_seq)`
-watermarks. A stopped interaction source falls back to the two pending
-lists. A stopped model source leaves history and interactions attached.
+watermarks. A stopped interaction source falls back to the interaction snapshot. A stopped model source leaves history and interactions attached.
 A separate records-mode subscription carries projections and, for published Sessions,
 background jobs and Agent terminals. Both subscriptions check the Session
 target before applying an update or a stop notice. A mismatch ends only

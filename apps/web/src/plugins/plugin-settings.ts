@@ -5,7 +5,8 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { changeSettings, isModelRef, modelRouteKey, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
+import { preferenceSwitch } from "../primitives/preference-switch.ts";
+import { SETTINGS_API, changeSettings, isModelRef, modelRouteKey, type Configuration, type ModelRefWire } from "../models/setup-store.ts";
 import { pluginArtwork } from "./plugin-artwork.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { icon, type Illustration, type WorkbenchIcon } from "../primitives/icon.ts";
@@ -25,7 +26,7 @@ const settings = {
   search: { namespace: "rsi.retrieval", fields: [] },
 } satisfies Record<string, { namespace: string; fields: [string, number, number?][] }>;
 
-export type PluginPage = keyof typeof settings | TaskPage | "mcp" | "diagnostics";
+export type PluginPage = keyof typeof settings | TaskPage | "mcp" | "diagnostics" | "session-search";
 
 export const pageArtwork: Record<PluginPage, WorkbenchIcon | Illustration> = {
   subagent: pluginArtwork.subagent,
@@ -33,7 +34,8 @@ export const pageArtwork: Record<PluginPage, WorkbenchIcon | Illustration> = {
   loop: pluginArtwork.loop,
   shell: pluginArtwork.terminal,
   titles: pluginArtwork.default,
-  "auto-review": "shield",
+  "auto-review": "shield-check",
+  "session-search": "search",
   timeline: "activity",
   translation: "globe",
   mcp: pluginArtwork.default,
@@ -43,7 +45,7 @@ export const pageArtwork: Record<PluginPage, WorkbenchIcon | Illustration> = {
 export function mountPluginSettings(
   panel: HTMLElement,
   page: Exclude<PluginPage, "mcp">,
-  controller: Pick<WorkbenchController,"mux"|"setup">,
+  controller: Pick<WorkbenchController,"mux"|"setup"|"hostOwner">,
   slots: SlotRegistry,
   back?: () => void,
   handles?: InstalledWorkbenchComposition["handles"],
@@ -78,6 +80,7 @@ export function mountPluginSettings(
   }
   const content: {dismiss?:()=>void; dispose():void} = page === "diagnostics"
     ? diagnostics(body, mux)
+    : page === "auto-review" || page === "session-search" ? liveSwitches(body, controller, page)
     : isTaskPage(page) ? mountAuxiliaryModels(body, controller, page)
     : options(body, controller, slots, settings[page]);
   return {
@@ -776,6 +779,82 @@ function options(
   if (isSubagent) void loadSubagentCatalog();
   const dismiss = retrieval?.dismiss;
   return { dismiss, dispose() { dismiss?.(); lifetime.abort(); } };
+}
+
+function liveSwitches(
+  panel: HTMLElement,
+  controller: Pick<WorkbenchController,"mux"|"setup"|"hostOwner">,
+  page: "auto-review" | "session-search",
+) {
+  const {mux,setup,hostOwner} = controller;
+  const {element} = pluginControls(panel.ownerDocument);
+  const review = page === "auto-review";
+  const namespace = review ? "rsi.auto-review" : "rsi.history";
+  const card = element("section", "", "rsi-models-row-card rsi-plugin-switches");
+  const inputs = review ? [
+    preferenceSwitch(card, "pluginSettings.reviewEnabled", "enabled", "pluginSettings.reviewEnabled.hint"),
+    preferenceSwitch(card, "pluginSettings.safeCalls", "safe_calls", "pluginSettings.safeCalls.hint"),
+  ] : [preferenceSwitch(card, "pluginSettings.searchSessions", "agent_search_enabled")];
+  const notice = element("p", "", "rsi-plugin-hint");
+  notice.setAttribute("role", "status");
+  card.append(notice);
+  panel.append(card);
+  const models = review ? mountAuxiliaryModels(panel, controller, page) : undefined;
+
+  type Snapshot = Configuration<Record<string,boolean>>;
+  let current: Snapshot | null = null;
+  let busy = false;
+  function sync() {
+    const owner = hostOwner.getSnapshot();
+    for (const input of inputs) {
+      input.checked = current?.value[input.name] === true;
+      input.disabled = busy || !owner || !current;
+    }
+    notice.textContent = owner === false ? t("pluginSettings.readOnly") : current ? "" : t("pluginSettings.unsupported");
+  }
+  function adopt(snapshot: Snapshot | null) {
+    current = snapshot;
+    sync();
+  }
+
+  const stopOwner = hostOwner.subscribe(sync);
+  let stop: () => void;
+  if (review) {
+    setup.watchAutoReview();
+    const show = () => adopt(setup.autoReview.getSnapshot());
+    stop = setup.autoReview.subscribe(show);
+    show();
+  } else {
+    sync();
+    stop = mux.subscribe<Snapshot>(`/api/v2/${SETTINGS_API}/settings/observe/1/stream`, {namespace}, {
+      onItem:adopt, onError:() => adopt(null), onEnd:() => adopt(null),
+    });
+  }
+  for (const input of inputs) {
+    input.onchange = async () => {
+      const expected = current;
+      if (!expected || input.disabled) return;
+      const fields = {[input.name]:input.checked};
+      busy = true;
+      for (const field of inputs) field.disabled = true;
+      try {
+        const saved = await changeSettings(mux,namespace,expected,{fields});
+        if (current === expected) adopt(saved);
+        busy = false;
+        sync();
+      } catch (error) {
+        busy = false;
+        sync();
+        notice.textContent = settingsError(error);
+      }
+    };
+  }
+  return {dispose() {
+    for (const input of inputs) input.onchange = null;
+    stop();
+    stopOwner();
+    models?.dispose();
+  }};
 }
 
 function diagnostics(panel: HTMLElement, mux: MuxClient) {

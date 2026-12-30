@@ -53,6 +53,7 @@ import {
 } from "../features/composer/quote-preview.ts";
 import { createModelMenu, mountModelLabel } from "../features/composer/model-selection.ts";
 import { showConfirmation } from "../features/composer/confirmation.ts";
+import { createPermissionConfirmationHost } from "../features/composer/confirmation.ts";
 import { createPermissionPresets } from "../features/composer/permission-presets.ts";
 import { createWorkspaceBrowser, findSidebarControl, type WorkspaceViewOptions } from "./workspace-browser.ts";
 import { sidebarPanels, mountPluginPanel, type PluginPanel } from "./sidebar-panels.ts";
@@ -553,9 +554,9 @@ export function mountWorkbenchApp(
       if (!pluginTabs.has(key)) pluginTabs.set(key, item);
     }
   };
-  const permissionPresets = createPermissionPresets(doc, (command, mode, revision) =>
-    controller.executeSessionCommand(command, mode, revision),
-    updateComposer);
+  const confirmations = createPermissionConfirmationHost(doc, controller.setup,
+    () => openPlugins({kind:"item", id:"auto-review"}), composition.handles["permission.confirmation.content"]);
+  const permissionPresets = createPermissionPresets(doc, controller, updateComposer, confirmations);
 
   const permissionHost = doc.createElement("div");
   const modelHost = doc.createElement("div");
@@ -822,6 +823,10 @@ export function mountWorkbenchApp(
   function executeSlash({id, name}: Pick<CommandClaim, "id" | "name">, revision: CommandClaim["revision"],
     argument: string | boolean = "", files?: readonly PublishedFileRef[]) {
     clearCommandView();
+    if (id === "rsi.permission.select") {
+      permissionPresets.button.click();
+      return Promise.resolve(false);
+    }
     const owner = composition.handles["conversation.chat.commandview"];
     const mode = id === "rsi.team.mode" && typeof argument === "boolean"
       ? {icon:"team", label:argument ? "team.enabled" : "team.disabled"} as const
@@ -1543,7 +1548,7 @@ export function mountWorkbenchApp(
     slot:"settings.section", id:"general", order:0, titleKey:"settings.tab.general", icon:"settings",
     render:lazySection(() => import("./general-settings.ts"), (mod, host) => {
       removeGeneralSettings ??= mod.registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller,
-        bridge, () => browserFeatureEnabled, service.desktopUpdate);
+        bridge, () => browserFeatureEnabled, service.desktopUpdate, confirmations);
       const release = mod.renderGeneralSettings(host, slots);
       if (typeof settingsOpener !== "string" && settingsOpener.dataset.action === "desktop-update-indicator") {
         host.querySelector<HTMLElement>("#rsi-desktop-update")?.focus();
@@ -2382,7 +2387,7 @@ export function mountWorkbenchApp(
     permissionPresets.bind(
       observations,
       observations || canPrepare ? state.draft : undefined,
-      controller.setup.store.getSnapshot().defaultPermission,
+      controller.setup.effectivePermission,
     );
   }
   function updatePermission() {
@@ -5879,6 +5884,7 @@ export function mountWorkbenchApp(
     }
   });
 
+  const unsubReview = controller.setup.autoReview.subscribe(updatePermission);
   const unsubSetup = controller.setup.store.subscribe(() => {
     const nextSetup = controller.setup.store.getSnapshot();
     if (!bridge.isDesktop) onboarding.syncModels(nextSetup);
@@ -5899,7 +5905,7 @@ export function mountWorkbenchApp(
     ) {
       renderModelOptions();
     }
-    if (nextSetup.defaultPermission !== prevSetup.defaultPermission) {
+    if (nextSetup.defaultPermission !== prevSetup.defaultPermission || nextSetup.autoFallback !== prevSetup.autoFallback) {
       updatePermission();
     }
     prevSetup = nextSetup;
@@ -6612,6 +6618,7 @@ export function mountWorkbenchApp(
       unsubLocale();
       unsubDock();
       unsubSetup();
+      unsubReview();
       unsubModel();
       stopOwner();
       unsubMedia();
