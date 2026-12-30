@@ -234,6 +234,17 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         return;
       }
       let next = list.firstElementChild;
+      let retained: Set<string> | undefined;
+      function discardMissing() {
+        while (next) {
+          const id = (next.firstElementChild as HTMLElement).dataset.queueSlot!;
+          if (retained?.has(id)) return;
+          const stale = next;
+          next = stale.nextElementSibling;
+          rows.delete(id);
+          stale.remove();
+        }
+      }
       for (const [index, row] of queue.items.entries()) {
         let button = rows.get(row.slot_id);
         if (!button) {
@@ -246,6 +257,11 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
           rows.set(row.slot_id, button);
         }
         const item = button.parentElement!;
+        if (item !== next && next && item.parentElement === list) {
+          // A claim often removes the first row. Leave the rest (including an editor) in place.
+          retained ??= new Set(queue.items.map(slot => slot.slot_id));
+          discardMissing();
+        }
         if (item === next) next = next.nextElementSibling;
         else if (list.moveBefore && item.isConnected) list.moveBefore(item, next);
         else list.insertBefore(item, next);
@@ -263,12 +279,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         const preview = row.preview || t("queue.position", {number:index + 1});
         if (label.textContent !== preview) label.textContent = preview;
       }
-      while (next) {
-        const stale = next;
-        next = next.nextElementSibling;
-        rows.delete((stale.firstElementChild as HTMLElement).dataset.queueSlot!);
-        stale.remove();
-      }
+      discardMissing();
     }
 
     function render(snapshot: InputQueue, archived: boolean) {

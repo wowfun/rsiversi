@@ -20875,8 +20875,15 @@ async function checkCompactQueue(page, locale) {
   await page.evaluate(async () => {
     const {controller} = window.__E2E__;
     await controller.selectSession('usage-fixture');
+    const {mux} = controller;
+    const call = mux.call.bind(mux);
+    mux.call = async (path, req, ...args) => {
+      if (!path.endsWith('/session/read-message/7/read')) return call(path, req, ...args);
+      const {message_id, accepted_control_seq} = req.input;
+      return {body:{accepted_control_seq, message:{message_id, content:[{type:'text', text:'Edit me'}]}}};
+    };
     controller.store.setState(s => ({...s, queue:{...s.queue, items:Array.from({length:10}, (_, i) => ({
-      slot_id:'item'+i, accepted_control_seq:2+i, message_id:'ask'+i, preview:'Queue row '+i,
+      slot_id:'item'+i, slot_seq:2+i, accepted_control_seq:2+i, message_id:'ask'+i, preview:'Queue row '+i,
     }))}}));
   });
   const prompt = page.locator('[data-composer-input]');
@@ -20898,12 +20905,32 @@ async function checkCompactQueue(page, locale) {
     const editor = page.locator('.rsi-queue-editor textarea');
     await editor.waitFor();
     if (await button.getAttribute('data-queue-slot') === 'item9') {
-      await page.evaluate(() => {
+      await editor.fill("Still editing");
+      const changes = await editor.evaluate(async el => {
         const {controller} = window.__E2E__;
-        controller.store.setState(s => ({...s, queue:{...s.queue,items:s.queue.items.slice(1)}}));
+        const list = el.closest('ul');
+        let blurs = 0;
+        el.addEventListener('blur', () => ++blurs);
+        el.setSelectionRange(1, 7, 'backward');
+        const removed = [];
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            for (const li of record.removedNodes) removed.push(li.firstElementChild.dataset.queueSlot);
+          }
+        });
+        observer.observe(list, {childList:true});
+        for (const slot of ['item0','item5']) {
+          if (slot === 'item5') Object.defineProperty(list, 'moveBefore', {value:undefined});
+          controller.store.setState(s => ({...s, queue:{...s.queue,
+            items:s.queue.items.filter(row => row.slot_id !== slot)}}));
+          await new Promise(requestAnimationFrame);
+        }
+        observer.disconnect();
+        return {removed, blurs, focused:el === document.activeElement, text:el.value,
+          selection:[el.selectionStart,el.selectionEnd,el.selectionDirection]};
       });
-      await page.locator('[data-queue-slot=item0]').waitFor({state:'detached'});
-      assert(await editor.evaluate(el => el === document.activeElement));
+      assert.deepEqual(changes, {removed:['item0','item5'], blurs:0, focused:true,
+        text:'Still editing', selection:[1,7,'backward']}, 'other queue rows stay mounted while editing');
     }
     await page.keyboard.press('Escape');
     await page.locator('.rsi-queue-editor').waitFor({state:'detached'});

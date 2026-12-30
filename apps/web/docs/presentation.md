@@ -1274,8 +1274,9 @@ Resume action even if the successful reply arrives out of order or the
 intervening running snapshot never reached the view. Activating a queued item reads
 that exact message. A single text block can be edited inline. Enter saves,
 Shift+Enter inserts a line, Escape cancels and IME composition keeps control
-of these keys. Mixed
-content remains intact and can be withdrawn as a unit. An edit preserves the
+of these keys. Removing other inputs leaves the surviving rows attached.
+The inline editor keeps focus, selection and unsubmitted text without
+a blur and refocus. Mixed content remains intact and can be withdrawn as a unit. An edit preserves the
 original delivery and invocation settings. Editing or removing a pending
 message never cancels a turn that already claimed it. A stale edit cannot
 replace the newer message. Closing the editor restores keyboard focus to the
