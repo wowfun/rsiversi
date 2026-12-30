@@ -381,7 +381,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       if (!server && snapshot!.servers.some(row=>row.id===draft.server.id)) {
         message(t("mcp.conflict"));fields.id.focus();return;
       }
-      if (draft.confirm && !await confirmStdio(panel,draft.server as StdioServer,scope)) return;
+      if (draft.confirm && !await confirmStdio(panel,draft.server as StdioServer,scope,"save",Object.keys(draft.secrets))) return;
       inputs.disabled = submit.disabled = true;
       for (const password of form.querySelectorAll<HTMLInputElement>('input[type="password"]')) password.value = "";
       try {

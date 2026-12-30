@@ -4265,7 +4265,15 @@ be free when the user submits the draft. Completion of that save leaves any
 newer draft open. A replaced server row cannot reopen its editor or toggle
 the server, even when its replacement has the same ID.
 Before enabling a local process or changing its launch settings, a confirmation
-shows the proposed executable, cwd and argv, even with the phone editor closed.
+shows the proposed executable, cwd, argv and environment variable names,
+including newly entered secret names, even with the phone editor closed.
+It omits environment values. Offer to keep a saved secret only for the same
+variable, executable, working directory and ordered arguments. If these
+change, require a replacement before confirmation or submission. Restoring
+the original command restores the option to keep the value. Keep both
+prompts readable in a 320px-wide editor without obscuring the variable
+name or shrinking touch targets. The Host
+[enforces the binding](../../../crates/rsi/configuration-api/README.md#connector-management).
 Cancel restores the previous switch state and returns focus without saving.
 The owner can [scan known configurations](runtime.md#mcp-server-files), inspect
 candidates by source and import selected rows together. Review keeps conflicts,

@@ -2,7 +2,8 @@ import { t } from "../kernel/i18n.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import type { Environment, HttpServer, Server, StdioServer } from "../models/mcp-servers.ts";
 
-export function confirmStdio(panel: HTMLElement, server: StdioServer, signal: AbortSignal, operation:"save"|"refresh" = "save") {
+export function confirmStdio(panel: HTMLElement, server: StdioServer, signal: AbortSignal,
+    operation:"save"|"refresh" = "save", secretNames:string[] = []) {
   const {element, button} = pluginControls(panel.ownerDocument);
   const dialog = element("dialog", "", "rsi-dialog rsi-mcp-dialog");
   const title = element("h2", t("mcp.launch", {name:server.id}));
@@ -19,7 +20,8 @@ export function confirmStdio(panel: HTMLElement, server: StdioServer, signal: Ab
   fact("mcp.program", program);
   fact("mcp.cwd", cwd);
   if (argv.length) fact("mcp.arguments", argv.map(arg => JSON.stringify(arg)).join(" "));
-  if (Object.keys(environment).length) fact("mcp.environment", Object.keys(environment).join(", "));
+  const names = Object.keys(environment).concat(secretNames);
+  if (names.length) fact("mcp.environment", names.join(", "));
   const actions = element("footer");
   const cancel = button(t("common.cancel"), () => dialog.close());
   actions.append(cancel, button(t(operation === "refresh" ? "mcp.refreshRun" : "mcp.trust"),
@@ -116,12 +118,23 @@ function stdioFields(host:HTMLElement, dirty:()=>void, stored?:StdioServer["tran
   program.input.required = cwd.input.required = true;
   const args = element("div", "", "rsi-mcp-rows");
   const env = element("div", "", "rsi-mcp-rows");
-  const addArg = button(t("mcp.addArg"), () => { argument("").focus(); dirty(); });
+  const argv = args.getElementsByTagName("input");
+  const savedFields = new Set<() => void>();
+  let sameCommand = true;
+  function commandEdited() {
+    if (!stored || !savedFields.size) return;
+    const same = program.input.value === stored.program && cwd.input.value === stored.cwd &&
+      argv.length === stored.arguments.length && stored.arguments.every((arg,i) => argv[i]!.value === arg);
+    if (same === sameCommand) return;
+    sameCommand = same;
+    for (const update of savedFields) update();
+  }
+  const addArg = button(t("mcp.addArg"), () => { argument("").focus(); commandEdited(); dirty(); });
   const addVariable = button(t("mcp.addVariable"), () => { variable("").focus(); dirty(); });
   host.append(program.row, cwd.row, element("h3",t("mcp.arguments")), args, addArg,
     element("h3",t("mcp.environment")), env, addVariable);
-  function remove(row:HTMLElement, focus:HTMLButtonElement) {
-    return button(t("mcp.removeItem"), () => { row.remove(); focus.focus(); dirty(); }, "rsi-btn-ghost");
+  function remove(row:HTMLElement, focus:HTMLButtonElement, removed:()=>void) {
+    return button(t("mcp.removeItem"), () => { row.remove(); removed(); focus.focus(); dirty(); }, "rsi-btn-ghost");
   }
   function argument(text:string) {
     const row = element("div", "", "rsi-mcp-pair");
@@ -129,7 +142,7 @@ function stdioFields(host:HTMLElement, dirty:()=>void, stored?:StdioServer["tran
     input.name = "argument";
     input.setAttribute("aria-label", t("mcp.argument"));
     input.value = text;
-    row.append(input, remove(row,addArg));
+    row.append(input, remove(row,addArg,commandEdited));
     args.append(row);
     return input;
   }
@@ -148,21 +161,24 @@ function stdioFields(host:HTMLElement, dirty:()=>void, stored?:StdioServer["tran
     const secret = field("private", t("mcp.private"), "checkbox");
     secret.input.checked = initial?.kind !== "literal";
     function update() {
-      const keep = secret.input.checked && initial?.kind === "credential" && key.value === name;
+      const saved = secret.input.checked && initial?.kind === "credential";
+      const keep = saved && sameCommand && key.value === name;
       value.type = secret.input.checked ? "password" : "text";
       value.required = secret.input.checked && !keep;
-      value.placeholder = t(keep ? "mcp.keepSecret" : "mcp.value");
+      value.placeholder = t(keep ? "mcp.keepSecret" : saved ? "mcp.replaceSecret" : "mcp.value");
     }
     secret.input.onchange = () => { value.value = ""; update(); };
     key.oninput = () => { key.setCustomValidity(""); update(); };
     update();
-    if (initial?.kind === "literal") value.value = initial.value;
-    row.append(key, value, secret.row, remove(row,addVariable));
+    if (initial?.kind === "credential") savedFields.add(update);
+    else if (initial) value.value = initial.value;
+    row.append(key, value, secret.row, remove(row,addVariable,() => savedFields.delete(update)));
     env.append(row);
     return key;
   }
   for (const arg of stored?.arguments ?? []) argument(arg);
   for (const [key,value] of Object.entries(stored?.environment ?? {})) variable(key,value);
+  if (savedFields.size) program.input.oninput = cwd.input.oninput = args.oninput = commandEdited;
   return (secrets:Record<string,string>):StdioServer["transport"] | undefined => {
     const environment:Record<string,Environment> = Object.create(null);
     for (const row of env.children) {
@@ -178,7 +194,7 @@ function stdioFields(host:HTMLElement, dirty:()=>void, stored?:StdioServer["tran
       else environment[key.value] = stored!.environment[key.value]!;
     }
     return {kind:"stdio", program:program.input.value, cwd:cwd.input.value, environment,
-      arguments:Array.from(args.querySelectorAll("input"), input => input.value)};
+      arguments:Array.from(argv, input => input.value)};
   };
 }
 

@@ -13579,7 +13579,8 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-mcp-tools legend { padding: 0; font-weight: 600; }
 .rsi-mcp-pair { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-block: 6px; }
 .rsi-mcp-pair > .rsi-input { flex: 1 1 9rem; min-width: 0; }
-.rsi-mcp-pair > .rsi-plugin-field { padding-block: 4px; }
+.rsi-mcp-pair > [name="variable"] { flex-basis: 7em; }
+.rsi-mcp-pair > [name="value"] { flex: 1.5 1 10em; }
 .rsi-connector-preview svg { width: 48px; height: 48px; }
 .rsi-diagnostics { padding: 0; }
 .rsi-diagnostics li { display: flex; gap: 16px; padding-block: 8px; border-bottom: 1px solid var(--rsi-border); }

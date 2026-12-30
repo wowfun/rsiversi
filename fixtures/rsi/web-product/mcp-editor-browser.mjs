@@ -115,7 +115,8 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     await input('enabled').check();
     await detail.locator('button[type=submit]').click();
     await confirm.waitFor();
-    assert(!(await confirm.innerText()).includes('temporary-token'));
+    const review = await confirm.innerText();
+    assert(review.includes('TOKEN') && !review.includes('temporary-token'));
     await confirm.getByRole('button').first().click();
     await confirm.waitFor({state:'detached'});
     assert.deepEqual((await serverSettings(page)).version,saved.version);
@@ -129,6 +130,41 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     const local = current.servers.find(server=>server.id==='local');
     assert.equal(local.transport.environment.TOKEN.kind,'credential');
     assert.equal(local.enabled,false);
+    const value = input('value');
+    const keep = await value.getAttribute('placeholder');
+    assert(keep && !await value.evaluate(el => el.required));
+    for (const field of ['program','cwd','argument','variable']) {
+      const control = input(field);
+      const original = await control.inputValue();
+      await control.fill(original + '2');
+      assert(await value.evaluate(el => el.required && el.validity.valueMissing));
+      assert.notEqual(await value.getAttribute('placeholder'),keep);
+      await control.fill(original);
+      assert.equal(await value.getAttribute('placeholder'),keep);
+      assert(await value.evaluate(el => el.validity.valid));
+    }
+    await detail.getByRole('button',{name:/^(Add argument|添加参数)$/}).click();
+    assert(await value.evaluate(el => el.required));
+    await input('argument').last().locator('..').getByRole('button').click();
+    assert(!await value.evaluate(el => el.required));
+    await page.setViewportSize({width:320,height:660});
+    await input('argument').fill('-v');
+    await detail.locator('button[type=submit]').click();
+    assert(await value.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return el === document.activeElement && document.elementFromPoint(rect.x + rect.width / 2,rect.y + rect.height / 2) === el;
+    }));
+    assert.deepEqual((await serverSettings(page)).version,current.version);
+    await value.fill('fixture-replacement');
+    await detail.locator('button[type=submit]').click();
+    await waitUntil(async()=>await value.inputValue() === '' && await value.evaluate(el => !el.required),
+      'replacement value discarded after saving');
+    const updated = await serverSettings(page);
+    const replacement = updated.servers.find(server=>server.id==='local');
+    assert.deepEqual(replacement.transport.arguments,['-v']);
+    assert.equal(replacement.transport.environment.TOKEN.kind,'credential');
+    assert.notDeepEqual(replacement.transport.environment.TOKEN.reference,local.transport.environment.TOKEN.reference);
+    assert(!JSON.stringify(updated).includes('fixture-replacement'));
     assert.deepEqual(errors,[]);
   } catch(error) {
     await capture('mcp-failure');
