@@ -244,7 +244,7 @@ impl Runtime {
             &mut state,
             active.services.keys().map(AsRef::as_ref),
             active.local_services.iter().map(|service| &service.slot),
-            Some(fiber.id),
+            fiber.id,
         );
         data.state = FiberState::Active;
         fiber.publish_snapshot(&data);

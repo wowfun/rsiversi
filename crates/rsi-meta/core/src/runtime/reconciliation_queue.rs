@@ -264,25 +264,9 @@ impl Runtime {
         state: &mut RuntimeState,
         services: impl IntoIterator<Item = &'a ServiceSlot>,
         locals: impl IntoIterator<Item = &'a LocalSlot>,
-        except: Option<FiberId>,
+        owner: FiberId,
     ) -> SchedulerAction {
-        let affected = Self::dependent_ids(state, services, locals, except);
-        if affected.is_empty() {
-            return SchedulerAction::None;
-        }
-        for id in affected {
-            state.reconciliations.enqueue(id);
-        }
-        state.claim_scheduler()
-    }
-
-    fn dependent_ids<'a>(
-        state: &RuntimeState,
-        services: impl IntoIterator<Item = &'a ServiceSlot>,
-        locals: impl IntoIterator<Item = &'a LocalSlot>,
-        except: Option<FiberId>,
-    ) -> BTreeSet<FiberId> {
-        services
+        let affected: BTreeSet<_> = services
             .into_iter()
             .filter_map(|slot| state.dependents.get(slot))
             .chain(
@@ -292,19 +276,53 @@ impl Runtime {
             )
             .flatten()
             .copied()
-            .filter(|id| Some(*id) != except)
-            .collect()
+            .filter(|id| *id != owner)
+            .collect();
+        if affected.is_empty() {
+            return SchedulerAction::None;
+        }
+        for id in affected {
+            state.reconciliations.enqueue(id);
+        }
+        state.claim_scheduler()
     }
 
     /// A Loading generation cannot publish after losing an exact provider.
     /// Withdraw visibility and cancel those activations under one lock.
-    pub(super) fn request_withdrawals_locked(
+    pub(super) fn request_withdrawals_locked<'a>(
         state: &mut RuntimeState,
-        services: &[Arc<ServiceSlot>],
-        locals: &[LocalSlot],
-        except: Option<FiberId>,
+        services: impl IntoIterator<Item = &'a Arc<ProviderBinding>>,
+        locals: &[Arc<LocalBinding>],
+        owner: FiberId,
     ) -> (Vec<ReconciliationTicket>, SchedulerAction) {
-        let ids = Self::dependent_ids(state, services.iter().map(AsRef::as_ref), locals, except);
+        let mut removed = false;
+        let mut ids = BTreeSet::<FiberId>::new();
+        for binding in services {
+            let entry = state.providers.entry(Arc::clone(&binding.slot));
+            if let Some(visibility) = SupplyEntry::withdraw(entry, binding) {
+                removed = true;
+                if visibility == SupplyVisibility::Active
+                    && let Some(waiting) = state.dependents.get(binding.slot.as_ref())
+                {
+                    ids.extend(waiting);
+                }
+            }
+        }
+        for binding in locals {
+            let entry = state.local_providers.entry(binding.slot);
+            if let Some(visibility) = SupplyEntry::withdraw(entry, binding) {
+                removed = true;
+                if visibility == SupplyVisibility::Active
+                    && let Some(waiting) = state.local_dependents.get(&binding.slot)
+                {
+                    ids.extend(waiting);
+                }
+            }
+        }
+        if removed {
+            state.advance_revision();
+        }
+        ids.remove(&owner);
         if ids.is_empty() {
             return (Vec::new(), SchedulerAction::None);
         }

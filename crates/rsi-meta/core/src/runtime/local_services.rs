@@ -213,18 +213,8 @@ impl Runtime {
         owner: Owner,
         binding: &Arc<LocalBinding>,
     ) -> std::result::Result<(), String> {
-        let slot = binding.slot;
         let (tickets, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            let std::collections::hash_map::Entry::Occupied(entry) =
-                state.local_providers.entry(slot)
-            else {
-                return Ok(());
-            };
-            if !Arc::ptr_eq(&entry.get().binding, binding) {
-                return Ok(());
-            }
-            let visibility = entry.remove().visibility;
             if let Some(fiber) = state.fibers.get(&owner.fiber) {
                 let mut data = fiber.data.lock().expect("fiber state poisoned");
                 if let Some(active) = data.active.as_mut()
@@ -236,17 +226,12 @@ impl Runtime {
                     active.local_services.remove(index);
                 }
             }
-            state.advance_revision();
-            if visibility == SupplyVisibility::Active {
-                Self::request_withdrawals_locked(
-                    &mut state,
-                    &[],
-                    std::slice::from_ref(&slot),
-                    Some(owner.fiber),
-                )
-            } else {
-                (Vec::new(), SchedulerAction::None)
-            }
+            Self::request_withdrawals_locked(
+                &mut state,
+                [],
+                std::slice::from_ref(binding),
+                owner.fiber,
+            )
         };
         self.start_reconciliation_requests(action);
         self.join_reconciliation_requests(tickets).await;

@@ -78,9 +78,11 @@ slot and exact supply identity. Registration and withdrawal update the
 generation and registry together. After rechecking the attempt and its
 dependencies, publication makes that generation's remaining supplies visible
 across both lanes and queues interested consumers in one registry transaction.
-It starts or wakes the scheduler after releasing the registry. Withdrawal removes external visibility and, in
-the same registry transaction, fences every exact dependent Loading attempt and
-queues its reconciliation. Local withdrawal joins that convergence and then
+It starts or wakes the scheduler after releasing the registry. Withdrawal
+removes external visibility and fences every exact dependent Loading attempt
+in the same registry transaction. Each affected consumer joins the queue once
+in Fiber ID order, even when it depends on several withdrawn supplies across
+both lanes. Local withdrawal joins that convergence and then
 drops Runtime ownership without waiting for escaped objects. Portable
 withdrawal additionally drains calls admitted before closure. No notification
 is derived from a declaration.

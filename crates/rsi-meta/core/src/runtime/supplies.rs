@@ -1,6 +1,7 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::*;
+use std::collections::hash_map::Entry;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SupplyVisibility {
@@ -15,6 +16,16 @@ pub(super) struct SupplyEntry<B> {
 }
 
 impl<B> SupplyEntry<B> {
+    pub(super) fn withdraw<K>(
+        entry: Entry<'_, K, Self>,
+        binding: &Arc<B>,
+    ) -> Option<SupplyVisibility> {
+        let Entry::Occupied(entry) = entry else {
+            return None;
+        };
+        Arc::ptr_eq(&entry.get().binding, binding).then(|| entry.remove().visibility)
+    }
+
     pub(super) fn publish(&mut self, binding: &Arc<B>) {
         debug_assert_eq!(self.visibility, SupplyVisibility::Loading);
         debug_assert!(Arc::ptr_eq(&self.binding, binding));
@@ -104,7 +115,6 @@ impl Supplied {
         runtime: &Runtime,
         install: impl FnOnce(Owner, &mut GenerationData) -> Result<T>,
     ) -> Result<T> {
-        use std::collections::hash_map::Entry;
         let owner = self.owner();
         let mut guard = runtime.inner.state.lock().expect("runtime state poisoned");
         let state = &mut *guard;
@@ -167,17 +177,14 @@ impl Supplied {
             SchedulerAction::None
         } else {
             match self {
-                Self::Local(binding) => Runtime::request_appearances_locked(
-                    state,
-                    [],
-                    [&binding.slot],
-                    Some(owner.fiber),
-                ),
+                Self::Local(binding) => {
+                    Runtime::request_appearances_locked(state, [], [&binding.slot], owner.fiber)
+                }
                 Self::Portable(binding) => Runtime::request_appearances_locked(
                     state,
                     [binding.slot.as_ref()],
                     [],
-                    Some(owner.fiber),
+                    owner.fiber,
                 ),
             }
         };
@@ -425,33 +432,14 @@ impl Runtime {
                 let mut data = fiber.data.lock().expect("fiber state poisoned");
                 if data.generation == owner.generation
                     && let Some(active) = data.active.as_mut()
-                    && active
-                        .services
-                        .get(slot)
-                        .is_some_and(|current| Arc::ptr_eq(current, binding))
+                    && let std::collections::btree_map::Entry::Occupied(entry) =
+                        active.services.entry(Arc::clone(slot))
+                    && Arc::ptr_eq(entry.get(), binding)
                 {
-                    active.services.remove(slot);
+                    entry.remove();
                 }
             }
-            let visibility = state
-                .providers
-                .get(slot)
-                .filter(|current| Arc::ptr_eq(&current.binding, binding))
-                .map(|current| current.visibility);
-            if visibility.is_some() {
-                state.providers.remove(slot);
-                state.advance_revision();
-            }
-            if visibility == Some(SupplyVisibility::Active) {
-                Self::request_withdrawals_locked(
-                    &mut state,
-                    std::slice::from_ref(slot),
-                    &[],
-                    Some(owner.fiber),
-                )
-            } else {
-                (Vec::new(), SchedulerAction::None)
-            }
+            Self::request_withdrawals_locked(&mut state, [binding], &[], owner.fiber)
         };
         self.start_reconciliation_requests(action);
         self.join_reconciliation_requests(tickets).await;

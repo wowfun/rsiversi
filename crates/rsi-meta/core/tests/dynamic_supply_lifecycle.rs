@@ -107,6 +107,48 @@ impl PluginFactory for GatedWithdrawalConsumer {
     }
 }
 
+#[tokio::test]
+async fn retiring_both_lanes_reconciles_a_shared_consumer_once() {
+    #[derive(Debug, Default)]
+    struct Consumer(AtomicUsize);
+
+    #[async_trait]
+    impl PluginFactory for Consumer {
+        fn prepare(&self, _: &ConfigValue) -> Result<PreparedActivation> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(PreparedActivation::unchanged()
+                .requiring_local::<Setup>()
+                .requiring(Requirement::new("setup", "portable.setup", V1)))
+        }
+
+        async fn activate(&self, _: ActivationPlan) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let runtime = rsi_meta::Runtime::default();
+    let root = runtime.root();
+    let provider = root
+        .apply(resolved(Arc::new(Setup(true))), Value::Null)
+        .await
+        .unwrap();
+    let factory = Arc::new(Consumer::default());
+    let consumer = root
+        .apply(resolved(factory.clone()), Value::Null)
+        .await
+        .unwrap();
+    support::wait_active(&consumer).await;
+    assert_eq!(factory.0.load(Ordering::Relaxed), 1);
+
+    assert!(provider.dispose().await.is_clean());
+    assert!(matches!(
+        consumer.snapshot().state,
+        FiberState::Pending(report) if report.total_reasons == 2
+    ));
+    assert_eq!(factory.0.load(Ordering::Relaxed), 2);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn service_withdrawal_fences_loading_dependents_before_listener_destruction() {
     let runtime = rsi_meta::Runtime::new(RuntimeLimits {

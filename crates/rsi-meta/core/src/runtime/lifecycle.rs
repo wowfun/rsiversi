@@ -126,7 +126,7 @@ impl Runtime {
                 signal.cancel();
             }
             let reconciliation =
-                self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
+                self.withdraw_generation_services(&services, &local_services, fiber.id);
             // Leave each Local binding with its effect for reverse-order release.
             drop(local_services);
             if has_listeners {
@@ -192,44 +192,14 @@ impl Runtime {
         &self,
         services: &BTreeMap<Arc<ServiceSlot>, Arc<ProviderBinding>>,
         locals: &[Arc<LocalBinding>],
-        except: Option<FiberId>,
+        owner: FiberId,
     ) -> Vec<ReconciliationTicket> {
         if services.is_empty() && locals.is_empty() {
             return Vec::new();
         }
         let (tickets, action) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            let mut changed = Vec::new();
-            let mut local_changed = Vec::new();
-            let mut removed = false;
-            for (slot, binding) in services {
-                if let std::collections::hash_map::Entry::Occupied(entry) =
-                    state.providers.entry(Arc::clone(slot))
-                    && Arc::ptr_eq(&entry.get().binding, binding)
-                {
-                    let (slot, service) = entry.remove_entry();
-                    removed = true;
-                    if service.visibility == SupplyVisibility::Active {
-                        changed.push(slot);
-                    }
-                }
-            }
-            for binding in locals {
-                if let std::collections::hash_map::Entry::Occupied(entry) =
-                    state.local_providers.entry(binding.slot)
-                    && Arc::ptr_eq(&entry.get().binding, binding)
-                {
-                    let (slot, service) = entry.remove_entry();
-                    removed = true;
-                    if service.visibility == SupplyVisibility::Active {
-                        local_changed.push(slot);
-                    }
-                }
-            }
-            if removed {
-                state.advance_revision();
-            }
-            Self::request_withdrawals_locked(&mut state, &changed, &local_changed, except)
+            Self::request_withdrawals_locked(&mut state, services.values(), locals, owner)
         };
         self.start_reconciliation_requests(action);
         tickets
