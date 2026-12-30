@@ -17,7 +17,7 @@ use rsi_agent_session_protocol::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 mod review;
@@ -26,7 +26,7 @@ use review::{REVIEW_DOMAIN, ReviewState};
 /// Durable Plan-mode policy identity, shared by consumers of its generation guard.
 pub const PLAN_POLICY_DOMAIN: &str = "rsi.plan-policy";
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
     review_tools: bool,
@@ -53,32 +53,30 @@ impl Default for Config {
 }
 impl Config {
     fn parse(value: &ConfigValue) -> rsi_meta::Result<Self> {
-        let mut config: Self = if value.is_null() {
-            Self::default()
-        } else {
-            serde_json::from_value(value.clone())
-                .map_err(|error| MetaError::InvalidInput(error.to_string()))?
-        };
+        if value.is_null() {
+            return Ok(Self::default());
+        }
+        let mut config =
+            Self::deserialize(value).map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         if config.allow_tools.len() > rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS {
             return Err(MetaError::InvalidInput(
                 "plan allowlist exceeds registered Tool ceiling".into(),
             ));
         }
-        let mut names = BTreeSet::new();
         for name in &config.allow_tools {
-            rsi_tools_protocol::ToolCall::validate_fields("plan-config", name, &ConfigValue::Null)
+            rsi_tools_protocol::validate_model_tool_name(name)
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-            if !names.insert(name) {
-                return Err(MetaError::InvalidInput(
-                    "duplicate plan allowlist Tool".into(),
-                ));
-            }
+        }
+        config.allow_tools.sort_unstable();
+        if config.allow_tools.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(MetaError::InvalidInput(
+                "duplicate plan allowlist Tool".into(),
+            ));
         }
         config.allow_tools.retain(|name| {
             name != "run_code"
                 && (config.review_tools || (name != review::WRITE && name != review::REQUEST))
         });
-        config.allow_tools.sort_unstable();
         Ok(config)
     }
 }
@@ -248,13 +246,15 @@ impl SessionProjection for PlanPolicy {
 impl PluginFactory for PlanPolicyFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         let config = Config::parse(desired)?;
-        let normalized = serde_json::to_value(&config)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let bytes = serde_json::to_vec(&normalized)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
-            .len();
+        let bytes = size_of::<Config>()
+            + config.allow_tools.capacity() * size_of::<String>()
+            + config
+                .allow_tools
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>();
         let review_tools = config.review_tools;
-        let prepared = PreparedActivation::with_state(normalized, config, bytes)
+        let prepared = PreparedActivation::unchanged_with_state(config, bytes)
             .requiring_local::<DomainRegistrarContract>()
             .requiring_local::<ContributionRegistrarContract>()
             .requiring_local::<rsi_tools_protocol::ToolRegistrarContract>();
@@ -408,8 +408,25 @@ mod default_allowlist_tests {
     use super::Config;
 
     #[test]
+    fn prepare_sorts_and_filters_a_borrowed_allowlist() {
+        let desired = serde_json::json!({
+            "allow_tools": ["read", "plan_write", "run_code", "request_plan_execution", "glob"],
+            "review_tools": false
+        });
+        let cfg = Config::parse(&desired).unwrap();
+        assert_eq!(cfg.allow_tools, ["glob", "read"]);
+        assert!(!cfg.review_tools);
+        assert_eq!(desired["allow_tools"][0], "read");
+    }
+
+    #[test]
     fn default_plan_mode_allowlist_excludes_session_surface_mutations() {
-        let cfg = Config::default();
+        let cfg = Config::parse(&serde_json::Value::Null).unwrap();
+        assert_eq!(
+            cfg.allow_tools,
+            Config::parse(&serde_json::json!({})).unwrap().allow_tools
+        );
+        assert!(cfg.review_tools);
         assert!(!cfg.allow_tools.iter().any(|t| t == "ui_mount"));
         assert!(!cfg.allow_tools.iter().any(|t| t == "ui_unmount"));
     }

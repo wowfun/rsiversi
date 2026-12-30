@@ -1156,18 +1156,12 @@ impl PluginFactory for KernelFactory {
         let limits = if desired.is_null() {
             KernelLimits::default()
         } else {
-            rsi_counters::observe!(
-                Serialization,
-                serde_json::from_value::<KernelLimits>(desired.clone())
-            )
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
+            rsi_counters::observe!(Serialization, KernelLimits::deserialize(desired))
+                .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
         let validated = ValidatedKernelLimits::new(limits)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let config = rsi_counters::observe!(Serialization, serde_json::to_value(limits))
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        Ok(PreparedActivation::with_state(
-            config,
+        Ok(PreparedActivation::unchanged_with_state(
             validated,
             std::mem::size_of::<ValidatedKernelLimits>(),
         )

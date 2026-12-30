@@ -11,7 +11,7 @@ use rsi_agent_composition_protocol::{
 };
 use rsi_agent_session_protocol::ContributionId;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -44,7 +44,7 @@ struct TimeContext {
     config: Config,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
     refresh_interval_ms: u64,
@@ -109,13 +109,11 @@ impl PluginFactory for TimeContextFactory {
         let config: Config = if desired.is_null() {
             Config::default()
         } else {
-            serde_json::from_value(desired.clone())
+            Config::deserialize(desired)
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
-        let normalized = serde_json::to_value(&config)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         Ok(
-            PreparedActivation::with_state(normalized, config, std::mem::size_of::<Config>())
+            PreparedActivation::unchanged_with_state(config, std::mem::size_of::<Config>())
                 .requiring_local::<ContributionRegistrarContract>(),
         )
     }

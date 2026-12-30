@@ -2,7 +2,7 @@
 
 use crate::{PresentedText, invalid};
 use rsi_agent_composition_protocol::ContributionResult;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Position for admitted names not explicitly listed in the presentation order.
 pub const TOOL_ORDER_REST: &str = "<unlisted-tools>";
@@ -59,18 +59,28 @@ pub(crate) fn interpolate(
     Ok(result)
 }
 
-pub(crate) fn validate_order(order: Option<&[String]>) -> ContributionResult<()> {
-    let Some(order) = order else { return Ok(()) };
-    let mut seen = BTreeSet::new();
-    for name in order {
-        if !seen.insert(name.as_str()) {
-            return Err(invalid(format!("duplicate Tool presentation name {name}")));
+pub(crate) fn positions(order: Option<Vec<String>>) -> ContributionResult<BTreeMap<String, usize>> {
+    let mut positions = BTreeMap::new();
+    let Some(order) = order else {
+        return Ok(positions);
+    };
+    for (rank, name) in order.into_iter().enumerate() {
+        match positions.entry(name) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                return Err(invalid(format!(
+                    "duplicate Tool presentation name {}",
+                    entry.key()
+                )));
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(rank);
+            }
         }
     }
-    if !seen.contains(TOOL_ORDER_REST) {
+    if !positions.contains_key(TOOL_ORDER_REST) {
         return Err(invalid("Tool presentation requires <unlisted-tools>"));
     }
-    Ok(())
+    Ok(positions)
 }
 
 pub(crate) fn ordered_tools(

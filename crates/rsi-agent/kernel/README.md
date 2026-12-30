@@ -558,9 +558,9 @@ An indeterminate retained mutation fails business admission while preserving
 explicit claim release. Once Store reads recover, domain receipts and terminal
 outcomes remain queryable from canonical history; failed resident state cannot
 mask a committed result. Execution resumes only through cold recovery.
-Factory preparation validates limits once and retains a private typed value
-alongside normalized configuration; activation consumes that value. Public
-recovery constructors still validate raw caller-supplied limits.
+Factory preparation borrows the desired configuration and validates limits
+once. Activation consumes the private typed limits. Public recovery constructors
+still validate raw caller-supplied limits.
 
 Durable observers subscribe to Session changes before their first read.
 Submission, cancellation, and flush barriers capture a durable watermark or

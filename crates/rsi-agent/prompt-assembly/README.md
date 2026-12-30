@@ -57,7 +57,10 @@ they cannot mutate Tool definitions or create authority. Tool order has exactly 
 the pre-restriction universe through a borrowed [name lookup](../composition-protocol/README.md).
 Only explicitly configured names require a lookup. Known restricted names may be absent. Remaining admitted
 names sort by UTF-16 code units at the marker. Omission uses that canonical name order.
-The registry fixes the position of each configured entry at construction.
+Preparation builds the name-to-position map while checking the configured
+order. Activation takes the map and typed declarations directly. The desired
+configuration stays with the Runtime. The prepared-state charge includes
+declaration buffers, map entries and owned strings.
 Assembly orders only admitted names and never emits a configured but hidden name.
 
 Only resolved Step sections and entered runtime context persist. Temporary variables,

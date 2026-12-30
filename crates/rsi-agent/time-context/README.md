@@ -9,8 +9,9 @@ history replay reuse that committed text.
 
 The plugin registers through the unpublished contribution registrar, retains its
 exact registration lease, and has no Kernel, Store, UI or mutable global registry
-dependency. Null or empty configuration selects `refresh_interval_ms: 600000`;
-zero emits on every eligible preparation. The previous input time comes from
+dependency. Preparation reads `refresh_interval_ms` from the desired
+configuration into the typed interval retained for activation. Null or empty
+configuration selects 600,000 milliseconds. Zero emits on every eligible preparation. The previous input time comes from
 the existing Context fold, including selected fork history and checkpoints.
 Only inputs actually entered by `StepInputsPrepared` advance it. It uses the
 input Fact's commit timestamp, not a second durable copy of the sampled clock.

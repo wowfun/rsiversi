@@ -582,6 +582,7 @@ async fn prepared_instructions(
 fn configuration_rejects_duplicates_unknown_fields_invalid_names_and_overflow() {
     for value in [
         serde_json::json!({"allow_tools":["bash","bash"]}),
+        serde_json::json!({"allow_tools":["run_code","read","run_code"]}),
         serde_json::json!({"allow_tools":["has space"]}),
         serde_json::json!({"allow_tools":[],"enabled":true}),
         serde_json::json!({"allow_tools":(0..1025).map(|n| format!("tool{n}")).collect::<Vec<_>>()}),
@@ -589,6 +590,12 @@ fn configuration_rejects_duplicates_unknown_fields_invalid_names_and_overflow() 
         assert!(PlanPolicyFactory.prepare(&value).is_err());
     }
     assert!(PlanPolicyFactory.prepare(&ConfigValue::Null).is_ok());
+    let names: Vec<_> = (0..rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS)
+        .map(|n| format!("tool{n}"))
+        .collect();
+    PlanPolicyFactory
+        .prepare(&serde_json::json!({"allow_tools":names}))
+        .unwrap();
     assert!(
         PlanPolicyFactory
             .prepare(&serde_json::json!({"allow_tools":[]}))

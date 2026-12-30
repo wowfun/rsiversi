@@ -670,6 +670,22 @@ fn strict_interpolation_preserves_literals_and_never_rescans_values() {
 }
 
 #[test]
+fn plugin_preparation_checks_the_order_before_activation() {
+    use rsi_meta::PluginFactory as _;
+    let prepare = |order| PromptAssemblyFactory.prepare(&serde_json::json!({"tool_order": order}));
+    prepare(serde_json::Value::Null).unwrap();
+    prepare(serde_json::json!(["a", TOOL_ORDER_REST, "b"])).unwrap();
+    for invalid in [
+        serde_json::json!([]),
+        serde_json::json!(["a"]),
+        serde_json::json!(["a", TOOL_ORDER_REST, "a"]),
+        serde_json::json!([TOOL_ORDER_REST, TOOL_ORDER_REST]),
+    ] {
+        assert!(prepare(invalid).is_err());
+    }
+}
+
+#[test]
 fn plugin_configuration_accepts_complete_sections_and_rejects_unknown_fields() {
     use rsi_meta::PluginFactory as _;
     let factory = PromptAssemblyFactory;

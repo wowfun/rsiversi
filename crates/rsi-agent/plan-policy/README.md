@@ -8,17 +8,19 @@ Forks inherit the canonical state at their declared boundary; recovery never
 replays a command callback. No Kernel, Store or UI dependency belongs here.
 
 Configuration is null for defaults or a closed object with optional `review_tools`
-(default true) and `allow_tools`: at
-most 64 unique exact Tool names. Defaults are `ask_user`, `directory_list`,
+(default true) and `allow_tools`. The allowlist admits up to 1,024 unique names,
+the registered Tool limit. Defaults are `ask_user`, `directory_list`,
 `file_read`, `glob`, `grep`, `output_read`, `plan_write`, `read`,
 `request_plan_execution` and `todo_write`.
 Session surface mutation Tools (`ui_mount` and `ui_unmount`) are excluded from
 the default Plan-mode allowlist. The Todo Tool changes planning
 state only; it grants no file or process authority.
 An empty allowlist permits no Tools. Names use the Tool protocol's model-name
-grammar. Configuration is frozen in the Agent generation, independent of the
-typed enabled state; changing it never relaxes an already prepared call's other
-approval or sandbox constraints.
+grammar. Preparation rejects malformed and duplicate names, even for a Tool
+that policy will hide. Activation consumes the
+sorted, filtered names and the review switch. The desired configuration stays
+unchanged. Neither the allowlist nor the enabled state can relax an already
+prepared call's approval or sandbox constraints.
 
 Bare `/plan` enables the mode, including when it is already enabled. The exact
 trimmed argument `off` disables it. Every other nonempty argument is a user
@@ -36,10 +38,8 @@ When enabled, policy abstains only for an exact allowlisted name and denies all
 other Tools before intent/start. Existing approval and sandbox requirements still
 apply. The projection exposes `enabled` and the frozen ordered allowlist.
 
-RSI deliberately uses an enforced allowlist contract: plan mode constrains
-available Tool calls rather than acting only as advisory prompt text. The allowlist grants no missing Tool capability;
-this plugin does not classify arbitrary shell
-commands as read-only.
+The allowlist restricts available Tool calls. It cannot add a missing Tool
+capability or classify arbitrary shell commands as read-only.
 
 
 ## Saved plans and human handoff

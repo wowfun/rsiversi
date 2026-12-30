@@ -240,18 +240,17 @@ impl PromptRegistry {
         maximum_scoped_layers: usize,
         tool_order: Option<Vec<String>>,
     ) -> ContributionResult<Self> {
-        render::validate_order(tool_order.as_deref())?;
         Ok(Self::with_validated_order(
             root,
             maximum_scoped_layers,
-            tool_order,
+            render::positions(tool_order)?,
         ))
     }
 
     fn with_validated_order(
         root: ScopeRoot,
         maximum_scoped_layers: usize,
-        tool_order: Option<Vec<String>>,
+        tool_order: BTreeMap<String, usize>,
     ) -> Self {
         Self {
             layers: ScopedLayers::new(
@@ -260,12 +259,7 @@ impl PromptRegistry {
                 |_| Layer::default(),
                 || async { Ok(()) },
             ),
-            tool_order: tool_order
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .map(|(rank, name)| (name, rank))
-                .collect(),
+            tool_order,
             next_transform: AtomicU64::new(0),
         }
     }

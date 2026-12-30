@@ -5,13 +5,13 @@ use super::{
 };
 use rsi_agent_composition_protocol::{AgentPromptScopeContract, PromptAssemblerContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// Ordinary Agent-only prompt plugin. No process or Store owner is created.
 #[derive(Debug, Default)]
 pub struct PromptAssemblyFactory;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
     sections: Vec<SectionConfig>,
@@ -19,8 +19,39 @@ struct Config {
     variables: BTreeMap<String, String>,
     include_runtime_context: bool,
     workspace_context: bool,
-    tool_order: Option<Vec<String>>,
+    #[serde(deserialize_with = "deserialize_order")]
+    tool_order: BTreeMap<String, usize>,
 }
+fn deserialize_order<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<BTreeMap<String, usize>, D::Error> {
+    render::positions(Option::<Vec<String>>::deserialize(de)?).map_err(serde::de::Error::custom)
+}
+
+impl Config {
+    fn retained_bytes(&self) -> usize {
+        let declarations = self
+            .sections
+            .iter()
+            .map(|row| &row.declaration)
+            .chain(self.contexts.iter().map(|row| &row.declaration));
+        size_of::<Self>()
+            + self.sections.capacity() * size_of::<SectionConfig>()
+            + self.contexts.capacity() * size_of::<ContextConfig>()
+            + declarations
+                .map(|item| item.name.as_str().len() + item.text.capacity())
+                .sum::<usize>()
+            + self.variables.len() * size_of::<(String, String)>()
+            + self
+                .variables
+                .iter()
+                .map(|(name, value)| name.capacity() + value.capacity())
+                .sum::<usize>()
+            + self.tool_order.len() * size_of::<(String, usize)>()
+            + self.tool_order.keys().map(String::capacity).sum::<usize>()
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -29,12 +60,12 @@ impl Default for Config {
             variables: BTreeMap::new(),
             include_runtime_context: true,
             workspace_context: true,
-            tool_order: None,
+            tool_order: BTreeMap::new(),
         }
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 struct TextConfig {
     name: ContributionId,
     order: f64,
@@ -56,7 +87,7 @@ impl From<TextConfig> for TextDeclaration {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SectionConfig {
     #[serde(flatten)]
@@ -65,7 +96,7 @@ struct SectionConfig {
     complete: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContextConfig {
     #[serde(flatten)]
@@ -105,14 +136,8 @@ impl PluginFactory for PromptAssemblyFactory {
             Config::deserialize(desired)
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
-        render::validate_order(config.tool_order.as_deref())
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let normalized = serde_json::to_value(&config)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let bytes = serde_json::to_vec(&normalized)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
-            .len();
-        Ok(PreparedActivation::with_state(normalized, config, bytes)
+        let bytes = config.retained_bytes();
+        Ok(PreparedActivation::unchanged_with_state(config, bytes)
             .requiring_local::<AgentPromptScopeContract>())
     }
 
