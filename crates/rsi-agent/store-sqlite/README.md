@@ -824,8 +824,10 @@ retirement can leave that check enabled. Incoming edge targets and
 offline writes always use the point check.
 Ordinary warm reads do not dispatch a separate retirement query. Standalone
 validation and preparation still check availability before returning a lease.
-Indexed model-intent, creator, queue-slot and queue-count reads select the live
-Session row directly. Checkpoint publication checks that row in its writer
+Indexed model-intent, Domain request, creator, queue-slot and queue-count
+reads select the live Session row directly. Manual compaction looks up a
+tombstone separately only on a miss, to distinguish an unknown Session
+from a retired one. Checkpoint publication checks the live row in its writer
 transaction before creating the checkpoint file.
 The collection preview seeks the existing deletion index by object hash for
 each unreferenced candidate. A pending unlink excludes the hash. A completed

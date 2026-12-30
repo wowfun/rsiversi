@@ -406,6 +406,67 @@ async fn warm_integrity_proof_does_not_dispatch_an_extra_reader_after_purge() {
 }
 
 #[tokio::test]
+async fn point_reads_check_retirement_with_the_selected_row() {
+    use rsi_agent_session_protocol::{DomainRequestId, EffectId};
+    static READS: AtomicU64 = AtomicU64::new(0);
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "point-reads", 1).await;
+    let id = &request.targets[0].session_id;
+    let _proof = store.prepare_session(id).await.unwrap();
+    let command = DomainRequestId::new("absent").unwrap();
+    let turn = TurnId::new("turn-0").unwrap();
+    let effect = EffectId::new("no-model").unwrap();
+    trace_readers(
+        &store,
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(|event: TraceEvent<'_>| {
+            if let TraceEvent::Stmt(statement, _) = event
+                && statement.sql().starts_with("SELECT")
+            {
+                READS.fetch_add(1, Ordering::Relaxed);
+            }
+        }),
+    );
+    assert!(
+        !store
+            .contains_model_intent(id, &turn, &effect)
+            .await
+            .unwrap()
+    );
+    let intent = READS.swap(0, Ordering::Relaxed);
+    assert!(
+        store
+            .read_domain_request(id, &command)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let domain = READS.swap(0, Ordering::Relaxed);
+    assert!(
+        store
+            .manual_compaction_fact(id, &command)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!([intent, domain, READS.load(Ordering::Relaxed)], [1; 3]);
+    let missing = SessionId::new("no-history").unwrap();
+    assert!(
+        store
+            .manual_compaction_fact(&missing, &command)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.begin_purge(request.clone()).await.unwrap().unwrap();
+    assert!(matches!(
+        store.manual_compaction_fact(id, &command).await,
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
 async fn cached_integrity_never_exposes_retiring_secondary_rows() {
     use rsi_agent_session_protocol::{DomainRequestId, QueueOperationId, QueueSlotId};
     let root = private_tempdir();

@@ -753,10 +753,12 @@ impl SessionStore for SqliteStore {
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let tx = crate::read_snapshot(connection)?;
-            reference_index::available(&tx, &id)?;
             let state = match session_log::load_live_session_log_state(&tx, &id) {
                 Ok(state) => state,
-                Err(StoreError::NotFound(_)) => return Ok(None),
+                Err(StoreError::NotFound(_)) => {
+                    reference_index::available(&tx, &id)?;
+                    return Ok(None);
+                }
                 Err(error) => return Err(error),
             };
             let Some(seq) =
@@ -815,12 +817,7 @@ impl SessionStore for SqliteStore {
         let effect_id = effect_id.clone();
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
-            reference_index::available(&transaction, &session_id)?;
-            let state = match session_log::load_live_session_index(&transaction, &session_id) {
-                Ok(state) => state,
-                Err(StoreError::NotFound(_)) => return Ok(false),
-                Err(error) => return Err(error),
-            };
+            let state = session_log::load_live_session_index(&transaction, &session_id)?;
             let Some((turn_ord, turn)) =
                 find_turn_anywhere(&transaction, &session_id, &state.index, turn_id.as_str())?
             else {
@@ -1278,7 +1275,6 @@ impl SessionStore for SqliteStore {
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
-            reference_index::available(&transaction, &session_id)?;
             let record =
                 super::domain::read_request(&root, &transaction, &session_id, &request_id)?;
             transaction.commit().map_err(sql_error)?;
