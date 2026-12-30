@@ -3,7 +3,7 @@ import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import { ACTION_CARDS } from "../models/action-decisions.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
-import { anchorMenu, moveMenuFocus } from "../primitives/menu-navigation.ts";
+import { bindSidebarMenu } from "../primitives/menu-navigation.ts";
 import { slotList } from "./slot-list.ts";
 
 const PANEL_PINS = "rsi.sidebar.pinnedPanels";
@@ -30,28 +30,10 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   root.className = "rsi-panel-list";
   const choices = doc.createElement("div");
   choices.className = "rsi-panel-choices";
-  choices.setAttribute("role", "menu");
-  choices.hidden = true;
   const choicesScroll = doc.createElement("div");
   choicesScroll.className = "rsi-panel-choices-scroll";
   const divider = doc.createElement("hr");
   let content: ReturnType<typeof createMenuContent> | undefined;
-  let detachChoices: (() => void) | undefined;
-  function isChoicesOpen() {
-    return !choices.hidden;
-  }
-  function closeChoices(focusLauncher = false) {
-    if (choices.hidden || !content) return;
-    content.restoreMenuFocus();
-    choices.hidden = true;
-    more.setAttribute("aria-expanded", "false");
-    detachChoices?.();
-    detachChoices = undefined;
-    for (const entry of entries.values()) if (!entry.pinned) entry.sync(undefined);
-    content.showActions(undefined);
-    choices.remove();
-    if (focusLauncher) more.focus({ preventScroll: true });
-  }
 
   function action(id: string, glyph: WorkbenchIcon | HTMLElement, run?: () => void) {
     const button = doc.createElement("button");
@@ -74,8 +56,6 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   }
   const {button:plugins, sync:pluginMark} = panel("open-plugins", "plugins", "plugins", openPlugins);
   const more = action("more-panels", "apps-add");
-  more.setAttribute("aria-haspopup", "menu");
-  more.setAttribute("aria-expanded", "false");
   function createMenuContent() {
     const material = doc.createElement("div");
     material.className = "rsi-menu-material";
@@ -156,32 +136,12 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   let wide: boolean | undefined;
   function syncMarks() {
     pluginMark(wide);
-    for (const entry of entries.values()) entry.sync(entry.pinned ? wide : isChoicesOpen() ? true : undefined);
+    const visible = choices.matches(":popover-open") ? true : undefined;
+    for (const entry of entries.values()) entry.sync(entry.pinned ? wide : visible);
   }
-  choices.addEventListener("keydown", event => {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-      event.altKey || event.ctrlKey || event.metaKey) return;
-    const key = event.key;
-    if (key === "Tab") {
-      const item = doc.activeElement;
-      if (!(item instanceof HTMLElement) || (!event.shiftKey && item.role !== "menuitem")) return;
-      event.preventDefault();
-      if (event.shiftKey || item.ariaDisabled === "true") {
-        closeChoices(true);
-      } else if (!event.repeat) {
-        item.click();
-      }
-      return;
-    }
-    if (event.shiftKey || (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End")) return;
-    moveMenuFocus(event, choices.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'));
-  });
   const anchored = CSS.supports("position-area", "bottom");
-  function openChoices() {
-    const stopScroll = anchorMenu(more, root.parentElement!, () => closeChoices(true));
+  const closeChoices = bindSidebarMenu(more, choices, () => root.parentElement!, () => {
     content ??= createMenuContent();
-    const host = root.closest("#rsi-navigation") ?? doc.body;
-    host.append(choices);
     for (const entry of entries.values()) if (!entry.pinned) entry.sync(true);
     content.showActions(true);
     if (!anchored) {
@@ -189,32 +149,13 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       choices.style.setProperty("--panel-top", bounds.bottom + "px");
       choices.style.setProperty("--panel-left", bounds.left + "px");
     }
-    choices.hidden = false;
-    more.setAttribute("aria-expanded", "true");
-    content.firstChoice().focus({ preventScroll: true });
-    const onPointerDown = (event: PointerEvent) => {
-      const node = event.target as Node | null;
-      if (node && (choices.contains(node) || more.contains(node))) return;
-      closeChoices(false);
-    };
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeChoices(true);
-    };
-    doc.addEventListener("pointerdown", onPointerDown, true);
-    doc.addEventListener("keydown", onEscape, true);
-    detachChoices = () => {
-      stopScroll();
-      doc.removeEventListener("pointerdown", onPointerDown, true);
-      doc.removeEventListener("keydown", onEscape, true);
-    };
-  }
-  more.onclick = () => {
-    if (isChoicesOpen()) closeChoices(false);
-    else openChoices();
-  };
+    content.firstChoice().autofocus = true;
+  }, () => {
+    content!.restoreMenuFocus();
+    content!.firstChoice().autofocus = false;
+    for (const entry of entries.values()) if (!entry.pinned) entry.sync(undefined);
+    content!.showActions(undefined);
+  });
 
   function launcher(id: string, item?: RegisteredSlotContribution, body?: RegisteredSlotContribution) {
     const row = doc.createElement("div");
@@ -277,7 +218,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   function setPinned(id: string, pinning: boolean) {
     const entry = entries.get(id);
     if (!entry || pinning === entry.pinned) return;
-    closeChoices(false);
+    closeChoices();
     entry.pinned = pinning;
     if (entry.item?.pluginId !== ACTION_CARDS) {
       if (pinning) unpinned.delete(id);
@@ -309,7 +250,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       }
     }
     if (!replaced && next.size === entries.size) return;
-    if (isChoicesOpen()) closeChoices(true);
+    closeChoices();
     const previous = entries;
     entries = next;
     for (const entry of previous.values()) {
@@ -332,18 +273,18 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   }
   localize();
   return {
-    root, plugins, schedules: tasks.button, more, localize, syncMarks,
+    root, choices, plugins, schedules: tasks.button, more, localize, syncMarks,
     open(id:string) { entries.get(id)?.button.click(); },
     setLayout(expanded: boolean | undefined) {
-      closeChoices(false);
+      closeChoices();
       wide = expanded;
       syncMarks();
     },
     dispose() {
       stopLaunchers();
       stopBodies();
-      closeChoices(false);
-      more.onclick = plugins.onclick = null;
+      closeChoices();
+      plugins.onclick = null;
       pluginMark(undefined);
       for (const entry of entries.values()) entry.dispose();
     },

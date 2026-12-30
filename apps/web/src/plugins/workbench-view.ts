@@ -86,7 +86,7 @@ import { createUserPathRuns } from "../features/conversation/path-presence.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { createContextMenu } from "../primitives/context-menu.ts";
-import { anchorMenu, moveMenuFocus } from "../primitives/menu-navigation.ts";
+import { bindSidebarMenu } from "../primitives/menu-navigation.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { fileOptionStart } from "../primitives/path-label.ts";
@@ -1783,23 +1783,15 @@ export function mountWorkbenchApp(
     options.type = "button";
     options.className = "rsi-btn-ghost";
     options.dataset.action = "session-view-options";
-    options.setAttribute("aria-haspopup", "menu");
-    options.setAttribute("aria-expanded", "false");
     options.append(icon(doc, "sliders"));
     const menu = doc.createElement("div");
     menu.className = "rsi-directory-options";
     // The sidebar hands wheel input between its shortcuts and directory only.
     menu.addEventListener("wheel", event => event.stopPropagation(), {passive:true});
-    menu.setAttribute("role", "menu");
-    menu.popover = "auto";
-    options.popoverTargetElement = menu;
     element.append(heading, searchBtn, options, workspaceAdd.group, menu);
 
     function updateHeading() {
       heading.textContent = t(workspaceBrowser.getViewOptions().groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList");
-    }
-    function closeMenu() {
-      if (menu.matches(":popover-open")) menu.hidePopover();
     }
     function localize() {
       closeMenu();
@@ -1808,21 +1800,7 @@ export function mountWorkbenchApp(
       options.setAttribute("aria-label", options.title);
       menu.setAttribute("aria-label", options.title);
     }
-    menu.onkeydown = event => {
-      if (event.key === "Tab") closeMenu();
-      else moveMenuFocus(event);
-    };
-    let stopScroll: () => void;
-    menu.onbeforetoggle = event => {
-      if (event.newState === "closed") {
-        stopScroll();
-        options.setAttribute("aria-expanded", "false");
-        if (menu.contains(doc.activeElement)) options.focus({preventScroll:true});
-        menu.replaceChildren();
-        return;
-      }
-      stopScroll = anchorMenu(options, sidebarScroll, closeMenu);
-      options.setAttribute("aria-expanded", "true");
+    const closeMenu = bindSidebarMenu(options, menu, () => sidebarScroll, () => {
       const state = workspaceBrowser.getViewOptions();
       const material = doc.createElement("div");
       material.className = "rsi-menu-material";
@@ -1880,8 +1858,11 @@ export function mountWorkbenchApp(
         ["show", "filter-show-archived", "nav.filter.showArchived", "queue"],
         ["only", "filter-only-archived", "nav.filter.onlyArchived", "archive-check"],
       ]);
-      menu.replaceChildren(material, choices);
-    };
+      menu.append(material, choices);
+    }, () => {
+      if (menu.contains(doc.activeElement)) options.focus({preventScroll:true});
+      menu.replaceChildren();
+    });
     localize();
     return {element, heading, localize, closeMenu};
   }
@@ -2241,7 +2222,7 @@ export function mountWorkbenchApp(
         railToggle.setAttribute("aria-describedby", badge.element.id);
       }
       railToggle.prepend(sidebarMark.element);
-      leftAside.append(railToggle, newAction?.element ?? newBtn, panels.root, directoryHost, footer);
+      leftAside.append(railToggle, newAction?.element ?? newBtn, panels.root, directoryHost, footer, panels.choices);
       settingsSlot.show(false);
       showFooterSlots(false);
       sidebarName.show(false);
@@ -2265,7 +2246,7 @@ export function mountWorkbenchApp(
       footer.append(settingsSlot.more, settingsSlot.menu, logoutStatus);
       if (directoryHost.parentElement !== directorySection) directorySection.prepend(directoryHost);
       sidebarScroll.replaceChildren(panels.root, directorySection, sidebarScrollFade);
-      leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
+      leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer, panels.choices);
     }
     if (drawer && !dockState.leftOpen) {
       placeHeaderSessionButton();

@@ -792,8 +792,13 @@ The menu opens on its first action. Up and Down wrap through focusable actions,
 including pinning a hidden launcher. Home and End focus the first and last
 available action. Skip hidden, inert and unfocusable contributions, and keep
 the menu and focus intact when unrelated panel registrations change.
-Tab activates the focused action. Shift+Tab and Escape close the menu
-and return focus to More. Leave composition keys to the input method.
+In More and View options, Tab and Enter activate the focused action.
+Shift+Tab and Escape cancel and return focus to the launcher. Leave
+composition keys to the input method. Opening one menu dismisses the
+other. On blur to an outside frame, dismiss and leave focus there.
+Switching windows alone leaves the menu open. Both menus use automatic
+popovers so the [Desktop Browser](../../desktop/README.md) withdraws
+its page while a menu is open and restores it without navigating.
 The launcher stays highlighted while the menu
 is open, including when focus or the pointer moves into the menu. Its panel
 grid and plus glyph distinguishes it from the conversation actions menu.
@@ -1888,8 +1893,8 @@ to active Sessions. [View preferences](persistence.md) persist on demand.
 Each radio selects its named value. Selecting the current value keeps it.
 Build the menu on demand.
 Keep the action cluster inside the directory gutter. Highlight its open menu trigger.
-Arrow keys move between actions and Home and End reach either end. Escape
-or selecting an item returns focus to View options. Keep the menu within
+Use the same keyboard navigation as More. Selecting an option returns
+focus to View options. Keep the menu within
 the viewport with vertical scrolling when needed. Home reveals the first
 group heading as well as its first option. Leave the focus ring clear of
 the menu edges. While scrolling the choices, keep the menu background

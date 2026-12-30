@@ -1366,7 +1366,10 @@ async function checkDesktopPaneShortcuts(browser, origin, locale) {
       window.pageCommands = [];
       bridge.invoke = async ({kind,action}) => {
         if (kind === "close_window") window.pageCommands.push(kind);
-        if (kind === "browser" && action.kind !== "layout") window.pageCommands.push(action.kind);
+        if (kind === "browser") {
+          if (action.kind === "layout") window.guestBounds = action.bounds;
+          else window.pageCommands.push(action.kind);
+        }
         return {};
       };
       app.dock.openBrowserTab({split:true});
@@ -1375,6 +1378,19 @@ async function checkDesktopPaneShortcuts(browser, origin, locale) {
     const url = "https://one.example/notes?tab=2#top";
     await address.fill(url);
     await address.press("Enter");
+    const more = page.locator('[data-action="more-panels"]');
+    const options = page.locator('[data-action="session-view-options"]');
+    await more.click();
+    await page.waitForFunction(() => window.guestBounds === null);
+    // More covers the View options button. A keyboard activation can still reach it.
+    await options.press("Enter");
+    assert.equal(await options.getAttribute("aria-expanded"), "true");
+    assert.equal(await more.getAttribute("aria-expanded"), "false");
+    await more.click();
+    assert.equal(await options.getAttribute("aria-expanded"), "false");
+    await page.keyboard.press("Escape");
+    assert(await more.evaluate(el => el === document.activeElement));
+    await page.waitForFunction(() => window.guestBounds?.width > 0);
     await address.fill("draft");
     await address.press("Control+l");
     assert(await address.evaluate(el => el === document.activeElement && el.selectionStart === 0 && el.selectionEnd === el.value.length));
@@ -2186,7 +2202,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
   await page.route("https://*.example/**", route => {
     const host = new URL(route.request().url()).hostname;
     requests.push(host);
-    return route.fulfill({contentType:"text/html",body:"<p>Local fixture</p>",
+    return route.fulfill({contentType:"text/html",body:"<label>Local fixture <input></label>",
       headers:host === "blocked.example" ? {"X-Frame-Options":"DENY"} : {}});
   });
   const action = name => page.locator(`#rsi-inspector-content [data-browser-action="${name}"]`);
@@ -2228,7 +2244,26 @@ async function checkSidebarBrowser(browser, origin, locale) {
       await page.waitForSelector(`iframe[title="${site}"]`);
       assert(await address.evaluate(el => el !== document.activeElement && el.scrollLeft === 0));
       assert.equal(await page.locator(".rsi-dock-header [aria-selected=true]").textContent(), site);
-      if (site === "one.example") await checkFloatingBrowserDrag(page, page.locator('iframe[title="one.example"]'));
+      if (site === "one.example") {
+        const more = page.locator('[data-action="more-panels"]');
+        const view = page.locator('[data-action="session-view-options"]');
+        const guest = page.locator('iframe[title="one.example"]');
+        const field = guest.contentFrame().getByLabel("Local fixture");
+        for (const [first, second] of [[more, view], [view, more]]) {
+          await first.press('Enter');
+          assert.equal(await first.getAttribute("aria-expanded"), "true");
+          await second.press('Enter');
+          assert.equal(await first.getAttribute("aria-expanded"), "false", "Only the newly activated popup stays open");
+          assert.equal(await second.getAttribute("aria-expanded"), "true");
+          await field.click();
+          await field.press("End");
+          assert.equal(await second.getAttribute("aria-expanded"), "false");
+          assert(await guest.evaluate(node => node === document.activeElement), "Menu dismissal preserves guest focus");
+          await page.keyboard.press("x");
+        }
+        assert.equal(await field.inputValue(), "xx");
+        await checkFloatingBrowserDrag(page, guest);
+      }
     }
     await page.locator(".rsi-browser-guidance").waitFor();
     assert.ok(await page.locator(".rsi-browser-guidance").textContent());
@@ -8863,7 +8898,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal((await drawer.boundingBox()).width, 252);
     await page.setViewportSize({width:390, height:844});
     await more.click();
-    const choices = page.locator('.rsi-panel-choices:not([hidden])');
+    const choices = page.locator('.rsi-panel-choices:popover-open');
     const popup = await choices.boundingBox();
     assert.equal(popup.width, 288);
     const strokes = await choices.evaluate(menu => [document.body, document.querySelector('.rsi-composer'), menu].map(el => {
@@ -9275,6 +9310,26 @@ async function checkWorkspaceActions(context, origin, locale) {
       await page.keyboard.press('Escape');
       assert(await options.evaluate(button => button === document.activeElement));
     }
+    const selectedGroup = () => header.getByRole('menuitemradio', {checked:true}).first().getAttribute('data-action');
+    await options.press('Enter');
+    const original = await selectedGroup();
+    const next = original === 'group-workspace' ? 'group-workspace-tree' : 'group-workspace';
+    for (const key of ['Shift+Tab', 'Tab']) {
+      await page.keyboard.press('Home');
+      if (next === 'group-workspace-tree') await page.keyboard.press('ArrowDown');
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.action), next);
+      if (key === 'Tab') {
+        const focused = header.locator('[role="menuitemradio"]:focus');
+        await focused.dispatchEvent('keydown', {key:'Tab', isComposing:true});
+        await focused.dispatchEvent('keydown', {key:'Tab', ctrlKey:true});
+        assert.equal(await selectedGroup(), original);
+      }
+      await page.keyboard.press(key);
+      assert(await options.evaluate(button => button === document.activeElement), key);
+      await page.keyboard.press('Enter');
+      assert.equal(await selectedGroup(), key === 'Tab' ? next : original);
+    }
+    await header.locator('[data-action="'+original+'"]').click();
     const add = header.locator('[data-action="add-workspace"]');
     if (await page.evaluate(() => navigator.platform.startsWith('Linux'))) {
       for (const button of [add, header.locator('[data-action="search-history"]')]) {
