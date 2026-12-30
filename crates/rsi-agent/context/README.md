@@ -425,6 +425,11 @@ current cursor intact and permits rebuilding from canonical Facts.
 
 The cursor and checkpoint envelope expose the highest scanned child Fact sequence
 as `through_seq`. Inherited parent Facts leave this position unchanged.
+A cursor reports whether the scanned prefix is exact. A claim-visible
+page without holes has the same projection as its canonical page, including
+after request preparation. Only exact cursors are candidates for reuse
+across claims or for direct checkpoint encoding. Session Header, builder
+identity and retention limits must all match.
 The default provider encodes an exact Fact prefix as a versioned JSON projection.
 It measures the borrowed projection to reserve its encoded size, then serializes
 directly into that allocation. A claim-filtered sequence hole is invalid for a

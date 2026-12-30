@@ -1,14 +1,15 @@
 //! Bounded Kernel-owned Step/budget/Turn endings, independent of business-work capacity.
 
 use super::*;
+use rsi_agent_turn_protocol::TurnEnding;
 
 pub(super) fn ending_facts(
     kernel: &AgentKernel,
     claim: &TurnClaim,
-    original: TurnControl,
+    mut original: TurnControl,
     base_seq: u64,
     proposed: &TurnOutcome,
-) -> TurnResult<Vec<SessionFact>> {
+) -> TurnResult<TurnEnding> {
     let outcome = super::structured::completion_outcome(&original, proposed);
     let result = super::structured::result_reference(claim, &original, &outcome);
     let terminal = canonicalize_terminal(
@@ -22,9 +23,8 @@ pub(super) fn ending_facts(
     let SessionFactBody::TurnTerminal { outcome, .. } = &terminal else {
         unreachable!("terminal body")
     };
-    let mut bodies = Vec::with_capacity(1 + usize::from(original.current_step.is_some()));
     if let Some(step_id) = &original.current_step {
-        bodies.push(SessionFactBody::StepEnded {
+        let step = SessionFactBody::StepEnded {
             turn_id: claim.turn_id().clone(),
             step_id: step_id.clone(),
             outcome: if matches!(outcome, TurnOutcome::Completed) {
@@ -36,11 +36,19 @@ pub(super) fn ending_facts(
                     reason: bounded_diagnostic(&format!("Turn ended with {outcome:?}")),
                 }
             },
-        });
+        };
+        let step = execution::stage_next_fact(kernel, claim, &mut original, base_seq, step)?;
+        let terminal =
+            execution::stage_next_fact(kernel, claim, &mut original, step.seq(), terminal)?;
+        Ok(TurnEnding::StepAndTerminal([
+            Arc::new(step),
+            Arc::new(terminal),
+        ]))
+    } else {
+        let terminal =
+            execution::stage_next_fact(kernel, claim, &mut original, base_seq, terminal)?;
+        Ok(TurnEnding::Terminal(Arc::new(terminal)))
     }
-    bodies.push(terminal);
-    let staged = execution::stage_execution_facts(kernel, claim, original, base_seq, bodies)?;
-    Ok(staged.facts)
 }
 
 impl AgentKernel {
@@ -75,7 +83,7 @@ impl AgentKernel {
         &self,
         claim: &TurnClaim,
         outcome: &TurnOutcome,
-    ) -> TurnResult<Arc<SessionFact>> {
+    ) -> TurnResult<TurnEnding> {
         let drain = self.drain_agent_mutations(claim).await?;
         let admission = self
             .inner
@@ -91,11 +99,7 @@ impl AgentKernel {
             }
             clone_turn_control(turn)
         };
-        let facts = ending_facts(self, claim, original, live, outcome)?
-            .into_iter()
-            .map(Arc::new)
-            .collect::<Vec<_>>();
-        let terminal = facts.last().expect("ending has one terminal").clone();
+        let ending = ending_facts(self, claim, original, live, outcome)?;
         let controls = self
             .inner
             .store
@@ -115,7 +119,7 @@ impl AgentKernel {
                         expected_fact_seq: live,
                         expected_control_seq: controls.durable_control_seq,
                         header: None,
-                        facts,
+                        facts: ending.facts().to_vec(),
                         controls: vec![],
                     }],
                     required_active_activations: vec![],
@@ -124,17 +128,17 @@ impl AgentKernel {
                 .await;
             if let Err(error) = result {
                 kernel
-                    .reconcile_failed_ending(&claim, &terminal, &lease, error)
+                    .reconcile_failed_ending(&claim, ending.terminal(), &lease, error)
                     .await?;
             }
-            kernel.install_committed_terminal(&claim, live, terminal.seq())?;
+            kernel.install_committed_terminal(&claim, live, ending.terminal().seq())?;
             kernel
                 .inner
                 .session_changes
                 .runtime_changed(claim.session_id());
             drop(admission);
             kernel.request_ready_scan();
-            Ok(terminal)
+            Ok(ending)
         })
         .await
     }

@@ -1606,6 +1606,26 @@ impl TurnClaimIssuer {
         Arc::ptr_eq(&self.seal, &claim.identity.0.issuer_seal)
     }
 
+    /// Binds an eligible terminal Session tail to this execution service.
+    pub fn checkpoint_target<'a>(
+        &'a self,
+        session_id: &'a SessionId,
+        durable_seq: u64,
+    ) -> CheckpointTarget<'a> {
+        CheckpointTarget {
+            session_id,
+            durable_seq,
+            issuer: &self.seal,
+        }
+    }
+
+    /// Admits a maintenance read only on the service which selected the target.
+    pub fn checkpoint_session<'a>(&self, target: &CheckpointTarget<'a>) -> Result<&'a SessionId> {
+        Arc::ptr_eq(&self.seal, target.issuer)
+            .then_some(target.session_id)
+            .ok_or(TurnError::StaleClaim)
+    }
+
     /// Derives a caller authority only from this issuer's exact live claim.
     pub fn agent_caller(&self, claim: &TurnClaim) -> Result<AgentCallerAuthority> {
         if !self.validates(claim) {
@@ -1667,13 +1687,19 @@ pub struct CheckpointMinimum {
     pub bytes: usize,
 }
 
-/// Nonempty, unfiltered prefix of the requested durable suffix.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CheckpointFactPage {
-    /// Consecutive Facts after the requested cursor.
-    pub facts: Vec<Arc<SessionFact>>,
-    /// Exact durable tail in the same snapshot.
-    pub durable_seq: u64,
+/// A terminal Session's stable durable tail, selected without reading Fact bodies.
+#[derive(Debug)]
+pub struct CheckpointTarget<'a> {
+    session_id: &'a SessionId,
+    durable_seq: u64,
+    issuer: &'a Arc<()>,
+}
+
+impl CheckpointTarget<'_> {
+    /// Last Fact of the eligible prefix, including any queued turns.
+    pub const fn durable_seq(&self) -> u64 {
+        self.durable_seq
+    }
 }
 
 /// One bounded inherited parent-Fact page for a forked claim.
@@ -1781,6 +1807,32 @@ impl AgentCallerAuthority {
     #[doc(hidden)]
     pub const fn claim(&self) -> &TurnClaim {
         &self.claim
+    }
+}
+
+/// The exact durable Facts of a Turn ending, in publication order.
+#[derive(Debug, PartialEq)]
+pub enum TurnEnding {
+    /// The Turn had no open Step.
+    Terminal(Arc<SessionFact>),
+    /// The open Step closed in the same transaction as the Turn.
+    StepAndTerminal([Arc<SessionFact>; 2]),
+}
+
+impl TurnEnding {
+    /// Borrows all committed ending Facts for incremental projection.
+    pub fn facts(&self) -> &[Arc<SessionFact>] {
+        match self {
+            Self::Terminal(terminal) => std::slice::from_ref(terminal),
+            Self::StepAndTerminal(facts) => facts,
+        }
+    }
+
+    /// Borrows the final Turn outcome.
+    pub fn terminal(&self) -> &SessionFact {
+        match self {
+            Self::Terminal(terminal) | Self::StepAndTerminal([_, terminal]) => terminal,
+        }
     }
 }
 
@@ -2124,11 +2176,7 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
     async fn close_current_step(&self, claim: &TurnClaim, outcome: &TurnOutcome) -> Result<()>;
     /// Durably closes the current Step and Turn in one bounded ending transaction.
     /// Kernel adds any required budget marker and advances mailbox/tree settlement.
-    async fn finish_turn(
-        &self,
-        claim: &TurnClaim,
-        outcome: &TurnOutcome,
-    ) -> Result<Arc<SessionFact>>;
+    async fn finish_turn(&self, claim: &TurnClaim, outcome: &TurnOutcome) -> Result<TurnEnding>;
     /// Reads bounded live Facts after a cursor, including a speculative suffix.
     /// The durable prefix and pending suffix share one captured read horizon.
     /// The page may include that suffix even if it becomes durable during I/O.
@@ -2140,17 +2188,24 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         after_seq: u64,
         limit: usize,
     ) -> Result<ClaimFactPage>;
-    /// Reads a nonempty, unfiltered page for a terminal claim with no speculative suffix.
-    /// The first read applies the remaining count or byte minimum to the whole suffix.
-    /// Further pages use zero minima. Missing, stale or ineligible history returns `None`.
+    /// Selects the unchanged durable tail for an issued terminal claim.
+    /// Either remaining minimum admits a nonempty suffix. No Facts are read.
+    async fn checkpoint_target<'a>(
+        &'a self,
+        claim: &'a TurnClaim,
+        after_seq: u64,
+        minimum: CheckpointMinimum,
+    ) -> Result<Option<CheckpointTarget<'a>>> {
+        let _ = (claim, after_seq, minimum);
+        Ok(None)
+    }
+    /// Reads one bounded, unfiltered page while the selected tail remains stable.
     async fn read_checkpoint_facts(
         &self,
-        claim: &TurnClaim,
+        target: &CheckpointTarget<'_>,
         after_seq: u64,
-        limit: usize,
-        minimum: CheckpointMinimum,
-    ) -> Result<Option<CheckpointFactPage>> {
-        let _ = (claim, after_seq, limit, minimum);
+    ) -> Result<Option<Vec<Arc<SessionFact>>>> {
+        let _ = (target, after_seq);
         Ok(None)
     }
     /// Opens inherited history for a durably terminal, stable checkpoint claim.

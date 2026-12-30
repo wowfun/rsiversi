@@ -132,7 +132,7 @@ pub(super) async fn publish_terminal(
     config: &ExecutorConfig,
     claim: &TurnClaim,
     outcome: TurnOutcome,
-) -> std::result::Result<Arc<SessionFact>, DriveFailure> {
+) -> std::result::Result<rsi_agent_turn_protocol::TurnEnding, DriveFailure> {
     tokio::time::timeout(config.durability_wait(), turns.finish_turn(claim, &outcome))
         .await
         .map_err(|_| {

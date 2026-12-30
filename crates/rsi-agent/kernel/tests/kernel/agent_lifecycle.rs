@@ -144,9 +144,9 @@ async fn child_reply_scan_does_not_hold_parent_submission_admission() {
             kernel.cancel(&child_id, &child_turn, None).await.unwrap();
         }
         store.release_reply_read.notify_one();
-        let terminal = completion.await.unwrap().unwrap();
+        let ending = completion.await.unwrap().unwrap();
         assert!(
-            matches!(terminal.body(), SessionFactBody::TurnTerminal { outcome, .. } if *outcome == if cancel { TurnOutcome::Cancelled } else { TurnOutcome::Completed })
+            matches!(ending.terminal().body(), SessionFactBody::TurnTerminal { outcome, .. } if *outcome == if cancel { TurnOutcome::Cancelled } else { TurnOutcome::Completed })
         );
         parent_result
             .expect("parent admission is independent of reply scan")

@@ -329,9 +329,10 @@ stream advances; later failure preserves those refs in `partial_failed`.
 
 The claim's selected builder opens the execution cursor. Checkpoint requests
 retain that exact pin before terminal settlement and release it after queued or
-in-flight maintenance completes. Maintenance opens the same builder against
-canonical pages; execution uses claim-visible pages and their scan horizons.
-Both preserve fork seed boundaries. The Context module owns cache identity,
+in-flight maintenance completes. Maintenance can encode an exact, matching
+execution cursor at the selected durable tail. Otherwise it opens the admitted
+builder against canonical pages. Execution uses claim-visible pages and their
+scan horizons. Both preserve fork seed boundaries. The Context module owns cache identity,
 payload validation and encoding; Executor also compares the resulting position
 with independent Store metadata and enforces the claim's acceptance fence.
 An incompatible cache is optional and triggers replay. There is no default
@@ -507,20 +508,27 @@ without a newer terminal request for that Session. Waits overlap time spent
 in the queue. If another request arrives during the wait, its replacement
 queues behind other Sessions without starting the outdated rebuild. Closing
 admission drains immediately. No Fact or control write waits for this timer.
-After restoring the last valid cache or seeding inherited history,
-the writer requests local canonical Facts only when the combined new history
-reaches `ExecutorConfig::checkpoint_min_facts` (default
-`1,024`) or `ExecutorConfig::checkpoint_min_bytes` (default `512 KiB`). It
-passes the remaining thresholds on the first page and folds through that
-page's durable tail, including queued turns. A changed tail during replay
-declines the optional write. Short
+The scheduler also owns the single reusable execution prefix.
+The driver feeds the complete contiguous ending receipt to that cursor,
+including a Step closed in the terminal transaction. The next claim
+can take that state directly when it precedes acceptance. After restoring a
+valid cache or seeding inherited history, the writer selects the durable tail
+only when the combined new history reaches `ExecutorConfig::checkpoint_min_facts`
+(default `1,024`) or `ExecutorConfig::checkpoint_min_bytes` (default `512 KiB`).
+A matching retained prefix at this position supplies the checkpoint without
+another Fact read. The writer takes it only while encoding, outside the queue
+lock, then returns it if the slot is still empty. Concurrent claims proceed
+without waiting. Missing, incomplete or different prefixes use unfiltered
+canonical pages through the selected tail, including queued turns. A changed
+tail during replay declines the optional write. Short
 histories below both thresholds skip writing an external `.ckpt.zst` file and
 recover directly from the canonical `.log.zst` stream; callers configuring
 `checkpoint_min_facts = 1` or issuing explicit `write_context_checkpoint` calls
 persist immediately. A request that restores a cache already at the
-durable end finishes without encoding or writing it again. If a later Turn has
-already started a model request, the default builder defers the optional cache
-until the model settles. This ordinary overlap produces no failure diagnostic.
+durable end finishes without encoding or writing it again. The Kernel
+defers optional replay while another claim is driving the Session. An
+unsettled model intent also prevents the default builder from encoding.
+This ordinary overlap produces no failure diagnostic.
 Claim restore requires a positive local checkpoint sequence strictly before
 the claimed Turn's acceptance. A Turn accepted at sequence one skips the
 checkpoint read and still loads inherited history. Missing, invalid or later

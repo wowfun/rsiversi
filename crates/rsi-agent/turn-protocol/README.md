@@ -446,8 +446,9 @@ execution until durable recovery establishes its state.
 
 `finish_turn` owns the durable ending transaction for direct and mailbox Turns,
 including any open-Step closure and tree settlement.
-The executor supplies the resolved outcome and waits for that terminal receipt;
-it does not independently publish an intermediate ending prefix. Ordinary
+The receipt carries all committed ending Facts in sequence, either the
+terminal alone or the Step ending followed by the terminal. The executor
+supplies the resolved outcome and waits for this atomic receipt. Ordinary
 `close_current_step` remains charged business publication.
 
 Trusted applications may establish an unseeded plugin child against an already
@@ -539,10 +540,14 @@ real durable flush or shutdown failure, never ordinary pending-capacity
 backpressure or Store reads. A Store failure outside a requested durability
 barrier is reported separately as `TurnError::Store`.
 
-The executor-facing seam also carries optional opaque Context checkpoints and
-a maintenance-only unfiltered durable Fact page available only after the
-claimed turn is terminal and the live tail is fully durable. This lets Context
-encode deterministic queued-turn state. Each claim carries its own acceptance
+The executor-facing seam carries optional opaque Context checkpoints.
+Maintenance selects an eligible durable tail only for an issued, terminal
+claim without a speculative suffix or a newer active claim. A later turn
+that is still queued can be folded. Selection reads no Fact bodies. The
+returned target borrows the issuing service and Session ID. Only that service
+can use it for unfiltered pages, and only while the tail remains unchanged.
+This lets Context reuse an exact execution prefix or include queued turns
+during canonical replay. Each claim carries its own acceptance
 sequence; restore accepts only a checkpoint ending before that sequence, so a
 maintenance cache that already folded the claimed or later turns falls back to
 claim-filtered canonical replay.

@@ -107,6 +107,9 @@ impl ModelContextCursor for SelectedCursor {
         credit.resize(request.encoded_weight())?;
         Ok(request.with_retention(credit))
     }
+    fn is_exact_prefix(&self) -> bool {
+        self.inner.is_exact_prefix()
+    }
     fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
         self.events.lock().unwrap().push("checkpoint");
         let payload = self.inner.checkpoint()?;
@@ -271,9 +274,10 @@ async fn execution_and_delayed_checkpoint_keep_the_admitted_builder_after_catalo
     assert!(!requests.contains("fixture.context.replacement"));
     {
         let events = selected.events.lock().unwrap();
-        assert!(
-            events.iter().filter(|event| **event == "open").count() >= 2,
-            "execution or maintenance bypassed the provider: {events:?}"
+        assert_eq!(
+            events.iter().filter(|event| **event == "open").count(),
+            1,
+            "the exact execution prefix should serve maintenance too: {events:?}"
         );
         assert!(events.contains(&"build"));
         assert!(events.contains(&"checkpoint"));

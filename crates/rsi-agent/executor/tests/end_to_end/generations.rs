@@ -139,6 +139,9 @@ impl rsi_agent_context::ModelContextCursor for RejectingCursor {
     ) -> rsi_agent_context::Result<rsi_ai_protocol::LanguageRequest> {
         self.0.build(options, model, profile)
     }
+    fn is_exact_prefix(&self) -> bool {
+        self.0.is_exact_prefix()
+    }
     fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
         self.0.checkpoint()
     }

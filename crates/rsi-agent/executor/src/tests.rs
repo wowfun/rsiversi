@@ -414,7 +414,7 @@ impl TurnExecution for CheckpointFixture {
         &self,
         _claim: &TurnClaim,
         _outcome: &TurnOutcome,
-    ) -> rsi_agent_turn_protocol::Result<Arc<SessionFact>> {
+    ) -> rsi_agent_turn_protocol::Result<rsi_agent_turn_protocol::TurnEnding> {
         unreachable!("checkpoint writer does not settle activations")
     }
 
@@ -438,13 +438,13 @@ impl TurnExecution for CheckpointFixture {
         })
     }
 
-    async fn read_checkpoint_facts(
-        &self,
-        _claim: &TurnClaim,
+    async fn checkpoint_target<'a>(
+        &'a self,
+        claim: &'a TurnClaim,
         after_seq: u64,
-        limit: usize,
         minimum: rsi_agent_turn_protocol::CheckpointMinimum,
-    ) -> rsi_agent_turn_protocol::Result<Option<rsi_agent_turn_protocol::CheckpointFactPage>> {
+    ) -> rsi_agent_turn_protocol::Result<Option<rsi_agent_turn_protocol::CheckpointTarget<'a>>>
+    {
         match self.fault {
             1 => return Err(TurnError::Capacity),
             2 => return Err(TurnError::Store("secret error content".into())),
@@ -460,15 +460,29 @@ impl TurnExecution for CheckpointFixture {
         {
             return Ok(None);
         }
-        let mut durable_seq = self.facts.last().unwrap().seq();
+        Ok(Some(test_claim_issuer().checkpoint_target(
+            claim.session_id(),
+            self.facts.last().unwrap().seq(),
+        )))
+    }
+
+    async fn read_checkpoint_facts(
+        &self,
+        target: &rsi_agent_turn_protocol::CheckpointTarget<'_>,
+        after_seq: u64,
+    ) -> rsi_agent_turn_protocol::Result<Option<Vec<Arc<SessionFact>>>> {
+        test_claim_issuer().checkpoint_session(target)?;
         if self.fault == 8 && after_seq != 0 {
-            durable_seq += 1;
+            return Ok(None);
         }
-        let count = if self.fault == 8 { 1 } else { limit };
-        Ok(Some(rsi_agent_turn_protocol::CheckpointFactPage {
-            facts: suffix.iter().take(count).cloned().collect(),
-            durable_seq,
-        }))
+        assert_ne!(self.fault, 9, "unexpected maintenance Fact read");
+        let count = if self.fault == 8 {
+            1
+        } else {
+            rsi_agent_session_protocol::MAXIMUM_FACTS_PER_READ
+        };
+        let suffix = &self.facts[self.facts.partition_point(|fact| fact.seq() <= after_seq)..];
+        Ok(Some(suffix.iter().take(count).cloned().collect()))
     }
 
     async fn open_checkpoint_fork_history(
@@ -645,11 +659,11 @@ impl TurnExecution for FullBeforePublish {
         &self,
         claim: &TurnClaim,
         outcome: &TurnOutcome,
-    ) -> rsi_agent_turn_protocol::Result<Arc<SessionFact>> {
+    ) -> rsi_agent_turn_protocol::Result<rsi_agent_turn_protocol::TurnEnding> {
         if self.shutdown_on_publish {
             return Err(TurnError::ShuttingDown);
         }
-        Ok(Arc::new(
+        Ok(rsi_agent_turn_protocol::TurnEnding::Terminal(Arc::new(
             SessionFact::new(
                 2,
                 42,
@@ -660,7 +674,7 @@ impl TurnExecution for FullBeforePublish {
                 },
             )
             .unwrap(),
-        ))
+        )))
     }
 
     async fn read_facts(
@@ -1119,8 +1133,8 @@ async fn checkpoint_writer_drains_a_coalesced_request_after_close() {
         1,
         1,
     );
-    scheduler.schedule(request.clone());
-    scheduler.schedule(request.clone());
+    scheduler.schedule(request.clone(), None);
+    scheduler.schedule(request.clone(), None);
     let checkpoint_task =
         tokio::spawn(run_checkpoint_writer(turns.clone(), Arc::clone(&scheduler)));
     scheduler.close();
@@ -1129,14 +1143,18 @@ async fn checkpoint_writer_drains_a_coalesced_request_after_close() {
         .expect("checkpoint writer did not drain the admitted request")
         .unwrap();
 
-    checkpoint::save_checkpoint(&turns, &request).await.unwrap();
+    checkpoint::save_checkpoint(&CheckpointScheduler::new(), &turns, &request)
+        .await
+        .unwrap();
     assert_eq!(
         fixture.writes.lock().unwrap().len(),
         1,
         "unchanged checkpoint was rewritten"
     );
     fixture.writes.lock().unwrap()[0].header_fingerprint = "0".repeat(64);
-    checkpoint::save_checkpoint(&turns, &request).await.unwrap();
+    checkpoint::save_checkpoint(&CheckpointScheduler::new(), &turns, &request)
+        .await
+        .unwrap();
     let writes = fixture.writes.lock().unwrap();
     assert_eq!(
         writes.len(),
@@ -1211,14 +1229,17 @@ async fn first_fork_checkpoint_includes_the_terminal_parent_prefix() {
     });
     let turns: Arc<dyn TurnExecution> = fixture.clone();
     let scheduler = Arc::new(CheckpointScheduler::new());
-    scheduler.schedule(CheckpointRequest::new(
-        claim.clone(),
-        ContextLimits::default(),
-        context_pin(),
-        rsi_agent_context::ContextBudget::default(),
-        1,
-        1,
-    ));
+    scheduler.schedule(
+        CheckpointRequest::new(
+            claim.clone(),
+            ContextLimits::default(),
+            context_pin(),
+            rsi_agent_context::ContextBudget::default(),
+            1,
+            1,
+        ),
+        None,
+    );
     let checkpoint_task = tokio::spawn(run_checkpoint_writer(turns, Arc::clone(&scheduler)));
     scheduler.close();
     tokio::time::timeout(Duration::from_secs(1), checkpoint_task)
@@ -1961,7 +1982,7 @@ async fn checkpoint_writer_preserves_failure_phase_and_declines() {
             1,
         );
         assert_eq!(
-            checkpoint::save_checkpoint(&turns, &request).await,
+            checkpoint::save_checkpoint(&CheckpointScheduler::new(), &turns, &request).await,
             result,
             "fault {fault}"
         );
@@ -2001,7 +2022,9 @@ async fn checkpoint_writer_skips_an_unsettled_model_in_the_following_turn() {
             fault: 0,
         });
         let turns: Arc<dyn TurnExecution> = fixture.clone();
-        checkpoint::save_checkpoint(&turns, &request).await.unwrap();
+        checkpoint::save_checkpoint(&CheckpointScheduler::new(), &turns, &request)
+            .await
+            .unwrap();
         assert_eq!(fixture.writes.lock().unwrap().len(), expected_writes);
     }
 }
@@ -2028,7 +2051,7 @@ async fn checkpoint_writer_skips_short_histories_until_fact_or_byte_threshold_is
         DEFAULT_CHECKPOINT_MIN_FACTS,
         DEFAULT_CHECKPOINT_MIN_BYTES,
     );
-    checkpoint::save_checkpoint(&turns, &default_request)
+    checkpoint::save_checkpoint(&CheckpointScheduler::new(), &turns, &default_request)
         .await
         .unwrap();
     assert!(
@@ -2045,7 +2068,7 @@ async fn checkpoint_writer_skips_short_histories_until_fact_or_byte_threshold_is
         facts.len() as u64,
         total_bytes + 1,
     );
-    checkpoint::save_checkpoint(&turns, &fact_threshold_request)
+    checkpoint::save_checkpoint(&CheckpointScheduler::new(), &turns, &fact_threshold_request)
         .await
         .unwrap();
     assert_eq!(fixture.writes.lock().unwrap().len(), 1);
@@ -2060,7 +2083,7 @@ async fn checkpoint_writer_skips_short_histories_until_fact_or_byte_threshold_is
         facts.len() as u64 + 1,
         total_bytes,
     );
-    checkpoint::save_checkpoint(&turns, &byte_threshold_request)
+    checkpoint::save_checkpoint(&CheckpointScheduler::new(), &turns, &byte_threshold_request)
         .await
         .unwrap();
     assert_eq!(fixture.writes.lock().unwrap().len(), 1);
@@ -2268,47 +2291,109 @@ impl rsi_agent_turn_protocol::ForkHistoryReader for CheckpointForkReader {
     }
 }
 
-#[test]
-fn retained_context_reuses_same_session_prefix_and_drops_on_mismatch() {
-    let builder = context_pin().context_builder();
-    let builder_id = builder.identity().clone();
+#[tokio::test]
+async fn retained_prefix_checkpoints_without_a_page_read_then_serves_the_next_claim() {
+    let pin = context_pin();
+    let builder = pin.context_builder();
     let (header, facts, _) = recovery_corpus(2);
-    let session_a = SessionId::new("session-a").unwrap();
-    let session_b = SessionId::new("session-b").unwrap();
     let limits = ContextLimits::default();
     let budget = rsi_agent_context::ContextBudget::default();
-
     let mut fold =
         ModelContextState::open(builder.clone(), header.clone(), limits, budget.clone()).unwrap();
-    fold.ingest(ContextPage::Canonical(&facts[..6])).unwrap();
-    let through_turn_1 = fold.through_seq();
-    assert_eq!(through_turn_1, 6);
-
-    // Consecutive turn in the same session reuses the folded prefix and ingests only new facts.
-    let cached = RetainedContext {
-        session_id: session_a.clone(),
-        builder: builder_id.clone(),
-        limits,
-        fold,
-    };
-    let mut reused = cached
-        .into_matching_fold(&session_a, &builder_id, limits, &header, 7, 12)
-        .expect("matching session and advancing sequence must reuse fold");
+    fold.ingest(ContextPage::ClaimVisible {
+        facts: &facts[..6],
+        through_seq: 6,
+    })
+    .unwrap();
+    let fixture = Arc::new(CheckpointFixture {
+        facts: facts[..6].to_vec(),
+        fork_facts: vec![],
+        writes: Mutex::new(vec![]),
+        fault: 9,
+    });
+    let turns: Arc<dyn TurnExecution> = fixture.clone();
+    let (claim, _) = claim_turn("bench-turn-0");
+    let request = CheckpointRequest::new(claim, limits, pin, budget.clone(), 1, 1);
+    let scheduler = CheckpointScheduler::new();
+    scheduler.schedule(request.clone(), Some(fold));
+    checkpoint::save_checkpoint(&scheduler, &turns, &request)
+        .await
+        .unwrap();
+    let mut canonical =
+        ModelContextState::open(builder.clone(), header.clone(), limits, budget.clone()).unwrap();
+    canonical
+        .ingest(ContextPage::Canonical(&facts[..6]))
+        .unwrap();
+    assert_eq!(
+        fixture.writes.lock().unwrap()[0].bytes.as_ref(),
+        canonical.checkpoint().unwrap().as_ref()
+    );
+    drop(canonical);
+    let second = test_claim_issuer().issue(
+        "executor".into(),
+        2,
+        header.session_id().clone(),
+        TurnId::new("bench-turn-1").unwrap(),
+        Arc::new(header),
+        7,
+        7,
+        12,
+    );
+    let mut reused = scheduler
+        .take_for_claim(&second, builder.identity(), limits)
+        .unwrap();
+    assert_eq!(reused.through_seq(), 6);
     reused.ingest(ContextPage::Canonical(&facts[6..])).unwrap();
     assert_eq!(reused.through_seq(), 12);
-
-    // Switching sessions drops the retained fold and releases its ContextBudget reservation.
-    let cached_other = RetainedContext {
-        session_id: session_a.clone(),
-        builder: builder_id.clone(),
-        limits,
-        fold: reused,
-    };
+    scheduler.schedule(request, Some(reused));
+    fixture.writes.lock().unwrap().clear();
     assert!(budget.used() > 0);
     assert!(
-        cached_other
-            .into_matching_fold(&session_b, &builder_id, limits, &header, 13, 18)
-            .is_none()
+        scheduler
+            .take_for_claim(&second, builder.identity(), limits)
+            .is_none(),
+        "a prefix through the acceptance cannot serve that claim"
     );
     assert_eq!(budget.used(), 0);
+}
+
+#[tokio::test]
+async fn checkpoint_replays_queued_history_hidden_from_the_execution_cursor() {
+    let (claim, _) = claim_turn("bench-turn-0");
+    let pin = context_pin();
+    let builder = pin.context_builder();
+    let (header, facts, _) = recovery_corpus(2);
+    let limits = ContextLimits::default();
+    let budget = rsi_agent_context::ContextBudget::default();
+    let open = || {
+        ModelContextState::open(builder.clone(), header.clone(), limits, budget.clone()).unwrap()
+    };
+    let mut fold = open();
+    fold.ingest(ContextPage::ClaimVisible {
+        facts: &facts[..6],
+        through_seq: 7,
+    })
+    .unwrap();
+    assert!(!fold.reusable_for(&header, builder.identity(), limits));
+    let fixture = Arc::new(CheckpointFixture {
+        facts: facts[..7].to_vec(),
+        fork_facts: vec![],
+        writes: Mutex::new(vec![]),
+        fault: 0,
+    });
+    let turns: Arc<dyn TurnExecution> = fixture.clone();
+    let request = CheckpointRequest::new(claim, limits, pin, budget.clone(), 1, 1);
+    let scheduler = CheckpointScheduler::new();
+    scheduler.schedule(request.clone(), Some(fold));
+    checkpoint::save_checkpoint(&scheduler, &turns, &request)
+        .await
+        .unwrap();
+    let mut canonical = open();
+    canonical
+        .ingest(ContextPage::Canonical(&facts[..7]))
+        .unwrap();
+    assert_eq!(
+        fixture.writes.lock().unwrap()[0].bytes.as_ref(),
+        canonical.checkpoint().unwrap().as_ref()
+    );
 }

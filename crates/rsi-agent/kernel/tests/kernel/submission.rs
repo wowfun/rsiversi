@@ -1258,10 +1258,9 @@ async fn checkpoint_maintenance_reads_the_exact_prefix_including_queued_turns() 
     store.take_fact_read_cursors();
     assert!(
         kernel
-            .read_checkpoint_facts(
+            .checkpoint_target(
                 &claim,
                 0,
-                8,
                 rsi_agent_turn_protocol::CheckpointMinimum {
                     facts: 1024,
                     bytes: 512 * 1024,
@@ -1273,26 +1272,86 @@ async fn checkpoint_maintenance_reads_the_exact_prefix_including_queued_turns() 
     );
     assert!(store.take_fact_read_cursors().is_empty());
 
-    let page = kernel
-        .read_checkpoint_facts(
+    let target = kernel
+        .checkpoint_target(
             &claim,
             0,
-            8,
             rsi_agent_turn_protocol::CheckpointMinimum::default(),
         )
         .await
         .unwrap()
         .expect("a terminal claim with no speculative suffix is checkpointable");
 
-    assert_eq!(page.durable_seq, terminal.last().unwrap().seq());
-    assert_eq!(page.facts.last().unwrap().seq(), page.durable_seq);
-    assert!(page.facts.iter().any(|fact| {
+    assert!(
+        store.take_fact_read_cursors().is_empty(),
+        "target selection decoded Facts"
+    );
+    assert_eq!(target.durable_seq(), terminal.last().unwrap().seq());
+    let foreign = TurnClaimIssuer::new();
+    let forged = foreign.checkpoint_target(&first.session_id, target.durable_seq());
+    assert!(matches!(
+        kernel.read_checkpoint_facts(&forged, 0).await,
+        Err(TurnError::StaleClaim)
+    ));
+    let facts = kernel
+        .read_checkpoint_facts(&target, 0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(facts.last().unwrap().seq(), target.durable_seq());
+    assert!(facts.iter().any(|fact| {
         matches!(
             fact.body(),
             SessionFactBody::TurnAccepted { turn_id, text, .. }
                 if turn_id == &queued.turn_id && text == "queued"
         )
     }));
+    submit_in(
+        &kernel,
+        resume(&kernel, first.session_id.clone()).await,
+        "newer",
+    )
+    .await;
+    assert!(
+        kernel
+            .read_checkpoint_facts(&target, 0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let pending = kernel
+        .checkpoint_target(
+            &claim,
+            0,
+            rsi_agent_turn_protocol::CheckpointMinimum::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let active = kernel
+        .claim("executor", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.turn_id(), &queued.turn_id);
+    assert!(
+        kernel
+            .read_checkpoint_facts(&pending, 0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        kernel
+            .checkpoint_target(
+                &claim,
+                0,
+                rsi_agent_turn_protocol::CheckpointMinimum::default()
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     kernel.shutdown(worker).await.unwrap();
 }
 
@@ -1363,10 +1422,9 @@ async fn checkpoint_maintenance_rejects_a_foreign_terminal_claim() {
     );
     assert!(matches!(
         kernel
-            .read_checkpoint_facts(
+            .checkpoint_target(
                 &foreign,
                 0,
-                MAXIMUM_FACTS_PER_READ,
                 rsi_agent_turn_protocol::CheckpointMinimum::default()
             )
             .await,
@@ -1465,10 +1523,9 @@ async fn tightened_store_read_budget_retains_small_checkpoint_maintenance_end_to
 
     assert!(
         kernel
-            .read_checkpoint_facts(
+            .checkpoint_target(
                 &claim,
                 0,
-                MAXIMUM_FACTS_PER_READ,
                 rsi_agent_turn_protocol::CheckpointMinimum::default()
             )
             .await

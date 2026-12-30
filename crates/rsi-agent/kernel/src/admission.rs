@@ -27,7 +27,7 @@ impl AgentKernel {
         &self,
         claim: &TurnClaim,
         proposed_outcome: &TurnOutcome,
-    ) -> TurnResult<Option<Arc<SessionFact>>> {
+    ) -> TurnResult<Option<rsi_agent_turn_protocol::TurnEnding>> {
         let activation_id = {
             let state = lock_state(&self.inner);
             state.validate_claim(claim)?.activation_id.clone()
@@ -145,12 +145,9 @@ impl AgentKernel {
                 "activation index disagrees with the live claim".into(),
             ));
         }
-        let facts =
-            ending::ending_facts(self, claim, original, expected_fact_seq, proposed_outcome)?
-                .into_iter()
-                .map(Arc::new)
-                .collect::<Vec<_>>();
-        let terminal = facts.last().expect("ending contains its terminal").clone();
+        let ending =
+            ending::ending_facts(self, claim, original, expected_fact_seq, proposed_outcome)?;
+        let terminal = ending.terminal();
         let SessionFactBody::TurnTerminal {
             outcome, result, ..
         } = terminal.body()
@@ -186,7 +183,7 @@ impl AgentKernel {
             expected_fact_seq,
             expected_control_seq,
             header: None,
-            facts: facts.clone(),
+            facts: ending.facts().to_vec(),
             controls: settled_controls,
         }];
         sessions.extend(
@@ -205,6 +202,7 @@ impl AgentKernel {
         let claim = claim.clone();
         self.owned_commit(async move {
             drain.admit();
+            let terminal = ending.terminal();
             let settlement = kernel
                 .commit_agent_with_flush_conflict_retry(AtomicAgentCommit {
                     sessions,
@@ -238,7 +236,7 @@ impl AgentKernel {
                                 expected_fact_seq,
                                 expected_control_seq,
                                 header: None,
-                                facts,
+                                facts: ending.facts().to_vec(),
                                 controls: waiting,
                             }],
                             required_active_activations: vec![AgentActivationGuard {
@@ -250,14 +248,14 @@ impl AgentKernel {
                         .await;
                     if let Err(error) = result {
                         kernel
-                            .reconcile_failed_ending(&claim, &terminal, &terminal_lease, error)
+                            .reconcile_failed_ending(&claim, terminal, &terminal_lease, error)
                             .await?;
                     }
                     false
                 }
                 Err(error) => {
                     kernel
-                        .reconcile_failed_ending(&claim, &terminal, &terminal_lease, error)
+                        .reconcile_failed_ending(&claim, terminal, &terminal_lease, error)
                         .await?;
                     true
                 }
@@ -275,7 +273,7 @@ impl AgentKernel {
             if settled {
                 kernel.inner.settlement_requested.notify_one();
             }
-            Ok(Some(terminal))
+            Ok(Some(ending))
         })
         .await
     }

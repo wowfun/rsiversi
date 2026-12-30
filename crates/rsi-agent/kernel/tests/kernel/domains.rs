@@ -1016,7 +1016,7 @@ async fn domain_work_has_no_elapsed_limit_and_ending_closes_the_open_step() {
         .commit_domains(&run.claim, run.mutation("late", 2, false, vec![]))
         .await
         .unwrap();
-    let terminal = run
+    let committed = run
         .kernel
         .finish_turn(&run.claim, &TurnOutcome::Completed)
         .await
@@ -1031,7 +1031,8 @@ async fn domain_work_has_no_elapsed_limit_and_ending_closes_the_open_step() {
         .await
         .unwrap();
     assert_eq!(ending.facts.len(), 2);
-    assert_eq!(ending.durable_seq, terminal.seq());
+    assert_eq!(ending.durable_seq, committed.terminal().seq());
+    assert!(committed.facts().iter().map(Arc::as_ref).eq(&ending.facts));
     assert!(matches!(
         ending.facts[0].body(),
         SessionFactBody::StepEnded { .. }
@@ -1081,12 +1082,12 @@ async fn failed_direct_ending_keeps_business_closed_and_allows_retry_without_par
             .await,
         Err(TurnError::StaleClaim)
     ));
-    let terminal = run
+    let committed = run
         .kernel
         .finish_turn(&run.claim, &TurnOutcome::Completed)
         .await
         .unwrap();
-    assert_eq!(terminal.seq(), 4);
+    assert_eq!(committed.terminal().seq(), 4);
     run.stop().await;
 }
 
@@ -1189,7 +1190,7 @@ async fn lost_terminal_acknowledgements_resolve_direct_and_mailbox_endings() {
         store
             .fail_terminal_after_apply
             .store(true, Ordering::Release);
-        let terminal = run
+        let committed = run
             .kernel
             .finish_turn(&run.claim, &TurnOutcome::Completed)
             .await
@@ -1200,7 +1201,7 @@ async fn lost_terminal_acknowledgements_resolve_direct_and_mailbox_endings() {
                 .await
                 .unwrap()
                 .terminal(),
-            Some(terminal.as_ref())
+            Some(committed.terminal())
         );
         assert_eq!(
             run.kernel
@@ -2128,14 +2129,14 @@ async fn ending_waits_for_the_admitted_structured_conclusion() {
         Err(TurnError::Invalid(message)) if message == "Turn is finishing"));
     store.release_agent_commit_before_apply();
     let receipt = settlement.await.unwrap().unwrap();
-    let terminal = ending.await.unwrap();
+    let committed = ending.await.unwrap();
     let seq = receipt.receipt.commit().fact_span().unwrap().first_seq();
     assert_eq!(receipt.facts[0].seq(), seq);
     assert!(
-        matches!(terminal.body(), SessionFactBody::TurnTerminal {
+        matches!(committed.terminal().body(), SessionFactBody::TurnTerminal {
         outcome: TurnOutcome::Completed, result: Some(reference), ..
     } if reference.fact_seq == seq),
-        "{terminal:?}"
+        "{committed:?}"
     );
     kernel.shutdown(workers).await.unwrap();
 }

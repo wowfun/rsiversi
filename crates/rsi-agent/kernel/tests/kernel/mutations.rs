@@ -380,6 +380,7 @@ async fn admitted_terminal_failure_keeps_mutations_closed_but_allows_settlement_
             .finish_turn(&claim, &TurnOutcome::Completed)
             .await
             .unwrap()
+            .terminal()
             .body(),
         SessionFactBody::TurnTerminal { .. }
     ));

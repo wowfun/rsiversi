@@ -121,6 +121,9 @@ impl ModelContextCursor for DefaultCursor {
     fn summary_installed(&self, effect: &rsi_agent_session_protocol::EffectId) -> bool {
         self.fold.summary_installed(effect)
     }
+    fn is_exact_prefix(&self) -> bool {
+        self.fold.checkpointable_prefix
+    }
     fn checkpoint(&self) -> Result<rsi_api_protocol::RetainedBytes> {
         self.fold.checkpoint_bytes()
     }

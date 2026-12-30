@@ -454,7 +454,9 @@ reopen ending admission or bypass per-request bounds. Its bounded domain
 capture does not open a Step or acquire execution authority.
 Result-unknown reconciliation queries that canonical request before releasing
 ownership or permitting a new mutation. `finish_turn` owns the bounded atomic
-ending transition. Domain mutations cannot append ending records, Kernel-owned
+ending transition and returns its shared Fact handles after the commit.
+The Step ending, when present, and terminal use the same staging rules as
+ordinary publication. Domain mutations cannot append ending records, Kernel-owned
 Tool supersession markers or executor-owned model attempt settlements.
 Only atomic message entry may supersede outstanding
 model calls. Generation history follows the retention rules in the
@@ -851,9 +853,11 @@ Kernel issuer seal, so maintenance can reject foreign claims after normal live
 claim ownership has retired. A maintenance-only unfiltered read can include later accepted
 turns in the Context-owned checkpoint; each later claim carries its own exact
 acceptance sequence so the executor restores only a checkpoint preceding that
-claim. Each maintenance page must match the terminal claim's indexed durable
-tail and any resident Session's stable position. A changed tail declines
-maintenance. Store CAS and Context's exact-prefix proof protect publication
+claim. The Kernel checks terminal status and suffix thresholds once when
+issuing a maintenance target. Each page must still match its issuer, indexed
+durable tail and any resident Session's stable position. A changed tail or a
+newly claimed turn defers replay to a later terminal. Queued input alone is
+eligible. Store CAS and Context's exact-prefix proof protect publication
 against concurrent writes. A cache failure leaves the Fact log intact.
 Checkpoint reads use non-waiting shared byte admission: either concurrent reads
 or a checkpoint larger than a tightened quota cause a cache miss and Fact replay.

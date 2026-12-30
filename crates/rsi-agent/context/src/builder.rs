@@ -247,6 +247,8 @@ pub trait ModelContextCursor: fmt::Debug + Send + 'static {
     fn summary_installed(&self, _effect: &rsi_agent_session_protocol::EffectId) -> bool {
         false
     }
+    /// Whether the projection includes the whole scanned prefix without claim-hidden gaps.
+    fn is_exact_prefix(&self) -> bool;
     /// Encodes a bounded payload only for an exact checkpointable Fact prefix.
     fn checkpoint(&self) -> Result<rsi_api_protocol::RetainedBytes>;
     /// Returns the current child Fact position.
@@ -310,6 +312,19 @@ impl ModelContextState {
     /// Immutable identity and interpretation owned by this cursor.
     pub const fn header(&self) -> &SessionHeader {
         &self.header
+    }
+
+    /// Tests the immutable inputs and completeness needed for cross-claim reuse.
+    pub fn reusable_for(
+        &self,
+        header: &SessionHeader,
+        builder: &ContextBuilderIdentity,
+        limits: ContextLimits,
+    ) -> bool {
+        &self.header == header
+            && self.limits == limits
+            && self.builder.identity() == builder
+            && self.cursor.is_exact_prefix()
     }
 
     /// Borrows the immutable Header's fingerprint when required for a checkpoint.

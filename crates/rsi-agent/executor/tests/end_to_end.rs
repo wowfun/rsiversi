@@ -268,7 +268,7 @@ impl TurnExecution for FailingClaimFixture {
         &self,
         _claim: &TurnClaim,
         _outcome: &TurnOutcome,
-    ) -> rsi_agent_turn_protocol::Result<Arc<SessionFact>> {
+    ) -> rsi_agent_turn_protocol::Result<rsi_agent_turn_protocol::TurnEnding> {
         unreachable!("the failing claim fixture never settles an activation")
     }
 

@@ -677,22 +677,22 @@ async fn checkpoint_after_a_later_acceptance_cannot_cross_the_claim_acceptance_f
         rsi_agent_context::ContextBudget::default(),
     )
     .unwrap();
-    loop {
-        let after_seq = fold.through_seq();
-        let page = execution
-            .read_checkpoint_facts(
-                &first_claim,
-                after_seq,
-                rsi_agent_session_protocol::MAXIMUM_FACTS_PER_READ,
-                rsi_agent_turn_protocol::CheckpointMinimum::default(),
-            )
+    let target = execution
+        .checkpoint_target(
+            &first_claim,
+            0,
+            rsi_agent_turn_protocol::CheckpointMinimum::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    while fold.through_seq() < target.durable_seq() {
+        let facts = execution
+            .read_checkpoint_facts(&target, fold.through_seq())
             .await
             .unwrap()
             .unwrap();
-        fold.ingest(ContextPage::Canonical(&page.facts)).unwrap();
-        if fold.through_seq() == page.durable_seq {
-            break;
-        }
+        fold.ingest(ContextPage::Canonical(&facts)).unwrap();
     }
     assert!(fold.through_seq() >= third.accepted_seq);
     assert!(
@@ -798,6 +798,14 @@ async fn context_checkpoint_reads_only_suffix_and_corruption_falls_back_equivale
     })
     .await
     .unwrap();
+    // Force both restores through the Store, even when the live cursor was exact.
+    assert!(executor_fiber.dispose().await.is_clean());
+    let executor_fiber = stack
+        .activate_executor_with_config(serde_json::json!({
+            "executor_id": "executor-checkpoint-suffix",
+            "checkpoint_min_facts": 1
+        }))
+        .await;
     stack.store.take_fact_read_cursors();
 
     let (_, second_outcome) = stack
@@ -830,6 +838,8 @@ async fn context_checkpoint_reads_only_suffix_and_corruption_falls_back_equivale
     })
     .await
     .unwrap();
+    assert!(executor_fiber.dispose().await.is_clean());
+    let executor_fiber = stack.activate_executor("executor-corrupt-checkpoint").await;
     stack
         .store
         .write_context_checkpoint(WriteContextCheckpoint {

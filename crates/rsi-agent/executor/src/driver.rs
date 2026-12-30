@@ -190,21 +190,11 @@ impl Driver {
         };
         let claim_stop = stop.child_token();
         let limits = self.context_limits();
-        let reused = self
-            .retained_context
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .and_then(|cached| {
-                cached.into_matching_fold(
-                    claim.session_id(),
-                    composition.context_builder().identity(),
-                    limits,
-                    claim.header(),
-                    claim.accepted_seq(),
-                    claim.live_seq(),
-                )
-            });
+        let reused = self.checkpoints.take_for_claim(
+            claim,
+            composition.context_builder().identity(),
+            limits,
+        );
         let mut fold = match reused {
             Some(fold) => fold,
             None => match ModelContextState::open(
@@ -244,16 +234,8 @@ impl Driver {
             tokio::pin!(driving);
             select_drive_or_stop(&claim_stop, driving.as_mut()).await
         };
-        self.settle_drive(
-            claim,
-            &composition,
-            job_scope.as_ref(),
-            drive,
-            fold,
-            limits,
-            stop,
-        )
-        .await;
+        self.settle_drive(claim, &composition, job_scope.as_ref(), drive, fold, stop)
+            .await;
     }
 
     pub(super) async fn claim_next(
@@ -280,7 +262,6 @@ impl Driver {
             .map_err(|error| error.to_string())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn settle_drive(
         &self,
         claim: &TurnClaim,
@@ -288,7 +269,6 @@ impl Driver {
         job_scope: Option<&JobScopeAuthority>,
         drive: std::result::Result<(), DriveFailure>,
         mut fold: ModelContextState,
-        limits: ContextLimits,
         stop: &CancellationToken,
     ) {
         let (outcome, settled_identity) = match drive {
@@ -303,25 +283,24 @@ impl Driver {
                 None,
             ),
         };
-        if let Ok(terminal) = self.finish(claim, job_scope, outcome).await {
-            let can_retain = if terminal.seq() == fold.through_seq() + 1 {
-                fold.ingest(ContextPage::Canonical(std::slice::from_ref(&terminal)))
-                    .is_ok()
+        if let Ok(ending) = self.finish(claim, job_scope, outcome).await {
+            let facts = ending.facts();
+            let can_retain = if facts[0].seq() == fold.through_seq() + 1 {
+                fold.ingest(ContextPage::Canonical(facts)).is_ok()
             } else {
-                fold.through_seq() > 0 && fold.through_seq() < terminal.seq()
+                fold.through_seq() > 0 && fold.through_seq() < facts[0].seq()
             };
-            if can_retain {
-                *self
-                    .retained_context
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RetainedContext {
-                    session_id: claim.session_id().clone(),
-                    builder: composition.context_builder().identity().clone(),
-                    limits,
-                    fold,
-                });
-            }
-            self.request_checkpoint(claim, composition);
+            self.checkpoints.schedule(
+                CheckpointRequest::new(
+                    claim.clone(),
+                    self.context_limits(),
+                    composition.clone(),
+                    self.context_budget.clone(),
+                    self.config.checkpoint_min_facts,
+                    self.config.checkpoint_min_bytes,
+                ),
+                can_retain.then_some(fold),
+            );
             self.retire_tracked_tools(claim, composition, settled_identity.as_ref(), stop);
         }
     }
@@ -2411,7 +2390,7 @@ impl Driver {
         claim: &TurnClaim,
         job_scope: Option<&JobScopeAuthority>,
         outcome: TurnOutcome,
-    ) -> std::result::Result<Arc<SessionFact>, DriveFailure> {
+    ) -> std::result::Result<rsi_agent_turn_protocol::TurnEnding, DriveFailure> {
         self.close_region(claim).await;
         let outcome = self.resolve_outcome(claim, job_scope, outcome).await;
         publish_terminal(self.turns.as_ref(), &self.config, claim, outcome).await
@@ -2490,17 +2469,6 @@ impl Driver {
                 failure_outcome("context.invalid", message),
             )
             .await;
-    }
-
-    pub(super) fn request_checkpoint(&self, claim: &TurnClaim, composition: &AgentCompositionPin) {
-        self.checkpoints.schedule(CheckpointRequest::new(
-            claim.clone(),
-            self.context_limits(),
-            composition.clone(),
-            self.context_budget.clone(),
-            self.config.checkpoint_min_facts,
-            self.config.checkpoint_min_bytes,
-        ));
     }
 
     pub(super) async fn publish(

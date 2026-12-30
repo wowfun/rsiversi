@@ -124,6 +124,18 @@ impl ClaimFactRead {
 }
 
 impl AgentKernel {
+    fn stable_checkpoint_tail(&self, session_id: &SessionId, target: u64) -> bool {
+        let state = lock_state(&self.inner);
+        state.sessions.get(session_id).is_none_or(|session| {
+            session.durable_seq == target
+                && session.pending.is_empty()
+                && session
+                    .turn_order
+                    .first()
+                    .is_none_or(|id| session.turns[id].claim.is_none())
+        })
+    }
+
     /// Return the captured tail even if later publications also became durable.
     pub(super) async fn flush_claim_tail(&self, claim: &TurnClaim) -> TurnResult<u64> {
         let wait = {
@@ -901,9 +913,9 @@ impl TurnExecution for AgentKernel {
         &self,
         claim: &TurnClaim,
         outcome: &TurnOutcome,
-    ) -> TurnResult<Arc<SessionFact>> {
-        if let Some(terminal) = self.finish_activation_claim(claim, outcome).await? {
-            return Ok(terminal);
+    ) -> TurnResult<rsi_agent_turn_protocol::TurnEnding> {
+        if let Some(ending) = self.finish_activation_claim(claim, outcome).await? {
+            return Ok(ending);
         }
         self.finish_direct_claim(claim, outcome).await
     }
@@ -919,30 +931,13 @@ impl TurnExecution for AgentKernel {
             .await
     }
 
-    async fn read_checkpoint_facts(
-        &self,
-        claim: &TurnClaim,
+    async fn checkpoint_target<'a>(
+        &'a self,
+        claim: &'a TurnClaim,
         after_seq: u64,
-        limit: usize,
         minimum: rsi_agent_turn_protocol::CheckpointMinimum,
-    ) -> TurnResult<Option<rsi_agent_turn_protocol::CheckpointFactPage>> {
+    ) -> TurnResult<Option<rsi_agent_turn_protocol::CheckpointTarget<'a>>> {
         self.validate_issued_claim(claim)?;
-        if limit == 0 || limit > MAXIMUM_FACTS_PER_READ {
-            return Err(TurnError::Invalid(
-                "checkpoint Fact read limit is out of bounds".into(),
-            ));
-        }
-        let resident_tail = {
-            let state = lock_state(&self.inner);
-            if let Some(session) = state.sessions.get(claim.session_id()) {
-                if session.live_seq().map_err(turn_kernel_error)? != session.durable_seq {
-                    return Ok(None);
-                }
-                Some(session.durable_seq)
-            } else {
-                None
-            }
-        };
         let Some(target) = self
             .inner
             .store
@@ -958,19 +953,37 @@ impl TurnExecution for AgentKernel {
         else {
             return Ok(None);
         };
-        if resident_tail.is_some_and(|tail| tail != target) {
+        if !self.stable_checkpoint_tail(claim.session_id(), target) {
             return Ok(None);
         }
-        let (page, _) = read_facts_bounded(&self.inner, claim.session_id(), after_seq, limit)
+        Ok(Some(
+            self.inner
+                .claim_issuer
+                .checkpoint_target(claim.session_id(), target),
+        ))
+    }
+
+    async fn read_checkpoint_facts(
+        &self,
+        target: &rsi_agent_turn_protocol::CheckpointTarget<'_>,
+        after_seq: u64,
+    ) -> TurnResult<Option<Vec<Arc<SessionFact>>>> {
+        let id = rsi_counters::observe!(
+            Verification,
+            self.inner.claim_issuer.checkpoint_session(target)
+        )?;
+        if after_seq >= target.durable_seq()
+            || !self.stable_checkpoint_tail(id, target.durable_seq())
+        {
+            return Ok(None);
+        }
+        let (page, _) = read_facts_bounded(&self.inner, id, after_seq, MAXIMUM_FACTS_PER_READ)
             .await
             .map_err(turn_store_error)?;
-        if page.durable_seq != target {
+        if page.durable_seq != target.durable_seq() {
             return Ok(None);
         }
-        Ok(Some(rsi_agent_turn_protocol::CheckpointFactPage {
-            facts: page.facts.into_iter().map(Arc::new).collect(),
-            durable_seq: target,
-        }))
+        Ok(Some(page.facts.into_iter().map(Arc::new).collect()))
     }
 
     async fn open_checkpoint_fork_history(
@@ -1267,18 +1280,29 @@ pub(super) fn stage_execution_facts(
             ));
         }
         let body = canonicalize_terminal(body, turn.cancel_requested);
-        next_seq = next_seq
-            .checked_add(1)
-            .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
-        stage_executor_body(kernel, claim, &mut turn, &body, next_seq)?;
-        let fact = SessionFact::new(next_seq, kernel.inner.clock.now_ms().max(1), body)
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        let fact = stage_next_fact(kernel, claim, &mut turn, next_seq, body)?;
+        next_seq = fact.seq();
         bytes = bytes
             .checked_add(fact.encoded_len())
             .ok_or_else(|| TurnError::Invalid("Fact bytes overflowed".into()))?;
         facts.push(fact);
     }
     Ok(StagedExecutionFacts { turn, facts, bytes })
+}
+
+pub(super) fn stage_next_fact(
+    kernel: &AgentKernel,
+    claim: &TurnClaim,
+    turn: &mut TurnControl,
+    after: u64,
+    body: SessionFactBody,
+) -> TurnResult<SessionFact> {
+    let seq = after
+        .checked_add(1)
+        .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
+    stage_executor_body(kernel, claim, turn, &body, seq)?;
+    SessionFact::new(seq, kernel.inner.clock.now_ms().max(1), body)
+        .map_err(|error| TurnError::Invalid(error.to_string()))
 }
 
 pub(super) fn stage_executor_body(

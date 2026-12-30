@@ -226,7 +226,7 @@ async fn structured_result(tool_name: &str) {
         }
         publish(ordinary).await;
         assert!(
-            matches!(kernel.finish_turn(&claim, &TurnOutcome::Completed).await.unwrap().body(),
+            matches!(kernel.finish_turn(&claim, &TurnOutcome::Completed).await.unwrap().terminal().body(),
             SessionFactBody::TurnTerminal { outcome: TurnOutcome::Failed { code, .. }, result: None, .. } if code == "structured_output.missing")
         );
         kernel
@@ -265,12 +265,12 @@ async fn structured_result(tool_name: &str) {
             .await
             .is_err()
     );
-    let terminal = kernel
+    let ending = kernel
         .finish_turn(&claim, &TurnOutcome::Completed)
         .await
         .unwrap();
     assert!(
-        matches!(terminal.body(), SessionFactBody::TurnTerminal { result: Some(reference), .. } if reference.locator() == locator)
+        matches!(ending.terminal().body(), SessionFactBody::TurnTerminal { result: Some(reference), .. } if reference.locator() == locator)
     );
     assert_eq!(
         tokio::time::timeout(
@@ -343,6 +343,7 @@ async fn structured_result(tool_name: &str) {
             .finish_turn(&followup, &TurnOutcome::Completed)
             .await
             .unwrap()
+            .terminal()
             .body(),
         SessionFactBody::TurnTerminal {
             outcome: TurnOutcome::Completed,
