@@ -2336,7 +2336,7 @@ fn validate_cas_references(
 ) -> Result<()> {
     let projections = facts
         .iter()
-        .map(|fact| rsi_agent_store_protocol::fact_references(fact))
+        .map(|fact| rsi_agent_store_protocol::fact_references(fact).map(std::borrow::Cow::Owned))
         .chain(
             controls
                 .iter()

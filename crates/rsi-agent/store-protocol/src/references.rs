@@ -5,6 +5,7 @@ use rsi_agent_session_protocol::{
     AgentMessageSource, InputMessageSource, ReferenceCollector, SessionFact, SessionFactBody,
     SessionHeader,
 };
+use std::borrow::Cow;
 
 /// Projects the immutable Header's typed lineage and execution ownership.
 pub fn header_references(header: &SessionHeader) -> Result<ReferenceCollector> {
@@ -81,14 +82,21 @@ fn source(
     Ok(())
 }
 /// Projects native edges and canonical Domain references without plugin code.
-pub fn control_references(record: &AgentControlRecord) -> Result<ReferenceCollector> {
-    let mut output = native_control_references(record)?;
-    if let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() {
-        for update in commit.updates() {
-            output
-                .extend(update.snapshot().references())
-                .map_err(StoreError::Invalid)?;
-        }
+pub fn control_references(record: &AgentControlRecord) -> Result<Cow<'_, ReferenceCollector>> {
+    let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
+        return native_control_references(record).map(Cow::Owned);
+    };
+    let mut sets = commit
+        .updates()
+        .iter()
+        .map(|update| update.snapshot().references())
+        .filter(|set| set.iter().len() != 0);
+    let Some(first) = sets.next() else {
+        return Ok(Cow::Owned(ReferenceCollector::default()));
+    };
+    let mut output = Cow::Borrowed(first);
+    for set in sets {
+        output.to_mut().extend(set).map_err(StoreError::Invalid)?;
     }
     Ok(output)
 }
@@ -233,6 +241,28 @@ mod tests {
         DomainStateUpdate, DomainStateValue, SessionId,
     };
 
+    fn domain_control(sets: impl IntoIterator<Item = ReferenceCollector>) -> AgentControlRecord {
+        let updates = sets
+            .into_iter()
+            .enumerate()
+            .map(|(n, references)| {
+                let snapshot = DomainSnapshot::new(
+                    DomainIdentity::new(format!("unloaded-plugin-{n}"), 987).unwrap(),
+                    DomainStateValue::new(serde_json::json!({"opaque":"not interpreted"})).unwrap(),
+                )
+                .with_references(references);
+                DomainStateUpdate::new(DomainRevision::new(0), snapshot).unwrap()
+            })
+            .collect();
+        let commit = DomainStateCommit::new(None, DomainMutationSource::Baseline, updates).unwrap();
+        AgentControlRecord::new(
+            1,
+            1,
+            AgentControlRecordBody::DomainStateCommitted { commit },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn unknown_domain_history_retains_explicit_roots_without_executable_code() {
         let mut references = ReferenceCollector::default();
@@ -240,24 +270,33 @@ mod tests {
             .session(&SessionId::new("retained-child").unwrap())
             .unwrap();
         references.cas(&"b".repeat(64), 27).unwrap();
-        let snapshot = DomainSnapshot::new(
-            DomainIdentity::new("unloaded-plugin", 987).unwrap(),
-            DomainStateValue::new(serde_json::json!({"opaque":"not interpreted"})).unwrap(),
-        )
-        .with_references(references.clone());
-        let commit = DomainStateCommit::new(
-            None,
-            DomainMutationSource::Baseline,
-            vec![DomainStateUpdate::new(DomainRevision::new(0), snapshot).unwrap()],
-        )
-        .unwrap();
-        let record = AgentControlRecord::new(
-            1,
-            1,
-            AgentControlRecordBody::DomainStateCommitted { commit },
-        )
-        .unwrap();
-        let restored = serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
-        assert_eq!(control_references(&restored).unwrap(), references);
+        let record = domain_control([
+            ReferenceCollector::default(),
+            references.clone(),
+            ReferenceCollector::default(),
+        ]);
+        let restored: AgentControlRecord =
+            serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+        let projected = control_references(&restored).unwrap();
+        assert!(projected.iter().eq(references.iter()));
+        let AgentControlRecordBody::DomainStateCommitted { commit } = restored.body() else {
+            unreachable!()
+        };
+        let saved = commit.updates()[1].snapshot().references();
+        assert!(std::ptr::eq(
+            projected.iter().next().unwrap(),
+            saved.iter().next().unwrap()
+        ));
+    }
+
+    #[test]
+    fn domain_control_merges_distinct_edges_in_canonical_order() {
+        let mut first = ReferenceCollector::default();
+        first.cas(&"a".repeat(64), 1).unwrap();
+        let mut combined = first.clone();
+        combined.session(&SessionId::new("other").unwrap()).unwrap();
+        let record = domain_control([first, combined.clone()]);
+        let projected = control_references(&record).unwrap();
+        assert!(projected.iter().eq(combined.iter()));
     }
 }

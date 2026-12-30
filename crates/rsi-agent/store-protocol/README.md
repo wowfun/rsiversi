@@ -172,7 +172,10 @@ identical identity, source, content and delivery intent. Extra unbound command
 messages, missing messages and reordered or substituted payloads are rejected.
 
 Reference maintenance reads bounded typed references persisted in each canonical
-Domain snapshot, including ExtensionJournal. The writing Domain owner validates
+Domain snapshot, including ExtensionJournal. A control with one contributing
+snapshot borrows its admitted set. When multiple snapshots contribute,
+projection merges their edges in canonical order, retaining each edge once.
+The writing Domain owner validates
 these references with its state before admission. Store does not invoke plugin
 code or reinterpret arbitrary strings as references. Historical business rules
 cannot be rechecked without their plugin; canonical reference/index consistency

@@ -188,7 +188,7 @@ async fn settlement_requires_the_child_completion_sink_during_append_and_replay(
     controls[1].json = serde_json::to_string(&missing).unwrap();
     controls[1].encoded_bytes = u32::try_from(controls[1].json.len()).unwrap();
     rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
-    let source = catalog_records::ref_source_key(id.as_str(), "control", 2).unwrap();
+    let source = format!("{}\x01c0000000000000002", id.as_str());
     assert_eq!(
         db.execute(
             "DELETE FROM reference_edges WHERE source_key = ?1",

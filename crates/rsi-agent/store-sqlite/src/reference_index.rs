@@ -1,7 +1,7 @@
 use super::catalog_records::{
     MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES, MAXIMUM_RECORD_PAYLOAD_BYTES, PO_END, PO_PREFIX,
-    PurgeOperationRecord, ST_END, ST_PREFIX, SessionTombstoneRecord, parse_ref_target,
-    ref_source_key, ref_target_cas, ref_target_session, strip_record_prefix,
+    PurgeOperationRecord, ReferenceSource, ST_END, ST_PREFIX, SessionTombstoneRecord,
+    parse_ref_target, ref_target_cas, ref_target_session, strip_record_prefix,
 };
 use super::session_log;
 use super::{
@@ -26,23 +26,32 @@ pub(super) fn available(connection: &Connection, id: &SessionId) -> Result<()> {
 
 fn outgoing<'a>(
     owner: &'a SessionId,
+    position: ReferenceSource,
     references: &'a ReferenceCollector,
-) -> impl Iterator<Item = &'a DurableReference> {
-    references.iter().filter(
+) -> Option<(String, impl Iterator<Item = &'a DurableReference>)> {
+    let mut edges = references.iter().filter(
         move |reference| !matches!(reference, DurableReference::Session(target) if target == owner),
-    )
+    ).peekable();
+    edges.peek()?;
+    Some((position.key(owner.as_str()), edges))
 }
 
 fn write(
     connection: &Connection,
     id: &SessionId,
-    stream: &str,
-    seq: u64,
-    refs: Result<ReferenceCollector>,
+    position: ReferenceSource,
+    refs: &ReferenceCollector,
 ) -> Result<()> {
-    let refs = refs?;
-    let source = ref_source_key(id.as_str(), stream, seq)?;
-    for edge in outgoing(id, &refs) {
+    let Some((source, edges)) = outgoing(id, position, refs) else {
+        return Ok(());
+    };
+    let mut insert = connection
+        .prepare_cached(
+            "INSERT INTO reference_edges(source_key,target_key,target_bytes)
+                         VALUES(?1,?2,?3)",
+        )
+        .map_err(sql_error)?;
+    for edge in edges {
         let (target_key, bytes) = match edge {
             DurableReference::Session(target) => {
                 available(connection, target)?;
@@ -53,12 +62,12 @@ fn write(
                 (ref_target_cas(sha256), *byte_len)
             }
         };
-        connection
-            .execute(
-                "INSERT INTO reference_edges(source_key,target_key,target_bytes)
-                 VALUES(?1,?2,?3)",
-                params![&source, &target_key, sqlite_u64("reference bytes", bytes)?],
-            )
+        insert
+            .execute(params![
+                &source,
+                &target_key,
+                sqlite_u64("reference bytes", bytes)?
+            ])
             .map_err(sql_error)?;
     }
     Ok(())
@@ -80,9 +89,8 @@ impl<'a> Writer<'a> {
         write(
             self.connection,
             self.id,
-            "header",
-            0,
-            header_references(header),
+            ReferenceSource::Header,
+            &header_references(header)?,
         )?;
         Ok(encoded)
     }
@@ -90,18 +98,16 @@ impl<'a> Writer<'a> {
         write(
             self.connection,
             self.id,
-            "fact",
-            fact.seq(),
-            fact_references(fact),
+            ReferenceSource::Fact(fact.seq()),
+            &fact_references(fact)?,
         )
     }
     pub(super) fn control(&self, control: &AgentControlRecord) -> Result<()> {
         write(
             self.connection,
             self.id,
-            "control",
-            control.seq(),
-            control_references(control),
+            ReferenceSource::Control(control.seq()),
+            control_references(control)?.as_ref(),
         )
     }
 }
@@ -109,15 +115,12 @@ impl<'a> Writer<'a> {
 fn verify(
     connection: &Connection,
     id: &SessionId,
-    stream: &str,
-    seq: u64,
+    position: ReferenceSource,
     refs: &ReferenceCollector,
 ) -> Result<u64> {
-    let mut expected = outgoing(id, refs).peekable();
-    if expected.peek().is_none() {
+    let Some((source, expected)) = outgoing(id, position, refs) else {
         return Ok(0);
-    }
-    let source = ref_source_key(id.as_str(), stream, seq)?;
+    };
     let mut statement = connection
         .prepare_cached(
             "SELECT target_key,target_bytes FROM reference_edges
@@ -160,8 +163,7 @@ impl validation::CanonicalObserver for Observer<'_> {
         self.edges += verify(
             self.connection,
             header.session_id(),
-            "header",
-            0,
+            ReferenceSource::Header,
             &header_references(header)?,
         )?;
         Ok(())
@@ -170,8 +172,7 @@ impl validation::CanonicalObserver for Observer<'_> {
         self.edges += verify(
             self.connection,
             id,
-            "fact",
-            fact.seq(),
+            ReferenceSource::Fact(fact.seq()),
             &fact_references(fact)?,
         )?;
         Ok(())
@@ -180,9 +181,8 @@ impl validation::CanonicalObserver for Observer<'_> {
         self.edges += verify(
             self.connection,
             id,
-            "control",
-            control.seq(),
-            &control_references(control)?,
+            ReferenceSource::Control(control.seq()),
+            control_references(control)?.as_ref(),
         )?;
         Ok(())
     }
@@ -345,7 +345,12 @@ pub(super) fn verify_stored_header(
     rsi_counters::observe!(Serialization);
     let value: SessionHeader =
         serde_json::from_str(encoded).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    verify(connection, id, "header", 0, &header_references(&value)?)
+    verify(
+        connection,
+        id,
+        ReferenceSource::Header,
+        &header_references(&value)?,
+    )
 }
 
 pub(super) fn verify_fact(
@@ -353,7 +358,12 @@ pub(super) fn verify_fact(
     id: &SessionId,
     fact: &SessionFact,
 ) -> Result<u64> {
-    verify(connection, id, "fact", fact.seq(), &fact_references(fact)?)
+    verify(
+        connection,
+        id,
+        ReferenceSource::Fact(fact.seq()),
+        &fact_references(fact)?,
+    )
 }
 
 pub(super) fn verify_control(
@@ -364,9 +374,8 @@ pub(super) fn verify_control(
     verify(
         connection,
         id,
-        "control",
-        control.seq(),
-        &control_references(control)?,
+        ReferenceSource::Control(control.seq()),
+        control_references(control)?.as_ref(),
     )
 }
 
@@ -380,9 +389,8 @@ impl validation::CanonicalObserver for Rebuilder<'_> {
         write(
             self.connection,
             header.session_id(),
-            "header",
-            0,
-            header_references(header),
+            ReferenceSource::Header,
+            &header_references(header)?,
         )?;
         self.records += 1;
         Ok(())
@@ -391,9 +399,8 @@ impl validation::CanonicalObserver for Rebuilder<'_> {
         write(
             self.connection,
             id,
-            "fact",
-            fact.seq(),
-            fact_references(fact),
+            ReferenceSource::Fact(fact.seq()),
+            &fact_references(fact)?,
         )?;
         self.records += 1;
         Ok(())
@@ -402,9 +409,8 @@ impl validation::CanonicalObserver for Rebuilder<'_> {
         write(
             self.connection,
             id,
-            "control",
-            control.seq(),
-            control_references(control),
+            ReferenceSource::Control(control.seq()),
+            control_references(control)?.as_ref(),
         )?;
         self.records += 1;
         Ok(())

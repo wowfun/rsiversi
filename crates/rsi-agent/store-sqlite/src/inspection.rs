@@ -524,7 +524,7 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> validation::CanonicalObser
             session,
             CasInspectionStream::Control,
             record.seq(),
-            &rsi_agent_store_protocol::control_references(record)?,
+            rsi_agent_store_protocol::control_references(record)?.as_ref(),
         )
     }
     fn fact(&mut self, session: &SessionId, fact: &SessionFact) -> Result<()> {
@@ -537,9 +537,9 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> validation::CanonicalObser
     }
 }
 fn valid_length(value: i64) -> Option<u64> {
-    u64::try_from(value).ok().filter(|value| {
-        *value > 0 && *value <= MAXIMUM_STORE_CAS_BYTES as u64
-    })
+    u64::try_from(value)
+        .ok()
+        .filter(|value| *value > 0 && *value <= MAXIMUM_STORE_CAS_BYTES as u64)
 }
 fn add(count: &mut u64, value: u64) -> Result<()> {
     *count = count

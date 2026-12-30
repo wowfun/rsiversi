@@ -3,7 +3,7 @@
 use super::catalog_records::{
     self, AA_PREFIX, AN_PREFIX, CD_END, CD_PREFIX, DH_PREFIX, MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES,
     MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX, PM_PREFIX, PO_END, PO_PREFIX, PurgeOperationRecord,
-    SessionTombstoneRecord, fr_key, parse_ref_source_session, pending_ids, po_key, ref_source_key,
+    ReferenceSource, SessionTombstoneRecord, fr_key, parse_ref_source_session, pending_ids, po_key,
     ref_source_session_bounds, ref_target_session, st_key,
 };
 use super::session_index_pages::visit_fact_positions_forward;
@@ -688,10 +688,9 @@ const ACTIVE_SECONDARY_PREFIXES: &[(&str, bool)] = &[
 fn edge_payload_bytes(
     transaction: &Transaction<'_>,
     session: &str,
-    stream: &str,
-    seq: u64,
+    position: ReferenceSource,
 ) -> Result<i64> {
-    let source = ref_source_key(session, stream, seq)?;
+    let source = position.key(session);
     transaction
         .prepare_cached(
             "SELECT COALESCE(SUM(octet_length(source_key)+octet_length(target_key)),0)
@@ -927,8 +926,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                         .saturating_add(edge_payload_bytes(
                             transaction,
                             id_str,
-                            "fact",
-                            position.seq,
+                            ReferenceSource::Fact(position.seq),
                         )?);
                     if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
                         return Err(StoreError::Corrupt(
@@ -960,7 +958,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 for fact in facts {
                     let seq = fact.seq();
                     let expected = reference_index::verify_fact(transaction, &id, &fact)?;
-                    let source = ref_source_key(id_str, "fact", seq)?;
+                    let source = ReferenceSource::Fact(seq).key(id_str);
                     let deleted_edges = transaction
                         .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
                         .map_err(sql_error)?
@@ -981,7 +979,11 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             let position = reader.locate(state.view(), seq, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
             let item_bytes = i64::try_from(position.meta.encoded_bytes())
                 .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                .saturating_add(edge_payload_bytes(transaction, id_str, "control", seq)?);
+                .saturating_add(edge_payload_bytes(
+                    transaction,
+                    id_str,
+                    ReferenceSource::Control(seq),
+                )?);
             if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
                 return Err(StoreError::Corrupt(
                     "purge control exceeds stored payload bound".into(),
@@ -993,7 +995,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             }
             let control = reader.read_at(state.view(), &position)?;
             let expected = reference_index::verify_control(transaction, &id, &control)?;
-            let source = ref_source_key(id_str, "control", seq)?;
+            let source = ReferenceSource::Control(seq).key(id_str);
             let deleted_edges = transaction
                 .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
                 .map_err(sql_error)?
@@ -1044,7 +1046,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             if !pages_left {
                 let header = session_log::read_header_json(transaction, &id)?;
                 let header_bytes = i64::try_from(header.len()).unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-                    + edge_payload_bytes(transaction, id_str, "header", 0)?;
+                    + edge_payload_bytes(transaction, id_str, ReferenceSource::Header)?;
                 if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
                     return Err(StoreError::Corrupt(
                         "purge header exceeds stored payload bound".into(),
@@ -1055,7 +1057,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 } else {
                     let expected =
                         reference_index::verify_stored_header(transaction, &id, &header)?;
-                    let header_source = ref_source_key(id_str, "header", 0)?;
+                    let header_source = ReferenceSource::Header.key(id_str);
                     let (src_lower, src_upper) = ref_source_session_bounds(id_str);
                     let extra: bool = transaction
                         .query_row(

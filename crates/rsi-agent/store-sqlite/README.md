@@ -713,8 +713,9 @@ Session maintenance persists operation receipts and retirement tombstones outsid
 Session-owned rows. An outgoing reference stores its source position, target
 identity and, for CAS objects, its byte length. The index retains other
 Sessions and CAS objects. References to the source Session remain in its
-canonical record and add no index rows. Purging that Session removes the
-source and target together.
+canonical record and add no index rows. Only records with an outgoing edge
+need a source key and insert statement. All edges from one record share both.
+Purging that Session removes the source and target together.
 Maintenance retains a bounded, checksummed execution-location projection for purge
 recovery instead of complete Header copies. It is collected during the same
 admission read as the immutable selection. Protected Headers are never admitted.

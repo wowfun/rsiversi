@@ -396,18 +396,21 @@ pub(super) fn cd_key(operation_id: &str) -> String {
     format!("{CD_PREFIX}{operation_id}")
 }
 
-pub(super) fn ref_source_key(session_id: &str, stream: &str, seq: u64) -> Result<String> {
-    let code = match stream {
-        "header" => 'h',
-        "fact" => 'f',
-        "control" => 'c',
-        _ => {
-            return Err(StoreError::Invalid(format!(
-                "invalid reference stream `{stream}`"
-            )));
-        }
-    };
-    Ok(format!("{session_id}\x01{code}{seq:016x}"))
+pub(super) enum ReferenceSource {
+    Header,
+    Fact(u64),
+    Control(u64),
+}
+
+impl ReferenceSource {
+    pub(super) fn key(self, session: &str) -> String {
+        let (code, seq) = match self {
+            Self::Header => ('h', 0),
+            Self::Fact(seq) => ('f', seq),
+            Self::Control(seq) => ('c', seq),
+        };
+        format!("{session}\x01{code}{seq:016x}")
+    }
 }
 
 pub(super) fn ref_source_session_bounds(session_id: &str) -> (String, String) {
