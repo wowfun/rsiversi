@@ -1081,7 +1081,11 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
         .sessions
         .insert(id.clone(), session);
     for _ in 0..=MAXIMUM_CONSECUTIVE_FLUSH_FAILURES {
-        kernel.complete_flush(&id, Err(StoreError::ReadCapacity));
+        assert!(
+            kernel
+                .complete_flush(&id, Err(StoreError::ReadCapacity))
+                .is_none()
+        );
     }
     assert!(
         lock_state(&kernel.inner).sessions[&id]
@@ -1116,9 +1120,17 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
         session.retry_failures = MAXIMUM_CONSECUTIVE_FLUSH_FAILURES - 1;
         (fact, session.pending_bytes)
     };
-    kernel.complete_flush(&id, Err(StoreError::ValidationBusy));
+    assert!(
+        kernel
+            .complete_flush(&id, Err(StoreError::ValidationBusy))
+            .is_none()
+    );
     tokio::time::advance(Duration::from_secs(1)).await;
-    kernel.complete_flush(&id, Err(StoreError::ReadCapacity));
+    assert!(
+        kernel
+            .complete_flush(&id, Err(StoreError::ReadCapacity))
+            .is_none()
+    );
     assert!(
         lock_state(&kernel.inner).sessions[&id]
             .permanent_flush_error
@@ -1130,7 +1142,11 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
             .unwrap(),
     )
     .await;
-    kernel.complete_flush(&id, Err(StoreError::ReadCapacity));
+    assert!(
+        kernel
+            .complete_flush(&id, Err(StoreError::ReadCapacity))
+            .is_none()
+    );
     {
         let mut state = lock_state(&kernel.inner);
         let session = state.sessions.remove(&id).unwrap();
@@ -1327,19 +1343,20 @@ async fn write_behind_stops_at_the_first_terminal_and_before_the_next_overflow()
     assert!(is_terminal_fact(&first.batch.facts[1]));
     assert!(first.batch.header.is_some());
     assert_eq!(first.baseline.len(), 1);
-    apply_committed_flush(
-        &mut session,
-        AppendCommit { durable_seq: 2 },
-        &kernel.inner.process_pending_bytes,
-    );
-    session.flush_inflight = false;
     for seq in 4..=MAXIMUM_STORE_BATCH_FACTS as u64 + 3 {
         let fact = accepted_fact(seq, &TurnId::new(format!("turn-{seq}")).unwrap());
         push_pending(&kernel.inner, &mut session, fact).unwrap();
     }
+    assert!(AgentKernel::prepare_flush_batch(&id, &mut session).is_none());
+    lock_state(&kernel.inner)
+        .sessions
+        .insert(id.clone(), session);
     #[cfg(feature = "parity-counters")]
     let start = rsi_counters::snapshot(false);
-    let full = AgentKernel::prepare_flush_batch(&id, &mut session).unwrap();
+    let full = kernel
+        .complete_flush(&id, Ok(AppendCommit { durable_seq: 2 }))
+        .unwrap();
+    assert_eq!(full.batch.expected_seq, 2);
     assert!(full.batch.header.is_none() && full.baseline.is_empty());
     assert_eq!(full.batch.facts.len(), MAXIMUM_STORE_BATCH_FACTS);
     #[cfg(feature = "parity-counters")]
@@ -1351,6 +1368,18 @@ async fn write_behind_stops_at_the_first_terminal_and_before_the_next_overflow()
                 > MAXIMUM_STORE_BATCH_FACTS as u64
         );
     }
+    let durable_seq = full.batch.facts.last().unwrap().seq();
+    let tail = kernel
+        .complete_flush(&id, Ok(AppendCommit { durable_seq }))
+        .unwrap();
+    assert_eq!(tail.batch.expected_seq, durable_seq);
+    assert_eq!(tail.batch.facts.len(), 1);
+    let durable_seq = tail.batch.facts[0].seq();
+    assert!(
+        kernel
+            .complete_flush(&id, Ok(AppendCommit { durable_seq }))
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -1381,6 +1410,7 @@ async fn fact_only_flush_publishes_the_resident_receipt_before_history_wakes() {
     let (kernel, header, pin) = session_fixture("history").await;
     let id = header.session_id().clone();
     let workers = kernel.start_workers();
+    let _executor = TurnExecution::register(&kernel, "history-executor".into()).unwrap();
     let turn = TurnId::new("running").unwrap();
     kernel
         .submit(SubmitTurn {
@@ -1393,6 +1423,13 @@ async fn fact_only_flush_publishes_the_resident_receipt_before_history_wakes() {
         })
         .await
         .unwrap();
+    let claim = kernel
+        .claim("history-executor", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let cancellation = kernel.cancellation(&claim).unwrap();
+    let idle = kernel.inner.claim_changed.notified();
     let status = lock_state(&kernel.inner).sessions[&id]
         .flush_status
         .subscribe();
@@ -1411,6 +1448,9 @@ async fn fact_only_flush_publishes_the_resident_receipt_before_history_wakes() {
     changed.await;
     assert_eq!(activity.seen.load(Ordering::Relaxed), revision + 1);
     assert_eq!(reader.seen.load(Ordering::Relaxed), 2);
+    assert!(cancellation.is_cancelled());
+    assert!(idle.now_or_never().is_none(), "woke an idle claim waiter");
+    assert!(lock_state(&kernel.inner).claim_queue.is_empty());
     kernel.shutdown(workers).await.unwrap();
 }
 

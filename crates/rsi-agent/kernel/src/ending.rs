@@ -106,7 +106,6 @@ impl AgentKernel {
         let kernel = self.clone();
         let claim = claim.clone();
         self.owned_commit(async move {
-            let _admission = admission;
             drain.admit();
             let result = kernel
                 .inner
@@ -133,6 +132,8 @@ impl AgentKernel {
                 .inner
                 .session_changes
                 .runtime_changed(claim.session_id());
+            drop(admission);
+            kernel.request_ready_scan();
             Ok(terminal)
         })
         .await

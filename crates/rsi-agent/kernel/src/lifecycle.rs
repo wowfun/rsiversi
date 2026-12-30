@@ -389,10 +389,8 @@ impl AgentKernel {
             tokio::select! {
                 // Fair selection also lets new dirty Sessions and shutdown progress
                 // while a hot Session repeatedly completes immediately.
-                Some(id) = running.next(), if !running.is_empty() => {
-                    let batch = lock_state(&self.inner).sessions.get_mut(&id)
-                        .and_then(|session| Self::prepare_flush_batch(&id, session));
-                    if let Some(batch) = batch { running.push(self.flush_prepared(batch)); }
+                Some(next) = running.next(), if !running.is_empty() => {
+                    if let Some(batch) = next { running.push(self.flush_prepared(batch)); }
                 },
                 () = self.inner.stop_worker.cancelled(), if !stopping => { stopping = true; scan = true; },
                 () = self.wait_write_behind_tick(&mut next_tick) => {
@@ -404,7 +402,7 @@ impl AgentKernel {
         }
     }
 
-    async fn flush_prepared(&self, prepared: PreparedFlushBatch) -> SessionId {
+    async fn flush_prepared(&self, prepared: PreparedFlushBatch) -> Option<PreparedFlushBatch> {
         let PreparedFlushBatch { batch, baseline } = prepared;
         let session_id = batch.session_id.clone();
         // Preparation stops at the first terminal Fact.
@@ -416,14 +414,13 @@ impl AgentKernel {
         {
             // The atomic writer publishes both stream positions and tree membership.
             let result = self.flush_control_batch(batch, baseline).await;
-            self.complete_flush(&session_id, result);
+            self.complete_flush(&session_id, result)
         } else {
             match self.inner.store.append(batch).await {
                 Ok(receipt) => self.publish_fact_receipt(&session_id, receipt),
                 Err(error) => self.complete_flush(&session_id, Err(error)),
             }
         }
-        session_id
     }
 
     async fn flush_control_batch(
@@ -567,25 +564,22 @@ impl AgentKernel {
         &self,
         session_id: &SessionId,
         result: std::result::Result<rsi_agent_store_protocol::AppendCommit, StoreError>,
-    ) {
-        let mut enqueue_after_commit = false;
-        let mut claim_available = false;
+    ) -> Option<PreparedFlushBatch> {
+        let mut next_batch = None;
         let mut pruned_turns = Vec::new();
         let mut evict_session = false;
         let mut released_process_capacity = false;
         let mut latched_permanent_failure = false;
         {
             let mut state = lock_state(&self.inner);
-            let Some(session) = state.sessions.get_mut(session_id) else {
-                return;
-            };
+            let session = state.sessions.get_mut(session_id)?;
             session.flush_inflight = false;
             match result {
                 Ok(commit) => {
                     pruned_turns =
                         apply_committed_flush(session, commit, &self.inner.process_pending_bytes);
+                    next_batch = Self::prepare_flush_batch(session_id, session);
                     released_process_capacity = true;
-                    enqueue_after_commit = true;
                     evict_session = session.admission_reservations == 0
                         && session.turns.is_empty()
                         && session.pending.is_empty();
@@ -625,18 +619,13 @@ impl AgentKernel {
                     });
                 }
             }
-            if enqueue_after_commit {
-                let next = session.oldest_claimable().cloned();
-                let _ = session;
-                if let Some(turn_id) = next {
-                    enqueue(&mut state, session_id.clone(), turn_id);
-                    claim_available = true;
-                }
-            }
-            for turn_id in &pruned_turns {
-                state.queued.remove(&(session_id.clone(), turn_id.clone()));
-            }
             if !pruned_turns.is_empty() {
+                if let Some(turn_id) = session.oldest_claimable().cloned() {
+                    enqueue(&mut state, session_id.clone(), turn_id);
+                }
+                for turn_id in &pruned_turns {
+                    state.queued.remove(&(session_id.clone(), turn_id.clone()));
+                }
                 state.claim_queue.retain(|(queued_session, queued_turn)| {
                     queued_session != session_id || !pruned_turns.contains(queued_turn)
                 });
@@ -647,13 +636,12 @@ impl AgentKernel {
         }
         if !pruned_turns.is_empty() {
             self.inner.settlement_requested.notify_one();
-        }
-        if claim_available {
-            self.inner.claim_changed.notify_waiters();
+            self.request_ready_scan();
         }
         if released_process_capacity || latched_permanent_failure {
             self.inner.process_pending_changed.notify_waiters();
         }
+        next_batch
     }
 
     pub(super) async fn flush_every_session(&self) -> Result<()> {

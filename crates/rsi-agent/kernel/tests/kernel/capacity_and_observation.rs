@@ -454,7 +454,7 @@ async fn shutdown_settles_joined_cold_hydration_without_installing_a_resident_pi
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn next_turn_is_not_claimable_until_the_previous_terminal_is_durable() {
     let store = Arc::new(MemoryStore::new());
     let kernel = kernel(store).await;
@@ -501,10 +501,63 @@ async fn next_turn_is_not_claimable_until_the_previous_terminal_is_durable() {
         .flush(&first_claim, terminal.last().unwrap().seq())
         .await
         .unwrap();
-    assert_eq!(
-        waiting.await.unwrap().unwrap().unwrap().turn_id(),
-        &second.turn_id
+    let next = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .expect("terminal receipt did not wake the waiting executor")
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.turn_id(), &second.turn_id);
+    kernel.shutdown(worker).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_receipt_wakes_a_pending_mailbox_without_a_resident_successor() {
+    let kernel = kernel(Arc::new(MemoryStore::new())).await;
+    let worker = kernel.start_workers();
+    let first = submit(&kernel, "session-mailbox-handoff", "first").await;
+    let _lease = kernel.register("handoff".into()).unwrap();
+    let claim = kernel
+        .claim("handoff", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    kernel
+        .submit_message(SubmitMessage {
+            session: resume(&kernel, first.session_id.clone()).await,
+            message: mailbox_message("next-message"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+
+    // Let the first ready scan find the Session still occupied.
+    let mut waiting = std::pin::pin!(kernel.claim("handoff", CancellationToken::new()));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(1), waiting.as_mut())
+            .await
+            .is_err()
     );
+    let terminal = kernel
+        .publish(
+            &claim,
+            vec![SessionFactBody::TurnTerminal {
+                turn_id: first.turn_id.clone(),
+                outcome: TurnOutcome::Completed,
+                result: None,
+            }],
+        )
+        .await
+        .unwrap()
+        .published();
+    kernel.flush(&claim, terminal[0].seq()).await.unwrap();
+    let next = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .expect("mailbox handoff waited for the fallback scan")
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.session_id(), &first.session_id);
+    assert_ne!(next.turn_id(), &first.turn_id);
     kernel.shutdown(worker).await.unwrap();
 }
 

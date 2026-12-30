@@ -672,9 +672,17 @@ the bounded diagnostic.
 The live scheduler is a bounded working set, not a mirror of durable history.
 Recovery streams lexical pages of sessions selected by the Store's open-turn
 index, retains only nonterminal control, repairs it, and releases the idle
-session. Closed historical sessions are not visited. Runtime terminal commits prune turn
-control and evict idle sessions; historical queries page through the Store on
-demand. The write-behind worker parks without a periodic timer at zero
+session. Closed historical sessions are not visited. Admission, recovery and
+claim release queue eligible Turns. Only a terminal receipt can expose a new
+head Turn to claim waiters. It also requests a mailbox scan, even
+without a resident successor or while another root is preparing. Direct and
+activation endings wake the scheduler after releasing Session admission.
+Other receipts advance durability and deliver committed cancellations without
+rescheduling the current Turn.
+Runtime terminal commits prune Turn control and evict idle Sessions. Historical
+queries page through the Store on demand.
+
+The write-behind worker parks without a periodic timer at zero
 reserved bytes. It subscribes to process-capacity changes before checking
 that counter. The first reservation from zero wakes it to arm a 200 ms
 deadline. Further reservations leave the deadline in place. Explicit
@@ -862,9 +870,11 @@ through actual Store completion and queued result ownership, even when its
 caller stops waiting. Observation transfers retained admission before releasing
 transient admission. Metadata-only reads do not acquire history proofs.
 The write-behind worker retains independent in-flight Session futures, at most
-one per resident Session and 256 overall. Completions and later ready batches
-continue while another Session waits. Shutdown drains accepted suffixes as well
-as already selected batches; the ordinary timeout leaves its owned drain alive.
+one per resident Session and 256 overall. Publishing a successful receipt also
+selects the next batch from that Session's pending suffix under the same state
+lock. The worker schedules that batch after unlocking. Other Sessions progress
+independently while one waits. Shutdown drains accepted suffixes as well as
+already selected batches. The ordinary timeout leaves its owned drain alive.
 
 Cold resume and cold resource/projection reads obtain immutable Header metadata
 and prepare history for the current Domain cut. During ready-message activation

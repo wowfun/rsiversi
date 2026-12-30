@@ -208,12 +208,17 @@ impl Drop for SessionWatch {
 }
 
 impl AgentKernel {
-    pub(super) fn publish_fact_receipt(&self, id: &SessionId, receipt: AppendCommit) {
+    pub(super) fn publish_fact_receipt(
+        &self,
+        id: &SessionId,
+        receipt: AppendCommit,
+    ) -> Option<PreparedFlushBatch> {
         let hub = &self.inner.session_changes;
         // A durability waiter may read Activity immediately upon waking.
         hub.invalidate_activity();
-        self.complete_flush(id, Ok(receipt));
+        let next = self.complete_flush(id, Ok(receipt));
         hub.notify(|channels| advance(channels, id, receipt.durable_seq, 0));
+        next
     }
 }
 

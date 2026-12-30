@@ -444,8 +444,6 @@ impl AgentKernel {
         if evict_session {
             state.sessions.remove(claim.session_id());
         }
-        drop(state);
-        self.inner.claim_changed.notify_waiters();
         Ok(())
     }
 

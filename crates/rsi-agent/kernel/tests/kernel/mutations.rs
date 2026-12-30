@@ -751,6 +751,39 @@ async fn new_ready_root_is_discovered_while_the_previous_page_is_still_preparing
         .unwrap()
         .unwrap();
     assert_eq!(result.session_id().as_str(), "ready-new");
+
+    let held = submit(&kernel, "ready-held", "first").await;
+    let direct = kernel
+        .claim("new-ready", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(direct.session_id(), &held.session_id);
+    kernel
+        .submit_message(SubmitMessage {
+            session: resume(&kernel, held.session_id.clone()).await,
+            message: mailbox_message("held-until-finish"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let mut waiting = std::pin::pin!(kernel.claim("new-ready", CancellationToken::new()));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(1), waiting.as_mut())
+            .await
+            .is_err()
+    );
+    kernel
+        .finish_turn(&direct, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    let next = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .expect("direct ending stalled behind an unrelated ready root")
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.session_id(), &held.session_id);
+    assert_ne!(next.turn_id(), &held.turn_id);
     observed.preparation_gate.lock().unwrap().take();
     context.release.add_permits(1);
     kernel.shutdown(workers).await.unwrap();
