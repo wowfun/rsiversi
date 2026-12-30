@@ -2,6 +2,13 @@
 
 ## Release evidence
 
+The default Agent Mode workload checks the first program launch, warm SDK
+file calls and a promoted shell job. The direct-call scale workloads select
+Legacy explicitly. Mixed catalogs dispatch each operation by its own exposed
+binding. A missing nested settlement or an unknown tool fails the workload.
+Synthetic transcript captures measure rendering only. Auto review requires
+explicit activation and its own end-to-end run.
+
 [Scope](scope-manifest.json) fixes the compared revision and partitions every
 tracked client package by responsibility. The fixture checks this partition
 against the commit tree before launching the pair. Only the official artwork

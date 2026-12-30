@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { loadEarlierTurns, nativeHistory, referenceHistory, verifyFoldTurns, verifyStreamWarmup } from './conversation-open.mjs';
@@ -194,6 +194,7 @@ async function startScaleModelServer(turns, streamPayloads) {
           const callId = `call-${turn.index}-1`;
           const result = body.messages.findLast(m => m.tool_call_id === callId);
           if (!result) {
+            assert(body.tools.some(tool=>tool.function.name === turn.toolName),"Legacy scale requires direct calls");
             const call = { index: 0, id: callId, type: 'function', function: { name: turn.toolName, arguments: turn.toolArgs } };
             res.write('data: ' + JSON.stringify({
               choices: [{ delta: { role: 'assistant', reasoning_content: turn.stepReasoning }, finish_reason: null }],
@@ -527,6 +528,9 @@ async function runNative(corpus, streamPayloads) {
     report,
     localWeb: true, defaultWorkspace: true,
     async configure({ config }) {
+      const settings = join(config, "settings.json");
+      await writeFile(settings, JSON.stringify({...JSON.parse(await readFile(settings,"utf8")),
+        "rsi.agent-presets":{legacy_enabled:true, default:"standard"}}));
       const profilePath = join(config, 'host-profiles/fixture/host.profile.toml');
       await writeFile(
         profilePath,
@@ -576,7 +580,7 @@ default = "low"
     const created = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation', {
       workspace_id: workspace.id,
       fresh: foldSessionId,
-      agent_preset_id: null,
+      agent_preset_id: "standard",
     });
     assert.equal(created.status, 200);
 
@@ -645,7 +649,7 @@ async function openReferenceWorkDetailsMenu(page) {
 
 async function runReference(corpus, streamPayloads) {
   const workspace = await configureReferenceWorkspace(home, {
-    disableTitleLlm: true,
+    disableTitleLlm: true, legacy:true,
   });
   const baseTs = 1_700_000_000_000;
   seedReferenceCorpus(home, {
@@ -653,6 +657,7 @@ async function runReference(corpus, streamPayloads) {
     sessions: [
       {
         id: foldSessionId,
+        agentPreset: "standard",
         title: 'Fold Corpus 200 Turns',
         createdAt: baseTs,
         updatedAt: baseTs + FOLD_TURNS * 1000,

@@ -41,6 +41,7 @@ export async function configureReferenceWorkspace(home, options = {}) {
   if (options.theme) {
     lines.push('- id: ui-theme', '  config:', '    preference: ' + JSON.stringify(options.theme));
   }
+  if (options.legacy) lines.push('- id: agent-preset-registry', '  config:', '    legacyEnabled: true', '    selectedDefault: standard');
   if (options.desktop) {
     lines.push('- id: remote-config', '  disabled: true');
   }
@@ -132,6 +133,7 @@ export function seedReferenceCorpus(home, { cwd, sessions, writeProjectionCache 
       type: 'session',
       version: 4,
       id: session.id,
+      agentPreset: session.agentPreset,
       createdAt,
       cwd: realCwd,
       isSeeded: false,

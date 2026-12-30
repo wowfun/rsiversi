@@ -1,3 +1,4 @@
+import {fixtureCalls, verifySettled} from './fixture-tools.mjs';
 import {png} from './png.mjs';
 import { cleanupAll } from './cleanup.mjs';
 import { liveProxyEnvironment } from './live-limits.mjs';
@@ -51,6 +52,7 @@ async function startProvider(onRequest, scriptedTurn) {
   const sockets = new Set();
   const imageRequests = [];
   const held = new Map();
+  let pending;
   const server = http.createServer(async (request, response) => {
     try {
       if (request.method === "GET" && ["/diagram.png","/missing.png"].includes(request.url)) {
@@ -84,6 +86,15 @@ async function startProvider(onRequest, scriptedTurn) {
         response.end(JSON.stringify({error:{message:"Synthetic provider quota failure"}}));
         return;
       }
+      const script = scriptedTurn?.seed === prompt && scriptedTurn.tool;
+      if (script && completedTool) {
+        verifySettled(pending, messages.slice(input + 1).filter(m => m.role === 'tool'));
+        scriptedTurn.onToolResult?.();
+      }
+      const emit = calls => response.end(sse({tool_calls:calls.map(({id, name, input}, index) => ({
+        index, id, type:"function", function:{name, arguments:JSON.stringify(input)},
+      }))}, "tool_calls"));
+      const route = spec => fixtureCalls(body.tools.map(t => t.function), spec, 'web-tool-' + requests.length);
       response.writeHead(200, { "content-type": "text/event-stream" });
       const matchedChild = scriptedTurn?.children?.find(item => prompt.includes(item.prompt));
       if (matchedChild) {
@@ -134,31 +145,17 @@ async function startProvider(onRequest, scriptedTurn) {
           : count === 11 ? updates.map(([action,task_id,expected_revision]) =>
             ["team_task_update", {action, task_id, expected_revision}]) : [];
         if (calls.length) {
-          response.end(sse({tool_calls:calls.map(([name,args],index) => ({
-            index, id:`board-${count}-${index}`, type:"function", function:{name, arguments:JSON.stringify(args)},
-          }))}, "tool_calls"));
+          emit(route({calls:calls.map(([name,input]) => ({name,input}))}));
           return;
         }
       }
       let name; let argumentsValue;
       // Forked child prompts retain the parent marker; match their exact task first.
-      if (!completedTool && scriptedTurn?.tool && prompt === scriptedTurn.seed) {
-        const {tool} = scriptedTurn;
-        if (Array.isArray(tool.calls)) {
-          for (const item of tool.calls) assert(body.tools.some(t => t.function.name === item.name));
-          response.end(sse({
-            tool_calls: tool.calls.map((item, index) => ({
-              index,
-              id: `web-tool-${requests.length}-${index}`,
-              type: "function",
-              function: { name: item.name, arguments: JSON.stringify(item.input) },
-            })),
-          }, "tool_calls"));
-          return;
-        }
-        assert(body.tools.some(item => item.function.name === tool.name));
-        name = tool.name;
-        argumentsValue = tool.input;
+      if (!completedTool && script) {
+        pending = route(script);
+        scriptedTurn.onToolCall?.(pending);
+        emit(pending);
+        return;
       } else if (!completedTool && prompt.includes("PTC_FIXTURE_")) {
         name = "run_code";
         argumentsValue = prompt.includes("CANCEL")
@@ -208,11 +205,17 @@ async function startProvider(onRequest, scriptedTurn) {
         name = "bash"; argumentsValue = { command: "printf 'fixture stdout\\n'; printf '%16384s' '' | tr ' ' x; printf 'OUTPUT-NEXT\\000\\377\\n'; printf 'fixture stderr\\000\\377\\n' >&2; exit 7\n# <script>window.untrustedExecuted = true</script> " + "界".repeat(23_000) + " SOURCE-END" };
       }
       if (name) {
-        response.end(sse({ tool_calls: [{ index: 0, id: `web-tool-${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(argumentsValue) } }] }, "tool_calls"));
+        const item = {name, input:argumentsValue};
+        emit(name === 'unavailable_fixture_tool' || name === 'run_code'
+          ? [{...item, id:'web-tool-' + requests.length}] : route(item));
       } else {
         response.end(sse({ content: completedTool ? reviewedToolReply : fixtureReply(prompt) }));
       }
-    } catch { if (!response.headersSent) response.writeHead(400); response.end(); }
+    } catch (error) {
+      if (error instanceof assert.AssertionError) console.error(error.message.slice(0, 200));
+      if (!response.headersSent) response.writeHead(400);
+      response.end();
+    }
   });
   server.maxConnections = 32;
   server.requestTimeout = 10_000;

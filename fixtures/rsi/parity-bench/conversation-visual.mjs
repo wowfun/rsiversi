@@ -339,6 +339,8 @@ export async function startConversation(options) {
   })) : surface === 'subagent-sidechat' ? [child] : undefined;
   const scriptedTurn = {
     seed, tool, children,
+    // Reference diff is a synthetic rendering seed. The external edit is
+    // never evidence of an Agent mutation, review or permission decision.
     onToolResult: isDiff && !native ? () => writeFileSync(join(workspace, 'card.txt'), 'after · parity\n') : undefined,
   };
   const reply = tool ? reviewedToolReply : answer;

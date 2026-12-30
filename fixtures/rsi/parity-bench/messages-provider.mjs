@@ -1,3 +1,4 @@
+import {fixtureCalls, verifySettled} from '../web-product/fixture-tools.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -29,7 +30,7 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
   const inputTokens = scriptedTurn ? fixtureUsage.prompt_tokens : 3;
   const outputTokens = scriptedTurn ? fixtureUsage.completion_tokens : 23;
   const requests = [];
-  let finishHeld;
+  let finishHeld, pending;
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST' || !request.url.endsWith('/messages')) {
       response.writeHead(404).end();
@@ -54,11 +55,16 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
         : input.match(/Storage corpus turn [0-9]+/)?.[0];
       const titleRequest = Array.isArray(last?.content) && last.content.some(
         part => part.type === 'text' && part.text.startsWith('Generate the session title from this JSON array of human messages:'));
-      const completed = scriptedTurn?.tool && current.some(message => Array.isArray(message.content)
-        && message.content.some(part => part.type === 'tool_result' && String(part.tool_use_id).startsWith('fixture-tool') && !part.is_error));
+      const results = current.flatMap(message => Array.isArray(message.content)
+        ? message.content.filter(part => part.type === 'tool_result' && part.tool_use_id.startsWith('fixture-tool-')) : []);
+      const completed = results.length > 0;
+      if (completed) verifySettled(pending, results);
       const toolSpec = !titleRequest && !completed && prompt === seed ? scriptedTurn?.tool : null;
-      const toolCalls = toolSpec?.calls ?? (toolSpec ? [toolSpec] : []);
-      for (const entryTool of toolCalls) assert(body.tools.some(entry => entry.name === entryTool.name));
+      const toolCalls = toolSpec ? fixtureCalls(body.tools, toolSpec, 'fixture-tool-' + requests.length, true) : [];
+      if (toolSpec) {
+        pending = toolCalls;
+        scriptedTurn.onToolCall?.(pending);
+      }
       requests.push(titleRequest ? 'title' : completed ? 'tool-result' : prompt ?? 'auxiliary');
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = event => response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
@@ -67,7 +73,7 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
       if (toolCalls.length > 0) {
         for (let idx = 0; idx < toolCalls.length; idx++) {
           const item = toolCalls[idx];
-          send({ type: 'content_block_start', index: idx, content_block: {type:'tool_use', id:`fixture-tool-${idx}`, name:item.name, input:{}} });
+          send({ type: 'content_block_start', index: idx, content_block: {type:'tool_use', id:item.id, name:item.name, input:{}} });
           send({ type: 'content_block_delta', index: idx, delta: {type:'input_json_delta', partial_json:JSON.stringify(item.input)} });
           send({ type: 'content_block_stop', index: idx });
         }
@@ -99,7 +105,8 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
         delta(titleRequest && holdPrompt && prompt ? prompt : fixtureReply(prompt ?? 'auxiliary'));
         finish();
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof assert.AssertionError) console.error(error.message.slice(0, 200));
       if (!response.headersSent) response.writeHead(400);
       response.end();
     }

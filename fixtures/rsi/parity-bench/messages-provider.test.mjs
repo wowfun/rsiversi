@@ -34,17 +34,18 @@ test('a visual turn completes only after its offered tool returns successfully',
   assert.equal(call.name, tool.name);
   assert.deepEqual(JSON.parse(first[2].delta.partial_json), tool.input);
   assert.equal(first.at(-2).delta.stop_reason, 'tool_use');
-  const result = {type:'tool_result', tool_use_id:call.id};
-  for (const invalid of [{...result, is_error:true}, {...result, tool_use_id:'other'}]) {
-    const reply = await events(await send([invalid]));
-    assert.notEqual(reply[2].delta.text, reviewedToolReply);
+  const result = {type:'tool_result', tool_use_id:call.id, content:'done'};
+  for (const invalid of [{...result, is_error:true}, {...result, content:'UNKNOWN_TOOL'}]) {
+    assert.equal((await send([invalid])).status, 400);
   }
+  const other = await events(await send([{...result, tool_use_id:'other'}]));
+  assert.notEqual(other[2].delta.text, reviewedToolReply);
   assert.equal(edits, 0, 'a failed or unrelated result must leave the workspace untouched');
   const last = await events(await send([result]));
   assert.equal(edits, 1);
   assert.equal(last[2].delta.text, reviewedToolReply);
   assert.equal(last.at(-2).delta.stop_reason, 'end_turn');
-  assert.deepEqual(provider.requests, [held, seed, 'auxiliary', 'auxiliary', 'tool-result']);
+  assert.deepEqual(provider.requests, [held, seed, 'auxiliary', 'tool-result']);
 });
 
 test('a delegated reply can wait for the initial review without blocking that review', async t => {
@@ -54,14 +55,16 @@ test('a delegated reply can wait for the initial review without blocking that re
   });
   t.after(() => provider.close());
   const send = content => fetch(provider.origin + '/v1/messages', {
-    method:'POST', body:JSON.stringify({messages:[{role:'user', content}]}),
+    method:'POST', body:JSON.stringify({messages:[{role:'user', content}], tools:[{name:'subagent'}]}),
   });
+  const start = await send('review');
+  const id = (await start.text()).match(/"id":"(fixture-tool-[0-9-]+)"/)[1];
   const child = await send('inspect');
-  const parent = await send([{type:'tool_result', tool_use_id:'fixture-tool-0'}]);
+  const parent = await send([{type:'tool_result', tool_use_id:id, content:'started'}]);
   assert((await parent.text()).includes(reviewedToolReply));
   resolve('inspection complete');
   assert((await child.text()).includes('inspection complete'));
-  assert.deepEqual(provider.requests, ['inspect', 'tool-result']);
+  assert.deepEqual(provider.requests, ['review', 'inspect', 'tool-result']);
 });
 
 test('scale seeding ignores quoted prompts and injected context after a read', () => {
