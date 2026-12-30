@@ -193,14 +193,14 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
   assert.equal(clean.element.find(n => n.className === "rsi-terminal-cwd")?.textContent, "default-workspace");
   assert.ok(clean.element.find(n => n.className === "rsi-terminal-copy"));
 
-  let resolveIntent;
-  const intentPromise = new Promise(resolve => { resolveIntent = resolve; });
+  const intent = Promise.withResolvers();
   const disclosure = createToolDisclosure(
     doc,
     {
       id: "tool-bash-1",
       role: "tool",
       toolName: "bash",
+      effectId: "check",
       intentSeq: 4,
       toolResult: {
         value: {
@@ -211,7 +211,10 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
       },
       text: "",
     },
-    {getCwd: () => "/work/default-workspace", readIntent: () => intentPromise},
+    {getCwd: () => "/work/default-workspace", view:{recordedFact(seq) {
+      assert.equal(seq, 4);
+      return intent.promise;
+    }}},
   );
   // Summary starts with capitalized "Bash" and NO "Exit code 0" badge
   const summary = disclosure.element.childNodes[0];
@@ -220,9 +223,8 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
 
   disclosure.element.open = true;
   disclosure.setMounted(true);
-  resolveIntent({ command: "printf 'check-1\\ncheck-2\\n'" });
-  await intentPromise;
-  await new Promise(r => setTimeout(r, 0));
+  intent.resolve({seq:4,type:"tool_intent",effect_id:"check",arguments:{command:"printf 'check-1\\ncheck-2\\n'"}});
+  await intent.promise;
 
   assert.match(summary.textContent, /Bash.*printf 'check-1\\ncheck-2\\n'/);
   const term = disclosure.element.find(n => n.dataset.terminal === "");
@@ -236,8 +238,9 @@ test("local and recorded shell commands share one isolated nonblank line and kee
   const toolResult = {value:{exit_code:3,stdout:{text:"שלום"},stderr:{text:""}}};
   for (const [toolName,toolMeta] of [["pwsh",{command}],["bash",undefined]]) {
     const row = createToolDisclosure(mockDoc(), {
-      id:"shell",role:"tool",toolName,toolMeta,toolResult,intentSeq:4,text:"",
-    }, {readIntent:async () => ({command})});
+      id:"shell",role:"tool",toolName,toolMeta,toolResult,intentSeq:4,effectId:"run",text:"",
+    }, {view:{recordedFact:toolMeta ? assert.fail : async seq =>
+      ({seq,type:"tool_intent",effect_id:"run",arguments:{command}})}});
     const summary = row.element.childNodes[0];
     const label = () => summary.find(n => n.className === "rsi-process-summary");
     assert.equal(!!label(), !!toolMeta);
@@ -392,12 +395,12 @@ test("coordinator details load source on demand and discard it when closed", asy
   const doc = mockDoc();
   let reads = 0;
   const row = createToolDisclosure(doc, {
-    id:"request", role:"tool",toolName:"run_code", intentSeq:8, text:"",
+    id:"request", role:"tool",toolName:"run_code", intentSeq:8, effectId:"run", text:"",
     toolMeta:{description:"Read both files"},toolResult:{value:42},
-  }, {sourceTitle:"Source and result",readIntent:async () => {
+  }, {sourceTitle:"Source and result",view:{async recordedFact(seq) {
     reads++;
-    return {code:"return 42"};
-  }});
+    return {seq,type:"tool_intent",effect_id:"run",arguments:{code:"return 42"}};
+  }}});
   row.setMounted(true);
   assert.equal(row.element.textContent,"Source and result");
   assert.equal(row.element.childNodes.length,1,"a closed Tool only needs its summary");
@@ -415,12 +418,23 @@ test("coordinator details load source on demand and discard it when closed", asy
   assert.equal(row.element.childNodes[0],summary);
 });
 
+test("a tool disclosure ignores a recorded intent for another effect", async () => {
+  const row = createToolDisclosure(mockDoc(), {
+    id:"request",role:"tool",toolName:"run_code",intentSeq:8,effectId:"run",text:"",
+  }, {view:{recordedFact: async seq =>
+    ({seq,type:"tool_intent",effect_id:"other",arguments:{code:"return 99"}})}});
+  row.element.open = true;
+  row.setMounted(true);
+  await Promise.resolve();
+  assert.equal(row.element.find(n=>n.className === "rsi-program-source"),null);
+});
+
 test("a nested program reports its failure on the group while a standalone row owns its label", () => {
   const entry = {
     id:"request", role:"tool", toolName:"run_code", intentSeq:8, text:"",
     isError:true, toolResult:{value:{error:"invalid syntax"},is_error:true},
   };
-  const options = {readIntent:async () => ({code:"{"})};
+  const options = {view:{recordedFact:assert.fail}};
   assert.match(createToolDisclosure(mockDoc(),entry,options).element.textContent,/Failed/);
   assert.equal(createToolDisclosure(mockDoc(),entry,{...options,sourceTitle:"Source and result"}).element.textContent,"Source and result");
 });

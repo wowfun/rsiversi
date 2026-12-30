@@ -4011,9 +4011,9 @@ test("question disclosures use recorded order, mask replies and never need the i
   assert.equal(toolIntentMeta("ask_user", {questions:[{prompt:"first"}, {}]}), undefined);
   assert.deepEqual(toolIntentMeta("ask_user", {questions:[{prompt:"界".repeat(180)}]}),
     {prompts:["界".repeat(169)+"…"]});
-  const base = {id:"ask", role:"tool", toolName:"ask_user", text:"", toolMeta};
+  const base = {id:"ask", role:"tool", toolName:"ask_user", intentSeq:4, effectId:"ask", text:"", toolMeta};
   const show = (fields) => {
-    const view = createToolDisclosure(doc, {...base, ...fields}, {readIntent:assert.fail});
+    const view = createToolDisclosure(doc, {...base, ...fields}, {view:{recordedFact:assert.fail}});
     view.element.open = true;
     view.setMounted(true);
     return view;
