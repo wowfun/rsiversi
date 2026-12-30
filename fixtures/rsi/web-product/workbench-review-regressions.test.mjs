@@ -4407,12 +4407,35 @@ Object.assign(window.__E2E__, {
       const touchFold = touchActivity.locator('.rsi-activity-fold');
       await touchFold.tap();
       assert.equal(await touchActivity.locator("li").count(),13);
+      const older = touchActivity.getByRole("button", {name:"Older 0", exact:true});
+      const leaf = older.locator("..");
+      await leaf.evaluate(el => el.scrollIntoView({block:"center"}));
+      const leafToggle = leaf.locator("summary");
+      await leafToggle.tap();
+      const identity = leaf.locator("code");
+      assert.equal(await identity.textContent(), "old_0");
+      await touchTargets(leaf.locator("button, summary"), 3);
+      assert(await leaf.evaluate(el => {
+        const [name, side, details, code] = [...el.querySelectorAll("button, summary, code")].map(node => node.getBoundingClientRect());
+        return [name, side, details].every(box => box.width >= 44 && box.height >= 44 &&
+          Math.abs(box.y-name.y) < 1 && box.bottom <= code.y) && code.x <= name.x && code.right >= details.right;
+      }), "a short subagent keeps three touch targets above full-width details");
+      await leafToggle.press("Space");
+      await identity.waitFor({state:"detached"});
+      await touchPage.keyboard.press("Shift+Tab");
+      await touchPage.keyboard.press("Shift+Tab");
+      assert(await older.evaluate(node => {
+        const name = document.createRange();
+        name.selectNodeContents(node);
+        const inset = name.getBoundingClientRect().x - node.getBoundingClientRect().x;
+        return node.matches(":focus-visible") && inset >= -parseFloat(getComputedStyle(node).outlineOffset);
+      }), "returning from Details leaves the first letter visible");
       await touchFold.tap();
       assert(await touchActivity.locator(".rsi-panel-grip").isHidden(), "a lone section has no move target");
       assert.deepEqual(await touchActivity.locator("button:visible, li summary:visible").evaluateAll(nodes => nodes.map(node => {
         const {x,y,width,height} = node.getBoundingClientRect();
         return width >= 44 && height >= 44 && node.contains(document.elementFromPoint(x + width/2, y + height/2));
-      })), [true,true,true,true]);
+      })), [true,true,true,true,true], "section, fold, task, side pane and branch are touch targets");
       if (process.env.RSI_WEB_REPORT) await disclosure.screenshot({path:join(process.env.RSI_WEB_REPORT,'subagent-touch-'+locale+'.png')});
       for (let i = 0; i < 7; i++) await touchActivity.locator("li > details > summary").nth(i).tap();
       const deepest = touchActivity.getByRole("button", {name:"Check evidence 8",exact:true});

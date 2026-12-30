@@ -14885,6 +14885,8 @@ button.rsi-history-notice { cursor: pointer; }
   display: flex;
   flex-direction: column;
   gap: 1px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 .rsi-panel-subagents li {
   display: grid;
@@ -14943,13 +14945,10 @@ button.rsi-history-notice { cursor: pointer; }
   width: 100%;
   padding: 0;
   background: transparent;
-  font-size: 13px;
   line-height: 20px;
   color: var(--rsi-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
+.rsi-panel-subagents :is(.rsi-subagent-open, summary):focus-visible { outline-offset: 0; }
 .rsi-panel-subagents .rsi-subagent-open:hover { background: transparent; }
 .rsi-panel-subagents .rsi-subagent-actions {
   grid-column: 3;
@@ -14976,6 +14975,13 @@ button.rsi-history-notice { cursor: pointer; }
     min-height: 44px;
   }
   .rsi-activity-fold, .rsi-panel-subagents :is(button, summary) { align-content: center; }
+  @supports selector(details::details-content) {
+    .rsi-panel-subagents > li > .rsi-subagent-actions:has(> .rsi-open-subagent) + details[data-has-children="false"] {
+      display: contents;
+      & > summary { grid-column: 4; grid-row: 1; text-align: center; }
+      &::details-content { grid-column: 1 / span 4; }
+    }
+  }
 }
 .rsi-panel-subagents details {
   grid-column: 1 / -1;

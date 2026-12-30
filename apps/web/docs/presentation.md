@@ -4674,8 +4674,11 @@ section also lists inactive children, grouped under their immediate parent.
 Opening a branch uses its direct children from the same subtree read.
 Nested lists keep the first two branch guides and reduce deeper indentation.
 The task name wraps, with a secondary status and an independent side-pane
-action. Keep short labels readable through all eight supported levels,
-including on touch screens.
+action. The focus ring leaves the task name clear. On touch screens a
+direct child without descendants shares a row with its built-in side-pane
+action and Details. Expanded content uses the full row. Replacement
+actions, branches and nested tasks keep a separate disclosure line so
+short labels stay readable through all eight supported levels.
 Up to ten siblings appear together. Longer lists initially show up to four
 running or waiting rows, then branches with children if there is room.
 Each list has its own Show all control before the rows. Its chevron

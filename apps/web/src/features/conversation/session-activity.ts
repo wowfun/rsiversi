@@ -31,7 +31,6 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
   mountLevel: (host: HTMLElement, parent: string) => ActivityLevel,
   dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("li");
-  element.className = "rsi-subagent-row";
   const open = doc.createElement("button");
   open.type = "button";
   open.className = "rsi-btn-ghost rsi-subagent-open";
