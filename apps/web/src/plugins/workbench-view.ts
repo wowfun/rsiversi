@@ -4446,6 +4446,21 @@ export function mountWorkbenchApp(
     openBrowser(options)?.focusAddress?.();
   }
 
+  function focusAfterTabRemoval() {
+    if (doc.activeElement !== doc.body) return;
+    if (dock.store.getSnapshot().rightOpen) selectedTab()?.focus();
+    else focusInspectorOpener();
+  }
+
+  function moveInspectorTab(tab: RightDockTab, move: typeof dock.floatTab, rect?: DockFloatRect) {
+    const origin = doc.activeElement;
+    move(tab, rect);
+    const active = doc.activeElement;
+    if (active !== origin && active !== doc.body) return;
+    const host = tabHosts.get(tab);
+    if (host) focusInspectorHeader(host);
+  }
+
   function closeInspectorTab(tab: RightDockTab) {
     if (tab.kind === "terminal") {
       void controller.closeTerminalTab(tab.id);
@@ -4545,9 +4560,11 @@ export function mountWorkbenchApp(
       chip.addEventListener("click",suppress,true);
       setTimeout(() => chip.removeEventListener("click",suppress,true),0);
       if (destination) dock.moveTab(tab,destination);
-      else if (zone === "right") dock.openInSplit(tab);
+      else if (zone === "right") moveInspectorTab(tab, dock.openInSplit);
       else if (zone === "center") selectInspectorTab(tab,false);
-      else dock.floatTab(tab,{x:e.clientX - 64,y:e.clientY - 20,width:Math.min(bounds.width,580),height:640});
+      else moveInspectorTab(tab, dock.floatTab, {
+        x:e.clientX - 64, y:e.clientY - 20, width:Math.min(bounds.width,580), height:640,
+      });
     },{signal});
   }
 
@@ -4563,7 +4580,7 @@ export function mountWorkbenchApp(
       closePeers(tab,scope) {
         for (const key of dock.closePeerTabs(tab,scope)) void controller.closeTerminalTab(key);
       },
-      pinGuide: dock.pinGuide, splitWith:dock.openInSplit, drag:dragDockTab,
+      pinGuide: dock.pinGuide, splitWith:tab => moveInspectorTab(tab, dock.openInSplit), drag:dragDockTab,
     });
     const addTabBtn = iconButton("add", t("dock.addTab"), () => {
       const open = secondary ? dock.openInSplit : dock.selectRightTab;
@@ -4582,7 +4599,7 @@ export function mountWorkbenchApp(
     splitBtn.dataset.dockAction = "split";
     const floatBtn = iconButton("float", t("dock.float"), () => {
       const state = dock.store.getSnapshot();
-      dock.floatTab(secondary && state.secondaryTab || state.rightTab);
+      moveInspectorTab(secondary && state.secondaryTab || state.rightTab, dock.floatTab);
     });
     floatBtn.className = "rsi-dock-icon-btn";
     floatBtn.dataset.dockAction = secondary ? "float-secondary" : "float";
@@ -5165,7 +5182,7 @@ export function mountWorkbenchApp(
     grip.className = "rsi-dock-grip";
     const title = doc.createElement(tab.kind === "terminal" ? "button" : "span");
     title.className = "rsi-float-title";
-    const back = iconButton("float",t("dock.dockTab"),()=> dock.dockTab(tab));
+    const back = iconButton("float",t("dock.dockTab"),()=> moveInspectorTab(tab, dock.dockTab));
     back.className = "rsi-dock-icon-btn";
     back.dataset.dockAction = "dock";
     const close = iconButton("close",t("dock.closeTab"),()=>closeInspectorTab(tab));
@@ -5860,6 +5877,8 @@ export function mountWorkbenchApp(
     const sidebarChanged = next.leftOpen !== previous.leftOpen || next.sidebarMode !== previous.sidebarMode;
     const primaryChanged = next.rightOpen !== previous.rightOpen || next.rightTab !== previous.rightTab;
     const orderChanged = next.openTabs !== previous.openTabs;
+    // Closing the last tab can replace it with Start. Check focus at removal, after any terminal acknowledgement.
+    const restoreFocus = orderChanged && next.openTabs.length <= previous.openTabs.length && rightAside.contains(doc.activeElement);
     const renamedBrowser = !orderChanged && next.browserTabs !== previous.browserTabs
       ? next.browserTabs.find((tab, i) => tab.target?.title !== previous.browserTabs[i]?.target?.title)
       : undefined;
@@ -5875,6 +5894,7 @@ export function mountWorkbenchApp(
     const hidden = !panelArea.hidden || (!next.rightOpen && !next.floating.length && !next.eagerTab);
     if (hidden !== rightAside.hidden || (!hidden && !dockTabs && !rightbar?.covered)) {
       renderRightDock();
+      if (restoreFocus) focusAfterTabRemoval();
       return;
     }
     if (hidden || rightbar?.covered) return;
@@ -5891,6 +5911,7 @@ export function mountWorkbenchApp(
       const secondary = splitChanged && next.secondaryTab;
       const reviewStarted = secondary && prepareReviewOpen(secondary, true);
       syncInspectorPanes(next);
+      if (restoreFocus) focusAfterTabRemoval();
       if (primaryChanged || splitChanged ||
           (next.rightTab.kind === "browser" && next.rightTab.id === renamedBrowser?.id) ||
           (orderChanged && next.openTabs.indexOf(next.rightTab) !== previous.openTabs.indexOf(next.rightTab))) {
@@ -6019,10 +6040,7 @@ export function mountWorkbenchApp(
               return;
             }
             dock.closeTab(tab);
-            if (doc.activeElement === doc.body) {
-              if (dock.store.getSnapshot().rightOpen) selectedTab()?.focus();
-              else focusInspectorOpener();
-            }
+            focusAfterTabRemoval();
           },
         });
         for (const [id, combo, method] of [

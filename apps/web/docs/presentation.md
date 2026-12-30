@@ -147,7 +147,10 @@ each pane offers New tab (`+`). Activating it opens and focuses Start in
 that pane. Start has no Close or Float action when it is the only docked tab. Count both panes
 and exclude floating panels. Closing the sole non-Start
 tab closes it and collapses the dock so the next expansion opens freshly on
-Start. Left, Right, Home and End move focus between tabs. Enter or Space
+Start. When removing a tab takes away keyboard focus, return focus to
+the selected tab or, if the dock collapses, to the inspector opener.
+Keep any focus the user moved elsewhere while a shell was closing.
+Left, Right, Home and End move focus between tabs. Enter or Space
 selects the focused tab so browsing the strip cannot start a terminal or load
 a comparison. Tab leaves the strip. Returning by keyboard lands on the
 selected tab even after exploring another tab or its menu. Opening a tab menu also leaves selection unchanged. Browser
@@ -261,8 +264,11 @@ ends early. Release applies the final position. Pointer cancellation,
 window blur, closing or replacing the inspector, or changing its layout
 ends the gesture at the last applied position. The embedded pages then
 accept input again and the handle releases any remaining capture.
-Geometry changes preserve focus, pane contents,
-and active subscriptions. A floating panel rests within the viewport with
+Geometry changes preserve focus, pane contents and active subscriptions.
+Splitting a tab moves focus to that tab in the secondary pane. Floating
+a tab moves focus to its Dock button. Dock returns focus to its selected
+tab. This applies to menu, header and drag actions and respects focus
+taken by a control in the destination. A floating panel rests within the viewport with
 20 pixels of top clearance, shrinking below its preferred minimum to fit.
 A drag beyond an edge meets increasing resistance. Release records only
 the final in-bounds position and springs back to it. A new drag during the

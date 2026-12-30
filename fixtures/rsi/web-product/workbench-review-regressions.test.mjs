@@ -782,6 +782,22 @@ async function checkTerminalKeyboard(context, origin) {
     assert.equal(await active(), "rsi-term-ime");
     await page.keyboard.insertText("后");
     assert.deepEqual(await page.evaluate(() => window.terminalWrites), ["你好","后"]);
+
+    await page.setViewportSize({width:1440,height:900});
+    const terminal = page.locator("[data-terminal-tab][aria-selected=true]");
+    const prompt = page.locator("[data-composer-input]");
+    const opener = page.locator("[data-action=open-inspector]");
+    for (const target of [opener, prompt]) {
+      if (target === prompt) await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
+      await page.evaluate(() => { window.__E2E__.terminalClose = Promise.withResolvers(); });
+      await terminal.press("Shift+F10");
+      await page.locator("[data-menu-action=close]").press("Enter");
+      assert(await terminal.evaluate(el => el === document.activeElement));
+      if (target === prompt) await prompt.focus();
+      await page.evaluate(() => window.__E2E__.terminalClose.resolve());
+      await page.locator("#rsi-inspector").waitFor({state:"hidden"});
+      assert(await target.evaluate(el => el === document.activeElement), "a delayed close respects a new focus target");
+    }
   } finally {
     await page.close();
   }
@@ -3463,6 +3479,10 @@ const mockMux = {
       const terminal = {id:req.input.key, size:req.input.size, phase:{state:"running"}, controller:"view-a",
         controller_epoch:1, sandbox:"danger-full-access"};
       return {target:req.target, body:{type:"attached", value:{terminal, id:"view-a", stream_epoch:1}}};
+    }
+    if (path.includes("session/terminal/5/mutation") && req.input.type === "close_key") {
+      if (window.__E2E__.terminalClose) await window.__E2E__.terminalClose.promise;
+      return {target:req.target, body:{type:"done"}};
     }
     if (path.includes("session/terminal/5/mutation") && req.input.operation?.type === "resize") {
       return {target:req.target,body:{type:"terminal",value:{size:req.input.operation.size}}};
@@ -13771,24 +13791,36 @@ async function checkInspectorGuide(context, origin, locale) {
     const selected = page.locator("#rsi-inspector-selected");
     assert.equal(await selected.getAttribute("data-dock-strip-tab"),"tasks");
     assert(await selected.evaluate(node => node === document.activeElement));
-    await inspector.locator('[data-close-dock-tab="tasks"]').click();
+    await selected.press("Shift+F10");
+    await page.locator('[data-menu-action="close"]').press("Enter");
     await inspector.waitFor({state:"hidden"});
+    assert(await opener.evaluate(el=>el===document.activeElement), "closing the last tab returns to the inspector opener");
     await opener.click();
     await page.setViewportSize({width:1440,height:900});
     await page.waitForFunction(()=>!window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     await page.evaluate(()=>{
       const {dock}=window.__E2E__.app;
       dock.selectRightTab({kind:"builtin",tab:"tasks"});
-      dock.openInSplit({kind:"builtin",tab:"guide"});
+      dock.selectRightTab({kind:"builtin",tab:"guide"});
     });
+    await selected.press("Shift+F10");
+    await page.locator('[data-menu-action="split"]').press("Enter");
+    assert(await page.locator("#rsi-inspector-secondary-selected").evaluate(el=>
+      el.dataset.dockStripTab==="guide" && el===document.activeElement), "Split follows the requested tab");
     await choice("main").focus();
     await page.evaluate(()=>window.__E2E__.remove());
     await choice(".entry").waitFor();
     assert(await page.locator("#rsi-inspector-secondary-selected").evaluate(el=>el===document.activeElement));
-    await page.evaluate(()=>window.__E2E__.app.dock.floatTab({kind:"builtin",tab:"guide"}));
+    const dock = page.locator('[data-dock-action="dock"]');
+    await page.locator('[data-dock-action="float-secondary"]').press("Enter");
+    assert(await dock.evaluate(el=>el===document.activeElement), "focus follows the secondary panel into its float");
     await choice(".entry").focus();
     await page.evaluate(()=>window.__E2E__.removeEntry());
-    assert(await page.locator('[data-dock-action="dock"]').evaluate(el=>el===document.activeElement));
+    assert(await dock.evaluate(el=>el===document.activeElement));
+    await page.keyboard.press("Enter");
+    assert(await selected.evaluate(el=>el.dataset.dockStripTab==="guide" && el===document.activeElement));
+    await page.locator('[data-dock-action="float"]').press("Enter");
+    assert(await dock.evaluate(el=>el===document.activeElement), "focus follows a primary tab too");
     await page.setViewportSize({width:390,height:844});
     await page.locator('[data-dock-action="dock"]').waitFor({state:"detached"});
     assert(await page.locator("#rsi-inspector-selected").evaluate(el =>
@@ -14845,11 +14877,15 @@ async function checkAlignedStartCards(start) {
   assert.equal(new Set(columns).size, 1, 'full-width Start actions align their titles');
 }
 
+async function toggleStartBrowser(page, more) {
+  await more.press('Enter');
+  await page.locator('[data-menu-action=toggle-web-browser]').press('Enter');
+}
+
 async function checkStartBrowserToggle(page, start) {
   const more = start.locator('[data-guide=more]');
   for (const enabled of [false,true]) {
-    await more.press('Enter');
-    await page.locator('[data-menu-action=toggle-web-browser]').press('Enter');
+    await toggleStartBrowser(page, more);
     assert.equal(await start.locator('[data-guide=browser]').count(), enabled ? 1 : 0);
     assert(await more.evaluate(el => el === document.activeElement));
     if (!enabled) await checkAlignedStartCards(start);
@@ -14861,6 +14897,14 @@ async function checkInspectorPeers(context, origin, locale) {
   try {
     await page.setViewportSize({width:1520,height:900});
     await openWorkbench(page, origin);
+    await page.evaluate(()=>window.__E2E__.app.dock.openBrowserTab());
+    await page.locator('[data-dock-action=add-tab]').press("Enter");
+    await page.locator('[data-dock-action=float]').press("Enter");
+    await toggleStartBrowser(page, page.locator('.is-floating [data-guide=more]'));
+    await page.locator('#rsi-inspector').waitFor({state:"hidden"});
+    assert(await page.locator('[data-action=open-inspector]').evaluate(el=>el===document.activeElement),
+      "removing the sole Browser also retires the floating Start");
+    await chooseConversationAction(page, '[data-action=toggle-web-browser]');
     await page.evaluate(()=>{
       const env=window.__E2E__;
       const {dock}=env.app;

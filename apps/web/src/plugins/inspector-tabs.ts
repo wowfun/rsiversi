@@ -433,7 +433,7 @@ export function createInspectorTabs(
       commands.push({id:"split",label:t("dock.split"),onSelect:() => split(tab)});
     }
     if (row.close) {
-      commands.push({ id: "close", label: t("dock.closeTab"), onSelect: () => closeOne(tab) });
+      commands.push({ id: "close", label: t("dock.closeTab"), onSelect: () => actions.close(tab) });
     }
     if (hasOthers) {
       commands.push({ id: "close-others", label: t("dock.closeOthers"), onSelect: () => actions.closePeers(tab,"others") });
@@ -479,11 +479,6 @@ export function createInspectorTabs(
     });
   }
 
-  function closeOne(tab: RightDockTab) {
-    actions.close(tab);
-    doc.getElementById("rsi-inspector-selected")?.focus();
-  }
-
   function createRow(tab: RightDockTab, tabId: string): TabRow {
     const chip = doc.createElement("div");
     chip.setAttribute("role", "tab");
@@ -520,7 +515,7 @@ export function createInspectorTabs(
       if (event.button !== 1) return;
       event.preventDefault();
       event.stopPropagation();
-      if (row.close) closeOne(row.tab);
+      if (row.close) actions.close(row.tab);
     };
     chip.oncontextmenu = event => openMenu(row, event);
     chip.onkeydown = event => {
@@ -556,7 +551,7 @@ export function createInspectorTabs(
       close.onpointerdown = event => { event.stopPropagation(); };
       close.onclick = event => {
         event.stopPropagation();
-        closeOne(row.tab);
+        actions.close(row.tab);
       };
       if (row.tab.kind === "browser") close.dataset.closeBrowserTab = row.tab.id;
       else if (row.tab.kind === "document") close.dataset.closeDocumentTab = row.tab.id;
@@ -667,9 +662,7 @@ export function createInspectorTabs(
       else strip.insertBefore(node, cursor);
     }
 
-    if (focused && doc.activeElement !== focused) {
-      (strip.contains(focused) ? focused : selectedEl())?.focus();
-    }
+    if (focused && doc.activeElement !== focused && strip.contains(focused)) focused.focus();
   }
 
   return {
