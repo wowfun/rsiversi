@@ -439,10 +439,35 @@ impl SubmissionAdmission {
         &self,
         keys: impl FnOnce() -> SubmissionKeys,
     ) -> TurnResult<SubmissionAdmissionLease> {
+        use std::task::Poll;
+
+        let mut lease = std::pin::pin!(self.reserve(keys));
+        let mut closed = std::pin::pin!(self.closed.cancelled());
+        std::future::poll_fn(|cx| {
+            // Shutdown wins on every poll. Only a blocked reservation needs a wakeup.
+            if self.closed.is_cancelled() {
+                return Poll::Ready(Err(TurnError::ShuttingDown));
+            }
+            if let ready @ Poll::Ready(_) = lease.as_mut().poll(cx) {
+                return ready;
+            }
+            closed
+                .as_mut()
+                .poll(cx)
+                .map(|()| Err(TurnError::ShuttingDown))
+        })
+        .await
+    }
+
+    async fn before_deadline<T>(
+        deadline: Instant,
+        waiting: std::pin::Pin<&mut impl Future<Output = T>>,
+    ) -> Option<T> {
         tokio::select! {
             biased;
-            () = self.closed.cancelled() => Err(TurnError::ShuttingDown),
-            lease = self.reserve(keys) => lease,
+            ready = waiting => Some(ready),
+            // Construct the timer only after the FIFO acquisition yields.
+            () = async { tokio::time::sleep_until(deadline).await } => None,
         }
     }
 
@@ -462,7 +487,8 @@ impl SubmissionAdmission {
             rsi_counters::observe!(Locking);
             let waiting = Arc::clone(&key.mutex).lock_owned();
             tokio::pin!(waiting);
-            let guard = if let Ok(guard) = tokio::time::timeout_at(deadline, &mut waiting).await {
+            let guard = if let Some(guard) = Self::before_deadline(deadline, waiting.as_mut()).await
+            {
                 guard
             } else {
                 if !matches!(
@@ -479,10 +505,13 @@ impl SubmissionAdmission {
             guards.push(SubmissionGuard { _guard: guard, key });
         }
         rsi_counters::observe!(Budgets);
-        let slot = tokio::time::timeout_at(deadline, Arc::clone(&self.slots).acquire_owned())
-            .await
-            .map_err(|_| TurnError::Capacity)?
-            .map_err(|_| TurnError::ShuttingDown)?;
+        let slot = Self::before_deadline(
+            deadline,
+            std::pin::pin!(Arc::clone(&self.slots).acquire_owned()),
+        )
+        .await
+        .ok_or(TurnError::Capacity)?
+        .map_err(|_| TurnError::ShuttingDown)?;
         Ok(SubmissionAdmissionLease {
             guards,
             _slot: slot,

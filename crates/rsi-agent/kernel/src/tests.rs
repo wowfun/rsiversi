@@ -1044,6 +1044,52 @@ async fn closed_flush_owner_without_commit_still_fails() {
     ));
 }
 
+#[test]
+fn ready_submission_uses_no_timer_driver() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let admission = SubmissionAdmission::new();
+        let a = SessionId::new("a").unwrap();
+        let b = SessionId::new("b").unwrap();
+        let lease = admission.acquire_pair(&b, Some(&a)).await.unwrap();
+        assert_eq!(lease.guards.len(), 2);
+        drop(lease);
+        assert!(admission.sessions.lock().unwrap().is_empty());
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_past_idle_compaction_keeps_the_same_queue_position() {
+    let admission = SubmissionAdmission::new();
+    let id = SessionId::new("compacting").unwrap();
+    let key = admission.register(&id);
+    let held = key.mutex.clone().lock_owned().await;
+    *key.maintenance.lock().unwrap() = Some(MaintenanceOwner::Compaction(CancellationToken::new()));
+
+    let first = admission.acquire(&id);
+    let next = admission.acquire(&id);
+    tokio::pin!(first, next);
+    assert!(futures_util::poll!(&mut first).is_pending());
+    assert!(futures_util::poll!(&mut next).is_pending());
+    tokio::time::advance(DURABILITY_WAIT_TIMEOUT).await;
+    assert!(futures_util::poll!(&mut first).is_pending());
+    assert!(futures_util::poll!(&mut next).is_pending());
+    key.maintenance.lock().unwrap().take();
+    drop(held);
+
+    assert!(futures_util::poll!(&mut next).is_pending());
+    let first_lease = first.await.unwrap();
+    assert_eq!(
+        admission.slots.available_permits(),
+        MAXIMUM_ACTIVE_SESSIONS - 1
+    );
+    drop(first_lease);
+    drop(next.await.unwrap());
+    assert_eq!(admission.slots.available_permits(), MAXIMUM_ACTIVE_SESSIONS);
+}
+
 #[tokio::test(start_paused = true)]
 async fn submission_admission_wait_is_bounded() {
     let admission = Arc::new(SubmissionAdmission::new());

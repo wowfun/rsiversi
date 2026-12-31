@@ -482,8 +482,10 @@ Submission admission bounds active operations and pending operations separately,
 to 256 each. Excess pending work returns `Capacity` before registering Session
 keys. An operation locks its sorted, deduplicated Session keys (target, optional
 parent and shared root when applicable) before taking one active slot.
-Same-Session waiters consume no active slots. One shutdown signal covers
-the entire acquisition, including any wait behind an idle compaction.
+Same-Session waiters consume no active slots. A ready acquisition registers
+no shutdown waiter and arms no timer. A blocked operation retains its FIFO
+position and the original deadline across keys and slot admission. Shutdown
+takes precedence when resuming it, including behind an idle compaction.
 Proof-bearing retained settlement remains bounded but may finish after
 closure. Owned commits keep their admission until settlement.
 
