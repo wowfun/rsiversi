@@ -147,6 +147,7 @@
   /* Typography delta tokens */
   --rsi-content-font-delta: calc(var(--rsi-font-size, 14px) - 14px);
   --rsi-content-font-size-secondary: min(calc(var(--rsi-font-size, 14px) - 1px), max(13px, calc(var(--rsi-font-size, 14px) - 2px)));
+  --rsi-content-font-size-caption: max(12px, var(--rsi-content-font-size-secondary) - 1px);
 
   /* HoverCard dark-in-both-themes & theme-adaptive illustration tokens */
   --rsi-hovercard-bg: rgb(44, 44, 46);
@@ -5110,7 +5111,7 @@ rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md
 .rsi-entry-assistant > .rsi-entry-actions { margin-block-start: 16px; margin-inline: -6px; }
 .rsi-entry-actions time {
   color: var(--rsi-text-muted);
-  font-size: max(12px, var(--rsi-content-font-size-secondary) - 1px);
+  font-size: var(--rsi-content-font-size-caption);
   font-variant-numeric: tabular-nums;
 }
 .rsi-entry-user .rsi-entry-actions time { font-size: var(--rsi-content-font-size-secondary); }
@@ -5138,7 +5139,7 @@ rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md
   gap: 4px;
   padding-inline: 8px;
   font: inherit;
-  font-size: max(12px, var(--rsi-content-font-size-secondary) - 1px);
+  font-size: var(--rsi-content-font-size-caption);
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -11656,12 +11657,12 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   gap: 4px;
   border-radius: var(--rsi-radius-sm);
   padding: 2px 4px;
-  font: 500 12px/16px var(--rsi-text-font);
+  font: 500 var(--rsi-content-font-size-caption)/calc(16 / 12) var(--rsi-text-font);
   color: var(--rsi-text-muted);
   background: var(--rsi-surface-muted);
   overflow-wrap: anywhere;
 }
-.rsi-review-badge .rsi-icon { flex: none; width: 12px; height: 12px; }
+.rsi-review-badge .rsi-icon { flex: none; width: 1em; height: 1em; }
 .rsi-review-badge:is([data-review="exempt"],[data-review="user_allowed"]) { padding-inline: 0; background: none; }
 .rsi-review-badge[data-tone] { background: color-mix(in srgb, currentColor 9%, transparent); }
 .rsi-review-badge[data-tone="danger"] { color: var(--rsi-danger-ink); }

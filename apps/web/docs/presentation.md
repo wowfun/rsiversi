@@ -1538,7 +1538,13 @@ the arguments of a local program reads the original intent on demand. For
 as alternative views. The local Chat disclosure shows highlighted source and the
 program's returned JSON or a concise failure. For a program with nested
 calls, show a returned error as a localized text label on the program row
-even when collapsed. Keep the error detail in Source and result. The Turn
+even when collapsed. Keep the error detail in Source and result. A
+Program header follows the current description and result, including
+removal of an earlier description or error. Changing language updates
+the failure label, review shield and Inspect action in place. Review
+labels use the Turn usage text size. Their shields scale with that
+text, keeping the status readable at enlarged sizes. Preserve keyboard
+focus and expansion while the call remains mounted. The Turn
 outcome independently records a stop or interruption. In either pane, opening
 a shell, program or subagent disclosure can request that Session’s original
 intent once when its command, source or task text is missing. Resolve the

@@ -27715,6 +27715,42 @@ async function checkTouchTranscript(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkProgramHeaderUpdates(page, program, locale) {
+  const inspect = program.locator(".rsi-tool-inspect");
+  const toggle = program.locator("[data-action=toggle-subcalls]");
+  const annotation = program.locator("[data-annotation=e8]");
+  const opposite = locale === "en" ? "zh-CN" : "en";
+  const changeLanguage = code => page.evaluate(async code => {
+    const {setLocale} = await import("/document/assets/kernel/i18n.js");
+    await setLocale(code);
+  }, code);
+  const update = fields => page.evaluate(patch => {
+    window.__E2E__.controller.store.setState(s => ({
+      ...s, entries:s.entries.map(e => e.id === "sample8" ? {...e,...patch} : e),
+    }));
+  }, fields);
+  await inspect.focus();
+  await changeLanguage(opposite);
+  const other = opposite === "en";
+  assert.equal(await inspect.getAttribute("aria-label"), other ? "Inspect" : "查看");
+  const shield = program.locator(".rsi-review-badge");
+  assert.equal(await shield.getAttribute("title"), other ? "Allowed by the review model" : "审核模型已允许");
+  assert.equal(await shield.getAttribute("aria-label"), await shield.getAttribute("title"));
+  assert(await inspect.evaluate(el => el === document.activeElement));
+  await update({isError:true, toolMeta:{description:"Call returned an error"}});
+  assert(await inspect.evaluate(el => el === document.activeElement));
+  const failure = toggle.locator("[data-tool-failure]");
+  assert.equal(await failure.textContent(), other ? "Failed" : "失败");
+  await annotation.focus();
+  await changeLanguage(locale);
+  assert.equal(await failure.textContent(), other ? "失败" : "Failed");
+  await update({isError:false, toolMeta:{}});
+  assert.equal(await failure.count(), 0);
+  assert.equal(await toggle.locator(".rsi-process-summary, .rsi-process-sep").count(), 0);
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  assert(await annotation.evaluate(el => el === document.activeElement));
+}
+
 async function checkReviewHeaders(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -27797,6 +27833,7 @@ async function checkReviewHeaders(context, origin, locale) {
     await page.locator("[data-entry-id=sample9]").waitFor();
     assert.equal(await page.locator("[data-annotation=e8]").count(),1);
     assert.equal(await page.locator("[data-review=allowed]").count(),1);
+    await checkProgramHeaderUpdates(page, program, locale);
     await page.locator("[data-annotation=e8]").focus();
     await page.evaluate(()=>window.retireAnnotations());
     assert.equal(await page.locator("[data-annotation]").count(),0);
@@ -27810,6 +27847,12 @@ async function checkReviewHeaders(context, origin, locale) {
     const row = page.locator("[data-entry-id=sample7] .rsi-disclosure-header");
     await row.scrollIntoViewIfNeeded();
     await shot("large-text");
+    const size = await row.locator(".rsi-review-badge").evaluate(el => {
+      const icon = el.querySelector("svg").getBoundingClientRect();
+      return [parseFloat(getComputedStyle(el).fontSize), icon.width, icon.height];
+    });
+    assert.deepEqual(size, [19,19,19], "review labels and shields follow the reading size");
+    assert(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "large warnings fit the row");
     const file = row.locator("[data-action=open-tool-file]");
     assert(await file.evaluate(el=>{
       const a = el.getBoundingClientRect();

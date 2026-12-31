@@ -37,15 +37,12 @@ export function activityIcon(doc:Document, activity:string) {
   return icon(doc, activities[activity] ?? "cube");
 }
 
-function inspectButton(doc:Document, inspect:()=>void) {
+function inspectButton(doc:Document) {
   const button = doc.createElement("button");
   button.type = "button";
   button.className = "rsi-tool-inspect";
   button.dataset.action = "inspect-tool";
-  button.title = t("tool.inspect");
-  button.setAttribute("aria-label",button.title);
   button.append(icon(doc,"code-outline"));
-  button.onclick = inspect;
   return button;
 }
 
@@ -86,24 +83,43 @@ export function toolSeat(
   doc:Document, entry:ConversationEntry, toggle:HTMLElement,
   annotation?:SlotAuthorityHandle, inspect?:()=>void,
 ) {
-  const {turnId,effectId,toolName:name,review} = entry;
+  const {id,turnId,effectId,toolName:name} = entry;
   const owner = turnId && effectId && name && annotation;
-  if (!owner && !inspect && !review) return;
+  if (!owner && !inspect && !entry.review) return;
   const element = doc.createElement("span");
   element.className = "rsi-tool-seat";
-  if (review) element.append(reviewBadge(doc,review));
   const host = owner && doc.createElement("span");
   if (host) element.append(host);
-  const button = inspect && inspectButton(doc, inspect);
-  if (button) element.append(button);
+  let badge: HTMLElement | undefined;
+  let button: HTMLButtonElement | undefined;
+  function update(review: Review | undefined, open?: () => void) {
+    badge?.remove();
+    badge = review && reviewBadge(doc, review);
+    if (badge) element.prepend(badge);
+    if (open) {
+      if (!button) {
+        button = inspectButton(doc);
+        element.append(button);
+      }
+      button.title = t("tool.inspect");
+      button.setAttribute("aria-label",button.title);
+      button.onclick = open;
+    } else if (button) {
+      if (button === doc.activeElement) toggle.focus({preventScroll:true});
+      button.remove();
+      button = undefined;
+    }
+  }
+  update(entry.review, inspect);
   let outlet:SlotOutletController | undefined;
   return {
-    element, button,
+    element, update,
+    get button() { return button; },
     setMounted(visible:boolean) {
       if (!owner || !host) return;
       if (visible) {
         outlet ??= owner.mountOutlet(host, {
-          instanceId:owner.name + ":" + entry.id,
+          instanceId:owner.name + ":" + id,
           props:{turnId,effectId,name},
           focusOnRemoval:() => toggle.focus({preventScroll:true}),
         });

@@ -513,7 +513,9 @@ and enforce the complete client composition contract:
 - `tool.call.annotation` is an inline Session list beside the built-in review
   shield in a mounted atomic or program header. It receives the owning
   `turnId`, `effectId` and Tool `name`. The seat is outside the disclosure
-  button and retires with the row. A decoration never grants approval.
+  button and retires with the row. A Program annotation stays mounted
+  across label and result changes for the same call. A decoration never
+  grants approval.
 - An open, mounted Tool result in the native transcript offers
   `tool.call.toolview` keyed by the recorded Tool name. Its default
   presents `tool.call.images` for image content with `images` in

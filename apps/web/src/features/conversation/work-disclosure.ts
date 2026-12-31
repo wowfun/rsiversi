@@ -1,4 +1,4 @@
-import { t } from "../../kernel/i18n.ts";
+import { localeStore, t, type LocaleCode } from "../../kernel/i18n.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 import type { TurnUsagePart } from "../../models/usage.ts";
 import type { AppendClock } from "../../plugins/message-clock.ts";
@@ -61,13 +61,15 @@ export function workDisclosures(
   inspect?: (entry: ConversationEntry) => void,
   annotation?:SlotAuthorityHandle,
 ) {
-  const seats = new WeakMap<HTMLElement, {entry:ConversationEntry; seat:NonNullable<ReturnType<typeof toolSeat>>}>();
+  const programs = new WeakMap<HTMLElement, {
+    entry: ConversationEntry; locale: LocaleCode; seat: ReturnType<typeof toolSeat>;
+  }>();
   function release(el:HTMLElement) {
-    const record = seats.get(el);
+    const record = programs.get(el);
     if (!record) return;
-    record.seat.setMounted(false);
-    record.seat.element.remove();
-    seats.delete(el);
+    record.seat?.setMounted(false);
+    record.seat?.element.remove();
+    programs.delete(el);
   }
   function render(item: Disclosure, existing?: HTMLElement, joined = false): HTMLElement {
     if (item.kind === "turn-trigger") {
@@ -110,9 +112,10 @@ export function workDisclosures(
         btn.dataset.processActivity = "";
       }
       btn.dataset.turnKey = disclosureKey;
+      const coordinator = !!program;
       btn.addEventListener("click", () => {
         btn.focus({preventScroll: true});
-        if (program && btn.getAttribute("aria-expanded") === "true") choices.delete("more:" + disclosureKey);
+        if (coordinator && btn.getAttribute("aria-expanded") === "true") choices.delete("more:" + disclosureKey);
         choices.set(disclosureKey, btn.dataset.limit
           ? Number(btn.dataset.limit) * 2 : btn.getAttribute("aria-expanded") !== "true");
         refresh();
@@ -137,33 +140,45 @@ export function workDisclosures(
         btn.prepend(glyph);
       }
       btn.disabled = locked;
-      const description = entry.toolMeta?.description;
-      let detail = btn.querySelector<HTMLElement>(".rsi-process-summary");
-      if (description && !detail) {
-        const sep = doc.createElement("span");
-        sep.className = "rsi-process-sep";
-        sep.setAttribute("aria-hidden","true");
-        detail = doc.createElement("bdi");
-        detail.className = "rsi-process-summary";
-        labelEl.after(sep,detail);
-      }
-      if (description && detail && detail.textContent !== description) detail.textContent = description;
-      if (entry.isError && !entry.review?.startsWith("AUTO_REVIEW_") && !btn.querySelector("[data-tool-failure]")) {
-        const failure = doc.createElement("span");
-        failure.dataset.toolFailure = "";
-        failure.textContent = t("tool.failed");
-        (detail ?? labelEl).after(failure);
-      }
-      if (seats.get(el)?.entry !== entry) {
-        release(el);
-        const seat = toolSeat(doc,entry,btn,annotation,
-          inspect && !entry.toolPhase && entry.factSeq ? () => inspect(entry) : undefined);
-        if (seat) {
-          btn.classList.add("rsi-disclosure-row");
-          el.append(seat.element);
-          seat.setMounted(true);
-          seats.set(el,{entry,seat});
+      const previous = programs.get(el);
+      const locale = localeStore.getSnapshot();
+      if (previous?.entry !== entry || previous.locale !== locale) {
+        if (previous) {
+          btn.querySelectorAll(".rsi-process-sep, .rsi-process-summary, [data-tool-failure]").forEach(node => node.remove());
         }
+        const description = entry.toolMeta?.description;
+        let last = labelEl;
+        if (description) {
+          const sep = doc.createElement("span");
+          sep.className = "rsi-process-sep";
+          sep.setAttribute("aria-hidden","true");
+          const detail = doc.createElement("bdi");
+          detail.className = "rsi-process-summary";
+          detail.textContent = description;
+          labelEl.after(sep,detail);
+          last = detail;
+        }
+        if (entry.isError && !entry.review?.startsWith("AUTO_REVIEW_")) {
+          const failure = doc.createElement("span");
+          failure.dataset.toolFailure = "";
+          failure.textContent = t("tool.failed");
+          last.after(failure);
+        }
+        const open = inspect && !entry.toolPhase && entry.factSeq ? () => inspect(entry) : undefined;
+        let seat = previous?.seat;
+        // The fold key already binds this Turn and effect. The outlet also owns the entry and Tool.
+        if (seat && previous?.entry.id === entry.id && previous.entry.toolName === entry.toolName) {
+          seat.update(entry.review, open);
+        } else {
+          release(el);
+          seat = toolSeat(doc, entry, btn, annotation, open);
+          btn.classList.toggle("rsi-disclosure-row", !!seat);
+          if (seat) {
+            el.append(seat.element);
+            seat.setMounted(true);
+          }
+        }
+        programs.set(el, {entry, locale, seat});
       }
     }
     if (limit) {
