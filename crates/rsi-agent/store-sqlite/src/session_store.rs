@@ -7,8 +7,8 @@ use super::session_log::{self, FactPosition};
 use super::validation::{HeaderFields, HeaderReader};
 use super::*;
 use rsi_agent_session_protocol::{
-    AgentMessageSource, AgentMessageSourceKind, MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery,
-    QueueSlot,
+    AgentMessageSource, AgentMessageSourceKind, AgentPath, MAXIMUM_AGENT_IDENTIFIER_BYTES,
+    MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery, QueueSlot,
 };
 use rsi_agent_store_protocol::{
     MailboxRead, MailboxSelection, StoreInboxControlState, StoreMailboxSelection,
@@ -92,6 +92,8 @@ macro_rules! visible_ready_messages {
     };
 }
 
+// Unary + on a parameter keeps SQLite from recompiling an indexed lookup
+// or LIMIT on every bind. Applying it to the indexed column would defeat the seek.
 macro_rules! ready_messages {
     () => {
         concat!(
@@ -104,7 +106,7 @@ macro_rules! ready_messages {
                CASE WHEN octet_length(json_extract(payload, '$.src')) <= 12
                     THEN json_extract(payload, '$.src') ELSE '' END",
             visible_ready_messages!(),
-            " AND json_extract(payload, '$.r') = ?1"
+            " AND json_extract(payload, '$.r') = +?1"
         )
     };
 }
@@ -116,11 +118,15 @@ pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str = concat!(
     " > (printf('%016x', ?2) || char(1) || ?3 || char(1) || printf('%016x', ?4))
       ORDER BY ",
     ready_order!(),
-    " LIMIT ?5"
+    " LIMIT +?5"
 );
 
-const LIST_READY_MESSAGES_FIRST_SQL: &str =
-    concat!(ready_messages!(), " ORDER BY ", ready_order!(), " LIMIT ?5");
+const LIST_READY_MESSAGES_FIRST_SQL: &str = concat!(
+    ready_messages!(),
+    " ORDER BY ",
+    ready_order!(),
+    " LIMIT +?2"
+);
 
 pub(super) const LIST_AGENT_CHILDREN_SQL: &str = concat!(
     "SELECT substr(record_key, 4),
@@ -128,16 +134,16 @@ pub(super) const LIST_AGENT_CHILDREN_SQL: &str = concat!(
             json_extract(payload, '$.t')
      FROM store_records INDEXED BY child_records
      WHERE ", child_record!(),
-    " AND json_extract(payload, '$.p') = ?1
+    " AND json_extract(payload, '$.p') = +?1
        AND record_key > 'an:' || ?2 AND record_key < 'an;'
        AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(store_records.record_key, 4))
-     ORDER BY record_key LIMIT ?3"
+     ORDER BY record_key LIMIT +?3"
 );
 
 pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str = concat!(
     "SELECT json_extract(payload, '$.r')",
     visible_ready_messages!(),
-    " AND json_extract(payload, '$.r') > ?1 ORDER BY json_extract(payload, '$.r') LIMIT 1"
+    " AND json_extract(payload, '$.r') > +?1 ORDER BY json_extract(payload, '$.r') LIMIT 1"
 );
 
 pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str = concat!(
@@ -190,7 +196,7 @@ fn query_inbox_controls(connection: &Connection, id: &SessionId) -> Result<Store
                     EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || ?1 || char(1) AND record_key < 'ot:' || ?1 || char(2)),
                     EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || ?1),
                     EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'pm:'
-                       AND json_extract(payload, '$.rc') IS NOT NULL AND ", pending_session!(), " = ?1)
+                       AND json_extract(payload, '$.rc') IS NOT NULL AND ", pending_session!(), " = +?1)
              FROM sessions
              WHERE session_id = ?1
                AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)"
@@ -233,8 +239,8 @@ fn visit_pending(
                  WHERE substr(record_key, 1, 3) = 'pm:'
                    AND ",
             pending_session!(),
-            " = ?1
-                 ORDER BY json_extract(payload, '$.ac') LIMIT ?2"
+            " = +?1
+                 ORDER BY json_extract(payload, '$.ac') LIMIT +?2"
         ))
         .map_err(sql_error)?;
     let mut rows = statement
@@ -2430,33 +2436,26 @@ impl SessionStore for SqliteStore {
             } else {
                 LIST_READY_MESSAGES_FIRST_SQL
             };
-            let mut statement = connection.prepare(sql).map_err(sql_error)?;
-            let (after_timestamp, after_session, after_seq) =
-                after.as_ref().map_or((None, None, None), |cursor| {
-                    (
-                        Some(sqlite_u64("ready timestamp", cursor.timestamp_ms)),
-                        Some(cursor.session_id.as_str()),
-                        Some(sqlite_u64("ready control sequence", cursor.control_seq)),
-                    )
-                });
+            let mut statement = connection.prepare_cached(sql).map_err(sql_error)?;
+            let sqlite_limit = with_lookahead(limit);
             rsi_counters::observe!(Budgets);
-            let mut rows = statement
-                .query(params![
+            let mut rows = match after {
+                Some(cursor) => statement.query(params![
                     root_session_id.as_str(),
-                    after_timestamp.transpose()?,
-                    after_session,
-                    after_seq.transpose()?,
-                    with_lookahead(limit),
-                ])
-                .map_err(sql_error)?;
+                    sqlite_u64("ready timestamp", cursor.timestamp_ms)?,
+                    cursor.session_id.as_str(),
+                    sqlite_u64("ready control sequence", cursor.control_seq)?,
+                    sqlite_limit,
+                ]),
+                None => statement.query(params![root_session_id.as_str(), sqlite_limit]),
+            }
+            .map_err(sql_error)?;
             let mut messages = Vec::new();
             while let Some(row) = rows.next().map_err(sql_error)? {
                 let source = crate::text::borrowed_text(row, 4, 12).map_err(sql_error)?;
                 messages.push(StoreReadyMessage {
-                    session_id: SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
-                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
-                    message_id: MessageId::new(bounded_text(row, 1, 256).map_err(sql_error)?)
-                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                    session_id: session_id_from_row(row)?,
+                    message_id: message_id_from_row(row, 1)?,
                     control_seq: decode_u64(
                         "ready control sequence",
                         row.get(2).map_err(sql_error)?,
@@ -2505,8 +2504,8 @@ impl SessionStore for SqliteStore {
                          WHERE substr(record_key, 1, 3) = 'pm:'
                            AND ",
                         pending_session!(),
-                        " = ?1
-                         ORDER BY json_extract(payload, '$.ac') LIMIT ?2"
+                        " = +?1
+                         ORDER BY json_extract(payload, '$.ac') LIMIT +?2"
                     ))
                     .map_err(sql_error)?;
                 let mut rows = statement
@@ -2521,16 +2520,7 @@ impl SessionStore for SqliteStore {
                             "pending inbox exceeds its bound".into(),
                         ));
                     }
-                    let message = crate::text::borrowed_text(
-                        row,
-                        0,
-                        rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
-                    )
-                    .map_err(sql_error)?;
-                    state.pending_message_ids.push(
-                        MessageId::new(message)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    );
+                    state.pending_message_ids.push(message_id_from_row(row, 0)?);
                 }
             }
             transaction.commit().map_err(sql_error)?;
@@ -2569,7 +2559,7 @@ impl SessionStore for SqliteStore {
                     transaction
                         .prepare_cached(
                             "SELECT payload FROM store_records
-                                 WHERE record_key >= ?1 AND record_key < ?2
+                                 WHERE record_key >= +?1 AND record_key < +?2
                                  ORDER BY record_key LIMIT 1",
                         )
                         .map_err(sql_error)?
@@ -2766,22 +2756,15 @@ impl SessionStore for SqliteStore {
                 .map_err(sql_error)?;
             let mut children = Vec::new();
             while let Some(row) = rows.next().map_err(sql_error)? {
-                let path: rsi_agent_session_protocol::AgentPath = decode_json(
-                    "Agent path",
-                    super::text::borrowed_text(
-                        row,
-                        1,
-                        rsi_agent_session_protocol::AgentPath::MAXIMUM_JSON_BYTES,
-                    )
-                    .map_err(sql_error)?,
-                )?;
+                let path = agent_path_from_row(row, 1)?;
                 if path.depth() == 0 {
                     return Err(StoreError::Corrupt("Agent-child path names a root".into()));
                 }
                 children.push(StoreAgentChild {
                     session_id: session_id_from_row(row)?,
                     path,
-                    task_name: bounded_text(row, 2, 256).map_err(sql_error)?,
+                    task_name: bounded_text(row, 2, MAXIMUM_AGENT_IDENTIFIER_BYTES)
+                        .map_err(sql_error)?,
                 });
             }
             let has_more = children.len() > limit;
@@ -3313,6 +3296,12 @@ pub(super) fn subtree_session_ids(
     )
 }
 
+fn subtree_cycle() -> StoreError {
+    StoreError::Corrupt("Agent subtree contains a cycle through its root".into())
+}
+
+// One parent per node means a reachable cycle repeats the root. Preserve the
+// repeat for the reader instead of building a duplicate-elimination table.
 macro_rules! subtree_query {
     ($projection:expr) => {
         concat!(
@@ -3320,12 +3309,12 @@ macro_rules! subtree_query {
                SELECT session_id FROM sessions
                WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
                  AND session_id = ?1
-               UNION
+               UNION ALL
                SELECT substr(child.record_key, 4) FROM store_records child JOIN subtree parent
                  ON json_extract(child.payload, '$.p') = parent.session_id
                WHERE substr(child.record_key, 1, 3) = 'an:'
                  AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(child.record_key, 4))
-               LIMIT ?2
+               LIMIT +?2
              ) ",
             $projection
         )
@@ -3346,17 +3335,18 @@ fn indexed_session_page(mut rows: rusqlite::Rows<'_>, limit: usize) -> Result<St
 }
 
 fn session_key_from_row<'a>(row: &'a rusqlite::Row<'_>) -> Result<&'a [u8]> {
-    super::text::borrowed_bytes(
-        row,
-        0,
-        rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
-    )
-    .map_err(sql_error)
+    super::text::borrowed_bytes(row, 0, MAXIMUM_AGENT_IDENTIFIER_BYTES).map_err(sql_error)
 }
 
 fn session_id_from_key(key: &[u8]) -> Result<SessionId> {
     let id = super::text::decoded_text(0, key).map_err(sql_error)?;
     SessionId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
+fn message_id_from_row(row: &rusqlite::Row<'_>, column: usize) -> Result<MessageId> {
+    let message = crate::text::borrowed_text(row, column, MAXIMUM_AGENT_IDENTIFIER_BYTES)
+        .map_err(sql_error)?;
+    MessageId::new(message).map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
 pub(super) fn session_id_from_row(row: &rusqlite::Row<'_>) -> Result<SessionId> {
@@ -3389,7 +3379,11 @@ impl StoreInner {
                     "Agent subtree exceeds its node bound".into(),
                 ));
             }
-            members.push(session_id_from_row(row)?);
+            let id = session_id_from_row(row)?;
+            if !members.is_empty() && &id == root {
+                return Err(subtree_cycle());
+            }
+            members.push(id);
         }
         let mut cache = self.validated_sessions.lock().ok();
         members
@@ -3398,7 +3392,12 @@ impl StoreInner {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+fn agent_path_from_row(row: &rusqlite::Row<'_>, column: usize) -> Result<AgentPath> {
+    let json = super::text::borrowed_text(row, column, AgentPath::MAXIMUM_JSON_BYTES)
+        .map_err(sql_error)?;
+    decode_json("Agent path", json)
+}
+
 pub(super) fn read_agent_subtree(
     connection: &Connection,
     root: &SessionId,
@@ -3406,34 +3405,26 @@ pub(super) fn read_agent_subtree(
     let mut statement = connection
         .prepare_cached(
             subtree_query!(concat!("SELECT session.session_id,
-               CASE WHEN length(CAST(json_extract(node.payload, '$.p') AS BLOB)) <= ?4 THEN json_extract(node.payload, '$.p') END,
-               CASE WHEN length(CAST(json_extract(node.payload, '$.path') AS BLOB)) <= ?3 THEN json_extract(node.payload, '$.path') END,
-               CASE WHEN length(CAST(json_extract(node.payload, '$.t') AS BLOB)) <= ?4 THEN json_extract(node.payload, '$.t') END,
-               CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.cs'), 0) END,
+               json_extract(node.payload, '$.p'),
+               json_extract(node.payload, '$.path'),
+               json_extract(node.payload, '$.t'),
+               COALESCE(json_extract(session.meta_json, '$.cs'), 0),
                EXISTS(SELECT 1 FROM store_records ot WHERE ot.record_key >= 'ot:' || subtree.session_id || char(1) AND ot.record_key < 'ot:' || subtree.session_id || char(2)),
                EXISTS(SELECT 1 FROM store_records aa WHERE aa.record_key = 'aa:' || subtree.session_id),
                COALESCE(json_extract(session.meta_json, '$.p'), 0) = 0 AND EXISTS(SELECT 1 FROM store_records pm WHERE substr(pm.record_key, 1, 3) = 'pm:' AND json_extract(pm.payload, '$.rc') IS NOT NULL AND ", pending_session!(), " = subtree.session_id),
-               CASE WHEN subtree.session_id = ?1 THEN
-                 EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = json_extract(node.payload, '$.p'))
-                 ELSE 0 END,
-               CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.ls'), 0) END,
-               CASE WHEN octet_length(json_extract(node.payload, '$.o')) <= ?5 THEN json_extract(node.payload, '$.o') END,
-               CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.p'), 0) != 0 END
+               COALESCE(json_extract(session.meta_json, '$.ls'), 0),
+               json_extract(node.payload, '$.o'),
+               COALESCE(json_extract(session.meta_json, '$.p'), 0) != 0
              FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
-             LEFT JOIN store_records node ON node.record_key = 'an:' || subtree.session_id
-             ORDER BY subtree.session_id")),
+             LEFT JOIN store_records node ON subtree.session_id != ?1
+               AND node.record_key = 'an:' || subtree.session_id AND octet_length(node.payload) <= ?3")),
         )
         .map_err(sql_error)?;
     let mut rows = statement
         .query(params![
             root.as_str(),
             with_lookahead(MAXIMUM_DURABLE_AGENT_TREE_NODES),
-            i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH * 6 + 2)
-                .expect("path bound fits SQLite INTEGER"),
-            i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES)
-                .expect("identifier bound fits SQLite INTEGER"),
-            i64::try_from(super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES)
-                .expect("owner bound fits SQLite INTEGER")
+            i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded record")
         ])
         .map_err(sql_error)?;
     let mut session = None;
@@ -3445,15 +3436,10 @@ pub(super) fn read_agent_subtree(
             ));
         }
         let status = StoreAgentSessionStatus {
-            inbox_paused: row
-                .get::<_, Option<bool>>(11)
-                .map_err(sql_error)?
-                .ok_or_else(|| {
-                    StoreError::Corrupt("Agent subtree references a missing Session".into())
-                })?,
+            inbox_paused: row.get(10).map_err(sql_error)?,
             last_settled_control_seq: decode_u64(
                 "last settlement sequence",
-                row.get(9).map_err(sql_error)?,
+                row.get(8).map_err(sql_error)?,
             )?,
             session_id: session_id_from_row(row)?,
             durable_control_seq: decode_u64("Agent control tail", row.get(4).map_err(sql_error)?)?,
@@ -3462,20 +3448,17 @@ pub(super) fn read_agent_subtree(
             has_waking_message: row.get(7).map_err(sql_error)?,
         };
         if &status.session_id == root {
-            if row.get::<_, bool>(8).map_err(sql_error)? {
-                return Err(StoreError::Corrupt(
-                    "Agent subtree contains a cycle through its root".into(),
-                ));
+            if session.replace(status).is_some() {
+                return Err(subtree_cycle());
             }
-            session = Some(status);
             continue;
         }
         descendants.push(StoreAgentDescendantStatus {
             execution_owner: decode_projected_json(
                 "execution owner",
-                super::text::optional_borrowed_text(
+                super::text::optional_borrowed_bytes(
                     row,
-                    10,
+                    9,
                     super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES,
                 )
                 .map_err(sql_error)?,
@@ -3483,31 +3466,15 @@ pub(super) fn read_agent_subtree(
             )?,
             status,
             parent_session_id: SessionId::new(
-                row.get::<_, Option<String>>(1)
-                    .map_err(sql_error)?
-                    .ok_or_else(|| {
-                        StoreError::Corrupt(
-                            "indexed Agent parent is absent or exceeds its byte bound".into(),
-                        )
-                    })?,
+                super::text::borrowed_text(row, 1, MAXIMUM_AGENT_IDENTIFIER_BYTES)
+                    .map_err(sql_error)?,
             )
             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-            path: decode_json(
-                "Agent path",
-                &row.get::<_, Option<String>>(2)
-                    .map_err(sql_error)?
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("indexed Agent path exceeds its byte bound".into())
-                    })?,
-            )?,
-            task_name: row
-                .get::<_, Option<String>>(3)
-                .map_err(sql_error)?
-                .ok_or_else(|| {
-                    StoreError::Corrupt("indexed Agent task name exceeds its byte bound".into())
-                })?,
+            path: agent_path_from_row(row, 2)?,
+            task_name: bounded_text(row, 3, MAXIMUM_AGENT_IDENTIFIER_BYTES).map_err(sql_error)?,
         });
     }
+    descendants.sort_unstable_by(|a, b| a.status.session_id.cmp(&b.status.session_id));
     let snapshot = StoreAgentSubtreeSnapshot {
         session: session.ok_or_else(|| StoreError::NotFound(root.to_string()))?,
         descendants,

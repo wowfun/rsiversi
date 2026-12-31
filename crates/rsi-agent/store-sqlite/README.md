@@ -573,6 +573,13 @@ A Session inspection uses one snapshot of the live subtree, the root summary
 and pending metadata. The summary supplies both durable positions. Only a root
 with an open Turn or active activation needs the corresponding detail query.
 The reader reuses the prepared subtree statement on its connection.
+The bounded recursive query streams each reachable live member. Each
+Agent node has one parent, so a cycle reachable from the requested root
+must revisit that root. Both membership and activity reads reject a repeat.
+The reader orders the returned descendants by Session ID in place. The
+join bounds the Agent node payload before projecting its fields. The
+reader checks each projected field against its byte limit while borrowed.
+Only descendants need a parent, path, task name and execution owner.
 
 On a validated Session, Step selection, inspection and summary read pending
 metadata without loading acceptance bodies. Step selection and summary skip
@@ -696,8 +703,12 @@ Purge removes Facts before their
 accepted controls. Unsupported schemas are rejected during
 read-only preflight; no automatic migration or reset is performed.
 The Session row projects inbox suspension from canonical controls. Ready queries
-filter suspended Sessions without rewriting their message candidates; canonical
-validation compares the stored flag with control replay.
+filter suspended Sessions without rewriting their message candidates. Canonical
+validation compares the stored flag with control replay. Each reader reuses
+prepared statements for first and subsequent pages of roots and messages.
+Mailbox, child and subtree reads keep the index seeks and bounded lookahead
+independent of which Session and page size the caller binds. Changing those
+parameters alone must not recompile the statements.
 Each control row also stores its committing append's final Fact watermark.
 Append writes this anchor in the canonical transaction. Cold validation checks
 anchor order and the Fact tail before exposing a control page. Presentation can

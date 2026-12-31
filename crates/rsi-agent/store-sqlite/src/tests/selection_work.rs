@@ -1061,6 +1061,108 @@ async fn admission_observes_released_slots_and_rolls_back_late_conflicts() {
 }
 
 #[tokio::test]
+async fn subtree_returns_session_order_without_sql_sort_or_automatic_index() {
+    static SORTS: AtomicI64 = AtomicI64::new(0);
+    static INDEX_ROWS: AtomicI64 = AtomicI64::new(0);
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let parent = test_header("middle");
+    let child = test_child_header(&parent, "z-child");
+    let leaf = test_child_header(&child, "a-leaf");
+    for header in [parent.clone(), child, leaf] {
+        store
+            .append(AppendBatch {
+                session_id: header.session_id().clone(),
+                expected_seq: 0,
+                header: Some(header),
+                facts: vec![test_fact(1).into()],
+            })
+            .await
+            .unwrap();
+    }
+    trace_readers(
+        &store,
+        STATEMENT_WORK,
+        Some(|event| {
+            SORTS.fetch_add(
+                sqlite_work_delta(&event, StatementStatus::Sort),
+                Ordering::Relaxed,
+            );
+            INDEX_ROWS.fetch_add(
+                sqlite_work_delta(&event, StatementStatus::AutoIndex),
+                Ordering::Relaxed,
+            );
+        }),
+    );
+    let tree = store
+        .read_agent_subtree_snapshot(parent.session_id())
+        .await
+        .unwrap();
+    assert_eq!(tree.descendants.len(), 2);
+    assert_eq!(tree.descendants[0].status.session_id.as_str(), "a-leaf");
+    assert_eq!(tree.descendants[1].status.session_id.as_str(), "z-child");
+    assert_eq!(
+        (
+            SORTS.load(Ordering::Relaxed),
+            INDEX_ROWS.load(Ordering::Relaxed)
+        ),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn mailbox_and_tree_reads_reuse_statements_across_roots_and_cursors() {
+    static FIRST_RUNS: AtomicU64 = AtomicU64::new(0);
+    static REPLANNED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let a = seed_ready_root(&store, "a-root", 3).await;
+    let b = seed_ready_root(&store, "b-root", 3).await;
+    store
+        .with_writer(|db| db.execute_batch("ANALYZE").map_err(sql_error))
+        .await
+        .unwrap();
+    // Let the reader refresh its schema before measuring bound parameters.
+    store.header(&a).await.unwrap();
+    trace_readers(
+        &store,
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(|event| {
+            if let TraceEvent::Profile(stmt, _) = event {
+                if stmt.get_status(StatementStatus::Run) == 1 {
+                    FIRST_RUNS.fetch_add(1, Ordering::Relaxed);
+                }
+                if stmt.get_status(StatementStatus::RePrepare) != 0 {
+                    REPLANNED.get_or_init(|| stmt.sql().into_owned());
+                }
+            }
+        }),
+    );
+    for id in [&a, &b] {
+        let mut after = None;
+        for seq in 1..=3 {
+            let page = store
+                .list_ready_messages(id, after.as_ref(), 1)
+                .await
+                .unwrap();
+            assert_eq!(page.messages.len(), 1);
+            assert_eq!(&page.messages[0].session_id, id);
+            assert_eq!(page.messages[0].control_seq, seq);
+            assert_eq!(page.has_more, seq != 3);
+            after = Some(page.messages[0].cursor());
+        }
+    }
+    assert_eq!(FIRST_RUNS.load(Ordering::Relaxed), 2);
+    for (id, limit) in [(&a, 1), (&b, 2)] {
+        store.list_ready_roots(Some(id), limit).await.unwrap();
+        store.list_agent_children(id, None, limit).await.unwrap();
+        store.read_inbox_control_state(id, true).await.unwrap();
+        store.inspect_session(id).await.unwrap();
+    }
+    assert_eq!(REPLANNED.get(), None);
+}
+
+#[tokio::test]
 async fn empty_ready_root_pages_do_not_allocate_slots_for_unseen_roots() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

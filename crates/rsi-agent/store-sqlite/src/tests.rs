@@ -1894,6 +1894,10 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
         ("$.t", "invalid name".into()),
         ("$.path", " ".repeat(4096)),
         ("$.o", " ".repeat(4097)),
+        (
+            "$.extra",
+            "x".repeat(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
+        ),
     ] {
         let original: String = {
             let mut slot = store.test_catalog().writer.lock().unwrap();
@@ -2653,6 +2657,8 @@ async fn cold_activation_replay_reads_the_immutable_header_once() {
 
 #[cfg(any(unix, windows))]
 fn test_child_header(parent: &SessionHeader, id: &str) -> SessionHeader {
+    let mut path = parent.agent_path().segments().to_vec();
+    path.push(1);
     parent
         .forked_child(
             SessionId::new(id).unwrap(),
@@ -2671,8 +2677,8 @@ fn test_child_header(parent: &SessionHeader, id: &str) -> SessionHeader {
                     effective_turns: 0,
                 }
                 .into(),
-                root_session_id: parent.session_id().clone(),
-                path: rsi_agent_session_protocol::AgentPath::new(vec![1]).unwrap(),
+                root_session_id: parent.agent_root_id().clone(),
+                path: rsi_agent_session_protocol::AgentPath::new(path).unwrap(),
                 task_name: "child".into(),
             },
             rsi_agent_session_protocol::ModelSelection::baseline(parent.settings()),
