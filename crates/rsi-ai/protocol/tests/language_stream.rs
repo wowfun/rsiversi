@@ -9,6 +9,134 @@ fn usage() -> TokenUsage {
 }
 
 #[test]
+fn language_events_reject_unknown_keys_before_reading_their_values() {
+    let input = br#"{"type":"content_finished","index":0,"unknown":"#;
+    let error = serde_json::from_slice::<LanguageEvent>(input).unwrap_err();
+    assert!(error.is_data(), "{error}");
+}
+
+#[test]
+fn content_starts_are_closed_objects_even_inside_a_tagged_packet() {
+    use rsi_ai_protocol::portable::ControlResponse;
+    for content in [
+        r#"["text"]"#,
+        "[1]",
+        r#"{"type":0}"#,
+        r#"{"type":"text","extra":"x"}"#,
+        r#"{"type":"reasoning","id":null}"#,
+        r#"{"type":"text","type":"text"}"#,
+        r#"{"type":"tool_call","id":"call","name":"read"}"#,
+        r#"{"type":"tool_call","id":"call","name":"read","kind":0}"#,
+        r#"{"type":"tool_call","id":"call","name":"read","kind":{"function":null}}"#,
+    ] {
+        let packet = format!(
+            r#"{{"op":"language","event":{{"type":"content_started","content":{content},"index":0}}}}"#
+        );
+        assert!(
+            serde_json::from_str::<ContentStart>(content).is_err(),
+            "{content}"
+        );
+        assert!(
+            serde_json::from_str::<ControlResponse>(&packet).is_err(),
+            "{content}"
+        );
+    }
+    let tool = r#"{"name":"read","kind":"function","id":"call","type":"tool_call"}"#;
+    assert!(matches!(
+        serde_json::from_str::<ContentStart>(tool),
+        Ok(ContentStart::ToolCall {
+            kind: rsi_ai_protocol::ToolCallKind::Function,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn language_event_fields_follow_the_tag_even_when_it_arrives_last() {
+    let replay = ProviderExtension::new("fixture", 1, serde_json::json!({"x":123})).unwrap();
+    for event in [
+        LanguageEvent::ContentStarted {
+            index: 1,
+            content: ContentStart::Text,
+        },
+        LanguageEvent::ContentDelta {
+            index: 1,
+            delta: ContentDelta::Reasoning("hidden".into()),
+        },
+        LanguageEvent::ContentFinished { index: 1 },
+        LanguageEvent::Source {
+            source: Source {
+                id: "ref".into(),
+                title: None,
+                url: None,
+            },
+        },
+        LanguageEvent::Warning {
+            warning: Warning {
+                code: "limit".into(),
+                message: "bounded text".into(),
+            },
+        },
+        LanguageEvent::Usage { usage: usage() },
+        LanguageEvent::Finished {
+            reason: FinishReason::Stop,
+            replay: Some(replay.clone()),
+        },
+        LanguageEvent::Failed {
+            error: AiError::new(
+                ErrorKind::Server,
+                ErrorPhase::Stream,
+                DispatchStatus::Dispatched,
+                "stopped",
+            )
+            .unwrap(),
+            replay: Some(replay),
+        },
+    ] {
+        let mut value = serde_json::to_value(&event).unwrap();
+        let fields = value.as_object_mut().unwrap();
+        let tag = fields.shift_remove("type").unwrap();
+        fields.insert("type".into(), tag);
+        let json = serde_json::to_string(&value).unwrap();
+        assert_eq!(serde_json::from_str::<LanguageEvent>(&json).unwrap(), event);
+        assert_eq!(
+            serde_json::from_value::<LanguageEvent>(value).unwrap(),
+            event
+        );
+    }
+    for invalid in [
+        r#"{"type":"content_finished","index":1,"index":2}"#,
+        r#"{"type":"content_finished","index":1,"replay":null}"#,
+        r#"{"index":1,"content":{"type":"text"},"type":"content_finished"}"#,
+        r#"{"type":"content_started","index":1,"content":{"type":"text"},"delta":{"type":"text","value":"x"}}"#,
+        r#"{"type":"content_started","index":0}"#,
+        r#"{"type":"finished","reason":"stop","replay":null,"replay":null}"#,
+        r#"{"type":"finished","reason":"stop","type":"finished"}"#,
+        r#"{"type":"finished","reason":"stop","index":null}"#,
+        r#"{"type":"finished","error":null}"#,
+        r#"{"type":"finished","reason":{"stop":null}}"#,
+        r#"{"type":"usage","usage":{"input_tokens":1,"output_tokens":2,"reasoning_tokens":3}}"#,
+        r#"{"type":"stopped","reason":"stop"}"#,
+        r#"{"type":{"finished":null},"reason":"stop"}"#,
+        r#"{"type":6,"reason":"stop"}"#,
+        r#"{"reason":"stop"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<LanguageEvent>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
+    assert_eq!(
+        serde_json::from_str::<LanguageEvent>(r#"{"reason":"stop","type":"fini\u0073hed"}"#)
+            .unwrap(),
+        LanguageEvent::Finished {
+            reason: FinishReason::Stop,
+            replay: None
+        }
+    );
+}
+
+#[test]
 fn assembled_bytes_count_the_admitted_prefix_without_replay_or_rejected_runs() {
     use rsi_ai_protocol::{ContentDeltaKind, LanguageStreamValidator, ToolCallKind};
 

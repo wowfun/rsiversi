@@ -1,6 +1,7 @@
 use std::{fmt, sync::Arc};
 
 mod assembler;
+mod decode;
 mod stream;
 pub use assembler::LanguageAssembler;
 pub use stream::LanguageStreamValidator;
@@ -154,7 +155,7 @@ pub enum ContentBlock {
 }
 
 /// Metadata that opens one streamed content block.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContentStart {
@@ -367,7 +368,7 @@ impl ProviderExtension {
 }
 
 /// Normalized language events emitted by every adapter.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LanguageEvent {

@@ -99,8 +99,13 @@ local execution and formats it with `file_handle_text`; absent or nonlocal acces
 produces an explicit unavailable handle. The execution fact grants no authority.
 No provider reads or uploads the complete file, and a file reference does not
 imply image/audio capability or filesystem authority.
-Each normalized language event exposes the same context-free field validation
-for durable envelopes. `LanguageStreamValidator` owns ordering, aggregate bounds,
+Decode a normalized Language event directly into its typed fields in any
+order. Reject unfamiliar field names before consuming their values. Only
+terminal events can carry replay state, including explicit null. A content
+start is a closed object. Text and reasoning carry only a string tag. A
+Tool call also requires its ID, name and syntax. Syntax and finish reason
+are strings. Each normalized event exposes the same context-free field
+validation for durable envelopes. `LanguageStreamValidator` owns ordering, aggregate bounds,
 and terminal grammar across the stream. It retains block states and counters,
 not content, sources, warnings, replay payloads, or provider errors. A valid
 Failed, MaxTokens, or Cancelled stream is admissible evidence; validation alone
