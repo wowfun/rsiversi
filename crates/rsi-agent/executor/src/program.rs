@@ -3,12 +3,8 @@ use super::*;
 use futures_util::stream::FuturesUnordered;
 use rsi_agent_session_protocol::{MAXIMUM_PROGRAM_OUTSTANDING_CALLS, ToolOrigin};
 use rsi_agent_turn_protocol::{ProgramToolCalls, ProgramToolDispatcher};
-use rsi_tools_protocol::{ToolDefinition, ToolProgramRole};
+use rsi_tools_protocol::ToolDefinition;
 use tokio::sync::{Mutex as Cursor, mpsc, oneshot};
-
-fn program_eligible(definition: &ToolDefinition) -> bool {
-    definition.program_role() == ToolProgramRole::Callable
-}
 
 pub(super) fn coordinator_sandbox(current: SandboxMode, arguments: &Value) -> SandboxMode {
     match arguments.get("sandbox_permissions").and_then(Value::as_str) {
@@ -20,77 +16,6 @@ pub(super) fn coordinator_sandbox(current: SandboxMode, arguments: &Value) -> Sa
 
 fn scoped_tool(name: &str) -> bool {
     matches!(name, "bash" | "pwsh" | "write" | "edit" | "apply_patch")
-}
-
-fn selected(names: Option<&[String]>, name: &str) -> bool {
-    names.is_none_or(|names| {
-        names
-            .binary_search_by(|item| item.as_str().cmp(name))
-            .is_ok()
-    })
-}
-
-pub(super) struct EffectiveStepCatalog {
-    names: Option<Arc<[String]>>,
-    pub(super) sdk_only: bool,
-}
-
-impl EffectiveStepCatalog {
-    pub(super) fn new(composition: &AgentCompositionPin, names: Option<Arc<[String]>>) -> Self {
-        Self {
-            sdk_only: composition.uses_sdk_bindings(names.as_deref()),
-            names,
-        }
-    }
-
-    pub(super) fn admits(&self, name: &str) -> bool {
-        selected(self.names.as_deref(), name)
-    }
-
-    pub(super) fn model_catalog(
-        &self,
-        composition: &AgentCompositionPin,
-    ) -> rsi_tools_protocol::Result<Vec<ToolDefinition>> {
-        if self.names.as_deref().is_some_and(<[_]>::is_empty) {
-            return Ok(Vec::new());
-        }
-        composition
-            .validate_tool_catalog()
-            .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-        let tools = composition.tools();
-        let include_bindings = self.sdk_only
-            && self.admits("run_code")
-            && tools.program_role("run_code") == Some(ToolProgramRole::Coordinator);
-        let mut visible = Vec::new();
-        let mut bindings = serde_json::Map::new();
-        tools.visit_definitions(&mut |definition| {
-            if !self.admits(definition.name()) {
-                return;
-            }
-            if !self.sdk_only || !program_eligible(definition) {
-                visible.push(definition.clone());
-            } else if include_bindings {
-                let mut arguments = definition.input_schema().clone();
-                if let Some(fields) = arguments.as_object_mut() {
-                    fields.insert("description".into(), Value::from(definition.description()));
-                }
-                bindings.insert(definition.name().to_owned(), arguments);
-            }
-        });
-        if !bindings.is_empty()
-            && let Some(coordinator) = visible.iter_mut().find(|tool| tool.name() == "run_code")
-        {
-            let mut schema = coordinator.input_schema().clone();
-            schema["$defs"] = Value::Object(bindings);
-            let description = format!(
-                "{} Use each $defs entry as the argument schema for await tools.<name>(args). These bindings are available only in this program.",
-                coordinator.description()
-            );
-            *coordinator = ToolDefinition::new("run_code", description, schema)?
-                .with_program_role(ToolProgramRole::Coordinator);
-        }
-        Ok(visible)
-    }
 }
 
 struct RequestInput {
@@ -117,14 +42,8 @@ pub(super) fn selected_dispatch(
     names: Option<&[String]>,
     sender: mpsc::UnboundedSender<Request>,
 ) -> ProgramToolCalls {
-    let mut definitions = Vec::new();
-    composition.tools().visit_definitions(&mut |definition| {
-        if program_eligible(definition) && selected(names, definition.name()) {
-            definitions.push(definition.clone());
-        }
-    });
     ProgramToolCalls(Arc::new(Dispatch {
-        definitions: definitions.into(),
+        definitions: composition.program_bindings(names),
         sender,
         capacity: Arc::new(Semaphore::new(MAXIMUM_PROGRAM_OUTSTANDING_CALLS)),
     }))
@@ -482,6 +401,7 @@ impl ToolBatch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsi_tools_protocol::ToolProgramRole;
 
     #[tokio::test]
     async fn permits_cover_abandoned_waiters_and_dequeued_calls_until_completion() {

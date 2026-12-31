@@ -232,6 +232,15 @@ The base generation and other claims' catalogs remain immutable and independent.
 The pin identifies coordinator registrations. Delegation and Step filters
 that remove the coordinator leave direct access to the remaining Callable
 Tools. Reserving the name for an application cannot promote bindings.
+One `EffectiveStepCatalog` governs the model declarations and response
+admission for the sorted Step names. A boolean coordinator schema keeps its
+truth value in `allOf` when binding definitions are added.
+The first Step that exposes the coordinator and every Callable in one
+immutable catalog builds its program declaration. Other Steps with those same bindings reuse that
+definition, including when a direct Tool is hidden. A Step hiding a binding
+builds just its selected schemas, without retaining the subset. A restricted
+or replaced runtime has an independent declaration. No model controls,
+request credits, policies or provider requests belong to this shared value.
 Delegation and application reservations use only names visible on the selected
 pin. Prompt ordering can recognize names hidden by delegation or Step filters.
 That wider set never contributes execution authority.

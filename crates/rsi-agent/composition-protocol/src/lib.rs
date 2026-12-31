@@ -15,7 +15,9 @@ use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 mod manifest;
+mod program;
 mod prompt;
+pub use program::EffectiveStepCatalog;
 pub use prompt::{
     AgentPromptScope, AgentPromptScopeContract, NamedPromptSection, PreparedPrompt,
     PromptAssembler, PromptAssemblerContract, PromptInput, prompt_literals,
@@ -86,7 +88,7 @@ struct GenerationBinding {
     source_digest: Arc<str>,
     selection: rsi_agent_session_protocol::GenerationSelection,
     tools: Arc<dyn ToolRuntime>,
-    sdk_bindings: bool,
+    sdk_bindings: Option<program::Sdk>,
     application: Option<Arc<request_tools::RequestPreparation>>,
     requires_local_application: bool,
     catalog_admission: Arc<OnceLock<Result<()>>>,
@@ -103,17 +105,24 @@ struct GenerationBinding {
 
 impl GenerationBinding {
     fn restrict_tools(&mut self, allowed: scoped_tools::ToolScope) {
-        self.tools = Arc::new(scoped_tools::ScopedTools {
+        self.replace_tools(Arc::new(scoped_tools::ScopedTools {
             inner: Arc::clone(&self.tools),
             allowed,
-        });
+        }));
         if !matches!(self.catalog_admission.get(), Some(Ok(()))) {
             self.catalog_admission = Arc::default();
         }
     }
 
-    fn set_tools(&mut self, tools: Arc<dyn ToolRuntime>) {
+    fn replace_tools(&mut self, tools: Arc<dyn ToolRuntime>) {
         self.tools = tools;
+        if let Some(slot) = &mut self.sdk_bindings {
+            *slot = Arc::default();
+        }
+    }
+
+    fn set_tools(&mut self, tools: Arc<dyn ToolRuntime>) {
+        self.replace_tools(tools);
         self.catalog_admission = Arc::default();
     }
 }
@@ -144,8 +153,9 @@ impl AgentCompositionPin {
                 ))
                 .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?,
                 source_digest,
-                sdk_bindings: tools.program_role("run_code")
-                    == Some(rsi_tools_protocol::ToolProgramRole::Coordinator),
+                sdk_bindings: (tools.program_role("run_code")
+                    == Some(rsi_tools_protocol::ToolProgramRole::Coordinator))
+                .then(Arc::default),
                 tools,
                 application: None,
                 requires_local_application: false,
@@ -251,20 +261,6 @@ impl AgentCompositionPin {
         Arc::clone(&self.binding.tools)
     }
 
-    /// Whether this Step routes Callable Tools through the program coordinator.
-    /// Only a Step filter or delegation may remove that requirement. An
-    /// application reservation cannot expose the underlying bindings.
-    pub fn uses_sdk_bindings(&self, selected: Option<&[String]>) -> bool {
-        self.binding.sdk_bindings
-            && selected.is_none_or(|names| {
-                names
-                    .binary_search_by(|name| name.as_str().cmp("run_code"))
-                    .is_ok()
-                    || self.binding.tools.program_role("run_code")
-                        != Some(rsi_tools_protocol::ToolProgramRole::Coordinator)
-            })
-    }
-
     /// Checks the immutable catalog once across all clones of this pin.
     ///
     /// # Errors
@@ -302,7 +298,9 @@ impl AgentCompositionPin {
     ) -> Self {
         if let Some(policy) = policy {
             let binding = Arc::make_mut(&mut self.binding);
-            binding.sdk_bindings &= policy.tools().contains("run_code");
+            if !policy.tools().contains("run_code") {
+                binding.sdk_bindings = None;
+            }
             binding.unrestricted_tools = Some(Arc::clone(&binding.tools));
             binding.restrict_tools(scoped_tools::ToolScope::Only(policy.tools().clone()));
         }

@@ -591,6 +591,62 @@ fn catalog_pin(definitions: Vec<ToolDefinition>) -> (AgentCompositionPin, Arc<Em
 }
 
 #[test]
+fn program_declaration_tracks_the_exact_callable_set() {
+    use rsi_tools_protocol::ToolProgramRole::{Callable, Coordinator, Unavailable};
+    let tool = |name, role| {
+        ToolDefinition::new(name, "test", serde_json::json!({"type":"object"}))
+            .unwrap()
+            .with_program_role(role)
+    };
+    let (pin, _) = catalog_pin(vec![
+        tool("run_code", Coordinator),
+        tool("echo", Callable),
+        tool("read", Callable),
+        tool("other", Unavailable),
+    ]);
+    let program = |pin: &AgentCompositionPin, names: &[&str]| {
+        let names: Vec<_> = names.iter().map(ToString::to_string).collect();
+        let (tools, selection) = pin.model_tools(Some(names.into())).unwrap();
+        assert!(selection.sdk_only && selection.admits("run_code"));
+        tools.into_iter().find(|d| d.name() == "run_code").unwrap()
+    };
+    let all = ["echo", "other", "read", "run_code"];
+    let complete = program(&pin, &all);
+    let bindings = pin.program_bindings(None);
+    assert!(Arc::ptr_eq(
+        &bindings,
+        &pin.program_bindings(Some(&["echo".into(), "read".into(), "run_code".into()]))
+    ));
+    assert_eq!(
+        pin.program_bindings(Some(&["echo".into(), "run_code".into()]))
+            .len(),
+        1
+    );
+    let fewer_direct = program(&pin.clone(), &["echo", "read", "run_code"]);
+    assert!(std::ptr::eq(
+        complete.input_schema(),
+        fewer_direct.input_schema()
+    ));
+    let filtered = program(&pin, &["echo", "run_code"]);
+    assert_eq!(
+        filtered.input_schema()["$defs"].as_object().unwrap().len(),
+        1
+    );
+    assert_eq!(filtered.input_schema()["$defs"]["echo"]["type"], "object");
+    let reserved = pin
+        .clone()
+        .without_preset_tools(Some(Arc::new(["read".to_owned()].into())));
+    assert_eq!(program(&reserved, &["echo", "other", "run_code"]), filtered);
+    let again = program(&pin, &all);
+    assert!(std::ptr::eq(complete.input_schema(), again.input_schema()));
+    let (direct, selection) = pin.model_tools(Some(["read".to_owned()].into())).unwrap();
+    assert!(!selection.sdk_only);
+    assert!(selection.admits("read") && !selection.admits("echo"));
+    assert_eq!(direct.len(), 1);
+    assert_eq!(direct[0].name(), "read");
+}
+
+#[test]
 fn reserving_the_coordinator_for_an_application_does_not_promote_sdk_bindings() {
     use rsi_tools_protocol::ToolProgramRole;
     let (pin, _) = catalog_pin(vec![
@@ -601,8 +657,12 @@ fn reserving_the_coordinator_for_an_application_does_not_promote_sdk_bindings() 
             .unwrap()
             .with_program_role(ToolProgramRole::Callable),
     ]);
+    let (projected, _) = pin.model_tools(None).unwrap();
+    assert_eq!(projected[0].input_schema()["allOf"][0], true);
+    assert_eq!(projected[0].input_schema()["$defs"]["echo"], true);
     let restricted = pin.without_preset_tools(Some(Arc::new(["run_code".to_owned()].into())));
     assert!(restricted.uses_sdk_bindings(Some(&["echo".into()])));
+    assert!(restricted.model_tools(None).unwrap().0.is_empty());
     assert_eq!(restricted.tools().program_role("run_code"), None);
     assert_eq!(
         restricted.tools().program_role("echo"),

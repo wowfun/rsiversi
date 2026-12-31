@@ -4,6 +4,7 @@ use super::{
     AgentCompositionPin, AttemptSlot, CancellationToken, DriveFailure, Driver, ModelAttempt,
     ModelContextState, TurnClaim, ai_failure, context_failure, failed, failure_outcome, fatal,
 };
+use rsi_agent_composition_protocol::EffectiveStepCatalog;
 use rsi_agent_session_protocol::{CompactionTrigger, ModelPurpose};
 use std::sync::Arc;
 
@@ -30,13 +31,12 @@ pub(super) fn admitted_options(
     (
         rsi_ai_protocol::LanguageRequestOptions,
         rsi_agent_context::ContextCredit,
-        super::program::EffectiveStepCatalog,
+        EffectiveStepCatalog,
     ),
     rsi_agent_session_protocol::TurnOutcome,
 > {
-    let catalog = super::program::EffectiveStepCatalog::new(composition, selected_tools);
-    let mut definitions = catalog
-        .model_catalog(composition)
+    let (mut definitions, catalog) = composition
+        .model_tools(selected_tools)
         .map_err(|error| failure_outcome("context.capacity", error.to_string()))?;
     let mut settings = rsi_ai_protocol::LanguageSettings::default()
         .with_optional_reasoning_effort(model.reasoning_effort.clone());
@@ -81,7 +81,7 @@ pub(super) fn admitted_options(
 }
 
 pub(super) struct PreparedRequestOptions {
-    pub(super) catalog: super::program::EffectiveStepCatalog,
+    pub(super) catalog: EffectiveStepCatalog,
     pub(super) profile: rsi_ai_protocol::LanguageProfile,
     pub(super) options: rsi_ai_protocol::LanguageRequestOptions,
     _credit: rsi_agent_context::ContextCredit,

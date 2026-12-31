@@ -589,7 +589,9 @@ response, already consumed batch or repeated marker cannot reopen model work.
 
 Foreground program dispatch uses the claim's exact sealed Tool catalog. Only
 Local Callable definitions are eligible. In PTC the model sees their SDK names
-and argument schemas on the coordinator. Calling a binding directly returns
+and argument schemas on the [pinned coordinator](../composition-protocol/README.md).
+The catalog belongs to the pin. The Step still owns selection, model options
+and the charge for the actual request. Calling a binding directly returns
 `UNKNOWN_TOOL`. One effective Step catalog drives model projection and
 dispatch, including retries. When delegation or a Step filter removes
 `run_code`, remaining Callable Tools are direct under the same Tool policy

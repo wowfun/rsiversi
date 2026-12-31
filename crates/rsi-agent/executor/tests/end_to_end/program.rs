@@ -616,6 +616,15 @@ async fn sdk_bindings_run_concurrently_and_direct_model_access_is_unknown() {
             assert_eq!(requests[0].tools().len(), 1);
             let coordinator = &requests[0].tools()[0];
             assert_eq!(coordinator.name(), "run_code");
+            if !direct {
+                assert!(
+                    std::ptr::eq(
+                        coordinator.input_schema(),
+                        requests[1].tools()[0].input_schema()
+                    ),
+                    "unchanged SDK schemas were rebuilt"
+                );
+            }
             assert_eq!(
                 coordinator.input_schema()["$defs"]["echo"]["type"],
                 "object"
