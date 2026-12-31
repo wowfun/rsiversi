@@ -96,6 +96,7 @@ pub(super) fn initial(source: ReferenceSource) -> Coverage {
     }
 }
 const STATE_META_KEY: &str = "m";
+const UPSERT_STATE: &str = "INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
 
 fn catalog_key(source_key: &str) -> String {
     ["c:", source_key].concat()
@@ -152,9 +153,10 @@ impl CacheMeta {
     fn commit_positions<'a>(
         &mut self,
         tx: rusqlite::Transaction<'_>,
+        generation: Option<String>,
         changes: impl Iterator<Item = (&'a str, Option<&'a Arc<Coverage>>)>,
     ) -> Result<()> {
-        self.commit(tx, Some(generation()?))?;
+        self.commit(tx, generation)?;
         if let Some(catalog) = &mut self.catalog {
             for (key, position) in changes {
                 if let Some((_, stored)) = catalog.entries.get_mut(key) {
@@ -219,10 +221,9 @@ fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Resul
     rsi_counters::observe!(Serialization);
     let encoded = serde_json::to_string(&(generation, revision)).map_err(invalid)?;
     connection
-        .execute(
-            "INSERT INTO state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![STATE_META_KEY, encoded],
-        )
+        .prepare_cached(UPSERT_STATE)
+        .map_err(sql)?
+        .execute(params![STATE_META_KEY, encoded])
         .map_err(sql)?;
     Ok(())
 }
@@ -730,9 +731,7 @@ fn publish_index(
         let mut insert_doc = tx
             .prepare_cached("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)")
             .map_err(sql)?;
-        let mut upsert = tx.prepare_cached(
-            "INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
-        ).map_err(sql)?;
+        let mut upsert = tx.prepare_cached(UPSERT_STATE).map_err(sql)?;
         for &index in &changes {
             check(stop)?;
             let (key, coverage, batch) = &mut items[index];
@@ -748,6 +747,7 @@ fn publish_index(
     }
     db.meta.commit_positions(
         tx,
+        None,
         changes.into_iter().map(|index| {
             let (key, position, _) = &items[index];
             (key.as_ref(), Some(position))
@@ -907,8 +907,11 @@ impl Cache {
                     delete.execute([source_state_key(key)]).map_err(sql)?;
                 }
             }
-            db.meta
-                .commit_positions(tx, keys.iter().map(|key| (key.as_str(), None)))?;
+            db.meta.commit_positions(
+                tx,
+                Some(generation()?),
+                keys.iter().map(|key| (key.as_str(), None)),
+            )?;
             let filter = source_filter(keys.iter().map(String::as_str));
             clear_documents(db, &filter, &stop)
         })
@@ -954,10 +957,40 @@ mod tests {
         }
     }
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    async fn observe_catalog_writes(cache: &Cache, stop: &CancellationToken) -> Arc<AtomicUsize> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let prepared = Arc::new(AtomicUsize::new(0));
+        let observed = prepared.clone();
+        cache
+            .run(stop.clone(), move |db| {
+                db.connection.flush_prepared_statement_cache();
+                db.connection
+                    .authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                        AuthAction::Insert {
+                            table_name: "state",
+                        } => {
+                            observed.fetch_add(1, Ordering::Relaxed);
+                            Authorization::Allow
+                        }
+                        AuthAction::Read {
+                            table_name: "state",
+                            column_name: "value",
+                            ..
+                        } => Authorization::Deny,
+                        _ => Authorization::Allow,
+                    }))
+                    .map_err(sql)
+            })
+            .await
+            .unwrap();
+        prepared
+    }
+
     #[tokio::test]
     async fn publication_and_reset_keep_the_warm_catalog_and_reject_stale_progress() {
         use rsi_history_api::QueryScope;
-        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         let root = tempfile::tempdir().unwrap();
         let cache = Cache::open(root.path().join("cache")).await.unwrap();
         let stop = CancellationToken::new();
@@ -974,27 +1007,16 @@ mod tests {
             .prepare_advance(scope, source.clone(), stop.clone())
             .await
             .unwrap();
-        let catalog = cache
-            .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
-            .await
-            .unwrap();
+        let read = || cache.known_and_coverages(QueryScope::AccessibleHost, stop.clone());
+        let catalog = read().await.unwrap();
         assert_eq!(catalog[0].2, None);
-        cache
-            .run(stop.clone(), |db| {
-                db.connection.flush_prepared_statement_cache();
-                db.connection
-                    .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
-                        AuthAction::Read {
-                            table_name: "state",
-                            column_name: "value",
-                            ..
-                        } => Authorization::Deny,
-                        _ => Authorization::Allow,
-                    }))
-                    .map_err(sql)
+        let prepared = observe_catalog_writes(&cache, &stop).await;
+        let stamp = || {
+            cache.run(stop.clone(), |db| {
+                Ok((db.meta.generation.clone(), db.meta.revision))
             })
-            .await
-            .unwrap();
+        };
+        let (generation, revision) = stamp().await.unwrap();
         for through in 1..=2 {
             let next = cache
                 .advance_batch(
@@ -1007,11 +1029,12 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let catalog = cache
-                .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
-                .await
-                .unwrap();
+            let catalog = read().await.unwrap();
             assert!(Arc::ptr_eq(catalog[0].2.as_ref().unwrap(), &next[0]));
+            let (current_generation, current_revision) = stamp().await.unwrap();
+            assert_eq!(prepared.load(Ordering::Relaxed), 1);
+            assert_eq!(current_generation, generation);
+            assert_eq!(current_revision, revision + i64::try_from(through).unwrap());
             assert!(matches!(
                 cache
                     .advance(key.clone(), current, progress_batch(through), stop.clone())
@@ -1025,7 +1048,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(direct, current);
-        let read = || cache.known_and_coverages(QueryScope::AccessibleHost, stop.clone());
         let pinned = read().await.unwrap();
         let warm = read().await.unwrap();
         assert!(Arc::ptr_eq(&pinned[0].0, &warm[0].0));
@@ -1038,11 +1060,11 @@ mod tests {
             .rebuild_sources(vec![key.clone()], stop.clone())
             .await
             .unwrap();
-        let reset = cache
-            .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
-            .await
-            .unwrap();
+        let reset = read().await.unwrap();
         assert_eq!(reset, catalog);
+        let (new_generation, new_revision) = stamp().await.unwrap();
+        assert_ne!(new_generation, generation);
+        assert_eq!(new_revision, revision + 3);
         assert_eq!(pinned[0].2.as_ref().unwrap().indexed_through, 2);
         assert_eq!(
             cache.coverage(key, source.clone(), stop).await.unwrap(),

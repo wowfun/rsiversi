@@ -101,7 +101,10 @@ requires the complete previous coverage. Discovery may have refreshed the
 observed horizon and pending flag, so it compares the admitted source's indexed
 position and omission count. No new coverage is published until cleanup for
 restarted sources finishes. Only new coverage keys consume the 4096-source
-capacity. An unchanged batch with no documents preserves query cursors.
+capacity. Publishing new documents or coverage advances the content
+revision within the current generation. Only reset and reconstruction
+issue a new generation. An unchanged batch with no documents preserves
+query cursors.
 A malformed database or obsolete schema is rebuilt under the lease, with a new generation,
 without touching source truth. Cache entries cannot authorize original reads or
 supply frozen text. A validated original is always reread at its exact identity.
