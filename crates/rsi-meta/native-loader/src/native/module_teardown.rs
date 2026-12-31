@@ -1,6 +1,6 @@
 use super::host::HostLease;
 use super::transport::PluginTransport;
-use crate::catalog::{CatalogInner, StagedArtifact};
+use crate::catalog::StagedModuleLoad;
 use crate::catalog_resources::HostResourceLedger;
 use crate::panic_containment::contain_result;
 use crate::worker::{DestructionReservation, NativeExecutor};
@@ -15,8 +15,7 @@ pub(super) struct FinalResources {
     transport: Option<Arc<PluginTransport>>,
     host: Option<HostLease>,
     library: Option<Library>,
-    artifact: Option<StagedArtifact>,
-    catalog: Option<Arc<CatalogInner>>,
+    staged: Option<StagedModuleLoad>,
     host_resources: Option<Arc<HostResourceLedger>>,
     released: bool,
 }
@@ -30,19 +29,15 @@ impl FinalResources {
         transport: Arc<PluginTransport>,
         host: HostLease,
         library: Library,
-        artifact: Option<StagedArtifact>,
-        catalog: Option<Arc<CatalogInner>>,
+        staged: StagedModuleLoad,
     ) -> Self {
-        let host_resources = catalog
-            .as_ref()
-            .map(|catalog| Arc::clone(&catalog.host_resources));
+        let host_resources = Arc::clone(&staged.catalog.host_resources);
         Self {
             transport: Some(transport),
             host: Some(host),
             library: Some(library),
-            artifact,
-            catalog,
-            host_resources,
+            staged: Some(staged),
+            host_resources: Some(host_resources),
             released: false,
         }
     }
@@ -98,8 +93,7 @@ impl FinalResources {
         {
             return;
         }
-        drop(self.artifact.take());
-        drop(self.catalog.take());
+        drop(self.staged.take());
         drop(self.host_resources.take());
         self.released = true;
     }
@@ -110,8 +104,8 @@ impl Drop for FinalResources {
         if self.released {
             return;
         }
-        if let Some(catalog) = &self.catalog {
-            catalog.retain_failed_finalization();
+        if let Some(staged) = &self.staged {
+            staged.catalog.retain_failed_finalization();
         } else if let Some(resources) = &self.host_resources {
             resources.retain_failed_finalization();
         }
@@ -127,10 +121,7 @@ impl Drop for FinalResources {
         if let Some(value) = self.library.take() {
             std::mem::forget(value);
         }
-        if let Some(value) = self.artifact.take() {
-            std::mem::forget(value);
-        }
-        if let Some(value) = self.catalog.take() {
+        if let Some(value) = self.staged.take() {
             std::mem::forget(value);
         }
         if let Some(value) = self.host_resources.take() {
@@ -293,8 +284,7 @@ mod tests {
             transport: None,
             host: None,
             library: None,
-            artifact: None,
-            catalog: None,
+            staged: None,
             host_resources: Some(Arc::clone(&resources)),
             released: false,
         };
@@ -332,8 +322,7 @@ mod tests {
             transport: Some(Arc::new(PluginTransport::new(table))),
             host: Some(host),
             library: None,
-            artifact: None,
-            catalog: None,
+            staged: None,
             host_resources: Some(Arc::clone(&resources)),
             released: false,
         };

@@ -9,7 +9,7 @@ use super::library_mapping::load_library;
 use super::module_teardown::TeardownJob;
 use super::module_teardown::{FinalResources, ModuleTeardownQueue};
 use super::transport::{PluginReply, PluginTransport, copy_bytes, frame};
-use crate::catalog::{CatalogInner, StagedArtifact, StagedModuleLoad};
+use crate::catalog::{StagedArtifact, StagedModuleLoad};
 use crate::worker::{
     CallbackCompletion, CallbackWaitError, DestructionReservation, InstanceReservation,
     NativeExecutor, run_bounded_callback,
@@ -40,12 +40,10 @@ pub(crate) struct ModuleControl {
     transport: Arc<PluginTransport>,
     host: Option<HostLease>,
     library: Option<Library>,
-    artifact: Option<StagedArtifact>,
-    catalog: Option<Arc<CatalogInner>>,
+    staged: Option<StagedModuleLoad>,
     queue: Arc<ModuleTeardownQueue>,
     executor: NativeExecutor,
-    identity: FactoryIdentity,
-    digest: String,
+    identity: Option<FactoryIdentity>,
     callback_timeout: Duration,
     factory_gate: Arc<CallbackGate>,
 }
@@ -62,7 +60,6 @@ impl fmt::Debug for ModuleControl {
         formatter
             .debug_struct("ModuleControl")
             .field("identity", &self.identity)
-            .field("digest", &self.digest)
             .finish_non_exhaustive()
     }
 }
@@ -74,17 +71,16 @@ impl ModuleControl {
     /// v3 table, callback, pointer, and no-unwind contracts.
     pub(crate) unsafe fn load(
         resources: StagedModuleLoad,
-        digest: String,
         executor: NativeExecutor,
         finalizer: DestructionReservation,
         callback_timeout: Duration,
     ) -> Result<Self, LoaderError> {
-        let path = resources.artifact().loader_path();
+        let path = resources.artifact.loader_path();
         // SAFETY: Caller explicitly trusts execution of the verified staging
         // file, which remains retained by `resources` through mapping lifetime.
         let library = unsafe { load_library(&path) }?;
         let queue = ModuleTeardownQueue::new(executor.clone(), finalizer);
-        let catalog = resources.catalog();
+        let catalog = &resources.catalog;
         // SAFETY: Symbol name and function type are the complete ABI v3 entry
         // contract. Resolve it before creating a persistent HostTable lease:
         // symbol lookup failure means no plugin code has received host state.
@@ -130,17 +126,14 @@ impl ModuleControl {
         }
 
         let transport = Arc::new(PluginTransport::new(plugin));
-        let (artifact, catalog) = resources.into_parts();
         let mut module = Self {
             transport,
             host: Some(host),
             library: Some(library),
-            artifact: Some(artifact),
-            catalog: Some(catalog),
+            staged: Some(resources),
             queue,
             executor,
-            identity: FactoryIdentity::native("entry-failed", digest.clone()),
-            digest,
+            identity: None,
             callback_timeout,
             factory_gate: Arc::new(CallbackGate::new()),
         };
@@ -150,14 +143,19 @@ impl ModuleControl {
         }
         // A compatible table returned with non-OK status transfers cleanup
         // authority only. IDENTITY is therefore first called after status OK.
-        module.identity = read_identity(&module.transport, &module.digest)?;
+        module.identity = Some(read_identity(
+            &module.transport,
+            &module.staged_artifact().digest,
+        )?);
         Ok(module)
     }
 
     pub(crate) fn staged_artifact(&self) -> &StagedArtifact {
-        self.artifact
+        &self
+            .staged
             .as_ref()
             .expect("live native module retains staged artifact")
+            .artifact
     }
 
     pub(super) fn transport(&self) -> &Arc<PluginTransport> {
@@ -189,17 +187,12 @@ fn enqueue_unentered_release(
     library: Library,
     resources: StagedModuleLoad,
 ) {
-    let (artifact, catalog) = resources.into_parts();
     queue.enqueue(Box::new(move || {
         drop(host);
         if library.close().is_err() {
-            catalog.retain_failed_finalization();
-            std::mem::forget(artifact);
-            std::mem::forget(catalog);
-            return;
+            resources.catalog.retain_failed_finalization();
+            std::mem::forget(resources);
         }
-        drop(artifact);
-        drop(catalog);
     }));
 }
 
@@ -359,7 +352,6 @@ impl Drop for CleanupLease {
 
 impl Drop for ModuleControl {
     fn drop(&mut self) {
-        let catalog = self.catalog.take();
         let resources = FinalResources::new(
             Arc::clone(&self.transport),
             self.host
@@ -368,8 +360,7 @@ impl Drop for ModuleControl {
             self.library
                 .take()
                 .expect("module library resources are single-use"),
-            self.artifact.take(),
-            catalog,
+            self.staged.take().expect("module staging is single-use"),
         );
         self.queue.enqueue(Box::new(move || resources.finalize()));
     }
@@ -480,7 +471,10 @@ impl NativeFactory {
 
     pub(crate) fn resolved(module: Arc<ModuleControl>) -> rsi_meta::ResolvedFactory {
         rsi_meta::ResolvedFactory::new(
-            module.identity.clone(),
+            module
+                .identity
+                .clone()
+                .expect("only initialized modules can be resolved"),
             rsi_meta::UpdateMode::Replayable,
             Arc::new(Self::from_module(module)),
         )

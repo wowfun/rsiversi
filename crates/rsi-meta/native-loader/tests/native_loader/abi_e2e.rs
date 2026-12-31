@@ -383,7 +383,7 @@ fn catalog_preserves_a_plugin_entry_failure_status() {
     let exchange_log = markers.path().join("entry-failure-exchanges");
     let (_fixture, artifact) =
         failed_entry_fixture(rsi_meta_native::STATUS_PANICKED, &exchange_log);
-    let (_cache, catalog) = catalog();
+    let (cache, catalog) = catalog();
 
     let error = catalog
         .load(artifact)
@@ -398,7 +398,9 @@ fn catalog_preserves_a_plugin_entry_failure_status() {
         ),
         "{error}"
     );
-    wait_for_staging_release(&catalog);
+    drop(catalog);
+    let reopened = wait_for_catalog_ownership_release(cache.path());
+    assert_eq!(reopened.snapshot().cache_artifacts, 0);
     assert_eq!(
         std::fs::read(exchange_log).unwrap(),
         b"df",

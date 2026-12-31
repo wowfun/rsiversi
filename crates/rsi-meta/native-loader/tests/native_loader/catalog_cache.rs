@@ -800,6 +800,9 @@ fn exact_digest_load_rejects_before_source_io_and_mapping_and_reuses_the_catalog
     assert_eq!(before.staging_bytes, 0);
     assert_eq!(before.peak_callbacks, 0);
     let exact = catalog.load_exact(artifact, &digest).unwrap();
+    assert!(
+        matches!(exact.identity(), FactoryIdentity::Native { sha256, .. } if sha256.as_ref() == digest)
+    );
     let ordinary = catalog.load(artifact).unwrap();
     let again = catalog.load_exact(artifact, &digest).unwrap();
     assert_eq!(exact.identity(), ordinary.identity());

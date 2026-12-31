@@ -633,7 +633,7 @@ impl NativeCatalog {
 pub(super) struct StagedArtifact {
     temporary: PrivateTemp,
     _reservation: StagingReservation,
-    digest: String,
+    pub(super) digest: String,
     bytes: u64,
 }
 

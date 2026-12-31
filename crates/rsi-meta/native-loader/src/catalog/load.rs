@@ -31,51 +31,11 @@ impl SourceRekeyBudget {
     }
 }
 
+// Rust drops fields in declaration order. Retire the file and its staging
+// charge before the last catalog owner can unlock the cache directory.
 pub(crate) struct StagedModuleLoad {
-    artifact: Option<StagedArtifact>,
-    catalog: Option<Arc<CatalogInner>>,
-}
-
-impl StagedModuleLoad {
-    pub(crate) fn new(artifact: StagedArtifact, catalog: Arc<CatalogInner>) -> Self {
-        Self {
-            artifact: Some(artifact),
-            catalog: Some(catalog),
-        }
-    }
-
-    pub(crate) fn artifact(&self) -> &StagedArtifact {
-        self.artifact
-            .as_ref()
-            .expect("a staged module load retains its artifact")
-    }
-
-    pub(crate) fn catalog(&self) -> &Arc<CatalogInner> {
-        self.catalog
-            .as_ref()
-            .expect("a staged module load retains its catalog lease")
-    }
-
-    pub(crate) fn into_parts(mut self) -> (StagedArtifact, Arc<CatalogInner>) {
-        let artifact = self
-            .artifact
-            .take()
-            .expect("a staged module load retains its artifact");
-        let catalog = self
-            .catalog
-            .take()
-            .expect("a staged module load retains its catalog lease");
-        (artifact, catalog)
-    }
-}
-
-impl Drop for StagedModuleLoad {
-    fn drop(&mut self) {
-        // Owned staging must disappear before the final Catalog lease can
-        // unlock a cache that rejects unmanaged temporary entries.
-        drop(self.artifact.take());
-        drop(self.catalog.take());
-    }
+    pub(crate) artifact: StagedArtifact,
+    pub(crate) catalog: Arc<CatalogInner>,
 }
 
 impl NativeCatalog {
@@ -175,7 +135,6 @@ impl NativeCatalog {
     ) -> Result<Arc<NativeModule>, LoaderError> {
         let factory_destruction_permit = self.inner.executor.reserve_factory_destruction()?;
         let timeout = self.inner.options.callback_timeout;
-        let worker_digest = digest.to_owned();
         let worker_gate = Arc::clone(load_gate);
         let executor = self.inner.executor.clone();
         let catalog = Arc::clone(&self.inner);
@@ -187,8 +146,10 @@ impl NativeCatalog {
                 // hashed by this catalog and the caller trusts its code.
                 let result = unsafe {
                     NativeModule::load(
-                        StagedModuleLoad::new(staged, catalog),
-                        worker_digest,
+                        StagedModuleLoad {
+                            artifact: staged,
+                            catalog,
+                        },
                         executor,
                         factory_destruction_permit,
                         timeout,
