@@ -10,7 +10,7 @@ from unittest.mock import patch
 from cold_workflow import evaluate_cold, evaluate_milestones
 from paired_evidence import CEREMONY_CATEGORIES, evaluate_lifecycle, paired_timing
 from process_family import browser_diagnostics, family_comparison
-from run import check_binary
+from run import check_binary, measure
 from suite import LIFECYCLE_OWNERS, MEMORY_CASES, REQUIRED_SURFACES, WORKLOADS, run_all, run_ceremony
 
 
@@ -251,10 +251,27 @@ class SuiteTest(unittest.TestCase):
         self.assertEqual(report["ceremony"]["lifecycle_3"]["hashing"]["native"], "unknown")
         self.assertEqual(report["status"], "failed")
 
+    def test_default_agent_mode_requires_both_successful_programs_and_the_promoted_job(self):
+        metrics = dict(cold_read_ms=50, warm_read_ms=15, warm_write_ms=28, promotion_ms=180)
+        sample = dict(metrics=metrics, approvals=[], survived=True, browser="Chromium")
+
+        def check(**changes):
+            pair = {"native": sample, "reference": {**sample, **changes}}
+            with patch("run.measure_pair", return_value=pair):
+                return measure("agent-mode", None, None, None, None, None)["passed"]
+
+        self.assertTrue(check())
+        self.assertFalse(check(browser="other"))
+        self.assertFalse(check(approvals=["warm_read_ms"]))
+        self.assertFalse(check(survived=False))
+        for name in metrics:
+            self.assertFalse(check(metrics={key: ms for key, ms in metrics.items() if key != name}))
+            self.assertFalse(check(metrics={**metrics, name: 0}))
+
     def test_saved_workbench_surfaces_run_independently(self):
         report = run_all(complete_case, Path("captures"), ceremony_passed=True)
         self.assertEqual(len(REQUIRED_SURFACES), 36)
-        self.assertEqual(len(WORKLOADS), 21)
+        self.assertEqual(len(WORKLOADS), 22)
         for surface in ("models-settings", "narrow-rail-1024", "diff-review", "sidebar-browser",
                         "approval-and-questions", "history-search",
                         "conversation", "session-panel", "terminal", "file-preview",
@@ -265,7 +282,7 @@ class SuiteTest(unittest.TestCase):
                         "settings-subagent", "settings-shell", "settings-web-search"):
             self.assertIn("visual-" + surface, report["results"])
             self.assertNotIn(surface, report["missing_surfaces"])
-        for workload in ("cold-boot", "sidebar-browser", "attachment-upload", "settings-and-plugins", "schedule-crud"):
+        for workload in ("agent-mode", "cold-boot", "sidebar-browser", "attachment-upload", "settings-and-plugins", "schedule-crud"):
             self.assertIn(workload, WORKLOADS)
             self.assertEqual(report["results"][workload]["status"], "passed")
 

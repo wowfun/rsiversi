@@ -2,10 +2,19 @@
 
 ## Release evidence
 
-The default Agent Mode workload checks the first program launch, warm SDK
-file calls and a promoted shell job. The direct-call scale workloads select
-Legacy explicitly. Mixed catalogs dispatch each operation by its own exposed
-binding. A missing nested settlement or an unknown tool fails the workload.
+Run `--agent-mode` alone or as part of `--all`. Each fresh home uses
+the default mode. A scripted provider requests an SDK file read on the
+first program launch, a write and read in the same Session, and a shell
+job. The run requires successful nested calls, the written bytes and a
+job that survives coordinator settlement. The fixture then signals the
+job with a file and checks its output. Both products must use the same
+browser and approval sequence.
+The four intervals run from issuing a call to receiving its result at the
+provider. They include any approval and foreground wait. A single pair
+characterizes behavior and records elapsed times without a speed verdict.
+
+The direct-call scale workloads select Legacy explicitly. Mixed catalogs
+dispatch each operation by its own exposed binding. A missing nested settlement or an unknown tool fails the workload.
 Synthetic transcript captures measure rendering only. Auto review requires
 explicit activation and its own end-to-end run.
 

@@ -15,10 +15,14 @@ CEREMONY_CATEGORIES = (
 )
 
 
+def valid_duration(ms):
+    return type(ms) in (int, float) and isfinite(ms) and ms > 0
+
+
 def sample_median(samples, count=5):
     if not isinstance(samples, list) or len(samples) != count:
         return None
-    if not all(type(ms) in (int, float) and isfinite(ms) and ms > 0 for ms in samples):
+    if not all(valid_duration(ms) for ms in samples):
         return None
     return median(samples)
 

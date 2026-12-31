@@ -1,7 +1,7 @@
-// Run separately on each product with its default Agent Mode and a fresh home.
+// The paired runner supplies one fresh home per product. Leave Session mode at its default.
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {readFile, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {reviewedToolReply, startService, waitUntil} from '../web-product/service.mjs';
@@ -30,8 +30,6 @@ const script = {
   },
 };
 
-await mkdir(home, {recursive:true});
-await mkdir(report, {recursive:true});
 try {
   if (native) {
     service = await startService({binary, assets, report, localWeb:true, defaultWorkspace:true, scriptedTurn:script});
@@ -98,7 +96,9 @@ try {
   await writeFile(join(workspace,'release'), '', {flag:'wx'});
   await waitUntil(() => existsSync(join(workspace,'finished')), 'job survived its coordinator');
   assert.equal(await readFile(join(workspace,'finished'),'utf8'), 'done');
-  console.log(JSON.stringify({product, metrics, approvals, survived:true}));
+  await writeFile(join(report, 'result.json'), JSON.stringify({
+    browser: browser.version(), metrics, approvals, survived: true,
+  }));
 } catch (error) {
   console.error('Agent Mode stage', script.seed, 'request count', provider?.requests.length);
   await page?.screenshot({path:join(report, product + '-agent-mode-failed.png')}).catch(() => {});

@@ -20,7 +20,8 @@ MEMORY_RESIDUAL = {"idle": 16 * 1024**2, "active": 32 * 1024**2}
 
 VISUAL = json.loads(Path(__file__).with_name("visual-contract.json").read_text(encoding="utf-8"))
 REQUIRED_SURFACES = tuple(VISUAL["surfaces"])
-WORKLOADS = ("credential-matching", "shell", "cold-boot", "session-storage", "session-storage-extended", "session-storage-populated",
+WORKLOADS = ("credential-matching", "shell", "cold-boot", "agent-mode",
+             "session-storage", "session-storage-extended", "session-storage-populated",
              "conversation-open", "trajectory-switch",
              "cold-workflow", "desktop-workflow", "terminal-throughput", "file-preview", "conversation-scale", "session-scale",
              "sidebar-browser", "attachment-upload", "settings-and-plugins", "schedule-crud",

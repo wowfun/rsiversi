@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from paired_evidence import paired_timing
+from paired_evidence import paired_timing, valid_duration
 from process_family import measure_pair
 from suite import FEATURE_RATIO, PROBE_WORKLOADS, REQUIRED_SURFACES, WORKLOADS, run_all, run_ceremony
 
@@ -94,6 +94,17 @@ def measure(name, directory, reference, binary, assets, captures, *, ceremony=Fa
         result.update(timing, native_median_ms=timing["median_ms"]["native"],
                       reference_median_ms=timing["median_ms"]["reference"])
         return result
+    if name == "agent-mode":
+        runs = measure_pair(name, directory, reference, binary, assets, captures, ceremony=False)
+        native, other = runs["native"], runs["reference"]
+        passed = (
+            bool(native.get("browser")) and native["browser"] == other.get("browser")
+            and isinstance(native.get("approvals"), list) and native["approvals"] == other.get("approvals")
+            and all(run.get("survived") is True for run in runs.values())
+            and all(valid_duration(run.get("metrics", {}).get(key)) for run in runs.values()
+                    for key in ("cold_read_ms", "warm_write_ms", "warm_read_ms", "promotion_ms"))
+        )
+        return {"workload": "agent_mode", "runs": runs, "passed": passed}
     options = {}
     if name.startswith("visual-"):
         module, options["surface"] = "shell_visual", name.removeprefix("visual-")
