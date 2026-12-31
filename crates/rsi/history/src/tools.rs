@@ -1,15 +1,23 @@
 use super::{Arc, HistoryContract, ProductHistorySearch, Reply, Request};
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
-    BeforeStepContext, BeforeStepContributor, BeforeStepOutput, ContributionError,
-    ContributionKind, ContributionRegistrarContract, ContributionRegistration, ContributionResult,
-    StepToolFilter,
+    BeforeStepContext, BeforeStepContributor, BeforeStepOutput, ContributionKind,
+    ContributionRegistrarContract, ContributionRegistration, ContributionResult, StepToolFilter,
 };
 use rsi_agent_turn_protocol::AgentCallerAuthority;
-use rsi_settings_protocol::{SettingsContract, SettingsScope};
+use rsi_settings_protocol::SettingsContract;
 
 #[derive(Debug)]
-struct HistoryVisibility(Arc<dyn SettingsScope>);
+struct HistoryVisibility(tokio::sync::watch::Receiver<bool>);
+
+impl HistoryVisibility {
+    fn filter(&self) -> Option<StepToolFilter> {
+        let enabled = *rsi_counters::observe!(Locking, self.0.borrow());
+        // A closed watch retains its last value, even if that value was true.
+        (!enabled || self.0.has_changed().is_err())
+            .then(|| StepToolFilter::except(&["history_search"]))
+    }
+}
 
 #[async_trait]
 impl BeforeStepContributor for HistoryVisibility {
@@ -18,13 +26,8 @@ impl BeforeStepContributor for HistoryVisibility {
         _: &BeforeStepContext<'_>,
         _: tokio_util::sync::CancellationToken,
     ) -> ContributionResult<BeforeStepOutput> {
-        let saved = self
-            .0
-            .get()
-            .map_err(|e| ContributionError::Invalid(e.to_string()))?;
         Ok(BeforeStepOutput {
-            tools: (saved.value["agent_search_enabled"] != true)
-                .then(|| StepToolFilter::except(&["history_search"])),
+            tools: self.filter(),
             ..Default::default()
         })
     }
@@ -94,6 +97,7 @@ impl PluginFactory for HistoryToolsFactory {
                     ContributionKind::BeforeStep(Arc::new(HistoryVisibility(
                         plan.local::<SettingsContract>()?
                             .scope("rsi.history")
+                            .and_then(|scope| scope.watch_flag("agent_search_enabled"))
                             .map_err(meta)?,
                     ))),
                 ),
@@ -257,6 +261,27 @@ fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_visibility_is_captured_per_step_and_ends_with_its_registration() {
+        let (flag, receiver) = tokio::sync::watch::channel(false);
+        let visibility = HistoryVisibility(receiver);
+        let first = visibility.filter().unwrap();
+        assert!(first.admits("read"));
+        assert!(!first.admits("history_search"));
+
+        flag.send_replace(true);
+        assert!(visibility.filter().is_none());
+        assert!(!first.admits("history_search"));
+        flag.send_replace(false);
+        assert!(!visibility.filter().unwrap().admits("history_search"));
+
+        flag.send_replace(true);
+        drop(flag);
+        let retired = visibility.filter().unwrap();
+        assert!(!retired.admits("history_search"));
+        assert!(retired.admits("read"));
+    }
+
     #[test]
     fn model_indexing_uses_discovery_continuations_and_originals_require_an_exact_source() {
         let workspace = rsi_workspace_protocol::WorkspaceKey::parse("a".repeat(64)).unwrap();

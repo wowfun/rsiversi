@@ -257,7 +257,7 @@ totals does not hold the discovery lock.
 
 The `history_search` Tool derives workspace and target from AgentCallerAuthority,
 exposes discover/query/progress plus read/freeze/rebuild, and emits the
-`rsi.history` version-2 typed output. Discover and DiscoverQuery alone advance
+`rsi.history` version-3 typed output. Discover and DiscoverQuery alone advance
 finite indexing; the model `history_search` Tool continues to expose
 `discover/query/progress` plus `read/freeze/rebuild`, and Discover's
 continuation is reused with discover. Tool arguments put operation,
@@ -284,7 +284,9 @@ lengths; an oversized aggregate page retains a continuation after its last hit.
 Pagination binds the ordered visible scopes, source identities and reference
 permissions. Only issuing or checking a continuation computes that digest.
 
-The installed Agent contribution reads `rsi.history.agent_search_enabled`
-once at Step preparation. A disabled setting removes `history_search` from
-the Step's exact offered and callable set. Already issued requests finish
-against their captured set. The sidebar and manual search API stay available.
+The installed Agent contribution samples the
+[`rsi.history.agent_search_enabled` flag](../../rsi-settings/protocol/README.md)
+once at Step preparation. Disabled, unreconciled and retired registrations
+exclude `history_search` from the Step's offered and callable Tools. Unrelated
+Tools remain available. Already issued requests finish against their captured
+set. The sidebar and manual search API stay available.
