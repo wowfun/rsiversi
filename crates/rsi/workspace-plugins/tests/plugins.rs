@@ -150,9 +150,7 @@ impl WorkspaceRegistry for StubWorkspaceRegistry {
         path: &Path,
         _: Vec<String>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
-        let coords =
-            ExecutionCoordinates::new(location.clone(), path.to_string_lossy().into_owned())
-                .unwrap();
+        let coords = ExecutionCoordinates::new(location.clone(), path.to_string_lossy()).unwrap();
         let rec = WorkspaceRecord::new(WorkspaceId::from_bytes([7; 32]), coords);
         self.records
             .lock()
@@ -218,11 +216,8 @@ impl WorkspaceIngress for StubWorkspaceIngress {
         _origin: CallOrigin,
         path: &Path,
     ) -> rsi_workspace_protocol::Result<ExecutionCoordinates> {
-        ExecutionCoordinates::new(
-            ExecutionLocation::Local,
-            path.to_string_lossy().into_owned(),
-        )
-        .map_err(|e| WorkspaceError::InvalidInput(e.to_string()))
+        ExecutionCoordinates::new(ExecutionLocation::Local, path.to_string_lossy())
+            .map_err(|e| WorkspaceError::InvalidInput(e.to_string()))
     }
 
     async fn register_local(

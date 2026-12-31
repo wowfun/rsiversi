@@ -239,12 +239,7 @@ async fn purge_scenario(scenario: u8) {
     let header = SessionHeader::new_local(
         SessionId::new("purge-service").unwrap(),
         1,
-        directory
-            .path()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned(),
+        directory.path().canonicalize().unwrap().to_string_lossy(),
         AgentPresetId::new("image-preset").unwrap(),
         test_settings(),
     )
@@ -417,12 +412,7 @@ async fn purge_scenario(scenario: u8) {
     let first = SessionHeader::new_local(
         SessionId::new("purge-first").unwrap(),
         1,
-        directory
-            .path()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned(),
+        directory.path().canonicalize().unwrap().to_string_lossy(),
         AgentPresetId::new("image-preset").unwrap(),
         test_settings(),
     )
