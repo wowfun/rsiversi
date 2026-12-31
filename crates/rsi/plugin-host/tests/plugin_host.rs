@@ -783,6 +783,17 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         )
         .unwrap();
 
+    ColdReceiptStore::new(&state_root, "unrelated")
+        .unwrap()
+        .write_blocking(
+            session_id.as_str(),
+            tool_effect_id.as_str(),
+            Some("reg-echo-2"),
+            &identity,
+            &expected_result,
+        )
+        .unwrap();
+
     // Reboot Kernel with ALL plugins disabled (DisabledPluginsComposition), supplying ColdReceiptReader.
     let receipt_reader = ColdReceiptReader::new(&state_root);
     let kernel = AgentKernel::recover_with_plugin_tool_receipts(
@@ -796,6 +807,19 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
     .unwrap();
     let workers = kernel.start_workers();
 
+    use rsi_agent_kernel::PluginToolReceiptReader as _;
+    assert!(
+        receipt_reader
+            .read_receipt(&session_id, &tool_effect_id, &identity, Some("reg-echo-1"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        receipt_reader
+            .read_receipt(&session_id, &tool_effect_id, &identity, Some("reg-echo-2"))
+            .unwrap()
+            .is_some()
+    );
     let recovered_facts = store
         .read_facts(&session_id, 0, 64, MAXIMUM_STORE_FACT_PAGE_BYTES)
         .await
@@ -1208,7 +1232,7 @@ fn empty_and_null_config_prepare_succeeds_without_node() {
 
 #[tokio::test]
 async fn cold_receipt_reader_enforces_exact_registration_and_rejects_unregistered_mismatch() {
-    use rsi_agent_kernel::{PluginToolReceiptQuery, PluginToolReceiptReader as _};
+    use rsi_agent_kernel::PluginToolReceiptReader as _;
     let temp = tempfile::tempdir().unwrap();
     let cold_store = Arc::new(ColdReceiptStore::new(temp.path(), "default").unwrap());
     let reader = ColdReceiptReader::new(temp.path());
@@ -1217,7 +1241,6 @@ async fn cold_receipt_reader_enforces_exact_registration_and_rejects_unregistere
     let unreg_sink = cold_store.unregistered_sink();
 
     let session_id = SessionId::new("sess-cold-1").unwrap();
-    let turn_id = TurnId::new("turn-cold-1").unwrap();
     let effect_reg = EffectId::new("eff-cold-reg").unwrap();
     let effect_unreg = EffectId::new("eff-cold-unreg").unwrap();
     let identity_reg =
@@ -1245,53 +1268,32 @@ async fn cold_receipt_reader_enforces_exact_registration_and_rejects_unregistere
         .await
         .unwrap();
 
-    let make_query = |effect_id: &EffectId,
-                      identity: &ToolResultIdentity,
-                      reg: Option<&str>|
-     -> PluginToolReceiptQuery {
-        PluginToolReceiptQuery {
-            session_id: session_id.clone(),
-            turn_id: turn_id.clone(),
-            effect_id: effect_id.clone(),
-            name: "plugin_echo".into(),
-            identity: identity.clone(),
-            application_registration: reg.map(|r| ("owner-1".into(), r.into())),
-        }
-    };
-
-    // Exact registration match succeeds:
     assert!(
         reader
-            .read_receipt(&make_query(&effect_reg, &identity_reg, Some("reg-alpha")))
-            .await
+            .read_receipt(&session_id, &effect_reg, &identity_reg, Some("reg-alpha"))
             .unwrap()
             .is_some()
     );
-    // Conflicting registration fails closed (`None`):
     assert!(
         reader
-            .read_receipt(&make_query(&effect_reg, &identity_reg, Some("reg-beta")))
-            .await
+            .read_receipt(&session_id, &effect_reg, &identity_reg, Some("reg-beta"))
             .unwrap()
             .is_none()
     );
-    // Unregistered receipt fails closed when a specific registration is expected:
     assert!(
         reader
-            .read_receipt(&make_query(
+            .read_receipt(
+                &session_id,
                 &effect_unreg,
                 &identity_unreg,
                 Some("reg-alpha")
-            ))
-            .await
+            )
             .unwrap()
             .is_none()
     );
-    // Unregistered receipt succeeds when `application_registration` is `None`:
     assert!(
         reader
-            .read_receipt(&make_query(&effect_unreg, &identity_unreg, None))
-            .await
+            .read_receipt(&session_id, &effect_unreg, &identity_unreg, None)
             .unwrap()
             .is_some()
     );

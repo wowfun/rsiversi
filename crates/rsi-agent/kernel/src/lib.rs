@@ -189,34 +189,32 @@ impl ValidatedKernelLimits {
     }
 }
 
-/// Exact durable tool identity queried during cold crash recovery.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PluginToolReceiptQuery {
-    /// Session owning the unfinished Turn.
-    pub session_id: SessionId,
-    /// Unfinished Turn identity.
-    pub turn_id: TurnId,
-    /// Started Tool effect identity.
-    pub effect_id: EffectId,
-    /// Model-visible Tool name.
-    pub name: String,
-    /// Exact frozen Tool result identity, including `request_sha256` and optional short-circuit ID.
-    pub identity: rsi_tools_protocol::ToolResultIdentity,
-    /// Captured `(owner, registration)` when the call targeted a request-captured plugin tool.
-    pub application_registration: Option<(String, String)>,
+/// One verified cold result and its owner's cleanup for that exact receipt.
+pub struct PluginToolReceipt<'a> {
+    /// Result read from the matching durable envelope.
+    pub result: rsi_tools_protocol::ToolResult,
+    /// Best-effort removal after the replacement Fact is durable. Dropping it preserves the receipt.
+    pub release: Box<dyn FnOnce() + Send + 'a>,
+}
+
+impl fmt::Debug for PluginToolReceipt<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginToolReceipt")
+            .field("is_error", &self.result.is_error)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Cold receipt reader consulted before interrupting unfinished started Tool effects.
-#[async_trait]
 pub trait PluginToolReceiptReader: fmt::Debug + Send + Sync + 'static {
-    /// Looks up a verified durable receipt for one started Tool effect, even when all plugins are disabled.
-    async fn read_receipt(
+    /// Look up one started effect, even when the originating plugin is disabled.
+    fn read_receipt(
         &self,
-        query: &PluginToolReceiptQuery,
-    ) -> Result<Option<rsi_tools_protocol::ToolResult>>;
-
-    /// Best-effort cleanup of one recovered cold receipt after durable Store commit.
-    async fn release_settled(&self, _session_id: &str, _effect_id: &str) {}
+        session_id: &SessionId,
+        effect_id: &EffectId,
+        identity: &rsi_tools_protocol::ToolResultIdentity,
+        registration: Option<&str>,
+    ) -> Result<Option<PluginToolReceipt<'_>>>;
 }
 
 /// Optional Local contract supplying [`PluginToolReceiptReader`] to [`KernelFactory`].

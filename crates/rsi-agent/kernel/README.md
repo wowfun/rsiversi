@@ -126,7 +126,12 @@ input.
 
 Cold recovery uses the session Facts and an optional read-only
 `PluginToolReceiptReader` scanning bounded `{state}/plugin-receipts/` files when
-configured. A committed Tool result survives restart; a started external or
+configured. The reader borrows the Session, effect, result identity and
+optional registration from the interrupted call. A match supplies its
+verified result and the [owner's cleanup](../../rsi/plugin-receipts/README.md).
+The Kernel admits the result as a Session Fact and runs cleanup only
+after the durable repair commit. A committed Tool result survives restart.
+A started external or
 short-circuited model-origin Tool with an exact verified cold receipt appends
 its `ToolResult` before the interrupted `StepEnded` and `TurnTerminal` without
 starting any plugin process or re-executing the Tool. A started call without a

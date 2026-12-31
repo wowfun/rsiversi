@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 async-trait.workspace = true
 rsi-agent-kernel = { path = "../../rsi-agent/kernel" }
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
@@ -20,7 +21,6 @@ sha2.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
-rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 

@@ -6,8 +6,9 @@
 
 use async_trait::async_trait;
 use rsi_agent_kernel::{
-    KernelError, PluginToolReceiptQuery, PluginToolReceiptReader, PluginToolReceiptReaderContract,
+    KernelError, PluginToolReceipt, PluginToolReceiptReader, PluginToolReceiptReaderContract,
 };
+use rsi_agent_session_protocol::{EffectId, SessionId, write_bounded_compact_json};
 use rsi_files_native_fs::{
     Directory, DirectoryCreationError, EntryKind, create_directory_no_follow,
     create_relative_private_file_no_follow, open_absolute_directory_no_follow,
@@ -32,10 +33,10 @@ use std::{
 /// Canonical plugin ID registered in `StandardComposition` before `rsi-agent-kernel`.
 pub const PLUGIN_RECEIPTS_ID: &str = "rsi.plugin.receipts";
 
-/// Maximum encoded bytes for one cold tool receipt file (`4.5 MiB` envelope around `4 MiB` `ToolResult`).
+/// Maximum encoded bytes for one cold tool receipt, including its envelope.
 pub const MAXIMUM_COLD_RECEIPT_BYTES: usize = 4 * 1024 * 1024 + 512 * 1024;
 
-/// Borrowed serialization view avoiding cloning up to `4 MiB` `ToolResult` payloads on write.
+/// Borrowed serialization view of the receipt.
 #[derive(Debug, Serialize)]
 struct StoredColdReceiptRef<'a> {
     version: u32,
@@ -116,6 +117,21 @@ fn rename_in_dir(dir: &Directory, from: &Path, to: &Path) -> std::io::Result<()>
     dir.publish_child(from, to, EntryKind::File, true)
 }
 
+fn remove_receipt(state_root: &Path, host_id: &str, file_name: &str) {
+    let Ok(state_dir) = open_absolute_directory_no_follow(state_root) else {
+        return;
+    };
+    let Ok(receipts_dir) =
+        open_relative_directory_no_follow(&state_dir, Path::new("plugin-receipts"))
+    else {
+        return;
+    };
+    let Ok(host_dir) = open_relative_directory_no_follow(&receipts_dir, Path::new(host_id)) else {
+        return;
+    };
+    let _ = host_dir.remove_child(Path::new(file_name));
+}
+
 fn read_bounded_receipt(
     host_dir: &Directory,
     file_name: &str,
@@ -185,11 +201,9 @@ impl ColdReceiptStore {
             identity,
             result,
         };
-        let bytes =
-            serde_json::to_vec(&envelope).map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-        if bytes.len() > MAXIMUM_COLD_RECEIPT_BYTES {
-            return Err(ToolError::Capacity);
-        }
+        let mut bytes = Vec::new();
+        write_bounded_compact_json(&mut bytes, &envelope, MAXIMUM_COLD_RECEIPT_BYTES)
+            .map_err(|_| ToolError::Capacity)?;
         let receipts_dir = open_or_create_receipts_root(&self.state_root)
             .map_err(|e| ToolError::Execution(format!("open plugin-receipts root: {e}")))?;
         let host_dir = ensure_child_dir(&receipts_dir, &self.host_id)
@@ -218,21 +232,11 @@ impl ColdReceiptStore {
 
     /// Best-effort deletion of one settled receipt file under this host's receipt directory.
     pub fn remove_blocking(&self, session_id: &str, effect_id: &str) {
-        let Ok(state_dir) = open_absolute_directory_no_follow(&self.state_root) else {
-            return;
-        };
-        let Ok(receipts_dir) =
-            open_relative_directory_no_follow(&state_dir, Path::new("plugin-receipts"))
-        else {
-            return;
-        };
-        let Ok(host_dir) =
-            open_relative_directory_no_follow(&receipts_dir, Path::new(&self.host_id))
-        else {
-            return;
-        };
-        let final_name = receipt_file_name(session_id, effect_id);
-        let _ = host_dir.remove_child(Path::new(&final_name));
+        remove_receipt(
+            &self.state_root,
+            &self.host_id,
+            &receipt_file_name(session_id, effect_id),
+        );
     }
 
     /// Creates a sink that records cold receipts bound to an exact application `registration`.
@@ -303,7 +307,7 @@ fn is_stale_temp_receipt_file(name: &str, current_pid: u32) -> bool {
     !seq_str.is_empty() && seq_str.bytes().all(|b| b.is_ascii_digit()) && pid != current_pid
 }
 
-/// Process-wide read-only cold receipt reader scanning `{state}/plugin-receipts/*`
+/// Process-wide cold receipt reader scanning `{state}/plugin-receipts/*`
 /// even when all plugins are disabled or no runtime binary is installed.
 #[derive(Clone, Debug)]
 pub struct ColdReceiptReader {
@@ -347,69 +351,6 @@ impl ColdReceiptReader {
                 "open plugin-receipts directory: {err}"
             ))),
         }
-    }
-
-    fn read_matching_blocking(
-        &self,
-        query: &PluginToolReceiptQuery,
-    ) -> Result<Option<ToolResult>, KernelError> {
-        let Some(receipts_dir) = self.open_receipts_root()? else {
-            return Ok(None);
-        };
-        let target_file = receipt_file_name(query.session_id.as_str(), query.effect_id.as_str());
-        let entries = receipts_dir
-            .entries()
-            .map_err(|e| KernelError::Invariant(format!("enumerate plugin-receipts: {e}")))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| KernelError::Invariant(e.to_string()))?;
-            if entry
-                .file_type()
-                .map_err(|e| KernelError::Invariant(e.to_string()))?
-                != EntryKind::Directory
-            {
-                continue;
-            }
-            let host_name = entry.file_name();
-            let Some(host_str) = host_name.to_str() else {
-                continue;
-            };
-            if validate_identifier("plugin host id", host_str).is_err() {
-                continue;
-            }
-            let Ok(host_dir) =
-                open_relative_directory_no_follow(&receipts_dir, Path::new(host_str))
-            else {
-                continue;
-            };
-            let Ok(kind) = host_dir.child_kind(Path::new(&target_file)) else {
-                continue;
-            };
-            if kind != EntryKind::File {
-                continue;
-            }
-            let (stored, _) = read_bounded_receipt(&host_dir, &target_file)?;
-            if stored.version != 1
-                || stored.host_id != host_str
-                || stored.session_id != query.session_id.as_str()
-                || stored.effect_id != query.effect_id.as_str()
-                || stored.identity != query.identity
-            {
-                continue;
-            }
-            let expected_reg = query
-                .application_registration
-                .as_ref()
-                .map(|(_, reg)| reg.as_str());
-            if stored.registration.as_deref() != expected_reg {
-                continue;
-            }
-            stored
-                .result
-                .validate()
-                .map_err(|e| KernelError::Invariant(e.to_string()))?;
-            return Ok(Some(stored.result));
-        }
-        Ok(None)
     }
 
     /// Removes crash-orphaned `.tmp-<pid>-<seq>.json` staging files left by previous processes.
@@ -462,33 +403,6 @@ impl ColdReceiptReader {
             }
         }
         Ok(removed)
-    }
-
-    fn release_settled_blocking(&self, session_id: &str, effect_id: &str) {
-        let Ok(Some(receipts_dir)) = self.open_receipts_root() else {
-            return;
-        };
-        let target_file = receipt_file_name(session_id, effect_id);
-        let Ok(host_entries) = receipts_dir.entries() else {
-            return;
-        };
-        for host_entry in host_entries.flatten() {
-            if !matches!(host_entry.file_type(), Ok(EntryKind::Directory)) {
-                continue;
-            }
-            let host_name = host_entry.file_name();
-            let Some(host_str) = host_name.to_str() else {
-                continue;
-            };
-            if validate_identifier("plugin host id", host_str).is_err() {
-                continue;
-            }
-            if let Ok(host_dir) =
-                open_relative_directory_no_follow(&receipts_dir, Path::new(host_str))
-            {
-                let _ = host_dir.remove_child(Path::new(&target_file));
-            }
-        }
     }
 
     /// Garbage-collects receipts whose `(host_id, session_id, effect_id)` is confirmed settled
@@ -591,17 +505,66 @@ impl ColdReceiptReader {
     }
 }
 
-#[async_trait]
 impl PluginToolReceiptReader for ColdReceiptReader {
-    async fn read_receipt(
+    fn read_receipt(
         &self,
-        query: &PluginToolReceiptQuery,
-    ) -> rsi_agent_kernel::Result<Option<ToolResult>> {
-        self.read_matching_blocking(query)
-    }
-
-    async fn release_settled(&self, session_id: &str, effect_id: &str) {
-        self.release_settled_blocking(session_id, effect_id);
+        session_id: &SessionId,
+        effect_id: &EffectId,
+        identity: &ToolResultIdentity,
+        registration: Option<&str>,
+    ) -> rsi_agent_kernel::Result<Option<PluginToolReceipt<'_>>> {
+        let Some(receipts_dir) = self.open_receipts_root()? else {
+            return Ok(None);
+        };
+        let target_file = receipt_file_name(session_id.as_str(), effect_id.as_str());
+        let entries = receipts_dir
+            .entries()
+            .map_err(|e| KernelError::Invariant(format!("enumerate plugin-receipts: {e}")))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| KernelError::Invariant(e.to_string()))?;
+            if entry
+                .file_type()
+                .map_err(|e| KernelError::Invariant(e.to_string()))?
+                != EntryKind::Directory
+            {
+                continue;
+            }
+            let host_name = entry.file_name();
+            let Some(host_str) = host_name.to_str() else {
+                continue;
+            };
+            if validate_identifier("plugin host id", host_str).is_err() {
+                continue;
+            }
+            let Ok(host_dir) =
+                open_relative_directory_no_follow(&receipts_dir, Path::new(host_str))
+            else {
+                continue;
+            };
+            let Ok(kind) = host_dir.child_kind(Path::new(&target_file)) else {
+                continue;
+            };
+            if kind != EntryKind::File {
+                continue;
+            }
+            let (stored, _) = read_bounded_receipt(&host_dir, &target_file)?;
+            if stored.version != 1
+                || stored.host_id != host_str
+                || stored.session_id != session_id.as_str()
+                || stored.effect_id != effect_id.as_str()
+                || &stored.identity != identity
+                || stored.registration.as_deref() != registration
+            {
+                continue;
+            }
+            return Ok(Some(PluginToolReceipt {
+                result: stored.result,
+                release: Box::new(move || {
+                    remove_receipt(&self.state_root, &stored.host_id, &target_file);
+                }),
+            }));
+        }
+        Ok(None)
     }
 }
 
@@ -650,7 +613,6 @@ impl PluginFactory for PluginReceiptsFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_agent_session_protocol::{EffectId, SessionId, TurnId};
     use serde_json::json;
 
     fn sample_identity(call: &str) -> ToolResultIdentity {
@@ -668,7 +630,6 @@ mod tests {
         let store_b = Arc::new(ColdReceiptStore::new(dir.path(), "host-b").unwrap());
 
         let sess = SessionId::new("sess-1").unwrap();
-        let turn = TurnId::new("turn-1").unwrap();
         let eff_1 = EffectId::new("eff-1").unwrap();
         let eff_2 = EffectId::new("eff-2").unwrap();
         let id_1 = sample_identity("call-1");
@@ -686,26 +647,15 @@ mod tests {
             .unwrap();
 
         let reader = ColdReceiptReader::new(dir.path());
-        let query_ok = PluginToolReceiptQuery {
-            session_id: sess.clone(),
-            turn_id: turn.clone(),
-            effect_id: eff_1.clone(),
-            name: "demo_tool".into(),
-            identity: id_1.clone(),
-            application_registration: Some(("owner-1".into(), "pkg.tool".into())),
-        };
-        let recovered = reader.read_receipt(&query_ok).await.unwrap().unwrap();
-        assert_eq!(recovered, sample_result("ok-a"));
-
-        // Mismatched registration is refused (returns None rather than replaying wrong impl)
-        let query_wrong_reg = PluginToolReceiptQuery {
-            application_registration: Some(("owner-1".into(), "other.tool".into())),
-            ..query_ok.clone()
-        };
+        let recovered = reader
+            .read_receipt(&sess, &eff_1, &id_1, Some("pkg.tool"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.result, sample_result("ok-a"));
+        drop(recovered);
         assert!(
             reader
-                .read_receipt(&query_wrong_reg)
-                .await
+                .read_receipt(&sess, &eff_1, &id_1, Some("other.tool"))
                 .unwrap()
                 .is_none()
         );
@@ -718,15 +668,19 @@ mod tests {
             .unwrap();
         assert_eq!(report.removed_files, 1);
         assert_eq!(report.kept_files, 1);
-        assert!(reader.read_receipt(&query_ok).await.unwrap().is_some());
+        assert!(
+            reader
+                .read_receipt(&sess, &eff_1, &id_1, Some("pkg.tool"))
+                .unwrap()
+                .is_some()
+        );
     }
 
-    #[tokio::test]
-    async fn corrupt_receipt_returns_invariant_error_fail_closed() {
+    #[test]
+    fn corrupt_receipt_returns_invariant_error_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let store = ColdReceiptStore::new(dir.path(), "default").unwrap();
         let sess = SessionId::new("sess-corrupt").unwrap();
-        let turn = TurnId::new("turn-corrupt").unwrap();
         let eff = EffectId::new("eff-corrupt").unwrap();
         let id = sample_identity("call-corrupt");
         store
@@ -737,32 +691,101 @@ mod tests {
             .path()
             .join("plugin-receipts/default")
             .join(receipt_file_name(sess.as_str(), eff.as_str()));
-        std::fs::write(&file, b"{corrupt json").unwrap();
-
         let reader = ColdReceiptReader::new(dir.path());
-        let err = reader
-            .read_receipt(&PluginToolReceiptQuery {
-                session_id: sess,
-                turn_id: turn,
-                effect_id: eff,
-                name: "demo_tool".into(),
-                identity: id,
-                application_registration: None,
-            })
-            .await
-            .unwrap_err();
+        let mut wire: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        wire["result"]["is_error"] = true.into();
+        wire["result"]["concludes_turn"] = true.into();
+        for invalid in [
+            b"{corrupt json".to_vec(),
+            serde_json::to_vec(&wire).unwrap(),
+        ] {
+            std::fs::write(&file, &invalid).unwrap();
+            let Err(KernelError::Invariant(reason)) = reader.read_receipt(&sess, &eff, &id, None)
+            else {
+                panic!("corrupt Tool receipt was not rejected by the decoder");
+            };
+            assert!(reason.contains("corrupt cold tool receipt"), "{reason}");
+            assert_eq!(std::fs::read(&file).unwrap(), invalid);
+        }
+    }
+
+    #[test]
+    fn release_only_removes_the_host_whose_receipt_matched() {
+        let dir = tempfile::tempdir().unwrap();
+        let sess = SessionId::new("shared").unwrap();
+        let eff = EffectId::new("effect").unwrap();
+        let id = sample_identity("call");
+        for host in ["other", "current"] {
+            ColdReceiptStore::new(dir.path(), host)
+                .unwrap()
+                .write_blocking(
+                    sess.as_str(),
+                    eff.as_str(),
+                    Some(host),
+                    &id,
+                    &sample_result(host),
+                )
+                .unwrap();
+        }
+        let reader = ColdReceiptReader::new(dir.path());
+        let receipt = reader
+            .read_receipt(&sess, &eff, &id, Some("current"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.result, sample_result("current"));
+        let filename = receipt_file_name(sess.as_str(), eff.as_str());
+        let matched = dir.path().join("plugin-receipts/current").join(&filename);
+        assert!(matched.is_file());
+        (receipt.release)();
+        assert!(!matched.exists());
         assert!(
-            err.to_string().contains("corrupt cold tool receipt"),
-            "{err}"
+            dir.path()
+                .join("plugin-receipts/other")
+                .join(&filename)
+                .is_file()
         );
     }
 
-    #[tokio::test]
-    async fn prune_retains_newest_by_mtime_and_sweeps_stale_tmp_files() {
+    #[test]
+    fn oversized_replacement_preserves_the_last_committed_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ColdReceiptStore::new(dir.path(), "host").unwrap();
+        let id = sample_identity("call");
+        let original = sample_result("saved");
+        store
+            .write_blocking("s", "e", None, &id, &original)
+            .unwrap();
+        let too_large = ToolResult::new(
+            serde_json::Value::String("a".repeat(3 * 1024 * 1024)),
+            vec![rsi_tools_protocol::ToolContent::Text {
+                text: "b".repeat(2 * 1024 * 1024),
+            }],
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            store.write_blocking("s", "e", None, &id, &too_large),
+            Err(ToolError::Capacity)
+        ));
+        let reader = ColdReceiptReader::new(dir.path());
+        let receipt = reader
+            .read_receipt(
+                &SessionId::new("s").unwrap(),
+                &EffectId::new("e").unwrap(),
+                &id,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.result, original);
+    }
+
+    #[test]
+    fn prune_retains_newest_by_mtime_and_sweeps_stale_tmp_files() {
         let dir = tempfile::tempdir().unwrap();
         let store = ColdReceiptStore::new(dir.path(), "default").unwrap();
         let sess = SessionId::new("sess-gc").unwrap();
-        let turn = TurnId::new("turn-gc").unwrap();
 
         let eff_old = EffectId::new("eff-zzz-old").unwrap();
         let eff_new = EffectId::new("eff-aaa-new").unwrap();
@@ -821,40 +844,17 @@ mod tests {
             "current-PID active tmp file must not be swept"
         );
 
-        // Oldest receipt was removed; newest receipt was retained!
         assert!(
             reader
-                .read_receipt(&PluginToolReceiptQuery {
-                    session_id: sess.clone(),
-                    turn_id: turn.clone(),
-                    effect_id: eff_old,
-                    name: "demo".into(),
-                    identity: id_old,
-                    application_registration: None,
-                })
-                .await
+                .read_receipt(&sess, &eff_old, &id_old, None)
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            reader
-                .read_receipt(&PluginToolReceiptQuery {
-                    session_id: sess.clone(),
-                    turn_id: turn,
-                    effect_id: eff_new.clone(),
-                    name: "demo".into(),
-                    identity: id_new,
-                    application_registration: None,
-                })
-                .await
-                .unwrap()
-                .is_some()
-        );
-
-        // release_settled deletes the exact remaining receipt immediately.
-        reader
-            .release_settled(sess.as_str(), eff_new.as_str())
-            .await;
+        let newest = reader
+            .read_receipt(&sess, &eff_new, &id_new, None)
+            .unwrap()
+            .unwrap();
+        (newest.release)();
         assert!(
             !host_dir
                 .join(receipt_file_name(sess.as_str(), eff_new.as_str()))

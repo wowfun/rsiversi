@@ -21,8 +21,8 @@ pub(super) async fn repair_unfinished_session(
     if turns
         .values()
         .filter(|turn| turn.activation_id.is_some())
-        .count()
-        > 1
+        .nth(1)
+        .is_some()
     {
         return Err(KernelError::Invariant(
             "recovery found multiple active activations in one session".into(),
@@ -35,105 +35,80 @@ pub(super) async fn repair_unfinished_session(
             .expect("turn replay updates acceptance order and control state together");
         let mut final_seq = durable_seq;
         let mut repair = Vec::with_capacity(3);
-        let mut recovered_tools = BTreeSet::new();
-        if let Some(reader) = plugin_receipts {
-            for (effect_id, effect) in &turn.effects {
-                let ActiveEffect::Tool {
+        let mut append_fact = |body| -> Result<()> {
+            final_seq = final_seq
+                .checked_add(1)
+                .ok_or_else(|| KernelError::Invariant("recovery Fact sequence exhausted".into()))?;
+            repair.push(Arc::new(SessionFact::new(final_seq, timestamp, body)?));
+            Ok(())
+        };
+        let mut releases = Vec::new();
+        let mut interrupted = None;
+        for (effect_id, effect) in &turn.effects {
+            let kind = match effect {
+                ActiveEffect::Model { started: true, .. } => EffectKind::Model,
+                ActiveEffect::Image { started: true, .. } => EffectKind::Image,
+                ActiveEffect::Tool {
                     started: true,
                     name,
                     identity,
                     origin,
                     ..
-                } = effect
-                else {
-                    continue;
-                };
-                let query = PluginToolReceiptQuery {
-                    session_id: session_id.clone(),
-                    turn_id: turn_id.clone(),
-                    effect_id: effect_id.clone(),
-                    name: name.clone(),
-                    identity: identity.clone(),
-                    application_registration: turn
-                        .application_binding(name)
-                        .map(|binding| (binding.owner.clone(), binding.registration.clone())),
-                };
-                if let Some(mut result) = reader.read_receipt(&query).await? {
-                    if !matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. }) {
-                        result.additional_contexts.clear();
-                    }
-                    result
-                        .validate()
-                        .map_err(|error| KernelError::Invariant(error.to_string()))?;
-                    final_seq = final_seq.checked_add(1).ok_or_else(|| {
-                        KernelError::Invariant("recovery Fact sequence exhausted".into())
-                    })?;
-                    repair.push(SessionFact::new(
-                        final_seq,
-                        timestamp,
-                        SessionFactBody::ToolResult {
+                } => {
+                    if let Some(reader) = plugin_receipts
+                        && let Some(PluginToolReceipt {
+                            mut result,
+                            release,
+                        }) = reader.read_receipt(
+                            session_id,
+                            effect_id,
+                            identity,
+                            turn.application_binding(name)
+                                .map(|binding| binding.registration.as_str()),
+                        )?
+                    {
+                        if !matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. }) {
+                            result.additional_contexts.clear();
+                        }
+                        append_fact(SessionFactBody::ToolResult {
                             turn_id: turn_id.clone(),
                             effect_id: effect_id.clone(),
                             identity: identity.clone(),
                             result: result.into(),
                             conclusion: None,
-                        },
-                    )?);
-                    recovered_tools.insert(effect_id.clone());
+                        })?;
+                        releases.push(release);
+                        continue;
+                    }
+                    EffectKind::Tool
                 }
-            }
+                _ => continue,
+            };
+            interrupted.get_or_insert(kind);
         }
         let outcome = if turn.cancel_requested {
             TurnOutcome::Cancelled
         } else {
-            let effect = turn.effects.iter().find_map(|(id, effect)| {
-                if recovered_tools.contains(id) {
-                    return None;
-                }
-                match effect {
-                    ActiveEffect::Model { started: true, .. } => Some(EffectKind::Model),
-                    ActiveEffect::Image { started: true, .. } => Some(EffectKind::Image),
-                    ActiveEffect::Tool { started: true, .. } => Some(EffectKind::Tool),
-                    ActiveEffect::Model { started: false, .. }
-                    | ActiveEffect::Image { started: false, .. }
-                    | ActiveEffect::Tool { started: false, .. } => None,
-                }
-            });
             TurnOutcome::Interrupted {
-                effect,
+                effect: interrupted,
                 reason: "Kernel recovery found a turn without a durable terminal Fact".into(),
             }
         };
         if let Some(step_id) = &turn.current_step {
-            final_seq = final_seq
-                .checked_add(1)
-                .ok_or_else(|| KernelError::Invariant("recovery Fact sequence exhausted".into()))?;
-            repair.push(SessionFact::new(
-                final_seq,
-                timestamp,
-                SessionFactBody::StepEnded {
-                    turn_id: turn_id.clone(),
-                    step_id: step_id.clone(),
-                    outcome: StepOutcome::Stopped {
-                        reason: "Kernel recovery interrupted the owning Turn".into(),
-                    },
-                },
-            )?);
-        }
-        final_seq = final_seq
-            .checked_add(1)
-            .ok_or_else(|| KernelError::Invariant("recovery Fact sequence exhausted".into()))?;
-        repair.push(SessionFact::new(
-            final_seq,
-            timestamp,
-            SessionFactBody::TurnTerminal {
+            append_fact(SessionFactBody::StepEnded {
                 turn_id: turn_id.clone(),
-                outcome,
-                result: None,
-            },
-        )?);
+                step_id: step_id.clone(),
+                outcome: StepOutcome::Stopped {
+                    reason: "Kernel recovery interrupted the owning Turn".into(),
+                },
+            })?;
+        }
+        append_fact(SessionFactBody::TurnTerminal {
+            turn_id: turn_id.clone(),
+            outcome,
+            result: None,
+        })?;
 
-        let mut next_control_seq = durable_control_seq;
         let mut control_repairs = Vec::new();
         let mut guards = Vec::new();
         if let Some(activation_id) = &turn.activation_id {
@@ -148,57 +123,42 @@ pub(super) async fn repair_unfinished_session(
                 ));
             }
 
+            let mut next_control_seq = durable_control_seq;
+            let mut append_control = |body| -> Result<()> {
+                next_control_seq = next_control_seq.checked_add(1).ok_or_else(|| {
+                    KernelError::Invariant("recovery control sequence exhausted".into())
+                })?;
+                control_repairs.push(AgentControlRecord::new(next_control_seq, timestamp, body)?);
+                Ok(())
+            };
             match active.phase {
                 StoreActivationPhase::Running => {}
                 StoreActivationPhase::Parked => {
-                    next_control_seq = next_control_seq.checked_add(1).ok_or_else(|| {
-                        KernelError::Invariant("recovery control sequence exhausted".into())
+                    append_control(AgentControlRecordBody::WaitResumed {
+                        activation_id: activation_id.clone(),
+                        turn_id,
+                        step_id: turn.current_step.clone().ok_or_else(|| {
+                            KernelError::Invariant(
+                                "parked recovery activation has no open Step".into(),
+                            )
+                        })?,
+                        cause: WaitResumeCause::Cancel,
                     })?;
-                    control_repairs.push(AgentControlRecord::new(
-                        next_control_seq,
-                        timestamp,
-                        AgentControlRecordBody::WaitResumed {
-                            activation_id: activation_id.clone(),
-                            turn_id,
-                            step_id: turn.current_step.clone().ok_or_else(|| {
-                                KernelError::Invariant(
-                                    "parked recovery activation has no open Step".into(),
-                                )
-                            })?,
-                            cause: WaitResumeCause::Cancel,
-                        },
-                    )?);
                 }
                 StoreActivationPhase::WaitingForDescendants => {
                     return Err(KernelError::Invariant(
-                    "open recovery Turn belongs to an activation already waiting for descendants"
-                        .into(),
-                ));
+                        "open recovery Turn belongs to an activation already waiting for descendants"
+                            .into(),
+                    ));
                 }
             }
             let mailbox = store.read_agent_mailbox_summary(session_id).await?;
             for message_id in mailbox.pending_promotable_message_ids {
-                next_control_seq = next_control_seq.checked_add(1).ok_or_else(|| {
-                    KernelError::Invariant("recovery control sequence exhausted".into())
-                })?;
-                control_repairs.push(AgentControlRecord::new(
-                    next_control_seq,
-                    timestamp,
-                    AgentControlRecordBody::promoted(message_id),
-                )?);
+                append_control(AgentControlRecordBody::promoted(message_id))?;
             }
-            next_control_seq = next_control_seq.checked_add(1).ok_or_else(|| {
-                KernelError::Invariant("recovery control sequence exhausted".into())
+            append_control(AgentControlRecordBody::ActivationWaitingForDescendants {
+                activation_id: activation_id.clone(),
             })?;
-            let waiting = AgentControlRecord::new(
-                next_control_seq,
-                timestamp,
-                AgentControlRecordBody::ActivationWaitingForDescendants {
-                    activation_id: activation_id.clone(),
-                },
-            )?;
-            control_repairs.push(waiting);
-
             guards.push(AgentActivationGuard {
                 session_id: session_id.clone(),
                 activation_id: activation_id.clone(),
@@ -210,7 +170,7 @@ pub(super) async fn repair_unfinished_session(
                 expected_fact_seq: durable_seq,
                 expected_control_seq: durable_control_seq,
                 header: None,
-                facts: repair.into_iter().map(Arc::new).collect(),
+                facts: repair,
                 controls: control_repairs,
             }],
             required_active_activations: guards,
@@ -227,12 +187,8 @@ pub(super) async fn repair_unfinished_session(
             })?;
         durable_seq = watermark.durable_fact_seq;
         durable_control_seq = watermark.durable_control_seq;
-        if let Some(reader) = plugin_receipts {
-            for effect_id in &recovered_tools {
-                reader
-                    .release_settled(session_id.as_str(), effect_id.as_str())
-                    .await;
-            }
+        for release in releases {
+            release();
         }
     }
     Ok(())

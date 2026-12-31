@@ -4,8 +4,8 @@ Neutral, standing cold tool-receipt storage and recovery crate (`rsi.plugin.rece
 
 ## Ownership & Isolation
 
-- **Zero runtime/host coupling**: depends only on `rsi-agent-kernel`,
-  `rsi-tools-protocol`, `rsi-files-native-fs`, `rsi-meta`, `serde`, and `sha2`.
+- **Runtime isolation**. Storage uses the Kernel receipt contract, the Session
+  and Tool protocols and the no-follow filesystem boundary.
   It has no dependency on `rsi-plugin-host`, `node-runtime`, `rsi-process`,
   `rsi-sandbox`, `rsi-extension`, or API layers.
 - **Always-on cold recovery**: `PluginReceiptsFactory` publishes
@@ -23,8 +23,10 @@ Neutral, standing cold tool-receipt storage and recovery crate (`rsi.plugin.rece
 
 ## On-Disk Contract
 
-- Envelope schema: `version: 1`, `#[serde(deny_unknown_fields)]`, bounded by
-  `MAXIMUM_COLD_RECEIPT_BYTES` (`4.5 MiB` around `4 MiB` `ToolResult`).
+- The version 1 envelope rejects unknown fields. Encoding and decoding
+  enforce `MAXIMUM_COLD_RECEIPT_BYTES` (4.5 MiB) for the whole envelope.
+  The [ToolResult decoder](../../rsi-tools/protocol/README.md) validates
+  the result while reading the envelope.
 - Read verification requires exact equality of `version == 1`, `host_id` matching
   the containing directory name, `session_id`, `effect_id`, `identity`, and
   `registration`. Corrupt, oversized, or mismatched receipts never authorize
@@ -32,8 +34,10 @@ Neutral, standing cold tool-receipt storage and recovery crate (`rsi.plugin.rece
 - **Multi-host isolation & safe GC**: receipts are partitioned per `<host_id>`.
   Normal tool settlement (`ToolRuntime::commit`), short-circuit settlement
   (`ColdToolReceiptSink::release`), and Kernel crash recovery
-  (`PluginToolReceiptReader::release_settled`) delete each settled receipt once
-  its `ToolResult` is durably committed to the Store. On startup,
+  delete the matched receipt once its `ToolResult` is durably committed
+  to the Store. Recovery carries a one-shot release for the matching host
+  and filename. A different host can have the same Session and effect
+  coordinates. Its receipts remain untouched. On startup,
   `PluginReceiptsFactory::activate` sweeps crash-orphaned `.tmp-<pid>-*` staging
   files from dead processes. `ColdReceiptReader::prune_settled` considers only
   receipt names of the form `<64 lowercase hex digits>.json` and leaves unrelated

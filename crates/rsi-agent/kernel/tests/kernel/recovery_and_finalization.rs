@@ -80,6 +80,78 @@ fn application_crash_facts(turn: &TurnId, started: bool) -> Vec<Arc<SessionFact>
 }
 
 #[tokio::test]
+async fn receipt_cleanup_waits_for_a_successful_repair_commit() {
+    use rsi_agent_kernel::{PluginToolReceipt, PluginToolReceiptReader};
+    #[derive(Debug, Default)]
+    struct Reader {
+        releases: AtomicUsize,
+    }
+
+    impl PluginToolReceiptReader for Reader {
+        fn read_receipt(
+            &self,
+            session: &SessionId,
+            effect: &EffectId,
+            identity: &ToolResultIdentity,
+            registration: Option<&str>,
+        ) -> rsi_agent_kernel::Result<Option<PluginToolReceipt<'_>>> {
+            assert_eq!(session.as_str(), "interrupted");
+            assert_eq!(effect.as_str(), "effect");
+            assert_eq!(identity.owner_id(), "tool-owner");
+            assert_eq!(registration, Some("exact-registration"));
+            Ok(Some(PluginToolReceipt {
+                result: rsi_tools_protocol::ToolResult::new(
+                    serde_json::json!("done"),
+                    vec![],
+                    false,
+                )
+                .unwrap(),
+                release: Box::new(|| {
+                    self.releases.fetch_add(1, Ordering::SeqCst);
+                }),
+            }))
+        }
+    }
+
+    let store = Arc::new(MemoryStore::new());
+    let session = SessionId::new("interrupted").unwrap();
+    let turn = TurnId::new("turn").unwrap();
+    store
+        .append(AppendBatch {
+            session_id: session.clone(),
+            expected_seq: 0,
+            header: Some(header(session.as_str())),
+            facts: application_crash_facts(&turn, true),
+        })
+        .await
+        .unwrap();
+    let reader = Reader::default();
+    let recover = || {
+        AgentKernel::recover_with_plugin_tool_receipts(
+            store.clone(),
+            composition(),
+            Arc::new(FixedClock),
+            KernelLimits::default(),
+            Some(&reader),
+        )
+    };
+    store.fail_next_appends(1);
+    let error = recover().await.unwrap_err();
+    assert!(
+        error.to_string().contains("injected append failure"),
+        "{error}"
+    );
+    assert_eq!(reader.releases.load(Ordering::SeqCst), 0);
+
+    let kernel = recover().await.unwrap();
+    assert_eq!(reader.releases.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        kernel.outcome(&session, &turn).await.unwrap(),
+        Some(TurnOutcome::Interrupted { effect: None, .. })
+    ));
+}
+
+#[tokio::test]
 async fn cold_application_recovery_uses_the_committed_result_and_never_reexecutes() {
     let store = Arc::new(MemoryStore::new());
     let turn = TurnId::new("turn").unwrap();
