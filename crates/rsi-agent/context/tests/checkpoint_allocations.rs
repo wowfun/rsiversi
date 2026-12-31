@@ -112,7 +112,7 @@ fn checkpoint_history() -> Vec<Arc<SessionFact>> {
 }
 
 #[test]
-fn full_builder_preserves_projected_messages_without_a_third_full_copy() {
+fn full_builder_encodes_and_restores_one_checkpoint_allocation() {
     let header = SessionHeader::new_local(
         SessionId::new("checkpoint-probe").unwrap(),
         1,
@@ -155,8 +155,8 @@ fn full_builder_preserves_projected_messages_without_a_third_full_copy() {
     );
     assert_checkpoint_contract(&bytes);
     assert!(
-        additional < 3 * bytes.len(),
-        "full builder retained an avoidable complete checkpoint: {additional}"
+        additional <= bytes.len() + 64 * 1024,
+        "checkpoint needs only its framed allocation and turn metadata: {additional}"
     );
     let expected = summary_plan(&state);
     let position = state.through_seq();

@@ -142,7 +142,7 @@ impl rsi_agent_context::ModelContextCursor for RejectingCursor {
     fn is_exact_prefix(&self) -> bool {
         self.0.is_exact_prefix()
     }
-    fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
+    fn checkpoint(&self) -> rsi_agent_context::Result<rsi_agent_context::CheckpointPayload<'_>> {
         self.0.checkpoint()
     }
     fn through_seq(&self) -> u64 {

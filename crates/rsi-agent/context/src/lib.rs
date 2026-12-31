@@ -21,9 +21,9 @@ mod input;
 pub mod review;
 mod tool_context;
 pub use builder::{
-    ContextBuilderIdentity, ContextInit, ContextPage, ContextPreparation, ContextPreparationError,
-    ModelContextBuilder, ModelContextBuilderContract, ModelContextCursor, ModelContextState,
-    RawContextPressure,
+    CheckpointPayload, ContextBuilderIdentity, ContextInit, ContextPage, ContextPreparation,
+    ContextPreparationError, ModelContextBuilder, ModelContextBuilderContract, ModelContextCursor,
+    ModelContextState, RawContextPressure,
 };
 pub use default_provider::{DefaultContextBuilder, DefaultContextBuilderFactory};
 
@@ -631,7 +631,7 @@ impl ContextFold {
     }
 
     /// Encodes a versioned checkpoint for an exact prefix without a pending model intent.
-    pub fn checkpoint_bytes(&self) -> Result<rsi_api_protocol::RetainedBytes> {
+    fn checkpoint_payload(&self) -> Result<CheckpointPayload<'_>> {
         self.ensure_usable()?;
         if self.through_seq == 0 || !self.checkpointable_prefix {
             return Err(ContextError::Invalid(
@@ -667,20 +667,19 @@ impl ContextFold {
             encoded.messages = &turn.messages;
             size += turn.messages.len().saturating_sub(1);
         }
-        if size > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
-            return Err(ContextError::Invalid(
-                "checkpoint exceeds its absolute byte bound".into(),
-            ));
-        }
-        let credit = self.budget.reserve(size)?;
-        let reservation = rsi_api_protocol::ByteReservation::from_retention(size, credit)
-            .map_err(|e| ContextError::Invalid(e.to_string()))?;
-        let mut bytes = Vec::with_capacity(size);
-        rsi_agent_session_protocol::write_bounded_compact_json(&mut bytes, &payload, size)
-            .map_err(|error| ContextError::Invalid(error.to_string()))?;
-        reservation
-            .retain_vec(bytes)
-            .map_err(|e| ContextError::Invalid(e.to_string()))
+        Ok(CheckpointPayload {
+            size,
+            encode: Box::new(move |output| {
+                serde_json::to_writer(output, &payload)
+                    .map_err(|error| ContextError::Invalid(error.to_string()))
+            }),
+        })
+    }
+
+    #[cfg(test)]
+    fn checkpoint_bytes(&self) -> Result<rsi_api_protocol::RetainedBytes> {
+        let payload = self.checkpoint_payload()?;
+        builder::encode_checkpoint(&self.budget, payload.size, payload.encode)
     }
 
     /// Decodes the default payload after the envelope matched this Header and limits.

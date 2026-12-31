@@ -12,6 +12,15 @@ pub(super) struct Pending {
     bytes: usize,
 }
 
+impl serde::Serialize for Pending {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.rows.iter().map(|(input, _)| input))
+    }
+}
+
 impl Pending {
     fn reserve(
         &self,
@@ -117,15 +126,6 @@ impl Pending {
         }
         Ok(())
     }
-    pub fn encode(&self, budget: &ContextBudget) -> Result<(Vec<u8>, ContextCredit)> {
-        if self.rows.is_empty() {
-            return Ok((Vec::new(), budget.reserve(0)?));
-        }
-        let rows: Vec<_> = self.rows.iter().map(|(input, _)| input).collect();
-        let credit = budget.reserve(weight(&rows)?)?;
-        let bytes = serde_json::to_vec(&rows).map_err(|e| ContextError::Invalid(e.to_string()))?;
-        Ok((bytes, credit))
-    }
     pub fn restore(bytes: &[u8], budget: &ContextBudget) -> Result<Self> {
         if bytes.is_empty() {
             return Ok(Self::default());
@@ -200,7 +200,7 @@ mod tests {
             let budget = ContextBudget::default();
             let mut pending = Pending::default();
             pending.ingest(&source, &fact, inherited, &budget).unwrap();
-            let (bytes, _credit) = pending.encode(&budget).unwrap();
+            let bytes = serde_json::to_vec(&pending).unwrap();
             let mut reopened = Pending::restore(&bytes, &budget).unwrap();
             let messages = reopened.messages();
             assert_eq!(

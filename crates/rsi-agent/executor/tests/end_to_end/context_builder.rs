@@ -4,6 +4,8 @@ use rsi_agent_context::{
     ModelContextCursor,
 };
 
+const PREFIX: &[u8] = b"fixture-context-payload\0";
+
 #[derive(Debug)]
 struct SelectedBuilder {
     identity: ContextBuilderIdentity,
@@ -31,15 +33,9 @@ impl ModelContextBuilder for SelectedBuilder {
     ) -> rsi_agent_context::Result<Box<dyn ModelContextCursor>> {
         self.events.lock().unwrap().push("open");
         if let Some(bytes) = init.checkpoint {
-            init.checkpoint = Some(
-                bytes
-                    .strip_prefix(b"fixture-context-payload\0")
-                    .ok_or_else(|| {
-                        rsi_agent_context::ContextError::Invalid(
-                            "selected provider payload missing".into(),
-                        )
-                    })?,
-            );
+            init.checkpoint = Some(bytes.strip_prefix(PREFIX).ok_or_else(|| {
+                rsi_agent_context::ContextError::Invalid("selected provider payload missing".into())
+            })?);
             self.events.lock().unwrap().push("restore");
         }
         let budget = init.budget.clone();
@@ -110,19 +106,16 @@ impl ModelContextCursor for SelectedCursor {
     fn is_exact_prefix(&self) -> bool {
         self.inner.is_exact_prefix()
     }
-    fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
+    fn checkpoint(&self) -> rsi_agent_context::Result<rsi_agent_context::CheckpointPayload<'_>> {
         self.events.lock().unwrap().push("checkpoint");
         let payload = self.inner.checkpoint()?;
-        let size = b"fixture-context-payload\0".len() + payload.len();
-        let credit = self.budget.reserve(size)?;
-        let reservation = rsi_api_protocol::ByteBudget::default()
-            .reserve(size)
-            .unwrap()
-            .with_retention(credit);
-        let mut bytes = Vec::with_capacity(size);
-        bytes.extend_from_slice(b"fixture-context-payload\0");
-        bytes.extend_from_slice(&payload);
-        Ok(reservation.retain_vec(bytes).unwrap())
+        Ok(rsi_agent_context::CheckpointPayload {
+            size: PREFIX.len() + payload.size,
+            encode: Box::new(move |output| {
+                output.append(PREFIX).unwrap();
+                (payload.encode)(output)
+            }),
+        })
     }
     fn through_seq(&self) -> u64 {
         self.inner.through_seq()

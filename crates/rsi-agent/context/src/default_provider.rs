@@ -124,8 +124,8 @@ impl ModelContextCursor for DefaultCursor {
     fn is_exact_prefix(&self) -> bool {
         self.fold.checkpointable_prefix
     }
-    fn checkpoint(&self) -> Result<rsi_api_protocol::RetainedBytes> {
-        self.fold.checkpoint_bytes()
+    fn checkpoint(&self) -> Result<crate::CheckpointPayload<'_>> {
+        self.fold.checkpoint_payload()
     }
     fn through_seq(&self) -> u64 {
         self.fold.through_seq()

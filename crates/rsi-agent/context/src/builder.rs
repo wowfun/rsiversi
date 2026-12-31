@@ -3,6 +3,7 @@
 use crate::{ContextError, ContextLimits, MAXIMUM_CONTEXT_CHECKPOINT_BYTES, Result};
 use rsi_agent_session_protocol::{SessionFact, SessionHeader};
 use rsi_ai_protocol::{LanguageProfile, LanguageRequest, LanguageRequestOptions};
+use rsi_api_protocol::{ByteReceiver, ByteReservation, RetainedBytes};
 use rsi_meta::LocalContract;
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
@@ -249,10 +250,52 @@ pub trait ModelContextCursor: fmt::Debug + Send + 'static {
     }
     /// Whether the projection includes the whole scanned prefix without claim-hidden gaps.
     fn is_exact_prefix(&self) -> bool;
-    /// Encodes a bounded payload only for an exact checkpointable Fact prefix.
-    fn checkpoint(&self) -> Result<rsi_api_protocol::RetainedBytes>;
+    /// Describes an exact prefix for encoding after frame admission.
+    fn checkpoint(&self) -> Result<CheckpointPayload<'_>>;
     /// Returns the current child Fact position.
     fn through_seq(&self) -> u64;
+}
+
+type EncodePayload<'a> = dyn FnOnce(&mut ByteReceiver) -> Result<()> + 'a;
+
+/// A cursor's measured payload, borrowed until its one write into the complete frame.
+pub struct CheckpointPayload<'a> {
+    /// Exact number of bytes appended by the encoder.
+    pub size: usize,
+    /// Appends only the private payload. A failed write discards the frame.
+    pub encode: Box<EncodePayload<'a>>,
+}
+
+impl fmt::Debug for CheckpointPayload<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CheckpointPayload")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(super) fn encode_checkpoint(
+    budget: &crate::ContextBudget,
+    size: usize,
+    encode: impl FnOnce(&mut ByteReceiver) -> Result<()>,
+) -> Result<RetainedBytes> {
+    if size > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
+        return Err(invalid(
+            "context checkpoint envelope exceeds its byte bound",
+        ));
+    }
+    let credit = budget.reserve(size)?;
+    let mut output = ByteReservation::from_retention(size, credit)
+        .map_err(|e| invalid(&e.to_string()))?
+        .receive();
+    encode(&mut output)?;
+    let bytes = output.finish();
+    if bytes.len() != size {
+        return Err(invalid(
+            "checkpoint payload length differs from its declaration",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Nominal Local contract for the generation's unique context builder.
@@ -469,46 +512,48 @@ impl ModelContextState {
     }
 
     /// Encodes the generic binding metadata and raw provider payload once.
-    pub fn checkpoint(&self) -> Result<rsi_api_protocol::RetainedBytes> {
+    pub fn checkpoint(&self) -> Result<RetainedBytes> {
         let through_seq = self.through_seq();
         if through_seq == 0 {
             return Err(invalid("checkpoint requires a nonempty prefix"));
         }
         let payload = self.cursor.checkpoint()?;
-        if payload.is_empty() || payload.len() > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
+        if payload.size == 0 || payload.size > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
             return Err(invalid("builder checkpoint payload is empty or oversized"));
         }
-        let (pending, _pending_credit) = self.pending.encode(&self.budget)?;
+        let pending_bytes = if self.pending.is_empty() {
+            None
+        } else {
+            std::num::NonZeroUsize::new(crate::budget::weight(&self.pending)?)
+        };
         let metadata = serde_json::to_vec(&Metadata {
             builder: self.builder.identity(),
             header_fingerprint: self.header_fingerprint(),
             limits: self.limits,
             through_seq,
-            pending_bytes: std::num::NonZeroUsize::new(pending.len()),
+            pending_bytes,
         })
         .map_err(|error| invalid(&error.to_string()))?;
-        let size = MAGIC.len() + 4 + metadata.len() + pending.len() + payload.len();
-        if metadata.len() > MAXIMUM_METADATA_BYTES || size > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
-            return Err(invalid(
-                "context checkpoint envelope exceeds its byte bound",
-            ));
-        }
         let length = u32::try_from(metadata.len())
-            .map_err(|_| invalid("checkpoint metadata length overflow"))?
+            .ok()
+            .filter(|&n| n as usize <= MAXIMUM_METADATA_BYTES)
+            .ok_or_else(|| invalid("oversized checkpoint metadata"))?
             .to_le_bytes();
-        let credit = self.budget.reserve(size)?;
-        let reservation = rsi_api_protocol::ByteReservation::from_retention(size, credit)
-            .map_err(|e| ContextError::Invalid(e.to_string()))?;
-        let mut bytes = Vec::with_capacity(size);
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&length);
-        bytes.extend_from_slice(&metadata);
-        bytes.extend_from_slice(&pending);
-        bytes.extend_from_slice(&payload);
-        drop(payload);
-        reservation
-            .retain_vec(bytes)
-            .map_err(|e| invalid(&e.to_string()))
+        let size = MAGIC.len()
+            + length.len()
+            + metadata.len()
+            + pending_bytes.map_or(0, std::num::NonZeroUsize::get)
+            + payload.size;
+        encode_checkpoint(&self.budget, size, |output| {
+            for part in [MAGIC, &length, &metadata] {
+                output.append(part).map_err(|e| invalid(&e.to_string()))?;
+            }
+            if pending_bytes.is_some() {
+                serde_json::to_writer(&mut *output, &self.pending)
+                    .map_err(|e| invalid(&e.to_string()))?;
+            }
+            (payload.encode)(output)
+        })
     }
 
     /// Restores a matching cache; any rejection preserves the current cursor.
@@ -612,6 +657,21 @@ fn invalid(message: &str) -> ContextError {
 #[cfg(test)]
 mod tests {
     use super::RawContextPressure;
+
+    #[test]
+    fn short_and_excess_payloads_release_the_entire_frame() {
+        let budget = crate::ContextBudget::new(8).unwrap();
+        for payload in [b"ab".as_slice(), b"abcdef"] {
+            let result = super::encode_checkpoint(&budget, 8, |output| {
+                output.append(b"head").unwrap();
+                output
+                    .append(payload)
+                    .map_err(|e| super::invalid(&e.to_string()))
+            });
+            assert!(matches!(result, Err(crate::ContextError::Invalid(_))));
+            assert_eq!(budget.used(), 0);
+        }
+    }
 
     #[test]
     fn raw_pressure_requires_material_progress_in_a_pressured_dimension() {

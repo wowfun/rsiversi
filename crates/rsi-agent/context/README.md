@@ -410,7 +410,10 @@ Header decoding and checkpoint/builder admission retain their own validation.
 
 `ModelContextState` stores one optional checkpoint per Session. Its envelope
 frames the builder identity, Header fingerprint, limits, cursor position, pending
-tool context and provider payload. Restore checks the metadata against the
+tool context and provider payload. The envelope owns a single admitted output
+buffer. Cursors append their payload directly to it and may delegate after
+writing their own private prefix. Pending tool inputs are serialized in place.
+A failed write discards the whole frame. Restore checks the metadata against the
 current Session and the caller's expected position before decoding pending tool
 context or opening the provider. This envelope owns the Header and limits
 binding for the default projection. The provider cursor must report the same
@@ -441,7 +444,8 @@ The default provider encodes an exact Fact prefix as a versioned JSON projection
 It measures the envelope with empty turn message arrays and adds the retained
 message lengths and array separators. It reserves the exact size before writing
 the projection, encoding the retained messages once into that allocation.
-A claim-filtered sequence hole is invalid for a checkpoint. An otherwise eligible prefix with an unsettled model intent
+A claim-filtered sequence hole is invalid for a checkpoint. An otherwise
+eligible prefix with an unsettled model intent
 reports `CheckpointPendingModel` so optional writers can defer it until
 settlement. The projection retains entered nonterminal
 turns and their lifecycle state. The default provider checks its private schema,

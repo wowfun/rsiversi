@@ -92,7 +92,7 @@ impl ModelContextCursor for WrongPosition {
     fn is_exact_prefix(&self) -> bool {
         self.0.is_exact_prefix()
     }
-    fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
+    fn checkpoint(&self) -> rsi_agent_context::Result<rsi_agent_context::CheckpointPayload<'_>> {
         self.0.checkpoint()
     }
     fn through_seq(&self) -> u64 {
@@ -588,7 +588,14 @@ fn checkpoint_restore_needs_headroom_beyond_read_and_decode_and_preserves_old_st
     )
     .unwrap();
     state.ingest(ContextPage::Canonical(&history)).unwrap();
+    let expected = state.checkpoint().unwrap().to_vec();
+    let held = budget
+        .reserve(budget.maximum() - budget.used() - expected.len())
+        .unwrap();
     let checkpoint = state.checkpoint().unwrap();
+    assert_eq!(checkpoint.as_bytes(), expected);
+    assert_eq!(budget.used(), budget.maximum());
+    drop(held);
     let read = budget
         .checkpoint_read()
         .reserve(checkpoint.len())
