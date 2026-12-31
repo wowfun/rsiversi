@@ -1,7 +1,7 @@
 //! Dispatch a response in order, overlapping only adjacent parallel-safe calls.
 use super::*;
-use futures_util::stream::FuturesUnordered;
-use tokio::sync::{mpsc, watch};
+use futures_util::stream::{self, FuturesUnordered, Stream};
+use std::pin::{Pin, pin};
 
 type DriveResult<T> = std::result::Result<T, DriveFailure>;
 type Completion = (
@@ -53,6 +53,46 @@ struct OrderedResults {
 }
 
 impl OrderedResults {
+    fn stage(
+        &mut self,
+        wave: &mut Vec<(usize, DriveResult<ToolPreparation>)>,
+    ) -> Vec<(usize, PendingToolEffect)> {
+        let mut pending = Vec::with_capacity(wave.len());
+        for (index, outcome) in wave.drain(..) {
+            match outcome {
+                Ok(ToolPreparation::Ready(effect)) => pending.push((index, effect)),
+                Ok(ToolPreparation::ShortCircuit(short)) => {
+                    let bytes = if index == self.next {
+                        0
+                    } else {
+                        short
+                            .result
+                            .encoded_bytes_within(usize::MAX)
+                            .unwrap_or(RESULT_QUEUE_BYTES)
+                    };
+                    self.bytes = self.bytes.saturating_add(bytes);
+                    self.ready
+                        .insert(index, (Outcome::ShortCircuit(Box::new(short)), bytes));
+                }
+                Ok(ToolPreparation::Rejected(body)) => {
+                    let bytes = if index == self.next {
+                        0
+                    } else {
+                        rsi_agent_session_protocol::compact_json_len(&*body)
+                            .unwrap_or(RESULT_QUEUE_BYTES)
+                    };
+                    self.bytes = self.bytes.saturating_add(bytes);
+                    self.ready.insert(index, (Outcome::Rejected(body), bytes));
+                }
+                Err(error) => {
+                    self.failure = Some(error);
+                }
+            }
+        }
+
+        pending
+    }
+
     fn receive(&mut self, batch: &ToolBatch<'_>, (index, intent, identity, result): Completion) {
         let (outcome, bytes) = match result {
             Ok(result) if index == self.next => (Outcome::Returned(intent, result), 0),
@@ -331,34 +371,6 @@ impl ToolBatch<'_> {
         Ok(pending)
     }
 
-    async fn prepare(
-        &self,
-        remaining: &mut ResponseCalls<'_>,
-        mut admitted: watch::Receiver<usize>,
-        ready: mpsc::Sender<(usize, DriveResult<ToolPreparation>)>,
-    ) {
-        for index in 0..remaining.len() {
-            if admitted.wait_for(|end| index < *end).await.is_err() {
-                return;
-            }
-            // The first call was just classified by dispatch. A new barrier
-            // stays in the queue until all already started siblings drain.
-            if index != 0
-                && self.next_scheduling(remaining, false).await != ToolScheduling::ParallelSafe
-            {
-                return;
-            }
-            let outcome = self
-                .prepare_next(remaining, ToolScheduling::ParallelSafe)
-                .await;
-            let failed = outcome.is_err();
-            if ready.send((index, outcome)).await.is_err() || failed {
-                return;
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
     async fn run_parallel(
         &self,
         remaining: &mut ResponseCalls<'_>,
@@ -371,110 +383,75 @@ impl ToolBatch<'_> {
         let mut running = FuturesUnordered::new();
         let mut results = OrderedResults::default();
         {
-            let (admission, horizon) = watch::channel(0);
-            let (sender, mut ready) = mpsc::channel(limit);
-            let preparation = self.prepare(remaining, horizon, sender);
-            let dispatch = async {
-                let mut admitted = 0;
-                let mut received = 0;
-                let mut wave = Vec::new();
-                loop {
-                    results.publish(self, fold, settled).await;
-                    if self.stop.is_cancelled() {
-                        results.failure.get_or_insert(DriveFailure::Stopped);
-                    } else if self.cancellation.is_cancelled() {
-                        results
-                            .failure
-                            .get_or_insert(DriveFailure::Turn(TurnOutcome::Cancelled));
-                    }
-                    if results.failure.is_some() {
-                        break;
-                    }
-                    let occupied = running.len() + (admitted - received);
-                    let free = (limit - occupied).min(2 * limit - occupied - results.ready.len());
-                    if admitted < count
-                        && free > 0
-                        && results.retained == 0
-                        && results.bytes < RESULT_QUEUE_BYTES
-                    {
-                        admitted += free.min(count - admitted);
-                        admission.send_replace(admitted);
-                    }
+            // Drop any blocked preparation before draining a failed group.
+            let calls = stream::unfold((0, remaining), |(index, calls)| async move {
+                // Dispatch classified the first call. Leave a barrier in the
+                // iterator until the already-started siblings have drained.
+                if index == count
+                    || (index != 0
+                        && self.next_scheduling(calls, false).await != ToolScheduling::ParallelSafe)
+                {
+                    return None;
+                }
+                let call = self.prepare_next(calls, ToolScheduling::ParallelSafe).await;
+                Some(((index, call), (index + 1, calls)))
+            });
+            let calls = pin!(calls);
+            let mut wave = Wave::new(calls);
+            loop {
+                wave.drive(pin!(results.publish(self, fold, settled))).await;
+                if self.stop.is_cancelled() {
+                    results.failure.get_or_insert(DriveFailure::Stopped);
+                } else if self.cancellation.is_cancelled() {
+                    results
+                        .failure
+                        .get_or_insert(DriveFailure::Turn(TurnOutcome::Cancelled));
+                }
+                if results.failure.is_some() || (wave.closed && wave.ready.is_empty()) {
+                    break;
+                }
+                let free = if results.retained == 0 && results.bytes < RESULT_QUEUE_BYTES {
+                    (limit - running.len()).min(2 * limit - running.len() - results.ready.len())
+                } else {
+                    0
+                };
+                if wave.ready.is_empty() {
                     tokio::select! { biased;
                         Some(completed) = running.next() => {
                             results.receive(self, completed);
                             continue;
                         }
-                        n = ready.recv_many(&mut wave, admitted - received), if admitted > received => {
-                            if n == 0 { break; }
-                            received += n;
-                        }
+                        () = wave.prepare_one(), if wave.waiting || free > 0 => {}
                         else => break,
                     }
-                    let mut pending = Vec::with_capacity(wave.len());
-                    for (index, outcome) in wave.drain(..) {
-                        match outcome {
-                            Ok(ToolPreparation::Ready(effect)) => pending.push((index, effect)),
-                            Ok(ToolPreparation::ShortCircuit(short)) => {
-                                let bytes = if index == results.next {
-                                    0
-                                } else {
-                                    short
-                                        .result
-                                        .encoded_bytes_within(usize::MAX)
-                                        .unwrap_or(RESULT_QUEUE_BYTES)
-                                };
-                                results.bytes = results.bytes.saturating_add(bytes);
-                                results
-                                    .ready
-                                    .insert(index, (Outcome::ShortCircuit(Box::new(short)), bytes));
-                            }
-                            Ok(ToolPreparation::Rejected(body)) => {
-                                let bytes = if index == results.next {
-                                    0
-                                } else {
-                                    rsi_agent_session_protocol::compact_json_len(&*body)
-                                        .unwrap_or(RESULT_QUEUE_BYTES)
-                                };
-                                results.bytes = results.bytes.saturating_add(bytes);
-                                results
-                                    .ready
-                                    .insert(index, (Outcome::Rejected(body), bytes));
-                            }
-                            Err(error) => {
-                                results.failure = Some(error);
-                            }
-                        }
-                    }
-                    if results.failure.is_some()
-                        || pending.is_empty()
-                        || self.stop.is_cancelled()
-                        || self.cancellation.is_cancelled()
-                    {
-                        continue;
-                    }
-                    match self
-                        .driver
-                        .publish_parallel_tool_starts(self.claim, self.composition, fold, pending)
-                        .await
-                    {
-                        Ok(effects) => running.extend(
-                            effects
-                                .into_iter()
-                                .map(|(index, effect)| self.execute(index, effect)),
-                        ),
-                        Err(error) => {
-                            results.failure = Some(error);
-                        }
+                }
+                while !wave.closed && wave.ready.len() < free {
+                    if futures_util::poll!(pin!(wave.prepare_one())).is_pending() {
+                        break;
                     }
                 }
-            };
-            // Preparation and publication both use Session admission. Keep polling
-            // them on this task while either is waiting on the other's transaction.
-            tokio::pin!(dispatch);
-            tokio::select! {
-                () = &mut dispatch => {},
-                () = preparation => dispatch.await,
+                let pending = results.stage(&mut wave.ready);
+                if results.failure.is_some()
+                    || pending.is_empty()
+                    || self.stop.is_cancelled()
+                    || self.cancellation.is_cancelled()
+                {
+                    continue;
+                }
+                let publish = self.driver.publish_parallel_tool_starts(
+                    self.claim,
+                    self.composition,
+                    fold,
+                    pending,
+                );
+                match wave.drive(pin!(publish)).await {
+                    Ok(effects) => running.extend(
+                        effects
+                            .into_iter()
+                            .map(|(index, effect)| self.execute(index, effect)),
+                    ),
+                    Err(error) => results.failure = Some(error),
+                }
             }
         }
         while let Some(completed) = running.next().await {
@@ -483,4 +460,68 @@ impl ToolBatch<'_> {
         }
         results.failure.map_or(Ok(()), Err)
     }
+}
+
+// A stream owns the current preparation across polls. Only a slot that
+// already entered preparation may advance during a Session publication.
+struct Wave<'a, S> {
+    calls: Pin<&'a mut S>,
+    ready: Vec<(usize, DriveResult<ToolPreparation>)>,
+    waiting: bool,
+    closed: bool,
+}
+
+impl<'a, S: Stream<Item = (usize, DriveResult<ToolPreparation>)>> Wave<'a, S> {
+    fn new(calls: Pin<&'a mut S>) -> Self {
+        Self {
+            calls,
+            ready: Vec::new(),
+            waiting: false,
+            closed: false,
+        }
+    }
+
+    async fn prepare_one(&mut self) {
+        self.waiting = true;
+        if let Some((index, call)) = self.calls.next().await {
+            self.closed = call.is_err();
+            self.ready.push((index, call));
+        } else {
+            self.closed = true;
+        }
+        self.waiting = false;
+    }
+
+    async fn drive<F: Future + Unpin>(&mut self, mut publication: F) -> F::Output {
+        if self.waiting {
+            tokio::select! { biased;
+                result = &mut publication => return result,
+                () = self.prepare_one() => {}
+            }
+        }
+        publication.await
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn publication_can_acquire_admission_held_by_a_pending_preparation() {
+    let admission = Semaphore::new(1);
+    let resume = tokio::sync::Notify::new();
+    let calls = stream::once(async {
+        let _guard = admission.acquire().await.unwrap();
+        resume.notified().await;
+        (0, Err(DriveFailure::Stopped))
+    });
+    let calls = pin!(calls);
+    let mut wave = Wave::new(calls);
+    assert!(futures_util::poll!(pin!(wave.prepare_one())).is_pending());
+    assert_eq!(admission.available_permits(), 0);
+    resume.notify_one();
+    let publication = pin!(admission.acquire());
+    assert!(futures_util::poll!(pin!(wave.drive(publication))).is_ready());
+    assert!(matches!(
+        wave.ready.as_slice(),
+        [(0, Err(DriveFailure::Stopped))]
+    ));
 }

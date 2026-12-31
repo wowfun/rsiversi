@@ -361,14 +361,15 @@ Ordinary batches read the resolved in-memory snapshot synchronously. Only a
 namespace awaiting recovery needs an asynchronous provider read. The default
 belongs to the active executor registration.
 A lone call uses direct execution with its declared scheduling authority,
-including a parallel-safe call at the end of a response. Only a run with
-possible overlap opens a preparation queue. The scheduler replenishes free
-slots while results awaiting ordered publication fit the batch's count and
-byte budgets. If preparation waits for a policy or human
-decision, preceding ready calls form their own durable wave. Later calls wait
-for that decision. Result publication stays
-per call because budget rejection and retained-result commit are independently
-owned by each identity.
+including a parallel-safe call at the end of a response. A parallel run pulls
+consecutive ready preparations up to the available slots while results awaiting
+ordered publication fit the batch's count and byte budgets. If preparation
+waits for a policy or human decision, preceding ready calls form their own
+durable wave. Publication and the one
+in-flight preparation share a task and both keep making progress while either
+waits for Session admission. No later proposal enters preparation before that
+decision. Result publication stays per call because budget rejection and
+retained-result commit are independently owned by each identity.
 Every exact-prefix durability wait has a validated executor-local deadline, so
 a persistently unhealthy Store cannot occupy that executor indefinitely.
 Only calls whose resolved policy requires approval construct an approval review;
