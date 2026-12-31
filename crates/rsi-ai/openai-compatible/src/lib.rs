@@ -6,11 +6,7 @@
 mod usage;
 pub use usage::UsageAccounting;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use async_stream::stream;
 use futures_util::StreamExt as _;
@@ -289,22 +285,7 @@ impl LanguageAdapter for ChatCompletionsAdapter {
                 "Chat Completions cannot preserve freeform custom-tool semantics",
             ));
         }
-        if request.messages().iter().any(|message| {
-            message.content().iter().any(|content| {
-                matches!(
-                    content,
-                    MessageContent::ToolCall(call) if call.kind == ToolCallKind::Freeform
-                )
-            })
-        }) {
-            return Err(ai_error(
-                ErrorKind::Unsupported,
-                ErrorPhase::Prepare,
-                DispatchStatus::NotStarted,
-                "Chat Completions cannot preserve freeform custom-tool history",
-            ));
-        }
-        validate_chat_tool_result_adjacency(request)
+        validate_chat_history(request)
     }
 
     fn prepare_admitted(
@@ -532,40 +513,33 @@ fn invalid_profile(message: impl AsRef<str>) -> AiError {
     )
 }
 
-fn validate_chat_tool_result_adjacency(request: &LanguageRequest) -> Result<(), AiError> {
-    let mut adjacent_calls = BTreeSet::new();
-    for message in request.messages() {
-        if message.role() != MessageRole::Tool && !adjacent_calls.is_empty() {
-            return Err(invalid_profile(
-                "Chat Completions assistant tool-call group has missing results",
-            ));
+fn validate_chat_history(request: &LanguageRequest) -> Result<(), AiError> {
+    // The request admits only unique results for earlier calls. If each group
+    // is complete, every adjacent result must belong to that group, in any order.
+    let mut adjacent = true;
+    for (index, message) in request.messages().iter().enumerate() {
+        if message.role() != MessageRole::Assistant {
+            continue;
         }
-        match message.role() {
-            MessageRole::Assistant => {
-                adjacent_calls.extend(message.content().iter().filter_map(|content| {
-                    let MessageContent::ToolCall(call) = content else {
-                        return None;
-                    };
-                    Some(call.id.as_str())
-                }));
+        let mut replies = request.messages()[index + 1..].iter();
+        for block in message.content() {
+            let MessageContent::ToolCall(call) = block else {
+                continue;
+            };
+            if call.kind == ToolCallKind::Freeform {
+                return Err(ai_error(
+                    ErrorKind::Unsupported,
+                    ErrorPhase::Prepare,
+                    DispatchStatus::NotStarted,
+                    "Chat Completions cannot preserve freeform custom-tool history",
+                ));
             }
-            MessageRole::Tool => {
-                let MessageContent::ToolResult { call_id, .. } = &message.content()[0] else {
-                    unreachable!("tool message validation")
-                };
-                if !adjacent_calls.remove(call_id.as_str()) {
-                    return Err(ai_error(
-                        ErrorKind::InvalidRequest,
-                        ErrorPhase::Prepare,
-                        DispatchStatus::NotStarted,
-                        "Chat Completions tool results must immediately follow their assistant tool-call group",
-                    ));
-                }
-            }
-            MessageRole::System | MessageRole::Developer | MessageRole::User => {}
+            adjacent &= replies
+                .next()
+                .is_some_and(|reply| reply.role() == MessageRole::Tool);
         }
     }
-    if !adjacent_calls.is_empty() {
+    if !adjacent {
         return Err(invalid_profile(
             "Chat Completions assistant tool-call group has missing results",
         ));
@@ -1148,12 +1122,11 @@ mod endpoint_tests {
 #[cfg(test)]
 mod tool_adjacency_tests {
     use super::*;
-    #[test]
-    fn multiple_calls_require_all_results_but_allow_result_order_to_differ() {
-        let calls = rsi_ai_protocol::Message::assistant(
-            ["first", "second"]
-                .into_iter()
-                .map(|id| {
+
+    fn calls(ids: &[&str]) -> Message {
+        Message::assistant(
+            ids.iter()
+                .map(|&id| {
                     MessageContent::ToolCall(rsi_ai_protocol::ToolCall {
                         id: id.into(),
                         name: "read".into(),
@@ -1163,46 +1136,56 @@ mod tool_adjacency_tests {
                 })
                 .collect(),
         )
-        .unwrap();
-        let result = |id| {
-            rsi_ai_protocol::Message::tool_result(
-                id,
-                vec![MessageContent::Text {
-                    text: "done".into(),
-                }],
-                false,
-            )
-            .unwrap()
-        };
-        assert!(
-            validate_chat_tool_result_adjacency(
-                &LanguageRequest::new(vec![calls.clone(), result("first")]).unwrap()
-            )
-            .is_err()
-        );
-        assert!(
-            validate_chat_tool_result_adjacency(
-                &LanguageRequest::new(vec![calls.clone(), result("second"), result("first")])
-                    .unwrap()
-            )
-            .is_ok()
-        );
-        // The provider receives a validated request: duplicate results fail at
-        // the owning protocol boundary before adjacency validation can run.
-        assert!(LanguageRequest::new(vec![calls, result("first"), result("first")]).is_err());
+        .unwrap()
     }
+    fn reply(id: &str) -> Message {
+        Message::tool_result(
+            id,
+            vec![MessageContent::Text {
+                text: "done".into(),
+            }],
+            false,
+        )
+        .unwrap()
+    }
+    fn check(messages: Vec<Message>) -> Result<(), AiError> {
+        validate_chat_history(&LanguageRequest::new(messages).unwrap())
+    }
+
+    #[test]
+    fn multiple_calls_require_all_results_but_allow_result_order_to_differ() {
+        let pair = calls(&["first", "second"]);
+        assert!(check(vec![pair.clone(), reply("first")]).is_err());
+        assert!(check(vec![pair.clone(), reply("second"), reply("first")]).is_ok());
+        assert!(LanguageRequest::new(vec![pair, reply("first"), reply("first")]).is_err());
+    }
+
+    #[test]
+    fn a_later_result_cannot_fill_an_earlier_gap() {
+        let a = || calls(&["a"]);
+        let b = || calls(&["b"]);
+        assert!(check(vec![a(), reply("a"), b(), reply("b")]).is_ok());
+        assert!(check(vec![a(), b(), reply("a"), reply("b")]).is_err());
+        assert!(check(vec![a(), b(), reply("b"), reply("a")]).is_err());
+    }
+
+    #[test]
+    fn freeform_history_is_unsupported_even_after_a_missing_result() {
+        let custom =
+            Message::assistant(vec![MessageContent::ToolCall(rsi_ai_protocol::ToolCall {
+                id: "custom".into(),
+                name: "edit".into(),
+                arguments: "raw".into(),
+                kind: ToolCallKind::Freeform,
+            })])
+            .unwrap();
+        let error = check(vec![calls(&["a"]), custom]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+    }
+
     #[test]
     fn incomplete_groups_fail_before_any_other_role_and_at_eof() {
-        let calls = rsi_ai_protocol::Message::assistant(vec![MessageContent::ToolCall(
-            rsi_ai_protocol::ToolCall {
-                id: "call".into(),
-                name: "read".into(),
-                arguments: "{}".into(),
-                kind: ToolCallKind::Function,
-            },
-        )])
-        .unwrap();
-        let result = rsi_ai_protocol::Message::tool_result(
+        let failed = Message::tool_result(
             "call",
             vec![MessageContent::Text {
                 text: "not executed".into(),
@@ -1210,34 +1193,18 @@ mod tool_adjacency_tests {
             true,
         )
         .unwrap();
-        let next = [
-            rsi_ai_protocol::Message::user_text("steer").unwrap(),
-            rsi_ai_protocol::Message::assistant(vec![MessageContent::Text {
+        assert!(check(vec![calls(&["call"])]).is_err());
+        for message in [
+            Message::user_text("steer").unwrap(),
+            Message::assistant(vec![MessageContent::Text {
                 text: "answer".into(),
             }])
             .unwrap(),
-            rsi_ai_protocol::Message::system_text("system").unwrap(),
-            rsi_ai_protocol::Message::developer_text("instructions").unwrap(),
-        ];
-        assert!(
-            validate_chat_tool_result_adjacency(
-                &LanguageRequest::new(vec![calls.clone()]).unwrap()
-            )
-            .is_err()
-        );
-        for message in next {
-            assert!(
-                validate_chat_tool_result_adjacency(
-                    &LanguageRequest::new(vec![calls.clone(), message.clone()]).unwrap()
-                )
-                .is_err()
-            );
-            assert!(
-                validate_chat_tool_result_adjacency(
-                    &LanguageRequest::new(vec![calls.clone(), result.clone(), message]).unwrap()
-                )
-                .is_ok()
-            );
+            Message::system_text("system").unwrap(),
+            Message::developer_text("instructions").unwrap(),
+        ] {
+            assert!(check(vec![calls(&["call"]), message.clone()]).is_err());
+            assert!(check(vec![calls(&["call"]), failed.clone(), message]).is_ok());
         }
     }
 }

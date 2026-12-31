@@ -12,8 +12,10 @@ This package implements one OpenAI-compatible Chat Completions language
 adapter. It translates rich messages and settings, streams reasoning/text/tool
 calls and usage, preserves replay data, and rejects unsupported hosted tools or
 media before dispatch. Retained tool-result messages must form the contiguous
-group immediately following the assistant message that declared their call;
-every declared call needs exactly one result before another role or request EOF.
+group immediately following the assistant message that declared their call.
+The [request contract](../protocol/README.md) already guarantees unique calls
+and at most one result per earlier call. Chat checks one adjacent Tool message
+per call, in any result order. Unsupported freeform history takes precedence.
 Incomplete or nonadjacent histories fail with InvalidRequest during Prepare,
 before media resolution, credentials or HTTP dispatch. Each start performs one HTTP
 attempt.
