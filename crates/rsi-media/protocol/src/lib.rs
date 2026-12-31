@@ -72,17 +72,13 @@ impl<'de> Deserialize<'de> for MediaDescriptor {
         }
 
         let wire = WireDescriptor::deserialize(deserializer)?;
-        let descriptor = Self {
-            kind: wire.kind,
-            mime_type: wire.mime_type.into(),
-            byte_len: wire.byte_len,
-            sha256: wire.sha256,
-            width: wire.width,
-            height: wire.height,
-            duration_ms: wire.duration_ms,
-        };
+        let mut descriptor = Self::new(wire.kind, &wire.mime_type, wire.byte_len, wire.sha256)
+            .map_err(serde::de::Error::custom)?;
+        descriptor.width = wire.width;
+        descriptor.height = wire.height;
+        descriptor.duration_ms = wire.duration_ms;
         descriptor
-            .validate()
+            .validate_metadata()
             .map(|()| descriptor)
             .map_err(serde::de::Error::custom)
     }
@@ -90,23 +86,41 @@ impl<'de> Deserialize<'de> for MediaDescriptor {
 
 impl MediaDescriptor {
     /// Creates locator-free media identity from kind, MIME type, length, and SHA-256.
-    pub fn new(
-        kind: MediaKind,
-        mime_type: impl Into<Arc<str>>,
-        byte_len: u64,
-        sha256: impl AsRef<str>,
-    ) -> Result<Self> {
-        let descriptor = Self {
+    pub fn new(kind: MediaKind, mime_type: &str, byte_len: u64, sha256: MediaId) -> Result<Self> {
+        rsi_counters::observe!(Verification);
+        let (maximum, prefix) = match kind {
+            MediaKind::Image => (MAXIMUM_IMAGE_DESCRIPTOR_BYTES, "image/"),
+            MediaKind::Audio => (MAXIMUM_AUDIO_DESCRIPTOR_BYTES, "audio/"),
+        };
+        rsi_counters::observe!(Budgets);
+        if byte_len == 0 || byte_len > maximum {
+            return Err(MediaError::InvalidInput(format!(
+                "media byte length must be within 1..={maximum}"
+            )));
+        }
+        rsi_counters::observe!(Budgets);
+        if mime_type.len() <= prefix.len()
+            || mime_type.len() > 127
+            || !mime_type.starts_with(prefix)
+            || !mime_type[prefix.len()..].bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'+' | b'-')
+            })
+        {
+            return Err(MediaError::InvalidInput(format!(
+                "media MIME type must be a bounded {prefix} value"
+            )));
+        }
+        Ok(Self {
             kind,
             mime_type: mime_type.into(),
             byte_len,
-            sha256: MediaId::new(sha256)?,
+            sha256,
             width: None,
             height: None,
             duration_ms: None,
-        };
-        descriptor.validate()?;
-        Ok(descriptor)
+        })
     }
 
     /// Adds a bounded nonzero width and height to an image descriptor.
@@ -172,39 +186,6 @@ impl MediaDescriptor {
         self.duration_ms
     }
 
-    fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
-        let maximum = match self.kind {
-            MediaKind::Image => MAXIMUM_IMAGE_DESCRIPTOR_BYTES,
-            MediaKind::Audio => MAXIMUM_AUDIO_DESCRIPTOR_BYTES,
-        };
-        rsi_counters::observe!(Budgets);
-        if self.byte_len == 0 || self.byte_len > maximum {
-            return Err(MediaError::InvalidInput(format!(
-                "media byte length must be within 1..={maximum}"
-            )));
-        }
-        let prefix = match self.kind {
-            MediaKind::Image => "image/",
-            MediaKind::Audio => "audio/",
-        };
-        rsi_counters::observe!(Budgets);
-        if self.mime_type.len() <= prefix.len()
-            || self.mime_type.len() > 127
-            || !self.mime_type.starts_with(prefix)
-            || !self.mime_type[prefix.len()..].bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || matches!(byte, b'.' | b'+' | b'-')
-            })
-        {
-            return Err(MediaError::InvalidInput(format!(
-                "media MIME type must be a bounded {prefix} value"
-            )));
-        }
-        self.validate_metadata()
-    }
-
     fn validate_metadata(&self) -> Result<()> {
         match self.kind {
             MediaKind::Image => {
@@ -258,8 +239,16 @@ impl MediaId {
     }
 
     /// Encodes an already computed digest, including a completed streaming hash.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "lowercase hexadecimal bytes are always UTF-8"
+    )]
     pub fn from_sha256(digest: [u8; 32]) -> Self {
-        Self(encoded_digest(digest))
+        Self(
+            std::str::from_utf8(&encoded_digest(digest))
+                .expect("hexadecimal ASCII")
+                .into(),
+        )
     }
 
     /// Checks a complete canonical payload against this identity.
@@ -269,9 +258,7 @@ impl MediaId {
 
     /// Compares a completed digest without constructing another owned identity.
     pub fn matches_sha256(&self, digest: [u8; 32]) -> bool {
-        let mut encoded = [0; 64];
-        rsi_counters::observe!(Encoding, hex::encode_to_slice(digest, &mut encoded)).is_ok()
-            && encoded == self.0.as_bytes()
+        encoded_digest(digest) == self.0.as_bytes()
     }
 
     /// Validates an exact lowercase SHA-256 string.
@@ -296,13 +283,11 @@ impl MediaId {
     }
 }
 
-fn encoded_digest(digest: [u8; 32]) -> Arc<str> {
+fn encoded_digest(digest: [u8; 32]) -> [u8; 64] {
     let mut encoded = [0; 64];
     rsi_counters::observe!(Encoding, hex::encode_to_slice(digest, &mut encoded))
         .expect("exact hexadecimal length");
-    std::str::from_utf8(&encoded)
-        .expect("hexadecimal ASCII")
-        .into()
+    encoded
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {

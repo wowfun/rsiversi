@@ -12,8 +12,6 @@ use rsi_media_protocol::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 #[cfg(test)]
 use std::fs;
@@ -412,7 +410,7 @@ mod windows_tests {
             b"canonical body identity belongs to the caller's normalizer",
         );
         let reference = MediaRef::new(
-            MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
+            MediaId::of_bytes(&bytes),
             "image/png",
             bytes.len() as u64,
             1,

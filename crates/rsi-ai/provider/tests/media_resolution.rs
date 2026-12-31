@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use rsi_ai_protocol::{
-    AiCapability, AiError, DispatchStatus, ErrorKind, ErrorPhase, MediaDescriptor, MediaKind,
-    PreparedCallSnapshot, RetryPolicy,
+    AiCapability, AiError, DispatchStatus, ErrorKind, ErrorPhase, MediaDescriptor, MediaId,
+    MediaKind, PreparedCallSnapshot, RetryPolicy,
 };
 use rsi_ai_provider::{AbortSignal, AdapterFuture, MediaResolver, PrepareContext};
-use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 fn descriptor(bytes: &[u8]) -> MediaDescriptor {
@@ -18,7 +17,7 @@ fn descriptor(bytes: &[u8]) -> MediaDescriptor {
         MediaKind::Image,
         "image/png",
         u64::try_from(bytes.len()).expect("test body length"),
-        hex::encode(Sha256::digest(bytes)),
+        MediaId::of_bytes(bytes),
     )
     .expect("descriptor")
 }

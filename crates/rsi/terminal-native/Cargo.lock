@@ -1903,7 +1903,6 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "hex",
  "rsi-api-protocol",
  "rsi-credentials-protocol",
  "rsi-media-protocol",
@@ -1911,7 +1910,6 @@ dependencies = [
  "rsi-tools-protocol",
  "serde",
  "serde_json",
- "sha2",
  "thiserror 2.0.20",
  "tokio-util",
 ]

@@ -3,8 +3,8 @@ use rsi_ai_protocol::{
     FreeformToolDefinition, HostedTool, ImageRequest, LanguageRequest, LanguageSettings,
     MAX_BLOCKS_PER_MESSAGE, MAX_DESCRIPTION_BYTES, MAX_FREEFORM_GRAMMAR_BYTES, MAX_ID_BYTES,
     MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_IMAGE_OUTPUTS, MAX_MESSAGES, MAX_REQUEST_BYTES,
-    MAX_STOP_SEQUENCE_BYTES, MAX_STOP_SEQUENCES, MAX_TOOLS, MediaDescriptor, MediaKind, Message,
-    MessageContent, ResponseFormat, ToolCall, ToolCallKind, ToolChoice, ToolDefinition,
+    MAX_STOP_SEQUENCE_BYTES, MAX_STOP_SEQUENCES, MAX_TOOLS, MediaDescriptor, MediaId, MediaKind,
+    Message, MessageContent, ResponseFormat, ToolCall, ToolCallKind, ToolChoice, ToolDefinition,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -43,7 +43,13 @@ fn file_inputs_are_locator_free_handles_outside_binary_media_budgets() {
 }
 
 fn image() -> MediaDescriptor {
-    MediaDescriptor::new(MediaKind::Image, "image/png", 4, "1".repeat(64)).expect("image")
+    MediaDescriptor::new(
+        MediaKind::Image,
+        "image/png",
+        4,
+        MediaId::from_sha256([0x11; 32]),
+    )
+    .expect("image")
 }
 
 fn assert_contract<T: Serialize>(schema: &str, value: &T) {

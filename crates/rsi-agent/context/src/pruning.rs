@@ -420,9 +420,15 @@ mod tests {
 
     #[test]
     fn threshold_is_codepoints_and_multiple_text_blocks_preserve_media_order() {
-        use rsi_ai_protocol::{MediaDescriptor, MediaKind};
+        use rsi_ai_protocol::{MediaDescriptor, MediaId, MediaKind};
         let image = MessageContent::Image(
-            MediaDescriptor::new(MediaKind::Image, "image/png", 4, "a".repeat(64)).unwrap(),
+            MediaDescriptor::new(
+                MediaKind::Image,
+                "image/png",
+                4,
+                MediaId::from_sha256([0xaa; 32]),
+            )
+            .unwrap(),
         );
         let blocks = vec![
             MessageContent::Text {

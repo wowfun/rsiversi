@@ -243,6 +243,9 @@ and does not encode the controls again. `LanguageRequest::new_with_options` chec
 message structure, cross-message relationships and encoded message bytes against
 that allowance without revalidating the frozen controls.
 
+Image assembly derives the `MediaId` of each complete output directly from
+its binary body. The digest stays typed through descriptor construction.
+
 Each `Message` shares its immutable content blocks across projections and
 requests. Construction and deserialization enforce the same role and content
 bounds. An image or audio block checks its kind against the immutable

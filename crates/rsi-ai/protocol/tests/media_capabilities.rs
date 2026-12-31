@@ -1,5 +1,5 @@
 use rsi_ai_protocol::{
-    ImageAssembler, ImageEvent, ImageRequest, MediaDescriptor, MediaKind, TokenUsage,
+    ImageAssembler, ImageEvent, ImageRequest, MediaDescriptor, MediaId, MediaKind, TokenUsage,
 };
 use serde_json::json;
 
@@ -8,8 +8,13 @@ fn usage() -> TokenUsage {
 }
 
 fn image() -> MediaDescriptor {
-    MediaDescriptor::new(MediaKind::Image, "image/png", 4, "a".repeat(64))
-        .expect("image descriptor")
+    MediaDescriptor::new(
+        MediaKind::Image,
+        "image/png",
+        4,
+        MediaId::from_sha256([0xaa; 32]),
+    )
+    .expect("image descriptor")
 }
 
 #[test]
@@ -23,12 +28,22 @@ fn image_mask_requires_an_edit_input() {
 
 #[test]
 fn media_mime_requires_a_nonempty_subtype() {
-    let image = MediaDescriptor::new(MediaKind::Image, "image/", 1, "a".repeat(64))
-        .expect_err("an image MIME type needs a subtype");
+    let image = MediaDescriptor::new(
+        MediaKind::Image,
+        "image/",
+        1,
+        MediaId::from_sha256([0xaa; 32]),
+    )
+    .expect_err("an image MIME type needs a subtype");
     assert!(image.to_string().contains("MIME"));
 
-    let nested = MediaDescriptor::new(MediaKind::Image, "image/a/b", 1, "a".repeat(64))
-        .expect_err("a MIME type has exactly one slash");
+    let nested = MediaDescriptor::new(
+        MediaKind::Image,
+        "image/a/b",
+        1,
+        MediaId::from_sha256([0xaa; 32]),
+    )
+    .expect_err("a MIME type has exactly one slash");
     assert!(nested.to_string().contains("MIME"));
 }
 
@@ -78,6 +93,10 @@ fn image_stream_collects_raw_chunks_into_verified_descriptors() {
     assert_eq!(output.images[0].bytes, vec![137, 80, 78, 71]);
     assert_eq!(output.images[0].descriptor.kind(), MediaKind::Image);
     assert_eq!(output.images[0].descriptor.byte_len(), 4);
+    assert_eq!(
+        output.images[0].descriptor.sha256(),
+        "0f4636c78f65d3639ece5a064b5ae753e3408614a14fb18ab4d7540d2c248543"
+    );
     assert_eq!(output.usage, Some(usage()));
 }
 

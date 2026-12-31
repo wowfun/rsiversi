@@ -68,7 +68,7 @@ pub use media::{
 };
 pub use rsi_media_protocol::{
     MAXIMUM_IMAGE_DESCRIPTOR_BYTES as MAX_IMAGE_BYTES,
-    MAXIMUM_IMAGE_DIMENSION as MAX_IMAGE_DIMENSION, MediaDescriptor, MediaKind,
+    MAXIMUM_IMAGE_DIMENSION as MAX_IMAGE_DIMENSION, MediaDescriptor, MediaId, MediaKind,
 };
 pub use rsi_tools_protocol::{
     FreeformFormat, FreeformToolDefinition,

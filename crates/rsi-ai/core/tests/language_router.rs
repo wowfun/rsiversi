@@ -417,7 +417,7 @@ async fn assert_media_reader_required(calls: &dyn rsi_ai_protocol::LanguageCall)
             rsi_ai_protocol::MediaKind::Image,
             "image/png",
             1,
-            "0".repeat(64),
+            rsi_ai_protocol::MediaId::from_sha256([0x00; 32]),
         )
         .unwrap(),
     );

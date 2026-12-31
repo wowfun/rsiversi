@@ -9,7 +9,7 @@ use rsi_ai_http_language::{Api, Dialect};
 use rsi_ai_protocol::{
     AiError, ContentBlock, DispatchStatus, ErrorKind, ErrorPhase, FinishReason, LanguageAssembler,
     LanguageCallOrigin, LanguageEvent, LanguageModelLimits, LanguageRequest, MediaDescriptor,
-    MediaKind, Message, MessageContent, TokenUsage, ToolChoice, ToolDefinition,
+    MediaId, MediaKind, Message, MessageContent, TokenUsage, ToolChoice, ToolDefinition,
 };
 use rsi_ai_provider::{LanguageAdapter, ModelCatalog};
 use rsi_ai_testkit::{InMemoryMediaResolver, complete_language, language_context};
@@ -277,7 +277,13 @@ fn admitted_image(adapter: &impl LanguageAdapter) -> (MessageContent, Arc<InMemo
         vec![137, 80, 78, 71],
     )])));
     let image = MessageContent::Image(
-        MediaDescriptor::new(MediaKind::Image, "image/png", 4, digest).unwrap(),
+        MediaDescriptor::new(
+            MediaKind::Image,
+            "image/png",
+            4,
+            MediaId::new(digest).unwrap(),
+        )
+        .unwrap(),
     );
     let user_image =
         LanguageRequest::new(vec![Message::user(vec![image.clone()]).unwrap()]).unwrap();

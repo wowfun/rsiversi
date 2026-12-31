@@ -31,7 +31,6 @@ pub use rsi_ai_protocol::{DeferredLanguageBatch, DeferredLanguageCheckpoint, Def
 use rsi_credentials_protocol::{CredentialRef, ResolvedCredential};
 use rsi_media_protocol::{FileRead, FileRef, MediaDescriptor, MediaRead};
 use rsi_meta_contract::LocalContract;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -276,8 +275,7 @@ fn validate_resolved_media(descriptor: &MediaDescriptor, bytes: &[u8]) -> Result
         )
         .expect("static media error is valid"));
     }
-    let digest = hex::encode(Sha256::digest(bytes));
-    if digest != descriptor.sha256() {
+    if !descriptor.id().matches_bytes(bytes) {
         return Err(AiError::new(
             ErrorKind::Artifact,
             ErrorPhase::Send,
@@ -1205,6 +1203,7 @@ fn validate_id(field: &str, value: &str) -> Result<(), ProviderSdkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsi_media_protocol::MediaId;
 
     #[test]
     fn retryable_provider_codes_are_exact_bounded_and_only_live_in_the_registration() {
@@ -1286,7 +1285,7 @@ mod tests {
                 rsi_ai_protocol::MediaKind::Image,
                 "image/png",
                 5,
-                hex::encode(Sha256::digest(b"media")),
+                MediaId::of_bytes(b"media"),
             )
             .unwrap();
             let resolver = Arc::new(Resolver(std::sync::atomic::AtomicUsize::new(0)));
@@ -1388,7 +1387,7 @@ mod tests {
             rsi_ai_protocol::MediaKind::Image,
             "image/png",
             u64::try_from(body.len()).expect("test body length"),
-            hex::encode(Sha256::digest(body)),
+            MediaId::of_bytes(body),
         )
         .expect("descriptor");
         let context = PrepareContext {

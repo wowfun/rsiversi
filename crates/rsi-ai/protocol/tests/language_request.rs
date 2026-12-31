@@ -2,7 +2,7 @@ use rsi_ai_protocol::{
     FreeformFormat, FreeformToolDefinition, HostedTool, LanguageModelLimits, LanguageModelProfiles,
     LanguageProfile, LanguageRequest, LanguageSettings, MAX_EXTENSION_BYTES,
     MAX_LANGUAGE_MEDIA_BYTES, MAX_LANGUAGE_MEDIA_OCCURRENCES, MAX_REQUEST_BYTES, MeasuredMessages,
-    MediaDescriptor, MediaKind, Message, MessageContent, ProviderExtension,
+    MediaDescriptor, MediaId, MediaKind, Message, MessageContent, ProviderExtension,
     ProviderExtensionFormat, ReasoningEffortId, ResponseFormat, ReviewCalibration, ToolCall,
     ToolCallKind, ToolChoice, ToolDefinition, validate_json_structure, validated_compact_json_fits,
     validated_compact_json_len,
@@ -189,7 +189,7 @@ fn image() -> MediaDescriptor {
         MediaKind::Image,
         "image/png",
         68,
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        MediaId::from_sha256([0xaa; 32]),
     )
     .expect("valid descriptor")
     .with_image_dimensions(1, 1)
@@ -513,7 +513,8 @@ fn media(kind: MediaKind, byte_len: u64) -> MediaDescriptor {
         MediaKind::Image => "image/png",
         MediaKind::Audio => "audio/wav",
     };
-    MediaDescriptor::new(kind, mime, byte_len, "b".repeat(64)).expect("media descriptor")
+    MediaDescriptor::new(kind, mime, byte_len, MediaId::from_sha256([0xbb; 32]))
+        .expect("media descriptor")
 }
 
 #[test]

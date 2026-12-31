@@ -477,14 +477,26 @@ mod tests {
 
     #[test]
     fn all_language_content_kinds_survive_capture_and_durable_replay() {
-        use rsi_ai_protocol::{MediaDescriptor, MediaKind, Message, ToolCall, ToolCallKind};
-        use rsi_media_protocol::{FileRef, MediaId};
+        use rsi_ai_protocol::{
+            MediaDescriptor, MediaId, MediaKind, Message, ToolCall, ToolCallKind,
+        };
+        use rsi_media_protocol::FileRef;
 
-        let file = FileRef::new(MediaId::new("a".repeat(64)).unwrap(), "notes.txt", 77).unwrap();
-        let image =
-            MediaDescriptor::new(MediaKind::Image, "image/png", 32, "b".repeat(64)).unwrap();
-        let audio =
-            MediaDescriptor::new(MediaKind::Audio, "audio/wav", 64, "c".repeat(64)).unwrap();
+        let file = FileRef::new(MediaId::from_sha256([0xaa; 32]), "notes.txt", 77).unwrap();
+        let image = MediaDescriptor::new(
+            MediaKind::Image,
+            "image/png",
+            32,
+            MediaId::from_sha256([0xbb; 32]),
+        )
+        .unwrap();
+        let audio = MediaDescriptor::new(
+            MediaKind::Audio,
+            "audio/wav",
+            64,
+            MediaId::from_sha256([0xcc; 32]),
+        )
+        .unwrap();
         let request = LanguageRequest::new(vec![
             Message::user(vec![
                 MessageContent::File {

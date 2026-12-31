@@ -77,6 +77,8 @@ with the prepared call's resolved media.
 Construction validates the public prepared-call snapshot before passing its
 call identity and route to the adapter.
 Resolved-body digest verification runs behind fixed blocking-work admission.
+The worker compares the complete returned bytes with the prepared `MediaId`
+without allocating another identity.
 The checksum worker owns the complete request's resident-memory permit together
 with its bytes, including while queued and after its last async waiter cancels.
 The validated result retains both until consumed or dropped.

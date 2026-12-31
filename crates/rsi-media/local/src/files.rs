@@ -265,12 +265,7 @@ mod tests {
     use rsi_media_protocol::MediaId;
 
     fn reference(bytes: &[u8]) -> FileRef {
-        FileRef::new(
-            MediaId::new(hex::encode(Sha256::digest(bytes))).unwrap(),
-            "input.bin",
-            bytes.len() as u64,
-        )
-        .unwrap()
+        FileRef::new(MediaId::of_bytes(bytes), "input.bin", bytes.len() as u64).unwrap()
     }
 
     #[cfg(unix)]

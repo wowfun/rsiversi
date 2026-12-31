@@ -316,14 +316,13 @@ fn object_read_error(error: &io::Error, id: &MediaId) -> MediaError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest as _, Sha256};
 
     #[test]
     #[ignore = "opt-in process-exit probe of private staging residue"]
     fn interrupted_staging_survives_restart() {
         const CHILD_ROOT: &str = "RSI_MEDIA_STAGING_CRASH_ROOT";
         let bytes = bytes::Bytes::from_static(b"isolated interrupted media publication");
-        let id = MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap();
+        let id = MediaId::of_bytes(&bytes);
         if let Some(root) = std::env::var_os(CHILD_ROOT) {
             let store = Store::open(Path::new(&root)).unwrap();
             let shard = directory(&store.objects, &id.as_str()[..2]).unwrap();
@@ -394,7 +393,7 @@ mod tests {
         ]);
         let media = StoredMedia {
             reference: super::super::MediaRef::new(
-                MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
+                MediaId::of_bytes(&bytes),
                 "image/png",
                 bytes.len() as u64,
                 1,
@@ -417,7 +416,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("media");
         let bytes = bytes::Bytes::from_static(b"cached immutable media payload bytes");
-        let id = MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap();
+        let id = MediaId::of_bytes(&bytes);
         let media = StoredMedia {
             reference: super::super::MediaRef::new(
                 id.clone(),

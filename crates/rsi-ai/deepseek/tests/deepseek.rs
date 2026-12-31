@@ -101,8 +101,8 @@ fn context(model: &str) -> rsi_ai_provider::PrepareContext {
 #[tokio::test]
 async fn responses_rejects_unsupported_media_and_unknown_custom_tools_before_dispatch() {
     use rsi_ai_protocol::{
-        FreeformFormat, FreeformToolDefinition, MediaDescriptor, MediaKind, MessageContent,
-        ToolCall, ToolCallKind, ToolDefinition,
+        FreeformFormat, FreeformToolDefinition, MediaDescriptor, MediaId, MediaKind,
+        MessageContent, ToolCall, ToolCallKind, ToolDefinition,
     };
     let adapter = DeepSeekAdapter::new(
         DeepSeekConfig::new("http://127.0.0.1:9", DeepSeekProtocol::Responses)
@@ -117,10 +117,22 @@ async fn responses_rejects_unsupported_media_and_unknown_custom_tools_before_dis
         Arc::new(ReqwestTransport::new().unwrap()),
     );
     let image = MessageContent::Image(
-        MediaDescriptor::new(MediaKind::Image, "image/png", 1, "1".repeat(64)).unwrap(),
+        MediaDescriptor::new(
+            MediaKind::Image,
+            "image/png",
+            1,
+            MediaId::from_sha256([0x11; 32]),
+        )
+        .unwrap(),
     );
     let audio = MessageContent::Audio(
-        MediaDescriptor::new(MediaKind::Audio, "audio/wav", 1, "2".repeat(64)).unwrap(),
+        MediaDescriptor::new(
+            MediaKind::Audio,
+            "audio/wav",
+            1,
+            MediaId::from_sha256([0x22; 32]),
+        )
+        .unwrap(),
     );
     let call = ToolCall {
         id: "call".into(),
@@ -182,11 +194,17 @@ async fn responses_rejects_unsupported_media_and_unknown_custom_tools_before_dis
 #[test]
 fn image_support_follows_the_exact_model_on_both_protocols() {
     use rsi_ai_protocol::{
-        ImageToolResultCapability, ImageToolResultMode, MediaDescriptor, MediaKind, MessageContent,
-        ToolCall, ToolCallKind,
+        ImageToolResultCapability, ImageToolResultMode, MediaDescriptor, MediaId, MediaKind,
+        MessageContent, ToolCall, ToolCallKind,
     };
     let image = MessageContent::Image(
-        MediaDescriptor::new(MediaKind::Image, "image/png", 1, "1".repeat(64)).unwrap(),
+        MediaDescriptor::new(
+            MediaKind::Image,
+            "image/png",
+            1,
+            MediaId::from_sha256([0x11; 32]),
+        )
+        .unwrap(),
     );
     let user = LanguageRequest::new(vec![Message::user(vec![image.clone()]).unwrap()]).unwrap();
     let tool = LanguageRequest::new(vec![

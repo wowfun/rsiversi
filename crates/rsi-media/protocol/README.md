@@ -18,7 +18,8 @@ share a publisher's immutable namespace without copying objects into another sto
 
 `MediaId` owns SHA-256 calculation for complete buffers and admits external
 lowercase hexadecimal identities. A SHA-256 result
-from the canonical bytes supplies the identity directly. A reader compares
+from the canonical bytes supplies the identity directly. Descriptor, image
+and file constructors take that same typed identity. A reader compares
 its own digest with the admitted identity without allocating a second string.
 
 `StoredMedia` intentionally redacts byte contents from Debug output. Backends

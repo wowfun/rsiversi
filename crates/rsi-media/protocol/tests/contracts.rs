@@ -6,10 +6,15 @@ use rsi_media_protocol::{
 fn valid_descriptors_and_references_round_trip_at_inclusive_bounds() {
     use rsi_media_protocol::{MAXIMUM_AUDIO_DESCRIPTOR_BYTES, MediaDescriptor, MediaKind};
     for bytes in [1, MAXIMUM_IMAGE_DESCRIPTOR_BYTES] {
-        let descriptor = MediaDescriptor::new(MediaKind::Image, "image/png", bytes, "a".repeat(64))
-            .unwrap()
-            .with_image_dimensions(MAXIMUM_IMAGE_DIMENSION, 1)
-            .unwrap();
+        let descriptor = MediaDescriptor::new(
+            MediaKind::Image,
+            "image/png",
+            bytes,
+            MediaId::from_sha256([0xaa; 32]),
+        )
+        .unwrap()
+        .with_image_dimensions(MAXIMUM_IMAGE_DIMENSION, 1)
+        .unwrap();
         assert_eq!(
             serde_json::from_slice::<MediaDescriptor>(&serde_json::to_vec(&descriptor).unwrap())
                 .unwrap(),
@@ -25,7 +30,7 @@ fn valid_descriptors_and_references_round_trip_at_inclusive_bounds() {
         MediaKind::Audio,
         "audio/ogg",
         MAXIMUM_AUDIO_DESCRIPTOR_BYTES,
-        "b".repeat(64),
+        MediaId::from_sha256([0xbb; 32]),
     )
     .unwrap()
     .with_audio_duration_ms(u64::MAX)
@@ -34,15 +39,35 @@ fn valid_descriptors_and_references_round_trip_at_inclusive_bounds() {
         serde_json::from_slice::<MediaDescriptor>(&serde_json::to_vec(&audio).unwrap()).unwrap(),
         audio
     );
-    assert!(MediaDescriptor::new(MediaKind::Image, "image/图像", 1, "a".repeat(64)).is_err());
+    assert!(
+        MediaDescriptor::new(
+            MediaKind::Image,
+            "image/图像",
+            1,
+            MediaId::from_sha256([0xaa; 32])
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn descriptor_updates_and_wire_inputs_apply_the_same_metadata_bounds() {
     use rsi_media_protocol::{MediaDescriptor, MediaKind};
 
-    let image = MediaDescriptor::new(MediaKind::Image, "image/webp", 1, "b".repeat(64)).unwrap();
-    let audio = MediaDescriptor::new(MediaKind::Audio, "audio/wav", 1, "c".repeat(64)).unwrap();
+    let image = MediaDescriptor::new(
+        MediaKind::Image,
+        "image/webp",
+        1,
+        MediaId::from_sha256([0xbb; 32]),
+    )
+    .unwrap();
+    let audio = MediaDescriptor::new(
+        MediaKind::Audio,
+        "audio/wav",
+        1,
+        MediaId::from_sha256([0xcc; 32]),
+    )
+    .unwrap();
     for (width, height) in [(0, 1), (MAXIMUM_IMAGE_DIMENSION + 1, 1), (10000, 10001)] {
         assert!(image.clone().with_image_dimensions(width, height).is_err());
         let mut wire = serde_json::to_value(&image).unwrap();

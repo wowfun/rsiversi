@@ -76,7 +76,7 @@ mod tests {
             rsi_media_protocol::MediaKind::Image,
             "image/png",
             120,
-            "a".repeat(64),
+            rsi_media_protocol::MediaId::from_sha256([0xaa; 32]),
         )
         .unwrap()
         .with_image_dimensions(2, 3)

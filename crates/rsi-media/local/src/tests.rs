@@ -207,7 +207,7 @@ fn fixture(root: &Path, budget: usize) -> (Backend, MediaRef) {
     let store = Arc::new(unix::Store::open(root).unwrap());
     let bytes = bytes::Bytes::from_static(b"backend verifies immutable bytes, not raster decoding");
     let reference = MediaRef::new(
-        MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
+        MediaId::of_bytes(&bytes),
         "image/png",
         bytes.len() as u64,
         1,

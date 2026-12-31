@@ -3,7 +3,7 @@ use futures_util::{StreamExt as _, stream};
 use rsi_ai_image::ImageRouterFactory;
 use rsi_ai_protocol::{
     AiError, DispatchStatus, ErrorKind, ErrorPhase, ImageCallContract, ImageEvent, ImageRequest,
-    MediaDescriptor, MediaKind, ModelRef,
+    MediaDescriptor, MediaId, MediaKind, ModelRef,
 };
 use rsi_ai_provider::{
     AdapterFuture, ImageAdapter, ImageAdapterStream, ImageRegistrarContract, PrepareContext,
@@ -187,8 +187,13 @@ async fn image_route_is_gate_owned_and_media_is_resolved_only_for_edit_inputs() 
     ));
     assert_eq!(prepare_count.load(Ordering::SeqCst), 1);
 
-    let descriptor =
-        MediaDescriptor::new(MediaKind::Image, "image/png", 3, "0".repeat(64)).unwrap();
+    let descriptor = MediaDescriptor::new(
+        MediaKind::Image,
+        "image/png",
+        3,
+        MediaId::from_sha256([0x00; 32]),
+    )
+    .unwrap();
     let edit = ImageRequest::new("edit", 1)
         .unwrap()
         .with_inputs(vec![descriptor], None)
@@ -325,7 +330,7 @@ async fn image_prepare_rejects_media_above_the_process_resident_budget_atomicall
                 MediaKind::Image,
                 "image/png",
                 32 * 1024 * 1024,
-                format!("{index:064x}"),
+                MediaId::from_sha256([index; 32]),
             )
             .unwrap()
         })

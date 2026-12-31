@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
-    MAX_BINARY_CHUNK_BYTES, MAX_IMAGE_BYTES, MAX_REQUEST_BYTES, MediaDescriptor, MediaKind,
-    StreamError, TokenUsage, validation,
+    MAX_BINARY_CHUNK_BYTES, MAX_IMAGE_BYTES, MAX_REQUEST_BYTES, MediaDescriptor, MediaId,
+    MediaKind, StreamError, TokenUsage, validation,
 };
 
 pub const MAX_IMAGE_OUTPUTS: u8 = 10;
@@ -369,14 +368,11 @@ impl OpenMedia {
                 "media output is empty",
             ));
         }
-        let sha256 = hex::encode(Sha256::digest(&self.bytes));
         let descriptor = MediaDescriptor::new(
             self.kind,
-            self.mime_type,
-            u64::try_from(self.bytes.len()).map_err(|_| {
-                StreamError::invalid("stream.output_too_large", "media length exceeds u64")
-            })?,
-            sha256,
+            &self.mime_type,
+            self.bytes.len() as u64,
+            MediaId::of_bytes(&self.bytes),
         )
         .map_err(|error| StreamError::invalid("stream.invalid_media", error.to_string()))?;
         Ok(MediaOutput {

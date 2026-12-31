@@ -30,8 +30,6 @@ rsi-ai = { path = "../core" }
 rsi-ai-image = { path = "../image" }
 rsi-credentials-testkit = { path = "../../rsi-credentials/testkit" }
 rsi-meta-native-loader = { path = "../../rsi-meta/native-loader" }
-sha2.workspace = true
-hex.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process"] }
 

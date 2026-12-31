@@ -16,9 +16,9 @@ use rsi_ai_openai::{OpenAiConfig, OpenAiImageAdapter, OpenAiResponsesAdapter};
 use rsi_ai_protocol::{
     AiCapability, AiError, ContentBlock, ErrorKind, FreeformFormat, FreeformToolDefinition,
     ImageAssembler, ImageEvent, ImageRequest, LanguageAssembler, LanguageAssemblyError,
-    LanguageModelLimits, LanguageOutput, LanguageRequest, MediaDescriptor, MediaKind, Message,
-    MessageContent, PreparedCallSnapshot, ProviderExtension, RetryPolicy, ToolCall, ToolCallKind,
-    ToolChoice, ToolDefinition,
+    LanguageModelLimits, LanguageOutput, LanguageRequest, MediaDescriptor, MediaId, MediaKind,
+    Message, MessageContent, PreparedCallSnapshot, ProviderExtension, RetryPolicy, ToolCall,
+    ToolCallKind, ToolChoice, ToolDefinition,
 };
 use rsi_ai_provider::{AbortSignal, ImageAdapter, LanguageAdapter, PrepareContext};
 use rsi_ai_testkit::InMemoryMediaResolver;
@@ -180,11 +180,17 @@ fn responses_rejects_known_incompatible_history_during_prepare_validation() {
         Arc::new(ReqwestTransport::new().expect("transport")),
     );
     let audio = |mime: &str| {
-        MediaDescriptor::new(MediaKind::Audio, mime, 1, "0".repeat(64)).expect("audio descriptor")
+        MediaDescriptor::new(MediaKind::Audio, mime, 1, MediaId::from_sha256([0x00; 32]))
+            .expect("audio descriptor")
     };
     let image = || {
-        MediaDescriptor::new(MediaKind::Image, "image/png", 1, "1".repeat(64))
-            .expect("image descriptor")
+        MediaDescriptor::new(
+            MediaKind::Image,
+            "image/png",
+            1,
+            MediaId::from_sha256([0x11; 32]),
+        )
+        .expect("image descriptor")
     };
     let call = ToolCall {
         id: "call-1".into(),
@@ -1014,8 +1020,13 @@ async fn responses_and_image_edit_share_credential_and_start_time_media_resoluti
     let digest = "0f4636c78f65d3639ece5a064b5ae753e3408614a14fb18ab4d7540d2c248543";
     let media =
         InMemoryMediaResolver::new(BTreeMap::from([(digest.to_owned(), vec![137, 80, 78, 71])]));
-    let descriptor =
-        MediaDescriptor::new(MediaKind::Image, "image/png", 4, digest).expect("image input");
+    let descriptor = MediaDescriptor::new(
+        MediaKind::Image,
+        "image/png",
+        4,
+        MediaId::new(digest).unwrap(),
+    )
+    .expect("image input");
     let language = TestLanguageModel {
         adapter: OpenAiResponsesAdapter::new(config.clone(), transport.clone()),
         media: media.clone(),

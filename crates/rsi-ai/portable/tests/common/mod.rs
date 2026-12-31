@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use rsi_ai_protocol::{MediaDescriptor, MediaKind};
+use rsi_ai_protocol::{MediaDescriptor, MediaId, MediaKind};
 use rsi_credentials_protocol::{CredentialRef, CredentialsAdminContract, SecretValue};
 use rsi_media_protocol::{MediaBody, MediaRead, MediaReadContract};
 use rsi_meta::{
@@ -7,7 +7,6 @@ use rsi_meta::{
     UpdateMode,
 };
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -67,13 +66,7 @@ pub async fn base() -> (Runtime, Arc<AtomicUsize>) {
     (runtime, reads)
 }
 pub fn descriptor() -> MediaDescriptor {
-    MediaDescriptor::new(
-        MediaKind::Image,
-        "image/png",
-        3,
-        hex::encode(Sha256::digest(b"abc")),
-    )
-    .unwrap()
+    MediaDescriptor::new(MediaKind::Image, "image/png", 3, MediaId::of_bytes(b"abc")).unwrap()
 }
 #[derive(Debug)]
 struct Media(Arc<AtomicUsize>);

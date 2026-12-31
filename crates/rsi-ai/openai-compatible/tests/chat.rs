@@ -16,8 +16,8 @@ use futures_util::StreamExt as _;
 use rsi_ai_openai_compatible::{ChatCompletionsAdapter, ChatCompletionsConfig};
 use rsi_ai_protocol::{
     ContentBlock, ErrorKind, ErrorPhase, LanguageEvent, LanguageModelLimits, LanguageRequest,
-    LanguageSettings, MAX_CONTENT_BLOCKS, MediaDescriptor, MediaKind, Message, MessageContent,
-    ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind,
+    LanguageSettings, MAX_CONTENT_BLOCKS, MediaDescriptor, MediaId, MediaKind, Message,
+    MessageContent, ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind,
 };
 use rsi_ai_provider::{AbortSignal, LanguageAdapter};
 use rsi_ai_testkit::{InMemoryMediaResolver, complete_language, language_context};
@@ -417,6 +417,13 @@ async fn chat_adapter_preserves_reasoning_tools_usage_and_redacts_auth() {
     let media =
         InMemoryMediaResolver::new(BTreeMap::from([(image_digest.to_owned(), image.to_vec())]));
 
+    let image = MediaDescriptor::new(
+        MediaKind::Image,
+        "image/png",
+        4,
+        MediaId::new(image_digest).unwrap(),
+    )
+    .unwrap();
     let prior = Message::assistant(vec![
         MessageContent::Reasoning {
             text: "prior thought".to_owned(),
@@ -451,10 +458,7 @@ async fn chat_adapter_preserves_reasoning_tools_usage_and_redacts_auth() {
                 MessageContent::Text {
                     text: "hello".to_owned(),
                 },
-                MessageContent::Image(
-                    MediaDescriptor::new(MediaKind::Image, "image/png", 4, image_digest)
-                        .expect("image"),
-                ),
+                MessageContent::Image(image.clone()),
             ])
             .expect("user"),
             prior,
@@ -464,10 +468,7 @@ async fn chat_adapter_preserves_reasoning_tools_usage_and_redacts_auth() {
                     MessageContent::Text {
                         text: "tool text".to_owned(),
                     },
-                    MessageContent::Image(
-                        MediaDescriptor::new(MediaKind::Image, "image/png", 4, image_digest)
-                            .expect("tool image"),
-                    ),
+                    MessageContent::Image(image.clone()),
                 ],
                 false,
             )
@@ -478,10 +479,7 @@ async fn chat_adapter_preserves_reasoning_tools_usage_and_redacts_auth() {
                     MessageContent::Text {
                         text: "second tool text".to_owned(),
                     },
-                    MessageContent::Image(
-                        MediaDescriptor::new(MediaKind::Image, "image/png", 4, image_digest)
-                            .expect("second tool image"),
-                    ),
+                    MessageContent::Image(image),
                 ],
                 false,
             )
@@ -876,7 +874,13 @@ async fn custom_chat_values_override_only_the_declared_model_and_allow_protocol_
                 .as_str(),
             "high"
         );
-        let image = MediaDescriptor::new(MediaKind::Image, "image/png", 4, "0".repeat(64)).unwrap();
+        let image = MediaDescriptor::new(
+            MediaKind::Image,
+            "image/png",
+            4,
+            MediaId::from_sha256([0x00; 32]),
+        )
+        .unwrap();
         let request = LanguageRequest::new(vec![
             Message::user(vec![MessageContent::Image(image)]).unwrap(),
         ])
