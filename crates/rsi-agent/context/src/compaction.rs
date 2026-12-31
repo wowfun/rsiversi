@@ -26,6 +26,9 @@ const PLAN_SOURCES: usize = 1024;
 // IDs are at most 256 bytes; bounded builder, prior, trigger and fixed fields
 // fit here even at their maximum JSON escaping and numeric widths.
 const PLAN_SELECTION_BYTES: usize = MAXIMUM_COMPACTION_PLAN_BYTES - 16 * 1024;
+// Two ASCII identifier pairs, four integers, JSON keys and separators.
+const MAXIMUM_UNIT_COORDINATES: usize =
+    4 * rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 256;
 
 struct SummaryReplacement {
     messages: Vec<Message>,
@@ -245,7 +248,8 @@ fn summary_digest(message: &Message) -> Result<String> {
         (MessageRole::Developer, [MessageContent::Text { text }])
             if text.len() <= 32 * 1024 + SUMMARY_WRAPPER_BOUND =>
         {
-            Ok(hex::encode(Sha256::digest(text.as_bytes())))
+            let digest = rsi_counters::observe!(Hashing, Sha256::digest(text.as_bytes()));
+            Ok(rsi_counters::observe!(Encoding, hex::encode(digest)))
         }
         _ => {
             rsi_agent_session_protocol::PluginCheckpoint::validate_message(message)
@@ -442,27 +446,20 @@ fn invalid(message: impl Into<String>) -> ContextError {
     ContextError::Invalid(message.into())
 }
 fn view_digest(value: &(impl Serialize + ?Sized)) -> Result<(String, u64)> {
-    #[derive(Default)]
-    struct Writer {
-        hash: Sha256,
-        bytes: u64,
-    }
-    impl std::io::Write for Writer {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.bytes = self
-                .bytes
-                .checked_add(bytes.len() as u64)
-                .ok_or_else(|| std::io::Error::other("context encoding overflow"))?;
-            self.hash.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = Writer::default();
-    serde_json::to_writer(&mut writer, value).map_err(|error| invalid(error.to_string()))?;
-    Ok((hex::encode(writer.hash.finalize()), writer.bytes))
+    let mut writer =
+        std::io::BufWriter::with_capacity(1024, rsi_counters::observe!(Hashing, Sha256::new()));
+    let bytes = rsi_counters::observe!(
+        Serialization,
+        rsi_agent_session_protocol::write_bounded_compact_json(&mut writer, value, usize::MAX)
+    )
+    .map_err(|error| invalid(error.to_string()))?;
+    let hash = writer
+        .into_inner()
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok((
+        rsi_counters::observe!(Encoding, hex::encode(hash.finalize())),
+        bytes as u64,
+    ))
 }
 
 // Count JSON bytes as content inside another JSON string, without materializing
@@ -483,7 +480,9 @@ fn quoted_bytes(value: &impl Serialize) -> Result<usize> {
         }
     }
     let mut counter = Counter::default();
-    serde_json::to_writer(&mut counter, value).map_err(|error| invalid(error.to_string()))?;
+    rsi_counters::observe!(Counting);
+    rsi_counters::observe!(Serialization, serde_json::to_writer(&mut counter, value))
+        .map_err(|error| invalid(error.to_string()))?;
     Ok(counter.0)
 }
 
@@ -1358,6 +1357,8 @@ impl ContextFold {
         });
         let state = self.semantic();
         let mut selected = Vec::new();
+        rsi_counters::observe!(Budgets);
+        let measure_coordinates = units.len() > PLAN_SELECTION_BYTES / MAXIMUM_UNIT_COORDINATES;
         let mut last_turn = None;
         let mut source_count = 0;
         let mut encoded_bytes = 0;
@@ -1365,12 +1366,19 @@ impl ContextFold {
         if let Some(summary) = &state.summary {
             request_bytes += quoted_bytes(&summary.message)? + 1;
         }
-        for &InteractionUnit {
+        // Quoting compact JSON at most doubles it. Removing reasoning can
+        // only shorten a message, but spill notices may expand a changed Turn.
+        rsi_counters::observe!(Budgets);
+        let measure_transcript =
+            request_bytes + 2 * self.retained_message_bytes + self.retained_messages
+                > rsi_ai_protocol::MAX_REQUEST_BYTES
+                || projected.values().any(|turn| matches!(turn, Cow::Owned(_)));
+        'units: for &InteractionUnit {
             turn, first, count, ..
         } in units
         {
             let new_source = last_turn != Some(turn);
-            if new_source && source_count == PLAN_SOURCES {
+            if new_source && rsi_counters::observe!(Budgets, source_count == PLAN_SOURCES) {
                 break;
             }
             let selection = CompactionSelection {
@@ -1379,29 +1387,45 @@ impl ContextFold {
                 first: u32::try_from(first).map_err(|_| invalid("compaction position overflow"))?,
                 count: u32::try_from(count).map_err(|_| invalid("compaction count overflow"))?,
             };
-            let mut next_bytes = encoded_bytes + crate::encoded_bytes(&selection)? + 1;
-            if new_source {
-                let source = state
-                    .sources
-                    .get(turn)
-                    .ok_or_else(|| invalid("missing compaction source binding"))?;
-                next_bytes += crate::encoded_bytes(source)? + 1;
+            let mut next_bytes = encoded_bytes;
+            if measure_coordinates {
+                rsi_counters::observe!(Budgets);
+                next_bytes += crate::encoded_bytes(&selection)? + 1;
+                if new_source {
+                    let source = state
+                        .sources
+                        .get(turn)
+                        .ok_or_else(|| invalid("missing compaction source binding"))?;
+                    next_bytes += crate::encoded_bytes(source)? + 1;
+                }
+                if next_bytes > PLAN_SELECTION_BYTES {
+                    break;
+                }
             }
-            if next_bytes > PLAN_SELECTION_BYTES {
-                break;
+            if measure_transcript {
+                // The envelope includes brackets. Allow one comma per message.
+                let mut next_request = request_bytes;
+                let messages = &projected[turn];
+                for message in &messages[first..first + count] {
+                    let source = crate::without_unscoped_provider_message(Cow::Borrowed(message))?;
+                    rsi_counters::observe!(Budgets);
+                    if matches!(messages, Cow::Borrowed(_))
+                        && let Some(Cow::Borrowed(unchanged)) = &source
+                        && next_request
+                            + unchanged
+                                .encoded_len()
+                                .map_err(|error| invalid(error.to_string()))?
+                            >= rsi_ai_protocol::MAX_REQUEST_BYTES
+                    {
+                        continue 'units;
+                    }
+                    next_request += quoted_bytes(&source)? + 1;
+                    if next_request > rsi_ai_protocol::MAX_REQUEST_BYTES {
+                        continue 'units;
+                    }
+                }
+                request_bytes = next_request;
             }
-            let messages = &projected[turn][first..first + count];
-            // The placeholder already includes the array brackets. Count a
-            // separator per unit, including one conservative trailing comma.
-            let mut source_bytes = 0;
-            for message in messages {
-                let source = crate::without_unscoped_provider_message(Cow::Borrowed(message))?;
-                source_bytes += quoted_bytes(&source)? + 1;
-            }
-            if request_bytes + source_bytes > rsi_ai_protocol::MAX_REQUEST_BYTES {
-                continue;
-            }
-            request_bytes += source_bytes;
             encoded_bytes = next_bytes;
             if new_source {
                 last_turn = Some(turn);
@@ -2205,11 +2229,83 @@ mod view_tests {
     }
 
     #[test]
+    fn near_the_request_limit_only_visible_message_bytes_decide_selection() {
+        let mut fold = summary_fold();
+        let turn = TurnKey::new(fold.header.session_id(), &TurnId::new("source").unwrap());
+        let large =
+            Message::user_text("x".repeat(rsi_ai_protocol::MAX_REQUEST_BYTES - 4096)).unwrap();
+        let filtered = Message::assistant(vec![
+            MessageContent::Reasoning {
+                text: "a".repeat(8192),
+                evidence: None,
+            },
+            MessageContent::Text {
+                text: "answer".into(),
+            },
+        ])
+        .unwrap();
+        let overflow = Message::user_text("b".repeat(8192)).unwrap();
+        fold.insert_group(turn.clone(), vec![large, filtered, overflow], true)
+            .unwrap();
+        fold.semantic_mut().sources.insert(
+            turn.clone(),
+            CompactionSource {
+                session: turn.session.clone(),
+                turn: turn.turn.clone(),
+                after_seq: 0,
+                through_seq: 3,
+            },
+        );
+        let units = [0, 1, 2].map(|first| InteractionUnit {
+            turn: &turn,
+            first,
+            count: 1,
+            complete: true,
+        });
+        let projected = fold.projected_turns().unwrap();
+        let selected = fold.compaction_selections_from(&projected, &units).unwrap();
+        assert_eq!(selected.iter().map(|s| s.first).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn selection_bound_covers_maximum_coordinates_sources_and_separators() {
+        let id = "a".repeat(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES);
+        let source = CompactionSource {
+            session: SessionId::new(&id).unwrap(),
+            turn: TurnId::new(&id).unwrap(),
+            after_seq: u64::MAX - 1,
+            through_seq: u64::MAX,
+        };
+        let selection = CompactionSelection {
+            session: source.session.clone(),
+            turn: source.turn.clone(),
+            first: u32::MAX,
+            count: u32::MAX,
+        };
+        let bytes = serde_json::to_vec(&source).unwrap().len()
+            + serde_json::to_vec(&selection).unwrap().len()
+            + 2;
+        assert!(bytes <= MAXIMUM_UNIT_COORDINATES);
+    }
+
+    #[test]
     fn summary_wrapper_bound_covers_json_and_the_array_separator() {
         for text in ["short", "界\n\t\\\""] {
             let quoted = crate::encoded_bytes(text).unwrap();
             let message = crate::encoded_bytes(&summary_message(text, "").unwrap()).unwrap();
             assert!(message < quoted + SUMMARY_WRAPPER_BOUND);
+        }
+    }
+
+    #[test]
+    fn view_digest_includes_the_final_partial_buffer_and_long_text() {
+        for size in [0, 1, 1022, 1023, 1024, 8192] {
+            let text = "x".repeat(size);
+            let bytes = serde_json::to_vec(&text).unwrap();
+            assert_eq!(
+                view_digest(&text).unwrap(),
+                (hex::encode(Sha256::digest(&bytes)), bytes.len() as u64),
+            );
         }
     }
 

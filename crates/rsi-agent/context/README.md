@@ -329,13 +329,20 @@ settle short and very long outputs without counting every code point.
 Only the head and tail boundaries need character offsets in long outputs. The latest complete unit keeps its full result. Compaction
 measures candidate units in conversation order and charges the source binding
 once per selected Turn, including when protected messages separate its ranges. The
-frozen plan owns its selected coordinates. Only tail protection and a smaller
-retry need the unquoted weight of individual interaction units. Replay derives
-both permitted selections from one pass over the quoted input on the same
-projection. The smaller retry uses at most half the unquoted bytes of the
-admitted units, skipping a whole unit when it exceeds the remaining allowance.
-Planning and replay hash the borrowed semantic view directly into a counting
-SHA-256 writer, without copying unchanged messages or buffering their JSON.
+frozen plan owns its selected coordinates. When the largest possible coordinate
+and source pairs all fit, selection skips measuring individual pairs. An unchanged
+projection needs no quoting pass if twice the retained message bytes plus
+separators fit alongside the prior summary and request envelope. Pruned or
+expanded Turns and larger histories use exact quoted sizes. An unchanged
+message that survives provider filtering can rule out its whole unit if it
+already exceeds the remaining input before quoting. Replay applies the
+same rules to both permitted selections on one projection. The smaller
+retry uses at most half the unquoted bytes of the admitted units, skipping
+a whole unit when it exceeds the remaining allowance.
+Planning and replay stream the borrowed semantic view through the shared
+compact JSON writer. It measures the exact encoded bytes while a 1 KiB buffer
+coalesces small writes to SHA-256. Neither path copies unchanged messages or
+retains a second encoded view.
 Provider-private reasoning is removed under the same projection rules as ordinary
 requests; the view bytes and durable digests remain identical.
 Message and source coordinates remain stable. Equal identity,
@@ -521,8 +528,8 @@ validate exact nesting, unique active ordinals and full Tool identity (owner,
 invocation, call and request digest) for both model and Program calls; compaction preserves that
 state while its parent call remains retained and drops it with the parent batch.
 
-Parity builds count actual pool acquisitions and checkpoint threshold updates
-through the [shared observers](../../rsi-counters/README.md). The ordinary
+Parity builds count pool acquisitions, checkpoint threshold updates, compaction
+limit checks, measurements and digests through the [shared observers](../../rsi-counters/README.md). The ordinary
 build has no observer state.
 
 The service supplies one `ContextBudgetContract`, inherited by every Agent Scope

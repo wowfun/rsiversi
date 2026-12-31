@@ -1533,24 +1533,8 @@ fn emission_limits(limits: ContextLimits, options: &LanguageRequestOptions) -> C
 }
 
 fn encoded_bytes<T: Serialize + ?Sized>(value: &T) -> Result<usize> {
-    #[derive(Default)]
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_add(bytes.len())
-                .ok_or_else(|| std::io::Error::other("encoded size overflow"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter::default();
-    serde_json::to_writer(&mut counter, value)
-        .map_err(|error| ContextError::Invalid(error.to_string()))?;
-    Ok(counter.0)
+    rsi_agent_session_protocol::compact_json_len(value)
+        .map_err(|error| ContextError::Invalid(error.to_string()))
 }
 
 fn without_unscoped_provider_message(
