@@ -401,7 +401,10 @@ historical pages. Each key covers the exact compressed bytes including any
 page bounds, at most 64 KiB. Only the matching kind can supply a hit.
 Historical lookups still read the current SQLite row in their snapshot.
 A point lookup compares its bounds with the current directory even on
-a hit. Full merges decode directly into owned pages for replay.
+a hit. Historical ranges in either direction and full merges reuse their
+prepared plans across Session IDs, page intervals and lookahead limits,
+including after SQLite has gathered table statistics. Full merges decode
+directly into owned pages for replay.
 An append or seal takes an exact hot hit out of the cache. A reader
 still holding the same index keeps its immutable snapshot through
 copy-on-write. On a successful SQLite commit,

@@ -983,12 +983,12 @@ fn stream_index_pages(
     let sql = if descending {
         "SELECT CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
          FROM session_index_pages
-         WHERE session_id = ?1 AND page_seq >= ?2 AND page_seq < ?3
+         WHERE session_id = +?1 AND page_seq >= +?2 AND page_seq < +?3
          ORDER BY page_seq DESC"
     } else {
         "SELECT CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
          FROM session_index_pages
-         WHERE session_id = ?1 AND page_seq >= ?2 AND page_seq < ?3
+         WHERE session_id = +?1 AND page_seq >= +?2 AND page_seq < +?3
          ORDER BY page_seq"
     };
     let mut stmt = connection.prepare_cached(sql).map_err(sql_error)?;
@@ -1657,6 +1657,56 @@ fn spill_test_segment(db: &Connection, id: &SessionId, index: &mut SessionIndex,
 }
 
 #[test]
+fn paged_reads_reuse_index_ranges_and_merge_limits() {
+    use rusqlite::{
+        StatementStatus,
+        trace::{TraceEvent, TraceEventCodes},
+    };
+    use std::sync::OnceLock;
+
+    static REPLANNED: OnceLock<String> = OnceLock::new();
+    fn trace(event: TraceEvent<'_>) {
+        if let TraceEvent::Profile(stmt, _) = event
+            && stmt.get_status(StatementStatus::RePrepare) != 0
+        {
+            REPLANNED.get_or_init(|| stmt.sql().into_owned());
+        }
+    }
+
+    let mut db = page_database();
+    let mut sessions = Vec::new();
+    for n in 1..=8 {
+        let id = SessionId::new(format!("pages-{n}")).unwrap();
+        let mut index = SessionIndex::default();
+        for _ in 0..n {
+            spill_test_segment(&db, &id, &mut index, 1);
+        }
+        sessions.push((id, index));
+    }
+    db.execute_batch("ANALYZE").unwrap();
+    db.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(trace))
+        .unwrap();
+    for (id, index) in sessions {
+        let count = index.page_count;
+        for descending in [false, true] {
+            let mut positions = Vec::new();
+            stream_index_pages(&db, &id, count / 2..count, descending, |bounds, _| {
+                positions.push(bounds.0);
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+            if descending {
+                positions.reverse();
+            }
+            assert_eq!(positions, (count / 2 + 1..=count).collect::<Vec<_>>());
+        }
+        let merged = load_merged_session_index(&db, &id, Arc::new(index)).unwrap();
+        assert_eq!(merged.segments.len() as u64, count);
+    }
+    assert_eq!(REPLANNED.get(), None);
+}
+
+#[test]
 fn closing_a_spilled_turn_preserves_lookup_across_the_split() {
     use crate::session_log::{MODEL_EFFECT_INTENT, MODEL_EFFECT_STARTED};
     let db = page_database();
@@ -1909,9 +1959,9 @@ pub(super) fn load_merged_session_index(
         .prepare_cached(
             "SELECT page_seq, CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
              FROM session_index_pages
-             WHERE session_id = ?1
+             WHERE session_id = +?1
              ORDER BY page_seq
-             LIMIT ?2",
+             LIMIT +?2",
         )
         .map_err(sql_error)?;
     let mut rows = stmt
