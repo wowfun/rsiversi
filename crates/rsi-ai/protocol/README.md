@@ -245,7 +245,10 @@ that allowance without revalidating the frozen controls.
 
 Each `Message` shares its immutable content blocks across projections and
 requests. Construction and deserialization enforce the same role and content
-bounds. Each occurrence still counts toward its request's byte and media limits.
+bounds. An image or audio block checks its kind against the immutable
+[descriptor](../../rsi-media/protocol/README.md). Each occurrence still counts
+toward its request's byte and media limits. Invalid nested content reports its
+indexed path. Successful validation does not allocate diagnostic paths.
 An owner measuring a message for retention uses `Message::measure_retained`.
 That exact size follows the immutable message through clones. It is excluded
 from equality and the wire. One-off messages need no advance measurement.

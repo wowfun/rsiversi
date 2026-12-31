@@ -517,6 +517,34 @@ fn media(kind: MediaKind, byte_len: u64) -> MediaDescriptor {
 }
 
 #[test]
+fn invalid_block_kinds_and_nested_content_keep_their_exact_paths() {
+    let wrong =
+        Message::user(vec![MessageContent::Image(media(MediaKind::Audio, 10))]).unwrap_err();
+    assert_eq!(wrong.field(), "message.content[0]");
+    for block in [
+        MessageContent::Text {
+            text: "x\0y".into(),
+        },
+        MessageContent::Audio(media(MediaKind::Image, 10)),
+    ] {
+        let error =
+            Message::tool_result("valid", vec![MessageContent::Image(image()), block], false)
+                .unwrap_err();
+        assert_eq!(error.code(), "message.invalid_content");
+        assert_eq!(error.field(), "message.content[0].content[1]");
+    }
+    let error = Message::assistant(vec![MessageContent::ToolCall(ToolCall {
+        id: "invalid id".into(),
+        name: "x".into(),
+        arguments: "{}".into(),
+        kind: ToolCallKind::Function,
+    })])
+    .unwrap_err();
+    assert_eq!(error.field(), "message.content[0]");
+    assert!(error.to_string().contains("message.content[0].id"));
+}
+
+#[test]
 fn language_request_bounds_media_occurrences_before_provider_io() {
     let exact = Message::user(
         (0..MAX_LANGUAGE_MEDIA_OCCURRENCES)

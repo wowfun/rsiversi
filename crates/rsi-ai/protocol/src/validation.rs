@@ -5,7 +5,7 @@ use std::fmt;
 use crate::{MAX_ID_BYTES, MAX_JSON_DEPTH, MAX_JSON_NODES};
 
 /// Validates the shared provider-neutral identifier syntax and byte bound.
-pub fn identifier(field: &str, value: &str) -> Result<(), String> {
+pub fn identifier(field: impl fmt::Display, value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > MAX_ID_BYTES
         || !value.bytes().all(|byte| matches!(byte, 0x21..=0x7e))
@@ -31,7 +31,7 @@ pub fn model_display_name(field: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn tool_name(field: &str, value: &str) -> Result<(), String> {
+pub(crate) fn tool_name(field: impl fmt::Display, value: &str) -> Result<(), String> {
     if value.len() > MAX_ID_BYTES {
         return Err(format!("{field} exceeds {MAX_ID_BYTES} bytes"));
     }
@@ -45,7 +45,7 @@ pub(crate) fn encoded_len(value: &(impl serde::Serialize + ?Sized)) -> Result<us
 }
 
 pub(crate) fn safe_text(
-    field: &str,
+    field: impl fmt::Display,
     value: &str,
     maximum_bytes: usize,
     allow_empty: bool,

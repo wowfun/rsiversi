@@ -38,6 +38,24 @@ fn valid_descriptors_and_references_round_trip_at_inclusive_bounds() {
 }
 
 #[test]
+fn descriptor_updates_and_wire_inputs_apply_the_same_metadata_bounds() {
+    use rsi_media_protocol::{MediaDescriptor, MediaKind};
+
+    let image = MediaDescriptor::new(MediaKind::Image, "image/webp", 1, "b".repeat(64)).unwrap();
+    let audio = MediaDescriptor::new(MediaKind::Audio, "audio/wav", 1, "c".repeat(64)).unwrap();
+    for (width, height) in [(0, 1), (MAXIMUM_IMAGE_DIMENSION + 1, 1), (10000, 10001)] {
+        assert!(image.clone().with_image_dimensions(width, height).is_err());
+        let mut wire = serde_json::to_value(&image).unwrap();
+        wire["width"] = width.into();
+        wire["height"] = height.into();
+        assert!(serde_json::from_value::<MediaDescriptor>(wire).is_err());
+    }
+    assert!(audio.clone().with_audio_duration_ms(0).is_err());
+    assert!(audio.with_image_dimensions(1, 1).is_err());
+    assert!(image.with_audio_duration_ms(1).is_err());
+}
+
+#[test]
 fn durable_media_descriptors_require_canonical_lowercase_mime_types() {
     let descriptor = format!(
         r#"{{"kind":"image","mime_type":"image/PNG","byte_len":1,"sha256":"{}","width":null,"height":null,"duration_ms":null}}"#,

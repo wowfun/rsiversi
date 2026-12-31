@@ -30,7 +30,11 @@ into an uncharged copy. `MediaError::Api` retains common transport failures.
 Descriptor MIME types are canonical lowercase `image/*` or `audio/*` values so
 provider resolution never depends on case-folding a durable identity.
 Descriptors describe validated external/provider inputs and may name supported
-source formats. A durable `MediaRef` names a published PNG, JPEG, WebP or GIF
+source formats. `MediaDescriptor` checks identity, type, length and optional
+dimensions or duration at its input boundaries. Adding dimensions or duration
+checks the new metadata without rescanning the MIME type. Semantic consumers
+rely on these invariants and check their own media-kind relationships.
+A durable `MediaRef` names a published PNG, JPEG, WebP or GIF
 by the digest of its final encoded bytes, length, MIME type and dimensions.
 `MediaObjectReader` verifies objects by identity. An optional
 `PublishedImagesContract` supplies objects owned by a separately mounted

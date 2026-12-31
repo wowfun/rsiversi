@@ -117,7 +117,7 @@ impl MediaDescriptor {
         }
         self.width = Some(width);
         self.height = Some(height);
-        self.validate()?;
+        self.validate_metadata()?;
         Ok(self)
     }
 
@@ -129,7 +129,7 @@ impl MediaDescriptor {
             ));
         }
         self.duration_ms = Some(duration_ms);
-        self.validate()?;
+        self.validate_metadata()?;
         Ok(self)
     }
 
@@ -171,8 +171,7 @@ impl MediaDescriptor {
         self.duration_ms
     }
 
-    /// Revalidates an untrusted descriptor.
-    pub fn validate(&self) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         rsi_counters::observe!(Verification);
         let maximum = match self.kind {
             MediaKind::Image => MAXIMUM_IMAGE_DESCRIPTOR_BYTES,
@@ -202,6 +201,10 @@ impl MediaDescriptor {
                 "media MIME type must be a bounded {prefix} value"
             )));
         }
+        self.validate_metadata()
+    }
+
+    fn validate_metadata(&self) -> Result<()> {
         match self.kind {
             MediaKind::Image => {
                 let invalid_dimensions = self.width.is_some() != self.height.is_some()

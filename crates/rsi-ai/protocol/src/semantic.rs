@@ -783,7 +783,7 @@ impl Message {
             ));
         }
         for (index, block) in content.iter().enumerate() {
-            validate_message_content(role, block, &format!("message.content[{index}]"))?;
+            validate_message_content(role, block, format_args!("message.content[{index}]"))?;
         }
         Ok(())
     }
@@ -792,73 +792,47 @@ impl Message {
 fn validate_message_content(
     role: MessageRole,
     block: &MessageContent,
-    field: &str,
+    field: std::fmt::Arguments<'_>,
 ) -> Result<(), SemanticError> {
+    let invalid =
+        |reason: String| SemanticError::new("message.invalid_content", field.to_string(), reason);
     if !message_content_allowed(role, block) {
-        return Err(SemanticError::new(
-            "message.invalid_content",
-            field,
-            "block type is not valid for this message role",
+        return Err(invalid(
+            "block type is not valid for this message role".into(),
         ));
     }
-
     match block {
         MessageContent::File { .. } => {}
-        MessageContent::Text { text } => {
-            validation::safe_text(field, text, MAX_REQUEST_BYTES, false)
-                .map_err(|reason| SemanticError::new("message.invalid_content", field, reason))?;
-        }
-        MessageContent::Reasoning { text, .. } => {
-            validate_reasoning_content(text, field)?;
+        MessageContent::Text { text } | MessageContent::Reasoning { text, .. } => {
+            validation::safe_text(field, text, MAX_REQUEST_BYTES, false).map_err(invalid)?;
         }
         MessageContent::Image(media) => {
             if media.kind() != MediaKind::Image {
-                return Err(SemanticError::new(
-                    "message.invalid_content",
-                    field,
-                    "image block must contain image media",
-                ));
+                return Err(invalid("image block must contain image media".into()));
             }
-            media.validate().map_err(|error| {
-                SemanticError::new("message.invalid_content", field, error.to_string())
-            })?;
         }
         MessageContent::Audio(media) => {
             if media.kind() != MediaKind::Audio {
-                return Err(SemanticError::new(
-                    "message.invalid_content",
-                    field,
-                    "audio block must contain audio media",
-                ));
+                return Err(invalid("audio block must contain audio media".into()));
             }
-            media.validate().map_err(|error| {
-                SemanticError::new("message.invalid_content", field, error.to_string())
-            })?;
         }
         MessageContent::ToolCall(call) => {
-            validation::identifier(&format!("{field}.id"), &call.id)
-                .map_err(|reason| SemanticError::new("message.invalid_content", field, reason))?;
-            validation::tool_name(&format!("{field}.name"), &call.name)
-                .map_err(|reason| SemanticError::new("message.invalid_content", field, reason))?;
+            validation::identifier(format_args!("{field}.id"), &call.id).map_err(invalid)?;
+            validation::tool_name(format_args!("{field}.name"), &call.name).map_err(invalid)?;
             validation::safe_text(
-                &format!("{field}.arguments"),
+                format_args!("{field}.arguments"),
                 &call.arguments,
                 MAX_REQUEST_BYTES,
                 true,
             )
-            .map_err(|reason| SemanticError::new("message.invalid_content", field, reason))?;
+            .map_err(invalid)?;
         }
         MessageContent::ToolResult {
             call_id, content, ..
         } => {
-            validation::identifier(&format!("{field}.call_id"), call_id)
-                .map_err(|reason| SemanticError::new("message.invalid_content", field, reason))?;
+            validation::identifier(format_args!("{field}.call_id"), call_id).map_err(invalid)?;
             if content.is_empty() || content.len() > MAX_TOOL_RESULT_BLOCKS {
-                return Err(SemanticError::new(
-                    "message.invalid_content",
-                    field,
-                    "tool result content is empty or too large",
-                ));
+                return Err(invalid("tool result content is empty or too large".into()));
             }
             for (index, nested) in content.iter().enumerate() {
                 match nested {
@@ -867,13 +841,11 @@ fn validate_message_content(
                     | MessageContent::Audio(_) => validate_message_content(
                         MessageRole::User,
                         nested,
-                        &format!("{field}.content[{index}]"),
+                        format_args!("{field}.content[{index}]"),
                     )?,
                     _ => {
-                        return Err(SemanticError::new(
-                            "message.invalid_content",
-                            field,
-                            "tool results may contain only text, image, or audio blocks",
+                        return Err(invalid(
+                            "tool results may contain only text, image, or audio blocks".into(),
                         ));
                     }
                 }
@@ -904,11 +876,6 @@ fn message_content_allowed(role: MessageRole, block: &MessageContent) -> bool {
                 | MessageContent::ToolCall(_),
         ) | (MessageRole::Tool, MessageContent::ToolResult { .. })
     )
-}
-
-fn validate_reasoning_content(text: &str, field: &str) -> Result<(), SemanticError> {
-    validation::safe_text(field, text, MAX_REQUEST_BYTES, false)
-        .map_err(|reason| SemanticError::new("message.invalid_content", field, reason))
 }
 
 /// Function-tool selection policy.
