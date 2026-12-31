@@ -224,9 +224,11 @@ subscriptions have no idle timeout. A stream that cannot acquire admission close
 its connection. Successful operation admission replaces this permit with the registry's
 class/device lease, retained through connection completion. The total connection
 ceiling is 128; slow data delivery cannot consume the control lane's slots.
-A connection arms one 30-second timer on its first nonempty write or
-shutdown poll and holds it through the next completed flush. Partial progress
-cannot renew it. An idle subscription has no write timer.
+A connection captures a 30-second deadline on its first nonempty write or
+shutdown poll. A single immediate write and flush needs no timer. A second
+write or a blocked writer arms one timer at the original deadline through
+the next completed flush. Partial progress cannot renew it. An idle
+subscription has no write timer.
 HTTP/2 also observes delivery deadlines independently of socket polling: a finite
 response has 30 seconds from publication through its final flush. A subscription's
 opening frame and each subsequent batch of ready frames have the same absolute

@@ -16,9 +16,9 @@ waiter. An already-expired deadline wins before the first poll and before a
 ready result can publish. A deadline wait arms its backend timer on the first
 poll. A timeout needs a timer only if the supplied waiter returns Pending.
 After that, expiry has priority over a simultaneous result.
-`Execution::sleep` starts its duration on first poll. Code that must store
-an already armed timer across polls uses `Execution::timer_after`, which
-returns the backend timer directly.
+`Execution::sleep` starts its duration on first poll. A caller can capture an
+absolute deadline without a timer, then use `Deadline::timer` to arm the
+backend timer for that same instant. The timer can be retained across polls.
 
 Native execution captures an explicit Tokio handle and creates timers in that
 handle's clock domain, including when called outside an entered Tokio context.

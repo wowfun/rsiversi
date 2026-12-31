@@ -106,17 +106,9 @@ impl Execution {
             .expect("deadline overflow")
     }
 
-    /// Arms an owned timer immediately for callers that store it across polls.
-    ///
-    /// # Panics
-    /// Panics if the trusted duration overflows the backend's elapsed clock.
-    pub fn timer_after(&self, duration: Duration) -> BoxFuture<'static, ()> {
-        self.0.sleep_until(self.instant_after(duration))
-    }
-
     /// Waits for a duration starting at the first poll.
     pub async fn sleep(&self, duration: Duration) {
-        self.timer_after(duration).await;
+        self.0.sleep_until(self.instant_after(duration)).await;
     }
 }
 
@@ -152,6 +144,11 @@ pub struct Deadline {
 }
 
 impl Deadline {
+    /// Arms an owned timer at this deadline for callers that store it across polls.
+    pub fn timer(&self) -> BoxFuture<'static, ()> {
+        self.execution.0.sleep_until(self.at)
+    }
+
     /// Reports expiry without consulting an ambient executor or wall clock.
     pub fn has_elapsed(&self) -> bool {
         self.execution.0.now() >= self.at
@@ -159,7 +156,7 @@ impl Deadline {
 
     /// Waits for this absolute deadline, arming the timer when first polled.
     pub async fn wait(&self) {
-        self.execution.0.sleep_until(self.at).await;
+        self.timer().await;
     }
 
     /// Bounds a waiter. Expiry does not cancel independently owned work.
@@ -182,7 +179,7 @@ impl Deadline {
                 }
                 match work.as_mut().poll(cx) {
                     Poll::Pending if alarm.is_none() => alarm
-                        .insert(self.execution.0.sleep_until(self.at))
+                        .insert(self.timer())
                         .as_mut()
                         .poll(cx)
                         .map(|()| Err(Elapsed)),
