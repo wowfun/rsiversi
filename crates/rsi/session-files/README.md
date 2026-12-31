@@ -254,8 +254,14 @@ changes, so the caller must inspect the tree before retrying.
   named stamp for ancestor replacement or silent changes. A match keeps
   the existing signal armed. Failure or mismatch triggers normal confined
   resolution. Neither check enumerates an entry's children.
-  Missing entries, unavailable signals, other platforms and subtree scans
-  use the ordinary 150 ms interval. Timers start after the initial scan.
+  A Linux subtree arms one shared signal on the directories it visits and
+  checks the named root on the same idle wake. An unavailable signal falls
+  back to the 150 ms timer for that scan. Missing entries and other platforms
+  use this interval too. Timers start after the initial scan.
+  Disarm and drain an entry signal before reuse. One blocking job per burst
+  owns pending descriptor closes after replacement or cancellation. It
+  exits when empty. Pending descriptors close even if runtime shutdown
+  cancels the job.
   Local notifications remain independent of both timers.
   A local publication wakes the entry for the target, its immediate
   parent and any watched path beneath a replaced ancestor. Entry

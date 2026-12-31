@@ -10,6 +10,8 @@ use rsi_files_native_fs::{
     open_absolute_directory_no_follow, open_relative_directory_no_follow,
     open_relative_file_no_follow, stamp_version,
 };
+#[cfg(target_os = "linux")]
+use std::os::fd::OwnedFd;
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -197,7 +199,6 @@ impl WatchRegistration {
                 &target.request.path,
                 target.request.scope,
             )?;
-            // Compare large subtrees and retire the previous kernel watch off the executor.
             let changes = previous.and_then(|old| next.changes_since(&old, &target.request.path));
             Ok::<_, FilesMutationError>((next, changes))
         })
@@ -320,123 +321,88 @@ impl Observed {
 const MAX_POOLED_ENTRY_SIGNALS: usize = 16;
 
 #[cfg(target_os = "linux")]
-static ENTRY_SIGNAL_POOL: Mutex<Vec<std::os::fd::OwnedFd>> = Mutex::new(Vec::new());
+static ENTRY_SIGNAL_POOL: Mutex<Vec<OwnedFd>> = Mutex::new(Vec::new());
 
 #[cfg(target_os = "linux")]
-fn retire_signal_fd(signal: std::os::fd::OwnedFd) {
-    use std::sync::{OnceLock, mpsc};
-    static REAPER: OnceLock<mpsc::Sender<std::os::fd::OwnedFd>> = OnceLock::new();
-    let sender = REAPER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<std::os::fd::OwnedFd>();
-        if std::thread::Builder::new()
-            .name("rsi-watch-fd-reaper".into())
-            .spawn(move || {
-                while let Ok(fd) = rx.recv() {
-                    drop(fd);
-                }
-            })
-            .is_err()
-        {
-            let (dead_tx, _) = mpsc::channel();
-            return dead_tx;
-        }
-        tx
-    });
-    // Closing an inotify instance runs `synchronize_srcu(&fsnotify_mark_srcu)` (~10-20 ms);
-    // retire overflow/subtree descriptors on one dedicated reaper thread off Tokio's pool.
-    if let Err(err) = sender.send(signal) {
-        let fd = err.0;
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            drop(handle.spawn_blocking(move || drop(fd)));
-        }
+struct WatchSignal {
+    fd: OwnedFd,
+    // Subtrees watch several directories on the same descriptor.
+    entry: Option<i32>,
+    stamp: FileStamp,
+}
+
+#[cfg(target_os = "linux")]
+impl WatchSignal {
+    fn entry(armed: std::io::Result<(OwnedFd, i32)>, stamp: FileStamp) -> Option<Self> {
+        armed.ok().map(|(fd, wd)| Self {
+            fd,
+            entry: Some(wd),
+            stamp,
+        })
     }
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Default)]
-struct AsyncRetireFd(Option<(std::os::fd::OwnedFd, Option<i32>)>);
-
-#[cfg(target_os = "linux")]
-impl AsyncRetireFd {
-    fn take_pooled() -> Option<std::os::fd::OwnedFd> {
-        ENTRY_SIGNAL_POOL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop()
-    }
-
-    fn arm_file(file: &std::fs::File) -> Self {
-        let pooled = Self::take_pooled();
-        let armed = match rsi_files_native_fs::arm_file_change_signal(pooled, file) {
-            Ok((fd, wd)) => Some((fd, Some(wd))),
-            Err(_) => rsi_files_native_fs::arm_file_change_signal(None, file)
-                .ok()
-                .map(|(fd, wd)| (fd, Some(wd))),
-        };
-        Self(armed)
-    }
-
-    fn arm_dir(dir: &Directory) -> Self {
-        let pooled = Self::take_pooled();
-        let armed = match dir.arm_change_signal(pooled) {
-            Ok((fd, wd)) => Some((fd, Some(wd))),
-            Err(_) => dir
-                .arm_change_signal(None)
-                .ok()
-                .map(|(fd, wd)| (fd, Some(wd))),
-        };
-        Self(armed)
-    }
-
-    fn from_subtree(signal: Option<std::os::fd::OwnedFd>) -> Self {
-        Self(signal.map(|fd| (fd, None)))
-    }
-
-    fn fd(&self) -> Option<&std::os::fd::OwnedFd> {
-        self.0.as_ref().map(|(fd, _)| fd)
-    }
-
-    #[cfg(test)]
-    fn is_none(&self) -> bool {
-        self.0.is_none()
-    }
-
-    #[cfg(test)]
-    fn is_some(&self) -> bool {
-        self.0.is_some()
-    }
+fn entry_fd() -> Option<OwnedFd> {
+    ENTRY_SIGNAL_POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .pop()
 }
 
 #[cfg(target_os = "linux")]
-impl Drop for AsyncRetireFd {
+impl Drop for WatchedSnapshot {
     fn drop(&mut self) {
-        let Some((signal, wd)) = self.0.take() else {
+        let Some(WatchSignal { fd, entry, .. }) = self.signal.take() else {
             return;
         };
-        if let Some(wd) = wd {
-            if let Ok(clean) = rsi_files_native_fs::disarm_change_signal(signal, wd) {
-                let mut pool = ENTRY_SIGNAL_POOL
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if pool.len() < MAX_POOLED_ENTRY_SIGNALS {
-                    pool.push(clean);
-                    return;
-                }
-                drop(pool);
-                retire_signal_fd(clean);
+        if let Some(wd) = entry
+            && rsi_files_native_fs::disarm_change_signal(&fd, wd).is_ok()
+        {
+            let mut pool = ENTRY_SIGNAL_POOL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if pool.len() < MAX_POOLED_ENTRY_SIGNALS {
+                pool.push(fd);
+                return;
             }
-            return;
         }
-        retire_signal_fd(signal);
+        retire_signal(fd);
     }
+}
+
+// An inotify close can wait tens of milliseconds. Reuse one blocking job for the whole burst.
+#[cfg(target_os = "linux")]
+fn retire_signal(mut fd: OwnedFd) {
+    use std::sync::mpsc;
+    static CLOSING: Mutex<Option<mpsc::Sender<OwnedFd>>> = Mutex::new(None);
+    let mut closing = CLOSING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sender) = closing.as_ref() {
+        let Err(disconnected) = sender.send(fd) else {
+            return;
+        };
+        fd = disconnected.0;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    // The job owns the queue. If shutdown cancels it, dropping the receiver closes
+    // pending descriptors and the next sender starts a fresh job.
+    let (sender, pending) = mpsc::channel();
+    *closing = Some(sender);
+    drop(closing);
+    drop(runtime.spawn_blocking(move || {
+        drop(fd);
+        pending.try_iter().for_each(drop);
+    }));
 }
 
 #[derive(Default)]
 pub(crate) struct WatchedSnapshot {
     #[cfg(target_os = "linux")]
-    signal: AsyncRetireFd,
-    #[cfg(target_os = "linux")]
-    signal_stamp: Option<FileStamp>,
+    signal: Option<WatchSignal>,
     entry: Option<Observed>,
     entries: BTreeMap<String, Observed>,
     pub(crate) truncated: bool,
@@ -477,10 +443,9 @@ impl WatchedSnapshot {
         #[cfg(not(target_os = "linux"))]
         let _ = (target, jobs);
         #[cfg(target_os = "linux")]
-        if let Some(signal) = self.signal.fd()
-            && let Some(stamp) = &self.signal_stamp
+        if let Some(WatchSignal { fd, stamp, .. }) = &self.signal
             && let Ok(ready) = tokio::io::unix::AsyncFd::with_interest(
-                std::os::fd::AsFd::as_fd(signal),
+                std::os::fd::AsFd::as_fd(fd),
                 tokio::io::Interest::READABLE,
             )
         {
@@ -617,12 +582,11 @@ fn scan_target(
             EntryKind::File => {
                 let file = open_relative_file_no_follow(&parent, leaf).map_err(map_scan_error)?;
                 #[cfg(target_os = "linux")]
-                let armed = AsyncRetireFd::arm_file(&file);
+                let armed = rsi_files_native_fs::arm_file_change_signal(entry_fd(), &file);
                 let stamp = file_stamp(&file).map_err(map_scan_error)?;
                 #[cfg(target_os = "linux")]
                 {
-                    snapshot.signal_stamp = armed.fd().map(|_| stamp);
-                    snapshot.signal = armed;
+                    snapshot.signal = WatchSignal::entry(armed, stamp);
                 }
                 if scope == WatchScope::Entry {
                     snapshot.entry = Some(Observed::File(stamp));
@@ -642,12 +606,11 @@ fn scan_target(
 
     if scope == WatchScope::Entry {
         #[cfg(target_os = "linux")]
-        let armed = AsyncRetireFd::arm_dir(&start);
+        let armed = start.arm_change_signal(entry_fd());
         let stamp = start.stamp().map_err(map_scan_error)?;
         #[cfg(target_os = "linux")]
         {
-            snapshot.signal_stamp = armed.fd().map(|_| stamp);
-            snapshot.signal = armed;
+            snapshot.signal = WatchSignal::entry(armed, stamp);
         }
         snapshot.entry = Some(Observed::Listing(stamp));
         return Ok(snapshot);
@@ -665,7 +628,7 @@ fn scan_subtree(start: Directory, watch_path: &str) -> Result<WatchedSnapshot, F
     #[cfg(target_os = "linux")]
     let start_stamp = start.stamp().ok();
     #[cfg(target_os = "linux")]
-    let mut signal = rsi_files_native_fs::init_subtree_signal().ok();
+    let mut signal = rsi_files_native_fs::init_change_signal().ok();
     #[cfg(target_os = "linux")]
     if let Some(fd) = &signal
         && start.watch_subtree_dir(fd).is_err()
@@ -682,10 +645,9 @@ fn scan_subtree(start: Directory, watch_path: &str) -> Result<WatchedSnapshot, F
             continue;
         };
         if remaining == 0 {
-            return Ok(WatchedSnapshot {
-                truncated: true,
-                ..Default::default()
-            });
+            snapshot.entries.clear();
+            snapshot.truncated = true;
+            return Ok(snapshot);
         }
         remaining -= 1;
         let Some(entry) = listed_child(item)? else {
@@ -736,9 +698,12 @@ fn scan_subtree(start: Directory, watch_path: &str) -> Result<WatchedSnapshot, F
         snapshot.entries.insert(relative.clone(), observation);
     }
     #[cfg(target_os = "linux")]
-    if signal.is_some() && start_stamp.is_some() {
-        snapshot.signal = AsyncRetireFd::from_subtree(signal);
-        snapshot.signal_stamp = start_stamp;
+    {
+        snapshot.signal = signal.zip(start_stamp).map(|(fd, stamp)| WatchSignal {
+            fd,
+            entry: None,
+            stamp,
+        });
     }
     Ok(snapshot)
 }
@@ -950,6 +915,55 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), wake)
             .await
             .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stopped_runtime_does_not_strand_later_watch_closes() {
+        use std::{io::Read, os::unix::net::UnixStream, time::Duration};
+
+        let stopped = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let handle = stopped.handle().clone();
+        drop(stopped);
+        let _enter = handle.enter();
+        // Socket peers make the close observable without relying on fd numbers.
+        for _ in 0..2 {
+            let (fd, mut peer) = UnixStream::pair().unwrap();
+            retire_signal(fd.into());
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn an_unavailable_entry_signal_uses_the_regular_timer() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("note"), "first").unwrap();
+        let hub = Arc::new(WatchHub::default());
+        let mut watch = hub.subscribe(
+            root.path().to_str().unwrap(),
+            WatchFilesRequest {
+                path: "note".into(),
+                scope: WatchScope::Entry,
+            },
+        );
+        let mut baseline = scan_watched_snapshot(root.path(), "note", WatchScope::Entry).unwrap();
+        baseline.signal = None;
+        fs::write(root.path().join("note"), "changed").unwrap();
+        let jobs = Arc::new(tokio::sync::Semaphore::new(1));
+        let interval = super::super::WATCH_SCAN_INTERVAL;
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        let mut change = std::pin::pin!(watch.changes(&mut baseline, &jobs, &mut ticks));
+        assert!(futures_util::poll!(&mut change).is_pending());
+        tokio::time::advance(interval).await;
+        assert!(matches!(
+            change.await.unwrap(),
+            Some(WatchFilesFrame::Changes {events, rescan_required:false})
+                if events.len() == 1 && events[0].path == "note"
+        ));
     }
 
     #[cfg(target_os = "linux")]

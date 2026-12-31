@@ -61,9 +61,9 @@ pub fn named_stamp(path: &Path) -> std::io::Result<FileStamp> {
     Ok(metadata_stamp(&metadata))
 }
 
-/// Allocate one non-blocking notification descriptor shared across a watched subtree.
+/// Allocate a nonblocking notification descriptor for one entry or a set of directories.
 #[cfg(target_os = "linux")]
-pub fn init_subtree_signal() -> std::io::Result<std::os::fd::OwnedFd> {
+pub fn init_change_signal() -> std::io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::inotify::{self, CreateFlags};
     Ok(inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?)
 }
@@ -74,11 +74,11 @@ fn arm_change_signal(
     target: &File,
     events: rustix::fs::inotify::WatchFlags,
 ) -> std::io::Result<(std::os::fd::OwnedFd, i32)> {
-    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use rustix::fs::inotify::{self, WatchFlags};
     use std::os::fd::AsRawFd as _;
     let signal = match signal {
         Some(existing) => existing,
-        None => inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?,
+        None => init_change_signal()?,
     };
     // The descriptor stays borrowed through resolution. No workspace name is followed.
     let wd = inotify::add_watch(
@@ -104,34 +104,24 @@ pub fn arm_file_change_signal(
     arm_change_signal(signal, file, WatchFlags::MODIFY | WatchFlags::CLOSE_WRITE)
 }
 
-/// Remove a previously armed watch and drain any queued kernel events synchronously
-/// so the returned notification descriptor starts clean on its next reuse.
+/// Disarm and drain the signal before reuse. Retire the descriptor on error.
 #[cfg(target_os = "linux")]
-pub fn disarm_change_signal(
-    signal: std::os::fd::OwnedFd,
-    wd: i32,
-) -> std::io::Result<std::os::fd::OwnedFd> {
+pub fn disarm_change_signal(signal: &std::os::fd::OwnedFd, wd: i32) -> std::io::Result<()> {
     use rustix::{fs::inotify, io::Errno};
-    match inotify::remove_watch(&signal, wd) {
+    match inotify::remove_watch(signal, wd) {
         // A one-shot watch that already fired removes its kernel mark automatically.
         Ok(()) | Err(Errno::INVAL) => {}
         Err(err) => return Err(err.into()),
     }
     let mut scratch = [0_u8; 512];
     loop {
-        match rustix::io::read(&signal, &mut scratch) {
+        match rustix::io::read(signal, &mut scratch) {
             Ok(0) | Err(Errno::AGAIN) => break,
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(err.into()),
         }
     }
-    Ok(signal)
-}
-
-/// Arm one notification for a completed write or identity change on this open file.
-#[cfg(target_os = "linux")]
-pub fn file_change_signal(file: &File) -> std::io::Result<std::os::fd::OwnedFd> {
-    arm_file_change_signal(None, file).map(|(fd, _)| fd)
+    Ok(())
 }
 
 /// Project a stamp from an existing handle observation without another stat.
@@ -237,12 +227,6 @@ impl Directory {
         )
     }
 
-    /// Arm one notification for a namespace or identity change on this directory.
-    #[cfg(target_os = "linux")]
-    pub fn change_signal(&self) -> std::io::Result<std::os::fd::OwnedFd> {
-        self.arm_change_signal(None).map(|(fd, _)| fd)
-    }
-
     /// Arm a single change signal for the distinct parents of relative inputs.
     /// The leaf may be absent. Every parent must resolve without links.
     #[cfg(target_os = "linux")]
@@ -250,7 +234,7 @@ impl Directory {
         &self,
         inputs: impl Iterator<Item = &'a Path>,
     ) -> std::io::Result<std::os::fd::OwnedFd> {
-        let signal = init_subtree_signal()?;
+        let signal = init_change_signal()?;
         let mut parents = std::collections::BTreeSet::new();
         for parent in inputs.filter_map(Path::parent) {
             if !parents.insert(parent) {

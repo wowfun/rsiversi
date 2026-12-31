@@ -38,9 +38,10 @@ that replacing a directory while preserving its last-write time invalidates
 the listing without opening children.
 
 On Linux a consumer can arm a one-shot change signal on an already opened
-regular file or directory, either allocating a fresh notification descriptor or
-reusing a caller-retained one after disarming its previous watch and draining
-queued events synchronously without background work. The kernel follows the
+regular file or directory. Each arm takes an optional clean descriptor and
+returns the descriptor and watch identifier. Disarm and drain that pair
+synchronously before reuse. The caller retains the descriptor and must
+retire it if cleanup fails. The kernel follows the
 retained descriptor through procfs. A readable signal is a hint to reacquire
 and check the target under the original policy. It carries no path authority.
 One notification descriptor can cover the distinct parent directories of

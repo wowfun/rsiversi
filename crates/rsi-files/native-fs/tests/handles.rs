@@ -21,8 +21,8 @@ fn change_signals_follow_the_opened_objects_after_an_ancestor_is_replaced() {
     let file = open_relative_file_no_follow(&opened, Path::new("file")).unwrap();
     fs::rename(&dir, &saved).unwrap();
     fs::create_dir(&dir).unwrap();
-    let mut namespace = fs::File::from(opened.change_signal().unwrap());
-    let mut content = fs::File::from(file_change_signal(&file).unwrap());
+    let mut namespace = fs::File::from(opened.arm_change_signal(None).unwrap().0);
+    let mut content = fs::File::from(arm_file_change_signal(None, &file).unwrap().0);
     fs::write(dir.join("file"), "new location").unwrap();
     if let Ok(current) = named_stamp(&dir.join("file")) {
         let retained = file_stamp(&file).unwrap();
@@ -60,12 +60,17 @@ fn disarmed_change_signal_drains_queued_events_and_rearms_cleanly() {
 
     // Unfired watch: disarm removes watch + drains IN_IGNORED synchronously.
     let (fd, wd) = arm_file_change_signal(None, &file_a).unwrap();
-    let fd = disarm_change_signal(fd, wd).unwrap();
+    disarm_change_signal(&fd, wd).unwrap();
 
     // Fired one-shot watch: disarm tolerates auto-removed mark and drains event.
     let (fd, wd) = arm_file_change_signal(Some(fd), &file_a).unwrap();
     fs::write(root.join("a"), "changed").unwrap();
-    let fd = disarm_change_signal(fd, wd).unwrap();
+    disarm_change_signal(&fd, wd).unwrap();
+
+    // The same pool serves file previews and directory listings.
+    let (fd, wd) = dir.arm_change_signal(Some(fd)).unwrap();
+    fs::write(root.join("new-entry"), "new").unwrap();
+    disarm_change_signal(&fd, wd).unwrap();
 
     // Re-armed on a second file: starts WouldBlock and wakes on write to file_b.
     let (fd, wd) = arm_file_change_signal(Some(fd), &file_b).unwrap();
@@ -77,7 +82,7 @@ fn disarmed_change_signal_drains_queued_events_and_rearms_cleanly() {
     );
     fs::write(root.join("b"), "updated").unwrap();
     assert!(reader.read(&mut events).unwrap() > 0);
-    let _ = disarm_change_signal(reader.into(), wd).unwrap();
+    disarm_change_signal(&reader.into(), wd).unwrap();
 }
 
 #[test]
