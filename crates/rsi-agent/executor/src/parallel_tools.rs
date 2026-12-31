@@ -82,7 +82,7 @@ impl OrderedResults {
             match outcome {
                 Ok(ToolPreparation::Ready(effect)) => pending.push((index, effect)),
                 Ok(ToolPreparation::ShortCircuit(short)) => {
-                    self.enqueue(index, Outcome::ShortCircuit(Box::new(short)))
+                    self.enqueue(index, Outcome::ShortCircuit(Box::new(short)));
                 }
                 Ok(ToolPreparation::Rejected(body)) => self.enqueue(index, Outcome::Rejected(body)),
                 Err(error) => {

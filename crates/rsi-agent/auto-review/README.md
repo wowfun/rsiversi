@@ -26,8 +26,14 @@ between pending call indices and decisions. One denial denies the whole batch.
 The verdict fields describe the selected calibration. Strict calibration
 rejects permission for a forbidden call. The reader trims
 explanations and omits blank ones. Denials and high risk require an explanation.
-An invalid verdict permits one corrective
-retry. Denied calls get `AUTO_REVIEW_DENIED` and allowed siblings get
+Each review or instructions summary permits one invalid-answer retry. An empty,
+truncated or unfinished answer retries the unchanged request. A complete invalid
+answer returns to the same exchange with its visible text, one error result per
+proposed Tool call and host feedback. No such call executes. As with
+[conversation requests](../context/README.md), private reasoning and replay
+state stay out of the correction. Transient provider failures share the route's
+retry allowance across both attempts. Cancellation stops the exchange.
+Denied calls get `AUTO_REVIEW_DENIED` and allowed siblings get
 `AUTO_REVIEW_STOPPED`. The third consecutive batch denial adds guidance to
 ask for clarification or try a safer approach. The first denied call reserves
 room for that guidance in its [durable diagnostic](../session-protocol/README.md#diagnostics)

@@ -484,6 +484,25 @@ async fn auto_review_unclassified_tool_gets_one_correction_and_a_pre_start_outco
     {
         let requests = scripted.requests.lock().unwrap();
         assert_eq!(requests.len(), 4);
+        use rsi_ai_protocol::{MessageContent, MessageRole};
+        let original = requests[1].messages();
+        let correction = requests[2].messages().strip_prefix(original).unwrap();
+        assert_eq!(
+            correction
+                .iter()
+                .map(rsi_ai_protocol::Message::role)
+                .collect::<Vec<_>>(),
+            [MessageRole::Assistant, MessageRole::Tool, MessageRole::User]
+        );
+        assert!(
+            matches!(correction[0].content(), [MessageContent::ToolCall(call)] if call.id=="check" && call.name=="verdict")
+        );
+        assert!(
+            matches!(correction[1].content(), [MessageContent::ToolResult {call_id, is_error: true, ..}] if call_id=="check")
+        );
+        assert!(
+            matches!(correction[2].content(), [MessageContent::Text{text}] if text.contains("review feedback") && text.contains("pending call indices"))
+        );
         for review in &requests[1..3] {
             assert_eq!(review.tools().len(), 1);
             assert_eq!(review.tools()[0].name(), "verdict");
@@ -497,6 +516,105 @@ async fn auto_review_unclassified_tool_gets_one_correction_and_a_pre_start_outco
     }
     drop(lease);
     stack.dispose(language, executor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_review_retries_an_incomplete_answer_once_without_resetting_provider_retries() {
+    let transient = || {
+        StartOutcome::Error(
+            AiError::new(
+                ErrorKind::RateLimited,
+                ErrorPhase::Connect,
+                DispatchStatus::NotDispatched,
+                "retry",
+            )
+            .unwrap(),
+        )
+    };
+    let partial = || StartOutcome::Stream(answer_script()[..2].to_vec());
+    let mut truncated = tool_calls_script(&[("unfinished", "verdict", "{")]);
+    *truncated.last_mut().unwrap() = LanguageEvent::Finished {
+        reason: FinishReason::MaxTokens,
+        replay: None,
+    };
+    let accepted = || verdict(&json!([{"index":1,"risk":"low","outcome":"allow"}]));
+    for (responses, expected) in [
+        (
+            vec![
+                transient(),
+                StartOutcome::Stream(answer_script()),
+                transient(),
+            ],
+            Decision::Failed,
+        ),
+        (vec![partial(), accepted()], Decision::Allowed),
+        (
+            vec![
+                StartOutcome::Error(
+                    AiError::new(
+                        ErrorKind::EmptyResponse,
+                        ErrorPhase::Assemble,
+                        DispatchStatus::Dispatched,
+                        "empty answer",
+                    )
+                    .unwrap(),
+                ),
+                accepted(),
+            ],
+            Decision::Allowed,
+        ),
+        (
+            vec![StartOutcome::Stream(truncated), accepted()],
+            Decision::Allowed,
+        ),
+        (vec![partial(), partial()], Decision::Failed),
+    ] {
+        let mut stack = BaseStack::activate().await;
+        let (_settings, choices) = enable(&mut stack, None).await;
+        let baseline = automatic(&stack, ApprovalPromptPolicy::Never);
+        let (bodies, lease) = counting_echo(&stack);
+        let mut script = vec![StartOutcome::Stream(tool_calls_script(&[(
+            "action", "echo", "{}",
+        )]))];
+        let attempts = responses.len();
+        script.extend(responses);
+        script.push(StartOutcome::Stream(answer_script()));
+        let mut provider = language_fixture(&stack, script);
+        Arc::get_mut(&mut provider).unwrap().retry_policy =
+            RetryPolicy::new(1, vec![ErrorKind::RateLimited], 1, 1, 0).unwrap();
+        let language = stack
+            .activate_language("test.language", provider.clone())
+            .await;
+        let executor = stack.activate_executor("reviewer").await;
+        let turns = stack
+            .runtime
+            .root()
+            .lookup_local::<TurnServiceContract>()
+            .unwrap();
+        let turn = turns
+            .submit(automatic_turn(&stack, baseline, false).await)
+            .await
+            .unwrap();
+        assert_eq!(
+            wait_for_outcome(&turns, &turn).await,
+            TurnOutcome::Completed
+        );
+        let state = head(&stack, &turn).await;
+        assert_eq!(state.outcome.unwrap().badge.decision, expected);
+        assert_eq!((state.segments, state.records), (1, 2));
+        assert_eq!(
+            bodies.0.load(Ordering::SeqCst),
+            usize::from(expected == Decision::Allowed)
+        );
+        assert!(choices.prompts.lock().unwrap().is_empty());
+        {
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), attempts + 2);
+            assert_eq!(requests[1], requests[2]);
+        }
+        drop(lease);
+        stack.dispose(language, executor).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

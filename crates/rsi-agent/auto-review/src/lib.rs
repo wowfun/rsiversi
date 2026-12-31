@@ -10,8 +10,9 @@ use rsi_agent_session_protocol::{
 };
 use rsi_agent_turn_protocol::{ResponseResolution, ReviewerRoute, TurnClaim, TurnExecution};
 use rsi_ai_protocol::{
-    LanguageAssembler, LanguageCall, LanguageCallOrigin, LanguageEvent, LanguageOutput,
-    LanguageRequest, LanguageRequestOptions, LanguageSettings, Message, ResponseFormat,
+    AiError, ContentBlock, ErrorKind, FinishReason, LanguageAssembler, LanguageCall,
+    LanguageCallOrigin, LanguageEvent, LanguageOutput, LanguageRequest, LanguageRequestOptions,
+    LanguageSettings, Message, MessageContent, PreparedLanguageCall, ResponseFormat,
     ReviewCalibration, ToolChoice, ToolDefinition,
 };
 use serde::{Deserialize, Serialize};
@@ -52,11 +53,13 @@ impl Reviewer<'_> {
         format!("{COMMON}{calibration}")
     }
 
-    async fn call(
+    async fn exchange<T>(
         &self,
         messages: Vec<Message>,
         verdict: bool,
-    ) -> Option<(LanguageOutput, LanguageRequest)> {
+        round: u64,
+        parse: impl Fn(&LanguageOutput) -> Result<T, &'static str>,
+    ) -> Option<T> {
         let selection = &self.route.selection;
         let tools = if verdict {
             vec![verdict::tool(self.route.calibration)]
@@ -73,7 +76,8 @@ impl Reviewer<'_> {
             Vec::new(),
         )
         .ok()?;
-        let request = LanguageRequest::new_with_options(messages, options).ok()?;
+        let mut request = LanguageRequest::new_with_options(messages, options.clone()).ok()?;
+        let mut correction = Some(options);
         let mut retries = 0;
         loop {
             let started = Instant::now();
@@ -101,36 +105,46 @@ impl Reviewer<'_> {
             let policy = prepared.snapshot().retry_policy.clone();
             let capability = prepared.snapshot().capability;
             let codes = prepared.retryable_codes();
-            let token = CancellationToken::new();
-            let _cancel = token.clone().drop_guard();
-            let error = match prepared.start(token).await {
-                Err(error) => error,
-                Ok(mut stream) => {
-                    let mut assembler = LanguageAssembler::new();
-                    loop {
-                        match stream.next().await? {
-                            Err(error) | Ok(LanguageEvent::Failed { error, .. }) => break error,
-                            Ok(event) => {
-                                assembler.push(&event).ok()?;
-                                if matches!(event, LanguageEvent::Finished { .. }) {
-                                    return Some((assembler.finish().ok()?, request));
-                                }
-                            }
-                        }
+            let answer = match read_answer(prepared).await {
+                Ok(answer) => answer,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::EmptyResponse | ErrorKind::OutputValidation
+                    ) =>
+                {
+                    None
+                }
+                Err(error) => {
+                    if error.kind() == ErrorKind::ContextLimit
+                        || !policy.should_retry(
+                            capability,
+                            &error,
+                            retries,
+                            codes.as_deref().unwrap_or_default(),
+                        )
+                    {
+                        return None;
                     }
+                    let delay = policy.delay_ms(&error, retries, started.elapsed().subsec_nanos());
+                    retries += 1;
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    continue;
                 }
             };
-            if !policy.should_retry(
-                capability,
-                &error,
-                retries,
-                codes.as_deref().unwrap_or_default(),
-            ) {
+            let Some(answer) = answer else {
+                correction.take()?;
+                continue;
+            };
+            if answer.finish_reason == FinishReason::Cancelled {
                 return None;
             }
-            let delay = policy.delay_ms(&error, retries, started.elapsed().subsec_nanos());
-            retries += 1;
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+            match parse(&answer) {
+                Ok(value) => return Some(value),
+                Err(reason) => {
+                    request = correct(request, correction.take()?, answer, round, reason)?;
+                }
+            }
         }
     }
 
@@ -147,40 +161,112 @@ impl Reviewer<'_> {
         let (count, summary) = transcript
             .advance(self, turns, checkpoint.instructions.as_ref(), attempt)
             .await?;
-        let (mut messages, pending) = transcript.request(self, tools, count)?;
-        for retry in [false, true] {
-            let (answer, request) = self.call(messages, true).await?;
-            match verdict::parse(&answer, pending.clone(), self.route.calibration) {
-                Ok(verdicts) => {
-                    let denied = verdicts.iter().position(Verdict::denied);
-                    return Some(Judgment {
-                        record: Record {
-                            source: attempt.source.clone(),
-                            decision: if denied.is_some() {
-                                Decision::Denied
-                            } else {
-                                Decision::Allowed
-                            },
-                            verdicts,
-                        },
-                        instructions: summary,
-                        new_input: transcript.new_input,
-                        note: if !transcript.new_input && checkpoint.denials == 2 {
-                            denied
-                        } else {
-                            None
-                        },
-                    });
-                }
-                Err(correction) if !retry => {
-                    messages = request.into_messages().ok()?;
-                    messages.push(Message::user_text(correction).ok()?);
-                }
-                Err(_) => return None,
-            }
-        }
-        None
+        let (messages, pending) = transcript.request(self, tools, count)?;
+        let verdicts = self
+            .exchange(messages, true, attempt.fact_anchor, |answer| {
+                verdict::parse(answer, pending.clone(), self.route.calibration)
+            })
+            .await?;
+        let denied = verdicts.iter().position(Verdict::denied);
+        Some(Judgment {
+            record: Record {
+                source: attempt.source.clone(),
+                decision: if denied.is_some() {
+                    Decision::Denied
+                } else {
+                    Decision::Allowed
+                },
+                verdicts,
+            },
+            instructions: summary,
+            new_input: transcript.new_input,
+            note: if !transcript.new_input && checkpoint.denials == 2 {
+                denied
+            } else {
+                None
+            },
+        })
     }
+}
+
+// An incomplete stream supplies no assistant message for the follow-up.
+async fn read_answer(
+    prepared: Box<dyn PreparedLanguageCall>,
+) -> Result<Option<LanguageOutput>, AiError> {
+    let token = CancellationToken::new();
+    let _cancel = token.clone().drop_guard();
+    let mut stream = prepared.start(token).await?;
+    let mut assembler = LanguageAssembler::new();
+    while let Some(event) = stream.next().await {
+        let event = event?;
+        if let LanguageEvent::Failed { error, .. } = event {
+            return Err(error);
+        }
+        if assembler.push(&event).is_err() {
+            return Ok(None);
+        }
+        if matches!(event, LanguageEvent::Finished { .. }) {
+            return Ok(assembler.finish().ok());
+        }
+    }
+    Ok(None)
+}
+
+fn correct(
+    request: LanguageRequest,
+    options: LanguageRequestOptions,
+    answer: LanguageOutput,
+    round: u64,
+    reason: &str,
+) -> Option<LanguageRequest> {
+    if !matches!(
+        answer.finish_reason,
+        FinishReason::ToolCalls | FinishReason::Stop
+    ) {
+        return Some(request);
+    }
+    let mut content = Vec::with_capacity(answer.content.len());
+    let mut results = Vec::new();
+    for block in answer.content {
+        match block {
+            ContentBlock::Text { text } if !text.trim().is_empty() => {
+                content.push(MessageContent::Text { text });
+            }
+            ContentBlock::ToolCall(call) => {
+                let text = if call.name == "verdict" {
+                    "No verdict was recorded."
+                } else {
+                    "This tool was not run."
+                };
+                results.push(
+                    Message::tool_result(
+                        &call.id,
+                        vec![MessageContent::Text { text: text.into() }],
+                        true,
+                    )
+                    .ok()?,
+                );
+                content.push(MessageContent::ToolCall(call));
+            }
+            ContentBlock::Text { .. } | ContentBlock::Reasoning { .. } => {}
+        }
+    }
+    if content.is_empty() {
+        return Some(request);
+    }
+    let mut messages = request.into_messages().ok()?;
+    messages.push(Message::assistant(content).ok()?);
+    messages.extend(results);
+    messages.push(
+        Message::user_text(transcript::element(
+            "review feedback",
+            "context",
+            round,
+            reason,
+        ))
+        .ok()?,
+    );
+    LanguageRequest::new_with_options(messages, options).ok()
 }
 
 /// One immutable result. The response identity resolves call order in the original settlement.
@@ -324,7 +410,7 @@ rsi_persistence_testkit::payload_contract!(
     persistence_review,
     (rsi_agent_session_protocol::auto_review::Head, Record),
     rsi_agent_session_protocol::DomainIdentity::AUTO_REVIEW.version(),
-    "tests/fixtures/persistence/auto-review-v1.json".to_owned(),
+    "tests/fixtures/persistence/auto-review-v1.json",
     {
         use rsi_agent_session_protocol::auto_review::*;
         let source = EffectId::new("model").unwrap();

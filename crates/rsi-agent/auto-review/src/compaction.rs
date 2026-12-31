@@ -25,8 +25,7 @@ impl Reviewer<'_> {
     ) -> Option<Instructions> {
         let mut messages = vec![Message::system_text(SYSTEM).ok()?];
         messages.extend(trusted);
-        for retry in [false, true] {
-            let (answer, request) = self.call(messages, false).await?;
+        self.exchange(messages, false, through, |answer| {
             if answer.finish_reason == FinishReason::Stop
                 && !answer
                     .content
@@ -34,18 +33,14 @@ impl Reviewer<'_> {
                     .any(|block| matches!(block, ContentBlock::ToolCall(_)))
                 && let Some(summary) = parse(&answer.visible_text())
             {
-                return Some(Instructions {
+                return Ok(Instructions {
                     through,
                     text: summary.into(),
                 });
             }
-            if retry {
-                return None;
-            }
-            messages = request.into_messages().ok()?;
-            messages.push(Message::user_text("The summary was invalid. Use one nonempty user-instructions block within the size limit and no tools.").ok()?);
-        }
-        None
+            Err("Use one nonempty user-instructions block within the size limit and no tools.")
+        })
+        .await
     }
 }
 

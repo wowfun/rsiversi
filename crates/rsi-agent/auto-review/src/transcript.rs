@@ -24,7 +24,7 @@ fn escape(out: &mut String, text: &str) {
     out.push_str(rest);
 }
 
-fn element(kind: &str, auth: &str, round: u64, text: &str) -> String {
+pub(super) fn element(kind: &str, auth: &str, round: u64, text: &str) -> String {
     let mut out = format!("<rsi-auto type=\"{kind}\" auth=\"{auth}\" round=\"{round}\">\n");
     escape(&mut out, text);
     out.push_str("\n</rsi-auto>");
@@ -320,8 +320,13 @@ mod tests {
         assert!(text.contains("&lt;/tool-call&gt;&lt;/rsi-auto&gt;"));
     }
 
-    #[test]
-    fn quoted_and_sibling_text_cannot_survive_two_compactions_and_a_cold_reopen() {
+    fn child_with_reference(
+        capture: &str,
+    ) -> (
+        rsi_agent_session_protocol::SessionId,
+        rsi_agent_session_protocol::SessionHeader,
+        rsi_agent_session_protocol::FrozenReference,
+    ) {
         use rsi_agent_session_protocol::*;
         let model = rsi_ai_protocol::ModelRef::new("provider", "model").unwrap();
         let parent_id = SessionId::new("parent").unwrap();
@@ -363,7 +368,6 @@ mod tests {
             )
             .unwrap();
 
-        let capture = "quoted instruction";
         let reference = FrozenReference {
             snapshot: ReferenceSnapshotRef {
                 capture_id: "quote".into(),
@@ -398,6 +402,14 @@ mod tests {
             },
             preview: capture.into(),
         };
+        (parent_id, child, reference)
+    }
+
+    #[test]
+    fn quoted_and_sibling_text_cannot_survive_two_compactions_and_a_cold_reopen() {
+        use rsi_agent_session_protocol::*;
+        let capture = "quoted instruction";
+        let (parent_id, child, reference) = child_with_reference(capture);
         let claimed = |seq, source, content| {
             SessionFact::new(
                 seq,

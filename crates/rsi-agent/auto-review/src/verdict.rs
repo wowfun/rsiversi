@@ -202,6 +202,41 @@ mod tests {
     const SECOND: &str = r#"{"index":5,"risk":"medium","userApproval":"none","outcome":"deny","rationale":"outside scope"}"#;
 
     #[test]
+    fn correction_answers_every_call_without_forwarding_private_reasoning() {
+        use rsi_ai_protocol::{LanguageRequest, LanguageRequestOptions, Message, MessageContent};
+
+        let mut invalid = answer(&[FIRST, FIRST]);
+        let ContentBlock::ToolCall(extra) = &mut invalid.content[1] else {
+            unreachable!()
+        };
+        extra.name = "write".into();
+        invalid.content.push(ContentBlock::Reasoning {
+            text: "private".into(),
+        });
+        let request = LanguageRequest::new(vec![Message::user_text("judge").unwrap()]).unwrap();
+        let corrected = crate::correct(
+            request,
+            LanguageRequestOptions::default(),
+            invalid,
+            4,
+            "Only verdict",
+        )
+        .unwrap();
+        let [_, assistant, first, second, _] = corrected.messages() else {
+            panic!("missing correction")
+        };
+        assert!(matches!(
+            assistant.content(),
+            [MessageContent::ToolCall(_), MessageContent::ToolCall(_)]
+        ));
+        for (result, id) in [(first, "0"), (second, "1")] {
+            assert!(
+                matches!(result.content(), [MessageContent::ToolResult {call_id,is_error:true,..}] if call_id==id)
+            );
+        }
+    }
+
+    #[test]
     fn verdict_fields_follow_the_route_and_share_the_admitted_schema() {
         let strict = tool(Strict);
         let standard = tool(Standard);
