@@ -4374,6 +4374,8 @@ button.rsi-fixed-preset {
 @media (hover: hover) {
   .rsi-workspace-actions button:hover:enabled { background-color: var(--rsi-hover-bg); }
 }
+.rsi-workspace-actions > button:focus-visible,
+.rsi-workspace-actions fieldset button:focus-visible { outline-offset: -2px; }
 .rsi-workspace-actions > button[aria-expanded="true"] { background-color: var(--rsi-hover-bg); }
 .rsi-workspace-actions .rsi-icon { width: 16px; height: 16px; }
 .rsi-workspace-actions > button > .rsi-icon,
@@ -10916,7 +10918,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   padding-top: 4px;
   color: var(--rsi-text);
 }
-.rsi-history-search :is(.rsi-search-result-row, [data-action="close-search"], .rsi-history-controls,
+.rsi-history-search :is(.rsi-history-results, .rsi-search-result-row, [data-action="close-search"], .rsi-history-controls,
   footer button, summary) { outline-offset: -2px; }
 .rsi-history-search form {
   display: flex;
@@ -11074,6 +11076,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-history-results [data-history="messages"] > div:has(> details) > .rsi-btn { width: calc(100% - 24px); }
 }
 @media (pointer: coarse) {
+  .rsi-sidebar-scroll[data-search] { min-height: 144px; } /* Two 44px controls and one two-line result. */
   .rsi-history-search { padding-top: 6px; }
   .rsi-history-search .rsi-search-field { margin-bottom: 6px; }
   .rsi-history-search .rsi-search-field input { height: 44px; }

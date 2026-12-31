@@ -4248,8 +4248,13 @@ Object.assign(window.__E2E__, {
         0, 'Home reveals the first group heading in a short menu');
       await touchPage.keyboard.press('Escape');
       await directoryMenu.waitFor({state:'hidden'});
-      assert(await directoryView.evaluate(el => el === document.activeElement));
-      await touchPage.setViewportSize({width:390, height:844});
+      assert(await directoryView.evaluate(el => {
+        const style = getComputedStyle(el);
+        const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        return el === document.activeElement && style.outlineStyle !== 'none' &&
+          el.getBoundingClientRect().bottom + ring <= el.closest('.rsi-workspace-actions').getBoundingClientRect().bottom;
+      }), 'Returning to View options keeps the focus outline above the directory');
+      await touchPage.setViewportSize({width:320, height:260});
       await nav.locator('[data-action=search-history]').tap();
       const history = nav.locator('search.rsi-history-search');
       await touchTargets(history.locator('[role=searchbox], [data-action=close-search], select'), 3);
@@ -4257,14 +4262,18 @@ Object.assign(window.__E2E__, {
       const historyQuery = history.getByRole('searchbox');
       await historyQuery.press('Tab');
       await touchPage.keyboard.press('Tab');
+      // Some browsers include the scrollable results in the tab order.
+      if (await history.locator('.rsi-history-results:focus').count()) await touchPage.keyboard.press('Tab');
       assert(await history.locator('.rsi-search-result-row').first().evaluate(row => {
         const style = getComputedStyle(row);
         const extent = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
         const rect = row.getBoundingClientRect();
         const list = row.closest('.rsi-history-results').getBoundingClientRect();
         return row === document.activeElement && style.outlineStyle !== 'none' &&
-          rect.left - extent >= list.left && rect.right + extent <= list.right && rect.top - extent >= list.top;
+          rect.left - extent >= list.left && rect.right + extent <= list.right &&
+          rect.top - extent >= list.top && rect.bottom + extent <= list.bottom;
       }), 'The first recent Session keeps its keyboard focus outline inside the list');
+      await touchPage.setViewportSize({width:390, height:844});
       await historyQuery.fill('paged query');
       await historyQuery.press('Enter');
       await history.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).tap();

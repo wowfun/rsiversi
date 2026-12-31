@@ -2002,7 +2002,8 @@ toolbar icons use flat stroke ends. Draw Search at 14px and View options
 and Add workspace at 16px within 28px buttons, enlarged to 44px on touch.
 Search uses an 18px icon in the rail. Highlight the open menu trigger.
 Use the same keyboard navigation as More. Selecting an option returns
-focus to View options. Keep the menu within
+focus to View options. Draw the toolbar focus ring inside each button so
+the directory below cannot cover it. Keep the menu within
 the viewport with vertical scrolling when needed. Home reveals the first
 group heading as well as its first option. Leave the focus ring clear of
 the menu edges. While scrolling the choices, keep the menu background
@@ -2127,7 +2128,9 @@ selector without hiding panel shortcuts that already fit. The close icon
 stays centered inside its full hit area. Scrolling moves the shortcuts away
 before the results, keeping the archive selector visible. The search section
 fills the sidebar viewport even with no matches, so refining a query preserves
-the field's position. Enter submits the query. Closing the sidebar releases
+the field's position. Leave room between the search field and archive selector
+for a recent Session's title, workspace and entire focus ring on short screens.
+Enter submits the query. Closing the sidebar releases
 search text, results and pending requests.
 An empty search shows the loaded directory in order. Highlight the current
 Session and mark its button with `aria-current="page"` in title and message
