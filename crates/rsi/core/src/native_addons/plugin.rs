@@ -69,7 +69,7 @@ impl LocalContract for NativeStagingContract {
 #[derive(Debug)]
 pub(crate) struct SharedNativeAddonFactory {
     pub(crate) staging: NativeStaging,
-    pub(crate) presets: AgentPresetCatalog,
+    pub(crate) presets: Arc<AgentPresetCatalog>,
     pub(crate) paths: HostPaths,
 }
 #[async_trait]
@@ -94,7 +94,6 @@ impl PluginFactory for SharedNativeAddonFactory {
             Arc::new(ServiceAgentSource {
                 manager: self.staging.manager.clone(),
                 presets: self.presets.clone(),
-                cached: Mutex::new(None),
             }),
             &self.paths,
         )?;
@@ -107,13 +106,7 @@ impl PluginFactory for SharedNativeAddonFactory {
 #[derive(Debug)]
 struct ServiceAgentSource {
     manager: Arc<NativeAddonManager>,
-    presets: AgentPresetCatalog,
-    cached: Mutex<Option<ServiceSnapshot>>,
-}
-#[derive(Debug)]
-struct ServiceSnapshot {
-    publication: Arc<rsi_agent_composition::AgentCompositionSnapshot>,
-    snapshot: Arc<rsi_agent_composition::AgentCompositionSnapshot>,
+    presets: Arc<AgentPresetCatalog>,
 }
 
 #[cfg(test)]
@@ -142,9 +135,8 @@ fn unchanged_service_capture_reuses_its_compiler_and_catalog_snapshot() {
     .unwrap();
     let manager = composition.native_addon_manager(store, loader).unwrap();
     let source = ServiceAgentSource {
-        presets: manager.presets.clone(),
+        presets: Arc::new(manager.presets.clone()),
         manager: manager.clone(),
-        cached: Mutex::new(None),
     };
     #[cfg(target_os = "linux")]
     let watch = {
@@ -174,8 +166,8 @@ fn unchanged_service_capture_reuses_its_compiler_and_catalog_snapshot() {
     }
     assert!(Arc::ptr_eq(&first, &source.snapshot().unwrap()));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _cached = source.cached.lock().unwrap();
-        panic!("interrupted cache owner");
+        let _state = manager.state();
+        panic!("interrupted publication owner");
     }));
     assert!(Arc::ptr_eq(&first, &source.snapshot().unwrap()));
     manager.state().failed = true;
@@ -183,27 +175,40 @@ fn unchanged_service_capture_reuses_its_compiler_and_catalog_snapshot() {
         source.snapshot().is_err(),
         "cached publication cannot bypass fresh admission failure"
     );
+    let old = Arc::downgrade(&first);
+    drop(first);
+    assert!(manager.refresh().unwrap().changed);
+    assert!(
+        old.upgrade().is_none(),
+        "refresh releases the previous publication"
+    );
+
+    let other = ServiceAgentSource {
+        presets: Arc::new(manager.presets.clone()),
+        manager: manager.clone(),
+    };
+    let second = source.snapshot().unwrap();
+    let current = other.snapshot().unwrap();
+    assert!(
+        !Arc::ptr_eq(&second, &current),
+        "Service preset sources stay isolated"
+    );
+    assert!(!Arc::ptr_eq(&current, &manager.snapshot().unwrap()));
+    let retired = Arc::downgrade(&current);
+    manager.close();
+    assert!(other.snapshot().is_err());
+    assert!(retired.upgrade().is_some(), "issued pins stay valid");
+    drop(current);
+    assert!(
+        retired.upgrade().is_none(),
+        "the idle Service source must not pin a closed publication"
+    );
 }
 impl AgentCompositionSource for ServiceAgentSource {
     fn snapshot(
         &self,
     ) -> rsi_meta_profile::Result<Arc<rsi_agent_composition::AgentCompositionSnapshot>> {
-        let publication = self.manager.snapshot()?;
-        let mut cache = self
-            .cached
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cached) = cache.as_ref()
-            && rsi_counters::observe!(Verification, Arc::ptr_eq(&publication, &cached.publication))
-        {
-            return Ok(Arc::clone(&cached.snapshot));
-        }
-        let snapshot = Arc::new(publication.with_preset_source(self.presets.clone()));
-        *cache = Some(ServiceSnapshot {
-            publication,
-            snapshot: Arc::clone(&snapshot),
-        });
-        Ok(snapshot)
+        self.manager.agent_snapshot(Some(&self.presets))
     }
 }
 impl std::fmt::Debug for NativeAddonFactory {

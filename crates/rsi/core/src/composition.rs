@@ -1393,7 +1393,7 @@ impl StandardComposition {
         let factory: Arc<dyn PluginFactory> = if let Some(staging) = &self.native_staging {
             Arc::new(crate::native_addons::SharedNativeAddonFactory {
                 staging: staging.clone(),
-                presets,
+                presets: Arc::new(presets),
                 paths: self.paths.clone(),
             })
         } else {

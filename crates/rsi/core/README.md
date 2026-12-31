@@ -907,8 +907,10 @@ catalog and validates retained Domain state; old native artifacts and executable
 recipes are not a recovery dependency. History remains until explicit Session
 purge; see the [generation contract](../../rsi-agent/docs/subsystems/composition-generations.md).
 The process hashes its executable once, using the running image on Linux.
-The Service source retains one compiler/catalog snapshot per successful staging
-publication. Unchanged requests reuse that snapshot. Source health checks
+The staged publication owns one compiler/catalog snapshot for the current
+Service preset source. Unchanged requests reuse it under the publication
+lock. Replacing or closing the publication drops its copy immediately.
+Already issued pins keep their own lifetimes. Source health checks
 still run before fresh admission. The manager checks the [Loader's retained
 failure state](../../rsi-meta/native-loader/README.md) before reading the
 selection and again before handing it out. Inspection and shutdown use the

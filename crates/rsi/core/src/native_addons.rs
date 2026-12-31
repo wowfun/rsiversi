@@ -13,6 +13,7 @@ pub use plugin::{
 pub(crate) use plugin::{NativeStaging, NativeStagingContract, SharedNativeAddonFactory};
 use rsi_agent_composition::{AgentCompositionSnapshot, AgentCompositionSource};
 use rsi_agent_presets::AgentPresetCatalog;
+use rsi_counters::Mutex;
 use rsi_host::HostPaths;
 use rsi_meta::FactoryIdentity;
 use rsi_meta_native_loader::NativeCatalog;
@@ -20,7 +21,7 @@ use serde::Serialize;
 use std::{
     collections::BTreeSet,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -110,7 +111,12 @@ struct Staged {
     revision: u64,
     selected: Vec<NativeAddonRecord>,
     snapshot: Arc<AgentCompositionSnapshot>,
+    service: Option<ServiceSnapshot>,
     catalog: StandardAddonSet,
+}
+struct ServiceSnapshot {
+    source: Weak<AgentPresetCatalog>,
+    snapshot: Arc<AgentCompositionSnapshot>,
 }
 struct State {
     current: Option<Staged>,
@@ -169,6 +175,7 @@ impl NativeAddonManager {
                     revision: 0,
                     selected: Vec::new(),
                     snapshot: Arc::new(snapshot),
+                    service: None,
                     catalog: base,
                 }),
                 failed: false,
@@ -281,6 +288,7 @@ impl NativeAddonManager {
             revision: after.revision,
             selected: after.enabled,
             snapshot,
+            service: None,
             catalog: addons,
         });
         state.failed = false;
@@ -371,16 +379,16 @@ impl NativeAddonManager {
         self.admitted(|current| current.catalog.clone())
     }
 
-    fn admitted<T>(&self, select: impl FnOnce(&Staged) -> T) -> Result<T> {
+    fn admitted<T>(&self, select: impl FnOnce(&mut Staged) -> T) -> Result<T> {
         self.check_admission()?;
         let source = self.store.snapshot()?;
-        let state = self.state();
+        let mut state = self.state();
         if state.failed {
             return Err(NativeAddonUpdateError::Selection("last refresh failed"));
         }
         let current = state
             .current
-            .as_ref()
+            .as_mut()
             .ok_or(NativeAddonUpdateError::Closed)?;
         if current.selected != source.enabled {
             return Err(NativeAddonUpdateError::Selection("native refresh pending"));
@@ -524,15 +532,39 @@ impl NativeAddonManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    fn agent_snapshot(
+        &self,
+        presets: Option<&Arc<AgentPresetCatalog>>,
+    ) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
+        self.admitted(|current| {
+            let Some(presets) = presets else {
+                return Arc::clone(&current.snapshot);
+            };
+            if let Some(service) = &current.service
+                && rsi_counters::observe!(
+                    Verification,
+                    std::ptr::eq(service.source.as_ptr(), Arc::as_ptr(presets))
+                )
+            {
+                return Arc::clone(&service.snapshot);
+            }
+            let snapshot = Arc::new(current.snapshot.with_preset_source((**presets).clone()));
+            current.service = Some(ServiceSnapshot {
+                source: Arc::downgrade(presets),
+                snapshot: Arc::clone(&snapshot),
+            });
+            snapshot
+        })
+        .map_err(|_| rsi_meta_profile::ProfileError::Source {
+            message: "native Agent catalog is unavailable; inspect the local addon manager".into(),
+        })
+    }
 }
 
 impl AgentCompositionSource for NativeAddonManager {
     fn snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
-        self.admitted(|current| Arc::clone(&current.snapshot))
-            .map_err(|_| rsi_meta_profile::ProfileError::Source {
-                message: "native Agent catalog is unavailable; inspect the local addon manager"
-                    .into(),
-            })
+        self.agent_snapshot(None)
     }
 }
 
