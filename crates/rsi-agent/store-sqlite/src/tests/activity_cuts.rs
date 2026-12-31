@@ -707,6 +707,45 @@ async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers
 }
 
 #[tokio::test]
+async fn a_mixed_access_batch_reads_only_unproven_headers_until_retirement() {
+    let _measurement = ACTIVITY_MEASUREMENT.lock().await;
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let cached = seed_session(&store, "known").await;
+    let fresh = seed_session(&store, "fresh").await;
+    let missing = SessionId::new("missing").unwrap();
+    let ids = [fresh, cached.clone(), missing.clone()];
+    let known = store
+        .session_access(std::slice::from_ref(&cached))
+        .await
+        .unwrap();
+    trace_readers(
+        &store,
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(count_activity_statements),
+    );
+    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
+    let result = store.session_access(&ids).await.unwrap();
+    assert_eq!(result[0].as_ref().unwrap().session_id, ids[0]);
+    assert_eq!(result[1], known[0]);
+    assert_eq!(result[2], Err(StoreError::NotFound(missing.to_string())));
+    let first = ACTIVITY_STATEMENTS.swap(0, Ordering::Relaxed);
+    assert_eq!(store.session_access(&ids).await.unwrap(), result);
+    let next = ACTIVITY_STATEMENTS.swap(0, Ordering::Relaxed);
+    store
+        .inner
+        .retirement_started
+        .store(true, Ordering::Release);
+    assert_eq!(store.session_access(&ids).await.unwrap(), result);
+    let retired = ACTIVITY_STATEMENTS.load(Ordering::Relaxed);
+    assert_eq!(
+        (first, next, retired),
+        (4, 3, 5),
+        "BEGIN and COMMIT surround the unproven Header reads"
+    );
+}
+
+#[tokio::test]
 async fn validated_activity_cuts_read_all_members_in_one_statement() {
     let _measurement = ACTIVITY_MEASUREMENT.lock().await;
     let root = private_tempdir();

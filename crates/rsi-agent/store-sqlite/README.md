@@ -36,12 +36,14 @@ access read, an existing canonical validation proof may also remember that
 the Session has started, runs locally and has no protection scope. Those
 properties cannot change. Successful appends refresh a proof's recency
 without clearing these properties. Eviction removes the entire proof.
-A batch consisting entirely of such proofs needs
-only the Store's availability check. It observes the retirement flag after
-reading the proofs. Opening a catalog with any tombstone or starting the
-first retirement before its writer commit disables this shortcut. Any miss
-uses the complete batch query. Access reads never create, pin or promote
-validation proofs.
+An access batch reads only the remaining identities. When they are all
+compact blanks the blank view suffices. A batch with every slot proven
+needs only the Store's availability check. Opening a catalog with a
+tombstone or starting the first retirement before its writer commit
+disables reuse. A reader checks this after taking the proof snapshot
+and again after reading any missing identities. If retirement overlaps
+the read, the same transaction supplies the remaining Headers.
+Access reads never create, pin or promote validation proofs.
 The compact `sessions.meta_json` field `p` records only an inbox pause.
 [Access](../store-protocol/README.md) uses the immutable Header protection
 scope. `list_history_sources` and `history_sources_by_id` batch up to 256 live

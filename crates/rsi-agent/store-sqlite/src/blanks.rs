@@ -1232,6 +1232,15 @@ mod tests {
         assert!(access[0].as_ref().unwrap().before_first_turn);
         assert!(!access[1].as_ref().unwrap().before_first_turn);
         assert!(matches!(access[2], Err(StoreError::NotFound(_))));
+        #[cfg(feature = "test-support")]
+        {
+            reopened.begin_store_measurements();
+            assert_eq!(
+                reopened.session_access(&mixed[..2]).await.unwrap(),
+                access[..2]
+            );
+            assert!(reopened.take_store_measurements().reader.is_empty());
+        }
         let cuts = reopened.session_activity_cuts(&mixed).await.unwrap();
         assert_eq!(cuts[0].as_ref().unwrap().durable_fact_seq, 0);
         assert_eq!(cuts[1].as_ref().unwrap().durable_fact_seq, 1);
