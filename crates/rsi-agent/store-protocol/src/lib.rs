@@ -14,7 +14,7 @@ use rsi_agent_session_protocol::{
 pub use rsi_execution_protocol::ExecutionLocations;
 use rsi_meta_contract::LocalContract;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;

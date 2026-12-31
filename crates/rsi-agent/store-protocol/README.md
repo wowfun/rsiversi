@@ -482,10 +482,13 @@ from the canonical accepted message when the caller does not supply that Fact.
 The Kernel chooses the message, Turn, Step, timestamp and exact Fact sequence;
 Store only reconstructs the body and validates its pending state. Explicit Facts
 and these references must form one contiguous suffix, with a unique claim per
-message and Fact. The Store checks the whole commit once before I/O. It
-keeps only the ordered control locations of referenced inputs alongside
-the immutable append, including across a quiescence retry. A suffix with
-only supplied Facts reads directly from the caller's slice.
+message and Fact. Each supplied input naming a claimed message must use
+that claim's exact Fact sequence. The Store checks the whole commit once
+before I/O. It matches supplied inputs and earlier promotions against the
+claim positions, then keeps only the ordered positions of referenced inputs
+alongside the immutable append, including across a quiescence retry. Without
+claims there is no promotion index. A suffix with only supplied Facts reads
+directly from the caller's slice.
 A bound steering message can be claimed by another Turn only after it has
 been promoted. Promotion earlier in the same append counts for both
 supplied and referenced inputs. The Store checks eligibility when the

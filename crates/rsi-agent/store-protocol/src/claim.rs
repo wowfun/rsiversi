@@ -1,7 +1,7 @@
 //! Canonical mailbox references for atomic input claims.
 
 use super::{
-    AgentMessage, Arc, AtomicSessionAppend, BTreeMap, BTreeSet, MAXIMUM_PENDING_AGENT_MESSAGES,
+    AgentMessage, Arc, AtomicSessionAppend, MAXIMUM_PENDING_AGENT_MESSAGES,
     MAXIMUM_STORE_BATCH_FACTS, MessageId, MessageTarget, Result, SessionFact, SessionFactBody,
     StepId, StoreAgentMessage, StoreError, TurnId,
 };
@@ -39,6 +39,29 @@ struct ClaimPosition {
     promoted: bool,
 }
 
+impl ClaimPosition {
+    fn input<'a>(&self, append: &'a AtomicSessionAppend) -> StoreInputClaim<'a> {
+        let control = &append.controls[usize::from(self.control)];
+        let AgentControlRecordBody::MessageClaimed {
+            message_id,
+            turn_id,
+            step_id,
+            ..
+        } = control.body()
+        else {
+            unreachable!("validated claim coordinate")
+        };
+        StoreInputClaim {
+            message_id,
+            turn_id,
+            step_id,
+            seq: self.seq,
+            timestamp_ms: control.timestamp_ms(),
+            promoted: self.promoted,
+        }
+    }
+}
+
 impl StoreClaimOrder {
     /// Number of bodies reconstructed from canonical acceptances.
     #[must_use]
@@ -63,31 +86,43 @@ impl StoreClaimOrder {
             let Some(position) = references.next_if(|at| at.seq == seq) else {
                 return StoreFactAppend::Inline(supplied.next().expect("contiguous Fact suffix"));
             };
-            let control = &append.controls[usize::from(position.control)];
-            let AgentControlRecordBody::MessageClaimed {
-                message_id,
-                turn_id,
-                step_id,
-                ..
-            } = control.body()
-            else {
-                unreachable!("validated claim coordinate")
-            };
-            StoreFactAppend::Claimed(StoreInputClaim {
-                message_id,
-                turn_id,
-                step_id,
-                seq,
-                timestamp_ms: control.timestamp_ms(),
-                promoted: position.promoted,
-            })
+            StoreFactAppend::Claimed(position.input(append))
         })
     }
 }
 
 impl AtomicSessionAppend {
     pub(super) fn claim_order(&self) -> Result<StoreClaimOrder> {
-        let mut supplied_inputs = BTreeMap::new();
+        let mut claims = Vec::new();
+        for (index, control) in self.controls.iter().enumerate() {
+            if let AgentControlRecordBody::MessageClaimed {
+                claimed_fact_seq, ..
+            } = control.body()
+            {
+                claims.push(ClaimPosition {
+                    seq: *claimed_fact_seq,
+                    control: u16::try_from(index).expect("bounded control suffix"),
+                    promoted: false,
+                });
+            }
+        }
+
+        // Match against the same positions we will later emit in Fact order.
+        let id = |at: &ClaimPosition| at.input(self).message_id;
+        if let Some(last) = claims.last().map(|at| usize::from(at.control)) {
+            claims.sort_unstable_by_key(id);
+            if claims.windows(2).any(|pair| id(&pair[0]) == id(&pair[1])) {
+                return Err(StoreError::Invalid("atomic claim repeats a message".into()));
+            }
+            for (index, control) in self.controls[..last].iter().enumerate() {
+                if let AgentControlRecordBody::MessagePromoted { message_id, .. } = control.body()
+                    && let Ok(slot) = claims.binary_search_by_key(&message_id, id)
+                    && index < usize::from(claims[slot].control)
+                {
+                    claims[slot].promoted = true;
+                }
+            }
+        }
         let mut previous = self.expected_fact_seq;
         for fact in &self.facts {
             if fact.seq() <= previous {
@@ -104,42 +139,13 @@ impl AtomicSessionAppend {
                 | Source::Continuation { message_id, .. }
                 | Source::Agent { message_id, .. }
                 | Source::Completion { message_id, .. } = source
+                    && let Ok(slot) = claims.binary_search_by_key(&message_id, id)
+                    && fact.seq() != claims[slot].seq
                 {
-                    supplied_inputs.insert(message_id, fact.seq());
+                    return Err(StoreError::Invalid(
+                        "claim differs from its supplied input coordinate".into(),
+                    ));
                 }
-            }
-        }
-        let mut messages = BTreeSet::new();
-        let mut promoted = BTreeSet::new();
-        let mut claims = Vec::new();
-        for (index, control) in self.controls.iter().enumerate() {
-            match control.body() {
-                AgentControlRecordBody::MessagePromoted { message_id, .. } => {
-                    promoted.insert(message_id);
-                }
-                AgentControlRecordBody::MessageClaimed {
-                    message_id,
-                    claimed_fact_seq,
-                    ..
-                } => {
-                    if !messages.insert(message_id) {
-                        return Err(StoreError::Invalid("atomic claim repeats a message".into()));
-                    }
-                    if supplied_inputs
-                        .get(message_id)
-                        .is_some_and(|seq| seq != claimed_fact_seq)
-                    {
-                        return Err(StoreError::Invalid(
-                            "claim differs from its supplied input coordinate".into(),
-                        ));
-                    }
-                    claims.push(ClaimPosition {
-                        seq: *claimed_fact_seq,
-                        control: u16::try_from(index).expect("bounded control suffix"),
-                        promoted: promoted.contains(message_id),
-                    });
-                }
-                _ => {}
             }
         }
         claims.sort_unstable_by_key(|at| at.seq);
@@ -301,22 +307,23 @@ mod tests {
     use super::*;
     use rsi_agent_session_protocol::*;
 
+    fn input(seq: u64, id: &str, fact: u64) -> AgentControlRecord {
+        AgentControlRecord::new(
+            seq,
+            1,
+            AgentControlRecordBody::MessageClaimed {
+                message_id: MessageId::new(id).unwrap(),
+                activation_id: ActivationId::new("activation").unwrap(),
+                turn_id: TurnId::new("turn").unwrap(),
+                step_id: StepId::new("step").unwrap(),
+                claimed_fact_seq: fact,
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn claimed_inputs_fill_only_the_gaps_in_supplied_order() {
-        let input = |seq, id: &str, fact| {
-            AgentControlRecord::new(
-                seq,
-                1,
-                AgentControlRecordBody::MessageClaimed {
-                    message_id: MessageId::new(id).unwrap(),
-                    activation_id: ActivationId::new("activation").unwrap(),
-                    turn_id: TurnId::new("turn").unwrap(),
-                    step_id: StepId::new("step").unwrap(),
-                    claimed_fact_seq: fact,
-                },
-            )
-            .unwrap()
-        };
         let step = |seq| {
             Arc::new(
                 SessionFact::new(
@@ -363,6 +370,32 @@ mod tests {
             append.controls[1] = bad;
             assert!(append.validate().is_err());
         }
+        let promote = |seq, id: &str| {
+            AgentControlRecord::new(
+                seq,
+                1,
+                AgentControlRecordBody::promoted(MessageId::new(id).unwrap()),
+            )
+            .unwrap()
+        };
+        append.controls = vec![
+            input(1, "b", 13),
+            promote(2, "b"),
+            promote(3, "a"),
+            input(4, "a", 11),
+        ];
+        let order = append.validate().unwrap().1;
+        let promoted: Vec<_> = order
+            .facts(&append)
+            .filter_map(|fact| match fact {
+                StoreFactAppend::Claimed(claim) => {
+                    Some((claim.message_id.as_str(), claim.promoted))
+                }
+                StoreFactAppend::Inline(_) => None,
+            })
+            .collect();
+        assert_eq!(promoted, [("a", true), ("b", false)]);
+
         append.controls.clear();
         append.expected_fact_seq = u64::MAX - 1;
         append.facts = vec![step(u64::MAX)];
@@ -414,6 +447,46 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_supplied_input_cannot_hide_behind_a_matching_claim() {
+        let (turn, step) = (TurnId::new("turn").unwrap(), StepId::new("step").unwrap());
+        let message_id = MessageId::new("one").unwrap();
+        let message = AgentMessage {
+            message_id: message_id.clone(),
+            source: AgentMessageSource::Human { attribution: None },
+            content: vec![AgentMessageContent::Text {
+                text: "same".into(),
+            }],
+            options: MessageOptions::default(),
+        };
+        let facts = [1, 2].map(|seq| {
+            Arc::new(
+                StoreInputClaim {
+                    message_id: &message_id,
+                    turn_id: &turn,
+                    step_id: &step,
+                    seq,
+                    timestamp_ms: 1,
+                    promoted: false,
+                }
+                .materialize(message.clone())
+                .unwrap(),
+            )
+        });
+        let append = AtomicSessionAppend {
+            session_id: SessionId::new("session").unwrap(),
+            expected_fact_seq: 0,
+            expected_control_seq: 0,
+            header: None,
+            facts: Vec::from(facts),
+            controls: vec![input(1, message_id.as_str(), 2)],
+        };
+        let error = append.validate().unwrap_err();
+        assert!(
+            matches!(error, StoreError::Invalid(reason) if reason.contains("supplied input coordinate"))
+        );
+    }
+
+    #[test]
     fn referenced_claims_bind_the_complete_domain_fact_span() {
         let message = AgentMessage {
             message_id: MessageId::new("message").unwrap(),
@@ -424,19 +497,7 @@ mod tests {
             options: MessageOptions::default(),
         };
         let turn = TurnId::new("turn").unwrap();
-        let step = StepId::new("step").unwrap();
-        let claim = AgentControlRecord::new(
-            1,
-            1,
-            AgentControlRecordBody::MessageClaimed {
-                message_id: message.message_id.clone(),
-                activation_id: ActivationId::new("activation").unwrap(),
-                turn_id: turn.clone(),
-                step_id: step.clone(),
-                claimed_fact_seq: 1,
-            },
-        )
-        .unwrap();
+        let claim = input(1, message.message_id.as_str(), 1);
         let mut append = AtomicSessionAppend {
             session_id: SessionId::new("session").unwrap(),
             expected_fact_seq: 0,
