@@ -167,7 +167,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   let pathDraft: string | null = null;
   let showHidden = false;
   let folderDialog: HTMLDialogElement | undefined;
-  let requestSeq = 0;
   let scanController: AbortController | null = null;
   let scanned: ScannedDirectory | null = null;
   let filterActive: ((prefix: string | null) => void) | undefined;
@@ -194,114 +193,92 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     return crumbs.at(-1)?.name ?? parentListing.path;
   };
 
-  function clearTimers() {
-    if (slowScanTimer !== undefined) { clearTimeout(slowScanTimer); slowScanTimer = undefined; }
-    if (draftTimer !== undefined) { clearTimeout(draftTimer); draftTimer = undefined; }
-    if (parentWaitTimer !== undefined) { clearTimeout(parentWaitTimer); parentWaitTimer = undefined; }
-  }
-
-  function supersede(): number {
-    scanController?.abort();
-    scanController = null;
-    if (parentWaitTimer !== undefined) { clearTimeout(parentWaitTimer); parentWaitTimer = undefined; }
-    return ++requestSeq;
-  }
-
-  function restartSlowScanWindow() {
-    slowScan = false;
-    if (slowScanTimer !== undefined) clearTimeout(slowScanTimer);
-    slowScanTimer = setTimeout(() => {
-      if (!loading || !live()) return;
-      slowScan = true;
-      renderChrome();
-    }, SLOW_SCAN_DELAY_MS);
-  }
-
   function finishLoading() {
+    scanController = null;
+    if (!loading) return;
     loading = false;
     slowScan = false;
-    if (slowScanTimer !== undefined) { clearTimeout(slowScanTimer); slowScanTimer = undefined; }
+    clearTimeout(slowScanTimer);
+    clearTimeout(parentWaitTimer);
+    parentWaitTimer = undefined;
   }
 
-  function listLevel(path: string | null, signal: AbortSignal): Promise<DirectoryListing> {
+  function supersede() {
+    scanController?.abort();
+    finishLoading();
+    if (draftTimer !== undefined) {
+      clearTimeout(draftTimer);
+      draftTimer = undefined;
+    }
+  }
+
+  function beginRequest() {
+    supersede();
+    scanController = new AbortController();
+    return scanController;
+  }
+
+  function listLevel(path: string | null, signal: AbortSignal) {
+    if (loading) clearTimeout(slowScanTimer);
+    loading = true;
+    slowScan = false;
+    slowScanTimer = setTimeout(() => {
+      slowScan = true;
+      renderStatus();
+    }, SLOW_SCAN_DELAY_MS);
     return controller.browseWorkspace(selectedLocation(), path, signal);
   }
 
-  function launchListing(path: string | undefined): { seq: number; scan: Promise<DirectoryListing> } {
-    const seq = supersede();
-    const abort = new AbortController();
-    scanController = abort;
-    loading = true;
-    restartSlowScanWindow();
-    return { seq, scan: listLevel(path ?? null, abort.signal) };
+  function launchListing(path: string | undefined) {
+    const request = beginRequest();
+    return { request, scan: listLevel(path ?? null, request.signal) };
   }
 
-  function continueScan(path: string): Promise<DirectoryListing> {
-    const abort = new AbortController();
-    scanController = abort;
-    restartSlowScanWindow();
-    return listLevel(path, abort.signal);
-  }
-
-  function land(path: string | undefined, opts: { closeEditor: boolean; announce: boolean }) {
-    if (!live() || picker.busy) return;
-    if (needsTarget()) return;
-    const { seq, scan } = launchListing(path);
-    if (opts.announce) errorMessage = null;
+  function land(path: string | undefined, mode: "submit" | "preview") {
+    if (!live() || picker.busy || needsTarget()) return;
+    const { request, scan } = launchListing(path);
+    const { signal } = request;
+    if (mode === "submit") errorMessage = null;
     renderChrome();
-    const settle = (focusEditorOnDrop: boolean) => {
-      finishLoading();
-      if (opts.closeEditor) {
-        pathDraft = null;
-        render();
-        if (doc.activeElement === doc.body) editZoneBtn.focus();
-        return;
-      }
-      errorMessage = null;
-      renderPanesAndStatus();
-      renderFooter();
-      if (focusEditorOnDrop && doc.activeElement === doc.body) pathInput?.focus();
-    };
     void scan.then(target => {
-      if (seq !== requestSeq || !live()) return;
-      if (!opts.closeEditor && path !== undefined) scanned = { directory: path, landed: target.path };
-      let committed = false;
-      const landSingle = () => {
-        if (committed || seq !== requestSeq || !live()) return;
-        committed = true;
-        if (parentWaitTimer !== undefined) { clearTimeout(parentWaitTimer); parentWaitTimer = undefined; }
-        scanController?.abort();
-        scanController = null;
-        parentListing = target;
-        selectedEntry = null;
-        childListing = null;
-        settle(!opts.closeEditor);
-      };
+      if (signal.aborted || !live()) return;
+      function settle(level: DirectoryListing, selection: ListingEntry | null = null) {
+        finishLoading();
+        parentListing = level;
+        selectedEntry = selection;
+        childListing = selection ? target : null;
+        errorMessage = null;
+        if (mode === "submit") pathDraft = null;
+        else if (path !== undefined) scanned = { directory: path, landed: target.path };
+        render();
+        if (doc.activeElement === doc.body) (pathInput ?? editZoneBtn).focus();
+      }
+
       const parent = displayCrumbs(target).at(-2);
-      if (!parent) { landSingle(); return; }
+      if (!parent) { settle(target); return; }
       const key = directoryKey(target.path);
       function landPair(level: DirectoryListing) {
         const match = level.entries.find(entry => !entry.symlink && directoryKey(entry.path) === key);
         if (!match) return false;
-        committed = true;
-        if (parentWaitTimer !== undefined) { clearTimeout(parentWaitTimer); parentWaitTimer = undefined; }
-        parentListing = level;
-        selectedEntry = match;
-        childListing = target;
-        settle(!opts.closeEditor);
+        settle(level, match);
         return true;
       }
       const visible = childListing?.path === parent.path ? childListing : parentListing;
       if (visible?.path === parent.path && landPair(visible)) return;
-      void continueScan(parent.path).then(level => {
-        if (committed || seq !== requestSeq || !live()) return;
-        if (!landPair(level)) landSingle();
-      }, landSingle);
-      if (opts.closeEditor) {
-        parentWaitTimer = setTimeout(landSingle, PARENT_LEG_WAIT_MS);
+      void listLevel(parent.path, signal).then(level => {
+        if (signal.aborted || !live()) return;
+        if (!landPair(level)) settle(target);
+      }, () => {
+        if (!signal.aborted && live()) settle(target);
+      });
+      if (mode === "submit") {
+        parentWaitTimer = setTimeout(() => {
+          request.abort();
+          if (live()) settle(target);
+        }, PARENT_LEG_WAIT_MS);
       }
     }, reason => {
-      if (seq !== requestSeq || !live()) return;
+      if (signal.aborted || !live()) return;
       finishLoading();
       if (reason instanceof MuxCallError && reason.kind === "domain" &&
         (reason.detail as {kind?: string} | null)?.kind === "unsupported") {
@@ -309,10 +286,10 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
         selectedEntry = null;
         scope.classList.add("rsi-dir-manual");
         if (notice) notice.textContent = t("workspace.manual");
-        setManualPath(opts.closeEditor ? path : undefined);
+        setManualPath(mode === "submit" ? path : undefined);
         return;
       }
-      if (opts.announce) errorMessage = failureText(reason);
+      if (mode === "submit") errorMessage = failureText(reason);
       renderChrome();
     });
   }
@@ -332,13 +309,13 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
 
   function navigate(path?: string) {
     if (manualPath !== null) setManualPath(path);
-    else land(path, { closeEditor: true, announce: true });
+    else land(path, "submit");
   }
 
   function selectEntry(entry: ListingEntry) {
     if (!live() || picker.busy || folderDialog?.open) return;
     const shouldRestoreFocus = pathDraft !== null || Boolean(millerRow?.contains(doc.activeElement));
-    const { seq, scan } = launchListing(entry.path);
+    const { request, scan } = launchListing(entry.path);
     pathDraft = null;
     selectedEntry = entry;
     childListing = null;
@@ -349,7 +326,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     };
     if (shouldRestoreFocus || doc.activeElement === doc.body) focusSelectedRow();
     void scan.then(next => {
-      if (seq !== requestSeq || !live()) return;
+      if (request.signal.aborted || !live()) return;
       childListing = next;
       finishLoading();
       // Selecting the parent row already mounted its column and divider.
@@ -360,7 +337,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       if (doc.activeElement === doc.body) focusSelectedRow();
       if (millerRow) millerRow.scrollLeft = millerRow.scrollWidth;
     }, reason => {
-      if (seq !== requestSeq || !live()) return;
+      if (request.signal.aborted || !live()) return;
       finishLoading();
       errorMessage = failureText(reason);
       selectedEntry = null;
@@ -377,7 +354,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
 
   function cancelPathEdit(refocusZone = false) {
     supersede();
-    finishLoading();
     pathDraft = null;
     errorMessage = null;
     if (childListing === null) selectedEntry = null;
@@ -387,7 +363,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   }
 
   function previewDraft(draft: string) {
-    clearTimeout(draftTimer);
     const level = childListing ?? parentListing;
     if (!level) return;
     const { directory, tail } = readDraft(level, draft, scanned);
@@ -395,7 +370,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     if (directory === null || tail !== null) return;
     draftTimer = setTimeout(() => {
       draftTimer = undefined;
-      if (pathDraft === draft) land(directory, { closeEditor: false, announce: false });
+      land(directory, "preview");
     }, DRAFT_PREVIEW_DEBOUNCE_MS);
   }
 
@@ -501,7 +476,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   editZoneBtn.append(pencil);
   editZoneBtn.onclick = () => {
     supersede();
-    finishLoading();
     if (!parentListing) {
       pathDraft = manualPath ?? "";
     } else {
@@ -530,7 +504,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       if (crumb.path === currentTargetPath()) return;
       if (parentListing && parentListing.path === crumb.path) {
         supersede();
-        finishLoading();
         selectedEntry = null;
         childListing = null;
         errorMessage = null;
@@ -576,7 +549,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
         input.addEventListener("compositionend", () => { composing = false; });
         input.oninput = () => {
           supersede();
-          finishLoading();
           pathDraft = input.value;
           if (manualPath === null) previewDraft(pathDraft);
           renderChrome();
@@ -585,7 +557,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
           if (event.key === "Enter" && !composing) {
             event.preventDefault();
             if (pathDraft !== null && pathDraft.trim() !== "") {
-              if (draftTimer !== undefined) { clearTimeout(draftTimer); draftTimer = undefined; }
               navigate(pathDraft);
             }
           }
@@ -769,11 +740,11 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
         creating = false;
         createDialog.close();
         // Reload parent and select newly created folder.
-        const { seq, scan } = launchListing(targetParent);
+        const { request, scan } = launchListing(targetParent);
         errorMessage = null;
         render();
         void scan.then(level => {
-          if (seq !== requestSeq || !live()) return;
+          if (request.signal.aborted || !live()) return;
           parentListing = level;
           finishLoading();
           selectEntry({
@@ -783,7 +754,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
             symlink: false,
           });
         }, reason => {
-          if (seq !== requestSeq || !live()) return;
+          if (request.signal.aborted || !live()) return;
           finishLoading();
           errorMessage = failureText(reason);
           render();
@@ -841,40 +812,35 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       label,
       async choose() {
         if (!valid() || !live() || picker.busy || folderDialog?.open || nativePick.disabled) return;
-        const seq = supersede();
-        finishLoading();
-        const abort = new AbortController();
-        scanController = abort;
+        const { signal } = beginRequest();
         nativePick.disabled = true;
         errorMessage = null;
         renderChrome();
         try {
-          const picked = await pick(abort.signal);
-          if (valid() && seq === requestSeq && !abort.signal.aborted && picked !== null) onPicked(picked);
+          const picked = await pick(signal);
+          if (valid() && !signal.aborted && picked !== null) onPicked(picked);
         } catch (error) {
-          if (valid() && seq === requestSeq && !abort.signal.aborted && live()) {
+          if (valid() && !signal.aborted && live()) {
             errorMessage = failureText(error);
             renderChrome();
           }
         } finally {
           nativePick.disabled = false;
-          if (seq === requestSeq && live()) renderFooter();
         }
       },
     }));
   }
 
   async function loadTargets() {
-    const pending = new AbortController();
-    scanController = pending;
+    const { signal } = beginRequest();
     const placeholder = doc.createElement("option");
     placeholder.value = "";
     placeholder.textContent = t("workspace.loading");
     placeholder.disabled = true;
     sshTarget.replaceChildren(placeholder);
     try {
-      const choices = await controller.sshDirectoryTargets(pending.signal);
-      if (pending.signal.aborted) return;
+      const choices = await controller.sshDirectoryTargets(signal);
+      if (signal.aborted) return;
       for (const [target, { name, connected, endpoint }] of choices) {
         if (!connected) continue;
         const option = doc.createElement("option");
@@ -885,7 +851,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       }
       if (sshTarget.options.length === 1) errorMessage = t("workspace.noSshTargets");
     } catch (reason) {
-      if (pending.signal.aborted) return;
+      if (signal.aborted) return;
       errorMessage = failureText(reason);
     }
     placeholder.textContent = t("workspace.target");
@@ -903,15 +869,15 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     }
     async function listDirectory(directory: string | null) {
       if (!active() || needsTarget()) return undefined;
-      const seq = supersede();
-      const abort = new AbortController();
-      scanController = abort;
+      const wasLoading = loading;
+      const { signal } = beginRequest();
+      if (wasLoading) renderChrome();
       try {
-        const listing = await controller.browseWorkspace(selectedLocation(), directory, abort.signal);
-        if (seq !== requestSeq || abort.signal.aborted || !active()) return undefined;
+        const listing = await controller.browseWorkspace(selectedLocation(), directory, signal);
+        if (signal.aborted || !active()) return undefined;
         return listing;
       } catch (error) {
-        if (seq !== requestSeq || abort.signal.aborted) return undefined;
+        if (signal.aborted) return undefined;
         throw error;
       }
     }
@@ -979,8 +945,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   function resetSourceState() {
     folderDialog?.close();
     supersede();
-    clearTimers();
-    finishLoading();
     parentListing = null;
     selectedEntry = null;
     childListing = null;
@@ -1039,7 +1003,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
 
   return {
     initialFocus: picking ? cancelBtn : location,
-    abort() { supersede(); },
+    abort: supersede,
     handleCancel(): boolean {
       if (folderDialog?.open) return true;
       if (pathDraft !== null) {
@@ -1059,7 +1023,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       renderChrome();
     },
     dispose() {
-      clearTimers();
       location.onchange = null;
       sshTarget.onchange = null;
       releaseBrowser();

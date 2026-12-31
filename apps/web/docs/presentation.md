@@ -2293,7 +2293,9 @@ icon and shows its children in the right column; selecting a folder in the right
 column advances the columns by one level. Only the chosen name is current,
 even when a link and its target appear side by side. A submitted path lists its
 target and reuses a visible physical parent containing that folder. Home and
-filesystem roots need no parent scan. Loading the selected folder's
+filesystem roots need no parent scan. If a requested parent takes more than
+200 ms after a submitted navigation lands, cancel that read and show just the
+requested folder. Loading the selected folder's
 children preserves the parent's rows, scroll and keyboard focus. Slow
 listings surface a floating Loading indicator only after 300 ms without
 shifting column height. The footer

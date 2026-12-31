@@ -10935,8 +10935,25 @@ async function checkDirectorySources(context,origin,locale) {
     assert.equal(actions.length, 2);
     assert.equal(actions[0], actions[1], "Cancel and Open stay together");
     if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"source-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.sources.at(-1).ctx.props.onPicked("/pending"));
+    await page.waitForFunction(()=>Boolean(window.__E2E__.finishBrowse));
+    assert.deepEqual(await page.evaluate(async()=>{
+      const env=window.__E2E__;
+      const source=env.sources.at(-1).ctx.props;
+      const listing=await source.listDirectory(null);
+      env.finishBrowse();
+      env.finishBrowse=undefined;
+      return [env.browseSignal.aborted,source.path,listing.path];
+    }),[true,"/srv/demo","/srv"]);
+    assert(await picker.locator(".rsi-dir-footer-action").last().isEnabled(), "the cancelled scan cannot leave Open disabled");
+
+    await page.evaluate(()=>window.__E2E__.sources.at(-1).ctx.props.onPicked("/pending/child"));
+    await page.waitForFunction(()=>window.__E2E__.sources.at(-1).ctx.props.path==="/pending/child");
+    assert.equal(await page.evaluate(()=>window.__E2E__.browseSignal.aborted), true);
     await page.evaluate(()=>{
       const env=window.__E2E__;
+      env.finishBrowse();
+      env.finishBrowse=undefined;
       env.waiting=env.sources.at(-1).ctx.props.listDirectory("/pending");
     });
     await page.waitForFunction(()=>Boolean(window.__E2E__.finishBrowse));
