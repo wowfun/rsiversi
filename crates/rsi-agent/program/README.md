@@ -81,7 +81,9 @@ and a panic during a call leaves its outcome unknown.
 
 RPC uses length-prefixed big-endian JSON on the duplex process with a 1 MiB
 frame limit. The receiver checks the length before allocating the body.
-A single writer handles partial writes. The result is limited to 256 KiB
+One writer reuses its frame buffer from startup through the last reply.
+A partial write must finish before the writer reuses the bytes. The buffer
+belongs only to this running program. The result is limited to 256 KiB
 of encoded JSON, the stderr tail to 64 KiB and error text to 4 KiB of UTF-8.
 The child receives only the admitted script and callable SDK for this Step.
 

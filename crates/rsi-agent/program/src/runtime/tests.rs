@@ -602,12 +602,17 @@ async fn abort_retains_the_pending_spawn_and_rpc_until_actual_settlement() {
 #[tokio::test]
 async fn small_frame_is_one_write_and_short_writes_fill_across_the_prefix() {
     let port = Port::default();
-    write_frame(&port, &0, &CancellationToken::new())
+    let mut buffer = Vec::with_capacity(128);
+    let allocation = buffer.as_ptr();
+    encode_frame(&mut buffer, &0).unwrap();
+    write_encoded(&port, &mut buffer, &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(port.writes.load(Ordering::Relaxed), 1);
     assert_eq!(&*port.written.lock().unwrap(), b"\0\0\0\x010");
-    write_frame(&port, &"12界", &CancellationToken::new())
+    encode_frame(&mut buffer, &"12界").unwrap();
+    assert_eq!(buffer.as_ptr(), allocation);
+    write_encoded(&port, &mut buffer, &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(port.writes.load(Ordering::Relaxed), 3);
@@ -661,19 +666,18 @@ async fn oversized_prefix_is_rejected_before_body_read_and_oversized_write_emits
     }
     let port = Port::default();
     let maximum = Value::String("x".repeat(MAXIMUM_FRAME - 2));
-    write_frame(&port, &maximum, &CancellationToken::new())
+    let mut buffer = Vec::new();
+    encode_frame(&mut buffer, &maximum).unwrap();
+    write_encoded(&port, &mut buffer, &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(port.written.lock().unwrap().len(), MAXIMUM_FRAME + 4);
     port.written.lock().unwrap().clear();
+    encode_frame(&mut buffer, &Value::String("x".repeat(MAXIMUM_FRAME - 1))).unwrap();
     assert!(
-        write_frame(
-            &port,
-            &Value::String("x".repeat(MAXIMUM_FRAME - 1)),
-            &CancellationToken::new()
-        )
-        .await
-        .is_err()
+        write_encoded(&port, &mut buffer, &CancellationToken::new())
+            .await
+            .is_err()
     );
     assert!(port.written.lock().unwrap().is_empty());
 }

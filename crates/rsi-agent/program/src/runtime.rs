@@ -419,7 +419,8 @@ async fn run_exchange(
         definitions: &request.definitions,
         maximum_calls: MAXIMUM_PROGRAM_OUTSTANDING_CALLS,
     };
-    let mut bytes = encode_frame(&start)?;
+    let mut bytes = Vec::with_capacity(128);
+    encode_frame(&mut bytes, &start)?;
     if bytes.len() > MAXIMUM_FRAME + 4
         && let HostFrame::Start {
             bindings: Some(state @ Value::Object(_)),
@@ -429,10 +430,10 @@ async fn run_exchange(
         // Scope is optional. Never let a larger script or changed catalog
         // turn the previous call's intermediates into a launch failure.
         *state = Value::Null;
-        bytes = encode_frame(&start)?;
+        encode_frame(&mut bytes, &start)?;
     }
     drop(start);
-    write_encoded(input.as_ref(), bytes, cancel).await?;
+    write_encoded(input.as_ref(), &mut bytes, cancel).await?;
     let mut last_id = 0;
     let mut remaining = request.maximum_subcalls;
     let reading = read_frame(output.as_ref());
@@ -447,7 +448,9 @@ async fn run_exchange(
                     Err(ProgramError::OutcomeUnknown) => return Err(ProgramError::OutcomeUnknown),
                     Err(error) => HostFrame::Rejected { id, error: error.to_string() },
                 };
-                write_frame(input.as_ref(), &reply, cancel).await?;
+                encode_frame(&mut bytes, &reply)?;
+                drop(value);
+                write_encoded(input.as_ref(), &mut bytes, cancel).await?;
             }
             frame = &mut reading => {
                 match frame? {
@@ -548,25 +551,15 @@ async fn read_bytes(output: &dyn DuplexOutput, length: usize) -> Result<Vec<u8>,
     }
     Ok(bytes)
 }
-async fn write_frame(
-    input: &dyn DuplexInput,
-    value: &(impl serde::Serialize + Sync),
-    cancellation: &CancellationToken,
-) -> Result<(), ProgramError> {
-    write_encoded(input, encode_frame(value)?, cancellation).await
-}
-
-fn encode_frame(value: &impl serde::Serialize) -> Result<Vec<u8>, ProgramError> {
-    let mut bytes = Vec::with_capacity(128);
+fn encode_frame(bytes: &mut Vec<u8>, value: &impl serde::Serialize) -> Result<(), ProgramError> {
+    bytes.clear();
     bytes.extend_from_slice(&[0; 4]);
-    serde_json::to_writer(&mut bytes, value)
-        .map_err(|error| ProgramError::Failed(error.to_string()))?;
-    Ok(bytes)
+    serde_json::to_writer(bytes, value).map_err(|error| ProgramError::Failed(error.to_string()))
 }
 
 async fn write_encoded(
     input: &dyn DuplexInput,
-    mut bytes: Vec<u8>,
+    bytes: &mut [u8],
     cancellation: &CancellationToken,
 ) -> Result<(), ProgramError> {
     let length = bytes.len() - 4;
