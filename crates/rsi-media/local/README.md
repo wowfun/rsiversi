@@ -49,16 +49,17 @@ Cancellation while waiting unlinks the temporary file. Once dispatched, a
 worker finishes its own operation and cleans up even if the caller has gone.
 Only the final worker can publish. An exclusive startup sweep removes orphans
 left by an interrupted process. An empty sweep does not flush the staging directory. The first publication opens or creates the shared
-quota marker. Opening a writer and staging or cancelling an upload do not touch
+quota marker. Failed initialization can be retried. Opening a writer and staging or cancelling an upload do not touch
 it. The writer acquires both lock files and publishes new digests and aliases
 through the retained directories. Publication loads usage on demand and
 invalidates the other writers' cached usage before making a new digest visible.
-Filename aliases share the existing digest's charge. Reusing an exact name or
-creating an alias verifies the selected file. A buffered upload compares
-its own already hashed bytes directly. A stream whose earlier chunks have
-been staged uses its final digest.
-A buffered upload can reuse a published digest without staging. A miss
-stages before installation. Neither a miss nor successful staging reserves
+Filename aliases share the existing digest's charge. An exact retry opens
+and verifies the immutable file without locking the quota or writing the
+final buffer. Creating an alias checks the target and alias count under
+the publication lock and verifies its source before linking. A buffered
+upload compares its own already hashed bytes directly. A stream whose
+earlier chunks have been staged uses its final digest.
+A miss stages before installation. Neither a miss nor successful staging reserves
 quota, so a racing publisher can still win or fill the store.
 Link installation and quota updates share that lock. Directory flushes
 use the retained handles after releasing it. A link still counts toward

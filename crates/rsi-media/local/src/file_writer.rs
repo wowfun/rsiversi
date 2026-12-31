@@ -1,6 +1,7 @@
 //! Streaming verbatim file publisher into `{data}/attachments/files/<shard>/<sha256>/<name>`.
 
 use async_trait::async_trait;
+use once_cell::sync::OnceCell;
 use rsi_counters::Mutex;
 use rsi_files_native_fs as native;
 use rsi_media_protocol::{
@@ -82,7 +83,7 @@ struct AttachmentStore {
     files_dir: native::Directory,
     staging_dir: native::Directory,
     _staging_lease: File,
-    quota: Mutex<Option<Quota>>,
+    quota: OnceCell<Quota>,
     max_store_bytes: u64,
     max_objects: usize,
     live_sinks: Arc<tokio::sync::Semaphore>,
@@ -94,7 +95,7 @@ struct AttachmentStore {
 #[derive(Debug)]
 struct Quota {
     lock: File,
-    usage: StoreUsage,
+    usage: Mutex<StoreUsage>,
 }
 
 /// Ordinary Meta plugin providing [`FilePublishContract`].
@@ -167,7 +168,7 @@ impl LocalAttachmentWriter {
                 files_dir,
                 staging_dir,
                 _staging_lease: lock_file,
-                quota: Mutex::default(),
+                quota: OnceCell::new(),
                 max_store_bytes: config
                     .maximum_store_bytes
                     .unwrap_or(MAXIMUM_FILE_ATTACHMENT_STORE_BYTES),
@@ -401,11 +402,10 @@ impl Upload {
         let digest = std::mem::take(&mut self.digest).chain_update(&self.buffer);
         let id = MediaId::from_sha256(digest.finalize().into());
         let file_ref = FileRef::from_upload(id, options, written)?;
-        let (directory, shard) = if self.file.is_none()
-            && let Some((shard, Some(directory))) = self.store.directories(&file_ref)?
-            && self
-                .store
-                .with_quota(|_, _| reuse_digest(&directory, &file_ref, Some(&self.buffer)))?
+        let buffered = self.file.is_none().then_some(self.buffer.as_slice());
+        let (directory, shard) = if let Some((shard, Some(directory))) =
+            self.store.directories(&file_ref)?
+            && self.store.reuse(&directory, &file_ref, buffered)?
         {
             (directory, shard)
         } else {
@@ -556,29 +556,35 @@ impl AttachmentStore {
         Ok(Some((parent, digest)))
     }
 
-    fn with_quota<T>(&self, f: impl FnOnce(&File, &mut StoreUsage) -> Result<T>) -> Result<T> {
-        let mut guard = self
-            .quota
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Quota { lock, usage } = if let Some(quota) = &mut *guard {
-            quota
-        } else {
+    fn quota(&self) -> Result<&Quota> {
+        self.quota.get_or_try_init(|| {
             #[cfg(unix)]
             self.files_dir
                 .sync_parent_entries()
                 .map_err(super::native::io_error)?;
-            guard.insert(Quota {
+            Ok(Quota {
                 lock: self
                     .staging_dir
                     .open_lock_file(Path::new(PUBLISH_LOCK_NAME))
                     .map_err(super::native::io_error)?,
-                usage: StoreUsage::default(),
+                usage: Mutex::default(),
             })
-        };
-        rsi_counters::observe!(Locking, lock.lock()).map_err(super::native::io_error)?;
-        let _unlock = FileUnlockGuard(lock);
-        f(lock, usage)
+        })
+    }
+
+    fn reuse(
+        &self,
+        directory: &native::Directory,
+        reference: &FileRef,
+        buffered: Option<&[u8]>,
+    ) -> Result<bool> {
+        // Even the writer's first retry must have durable ancestors.
+        let quota = self.quota()?;
+        if verify_name(directory, reference, buffered)? {
+            return Ok(true);
+        }
+        // A peer can publish the same name before we acquire the lock.
+        quota.update(|_, _| reuse_digest(directory, reference, buffered))
     }
 
     fn install(
@@ -586,7 +592,7 @@ impl AttachmentStore {
         staging_name: &Path,
         file_ref: &FileRef,
     ) -> Result<(native::Directory, native::Directory)> {
-        self.with_quota(|lock, usage| {
+        self.quota()?.update(|lock, usage| {
             // Another writer can win a link or consume the quota while our bytes sync.
             let digest_hex = file_ref.id().as_str();
             let leaf_name = file_ref.name();
@@ -647,17 +653,44 @@ fn optional<T>(result: std::io::Result<T>) -> Result<Option<T>> {
     }
 }
 
+impl Quota {
+    fn update<T>(&self, f: impl FnOnce(&File, &mut StoreUsage) -> Result<T>) -> Result<T> {
+        let mut usage = self
+            .usage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rsi_counters::observe!(Locking, self.lock.lock()).map_err(super::native::io_error)?;
+        let _unlock = FileUnlockGuard(&self.lock);
+        f(&self.lock, &mut usage)
+    }
+}
+
+fn verify_name(
+    directory: &native::Directory,
+    reference: &FileRef,
+    buffered: Option<&[u8]>,
+) -> Result<bool> {
+    let Some(file) = optional(native::open_relative_file_no_follow(
+        directory,
+        Path::new(reference.name()),
+    ))?
+    else {
+        return Ok(false);
+    };
+    super::files::verify_file(file, reference, buffered, || false)?;
+    Ok(true)
+}
+
 fn reuse_digest(
     directory: &native::Directory,
     reference: &FileRef,
     buffered: Option<&[u8]>,
 ) -> Result<bool> {
-    let target = Path::new(reference.name());
-    if let Some(file) = optional(native::open_relative_file_no_follow(directory, target))? {
-        super::files::verify_file(file, reference, buffered, || false)?;
+    if verify_name(directory, reference, buffered)? {
         return Ok(true);
     }
 
+    let target = Path::new(reference.name());
     // Count only when adding a name. Only the chosen inode supplies bytes.
     rsi_counters::observe!(Counting);
     let mut source = None;
@@ -973,6 +1006,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_exact_streamed_retry_skips_the_final_staging_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let writer = LocalAttachmentWriter::open(temp.path().to_owned())
+            .await
+            .unwrap();
+        let data = vec![11; WRITE_COALESCE_BYTES + 1];
+        let options = FilePublishOptions::new("large.bin").unwrap();
+        let original = writer.publish_bytes(options.clone(), &data).await.unwrap();
+        assert_eq!(writer.store.flush_tasks.swap(0, Ordering::Relaxed), 2);
+        assert_eq!(
+            writer.publish_bytes(options, &data).await.unwrap(),
+            original
+        );
+        assert_eq!(writer.store.flush_tasks.load(Ordering::Relaxed), 1);
+        assert_eq!(staged_count(temp.path()), 0);
+    }
+
+    #[tokio::test]
     async fn exact_retries_still_work_at_the_alias_limit() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("attachments");
@@ -1034,7 +1085,9 @@ mod tests {
             .publish(FilePublishOptions::new("proof.txt").unwrap(), 4, |dir| {
                 let _quota = writer
                     .store
-                    .quota
+                    .quota()
+                    .unwrap()
+                    .usage
                     .try_lock()
                     .expect("publication lock released before receipt");
                 peer.try_lock().expect("shared quota file released");

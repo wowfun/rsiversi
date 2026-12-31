@@ -36,7 +36,10 @@ async fn buffered_publication_verifies_existing_bytes_without_hashing_them_twice
         let reused = snapshot(true);
         assert_eq!(file.id(), first.id());
         assert_eq!(reused[Hashing as usize], 1);
-        assert_eq!(reused[Locking as usize], 2);
+        assert_eq!(
+            reused[Locking as usize],
+            if name == "first.txt" { 0 } else { 2 }
+        );
         assert_eq!(reused[Counting as usize], u64::from(name != "first.txt"));
         assert!(reused[Verification as usize] > 0);
     }
@@ -59,6 +62,7 @@ async fn buffered_publication_verifies_existing_bytes_without_hashing_them_twice
     let staged = snapshot(true);
     assert_eq!(replay, reference);
     assert_eq!(staged[Hashing as usize], 2);
+    assert_eq!(staged[Locking as usize], 0);
     assert_eq!(staged[Counting as usize], 0);
 
     let mut started = writer

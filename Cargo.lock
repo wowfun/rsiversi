@@ -7262,6 +7262,7 @@ dependencies = [
  "bytes",
  "hex",
  "image",
+ "once_cell",
  "rsi-api-protocol",
  "rsi-counters",
  "rsi-files-native-fs",
