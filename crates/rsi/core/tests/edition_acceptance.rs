@@ -1,6 +1,9 @@
 //! Cross-edition (`core` vs `full`) composition manifest, absent-capability,
 //! `rsi.node.runtime`, and Linux `Local`-without-`ssh` acceptance tests.
 
+#[path = "support/home.rs"]
+mod home;
+
 #[cfg(all(target_os = "linux", not(feature = "full")))]
 use rsi::RunningRsi;
 use rsi::{
@@ -11,18 +14,6 @@ use rsi::{
 use rsi::{HostProfileDocument, HostProfileId, ProfileSource};
 use rsi_host::HostPaths;
 use std::collections::{BTreeMap, BTreeSet};
-
-fn temp_paths(root: &tempfile::TempDir) -> HostPaths {
-    let base = root.path();
-    HostPaths::new(
-        base.join("config"),
-        base.join("data"),
-        base.join("state"),
-        base.join("cache"),
-        base.join("tmp"),
-    )
-    .unwrap()
-}
 
 fn minimal_composition(paths: HostPaths) -> StandardComposition {
     StandardComposition::new(
@@ -82,8 +73,8 @@ fn edition_capabilities_match_the_manifest_and_protocols() {
 
 #[tokio::test]
 async fn edition_presets_match_the_public_roster_and_tools() {
-    let root = tempfile::tempdir().unwrap();
-    let composition = minimal_composition(temp_paths(&root));
+    let (_root, paths) = home::isolated();
+    let composition = minimal_composition(paths);
     let manager = rsi::AgentPresetManager::open_standard(&composition)
         .await
         .unwrap();
@@ -124,16 +115,8 @@ async fn edition_presets_match_the_public_roster_and_tools() {
 async fn node_runtime_is_inert_when_disabled_and_activates_explicitly_in_both_editions() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let root = tempfile::tempdir().unwrap();
-    let canonical_root = root.path().canonicalize().unwrap();
-    let paths = HostPaths::new(
-        canonical_root.join("config"),
-        canonical_root.join("data"),
-        canonical_root.join("state"),
-        canonical_root.join("cache"),
-        canonical_root.join("tmp"),
-    )
-    .unwrap();
+    let (root, paths) = home::isolated();
+    let canonical_root = root.path();
 
     // 1. Default standard profile keeps node-runtime disabled: zero probe/process launch.
     let marker = canonical_root.join("probe-ran");
@@ -215,8 +198,7 @@ async fn linux_local_execution_works_without_ssh_and_remote_ssh_never_falls_back
         ExecutionAdmissionKind, ExecutionLocation, ExecutionResolverContract, ExecutionTargetId,
     };
 
-    let root = tempfile::tempdir().unwrap();
-    let paths = temp_paths(&root);
+    let (root, paths) = home::isolated();
     let profile_path = root.path().join("no-ssh.profile.toml");
     #[cfg(feature = "full")]
     std::fs::write(
@@ -284,8 +266,7 @@ async fn linux_local_execution_works_without_ssh_and_remote_ssh_never_falls_back
 #[cfg(not(feature = "full"))]
 #[tokio::test]
 async fn core_absent_capabilities_fail_with_typed_recoverable_diagnostics() {
-    let root = tempfile::tempdir().unwrap();
-    let paths = temp_paths(&root);
+    let (root, paths) = home::isolated();
     let composition = minimal_composition(paths.clone());
 
     let cases = [
@@ -485,8 +466,7 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_and_ssh_and_
     use rsi_agent_session_protocol::{AgentPresetId, SessionId};
     use rsi_session_protocol::CreateSession;
 
-    let root = tempfile::tempdir().unwrap();
-    let paths = temp_paths(&root);
+    let (root, paths) = home::isolated();
     let workspace = root.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let [control_id, protected_id, ssh_id] = seed_full_sessions(&paths, &workspace).await;
@@ -591,8 +571,7 @@ fn input(id: &str, text: &str) -> rsi_session_protocol::SubmitInput {
 #[cfg(all(target_os = "linux", feature = "full"))]
 #[tokio::test]
 async fn full_with_deploy_check_disabled_previews_session_browser_independently() {
-    let root = tempfile::tempdir().unwrap();
-    let paths = temp_paths(&root);
+    let (root, paths) = home::isolated();
     let profile_path = root.path().join("browser-only.profile.toml");
     let source = "format = 1\n[[steps]]\nkind = \"patch\"\ntarget = \"deploy-check\"\nenabled = false\n[[steps]]\nkind = \"patch\"\ntarget = \"session-browser\"\nenabled = true\n";
     std::fs::write(&profile_path, source).unwrap();

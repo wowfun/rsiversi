@@ -10,6 +10,9 @@
 
 #![cfg(any(unix, windows))]
 
+#[path = "support/home.rs"]
+mod home;
+
 use rsi::{
     ApplicationCatalogMetadata, HostProfileId, ProfileCatalog, RunningRsi, StandardComposition,
 };
@@ -32,18 +35,6 @@ use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-
-fn canonical_temp_paths(temp: &tempfile::TempDir) -> HostPaths {
-    let root = temp.path().canonicalize().unwrap();
-    HostPaths::new(
-        root.join("config"),
-        root.join("data"),
-        root.join("state"),
-        root.join("cache"),
-        root.join("tmp"),
-    )
-    .unwrap()
-}
 
 fn copy_standard(paths: &HostPaths, name: &str) -> PathBuf {
     ProfileCatalog::new(paths.clone(), ApplicationCatalogMetadata::default())
@@ -269,8 +260,7 @@ fn assert_standard_node_modes(catalog: &EnhancementCatalog) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_1_builtin_readonly_standard_never_claims_ready_and_leaves_empty_packages_dir_untouched()
  {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
+    let (_temp, paths) = home::isolated();
     // Pre-create an empty private (`0o700`) `data/packages` directory; read-only catalog
     // inspection MUST NOT create `writer.lock`, `objects/`, or `leases/`.
     let packages_dir = paths.data().join("packages");
@@ -460,18 +450,16 @@ async fn assert_busy_catalog(running: &RunningRsi, packages_dir: &Path) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_2_and_4_owner_fence_lock_contention_matrix_and_honest_package_leases() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
-    let canonical_root = temp.path().canonicalize().unwrap();
+    let (temp, paths) = home::isolated();
 
     let profile_path = copy_standard(&paths, "writable-test");
 
     // Install local `web` v1, pin a live PackageLease on v1, then install local `web` v2.
     let packages_dir = paths.data().join("packages");
     let store = PackageStore::open(&packages_dir).unwrap();
-    let v1_digest = install_local_web_package(&store, &canonical_root, "1.0.0-local");
+    let v1_digest = install_local_web_package(&store, temp.path(), "1.0.0-local");
     let v1_lease = store.acquire_exact("web", &v1_digest).unwrap();
-    let v2_digest = install_local_web_package(&store, &canonical_root, "2.0.0-local");
+    let v2_digest = install_local_web_package(&store, temp.path(), "2.0.0-local");
     assert_ne!(v1_digest, v2_digest);
 
     let running = RunningRsi::boot(minimal_composition(paths), &profile_path)
@@ -554,8 +542,7 @@ async fn scenario_2_and_4_owner_fence_lock_contention_matrix_and_honest_package_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legal_65_byte_repository_authority_and_large_sequence_serialize_losslessly() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
+    let (_temp, paths) = home::isolated();
     let packages_dir = paths.data().join("packages");
     std::fs::create_dir_all(packages_dir.join("objects")).unwrap();
     std::fs::create_dir_all(packages_dir.join("leases")).unwrap();
@@ -635,8 +622,7 @@ async fn legal_65_byte_repository_authority_and_large_sequence_serialize_lossles
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_5_corrupt_selected_profile_never_advertises_profile_writable() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
+    let (_temp, paths) = home::isolated();
 
     let profile_path = copy_standard(&paths, "corrupt-after-boot");
 
@@ -765,10 +751,8 @@ async fn grant_and_preview_ready_profiles(running: &RunningRsi) -> Preview {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invariant_ready_implies_preview_succeeds_scenario_3_conflict_and_cancelled_reads() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
-    let canonical_root = temp.path().canonicalize().unwrap();
-    let fake_node = write_fake_node_binary(&canonical_root);
+    let (temp, paths) = home::isolated();
+    let fake_node = write_fake_node_binary(temp.path());
 
     let profile_path = copy_standard(&paths, "ready-invariant");
     let escaped_node = fake_node.to_string_lossy().replace('\\', "\\\\");
@@ -842,10 +826,8 @@ async fn invariant_ready_implies_preview_succeeds_scenario_3_conflict_and_cancel
 #[cfg(all(feature = "full", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_6_full_linux_browser_pool_exclusion_and_direct_program_diagnosis() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
-    let canonical_root = temp.path().canonicalize().unwrap();
-    let fake_node = write_fake_node_binary(&canonical_root);
+    let (temp, paths) = home::isolated();
+    let fake_node = write_fake_node_binary(temp.path());
     let escaped_node = fake_node.to_string_lossy().replace('\\', "\\\\");
 
     // 6a. Default Full copy of `standard`: `rsi-browser-runtime-pool` is Active,
@@ -914,10 +896,8 @@ async fn scenario_6_full_linux_browser_pool_exclusion_and_direct_program_diagnos
 #[cfg(all(feature = "full", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_6b_full_linux_partial_browser_custom_lsp_and_shared_program_modes() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
-    let canonical_root = temp.path().canonicalize().unwrap();
-    let fake_node = write_fake_node_binary(&canonical_root);
+    let (temp, paths) = home::isolated();
+    let fake_node = write_fake_node_binary(temp.path());
     let escaped_node = fake_node.to_string_lossy().replace('\\', "\\\\");
 
     let profile_path = copy_standard(&paths, "full-modes-check");

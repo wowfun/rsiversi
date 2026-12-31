@@ -1,7 +1,10 @@
 #![cfg(any(unix, windows))]
+#[path = "support/home.rs"]
+mod home;
+
 use async_trait::async_trait;
 use rsi::{HostLeafEdit, HostProfileId, ProfileCatalog, ProfileEditError};
-use rsi_host::{HostBuilder, HostPaths};
+use rsi_host::HostBuilder;
 use rsi_meta::{
     ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation, Runtime,
     RuntimeLimits, UpdateMode,
@@ -37,37 +40,8 @@ struct Fixture {
 }
 impl Fixture {
     fn new(source: &str) -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        let root = temp.path().canonicalize().unwrap();
-        #[cfg(windows)]
-        let root = {
-            use std::ffi::OsString;
-            use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-            let canonical = temp.path().canonicalize().unwrap();
-            let units: Vec<u16> = canonical.as_os_str().encode_wide().collect();
-            if units.starts_with(&[
-                u16::from(b'\\'),
-                u16::from(b'\\'),
-                u16::from(b'?'),
-                u16::from(b'\\'),
-            ]) {
-                std::path::PathBuf::from(OsString::from_wide(&units[4..]))
-            } else {
-                canonical
-            }
-        };
-        let catalog = ProfileCatalog::new(
-            HostPaths::new(
-                root.join("config"),
-                root.join("data"),
-                root.join("state"),
-                root.join("cache"),
-                root.join("tmp"),
-            )
-            .unwrap(),
-            rsi::ApplicationCatalogMetadata::default(),
-        );
+        let (temp, paths) = home::isolated();
+        let catalog = ProfileCatalog::new(paths, rsi::ApplicationCatalogMetadata::default());
         let id = HostProfileId::new("leaf-fixture").unwrap();
         let path = catalog
             .copy_host(&HostProfileId::new("standard").unwrap(), &id)
