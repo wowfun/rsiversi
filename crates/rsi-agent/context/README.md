@@ -45,7 +45,11 @@ Accepted direct text and claimed input remain outside model messages until
 `StepInputsPrepared`. The fold retains their original Facts by Turn and source
 Session, resolves the final decision from that exact set, and drops consumed
 claims even when the decision enters nothing or rejects. A pending capture borrows
-that retained set; it does not reread history per message. Checkpoints retain
+that retained set. Resolve the Turn once for the decision. Original and
+rewritten messages use the same projection. Join nonempty developer text in
+block order with one newline. User blocks keep their boundaries. Skip empty
+rewritten text without renumbering recorded reference coordinates. Apply the shared
+count and byte limits before updating the Turn or its derived metadata. Checkpoints retain
 unprepared claims separately from entered model history. A turn with no pending
 claims or tool batches omits the corresponding fields. An older private
 checkpoint is rebuilt from canonical Facts. Builder

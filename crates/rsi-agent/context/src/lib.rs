@@ -28,8 +28,7 @@ pub use builder::{
 pub use default_provider::{DefaultContextBuilder, DefaultContextBuilderFactory};
 
 use rsi_agent_session_protocol::{
-    AgentMessageContent, EffectId, InputMessageSource, SessionFact, SessionFactBody, SessionHeader,
-    StepPrompt, TurnId,
+    EffectId, SessionFact, SessionFactBody, SessionHeader, StepPrompt, TurnId,
 };
 #[cfg(test)]
 use rsi_ai_protocol::LanguageRequest;
@@ -1050,6 +1049,7 @@ impl ContextFold {
 
     fn admit_message(&mut self, message: &mut Message) -> Result<usize> {
         let bytes = measure_retained(message)?;
+        rsi_counters::observe!(Budgets);
         if self.retained_messages >= MAXIMUM_CONTEXT_MESSAGES
             || bytes > MAXIMUM_CONTEXT_BYTES.saturating_sub(self.retained_message_bytes)
         {
@@ -1147,10 +1147,9 @@ impl ContextFold {
             | SessionFactBody::ToolContextsClaimed { turn_id, .. } => {
                 self.claim_input(turn_id, fact)?;
             }
-            SessionFactBody::StepInputsPrepared {
-                turn_id, decision, ..
-            } => {
-                self.enter_prepared_inputs(turn_id, decision, seq)?;
+            SessionFactBody::StepInputsPrepared { decision, .. } => {
+                let key = owner.as_ref().expect("Step inputs have a Turn");
+                self.enter_prepared_inputs(key, decision, seq)?;
             }
             SessionFactBody::ImageRequested {
                 turn_id, request, ..
@@ -1390,14 +1389,14 @@ impl ContextFold {
                 }
                 let turn_id = turn_id.expect("conversation model effects are turn-owned");
                 let message = assistant_message(output.content, output.replay.as_ref())?;
-                let turn = self.turn_mut(turn_id)?;
+                let position = self.turn_position(&self.turn_key(turn_id))?;
+                let turn = &self.turns[position];
                 let index = turn.messages.len();
                 let batch = outcomes::prepare_batch(&turn.batches, index, effect_id, &message)?;
-                self.push_turn_message_with(turn_id, message, |turn| {
-                    if let Some(batch) = batch {
-                        turn.batches.insert_prepared(index, batch);
-                    }
-                })?;
+                let turn = self.append_message(position, message)?;
+                if let Some(batch) = batch {
+                    turn.batches.insert_prepared(index, batch);
+                }
                 Ok(())
             }
             Err(LanguageAssemblyError::Incomplete { partial }) => {
@@ -1442,7 +1441,7 @@ impl ContextFold {
     }
 
     fn require_live_turn(&self, turn_id: &TurnId) -> Result<()> {
-        let index = self.turn_position(turn_id)?;
+        let index = self.turn_position(&self.turn_key(turn_id))?;
         if self.turns[index].terminal {
             return Err(ContextError::Invalid(
                 "Fact references a terminal turn".into(),
@@ -1491,34 +1490,28 @@ impl ContextFold {
     }
 
     fn push_turn_message(&mut self, turn_id: &TurnId, message: Message) -> Result<()> {
-        self.push_turn_message_with(turn_id, message, |_| {})
+        let position = self.turn_position(&self.turn_key(turn_id))?;
+        self.append_message(position, message)?;
+        Ok(())
     }
 
-    // Validate provenance before entering this helper. Capacity admission may
-    // admit the message while keeping the live target and its indices stable.
-    fn push_turn_message_with(
-        &mut self,
-        turn_id: &TurnId,
-        mut message: Message,
-        commit: impl FnOnce(&mut ProjectedTurn),
-    ) -> Result<()> {
-        let index = self.turn_position(turn_id)?;
+    // Message admission never moves a Turn. Commit metadata only after it succeeds.
+    fn append_message(&mut self, index: usize, mut message: Message) -> Result<&mut ProjectedTurn> {
         let bytes = self.admit_message(&mut message)?;
         let turn = &mut self.turns[index];
         turn.message_bytes += bytes;
         turn.messages.push(message);
-        commit(turn);
-        Ok(())
+        Ok(turn)
     }
 
     fn turn_mut(&mut self, turn_id: &TurnId) -> Result<&mut ProjectedTurn> {
-        let index = self.turn_position(turn_id)?;
+        let index = self.turn_position(&self.turn_key(turn_id))?;
         Ok(&mut self.turns[index])
     }
 
-    fn turn_position(&self, turn_id: &TurnId) -> Result<usize> {
+    fn turn_position(&self, key: &TurnKey) -> Result<usize> {
         self.turn_index
-            .get(&self.turn_key(turn_id))
+            .get(key)
             .copied()
             .ok_or_else(|| ContextError::Invalid("Fact references an unknown turn".into()))
     }
@@ -1638,54 +1631,6 @@ fn tool_message(call_id: &str, result: &ToolResult) -> Result<Message> {
         .map_err(|error| ContextError::Invalid(error.to_string()))
 }
 
-fn input_message(
-    source: &InputMessageSource,
-    content: &[AgentMessageContent],
-    seq: u64,
-    local_execution: bool,
-) -> Result<Message> {
-    let content = input_content(content, seq, 0, local_execution);
-    match source.input_role() {
-        rsi_agent_session_protocol::PreparedInputRole::Developer => {
-            let text = content
-                .iter()
-                .filter_map(|content| match content {
-                    MessageContent::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Message::developer_text(text).map_err(|error| ContextError::Invalid(error.to_string()))
-        }
-        rsi_agent_session_protocol::PreparedInputRole::User => {
-            Message::user(content).map_err(|error| ContextError::Invalid(error.to_string()))
-        }
-    }
-}
-
-fn input_content(
-    content: &[AgentMessageContent],
-    seq: u64,
-    offset: usize,
-    local_execution: bool,
-) -> Vec<MessageContent> {
-    content
-        .iter()
-        .enumerate()
-        .map(|(index, content)| match content {
-            AgentMessageContent::Text { text } => MessageContent::Text { text: text.clone() },
-            AgentMessageContent::File { file } => MessageContent::File {
-                file: file.clone(),
-                local_execution,
-            },
-            AgentMessageContent::Image { media, .. } => MessageContent::Image(media.descriptor()),
-            AgentMessageContent::Reference { reference } => MessageContent::Text {
-                text: reference.prompt_text(seq, offset + index),
-            },
-        })
-        .collect()
-}
-
 fn measure_retained(message: &mut Message) -> Result<usize> {
     message
         .measure_retained()
@@ -1715,6 +1660,7 @@ pub type Result<T> = std::result::Result<T, ContextError>;
 #[cfg(test)]
 mod checkpoint_encoding_tests {
     use super::*;
+    use rsi_agent_session_protocol::{AgentMessageContent, InputMessageSource};
 
     #[test]
     fn imported_history_only_restores_completed_text_to_the_model() {

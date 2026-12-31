@@ -346,3 +346,98 @@ fn reordered_and_repeated_output_uses_one_claim_consumption() {
             .is_empty()
     );
 }
+
+#[test]
+fn empty_rewrite_blocks_keep_recorded_reference_positions_and_role_boundaries() {
+    use rsi_agent_session_protocol::{
+        FrozenReference, ReferenceBinding, ReferenceCapture, ReferenceMetadata,
+        ReferenceSnapshotRef, ReferenceSource, ReferenceSuffix,
+    };
+    use rsi_ai_protocol::Message;
+    let binding = ReferenceBinding {
+        session_id: header("").session_id().clone(),
+        header_sha256: header("").fingerprint().into(),
+    };
+    let reference = FrozenReference {
+        snapshot: ReferenceSnapshotRef {
+            capture_id: "quote".into(),
+            sha256: "a".repeat(64),
+            byte_len: 256,
+        },
+        metadata: ReferenceMetadata {
+            source: ReferenceSource::Native {
+                binding: binding.clone(),
+            },
+            target: binding,
+            capture: ReferenceCapture::Suffix {
+                interval: ReferenceSuffix {
+                    through_seq: 1,
+                    scanned_after_seq: 0,
+                    retained_after_seq: 0,
+                    retained_through_seq: 1,
+                    scanned_bytes: 128,
+                    omissions: vec![],
+                },
+            },
+            text_bytes: 3,
+        },
+        preview: "abc".into(),
+    };
+    let rendered = reference.prompt_text(4, 6);
+    let text = |text: &str| AgentMessageContent::Text { text: text.into() };
+    let added = |id: &str, role, parts| PreparedInput::Added {
+        message: PreparedInputMessage::new(
+            role,
+            MessageAttribution {
+                id: id.into(),
+                source: json!({"kind":"fixture"}),
+            },
+            parts,
+        )
+        .unwrap(),
+    };
+    let input = StepInputDecision::enter(vec![
+        PreparedInput::Replacement {
+            claim: InputClaimRef::new(1, 0).unwrap(),
+            message: rewritten(Some("")),
+        },
+        added(
+            "instructions",
+            PreparedInputRole::Developer,
+            vec![text("first"), text(""), text("second")],
+        ),
+        PreparedInput::Claimed {
+            claim: InputClaimRef::new(3, 0).unwrap(),
+        },
+        added(
+            "follow-up",
+            PreparedInputRole::User,
+            vec![
+                text("before"),
+                text(""),
+                AgentMessageContent::Reference {
+                    reference: Box::new(reference),
+                },
+            ],
+        ),
+    ])
+    .unwrap();
+    let mut fold = cursor();
+    fold.apply(&initial()).unwrap();
+    fold.apply(&[decision(input)]).unwrap();
+    let output = fold.project(ContextLimits::default()).unwrap();
+    assert_eq!(
+        output.messages(),
+        &[
+            Message::developer_text("first\nsecond").unwrap(),
+            Message::user_text("queued original").unwrap(),
+            Message::user(vec![
+                MessageContent::Text {
+                    text: "before".into()
+                },
+                MessageContent::Text { text: rendered },
+            ])
+            .unwrap(),
+        ]
+    );
+}

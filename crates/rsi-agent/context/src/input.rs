@@ -1,9 +1,10 @@
 //! Claimed input is retained separately from the model's entered messages.
 
-use crate::{ContextError, ContextFold, Result, input_content, input_message};
+use crate::{ContextError, ContextFold, Result, TurnKey};
 use rsi_agent_session_protocol::{
-    ContributionId, InputClaimRef, InputMessageSource, PreparedInput, PreparedInputMessage,
-    PreparedInputRole, SessionFact, SessionFactBody, StepInputDecision, TurnId,
+    AgentMessageContent, ContributionId, InputClaimRef, InputMessageSource, PreparedInput,
+    PreparedInputMessage, PreparedInputRole, SessionFact, SessionFactBody, StepInputDecision,
+    TurnId,
 };
 use rsi_ai_protocol::{Message, MessageContent};
 
@@ -57,7 +58,7 @@ impl ContextFold {
 
     pub(super) fn enter_prepared_inputs(
         &mut self,
-        turn: &TurnId,
+        key: &TurnKey,
         decision: &StepInputDecision,
         seq: u64,
     ) -> Result<()> {
@@ -65,7 +66,8 @@ impl ContextFold {
             self.header.coordinates().location(),
             rsi_agent_session_protocol::ExecutionLocation::Local
         );
-        let pending = self.turn_mut(turn)?;
+        let position = self.turn_position(key)?;
+        let pending = &mut self.turns[position];
         pending.claimed_bytes = 0;
         let claimed = std::mem::take(&mut pending.claimed);
         let mut offset = 0;
@@ -73,55 +75,41 @@ impl ContextFold {
             let (message, origin) = match input {
                 PreparedInput::Claimed { claim } => {
                     let fact = claimed_fact(&claimed, *claim, seq)?;
-                    (original(fact, *claim, local_execution)?, Some(fact))
+                    (Some(original(fact, *claim, local_execution)?), Some(fact))
                 }
                 PreparedInput::Replacement { claim, message } => {
                     let fact = claimed_fact(&claimed, *claim, seq)?;
-                    let result = prepared(message, seq, offset, local_execution)?;
-                    offset += message.content().len();
-                    (result, Some(fact))
+                    (
+                        prepared(message, seq, &mut offset, local_execution)?,
+                        Some(fact),
+                    )
                 }
                 PreparedInput::Added { message } => {
-                    let result = prepared(message, seq, offset, local_execution)?;
-                    offset += message.content().len();
-                    (result, None)
+                    (prepared(message, seq, &mut offset, local_execution)?, None)
                 }
             };
-            if let Some(message) = message {
-                self.push_turn_message(turn, message)?;
-                if let Some(fact) = origin {
-                    if matches!(
-                        fact.body(),
-                        SessionFactBody::InputMessageClaimed {
-                            source: InputMessageSource::RuntimeContext,
-                            ..
-                        }
-                    ) {
-                        let turn = self.turn_mut(turn)?;
-                        turn.runtime_context = Some(turn.messages.len() - 1);
-                    }
-                    if let SessionFactBody::InputMessageClaimed {
-                        source:
-                            InputMessageSource::PluginContext {
-                                contribution_id,
-                                tool: None,
-                            },
-                        ..
-                    } = fact.body()
-                    {
-                        self.turn_mut(turn)?.context_input_times.insert(
+            let Some(message) = message else { continue };
+            let turn = self.append_message(position, message)?;
+            let Some(fact) = origin else { continue };
+            let index = turn.messages.len() - 1;
+            if let SessionFactBody::InputMessageClaimed { source, .. } = fact.body() {
+                match source {
+                    InputMessageSource::RuntimeContext => turn.runtime_context = Some(index),
+                    InputMessageSource::PluginContext {
+                        contribution_id,
+                        tool: None,
+                    } => {
+                        turn.context_input_times.insert(
                             contribution_id.clone(),
                             std::num::NonZeroU64::new(fact.timestamp_ms())
                                 .expect("validated Fact timestamp"),
                         );
                     }
-                    let key = self.turn_key(turn);
-                    let index = self.turn_mut(turn)?.messages.len() - 1;
-                    let changed = self.semantic_mut().record_input(&key, fact.body(), index);
-                    for affected in changed {
-                        self.reaccount_turn(&affected)?;
-                    }
+                    _ => {}
                 }
+            }
+            for affected in self.semantic_mut().record_input(key, fact.body(), index) {
+                self.reaccount_turn(&affected)?;
             }
         }
         Ok(())
@@ -140,18 +128,14 @@ fn claimed_fact(facts: &[SessionFact], claim: InputClaimRef, seq: u64) -> Result
     Ok(fact)
 }
 
-fn original(
-    fact: &SessionFact,
-    claim: InputClaimRef,
-    local_execution: bool,
-) -> Result<Option<Message>> {
+fn original(fact: &SessionFact, claim: InputClaimRef, local_execution: bool) -> Result<Message> {
     let message = match fact.body() {
         SessionFactBody::TurnAccepted { text, .. } => {
             Message::user_text(text).map_err(|error| ContextError::Invalid(error.to_string()))?
         }
         SessionFactBody::InputMessageClaimed {
             source, content, ..
-        } => input_message(source, content, fact.seq(), local_execution)?,
+        } => input_message(source.input_role(), content, fact.seq(), 0, local_execution)?,
         SessionFactBody::ToolContextsClaimed { messages, .. } => {
             let input = &messages[claim.ordinal() as usize];
             Message::user(
@@ -170,35 +154,79 @@ fn original(
             ));
         }
     };
-    Ok(Some(message))
+    Ok(message)
 }
 
 fn prepared(
     message: &PreparedInputMessage,
     seq: u64,
-    offset: usize,
+    offset: &mut usize,
     local_execution: bool,
 ) -> Result<Option<Message>> {
-    // Journal identity remains even when a rewrite empties a message. Native
-    // Language requests omit content-less messages instead of rejecting a hook.
-    let mut content = input_content(message.content(), seq, offset, local_execution);
-    content.retain(|part| !matches!(part, MessageContent::Text { text } if text.is_empty()));
-    if content.is_empty() {
+    // Empty rewrites still occupy their original journal coordinates.
+    let content = message.content();
+    let start = *offset;
+    *offset += content.len();
+    if content
+        .iter()
+        .all(|part| matches!(part, AgentMessageContent::Text { text } if text.is_empty()))
+    {
         return Ok(None);
     }
-    match message.role() {
-        PreparedInputRole::User => Message::user(content),
-        PreparedInputRole::Developer => Message::developer_text(
-            content
-                .iter()
-                .filter_map(|part| match part {
-                    MessageContent::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ),
+    input_message(message.role(), content, seq, start, local_execution).map(Some)
+}
+
+fn input_message(
+    role: PreparedInputRole,
+    content: &[AgentMessageContent],
+    seq: u64,
+    offset: usize,
+    local_execution: bool,
+) -> Result<Message> {
+    match (role, content) {
+        (PreparedInputRole::User, [AgentMessageContent::Text { text }]) => Message::user_text(text),
+        (PreparedInputRole::Developer, [AgentMessageContent::Text { text }]) => {
+            Message::developer_text(text)
+        }
+        (PreparedInputRole::Developer, _) => {
+            let parts = content.iter().filter_map(|part| match part {
+                AgentMessageContent::Text { text } if !text.is_empty() => Some(text.as_str()),
+                _ => None,
+            });
+            rsi_counters::observe!(Counting);
+            let mut joined = String::with_capacity(
+                parts.clone().map(str::len).sum::<usize>() + content.len() - 1,
+            );
+            for part in parts {
+                if !joined.is_empty() {
+                    joined.push('\n');
+                }
+                joined.push_str(part);
+            }
+            Message::developer_text(joined)
+        }
+        (PreparedInputRole::User, _) => {
+            let mut blocks = Vec::with_capacity(content.len());
+            for (index, part) in content.iter().enumerate() {
+                blocks.push(match part {
+                    AgentMessageContent::Text { text } if text.is_empty() => continue,
+                    AgentMessageContent::Text { text } => {
+                        MessageContent::Text { text: text.clone() }
+                    }
+                    AgentMessageContent::File { file } => MessageContent::File {
+                        file: file.clone(),
+                        local_execution,
+                    },
+                    AgentMessageContent::Image { media, .. } => {
+                        MessageContent::Image(media.descriptor())
+                    }
+                    AgentMessageContent::Reference { reference } => MessageContent::Text {
+                        text: reference.prompt_text(seq, offset + index),
+                    },
+                });
+            }
+            Message::user(blocks)
+        }
     }
-    .map(Some)
     .map_err(|error| ContextError::Invalid(error.to_string()))
 }

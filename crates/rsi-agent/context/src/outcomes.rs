@@ -364,7 +364,8 @@ impl ContextFold {
         message: Message,
         spills: &[rsi_spill::SpillRef],
     ) -> Result<()> {
-        let turn = self.turn_mut(turn_id)?;
+        let position = self.turn_position(&self.turn_key(turn_id))?;
+        let turn = &self.turns[position];
         let (index, call) = turn
             .batches
             .iter()
@@ -393,18 +394,17 @@ impl ContextFold {
         if turn.messages.len() != index + 1 + settled {
             return Err(invalid());
         }
-        self.push_turn_message_with(turn_id, message, |turn| {
-            // The validated live Turn cannot be evicted by message admission.
-            let call = turn
-                .batches
-                .get_mut(index)
-                .expect("validated batch")
-                .calls
-                .get_mut(call_id)
-                .expect("validated call");
-            call.settled = true;
-            call.spills = spills.to_vec();
-        })
+        let turn = self.append_message(position, message)?;
+        let call = turn
+            .batches
+            .get_mut(index)
+            .expect("validated batch")
+            .calls
+            .get_mut(call_id)
+            .expect("validated call");
+        call.settled = true;
+        call.spills = spills.to_vec();
+        Ok(())
     }
 
     #[allow(
