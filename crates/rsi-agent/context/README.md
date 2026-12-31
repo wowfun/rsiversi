@@ -438,9 +438,10 @@ counters intact. These counts stay in memory and can exclude a small exact
 prefix from optional maintenance.
 The Store still decides eligibility relative to its current durable cache.
 The default provider encodes an exact Fact prefix as a versioned JSON projection.
-It measures the borrowed projection to reserve its encoded size, then serializes
-directly into that allocation. A claim-filtered sequence hole is invalid for a
-checkpoint. An otherwise eligible prefix with an unsettled model intent
+It measures the envelope with empty turn message arrays and adds the retained
+message lengths and array separators. It reserves the exact size before writing
+the projection, encoding the retained messages once into that allocation.
+A claim-filtered sequence hole is invalid for a checkpoint. An otherwise eligible prefix with an unsettled model intent
 reports `CheckpointPendingModel` so optional writers can defer it until
 settlement. The projection retains entered nonterminal
 turns and their lifecycle state. The default provider checks its private schema,

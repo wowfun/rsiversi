@@ -641,7 +641,7 @@ impl ContextFold {
         if !self.pending_models.is_empty() {
             return Err(ContextError::CheckpointPendingModel);
         }
-        let payload = ContextCheckpointPayloadRef {
+        let mut payload = ContextCheckpointPayloadRef {
             step_prompt: &self.step_prompt,
             version: CONTEXT_CHECKPOINT_VERSION,
             semantic: self.semantic(),
@@ -654,24 +654,32 @@ impl ContextFold {
                     id: &turn.id,
                     context_input_times: &turn.context_input_times,
                     claimed: &turn.claimed,
-                    messages: &turn.messages,
+                    messages: &[],
                     terminal: turn.terminal,
                     batches: &turn.batches,
                 })
                 .collect(),
         };
-        let size = budget::weight(&payload)?;
+        // The empty arrays already include the brackets. Admission measured
+        // their contents, leaving one comma per additional message.
+        let mut size = budget::weight(&payload)? + self.retained_message_bytes;
+        for (encoded, turn) in payload.turns.iter_mut().zip(&self.turns) {
+            encoded.messages = &turn.messages;
+            size += turn.messages.len().saturating_sub(1);
+        }
+        if size > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
+            return Err(ContextError::Invalid(
+                "checkpoint exceeds its absolute byte bound".into(),
+            ));
+        }
         let credit = self.budget.reserve(size)?;
         let reservation = rsi_api_protocol::ByteReservation::from_retention(size, credit)
             .map_err(|e| ContextError::Invalid(e.to_string()))?;
-        let mut writer = CheckpointWriter {
-            bytes: Vec::with_capacity(size),
-            limit: MAXIMUM_CONTEXT_CHECKPOINT_BYTES,
-        };
-        serde_json::to_writer(&mut writer, &payload)
+        let mut bytes = Vec::with_capacity(size);
+        rsi_agent_session_protocol::write_bounded_compact_json(&mut bytes, &payload, size)
             .map_err(|error| ContextError::Invalid(error.to_string()))?;
         reservation
-            .retain_vec(writer.bytes)
+            .retain_vec(bytes)
             .map_err(|e| ContextError::Invalid(e.to_string()))
     }
 
@@ -1735,29 +1743,9 @@ pub enum ContextError {
 /// Context result.
 pub type Result<T> = std::result::Result<T, ContextError>;
 
-struct CheckpointWriter {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-impl std::io::Write for CheckpointWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
-            return Err(std::io::Error::other(
-                "encoded checkpoint exceeds its absolute byte bound",
-            ));
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod checkpoint_encoding_tests {
     use super::*;
-    use std::io::Write as _;
 
     #[test]
     fn imported_history_only_restores_completed_text_to_the_model() {
@@ -2160,20 +2148,35 @@ mod checkpoint_encoding_tests {
     }
 
     #[test]
-    fn capped_writer_rejects_before_extending_the_envelope() {
-        let mut writer = CheckpointWriter {
-            bytes: b"head".to_vec(),
-            limit: 8,
-        };
-        writer.write_all(b"body").unwrap();
-        assert!(writer.write_all(b"x").is_err());
-        assert_eq!(writer.bytes, b"headbody");
-        let mut writer = CheckpointWriter {
-            bytes: b"head".to_vec(),
-            limit: 8,
-        };
-        assert!(writer.write_all(&vec![b'x'; 1024]).is_err());
-        assert_eq!(writer.bytes, b"head");
+    fn checkpoint_reserves_exactly_the_encoded_size_across_turns() {
+        let budget = ContextBudget::default();
+        let mut fold = ContextFold::new(accounting_header(), budget.clone()).unwrap();
+        accounting_fact(
+            &mut fold,
+            SessionFactBody::ImportedExchange {
+                title: None,
+                asked_at_ms: 1,
+                question: "界\\\t\n\"".repeat(4096),
+                reply: rsi_agent_session_protocol::ImportedReply::Answer {
+                    text: "second".into(),
+                    reasoning: None,
+                },
+            },
+        );
+        accounting_fact(
+            &mut fold,
+            accounting_acceptance(&TurnId::new("new").unwrap(), "pending"),
+        );
+        assert_eq!(fold.turns[0].messages.len(), 2);
+        assert!(fold.turns[1].messages.is_empty());
+        let baseline = budget.used();
+        let bytes = fold.checkpoint_bytes().unwrap();
+        let size = bytes.len();
+        assert_eq!(bytes.allocation_weight(), size);
+        assert_eq!(budget.used(), baseline + size);
+        drop(bytes);
+
+        assert_eq!(budget.used(), baseline);
     }
 
     fn accounting_fact(fold: &mut ContextFold, body: SessionFactBody) {
