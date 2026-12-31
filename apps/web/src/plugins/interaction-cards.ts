@@ -371,7 +371,7 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
   function save() {
     if (!dirty) return;
     dirty = false;
-    // Removing a focused field can fire change after the Host withdrew its request.
+    // A withdrawn card can still have an unsaved edit when it is released.
     const current = controller.store.getSnapshot();
     if (current.historyLoaded && current.activeSessionId === session &&
         !current.questions.some(q => !q.review && q.turn_id === question.turn_id && q.id === question.id)) return;
@@ -419,7 +419,6 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
   };
   back.onclick = () => show(page - 1);
   forward.onclick = () => show(page + 1);
-  form.onchange = save;
   doc.defaultView?.addEventListener("pagehide",save);
   form.onsubmit = event => {
     event.preventDefault();

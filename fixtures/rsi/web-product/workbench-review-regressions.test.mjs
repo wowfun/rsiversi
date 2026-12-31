@@ -24934,7 +24934,18 @@ async function checkPendingQuestion(page, locale) {
   await notes.fill("abc\n".repeat(12));
   assert(await notes.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight >= 144));
   await notes.fill('  Quiet ·\n柔和  ');
+  const writes = await page.evaluateHandle(() => {
+    const set = Storage.prototype.setItem;
+    const pages = [];
+    Storage.prototype.setItem = function(key,value) {
+      if (key.startsWith("rsi.questions.v1/")) pages.push(JSON.parse(value).drafts[0].page);
+      return set.call(this,key,value);
+    };
+    return () => { Storage.prototype.setItem = set; return pages; };
+  });
   await previous.click();
+  assert.deepEqual(await writes.evaluate(stop => stop()),[1],"Back saves only the destination page");
+  await writes.dispose();
   assert.equal(await checked.count(),2);
   assert.equal(await details.inputValue()," 色 \n柔和");
   await previous.click();

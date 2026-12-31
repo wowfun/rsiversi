@@ -28,8 +28,14 @@ The browser tab stores only edited answers to still-open ordinary questions
 in `sessionStorage["rsi.questions.v1/<session>"]` to survive reload. A draft
 must match the Host epoch, device, Session, Turn, request and prompt count.
 Drafts keep entered text and multiple-choice option positions, never the
-suggestion list or prompt. Saving reads and replaces only that Session’s edited
-answers. Keep unfinished edits when a pane closes or reconnects. An
+suggestion list or prompt. Keep typing in the field. Save changes once
+when selecting an option, changing pages, submitting, leaving the card
+or leaving the document. Paging without an answer leaves empty storage
+untouched. Read and replace only that Session’s edited answers.
+Reconcile drafts on the first interaction snapshot of each subscription
+and when a previously live request could have been withdrawn or replaced.
+A change to approvals or deadlines alone needs no draft read.
+Keep unfinished edits when a pane closes or reconnects. An
 authoritative withdrawal must discard them, including edits in a focused
 field. A blank answer set or successful submission also removes the entry.
 Signing out clears these keys. Closing the tab ends rescue. Closed reviews never

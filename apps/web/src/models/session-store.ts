@@ -1593,16 +1593,20 @@ export class SessionViewController {
     const {targetSessionId:target, signal} = this;
     const liveDecoder = new ModelLiveDecoder();
     const {durableSeq, durableControlSeq} = page;
+    let firstInteractions = true;
     const acceptInteractions = (body:InteractionPage) => {
       if ((body.response && body.response.request.session_id !== target) ||
           body.questions.some(q => q.request.session_id !== target)) throw Error("Interaction target mismatch");
       const approvals = pending<PendingApprovalItem>(body.approvals);
-      const questions = this.questionDrafts.reconcile(target, pending<PendingQuestionItem>(body.questions));
+      const questions = this.questionDrafts.reconcile(target, pending<PendingQuestionItem>(body.questions),
+        firstInteractions ? undefined : this.store.getSnapshot().questions);
+      firstInteractions = false;
       this.store.setState(s => !hasPendingInteraction(s) && !body.response && !approvals.length && !questions.length
         ? s : {...s, approvals, questions, responseApproval:body.response});
     };
     const resumeInteractions = () => {
       if (signal.aborted || !this.mux.connected || this.#stopInteractions) return;
+      firstInteractions = true;
       this.#stopInteractions = this.mux.subscribe<{target:string;body:InteractionPage}>(
         `/api/v2/${SESSION_API}/session/interactions/4/stream`, {target, input:null}, {
           onItem: reply => {

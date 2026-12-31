@@ -68,20 +68,25 @@ export function questionDrafts(mux: MuxClient) {
     },
     save(session:string, question:PendingQuestionItem, page:number, answers:string[], selected?:number[][]) {
       if (question.review) return;
-      const drafts = read(session).filter(d => !matches(d,question));
-      if (answers.some(Boolean) || selected?.some(row => row.length)) {
-        drafts.push({turn:question.turn_id, id:question.id, page, answers, ...(selected && {selected})});
-      }
+      const keep = (d:Draft) => !matches(d,question);
+      if (!answers.some(Boolean) && !selected?.some(row => row.length)) return retain(session,keep);
+      const drafts = read(session).filter(keep);
+      drafts.push({turn:question.turn_id, id:question.id, page, answers, ...(selected && {selected})});
       write(session, drafts);
     },
-    reconcile(session:string, live:PendingQuestionItem[]) {
+    reconcile(session:string, live:PendingQuestionItem[], previous?:readonly PendingQuestionItem[]) {
       const locked = answered.get(session);
       if (locked) {
         const visible = live.filter(q => q.review || q.turn_id !== locked.turn || !locked.ids.has(q.id));
         if (visible.length === live.length) answered.delete(session);
         else live = visible;
       }
-      retain(session, draft => live.some(question => matches(draft,question)));
+      // A new subscription can inherit a draft from before the page was reloaded.
+      if (!previous || previous.some((q,i) => {
+        const next = live[i];
+        return !q.review && (!next || next.review || q.id !== next.id || q.turn_id !== next.turn_id ||
+          q.questions.length !== next.questions.length);
+      })) retain(session, draft => live.some(question => matches(draft,question)));
       return live;
     },
     settled(session:string, question:PendingQuestionItem) {
