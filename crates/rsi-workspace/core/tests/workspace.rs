@@ -6,7 +6,7 @@ use rsi_storage_domain::DomainFactory;
 #[cfg(any(unix, windows))]
 use rsi_storage_json::JsonStorageFactory;
 use rsi_workspace::WorkspaceFactory;
-use rsi_workspace_protocol::{WorkspaceRegistryContract, WorkspaceStatus};
+use rsi_workspace_protocol::{WorkspaceRegistry, WorkspaceRegistryContract, WorkspaceStatus};
 use serde_json::{Value, json};
 use std::fs;
 use std::sync::Arc;
@@ -41,16 +41,35 @@ async fn storage_runtime(path: &std::path::Path) -> Runtime {
     runtime
 }
 
-async fn workspace_runtime(state: &std::path::Path) -> Runtime {
-    let runtime = storage_runtime(&state.join("store.sqlite3")).await;
+async fn mount_workspace(runtime: &Runtime) -> rsi_meta::FiberHandle {
     runtime
         .root()
         .apply(
-            linked("workspaces", Arc::new(WorkspaceFactory::default())),
+            linked("workspace", Arc::new(WorkspaceFactory::default())),
             json!({"backend":"sqlite"}),
         )
         .await
-        .unwrap();
+        .unwrap()
+}
+
+fn state_directory(temporary: &tempfile::TempDir) -> std::path::PathBuf {
+    let state =
+        rsi_workspace_protocol::canonical_native_path(temporary.path().canonicalize().unwrap())
+            .join("state");
+    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+    state
+}
+
+fn local_registry(runtime: &Runtime) -> Arc<dyn WorkspaceRegistry> {
+    runtime
+        .root()
+        .lookup_local::<WorkspaceRegistryContract>()
+        .unwrap()
+}
+
+async fn workspace_runtime(state: &std::path::Path) -> Runtime {
+    let runtime = storage_runtime(&state.join("store.sqlite3")).await;
+    mount_workspace(&runtime).await;
     runtime
 }
 
@@ -59,13 +78,9 @@ async fn local_folder_check_preserves_unavailable_positions_in_a_full_batch() {
     use rsi_workspace_protocol::MAXIMUM_WORKSPACE_FOLDERS;
 
     let temp = tempfile::tempdir().unwrap();
-    let state = temp.path().join("state");
-    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+    let state = state_directory(&temp);
     let runtime = workspace_runtime(&state).await;
-    let registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let registry = local_registry(&runtime);
     let record = registry.get_or_create(temp.path()).await.unwrap();
     let original = record.coordinates.path();
     let mut folders = vec![original.to_owned(); MAXIMUM_WORKSPACE_FOLDERS];
@@ -158,14 +173,10 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
     }
     assert_eq!(registry.get(first).await.unwrap(), a);
     assert!(!changes.has_changed().unwrap());
-    let folders = vec![path.clone(), previous.clone()];
+    let folders = vec![path, previous.clone()];
+    let moved = name("Moved");
     let updated = registry
-        .update(
-            first,
-            Some(name("Moved")),
-            Some(folders.clone()),
-            Vec::new(),
-        )
+        .update(first, Some(moved), Some(folders.clone()), Vec::new())
         .await
         .unwrap();
     assert_eq!(updated.id, *first);
@@ -188,10 +199,7 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
     drop(registry);
     assert!(runtime.shutdown().await.is_clean());
     let runtime = workspace_runtime(&state).await;
-    let reopened = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let reopened = local_registry(&runtime);
     assert_moved(reopened.as_ref(), &old_key, &updated, &main).await;
     assert!(runtime.shutdown().await.is_clean());
 }
@@ -244,23 +252,9 @@ async fn registration_removal_can_retry_cleanup_after_the_registry_commit() {
         }
     }
     let directory = tempfile::tempdir().unwrap();
-    let state =
-        rsi_workspace_protocol::canonical_native_path(directory.path().canonicalize().unwrap())
-            .join("state");
-    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
-    let runtime = storage_runtime(&state.join("store.sqlite3")).await;
-    runtime
-        .root()
-        .apply(
-            linked("workspaces", Arc::new(WorkspaceFactory::default())),
-            json!({"backend":"sqlite"}),
-        )
-        .await
-        .unwrap();
-    let registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let state = state_directory(&directory);
+    let runtime = workspace_runtime(&state).await;
+    let registry = local_registry(&runtime);
     let cleanup = Arc::new(Cleanup::default());
     let provider = runtime
         .root()
@@ -318,24 +312,10 @@ async fn cursor_survives_deletion_of_highest_orders_and_registry_restart() {
     for name in ["first", "second", "third", "after_restart", "after_empty"] {
         fs::create_dir(temporary.path().join(name)).unwrap();
     }
-    let state =
-        rsi_workspace_protocol::canonical_native_path(temporary.path().canonicalize().unwrap())
-            .join("state");
-    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+    let state = state_directory(&temporary);
     let runtime = storage_runtime(&state.join("registry.sqlite3")).await;
-    let config = json!({"backend":"sqlite"});
-    let mut fiber = runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory::default())),
-            config.clone(),
-        )
-        .await
-        .unwrap();
-    let mut registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let fiber = mount_workspace(&runtime).await;
+    let registry = local_registry(&runtime);
     let first = registry
         .get_or_create(&temporary.path().join("first"))
         .await
@@ -366,18 +346,8 @@ async fn cursor_survives_deletion_of_highest_orders_and_registry_restart() {
     drop(ingress);
     drop(registry);
     assert!(fiber.dispose().await.is_clean());
-    fiber = runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory::default())),
-            config.clone(),
-        )
-        .await
-        .unwrap();
-    registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let fiber = mount_workspace(&runtime).await;
+    let registry = local_registry(&runtime);
     let after_restart = registry
         .get_or_create(&temporary.path().join("after_restart"))
         .await
@@ -395,18 +365,8 @@ async fn cursor_survives_deletion_of_highest_orders_and_registry_restart() {
     );
     drop(registry);
     assert!(fiber.dispose().await.is_clean());
-    runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory::default())),
-            config,
-        )
-        .await
-        .unwrap();
-    registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    mount_workspace(&runtime).await;
+    let registry = local_registry(&runtime);
     let after_empty = registry
         .get_or_create(&temporary.path().join("after_empty"))
         .await
@@ -425,24 +385,10 @@ async fn cursor_survives_deletion_of_highest_orders_and_registry_restart() {
 )]
 async fn display_order_survives_restart_without_changing_creation_cursors() {
     let temporary = tempfile::tempdir().unwrap();
-    let state =
-        rsi_workspace_protocol::canonical_native_path(temporary.path().canonicalize().unwrap())
-            .join("state");
-    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+    let state = state_directory(&temporary);
     let runtime = storage_runtime(&state.join("registry.sqlite3")).await;
-    let config = json!({"backend":"sqlite"});
-    let fiber = runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory::default())),
-            config.clone(),
-        )
-        .await
-        .unwrap();
-    let registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let fiber = mount_workspace(&runtime).await;
+    let registry = local_registry(&runtime);
     let mut ids = Vec::new();
     for name in ["first", "second", "third"] {
         let path = temporary.path().join(name);
@@ -503,18 +449,8 @@ async fn display_order_survives_restart_without_changing_creation_cursors() {
     drop(ingress);
     drop(registry);
     assert!(fiber.dispose().await.is_clean());
-    let fiber = runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory::default())),
-            config.clone(),
-        )
-        .await
-        .unwrap();
-    let registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let fiber = mount_workspace(&runtime).await;
+    let registry = local_registry(&runtime);
     assert_eq!(registry.display_order().await.unwrap().ids, ids);
     // Re-registering the same coordinates allocates a new position and must
     // not revive the deleted registration's manual position.
@@ -555,30 +491,15 @@ async fn display_order_survives_restart_without_changing_creation_cursors() {
     );
     drop(registry);
     assert!(fiber.dispose().await.is_clean());
-    runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory::default())),
-            config,
-        )
-        .await
-        .unwrap();
+    mount_workspace(&runtime).await;
     assert_eq!(
-        runtime
-            .root()
-            .lookup_local::<WorkspaceRegistryContract>()
-            .unwrap()
-            .display_order()
-            .await
-            .unwrap()
-            .ids,
+        local_registry(&runtime).display_order().await.unwrap().ids,
         vec![replacement.id.clone(), first.clone(), third.clone()]
     );
     assert!(runtime.shutdown().await.is_clean());
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One cold registry lifecycle proves canonicalization and non-destructive deletion.
 async fn registration_is_canonical_durable_and_delete_never_touches_files() {
     let temporary = tempfile::tempdir().unwrap();
     let workspace_path = temporary.path().join("work");
@@ -587,10 +508,7 @@ async fn registration_is_canonical_durable_and_delete_never_touches_files() {
     fs::create_dir(&second_workspace_path).unwrap();
     let user_file = workspace_path.join("keep.txt");
     fs::write(&user_file, b"keep").unwrap();
-    let state =
-        rsi_workspace_protocol::canonical_native_path(temporary.path().canonicalize().unwrap())
-            .join("state");
-    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+    let state = state_directory(&temporary);
     let runtime = Runtime::default();
     provide_access(&runtime).await;
     let hub = runtime
@@ -614,19 +532,8 @@ async fn registration_is_canonical_durable_and_delete_never_touches_files() {
         .apply(linked("domains", Arc::new(DomainFactory)), Value::Null)
         .await
         .unwrap();
-    let workspace_config = json!({"backend":"sqlite"});
-    let workspace = runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory::default())),
-            workspace_config.clone(),
-        )
-        .await
-        .unwrap();
-    let registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let workspace = mount_workspace(&runtime).await;
+    let registry = local_registry(&runtime);
     let first = registry.get_or_create(&workspace_path).await.unwrap();
     let second = registry
         .get_or_create(&workspace_path.join("."))
@@ -645,18 +552,8 @@ async fn registration_is_canonical_durable_and_delete_never_touches_files() {
     );
     drop(registry);
     assert!(workspace.dispose().await.is_clean());
-    let workspace = runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory::default())),
-            workspace_config,
-        )
-        .await
-        .unwrap();
-    let registry = runtime
-        .root()
-        .lookup_local::<WorkspaceRegistryContract>()
-        .unwrap();
+    let workspace = mount_workspace(&runtime).await;
+    let registry = local_registry(&runtime);
     assert_eq!(
         registry.list(None, 256).await.unwrap().records,
         vec![first.clone(), third.clone()]
