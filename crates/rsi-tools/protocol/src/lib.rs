@@ -60,18 +60,26 @@ pub const MAXIMUM_TOOL_JSON_NODES: usize = 100_000;
 
 /// Decode byte-source Tool output lossily and replace disallowed terminal controls.
 pub fn safe_tool_text(bytes: &[u8]) -> String {
-    safe_tool_chars(&String::from_utf8_lossy(bytes)).collect()
+    let text = String::from_utf8_lossy(bytes);
+    if has_terminal_control(&text) {
+        text.replace(terminal_control, "\u{fffd}")
+    } else {
+        text.into_owned()
+    }
 }
 
 /// Replace disallowed terminal controls while writing a UTF-8 Tool display.
 pub fn safe_tool_chars(text: &str) -> impl Iterator<Item = char> {
-    text.chars().map(|character| {
-        if character.is_ascii_control() && !matches!(character, '\t' | '\n' | '\r') {
-            '\u{fffd}'
-        } else {
-            character
-        }
-    })
+    text.chars()
+        .map(|c| if terminal_control(c) { '\u{fffd}' } else { c })
+}
+
+fn terminal_control(c: char) -> bool {
+    c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r')
+}
+
+fn has_terminal_control(text: &str) -> bool {
+    text.bytes().any(|byte| terminal_control(char::from(byte)))
 }
 
 /// Provider-neutral tool declaration shared by Tools, AI, and Agent.
@@ -911,17 +919,11 @@ impl ToolResult {
                 "tool result contains too many content items".into(),
             ));
         }
-        let mut text_bytes = 0_usize;
+        let mut remaining = MAXIMUM_TOOL_TEXT_BYTES;
         for content in &self.content {
             if let ToolContent::Text { text } = content {
-                validate_safe_text("tool result text", text, MAXIMUM_TOOL_TEXT_BYTES, true)?;
-                observe!(Budgets);
-                text_bytes += text.len();
-                if text_bytes > MAXIMUM_TOOL_TEXT_BYTES {
-                    return Err(ToolError::InvalidInput(
-                        "tool result text is too large".into(),
-                    ));
-                }
+                validate_safe_text("tool result text", text, remaining, true)?;
+                remaining -= text.len();
             }
         }
         observe!(Budgets);
@@ -1766,10 +1768,7 @@ fn validate_safe_text(
     observe!(Budgets);
     if (!allow_empty && value.is_empty())
         || value.len() > maximum_bytes
-        || value.chars().any(|character| {
-            (character.is_ascii_control() && !matches!(character, '\t' | '\n' | '\r'))
-                || character == '\u{7f}'
-        })
+        || has_terminal_control(value)
     {
         return Err(ToolError::InvalidInput(format!(
             "{kind} must contain {}..={maximum_bytes} safe UTF-8 bytes",

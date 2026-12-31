@@ -170,9 +170,11 @@ discarded. Starting above the provider-wide admission bound returns
 scheduling; interaction and deadline are independent as specified above. The current result includes canonical value, presentation content, outcome and
 execution evidence plus optional typed cache references and context; image
 content contains a durable `MediaRef`, not an inline blob or status envelope.
-Model-facing text rejects C0 terminal controls other than tab and line breaks.
-`safe_tool_text` decodes UTF-8 lossily and replaces exactly those disallowed
-controls. `safe_tool_chars` applies the same rule when formatting UTF-8 directly
+All text blocks in a result share one `MAXIMUM_TOOL_TEXT_BYTES` allowance.
+Admission checks each block against the remaining bytes before scanning it.
+Model-facing text rejects DEL and C0 terminal controls other than tab, carriage
+return and newline. `safe_tool_text` decodes UTF-8 lossily, returning clean
+text directly and replacing each disallowed control with U+FFFD. `safe_tool_chars` applies the same rule when formatting UTF-8 directly
 into bounded output. Byte-source Tools retain exact bytes separately and identify altered
 display text. This helper neither archives output nor grants content trust.
 The removed v0 status/blob tool-envelope shape is not forward-compatible and

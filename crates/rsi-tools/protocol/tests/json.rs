@@ -354,6 +354,26 @@ fn durable_tool_result_rejects_noncanonical_enforcement_workspaces() {
 }
 
 #[test]
+fn tool_text_admission_and_display_use_the_same_ascii_rules() {
+    use rsi_tools_protocol::{ToolContent, safe_tool_chars, safe_tool_text};
+    for code in 0..=127u8 {
+        let c = char::from(code);
+        let allowed = matches!(c, '\t' | '\r' | '\n' | ' '..='~');
+        let text = format!("🦀{c}文\u{85}");
+        let expected = if allowed {
+            text.clone()
+        } else {
+            "🦀�文\u{85}".into()
+        };
+        assert_eq!(safe_tool_text(text.as_bytes()), expected);
+        assert_eq!(safe_tool_chars(&text).collect::<String>(), expected);
+        let result = ToolResult::new(json!(null), vec![ToolContent::Text { text }], false);
+        assert_eq!(result.is_ok(), allowed, "ASCII byte {code}");
+    }
+    assert_eq!(safe_tool_text(b"ok\xff\x1b\n"), "ok��\n");
+}
+
+#[test]
 fn model_facing_tool_text_rejects_terminal_escape_controls() {
     let value = json!({
         "value": null,
