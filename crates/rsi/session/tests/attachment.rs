@@ -2016,6 +2016,12 @@ async fn attach_and_history_need_only_the_durable_store() {
         "duplicate Header read"
     );
     assert!(Arc::ptr_eq(&snapshot, &peer.header().await.unwrap()));
+    {
+        use futures_util::StreamExt as _;
+        let mut revisions = peer.observe_draft().await.unwrap();
+        assert_eq!(revisions.next().await.unwrap().unwrap(), None);
+        assert!(revisions.next().await.is_none());
+    }
     drop(peer);
     assert_eq!(
         handle.history_before(None, 8).await.unwrap().facts,

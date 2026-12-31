@@ -24,6 +24,7 @@ use rsi_workspace_protocol::WorkspaceRegistry;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
@@ -370,13 +371,11 @@ impl LocalSessionService {
             private_owner: self.frozen.is_some(),
             coordinates: header.coordinates().clone(),
             background_scope_id: std::sync::OnceLock::new(),
-            projection_changes: Arc::new(tokio::sync::watch::channel(()).0),
+            draft: lease.map(|lease| DraftBinding {
+                lease: Arc::new(lease),
+                changes: tokio::sync::watch::channel(()).0,
+            }),
             session_id: header.session_id().clone(),
-            published: Arc::new(std::sync::atomic::AtomicBool::new(matches!(
-                state,
-                HandleState::Attached(_)
-            ))),
-            lease,
             state: Arc::new(Mutex::new(state)),
         }))
     }
@@ -400,10 +399,12 @@ impl LocalSessionService {
             let handle = self.bind_handle(&handle)?;
             match handle.header().await {
                 Ok(_) => {
-                    if handle.published.load(std::sync::atomic::Ordering::Acquire) {
+                    if let Some(draft) = &handle.draft
+                        && draft.lease.published.load(Ordering::Acquire)
+                    {
                         // A previous membership commit can fail after Store acceptance.
                         // Reopening retries it without withholding an authorized Session.
-                        let _ = handle.finish_workspace_enrollment().await;
+                        let _ = handle.finish_workspace_enrollment(&draft.lease).await;
                     }
                     return Ok(handle);
                 }
@@ -1016,8 +1017,10 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
                 Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)) => continue,
                 Err(error) => return Err(error),
             };
-            let Some(lease) = &handle.lease else { continue };
-            let _inspection = match lease.inspect() {
+            let Some(binding) = &handle.draft else {
+                continue;
+            };
+            let _inspection = match binding.lease.inspect() {
                 Ok(guard) => guard,
                 Err(SessionError::NotFound(_)) => continue,
                 Err(error) => return Err(error),
@@ -1031,7 +1034,7 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
                 let header = draft.header();
                 rows.push(rsi_session_protocol::DeviceDraft {
                     session_id: header.session_id().clone(),
-                    workspace_id: lease.workspace().cloned(),
+                    workspace_id: binding.lease.workspace().cloned(),
                     coordinates: header.coordinates().clone(),
                     created_at_ms: header.created_at_ms(),
                     inherited_turns: header
@@ -1208,11 +1211,15 @@ struct LocalSessionHandle {
     private_owner: bool,
     coordinates: rsi_workspace_protocol::ExecutionCoordinates,
     background_scope_id: std::sync::OnceLock<rsi_jobs::JobScopeId>,
-    projection_changes: Arc<tokio::sync::watch::Sender<()>>,
+    draft: Option<DraftBinding>,
     session_id: SessionId,
     state: Arc<Mutex<HandleState>>,
-    lease: Option<drafts::DraftLease>,
-    published: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone)]
+struct DraftBinding {
+    lease: Arc<drafts::DraftLease>,
+    changes: tokio::sync::watch::Sender<()>,
 }
 
 impl fmt::Debug for LocalSessionHandle {
@@ -1373,24 +1380,29 @@ impl LocalSessionHandle {
         .await
     }
 
+    fn is_published(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_none_or(|draft| draft.lease.published.load(Ordering::Acquire))
+    }
+
     fn begin_draft_activity(&self) -> Result<Option<drafts::Activity>> {
-        begin_draft_activity(&self.published, || {
-            self.lease
-                .as_ref()
-                .ok_or_else(|| SessionError::NotFound("draft lease".into()))?
-                .begin()
-        })
+        let Some(draft) = &self.draft else {
+            return Ok(None);
+        };
+        begin_draft_activity(&draft.lease.published, || draft.lease.begin())
     }
 
     fn expire_draft(&self) {
-        if self.published.load(std::sync::atomic::Ordering::Acquire) {
+        let Some(draft) = &self.draft else { return };
+        if draft.lease.published.load(Ordering::Acquire) {
             return;
         }
         let mut state = rsi_counters::observe!(Locking, self.state.try_lock())
             .expect("only an inactive final draft lease expires");
         if matches!(*state, HandleState::Fresh(_)) {
             let old = std::mem::replace(&mut *state, HandleState::Expired);
-            self.projection_changes.send_replace(());
+            draft.changes.send_replace(());
             drop(state);
             drop(old);
             if let Some(references) = &self.services.references {
@@ -1432,33 +1444,30 @@ impl LocalSessionHandle {
     }
 
     async fn finish_fresh(&self, state: &mut HandleState, matching: bool) -> Result<()> {
+        let draft = self.draft.as_ref().expect("fresh state has a draft lease");
         if matching {
             *state = HandleState::Attached(Arc::clone(state.header()?));
-            self.published
-                .store(true, std::sync::atomic::Ordering::Release);
+            draft.lease.published.store(true, Ordering::Release);
         } else {
             *state = HandleState::Expired;
         }
         self.projection_changed();
         if matching {
-            self.finish_workspace_enrollment().await?;
+            self.finish_workspace_enrollment(&draft.lease).await?;
             // Only bypass draft lookup once enrollment needs no retry.
             // Concurrent retirement cannot undo a successful publication.
             let _ = self.lifecycle.share_published_header(state.header()?);
-        } else if let Some(lease) = &self.lease {
-            lease.published();
+        } else {
+            draft.lease.remove_from_registry();
         }
         Ok(())
     }
 
-    async fn finish_workspace_enrollment(&self) -> Result<()> {
-        let Some(lease) = &self.lease else {
-            return Ok(());
-        };
+    async fn finish_workspace_enrollment(&self, lease: &drafts::DraftLease) -> Result<()> {
         if let Some(workspace) = lease.workspace() {
             self.enroll_workspace(workspace).await?;
         }
-        lease.published();
+        lease.remove_from_registry();
         Ok(())
     }
 
@@ -1515,6 +1524,9 @@ impl LocalSessionHandle {
     }
 
     async fn reconcile_fresh_read(&self) -> Result<bool> {
+        if self.draft.is_none() {
+            return Ok(true);
+        }
         Ok(matches!(
             &*self.reconciled_state().await?,
             HandleState::Attached(_)
@@ -3066,23 +3078,23 @@ impl SessionHandle for LocalSessionHandle {
         let (read, _admission) = self.begin_stream()?;
         let _draft = self.begin_draft_activity()?;
         let owner = self.credential_is_host_owner()?;
-        let mut publication = self.projection_changes.subscribe();
-        if !self.reconcile_fresh_read().await? {
+        if let Some((draft, mut publication)) = self
+            .draft
+            .as_ref()
+            .map(|draft| (draft, draft.changes.subscribe()))
+            && !self.reconcile_fresh_read().await?
+        {
             if cursor.control_seq != 0 || cursor.fact_seq != 0 {
                 return Err(SessionError::Invalid(
                     "draft observation requires cursor zero".into(),
                 ));
             }
-            let published = self.published.clone();
-            let lease = self
-                .lease
-                .clone()
-                .ok_or_else(|| SessionError::NotFound("draft lease".into()))?;
+            let lease = Arc::clone(&draft.lease);
             let turns = self.services.turns.clone();
             let session = self.session_id().clone();
             return Ok(self.guard_stream(read, async_stream::try_stream!{
                 loop {
-                    if begin_draft_activity(&published,||lease.inspect())?.is_none(){break;}
+                    if begin_draft_activity(&lease.published,||lease.inspect())?.is_none(){break;}
                     publication.changed().await.map_err(|_|SessionError::ShuttingDown)?;
                 }
                 let mut source=turns.observe_session(&session,cursor).await.map_err(map_turn_error)?;
@@ -3106,17 +3118,13 @@ impl SessionHandle for LocalSessionHandle {
 
     async fn observe_draft(&self) -> Result<rsi_session_protocol::DraftRevisionStream> {
         let (read, _admission) = self.begin_stream()?;
-        let mut changes = self.projection_changes.subscribe();
-        let published = self.published.clone();
-        let lease = self.lease.clone();
-        let inspect = || {
-            lease
-                .as_ref()
-                .ok_or_else(|| SessionError::NotFound("draft lease".into()))?
-                .inspect()
+        let Some(draft) = &self.draft else {
+            return Ok(self.guard_stream(read, futures_util::stream::iter([Ok(None)])));
         };
+        let mut changes = draft.changes.subscribe();
+        let lease = Arc::clone(&draft.lease);
         {
-            let _activity = begin_draft_activity(&published, inspect)?;
+            let _activity = begin_draft_activity(&lease.published, || lease.inspect())?;
             self.reconcile_fresh_read().await?;
         }
         let state = self.state.clone();
@@ -3126,7 +3134,7 @@ impl SessionHandle for LocalSessionHandle {
                 // Mark before reading: a mutation racing the read remains observable.
                 changes.borrow_and_update();
                 let revision = {
-                  let _activity = begin_draft_activity(&published, || lease.as_ref().ok_or_else(|| SessionError::NotFound("draft lease".into()))?.inspect())?;
+                  let _activity = begin_draft_activity(&lease.published, || lease.inspect())?;
                   let state = rsi_counters::observe!(Locking, state.lock().await);
                   match &*state {
                     HandleState::Fresh(draft) => {
@@ -3149,18 +3157,15 @@ impl SessionHandle for LocalSessionHandle {
     }
 
     fn is_shared_blank(&self) -> bool {
-        self.lease.as_ref().is_some_and(|lease| lease.shared)
+        self.draft.as_ref().is_some_and(|draft| draft.lease.shared)
     }
     fn retain_draft(&self) -> Result<Option<Box<dyn rsi_session_protocol::DraftOwner>>> {
         let _admission = self.admit()?;
         self.lifecycle.check()?;
-        begin_draft_activity(&self.published, || {
-            self.lease
-                .as_ref()
-                .ok_or_else(|| SessionError::NotFound("draft lease".into()))?
-                .retain()
-        })
-        .map(|owner| {
+        let Some(draft) = &self.draft else {
+            return Ok(None);
+        };
+        begin_draft_activity(&draft.lease.published, || draft.lease.retain()).map(|owner| {
             owner.map(|owner| Box::new(owner) as Box<dyn rsi_session_protocol::DraftOwner>)
         })
     }
@@ -3647,13 +3652,11 @@ fn begin_draft_activity<T>(
     published: &std::sync::atomic::AtomicBool,
     begin: impl FnOnce() -> Result<T>,
 ) -> Result<Option<T>> {
-    if published.load(std::sync::atomic::Ordering::Acquire) {
+    if published.load(Ordering::Acquire) {
         return Ok(None);
     }
     match begin() {
-        Err(SessionError::NotFound(_)) if published.load(std::sync::atomic::Ordering::Acquire) => {
-            Ok(None)
-        }
+        Err(SessionError::NotFound(_)) if published.load(Ordering::Acquire) => Ok(None),
         result => result.map(Some),
     }
 }

@@ -488,7 +488,7 @@ impl LocalSessionHandle {
         caller: TerminalCaller<'_>,
     ) -> Result<()> {
         if let TerminalCaller::Manual(identity) = caller
-            && !self.published.load(Ordering::Acquire)
+            && !self.is_published()
         {
             let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
             if state.header()? != header {

@@ -11,7 +11,7 @@ use rsi_agent_session_protocol::{
     CommandRevision, DomainRequestId, SessionCommandInvocation, SessionCommandReceipt,
     SessionCommandsView,
 };
-use rsi_session_protocol::{SelectDraftPreset, SessionDraftView};
+use rsi_session_protocol::{SelectDraftPreset, SessionDraftView, SessionHandle as _};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -234,7 +234,7 @@ impl LocalSessionHandle {
         let HandleState::Fresh(draft) = &mut *state else {
             return Err(SessionError::NotFound("unpublished draft".into()));
         };
-        if self.lease.as_ref().is_some_and(|lease| lease.shared) {
+        if self.is_shared_blank() {
             if draft.revision() != expected {
                 return Err(SessionError::CommandRevisionConflict {
                     expected,
@@ -433,7 +433,6 @@ impl LocalSessionHandle {
                 .reconcile_fresh_submission(&mut state, accepted.is_ok())
                 .await;
             drop(state);
-            self.projection_changed();
             accepted.map_err(map_turn_error)?;
             mutation
                 .committed(&rsi_agent_composition_protocol::PublicationReceipt {

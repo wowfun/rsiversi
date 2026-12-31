@@ -17,9 +17,9 @@ fn generation_progress(value: &ProjectionSnapshot) -> (bool, Option<String>) {
 
 impl LocalSessionHandle {
     pub(super) fn projection_changed(&self) {
-        self.projection_changes.send_replace(());
-        if let Some(lease) = &self.lease {
-            lease.changed(self);
+        if let Some(draft) = &self.draft {
+            draft.changes.send_replace(());
+            draft.lease.changed(self);
         }
     }
 
@@ -79,7 +79,7 @@ impl LocalSessionHandle {
 
     pub(super) async fn projection_stream(&self) -> Result<ProjectionStream> {
         let (read, _admission) = self.begin_stream()?;
-        let mut draft_changes = self.projection_changes.subscribe();
+        let mut draft_changes = self.draft.as_ref().map(|draft| draft.changes.subscribe());
         let mut durable_changes = self
             .services
             .projection_service
@@ -99,7 +99,7 @@ impl LocalSessionHandle {
             loop {
                 let mut observed = tokio::select! {
                     biased;
-                    changed = draft_changes.changed() => {
+                    Some(changed) = futures_util::future::OptionFuture::from(draft_changes.as_mut().map(tokio::sync::watch::Receiver::changed)) => {
                         if changed.is_err() { break; }
                         None
                     }
@@ -122,7 +122,7 @@ impl LocalSessionHandle {
                     minimum.control_seq = minimum.control_seq.max(control_seq);
                 }
                 // Mark before capture: a mutation during the callback remains unseen.
-                draft_changes.mark_unchanged();
+                if let Some(changes) = &mut draft_changes { changes.mark_unchanged(); }
                 let next = handle.capture_projection(observed).await?;
                 if rsi_counters::observe!(Verification, next.snapshot().header_sha256() != header) { break; }
                 let next_cursor = next.snapshot().cursor();

@@ -230,8 +230,12 @@ observation retention and errors. Application roots consume Session services.
 Extension capture uses the Agent's independent `SessionProjections` service for
 durable state and the actual retained draft for unpublished state. Draft mutation,
 publication and expiry publish coalesced notifications under their state admission;
-callbacks run after releasing it. A live stream subscribes to both draft changes
-and Kernel commit hints before its first capture. While waiting it retains the
+callbacks run after releasing it. A live projection stream subscribes to Kernel
+commit hints before its first capture. Handles opened on a draft also subscribe
+to draft changes before capture and share publication state across callers.
+Direct durable attachments have no draft lease, publication flag or draft change
+channel. Their draft revision stream yields the terminal value once. While
+waiting, a projection stream retains the
 immutable Header fingerprint and the last delivered cursor. A durable cursor
 already covering both positions in a hint skips the redundant capture. Draft
 changes and retirement still require reconciliation. Service retirement cancels

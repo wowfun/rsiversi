@@ -133,7 +133,7 @@ impl Entry {
     fn is_catalog_draft(&self) -> bool {
         !self.request.shared()
             && matches!(self.owner, DraftCreator::Device(_))
-            && matches!(&*self.result.borrow(), Some(Ok(handle)) if !handle.private_owner && !handle.published.load(std::sync::atomic::Ordering::Acquire))
+            && matches!(&*self.result.borrow(), Some(Ok(handle)) if !handle.private_owner && !handle.is_published())
     }
 
     fn expired(&self) -> bool {
@@ -248,7 +248,7 @@ impl Drafts {
             let Some(Ok(handle)) = result.as_ref() else {
                 return DraftRelease::Busy;
             };
-            if handle.published.load(std::sync::atomic::Ordering::Acquire) {
+            if handle.is_published() {
                 return DraftRelease::NotDraft;
             }
             state.retired = true;
@@ -386,6 +386,7 @@ impl Drafts {
                 .deadline
                 .clone();
             let lease = DraftLease {
+                published: std::sync::atomic::AtomicBool::new(false),
                 enrollment: None,
                 shared,
                 drafts: Arc::downgrade(self),
@@ -460,9 +461,9 @@ impl Drafts {
                 let handle = ready.as_ref()?.as_ref().ok()?;
                 if workspace.is_some_and(|id| {
                     handle
-                        .lease
+                        .draft
                         .as_ref()
-                        .and_then(|lease| lease.enrollment.as_ref())
+                        .and_then(|draft| draft.lease.enrollment.as_ref())
                         != Some(id)
                 }) {
                     return None;
@@ -485,8 +486,8 @@ async fn wait(mut receiver: watch::Receiver<Option<Created>>) -> Created {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct DraftLease {
+    pub(super) published: std::sync::atomic::AtomicBool,
     pub(super) enrollment: Option<rsi_workspace_protocol::WorkspaceId>,
     pub(super) shared: bool,
     drafts: Weak<Drafts>,
@@ -511,7 +512,7 @@ impl DraftLease {
             });
         }
     }
-    pub(super) fn retain(&self) -> Result<Owner> {
+    pub(super) fn retain(self: &Arc<Self>) -> Result<Owner> {
         let drafts = self.drafts.upgrade().ok_or_else(expired)?;
         drafts.accepting()?;
         let entry = self.entry.upgrade().ok_or_else(expired)?;
@@ -528,7 +529,7 @@ impl DraftLease {
         }
         state.owners = state.owners.checked_add(1).ok_or(SessionError::Capacity)?;
         Ok(Owner {
-            lease: self.clone(),
+            lease: Arc::clone(self),
         })
     }
     pub(super) fn begin(&self) -> Result<Activity> {
@@ -566,7 +567,7 @@ impl DraftLease {
         })
     }
 
-    pub(super) fn published(&self) {
+    pub(super) fn remove_from_registry(&self) {
         if let (Some(drafts), Some(entry)) = (self.drafts.upgrade(), self.entry.upgrade()) {
             drafts.remove(&entry);
         }
@@ -574,7 +575,7 @@ impl DraftLease {
 }
 
 pub(super) struct Owner {
-    lease: DraftLease,
+    lease: Arc<DraftLease>,
 }
 impl fmt::Debug for Owner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
