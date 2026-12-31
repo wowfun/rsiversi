@@ -3014,7 +3014,10 @@ Picker dialogs have the trigger's accessible name. Schedule menus, pickers
 and retention help follow their trigger where CSS anchor positioning is
 available. If neither side fits or anchors are unavailable, center them
 in the remaining viewport. Keep them reachable after a resize.
-A text-only edit preserves the existing schedule.
+A text-only edit preserves the existing schedule. When a Workspace
+task's saved fields match its submitted values, keep the form and
+timing controls mounted whichever arrives first, the catalog update
+or the save receipt.
 Keep the Rules actions and their status outside the scrolling fields so
 keyboard focus cannot fall under them. The save button submits the
 selected form. Hide the actions while Records is open.

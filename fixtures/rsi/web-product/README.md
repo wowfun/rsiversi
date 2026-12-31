@@ -148,7 +148,8 @@ itself negotiates the service connection.
   unchanged result announcements while typing, and picker hit areas at
   280 CSS pixels wide. It also checks draft ownership
   on row changes through delayed saves and
-  failures, unchanged catalog echoes after creation and deletion,
+  failures, reuse of the form across both save and catalog arrival orders,
+  unchanged catalog echoes after creation and deletion,
   keyboard focus and unsaved edits through execution and archive updates,
   clearing Workspace details when owner access ends, restoring the
   original values, Run now becoming available

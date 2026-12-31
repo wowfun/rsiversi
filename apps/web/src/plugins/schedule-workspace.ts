@@ -411,7 +411,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           if(restoreFocus) (selected||creating?name:search).focus();
         } else {
           if(draft.saving!=="catalog") {
-            if (saved) mountEditor();
+            if (saved) mountEditor(true);
             else {
               editor?.refreshConversations();
               editor?.observe(selected?.entry);

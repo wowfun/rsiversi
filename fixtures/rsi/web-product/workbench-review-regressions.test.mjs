@@ -30728,6 +30728,18 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("save-reminder").click();
     const savedEdit=await page.evaluate(()=>window.workspaceChanges.at(-1));
     assert.deepEqual([savedEdit.action,savedEdit.id,savedEdit.revision],["edit","task-4",1]);
+    const keepForm=()=>submitted.evaluate(input=>input.isConnected && !input.matches(":disabled"));
+    assert(await keepForm(),"the catalog arrived before the receipt");
+    await page.evaluate(()=>{window.deferWorkspaceCatalog=true;});
+    await field("title").fill("Review coverage");
+    await action("save-reminder").click();
+    assert(await field("title").isDisabled());
+    await page.evaluate(()=>{
+      window.deferWorkspaceCatalog=false;
+      window.replayWorkspaceCatalog();
+    });
+    assert(await keepForm(),"the receipt arrived before the catalog");
+    assert.equal(await field("title").inputValue(),"Review coverage");
     for (const [keep,change,patch] of [
       ["task","title",{title:"Coverage notes"}],
       ["title","task",{prompt:"Review the report"}],
