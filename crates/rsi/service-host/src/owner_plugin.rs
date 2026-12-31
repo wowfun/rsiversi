@@ -2,7 +2,8 @@ use crate::{HostOwnerLease, ServiceHostPaths};
 use async_trait::async_trait;
 use rsi_api_protocol::{HostEpoch, HostGenerationContract};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use std::sync::Arc;
 
@@ -60,7 +61,9 @@ impl PluginFactory for ServiceOwnerFactory {
                 (Arc::new(owner), epoch)
             }
         };
-        plan.provide_local::<HostGenerationContract>(Arc::new(epoch))?;
-        plan.provide_local::<ServiceOwnerContract>(lease)
+        plan.provide_locals([
+            LocalService::new::<HostGenerationContract>(Arc::new(epoch)),
+            LocalService::new::<ServiceOwnerContract>(lease),
+        ])
     }
 }

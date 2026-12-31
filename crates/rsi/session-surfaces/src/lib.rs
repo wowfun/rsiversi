@@ -13,7 +13,8 @@ use async_trait::async_trait;
 use rsi_agent_session_protocol::{EffectId, SessionId};
 use rsi_api_protocol::{ByteBudget, ByteReservation};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use rsi_session_protocol::{SessionRetirementCleanup, SessionRetirementCleanupContract};
 pub use rsi_session_surfaces_api::{
@@ -515,9 +516,10 @@ impl PluginFactory for SessionSurfacesFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let owner = Arc::new(SessionSurfaces::default());
-        plan.provide_local::<SessionSurfacesContract>(owner.clone())?;
-        let cleanup_trait: Arc<dyn SessionRetirementCleanup> = owner.clone();
-        plan.provide_local::<SessionRetirementCleanupContract>(cleanup_trait)?;
+        plan.provide_locals([
+            LocalService::new::<SessionSurfacesContract>(owner.clone()),
+            LocalService::new::<SessionRetirementCleanupContract>(owner.clone()),
+        ])?;
         plan.defer(
             "retire Session surfaces and release ByteBudget",
             Box::new(move || {

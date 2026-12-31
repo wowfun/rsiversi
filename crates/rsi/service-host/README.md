@@ -213,8 +213,10 @@ Answering an absent request or retrying a receipt leaves the view unchanged
 and does not wake its observers. Dropping a subscription releases its routes.
 
 `ApprovalBrokerFactory` owns the standard Host's one waiting approval answerer,
-its answerer registration, and the injected Session approval control. Pending
-requests are live process state rather than Facts. Every capable client attached
+its answerer registration, and the injected Session approval control. It
+installs control, response fallback and broker access together in
+[one generation](../../rsi-meta/docs/subsystems/supplies-and-capabilities.md#local-and-portable-supplies).
+Pending requests are live process state rather than Facts. Every capable client attached
 to the same Session may observe them; the first valid answer wins, later answers
 observe settlement, and cancellation, Host shutdown, or dropping the waiting
 answer future removes the request.

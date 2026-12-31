@@ -8,7 +8,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rsi_api_protocol::{ApiError, ApiRegistrarContract, ApiRegistration, CallOrigin, json_handler};
 use rsi_deploy_check_api::{Request, decimal};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -176,8 +177,10 @@ impl PluginFactory for DeployCheckFactory {
             Some(status_reader),
             Some(explorer.clone()),
         );
-        plan.provide_local::<rsi_session_protocol::SessionProtectionContract>(policy)?;
-        plan.provide_local::<DeployCheckContract>(service.clone())?;
+        plan.provide_locals([
+            LocalService::new::<rsi_session_protocol::SessionProtectionContract>(policy),
+            LocalService::new::<DeployCheckContract>(service.clone()),
+        ])?;
         let registrar = plan.local::<ApiRegistrarContract>()?;
         let registrations = Arc::new(std::sync::Mutex::new(Vec::<ApiRegistration>::new()));
         let cleanup_registrations = registrations.clone();

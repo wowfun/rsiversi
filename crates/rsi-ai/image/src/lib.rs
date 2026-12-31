@@ -18,7 +18,8 @@ use rsi_ai_provider::{
 use rsi_credentials_protocol::{CredentialsResolve, CredentialsResolveContract};
 use rsi_media_protocol::MediaReadContract;
 use rsi_meta::{
-    ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, Context, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -282,10 +283,10 @@ impl PluginFactory for ImageRouterFactory {
             context: plan.context().clone(),
             next_call_id: AtomicU64::new(0),
         });
-        let calls: Arc<dyn ImageCall> = router.clone();
-        let registrar: Arc<dyn ImageRegistrar> = router;
-        plan.provide_local::<ImageCallContract>(calls)?;
-        plan.provide_local::<ImageRegistrarContract>(registrar)
+        plan.provide_locals([
+            LocalService::new::<ImageCallContract>(router.clone()),
+            LocalService::new::<ImageRegistrarContract>(router),
+        ])
     }
 }
 

@@ -4,7 +4,8 @@ use rsi_agent_composition_protocol::AgentGenerationSeed;
 use rsi_credentials_protocol::{CredentialRef, CredentialsResolveContract};
 use rsi_mcp_protocol::{EnvironmentValue, McpConfig, ServerConfig, SshServer, TransportConfig};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use rsi_process::DuplexProcessContract;
 use rsi_sandbox::SandboxContract;
@@ -503,8 +504,10 @@ impl PluginFactory for McpFactory {
         owner
             .applied_revision
             .store(initial.revision, Ordering::Release);
-        plan.provide_local::<McpContract>(service)?;
-        plan.provide_local::<McpOwnerContract>(owner.clone())?;
+        plan.provide_locals([
+            LocalService::new::<McpContract>(service),
+            LocalService::new::<McpOwnerContract>(owner.clone()),
+        ])?;
         if enabled {
             let active = owner.clone();
             owner.tasks.spawn(async move {

@@ -12,7 +12,9 @@ use rsi_acp_client::{Handle, LivePromptCompletions};
 use rsi_acp_journal::{ConversationId, Journal, Snapshot};
 use rsi_acp_protocol::service::{Error, ExternalConversationsContract, Result};
 use rsi_credentials_protocol::{CredentialsResolve, CredentialsResolveContract};
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use rsi_process::{DuplexProcess, DuplexProcessContract};
 use rsi_sandbox::{Sandbox, SandboxContract};
 use serde::Deserialize;
@@ -153,7 +155,11 @@ impl PluginFactory for Factory {
                 Box::pin(async move { cleanup.shutdown().await.map_err(|error| error.to_string()) })
             }),
         )?;
-        plan.provide_local::<rsi_acp_protocol::service::ObservationHistoryContract>(owner.clone())?;
-        plan.provide_local::<ExternalConversationsContract>(owner)
+        plan.provide_locals([
+            LocalService::new::<rsi_acp_protocol::service::ObservationHistoryContract>(
+                owner.clone(),
+            ),
+            LocalService::new::<ExternalConversationsContract>(owner),
+        ])
     }
 }

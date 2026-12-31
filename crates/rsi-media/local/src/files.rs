@@ -4,7 +4,9 @@ use rsi_media_protocol::{
     FileRead, FileReadContract, FileRef, MAXIMUM_IMAGE_DESCRIPTOR_BYTES, MediaError, MediaId,
     MediaObjectReader, MediaRef, PublishedImagesContract, Result, StoredMedia,
 };
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -60,8 +62,10 @@ impl PluginFactory for LocalAttachmentReaderFactory {
         .await
         .map_err(|error| MetaError::Activation(error.to_string()))?
         .map_err(|error| MetaError::Activation(error.to_string()))?;
-        plan.provide_local::<FileReadContract>(reader.clone())?;
-        plan.provide_local::<PublishedImagesContract>(reader)
+        plan.provide_locals([
+            LocalService::new::<FileReadContract>(reader.clone()),
+            LocalService::new::<PublishedImagesContract>(reader),
+        ])
     }
 }
 

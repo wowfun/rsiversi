@@ -8,7 +8,8 @@ use rsi_api_http::{AssetType, DocumentPolicy, HttpAsset, HttpAssetsContract};
 use rsi_api_protocol::{ByteBudget, MAXIMUM_API_BYTES, RetainedBytes};
 use rsi_counters::Mutex;
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -366,8 +367,10 @@ impl PluginFactory for WebAssetsFactory {
             .initialize(config)
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
-        plan.provide_local::<HttpAssetsContract>(owner.clone())?;
-        plan.provide_local::<WebAssetControlContract>(owner)
+        plan.provide_locals([
+            LocalService::new::<HttpAssetsContract>(owner.clone()),
+            LocalService::new::<WebAssetControlContract>(owner),
+        ])
     }
 }
 

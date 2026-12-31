@@ -485,14 +485,16 @@ impl PluginFactory for BrowserAuthorityFactory {
             administration: devices.clone(),
             configuration: plan.local::<rsi_configuration_access::ConfigurationAccessContract>()?,
         });
-        plan.provide_local::<crate::application_services::LocalBrowserAdministrationContract>(
-            launcher.clone(),
-        )?;
-        plan.provide_local::<rsi_api_http::BrowserOwnerContract>(Arc::new(BrowserOwner {
-            devices,
-            launcher,
-            id: tokio::sync::OnceCell::new(),
-        }))
+        plan.provide_locals([
+            LocalService::new::<crate::application_services::LocalBrowserAdministrationContract>(
+                launcher.clone(),
+            ),
+            LocalService::new::<rsi_api_http::BrowserOwnerContract>(Arc::new(BrowserOwner {
+                devices,
+                launcher,
+                id: tokio::sync::OnceCell::new(),
+            })),
+        ])
     }
 }
 

@@ -64,7 +64,8 @@ mod native {
     use rsi_application::{ApplicationRunContract, ScopedProfile};
     use rsi_host::{HostBuilder, Profile, ProfileEntry};
     use rsi_meta::{
-        ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation, UpdateMode,
+        ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+        UpdateMode,
     };
     use std::sync::Arc;
 
@@ -241,8 +242,10 @@ mod native {
                         Some(diagnostic);
                     failure
                 })?;
-            plan.provide_local::<ApplicationRunContract>(entry)?;
-            plan.provide_local::<crate::NativeAddonControlContract>(staging.control.clone())
+            plan.provide_locals([
+                LocalService::new::<ApplicationRunContract>(entry),
+                LocalService::new::<crate::NativeAddonControlContract>(staging.control.clone()),
+            ])
         }
     }
 

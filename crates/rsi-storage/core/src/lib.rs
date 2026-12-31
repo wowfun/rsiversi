@@ -31,7 +31,8 @@ pub use operations::{BackendOperations, BackendRegistration, BackendSlot};
 
 use async_trait::async_trait;
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -242,11 +243,13 @@ impl PluginFactory for StorageFactory {
                 .map(str::to_owned),
             ..StorageHub::default()
         });
-        plan.provide_local::<StorageRegistryContract>(Arc::clone(&hub))?;
-        if hub.required_backend.is_none() {
-            plan.provide_local::<StorageHubContract>(hub)?;
+        if hub.required_backend.is_some() {
+            return plan.provide_local::<StorageRegistryContract>(hub);
         }
-        Ok(())
+        plan.provide_locals([
+            LocalService::new::<StorageRegistryContract>(Arc::clone(&hub)),
+            LocalService::new::<StorageHubContract>(hub),
+        ])
     }
 }
 

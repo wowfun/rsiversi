@@ -7,7 +7,7 @@ use rsi_agent_composition::{AgentCompositionSource, AgentCompositionSourceContra
 use rsi_agent_presets::AgentPresetCatalog;
 use rsi_host::HostPaths;
 use rsi_meta::{
-    ActivationPlan, ConfigValue, Execution, LocalContract, MetaError, PluginFactory,
+    ActivationPlan, ConfigValue, Execution, LocalContract, LocalService, MetaError, PluginFactory,
     PreparedActivation, Task,
 };
 use rsi_meta_native_loader::{CatalogOptions, LoaderError, NativeCatalog};
@@ -88,7 +88,7 @@ impl PluginFactory for SharedNativeAddonFactory {
         self.staging
             .manager
             .retain_service_owner(plan.local::<rsi_service_host::ServiceOwnerContract>()?)?;
-        plan.provide_local::<AgentCompositionSourceContract>(crate::integration_source::capture(
+        let source = crate::integration_source::capture(
             &plan,
             Arc::new(ServiceAgentSource {
                 manager: self.staging.manager.clone(),
@@ -96,8 +96,11 @@ impl PluginFactory for SharedNativeAddonFactory {
                 cached: Mutex::new(None),
             }),
             &self.paths,
-        )?)?;
-        plan.provide_local::<NativeAddonControlContract>(self.staging.control.clone())
+        )?;
+        plan.provide_locals([
+            LocalService::new::<AgentCompositionSourceContract>(source),
+            LocalService::new::<NativeAddonControlContract>(self.staging.control.clone()),
+        ])
     }
 }
 #[derive(Debug)]
@@ -315,14 +318,19 @@ impl PluginFactory for NativeAddonFactory {
         } else {
             manager.clone()
         };
-        plan.provide_local::<AgentCompositionSourceContract>(source)?;
         let control: Arc<dyn NativeAddonControl> = Arc::new(Control {
             manager: manager.clone(),
             requests,
             stop: owner.stop.clone(),
         });
-        plan.provide_local::<NativeAddonControlContract>(control.clone())?;
-        plan.provide_local::<NativeStagingContract>(Arc::new(NativeStaging { manager, control }))
+        plan.provide_locals([
+            LocalService::new::<AgentCompositionSourceContract>(source),
+            LocalService::new::<NativeAddonControlContract>(control.clone()),
+            LocalService::new::<NativeStagingContract>(Arc::new(NativeStaging {
+                manager,
+                control,
+            })),
+        ])
     }
 }
 

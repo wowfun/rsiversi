@@ -3,7 +3,9 @@ use async_trait::async_trait;
 use rsi_api_protocol::{
     DeviceAdministrationContract, DeviceAuthenticationContract, EndpointIdentityContract,
 };
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use rsi_storage_domain::DomainFacilityContract;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -43,8 +45,10 @@ impl PluginFactory for DeviceAuthFactory {
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?,
         );
-        plan.provide_local::<DeviceAuthenticationContract>(registry.clone())?;
-        plan.provide_local::<DeviceAdministrationContract>(registry.clone())?;
+        plan.provide_locals([
+            LocalService::new::<DeviceAuthenticationContract>(registry.clone()),
+            LocalService::new::<DeviceAdministrationContract>(registry.clone()),
+        ])?;
         let cleanup = registry;
         plan.defer(
             "revoke authentication generation",

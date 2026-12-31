@@ -12,8 +12,8 @@ use rsi_client::{
 };
 use rsi_host::{Host, HostBuilder, Profile, ProfileEntry, ProfileProgram};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, Context, LocalContract, PluginFactory, PreparedActivation,
-    UpdateMode,
+    ActivationPlan, ConfigValue, Context, LocalContract, LocalService, PluginFactory,
+    PreparedActivation, UpdateMode,
 };
 use rsi_session_protocol::SessionContract;
 use rsi_ui::{ContributionLease, TargetKind, Ui, UiContract, UiTargetContract};
@@ -79,8 +79,10 @@ impl PluginFactory for Target {
             .0
             .lock()
             .expect("Session UI invalidation poisoned") = Arc::downgrade(&lease);
-        plan.provide_local::<UiTargetContract>(target)?;
-        plan.provide_local::<TargetLease>(lease.clone())?;
+        plan.provide_locals([
+            LocalService::new::<UiTargetContract>(target),
+            LocalService::new::<TargetLease>(lease.clone()),
+        ])?;
         plan.defer(
             "close exported Session target",
             Box::new(move || {

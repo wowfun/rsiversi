@@ -3,7 +3,8 @@ use async_trait::async_trait;
 use rsi_agent_turn_protocol::TurnServiceContract;
 use rsi_api_protocol::{ApiError, ApiRegistrarContract, ApiRegistration, json_handler};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, LocalContract, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use rsi_workspace_review_api::{ConversationIdentity, Reply, Request};
 use serde::{Deserialize, Serialize};
@@ -61,8 +62,10 @@ impl PluginFactory for WorkspaceReviewFactory {
         );
         let observer: Arc<dyn rsi_agent_turn_protocol::ExecutionObserver> =
             Arc::new(Observer(owner.clone()));
-        plan.provide_local::<rsi_agent_turn_protocol::ExecutionObserverContract>(observer)?;
-        plan.provide_local::<WorkspaceReviewContract>(owner.clone())?;
+        plan.provide_locals([
+            LocalService::new::<rsi_agent_turn_protocol::ExecutionObserverContract>(observer),
+            LocalService::new::<WorkspaceReviewContract>(owner.clone()),
+        ])?;
         plan.defer(
             "drain workspace review",
             Box::new(move || {

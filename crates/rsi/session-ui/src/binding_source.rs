@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::CallOrigin;
 use rsi_execution::{ExecutionLease, ExecutionResolver, ExecutionResolverContract};
-use rsi_meta::{ActivationPlan, ConfigValue, PluginFactory, PreparedActivation};
+use rsi_meta::{ActivationPlan, ConfigValue, LocalService, PluginFactory, PreparedActivation};
 use rsi_session_protocol::SessionContract;
 use rsi_session_protocol::{
     SessionIngressContract, SessionReadContract, SessionReads, SessionSource,
@@ -35,8 +35,10 @@ impl PluginFactory for SourceFactory {
             execution: plan.local::<ExecutionResolverContract>()?,
             lease: Mutex::default(),
         });
-        plan.provide_local::<SessionContract>(sessions)?;
-        plan.provide_local::<SessionSourceContract>(source)
+        plan.provide_locals([
+            LocalService::new::<SessionContract>(sessions),
+            LocalService::new::<SessionSourceContract>(source),
+        ])
     }
 }
 #[derive(Debug)]

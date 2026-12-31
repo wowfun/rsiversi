@@ -4,7 +4,9 @@ use super::{
     render,
 };
 use rsi_agent_composition_protocol::{AgentPromptScopeContract, PromptAssemblerContract};
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use serde::Deserialize;
 
 /// Ordinary Agent-only prompt plugin. No process or Store owner is created.
@@ -215,8 +217,10 @@ impl PluginFactory for PromptAssemblyFactory {
                     .map_err(activation)?,
             );
         }
-        plan.provide_local::<PromptRegistryContract>(registry.clone())?;
-        plan.provide_local::<PromptAssemblerContract>(registry)?;
+        plan.provide_locals([
+            LocalService::new::<PromptRegistryContract>(registry.clone()),
+            LocalService::new::<PromptAssemblerContract>(registry),
+        ])?;
         plan.defer(
             "withdraw native prompt services",
             Box::new(move || {

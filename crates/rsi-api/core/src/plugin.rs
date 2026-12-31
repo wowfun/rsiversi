@@ -1,7 +1,9 @@
 use crate::ApiRegistry;
 use async_trait::async_trait;
 use rsi_api_protocol::{ApiDispatchContract, ApiRegistrarContract};
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use std::sync::Arc;
 
 /// Ordinary owner of a domain-independent API registry generation.
@@ -31,7 +33,9 @@ impl PluginFactory for ApiFactory {
                 })
             }),
         )?;
-        plan.provide_local::<ApiRegistrarContract>(registry.clone())?;
-        plan.provide_local::<ApiDispatchContract>(registry)
+        plan.provide_locals([
+            LocalService::new::<ApiRegistrarContract>(registry.clone()),
+            LocalService::new::<ApiDispatchContract>(registry),
+        ])
     }
 }

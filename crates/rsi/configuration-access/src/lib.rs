@@ -10,7 +10,7 @@ use rsi_api_protocol::{
 };
 use rsi_configuration_api::GrantSnapshot;
 use rsi_meta::{
-    ActivationPlan, ConfigValue, Execution, LocalContract, MetaError, PluginFactory,
+    ActivationPlan, ConfigValue, Execution, LocalContract, LocalService, MetaError, PluginFactory,
     PreparedActivation,
 };
 use rsi_settings_api::{
@@ -584,8 +584,10 @@ impl PluginFactory for ConfigurationAccessFactory {
             )
             .map_err(|error| MetaError::Activation(error.to_string()))?,
         );
-        plan.provide_local::<ConfigurationAccessContract>(owner.clone())?;
-        plan.provide_local::<SettingsMutationPolicyContract>(owner.clone())?;
+        plan.provide_locals([
+            LocalService::new::<ConfigurationAccessContract>(owner.clone()),
+            LocalService::new::<SettingsMutationPolicyContract>(owner.clone()),
+        ])?;
         plan.defer(
             "drain configuration authority",
             Box::new(move || {

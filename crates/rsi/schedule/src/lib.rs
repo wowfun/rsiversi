@@ -19,7 +19,9 @@ use rsi_agent_turn_protocol::{
     SessionProjections, SessionProjectionsContract, SubmitSession, TurnError, TurnExecution,
     TurnExecutionContract, TurnService, TurnServiceContract,
 };
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use std::result::Result;
 use std::{
     collections::BTreeMap,
@@ -1113,8 +1115,10 @@ impl PluginFactory for ScheduleControllerFactory {
         let service = ScheduleService::new(&mut plan, self.clock.clone()).await?;
         service.restore().await.map_err(MetaError::InvalidInput)?;
         let shared = Arc::new(service.clone());
-        plan.provide_local::<ScheduleControllerContract>(shared.clone())?;
-        plan.provide_local::<WorkspaceScheduleContract>(shared.clone())?;
+        plan.provide_locals([
+            LocalService::new::<ScheduleControllerContract>(shared.clone()),
+            LocalService::new::<WorkspaceScheduleContract>(shared.clone()),
+        ])?;
         plan.defer(
             "stop Schedule controllers",
             Box::new(move || Box::pin(async move { shared.stop().await })),

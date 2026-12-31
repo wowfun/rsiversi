@@ -4,7 +4,9 @@
 #![allow(clippy::missing_errors_doc)]
 
 use async_trait::async_trait;
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use rsi_spill::{
     CaptureSink, MAXIMUM_SPILL_BYTES, MAXIMUM_SPILL_READ_BYTES, Result, SpillCapture, SpillError,
     SpillLocator, SpillPage, SpillReader, SpillReaderContract, SpillRef, SpillScope, SpillStore,
@@ -457,9 +459,10 @@ pub async fn activate_local_store(
         Ok(store) => (store.clone(), Some(store)),
         Err(error) => (Arc::new(Unavailable(error)), None),
     };
-    let reader: Arc<dyn SpillReader> = store.clone();
-    plan.provide_local::<SpillReaderContract>(reader)?;
-    plan.provide_local::<SpillStoreContract>(store)?;
+    plan.provide_locals([
+        LocalService::new::<SpillReaderContract>(store.clone()),
+        LocalService::new::<SpillStoreContract>(store),
+    ])?;
     plan.defer(
         "close spill writer and reader",
         Box::new(move || {

@@ -5,6 +5,7 @@ use rsi_approval_protocol::{
     ApprovalAnswerer, ApprovalDecision, ApprovalError, ApprovalOutcome, ApprovalRequest,
 };
 use rsi_counters::Mutex;
+use rsi_meta::LocalService;
 use rsi_session_protocol::{
     ApprovalSessions, MAXIMUM_PENDING_APPROVAL_BYTES, MAXIMUM_PENDING_APPROVALS,
     Result as SessionResult, SessionApprovalControl, SessionError,
@@ -69,9 +70,13 @@ impl rsi_meta::PluginFactory for ApprovalBrokerFactory {
                 })
             }),
         )?;
-        plan.provide_local::<rsi_session_protocol::SessionApprovalControlContract>(broker.clone())?;
-        plan.provide_local::<ResponseFallbackContract>(broker.clone())?;
-        plan.provide_local::<ApprovalBrokerContract>(broker)
+        plan.provide_locals([
+            LocalService::new::<rsi_session_protocol::SessionApprovalControlContract>(
+                broker.clone(),
+            ),
+            LocalService::new::<ResponseFallbackContract>(broker.clone()),
+            LocalService::new::<ApprovalBrokerContract>(broker),
+        ])
     }
 }
 

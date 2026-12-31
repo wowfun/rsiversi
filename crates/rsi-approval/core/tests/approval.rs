@@ -53,6 +53,34 @@ fn request() -> ApprovalRequest {
 }
 
 #[tokio::test]
+async fn a_full_registry_cannot_leave_half_an_approval_service() {
+    let mut limits = rsi_meta::RuntimeLimits::default();
+    limits.topology.maximum_services = 1;
+    let runtime = Runtime::new(limits).unwrap();
+    let root = runtime.root();
+    let fiber = root
+        .apply(
+            ResolvedFactory::linked(
+                "rsi.approval",
+                "test",
+                UpdateMode::Replayable,
+                Arc::new(ApprovalFactory),
+            ),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        fiber.snapshot().state,
+        rsi_meta::FiberState::Failed(_)
+    ));
+    assert!(root.lookup_local::<ApprovalContract>().is_none());
+    assert!(root.lookup_local::<ApprovalAnswerersContract>().is_none());
+    assert_eq!(runtime.resource_snapshot().services.current, 0);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn waterfall_short_circuits_and_missing_answerer_denies() {
     let runtime = Runtime::default();
     let fiber = runtime

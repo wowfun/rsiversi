@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use rsi_api_protocol::{ApiError, CallOrigin};
 use rsi_execution::{ExecutionOperation, ExecutionResolver, ExecutionResolverContract};
 use rsi_meta::{
-    ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
+    ActivationPlan, ConfigValue, Execution, LocalService, MetaError, PluginFactory,
+    PreparedActivation,
 };
 use rsi_storage::StorageError;
 use rsi_storage_domain::{Domain, DomainFacilityContract, DomainSpec, Schema};
@@ -495,8 +496,10 @@ impl PluginFactory for WorkspaceFactory {
             execution: plan.context().runtime().execution().clone(),
             closed: Arc::new(AtomicBool::new(false)),
         });
-        plan.provide_local::<WorkspaceRegistryContract>(service.clone())?;
-        plan.provide_local::<WorkspaceIngressContract>(service.clone())?;
+        plan.provide_locals([
+            LocalService::new::<WorkspaceRegistryContract>(service.clone()),
+            LocalService::new::<WorkspaceIngressContract>(service.clone()),
+        ])?;
         plan.defer(
             "withdraw Workspace registry",
             Box::new(move || {

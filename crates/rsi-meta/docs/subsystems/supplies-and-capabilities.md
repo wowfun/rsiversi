@@ -12,10 +12,11 @@ requires the setup transaction to be open. Use `Context::provide_local<C>`
 for an explicit `LocalSupplyId`-fenced disposer or after setup. Both paths
 reserve one slot and one undo entry before insertion.
 
-When one activation already has several services, `ActivationPlan::provide_locals`
-installs their typed `LocalService` values together. The array supplies the
-order. It shares one Runtime admission, owner check, setup guard and registry
-revision. Key lengths and supply identities are checked before taking the
+For services that are ready together and share an activation's failure
+policy, use `ActivationPlan::provide_locals`. Keep intermediate setup effects
+in order and register services with independent withdrawal separately.
+The array of typed `LocalService` values supplies the order. It shares one
+Runtime admission, owner check, setup guard and registry revision. Key lengths and supply identities are checked before taking the
 registry. Group size guides storage allocation only. Each insertion claims
 its own service and cleanup capacity. A conflict or capacity failure stops
 at that service. Earlier services keep their undo entries just as for

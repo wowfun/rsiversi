@@ -12,7 +12,9 @@ use rsi_media_protocol::{
     Media, MediaBackend, MediaBackendContract, MediaBody, MediaContract, MediaDescriptor,
     MediaError, MediaId, MediaKind, MediaRead, MediaReadContract, MediaRef, Result, StoredMedia,
 };
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Cursor, Write};
 use std::sync::Arc;
@@ -269,10 +271,10 @@ impl PluginFactory for MediaFactory {
             source_admission: Arc::new(Semaphore::new(maximum_inflight_source_bytes)),
             decode_admission: Arc::new(Semaphore::new(maximum_inflight_decode_bytes)),
         });
-        let media: Arc<dyn Media> = service.clone();
-        let read: Arc<dyn MediaRead> = service;
-        plan.provide_local::<MediaContract>(media)?;
-        plan.provide_local::<MediaReadContract>(read)
+        plan.provide_locals([
+            LocalService::new::<MediaContract>(service.clone()),
+            LocalService::new::<MediaReadContract>(service),
+        ])
     }
 }
 

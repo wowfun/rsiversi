@@ -10,7 +10,9 @@ use rsi_approval_protocol::{
     ApprovalDecision, ApprovalError, ApprovalLease, ApprovalOutcome, ApprovalRequest,
     MAXIMUM_APPROVAL_ANSWERERS, Result,
 };
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -202,9 +204,9 @@ impl PluginFactory for ApprovalFactory {
                 inner: Mutex::new(Inner::default()),
             }),
         });
-        let approval: Arc<dyn Approval> = service.clone();
-        let answerers: Arc<dyn ApprovalAnswerers> = service;
-        plan.provide_local::<ApprovalContract>(approval)?;
-        plan.provide_local::<ApprovalAnswerersContract>(answerers)
+        plan.provide_locals([
+            LocalService::new::<ApprovalContract>(service.clone()),
+            LocalService::new::<ApprovalAnswerersContract>(service),
+        ])
     }
 }

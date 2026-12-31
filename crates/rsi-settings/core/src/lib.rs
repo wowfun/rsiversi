@@ -11,7 +11,9 @@ mod retirement_tests;
 
 use async_trait::async_trait;
 use rsi_counters::{Mutex, observe};
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use rsi_settings_protocol::{
     Result, Settings, SettingsAccess, SettingsAccessContract, SettingsContract,
     SettingsDescription, SettingsDocument, SettingsError, SettingsLease, SettingsMetadata,
@@ -827,7 +829,9 @@ impl PluginFactory for SettingsFactory {
                 write_lock: Arc::new(AsyncMutex::new(())),
             }),
         });
-        plan.provide_local::<SettingsContract>(settings.clone())?;
-        plan.provide_local::<SettingsAccessContract>(settings)
+        plan.provide_locals([
+            LocalService::new::<SettingsContract>(settings.clone()),
+            LocalService::new::<SettingsAccessContract>(settings),
+        ])
     }
 }
