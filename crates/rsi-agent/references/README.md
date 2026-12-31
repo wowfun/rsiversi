@@ -45,9 +45,11 @@ Host grant policy stays with the product. Protected sources and targets cannot
 be captured. Equal path spellings on different machines do not share a workspace.
 
 Capture uses at most 1,024 Facts and 16 MiB of encoded suffix bodies, exporting
-only direct human text and visible conversation assistant text. Newer text wins
-the 1 MiB export limit. Explicit metadata records omissions and exact retained
-Fact coordinates. CAS stores the canonical envelope. Pending captures retain a
+only direct human text and visible conversation assistant text. Walk visible
+fields newest first until the 1 MiB limit, including block labels. Retain the
+newest complete UTF-8 characters of the oldest included field. Emit the
+selected text in source order with one label per block. Explicit metadata
+records omissions and exact retained Fact coordinates. CAS stores the canonical envelope. Pending captures retain a
 publication lease until explicit removal, successful acceptance or owner retirement,
 with at most 256 captures globally and four per target Session. Verification binds
 the complete frozen descriptor to its original target and returns a publication

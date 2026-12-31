@@ -1,14 +1,17 @@
+#[cfg(test)]
+use super::{AgentMessageContent, InputMessageSource, ModelEventPurpose};
 use super::{
-    AgentMessageContent, EffectId, FrozenReference, InputMessageSource,
-    MAXIMUM_REFERENCE_PREVIEW_BYTES, MAXIMUM_REFERENCE_SCAN_BYTES, MAXIMUM_REFERENCE_SCAN_FACTS,
-    MAXIMUM_REFERENCE_TEXT_BYTES, ModelEventPurpose, ReferenceBinding, ReferenceCapture,
+    EffectId, FrozenReference, MAXIMUM_REFERENCE_PREVIEW_BYTES, MAXIMUM_REFERENCE_SCAN_BYTES,
+    MAXIMUM_REFERENCE_SCAN_FACTS, MAXIMUM_REFERENCE_TEXT_BYTES, ReferenceBinding, ReferenceCapture,
     ReferenceMetadata, ReferenceOmission, ReferenceSnapshotEnvelope, ReferenceSnapshotRef,
     ReferenceSource, ReferenceSuffix, Result, SessionFact, SessionFactBody, SessionHeader, TurnId,
     invalid,
 };
+use rsi_agent_session_protocol::ReferenceContentKind;
 use rsi_agent_store_protocol::StoreFactSuffix;
 #[cfg(test)]
 use rsi_ai_protocol::{ContentDelta, LanguageEvent};
+use std::{borrow::Cow, fmt::Write as _, ops::Range};
 
 /// Only this module can construct or mutate an admitted capture envelope.
 #[derive(Debug, serde::Serialize)]
@@ -46,49 +49,46 @@ pub(super) fn capture(
     suffix: StoreFactSuffix,
 ) -> Result<ValidatedEnvelope> {
     suffix.validate(MAXIMUM_REFERENCE_SCAN_FACTS, MAXIMUM_REFERENCE_SCAN_BYTES)?;
+    let mut labels = String::with_capacity(32);
     let mut parts = Vec::new();
     let mut remaining = MAXIMUM_REFERENCE_TEXT_BYTES;
     let mut retained_after = suffix.through_seq;
     let mut retained_through = 0;
     let mut content_limited = false;
-    for group in groups(&suffix.facts).into_iter().rev() {
-        // One bounded label per conversation block, independent of streaming chunk size.
+    let mut fields = fragments(&suffix.facts).peekable();
+    while let Some(&(block, last, _)) = fields.peek() {
+        // Reserve one label per block, independent of the number of stream fragments.
         const LABEL_BYTES: usize = 96;
         if remaining <= LABEL_BYTES + 4 {
             content_limited = true;
             break;
         }
         let mut available = remaining - LABEL_BYTES;
-        let mut retained = Vec::new();
-        let mut first = 0;
-        let mut last = 0;
-        for (seq, text) in group.fragments.into_iter().rev() {
-            let take = available.min(text.len());
-            let start = text.ceil_char_boundary(text.len() - take);
+        let mut first = last;
+        while let Some((_, seq, text)) = fields.next_if(|(key, _, _)| *key == block) {
+            let start = text.ceil_char_boundary(text.len().saturating_sub(available));
             if start < text.len() {
-                let text = &text[start..];
-                available -= text.len();
-                retained.push(text.to_owned());
+                available -= text.len() - start;
+                parts.push(Part::Text(text, start));
                 first = seq;
-                last = last.max(seq);
             }
-            if start > 0 {
+            if start != 0 {
                 content_limited = true;
                 break;
             }
         }
-        if retained.is_empty() {
-            content_limited = true;
-            break;
-        }
-        retained.reverse();
-        let label = format!("\n[{} · Facts {first}–{last}]\n", group.role);
+        let role = match block {
+            Block::Human(_) => "Human",
+            Block::Assistant(..) | Block::ImportedAnswer(_) => "Assistant",
+        };
+        let start = labels.len();
+        let _ = write!(labels, "\n[{role} · Facts {first}–{last}]\n");
+        let label = start..labels.len();
         debug_assert!(label.len() <= LABEL_BYTES);
-        let part = label + &retained.concat();
-        remaining -= part.len();
+        remaining = available + LABEL_BYTES - label.len();
+        parts.push(Part::Label(label));
         retained_after = first - 1;
         retained_through = retained_through.max(last);
-        parts.push(part);
         if content_limited {
             break;
         }
@@ -98,8 +98,13 @@ pub(super) fn capture(
             "the bounded source interval contains no exportable conversation text",
         ));
     }
-    parts.reverse();
-    let text = parts.concat();
+    let mut text = String::with_capacity(MAXIMUM_REFERENCE_TEXT_BYTES - remaining);
+    for part in parts.into_iter().rev() {
+        match part {
+            Part::Label(range) => text.push_str(&labels[range]),
+            Part::Text(piece, start) => text.push_str(&piece[start..]),
+        }
+    }
     let mut omissions = Vec::new();
     if suffix.after_seq() > 0 {
         omissions.push(if suffix.byte_limited {
@@ -143,115 +148,42 @@ pub(super) fn capture(
     ValidatedEnvelope::new(envelope)
 }
 
-#[derive(Eq, PartialEq)]
+enum Part<'a> {
+    Label(Range<usize>),
+    Text(Cow<'a, str>, usize),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Block<'a> {
     Human(u64),
     ImportedAnswer(u64),
     Assistant(&'a TurnId, &'a EffectId, usize),
 }
-struct Group<'a> {
-    key: Block<'a>,
-    role: &'static str,
-    fragments: Vec<(u64, std::borrow::Cow<'a, str>)>,
-}
-fn groups(facts: &[SessionFact]) -> Vec<Group<'_>> {
-    let mut groups: Vec<Group<'_>> = Vec::new();
-    for fact in facts {
-        match fact.body() {
-            SessionFactBody::ImportedExchange {
-                question, reply, ..
-            } => {
-                append_group(
-                    &mut groups,
-                    Block::Human(fact.seq()),
-                    "Human",
-                    fact.seq(),
-                    question,
-                );
-                if let rsi_agent_session_protocol::ImportedReply::Answer { text, .. } = reply {
-                    append_group(
-                        &mut groups,
-                        Block::ImportedAnswer(fact.seq()),
-                        "Assistant",
-                        fact.seq(),
-                        text,
-                    );
+
+fn fragments(facts: &[SessionFact]) -> impl Iterator<Item = (Block<'_>, u64, Cow<'_, str>)> {
+    facts
+        .iter()
+        .rev()
+        .filter(|fact| !matches!(fact.body(), SessionFactBody::ToolResult { .. }))
+        .flat_map(|fact| {
+            super::reference_texts(fact).rev().filter_map(move |field| {
+                if field.text.is_empty() {
+                    return None;
                 }
-            }
-            SessionFactBody::TurnAccepted { text, .. } => append_group(
-                &mut groups,
-                Block::Human(fact.seq()),
-                "Human",
-                fact.seq(),
-                text,
-            ),
-            SessionFactBody::ImageRequested { request, .. } => append_group(
-                &mut groups,
-                Block::Human(fact.seq()),
-                "Human",
-                fact.seq(),
-                request.prompt(),
-            ),
-            SessionFactBody::InputMessageClaimed {
-                source: InputMessageSource::Human { .. },
-                content,
-                ..
-            } => {
-                for item in content {
-                    if let AgentMessageContent::Text { text } = item {
-                        append_group(
-                            &mut groups,
-                            Block::Human(fact.seq()),
-                            "Human",
-                            fact.seq(),
-                            text,
-                        );
-                    }
-                }
-            }
-            SessionFactBody::ModelAttemptSettled {
-                turn_id,
-                effect_id,
-                purpose: ModelEventPurpose::Conversation,
-                ..
-            } => {
-                for item in super::selected::reference_texts(fact) {
-                    append_group(
-                        &mut groups,
-                        Block::Assistant(turn_id, effect_id, item.record.content_index),
-                        "Assistant",
-                        fact.seq(),
-                        item.text,
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-    groups
-}
-fn append_group<'a>(
-    groups: &mut Vec<Group<'a>>,
-    key: Block<'a>,
-    role: &'static str,
-    seq: u64,
-    text: impl Into<std::borrow::Cow<'a, str>>,
-) {
-    let text = text.into();
-    if text.is_empty() {
-        return;
-    }
-    if let Some(last) = groups.last_mut()
-        && last.key == key
-    {
-        last.fragments.push((seq, text));
-    } else {
-        groups.push(Group {
-            key,
-            role,
-            fragments: vec![(seq, text)],
-        });
-    }
+                let seq = field.record.sequence;
+                let key = match field.record.kind {
+                    ReferenceContentKind::Human => Block::Human(seq),
+                    ReferenceContentKind::Assistant => match fact.body() {
+                        SessionFactBody::ModelAttemptSettled {
+                            turn_id, effect_id, ..
+                        } => Block::Assistant(turn_id, effect_id, field.record.content_index),
+                        _ => Block::ImportedAnswer(seq),
+                    },
+                    ReferenceContentKind::ToolEvidence => return None,
+                };
+                Some((key, seq, field.text))
+            })
+        })
 }
 
 #[cfg(test)]
@@ -592,6 +524,48 @@ mod tests {
         assert_eq!(exported.as_envelope().metadata.retained_interval().0, 1);
         assert_eq!(exported.as_envelope().metadata.retained_interval().1, 10);
     }
+    #[test]
+    fn suffix_keeps_the_latest_fragments_in_source_order_under_one_label_per_block() {
+        let h = header();
+        let human = |id: &str, texts: &[&str]| {
+            input(
+                InputMessageSource::Human {
+                    attribution: None,
+                    message_id: MessageId::new(id).unwrap(),
+                },
+                texts
+                    .iter()
+                    .map(|text| AgentMessageContent::Text {
+                        text: (*text).into(),
+                    })
+                    .collect(),
+            )
+        };
+        let suffix = suffix(
+            0,
+            vec![
+                human("first", &["omit"]),
+                model(
+                    ModelEventPurpose::Conversation,
+                    ContentDelta::Text("界".repeat(400_000)),
+                ),
+                human("last", &["last ", "message"]),
+            ],
+        );
+        let envelope = capture(&h, &h, suffix).unwrap().0;
+        let last = "\n[Human · Facts 3–3]\nlast message";
+        let retained = (MAXIMUM_REFERENCE_TEXT_BYTES - last.len() - 96) / "界".len();
+        assert_eq!(
+            envelope.text,
+            format!("\n[Assistant · Facts 2–2]\n{}{last}", "界".repeat(retained))
+        );
+        assert_eq!(envelope.metadata.retained_interval(), (2, 3));
+        assert_eq!(
+            envelope.metadata.omissions(),
+            [ReferenceOmission::ContentBytes]
+        );
+    }
+
     #[test]
     fn streaming_deltas_coalesce_without_joining_distinct_model_blocks() {
         use rsi_ai_protocol::{ContentStart, FinishReason};

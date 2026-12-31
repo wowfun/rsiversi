@@ -23,7 +23,7 @@ pub struct ReferenceText<'a> {
 
 /// Enumerates the closed export surface of one already validated Fact.
 /// Exports retain source indices so the indexing owner can report omissions.
-pub fn reference_texts(fact: &SessionFact) -> impl Iterator<Item = ReferenceText<'_>> {
+pub fn reference_texts(fact: &SessionFact) -> impl DoubleEndedIterator<Item = ReferenceText<'_>> {
     fields(fact, None)
 }
 
@@ -35,7 +35,10 @@ fn items<T>(parts: &[T], selected: Option<usize>) -> impl Iterator<Item = (usize
         .take(selected.map_or(parts.len(), |_| 1))
 }
 
-fn fields(fact: &SessionFact, selected: Option<usize>) -> impl Iterator<Item = ReferenceText<'_>> {
+fn fields(
+    fact: &SessionFact,
+    selected: Option<usize>,
+) -> impl DoubleEndedIterator<Item = ReferenceText<'_>> {
     use ReferenceContentKind::{Assistant, Human, ToolEvidence};
     let mut fields = SmallVec::<[Option<ReferenceText<'_>>; 2]>::new();
     let item = |kind, content_index, text| ReferenceText {
