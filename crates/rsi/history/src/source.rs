@@ -98,16 +98,19 @@ impl Batch {
     pub(super) fn append_native(
         &mut self,
         identity: &ReferenceSource,
-        window: &rsi_agent_store_protocol::StoreHistoryWindow,
+        window: rsi_agent_store_protocol::StoreHistoryWindow,
     ) -> Result<()> {
         self.through = window.through_seq;
         self.horizon = window.durable_seq;
         self.has_more = self.through < self.horizon;
-        for fact in &window.facts {
-            let fields =
-                rsi_agent_references::reference_texts(fact).map(|field| (field.record, field.text));
-            if !self.append_original(identity, fields, fact.encoded_len())? {
-                self.through = fact.seq() - 1;
+        for fact in window.facts {
+            let seq = fact.seq();
+            let encoded = fact.encoded_len();
+            let fits = rsi_agent_references::with_reference_texts(fact, |fields| {
+                self.append_original(identity, fields, encoded)
+            })?;
+            if !fits {
+                self.through = seq - 1;
                 self.has_more = true;
                 break;
             }
@@ -526,7 +529,7 @@ impl ProductHistorySearch {
                 check(stop)?;
                 let window = self.native_window(&binding.session_id, after).await?;
                 check(stop)?;
-                batch.append_native(identity, &window)?;
+                batch.append_native(identity, window)?;
             }
             ReferenceSource::Observed { .. } => {
                 let (id, epoch) = observed(identity)?;

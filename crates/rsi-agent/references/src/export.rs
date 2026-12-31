@@ -166,23 +166,25 @@ fn fragments(facts: &[SessionFact]) -> impl Iterator<Item = (Block<'_>, u64, Cow
         .rev()
         .filter(|fact| !matches!(fact.body(), SessionFactBody::ToolResult { .. }))
         .flat_map(|fact| {
-            super::reference_texts(fact).rev().filter_map(move |field| {
-                if field.text.is_empty() {
-                    return None;
-                }
-                let seq = field.record.sequence;
-                let key = match field.record.kind {
-                    ReferenceContentKind::Human => Block::Human(seq),
-                    ReferenceContentKind::Assistant => match fact.body() {
-                        SessionFactBody::ModelAttemptSettled {
-                            turn_id, effect_id, ..
-                        } => Block::Assistant(turn_id, effect_id, field.record.content_index),
-                        _ => Block::ImportedAnswer(seq),
-                    },
-                    ReferenceContentKind::ToolEvidence => return None,
-                };
-                Some((key, seq, field.text))
-            })
+            super::reference_texts(fact, None)
+                .rev()
+                .filter_map(move |(record, text)| {
+                    if text.is_empty() {
+                        return None;
+                    }
+                    let seq = record.sequence;
+                    let key = match record.kind {
+                        ReferenceContentKind::Human => Block::Human(seq),
+                        ReferenceContentKind::Assistant => match fact.body() {
+                            SessionFactBody::ModelAttemptSettled {
+                                turn_id, effect_id, ..
+                            } => Block::Assistant(turn_id, effect_id, record.content_index),
+                            _ => Block::ImportedAnswer(seq),
+                        },
+                        ReferenceContentKind::ToolEvidence => return None,
+                    };
+                    Some((key, seq, text))
+                })
         })
 }
 
@@ -316,33 +318,30 @@ mod tests {
             facts: vec![fact],
             encoded_bytes,
         };
-        let fields: Vec<_> = crate::reference_texts(&window.facts[0]).collect();
+        let fields: Vec<_> = crate::reference_texts(&window.facts[0], None).collect();
         assert_eq!(fields.len(), 2);
         assert_eq!(
-            (fields[0].record.content_index, fields[0].text.as_ref()),
+            (fields[0].0.content_index, fields[0].1.as_ref()),
             (0, "first second🦀")
         );
-        assert_eq!(fields[1].record.content_index, 2);
+        assert_eq!(fields[1].0.content_index, 2);
         assert!(
-            matches!(fields[1].text, std::borrow::Cow::Borrowed("one fragment")),
+            matches!(fields[1].1, std::borrow::Cow::Borrowed("one fragment")),
             "single text fragment was copied"
         );
-        for field in &fields {
+        for (record, text) in &fields {
             let mut selection = rsi_agent_session_protocol::ReferenceSelection {
-                record: field.record.clone(),
+                record: record.clone(),
                 through_seq: 91,
                 start: 0,
-                end: field.text.len(),
-                text_sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
-                    field.text.as_bytes(),
-                )),
+                end: text.len(),
+                text_sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(text.as_bytes())),
                 scanned_bytes: encoded_bytes,
             };
-            let selected =
-                crate::selected_native_text(&window, &selection, field.text.len()).unwrap();
-            assert_eq!(selected, field.text);
+            let selected = crate::selected_native_text(&window, &selection, text.len()).unwrap();
+            assert_eq!(&selected, text);
             selection.record.content_index = 1;
-            assert!(crate::selected_native_text(&window, &selection, field.text.len()).is_err());
+            assert!(crate::selected_native_text(&window, &selection, text.len()).is_err());
         }
     }
 
@@ -384,6 +383,103 @@ mod tests {
                 true,
             )
             .unwrap(),
+        }
+    }
+    fn tool_result(display: String) -> SessionFactBody {
+        SessionFactBody::ToolResult {
+            turn_id: TurnId::new("turn").unwrap(),
+            effect_id: EffectId::new("tool").unwrap(),
+            identity: rsi_tools_protocol::ToolResultIdentity::new(
+                "owner",
+                "invoke",
+                "call",
+                "a".repeat(64),
+            )
+            .unwrap(),
+            result: rsi_tools_protocol::ToolResult::new(
+                serde_json::json!({"data":"tool-result-secret"}),
+                vec![rsi_tools_protocol::ToolContent::Text { text: display }],
+                false,
+            )
+            .unwrap()
+            .into(),
+            conclusion: None,
+        }
+    }
+    #[test]
+    fn indexing_reuses_display_text_without_taking_from_shared_results() {
+        let display = String::from("visible evidence");
+        let buffer = display.as_ptr();
+        let fact = SessionFact::new(3, 1, tool_result(display)).unwrap();
+        let check = |fact, unique| {
+            crate::with_reference_texts(fact, |mut fields| {
+                let (record, text) = fields.next().unwrap();
+                assert_eq!(record.sequence, 3);
+                assert_eq!(record.kind, ReferenceContentKind::ToolEvidence);
+                assert_eq!(text, "visible evidence");
+                assert_eq!(text.as_ptr(), buffer);
+                assert_eq!(matches!(text, Cow::Owned(_)), unique);
+                assert!(fields.next().is_none());
+            });
+        };
+        check(fact.clone(), false);
+        check(fact, true);
+    }
+
+    #[test]
+    fn consumed_and_borrowed_exports_agree_on_original_coordinates_and_privacy() {
+        let suffix = suffix(
+            0,
+            vec![
+                SessionFactBody::ImportedExchange {
+                    title: None,
+                    asked_at_ms: 1,
+                    question: "original".into(),
+                    reply: rsi_agent_session_protocol::ImportedReply::Answer {
+                        text: "reply".into(),
+                        reasoning: Some("hidden".into()),
+                    },
+                },
+                input(
+                    InputMessageSource::Agent {
+                        message_id: MessageId::new("hidden").unwrap(),
+                        source_session_id: SessionId::new("child").unwrap(),
+                    },
+                    text("hidden"),
+                ),
+                input(
+                    InputMessageSource::Human {
+                        attribution: None,
+                        message_id: MessageId::new("human").unwrap(),
+                    },
+                    vec![
+                        AgentMessageContent::Text { text: "a".into() },
+                        AgentMessageContent::Text { text: "b".into() },
+                    ],
+                ),
+                model(
+                    ModelEventPurpose::Conversation,
+                    ContentDelta::Text("visible".into()),
+                ),
+            ],
+        );
+        for (fact, count) in suffix.facts.into_iter().zip([2, 0, 2, 1]) {
+            let expected: Vec<_> = crate::reference_texts(&fact, None)
+                .map(|(record, text)| {
+                    assert_ne!(text, "hidden");
+                    (record, text.as_ptr())
+                })
+                .collect();
+            assert_eq!(expected.len(), count);
+            crate::with_reference_texts(fact, |mut fields| {
+                for (record, buffer) in expected {
+                    let (indexed, text) = fields.next().unwrap();
+                    assert_eq!(indexed, record);
+                    assert_eq!(text.as_ptr(), buffer);
+                    assert_eq!(matches!(text, Cow::Owned(_)), record.sequence != 4);
+                }
+                assert!(fields.next().is_none());
+            });
         }
     }
     #[test]
@@ -487,27 +583,7 @@ mod tests {
                         ModelEventPurpose::Conversation,
                         ContentDelta::Text("visible-assistant".into()),
                     ),
-                    SessionFactBody::ToolResult {
-                        turn_id: TurnId::new("turn").unwrap(),
-                        effect_id: EffectId::new("tool").unwrap(),
-                        identity: rsi_tools_protocol::ToolResultIdentity::new(
-                            "owner",
-                            "invoke",
-                            "call",
-                            "a".repeat(64),
-                        )
-                        .unwrap(),
-                        result: rsi_tools_protocol::ToolResult::new(
-                            serde_json::json!({"data":"tool-result-secret"}),
-                            vec![rsi_tools_protocol::ToolContent::Text {
-                                text: "tool-content-secret".into(),
-                            }],
-                            false,
-                        )
-                        .unwrap()
-                        .into(),
-                        conclusion: None,
-                    },
+                    tool_result("tool-content-secret".into()),
                 ],
             ),
         )

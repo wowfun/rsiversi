@@ -27,7 +27,8 @@ derived document boundary or when the step must yield. One conversation
 publishes its accumulated documents and coverage together.
 Derived index documents additionally stop before an original when reaching 8192
 fields or 64 MiB of encoded metadata plus text. The batch takes ownership of
-exported text and keeps all fields of one original together. If they do not
+exported text from consumed native windows, reusing the decoded strings
+where possible. All fields of one original stay together. If they do not
 fit, their tentative entries are discarded and the next batch retries the
 whole original.
 External pages preserve their own 64-record/256-KiB bound. Indexing reads at

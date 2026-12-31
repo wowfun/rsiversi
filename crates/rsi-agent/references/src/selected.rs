@@ -12,66 +12,131 @@ use sha2::{Digest as _, Sha256};
 use smallvec::SmallVec;
 use std::borrow::Cow;
 
-/// Borrows visible text where possible and excludes provider inputs, reasoning and raw Tool JSON.
+type Field<'a> = (ReferenceRecord, Cow<'a, str>);
+type Fields<'a> = SmallVec<[Option<Field<'a>>; 2]>;
+
+/// Visible original text in source order. Gaps retain their original content indices.
 #[derive(Debug)]
-pub struct ReferenceText<'a> {
-    /// Original source coordinate, never an index-generated identity.
-    pub record: ReferenceRecord,
-    /// Full original field. Callers must enforce their own aggregate response budget.
-    pub text: Cow<'a, str>,
+pub struct ReferenceTexts<'a>(smallvec::IntoIter<[Option<Field<'a>>; 2]>);
+
+impl<'a> Iterator for ReferenceTexts<'a> {
+    type Item = Field<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.find_map(std::convert::identity)
+    }
 }
 
-/// Enumerates the closed export surface of one already validated Fact.
-/// Exports retain source indices so the indexing owner can report omissions.
-pub fn reference_texts(fact: &SessionFact) -> impl DoubleEndedIterator<Item = ReferenceText<'_>> {
-    fields(fact, None)
-}
-
-fn items<T>(parts: &[T], selected: Option<usize>) -> impl Iterator<Item = (usize, &T)> {
+fn items<T>(
+    parts: impl IntoIterator<Item = T>,
+    selected: Option<usize>,
+) -> impl Iterator<Item = (usize, T)> {
     parts
-        .iter()
+        .into_iter()
         .enumerate()
         .skip(selected.unwrap_or(0))
-        .take(selected.map_or(parts.len(), |_| 1))
+        .take(selected.map_or(usize::MAX, |_| 1))
 }
 
-fn fields(
-    fact: &SessionFact,
-    selected: Option<usize>,
-) -> impl DoubleEndedIterator<Item = ReferenceText<'_>> {
-    use ReferenceContentKind::{Assistant, Human, ToolEvidence};
-    let mut fields = SmallVec::<[Option<ReferenceText<'_>>; 2]>::new();
-    let item = |kind, content_index, text| ReferenceText {
-        record: ReferenceRecord {
-            sequence: fact.seq(),
+fn field(
+    sequence: u64,
+    kind: ReferenceContentKind,
+    content_index: usize,
+    text: Cow<'_, str>,
+) -> Field<'_> {
+    (
+        ReferenceRecord {
+            sequence,
             kind,
             content_index,
         },
-        text: Cow::Borrowed(text),
-    };
-    match fact.body() {
-        SessionFactBody::ImportedExchange {
-            question, reply, ..
-        } => {
-            fields.push(Some(item(Human, 0, question)));
-            if let rsi_agent_session_protocol::ImportedReply::Answer { text, .. } = reply {
-                fields.push(Some(item(Assistant, 0, text)));
-            }
-        }
-        SessionFactBody::TurnAccepted { text, .. } => fields.push(Some(item(Human, 0, text))),
-        SessionFactBody::ImageRequested { request, .. } => {
-            fields.push(Some(item(Human, 0, request.prompt())));
-        }
-        SessionFactBody::InputMessageClaimed {
-            source: InputMessageSource::Human { .. },
-            content,
-            ..
-        } => {
-            for (index, part) in items(content, selected) {
-                if let AgentMessageContent::Text { text } = part {
-                    fields.push(Some(item(Human, index, text)));
+        text,
+    )
+}
+
+// The same patterns bind &String for reads and &mut String for a consumed Fact.
+// Keep source filtering and content coordinates identical in both cases.
+macro_rules! messages {
+    ($seq:expr, $body:expr, $selected:expr, $text:expr, $other:ident) => {{
+        use ReferenceContentKind::{Assistant, Human};
+        let mut fields = Fields::new();
+        let mut emit = |kind, index, text| {
+            fields.push(Some(field($seq, kind, index, $text(text))));
+        };
+        match $body {
+            SessionFactBody::ImportedExchange {
+                question, reply, ..
+            } => {
+                emit(Human, 0, question);
+                if let rsi_agent_session_protocol::ImportedReply::Answer { text, .. } = reply {
+                    emit(Assistant, 0, text);
                 }
             }
+            SessionFactBody::TurnAccepted { text, .. } => emit(Human, 0, text),
+            SessionFactBody::InputMessageClaimed {
+                source: InputMessageSource::Human { .. },
+                content,
+                ..
+            } => {
+                for (index, part) in items(content, $selected) {
+                    if let AgentMessageContent::Text { text } = part {
+                        emit(Human, index, text);
+                    }
+                }
+            }
+            other => fields = $other($seq, other, $selected),
+        }
+        fields
+    }};
+}
+
+/// Consume the validated Fact. Transfer decoded strings into the index and leave
+/// shared data borrowed so skipped fields never have to be copied.
+pub fn with_reference_texts<R>(
+    fact: SessionFact,
+    consume: impl FnOnce(ReferenceTexts<'_>) -> R,
+) -> R {
+    let sequence = fact.seq();
+    let mut body = fact.into_body();
+    let take = |s| Cow::Owned(std::mem::take(s));
+    let fields = messages!(sequence, &mut body, None, take, take_shared);
+    consume(ReferenceTexts(fields.into_iter()))
+}
+
+pub(super) fn reference_texts(
+    fact: &SessionFact,
+    selected: Option<usize>,
+) -> impl DoubleEndedIterator<Item = Field<'_>> {
+    let fields = messages!(fact.seq(), fact.body(), selected, Cow::from, shared);
+    fields.into_iter().flatten()
+}
+
+fn take_shared(sequence: u64, body: &mut SessionFactBody, selected: Option<usize>) -> Fields<'_> {
+    if let SessionFactBody::ToolResult { result, .. } = body
+        && let Some(result) = std::sync::Arc::get_mut(result)
+    {
+        let mut fields = Fields::new();
+        for (index, part) in result.content.iter_mut().enumerate() {
+            if let rsi_tools_protocol::ToolContent::Text { text } = part {
+                fields.push(Some(field(
+                    sequence,
+                    ReferenceContentKind::ToolEvidence,
+                    index,
+                    Cow::Owned(std::mem::take(text)),
+                )));
+            }
+        }
+        return fields;
+    }
+    shared(sequence, body, selected)
+}
+
+fn shared(sequence: u64, body: &SessionFactBody, selected: Option<usize>) -> Fields<'_> {
+    use ReferenceContentKind::{Assistant, Human, ToolEvidence};
+    let mut fields = Fields::new();
+    let item = |kind, index, text| field(sequence, kind, index, Cow::Borrowed(text));
+    match body {
+        SessionFactBody::ImageRequested { request, .. } => {
+            fields.push(Some(item(Human, 0, request.prompt())));
         }
         SessionFactBody::ToolResult { result, .. } => {
             for (index, part) in items(&result.content, selected) {
@@ -100,7 +165,7 @@ fn fields(
                     fields.resize_with(slot + 1, || None);
                 }
                 let mut parts = s.iter();
-                let field = fields[slot].get_or_insert_with(|| {
+                let (_, text) = fields[slot].get_or_insert_with(|| {
                     item(
                         Assistant,
                         index,
@@ -108,7 +173,7 @@ fn fields(
                     )
                 });
                 if !parts.as_slice().is_empty() {
-                    let text = field.text.to_mut();
+                    let text = text.to_mut();
                     for part in parts {
                         text.push_str(part);
                     }
@@ -117,7 +182,7 @@ fn fields(
         }
         _ => {}
     }
-    fields.into_iter().flatten()
+    fields
 }
 
 /// Matches a single-Fact Store window to a native selection before slicing.
@@ -139,13 +204,13 @@ pub fn selected_native_text<'a>(
         .facts
         .first()
         .ok_or_else(|| invalid("selected original is unavailable"))?;
-    let original = fields(fact, Some(selection.record.content_index))
-        .find(|text| text.record == selection.record)
+    let (_, text) = reference_texts(fact, Some(selection.record.content_index))
+        .find(|(record, _)| *record == selection.record)
         .ok_or_else(|| invalid("selected content is not exportable"))?;
-    if original.text.len() != original_bytes {
+    if text.len() != original_bytes {
         return Err(invalid("selected original full length mismatch"));
     }
-    Ok(original.text)
+    Ok(text)
 }
 
 fn envelope(

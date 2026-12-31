@@ -27,7 +27,10 @@ boundaries. For an observation, the product owner rereads and authorizes
 the original before the trusted in-process capture boundary. References checks
 the digest against those bytes before slicing. Native reads and capture use the
 same window and export-field checks. A reader may borrow the original for the
-duration of the window and return just the requested slice. Project assistant
+duration of the window and return just the requested slice. An indexer
+consuming a validated Fact can take ownership of decoded human and imported
+text and uniquely held Tool display text. Both projections retain identical
+content indices and exclude the same private fields. Project assistant
 text directly from validated packed text runs. A single fragment stays
 borrowed. Join fragments within the same block in stream order and expose
 blocks in source index order. An exact selection joins only its own block.

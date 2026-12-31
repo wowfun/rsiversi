@@ -585,11 +585,12 @@ impl ProductHistorySearch {
         let target = window.durable_seq;
         let mut batch = source::Batch::default();
         loop {
-            batch.append_native(identity, &window)?;
+            let through = window.through_seq;
+            batch.append_native(identity, window)?;
             if batch.through >= target
                 || *spare == 0
                 || batch.retained >= remaining
-                || batch.through < window.through_seq
+                || batch.through < through
             {
                 return Ok(batch);
             }
