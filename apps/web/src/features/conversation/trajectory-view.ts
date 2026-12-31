@@ -195,7 +195,8 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     const resized = canvas.width !== nextW || canvas.height !== nextH;
     if (canvas.width !== nextW) canvas.width = nextW;
     if (canvas.height !== nextH) canvas.height = nextH;
-    if (resized || paintDirty) schedulePaint();
+    // Changing the backing size clears the bitmap after the frame callbacks.
+    if (resized || paintDirty) paint();
   });
   function label(i:number) {
     const entry = records[i]!;

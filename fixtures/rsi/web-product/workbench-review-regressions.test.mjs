@@ -27634,16 +27634,26 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await call.waitFor();
     assert.equal(await timeline.getAttribute('aria-valuenow'), '244');
     // Only the selected-record marker reaches the top of the canvas.
-    const markerVisible = () => timeline.evaluate(async canvas => {
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const pixels = canvas.getContext("2d").getImageData(0,0,canvas.width,1).data;
-      return pixels.some((value,i) => i % 4 === 3 && value !== 0);
+    const marker = await timeline.evaluateHandle(canvas => {
+      const visible = () => {
+        const pixels = canvas.getContext("2d").getImageData(0,0,canvas.width,1).data;
+        return pixels.some((value,i) => i % 4 === 3 && value !== 0);
+      };
+      const frames = [];
+      const observer = new ResizeObserver(() => frames.push(visible()));
+      observer.observe(canvas);
+      return {visible, stop() { observer.disconnect(); return frames; }};
     });
     await timeline.press("=");
     await timeline.press("=");
-    assert(await markerVisible(), "keyboard zoom keeps the last record visible");
+    await afterLayout(page);
+    const frames = await marker.evaluate(probe => probe.stop());
+    assert(frames.length && frames.every(Boolean), "zoom paints the marker in each resized frame");
+    assert(await marker.evaluate(probe => probe.visible()), "keyboard zoom keeps the last record visible");
     await action("duration").click();
-    assert(await markerVisible(), "duration moves the marker without losing it from view");
+    await afterLayout(page);
+    assert(await marker.evaluate(probe => probe.visible()), "duration moves the marker without losing it from view");
+    await marker.dispose();
     assert(await page.locator(".rsi-timeline button").isVisible(), "scale changes preserve zoom");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-marker-"+locale+".png")});
     await timeline.press("0");
