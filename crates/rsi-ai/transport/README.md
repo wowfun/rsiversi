@@ -53,14 +53,14 @@ repeat global safe-state simulations after a broadcast wake-up.
 
 Text-only JSON requests remain one buffered body with a `Content-Length`.
 Requests containing binary media stream base64 from retained bytes without an
-encoded full-body copy. Structured JSON Pointer slots identify insertions;
-caller strings are never interpreted as replacement markers. The builder
-rejects more than 256 replacements and computes the exact projected encoded
-length before returning any body; concrete providers cap that projection at
-384 MiB. Marker discovery borrows only possible collisions in caller keys and
-values. It releases those references before filling slots. Discovery and
-location each traverse the template once. The raw base64 chunk size is
-compile-time constrained to a multiple of three.
+encoded full-body copy. Each JSON Pointer must refer to a distinct `null`
+slot, including a possible root slot. Resolve the slots against the same
+immutable template being serialized. Write each escaped prefix in place,
+record where the stream continues with media and leave unrelated keys,
+values and nulls untouched. At most 256 slots are admitted. The transport
+checks the exact projected length before returning a body. Concrete providers
+cap it at 384 MiB. Raw base64 chunks are a multiple of three bytes except
+possibly the last chunk of each insertion.
 
 The streaming response extractor owns JSON string/key escaping, nesting, total
 body, retained envelope, and extracted-item bounds. It replaces an extracted

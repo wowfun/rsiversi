@@ -175,7 +175,7 @@ async fn body(input: Input<'_>) -> Result<(JsonRequestBody, BTreeSet<String>), A
     if !generation.is_empty() {
         body["generationConfig"] = Value::Object(generation);
     }
-    let body = json_base64_body(body, media, MAX_PROVIDER_REQUEST_BODY_BYTES)
+    let body = json_base64_body(&body, media, MAX_PROVIDER_REQUEST_BODY_BYTES)
         .map_err(invalid_request_error)?;
     Ok((body, ids))
 }

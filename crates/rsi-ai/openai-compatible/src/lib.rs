@@ -659,7 +659,7 @@ async fn build_request_body(
             );
         }
     }
-    json_base64_body(Value::Object(body), media, MAX_PROVIDER_REQUEST_BODY_BYTES)
+    json_base64_body(&Value::Object(body), media, MAX_PROVIDER_REQUEST_BODY_BYTES)
         .map_err(invalid_request_error)
 }
 

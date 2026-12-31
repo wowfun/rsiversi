@@ -871,7 +871,7 @@ async fn responses_request(
         );
     }
     json_base64_body(
-        Value::Object(body),
+        &Value::Object(body),
         media_replacements,
         MAX_PROVIDER_REQUEST_BODY_BYTES,
     )

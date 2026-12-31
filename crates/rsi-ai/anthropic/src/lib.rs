@@ -180,7 +180,7 @@ impl Dialect for Messages {
                 body["output_config"]["effort"] = Value::String(level);
             }
         }
-        let body = json_base64_body(body, media, MAX_PROVIDER_REQUEST_BODY_BYTES)
+        let body = json_base64_body(&body, media, MAX_PROVIDER_REQUEST_BODY_BYTES)
             .map_err(invalid_request_error)?;
         Ok((body, ()))
     }

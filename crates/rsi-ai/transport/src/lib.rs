@@ -16,13 +16,7 @@ pub use json_projection::{JsonProjectionLimits, project_json_body};
 pub use model_page::{model_page, model_rows};
 pub use sse::{SseData, SseStream, decode_sse, decode_sse_with_idle};
 
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{fmt, pin::Pin, sync::Arc, time::Duration};
 
 use async_stream::stream;
 use async_trait::async_trait;
@@ -73,11 +67,6 @@ pub fn bearer_authorization_header(secret: &SecretValue) -> Result<HeaderValue, 
 /// Pull-based HTTP body bytes. Each transport failure is terminal.
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, TransportError>> + Send + 'static>>;
 
-enum RequestBodyPart {
-    Bytes(Bytes),
-    Base64(bytes::Bytes),
-}
-
 /// A JSON request body that is buffered when it has no media and streamed
 /// otherwise.
 pub struct JsonRequestBody {
@@ -117,13 +106,6 @@ pub struct JsonBase64Replacement {
     bytes: bytes::Bytes,
 }
 
-struct LocatedBase64Replacement {
-    start: usize,
-    end: usize,
-    prefix: Bytes,
-    bytes: bytes::Bytes,
-}
-
 impl fmt::Debug for JsonBase64Replacement {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -149,32 +131,23 @@ impl JsonBase64Replacement {
     }
 }
 
-fn stream_request_body(parts: Vec<RequestBodyPart>) -> ByteStream {
+fn stream_request_body(json: Bytes, media: Vec<(usize, Bytes)>) -> ByteStream {
     Box::pin(stream! {
-        for part in parts {
-            match part {
-                RequestBodyPart::Bytes(bytes) => {
-                    if !bytes.is_empty() {
-                        yield Ok(bytes);
-                    }
-                }
-                RequestBodyPart::Base64(bytes) => {
-                    for chunk in bytes.chunks(REQUEST_BODY_RAW_CHUNK_BYTES) {
-                        yield Ok(Bytes::from(BASE64.encode(chunk)));
-                    }
-                }
+        let mut start = 0;
+        for (offset, bytes) in media {
+            yield Ok(json.slice(start..offset));
+            for chunk in bytes.chunks(REQUEST_BODY_RAW_CHUNK_BYTES) {
+                yield Ok(Bytes::from(BASE64.encode(chunk)));
             }
+            start = offset;
         }
+        yield Ok(json.slice(start..));
     })
 }
 
-/// Fills declared `null` JSON slots with lazily base64-encoded media values.
-///
-/// The implementation owns the temporary wire markers and proves that they are
-/// absent from the complete JSON template before serializing it, so caller data
-/// cannot collide with a replacement marker.
+/// Fills distinct JSON null slots with lazily base64-encoded media values.
 pub fn json_base64_body(
-    mut template: Value,
+    template: &Value,
     replacements: Vec<JsonBase64Replacement>,
     maximum_body_bytes: usize,
 ) -> Result<JsonRequestBody, TransportError> {
@@ -187,16 +160,20 @@ pub fn json_base64_body(
         ));
     }
     if replacements.is_empty() {
-        let body = serde_json::to_vec(&template).map_err(|error| {
+        let body = serde_json::to_vec(template).map_err(|error| {
             TransportError::new("http.invalid_body_template", error.to_string())
         })?;
         ensure_projected_body_size(body.len(), maximum_body_bytes)?;
         return Ok(JsonRequestBody::buffered(body));
     }
 
-    let markers = media_markers(&template, replacements.len());
-    for (marker, replacement) in markers.iter().zip(&replacements) {
-        let slot = template.pointer_mut(&replacement.pointer).ok_or_else(|| {
+    // Each address identifies a distinct node of this borrowed, immutable tree.
+    // Only compare these identities here. No address enters the body or stream.
+    let mut slots = Vec::with_capacity(replacements.len());
+    let mut media = Vec::with_capacity(replacements.len());
+    let mut payload_bytes = 0usize;
+    for replacement in replacements {
+        let slot = template.pointer(&replacement.pointer).ok_or_else(|| {
             TransportError::new("http.invalid_body_template", "JSON media slot is missing")
         })?;
         if !slot.is_null() {
@@ -205,115 +182,75 @@ pub fn json_base64_body(
                 "JSON media slot is not empty",
             ));
         }
-        *slot = Value::String(marker.clone());
+        payload_bytes = base64::encoded_len(replacement.bytes.len(), true)
+            .and_then(|n| payload_bytes.checked_add(n))
+            .ok_or_else(projected_body_overflow)?;
+        slots.push((std::ptr::from_ref(slot), replacement));
     }
-    let template =
-        Bytes::from(serde_json::to_vec(&template).map_err(|error| {
-            TransportError::new("http.invalid_body_template", error.to_string())
-        })?);
-    let marker_offsets = locate_marker_offsets(&template, &markers)?;
-    let (mut located, projected_body_bytes) =
-        locate_base64_replacements(template.len(), marker_offsets, replacements)?;
-    ensure_projected_body_size(projected_body_bytes, maximum_body_bytes)?;
-    located.sort_unstable_by_key(|replacement| replacement.start);
-    debug_assert!(
-        located.windows(2).all(|pair| pair[0].end <= pair[1].start),
-        "distinct complete JSON string tokens cannot overlap"
-    );
-
-    let mut parts = Vec::with_capacity(located.len().saturating_mul(4).saturating_add(1));
-    let mut offset = 0;
-    for replacement in located {
-        parts.push(RequestBodyPart::Bytes(
-            template.slice(offset..replacement.start),
+    slots.sort_unstable_by_key(|slot| slot.0);
+    if slots.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(TransportError::new(
+            "http.invalid_body_template",
+            "JSON media slot is repeated",
         ));
-        parts.push(RequestBodyPart::Bytes(replacement.prefix));
-        parts.push(RequestBodyPart::Base64(replacement.bytes));
-        parts.push(RequestBodyPart::Bytes(Bytes::from_static(b"\"")));
-        offset = replacement.end;
     }
-    parts.push(RequestBodyPart::Bytes(template.slice(offset..)));
+    let mut json = Vec::with_capacity(128);
+    encode_template(template, &mut slots, &mut json, &mut media)
+        .map_err(|error| TransportError::new("http.invalid_body_template", error.to_string()))?;
+    let projected = json
+        .len()
+        .checked_add(payload_bytes)
+        .ok_or_else(projected_body_overflow)?;
+    ensure_projected_body_size(projected, maximum_body_bytes)?;
     Ok(JsonRequestBody {
-        body: RequestBody::Streaming(stream_request_body(parts)),
+        body: RequestBody::Streaming(stream_request_body(Bytes::from(json), media)),
     })
 }
 
-fn locate_marker_offsets(
-    template: &[u8],
-    markers: &[String],
-) -> Result<Vec<(usize, usize)>, TransportError> {
-    let marker_tokens = markers
-        .iter()
-        .enumerate()
-        .map(|(index, marker)| {
-            serde_json::to_vec(marker)
-                .map(|token| (token, index))
-                .map_err(|error| {
-                    TransportError::new("http.invalid_body_template", error.to_string())
-                })
-        })
-        .collect::<Result<HashMap<_, _>, _>>()?;
-    let mut offsets = vec![None; markers.len()];
-    visit_json_string_tokens(template, |start, end| {
-        if let Some(index) = marker_tokens.get(&template[start..end]) {
-            debug_assert!(offsets[*index].is_none());
-            offsets[*index] = Some((start, end));
-        }
-    });
-    offsets
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| {
-            TransportError::new(
-                "http.invalid_body_template",
-                "generated JSON media marker is missing",
-            )
-        })
-}
-
-fn locate_base64_replacements(
-    template_bytes: usize,
-    marker_offsets: Vec<(usize, usize)>,
-    replacements: Vec<JsonBase64Replacement>,
-) -> Result<(Vec<LocatedBase64Replacement>, usize), TransportError> {
-    let mut located = Vec::with_capacity(replacements.len());
-    let mut projected_body_bytes = template_bytes;
-    for ((start, end), replacement) in marker_offsets.into_iter().zip(replacements) {
-        let mut prefix = serde_json::to_vec(&replacement.prefix).map_err(|error| {
-            TransportError::new("http.invalid_body_template", error.to_string())
-        })?;
-        let Some(b'"') = prefix.pop() else {
-            return Err(TransportError::new(
-                "http.invalid_body_template",
-                "JSON media prefix is not a string",
-            ));
-        };
-        let base64_bytes = projected_base64_bytes(replacement.bytes.len())?;
-        let replacement_bytes = prefix
-            .len()
-            .checked_add(base64_bytes)
-            .and_then(|value| value.checked_add(1))
-            .ok_or_else(projected_body_overflow)?;
-        projected_body_bytes = projected_body_bytes
-            .checked_sub(end - start)
-            .and_then(|value| value.checked_add(replacement_bytes))
-            .ok_or_else(projected_body_overflow)?;
-        located.push(LocatedBase64Replacement {
-            start,
-            end,
-            prefix: Bytes::from(prefix),
-            bytes: replacement.bytes,
-        });
+fn encode_template(
+    value: &Value,
+    slots: &mut [(*const Value, JsonBase64Replacement)],
+    json: &mut Vec<u8>,
+    media: &mut Vec<(usize, Bytes)>,
+) -> serde_json::Result<()> {
+    if media.len() == slots.len() {
+        return serde_json::to_writer(json, value);
     }
-    Ok((located, projected_body_bytes))
-}
-
-fn projected_base64_bytes(raw_bytes: usize) -> Result<usize, TransportError> {
-    raw_bytes
-        .checked_add(2)
-        .and_then(|value| value.checked_div(3))
-        .and_then(|value| value.checked_mul(4))
-        .ok_or_else(projected_body_overflow)
+    match value {
+        Value::Null
+            if let Ok(index) =
+                slots.binary_search_by_key(&std::ptr::from_ref(value), |slot| slot.0) =>
+        {
+            let slot = &mut slots[index].1;
+            serde_json::to_writer(&mut *json, &slot.prefix)?;
+            // Insert the stream immediately before the prefix's closing quote.
+            media.push((json.len() - 1, std::mem::take(&mut slot.bytes)));
+        }
+        Value::Array(items) => {
+            json.push(b'[');
+            for (i, item) in items.iter().enumerate() {
+                if i != 0 {
+                    json.push(b',');
+                }
+                encode_template(item, slots, json, media)?;
+            }
+            json.push(b']');
+        }
+        Value::Object(entries) => {
+            json.push(b'{');
+            for (i, (key, item)) in entries.iter().enumerate() {
+                if i != 0 {
+                    json.push(b',');
+                }
+                serde_json::to_writer(&mut *json, key)?;
+                json.push(b':');
+                encode_template(item, slots, json, media)?;
+            }
+            json.push(b'}');
+        }
+        _ => return serde_json::to_writer(json, value),
+    }
+    Ok(())
 }
 
 fn projected_body_overflow() -> TransportError {
@@ -334,67 +271,6 @@ fn ensure_projected_body_size(
         ));
     }
     Ok(())
-}
-
-fn visit_json_string_tokens(json: &[u8], mut visit: impl FnMut(usize, usize)) {
-    let mut offset = 0;
-    while offset < json.len() {
-        if json[offset] != b'"' {
-            offset += 1;
-            continue;
-        }
-        let start = offset;
-        offset += 1;
-        let mut escaped = false;
-        while offset < json.len() {
-            let byte = json[offset];
-            offset += 1;
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                visit(start, offset);
-                break;
-            }
-        }
-    }
-}
-
-fn media_markers(template: &Value, count: usize) -> Vec<String> {
-    const PREFIX: &str = "\0rsi-media-";
-    let mut occupied = HashSet::new();
-    visit_json_strings(template, &mut |text| {
-        if text.starts_with(PREFIX) && text.ends_with('\0') {
-            occupied.insert(text);
-        }
-    });
-    (0..count)
-        .map(|index| {
-            (0..=occupied.len())
-                .map(|nonce| format!("{PREFIX}{index}-{nonce}\0"))
-                .find(|marker| !occupied.contains(marker.as_str()))
-                .expect("more distinct candidates per slot than caller markers")
-        })
-        .collect()
-}
-
-fn visit_json_strings<'a>(value: &'a Value, visit: &mut impl FnMut(&'a str)) {
-    match value {
-        Value::String(value) => visit(value),
-        Value::Array(values) => {
-            for value in values {
-                visit_json_strings(value, visit);
-            }
-        }
-        Value::Object(values) => {
-            for (key, value) in values {
-                visit(key);
-                visit_json_strings(value, visit);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
 }
 
 /// Whether a provider uses `[DONE]` or clean EOF to terminate SSE.
