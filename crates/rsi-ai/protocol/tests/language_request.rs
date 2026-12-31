@@ -1053,6 +1053,32 @@ fn canonical_request_preserves_provider_extension_integers_above_two_to_the_53()
 }
 
 #[test]
+fn text_roles_and_mixed_messages_match_the_exact_request_encoding() {
+    let controls: String = (1..=31).map(char::from).collect();
+    let text = format!("{controls}你好🦀\\\"/");
+    let part = MessageContent::Text { text: text.clone() };
+    let mut messages = vec![
+        Message::system_text(&text).unwrap(),
+        Message::developer_text(&text).unwrap(),
+        Message::user(vec![part.clone(), part.clone()]).unwrap(),
+        Message::assistant(vec![part]).unwrap(),
+        Message::user_text(text.repeat(2048)).unwrap(),
+    ];
+    for (index, message) in messages.iter_mut().enumerate() {
+        let expected = serde_json::to_vec(message).unwrap().len();
+        assert_eq!(message.encoded_len().unwrap(), expected);
+        if index % 2 == 0 {
+            assert_eq!(message.measure_retained().unwrap(), expected);
+        }
+    }
+    let request = LanguageRequest::new(messages).unwrap();
+    assert_eq!(
+        request.encoded_weight(),
+        request.canonical_bytes().unwrap().len()
+    );
+}
+
+#[test]
 fn retained_message_size_follows_the_blocks_and_replacements_use_their_own_size() {
     use std::borrow::Cow;
 

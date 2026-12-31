@@ -724,8 +724,16 @@ impl Message {
         if let Some(bytes) = self.measured {
             return Ok(bytes.get());
         }
-        validation::encoded_len(self)
-            .map_err(|reason| SemanticError::new("request.encoding", "request", reason))
+        match self.content() {
+            [MessageContent::Text { text }] => {
+                const ENVELOPE: usize =
+                    br#"{"role":,"content":[{"type":"text","content":{"text":}}]}"#.len();
+                validation::encoded_len(&self.role)
+                    .map(|role| ENVELOPE + role + validation::json_escaped_str_len(text))
+            }
+            _ => validation::encoded_len(self),
+        }
+        .map_err(|reason| SemanticError::new("request.encoding", "request", reason))
     }
 
     /// Measures a message at retention so later views can reuse its exact size.
@@ -1224,6 +1232,21 @@ impl std::fmt::Debug for MeasuredMessages<'_> {
     }
 }
 
+fn message_array_bytes<'a>(
+    mut messages: impl ExactSizeIterator<Item = &'a Message>,
+) -> Result<usize, SemanticError> {
+    let punctuation = 2 + messages.len().saturating_sub(1);
+    messages.try_fold(punctuation, |bytes, message| {
+        bytes.checked_add(message.encoded_len()?).ok_or_else(|| {
+            SemanticError::new(
+                "request.encoding",
+                "request",
+                "encoded JSON length overflowed",
+            )
+        })
+    })
+}
+
 impl<'a> MeasuredMessages<'a> {
     /// Measures borrowed and owned messages without copying their contents.
     pub fn new(messages: Vec<Cow<'a, Message>>) -> Result<Self, SemanticError> {
@@ -1236,16 +1259,7 @@ impl<'a> MeasuredMessages<'a> {
 
     /// Returns the exact JSON array size for a planning view.
     pub fn measure(messages: &[Cow<'_, Message>]) -> Result<usize, SemanticError> {
-        let punctuation = 2 + messages.len().saturating_sub(1);
-        messages.iter().try_fold(punctuation, |bytes, message| {
-            bytes.checked_add(message.encoded_len()?).ok_or_else(|| {
-                SemanticError::new(
-                    "request.encoding",
-                    "request",
-                    "encoded JSON length overflowed",
-                )
-            })
-        })
+        message_array_bytes(messages.iter().map(AsRef::as_ref))
     }
 
     /// Returns the messages available for planning.
@@ -1560,8 +1574,7 @@ impl LanguageRequest {
         let unique_media_bytes = Self::validate_messages(&messages)?;
         let bytes = match measured {
             Some(bytes) => bytes,
-            None => validation::encoded_len(&messages)
-                .map_err(|reason| SemanticError::new("request.encoding", "request", reason))?,
+            None => message_array_bytes(messages.iter())?,
         };
         if bytes > options.message_byte_budget {
             return Err(SemanticError::new(

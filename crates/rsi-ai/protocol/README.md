@@ -249,6 +249,9 @@ bounds. Each occurrence still counts toward its request's byte and media limits.
 An owner measuring a message for retention uses `Message::measure_retained`.
 That exact size follows the immutable message through clones. It is excluded
 from equality and the wire. One-off messages need no advance measurement.
+Request admission and projections use the same array measurement. Both reuse
+known lengths. A single text block needs only its role, fixed JSON structure
+and escaped text length. Other content is measured by the canonical encoder.
 
 A caller that must inspect the size of a projected message list before emission
 can use `MeasuredMessages`. It owns the ordered list of borrowed and owned
