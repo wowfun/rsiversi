@@ -1,8 +1,8 @@
 //! Exercises the standard Layer, real Session Store and loopback language protocol together.
 use super::*;
 use rsi_agent_session_protocol::{
-    AgentControlRecordBody, AgentPresetId, ApprovalPromptPolicy, DomainMutationSource,
-    DomainRequestId, SessionPermission, TurnOutcome,
+    AgentControlRecordBody, ApprovalPromptPolicy, DomainMutationSource, DomainRequestId,
+    SessionPermission, TurnOutcome,
     auto_review::{Decision, EXHAUSTED, Head, MAX_CHECKPOINT, MAX_SEGMENTS},
 };
 use rsi_agent_store_protocol::{MAXIMUM_STORE_CONTROL_PAGE_BYTES, SessionStore};
@@ -43,7 +43,7 @@ async fn reviewed_read(State(state): State<Arc<Provider>>, Json(req): Json<Value
                 evidence.contains(&format!("reviewer summary {}", number - 1)),
                 "missing previous summary before {number}: {}",
                 &evidence[..evidence.len().min(700)]
-            )
+            );
         }
         println!(
             "summary {number} from {} trusted messages",
@@ -108,23 +108,7 @@ async fn start(
     fixture: &Fixture,
     id: &SessionId,
 ) -> Arc<dyn rsi_session_protocol::SessionHandle> {
-    let workspace = running
-        .workspace_registry()
-        .unwrap()
-        .get_or_create(&fixture.workspace)
-        .await
-        .unwrap();
-    let handle = running
-        .session_service()
-        .unwrap()
-        .create(CreateSession {
-            fork: None,
-            workspace_id: workspace.id,
-            session_id: id.clone(),
-            agent_preset_id: Some(AgentPresetId::new("standard").unwrap()),
-        })
-        .await
-        .unwrap();
+    let handle = create_standard_session(running, fixture, id.as_str()).await;
     handle.prepare_application_commands(None).await.unwrap();
     let mut auto = SessionPermission::standard("auto").unwrap();
     auto.approval = ApprovalPromptPolicy::Never;
@@ -210,6 +194,14 @@ async fn check_store(fixture: &Fixture, id: &SessionId, n: usize) -> Vec<String>
     assert!(latest_summary > 0);
     assert!(checkpoint <= MAX_CHECKPOINT);
     assert!(bytes as usize <= n * 512);
+    check_badges(&store, id, n).await;
+    println!(
+        "cold reopen {n} turns, {attempts} attempts, {n} unique ordered badges, {bytes} CAS bytes, largest head {checkpoint} bytes"
+    );
+    digests
+}
+
+async fn check_badges(store: &dyn SessionStore, id: &SessionId, n: usize) {
     let mut badges = Vec::new();
     let mut intent = None;
     let mut cursor = 0;
@@ -228,7 +220,7 @@ async fn check_store(fixture: &Fixture, id: &SessionId, n: usize) -> Vec<String>
                 .facts
                 .iter()
                 .find(|fact| matches!(fact.body(), SessionFactBody::ToolIntent { .. }))
-                .map(|f| f.seq());
+                .map(rsi_agent_session_protocol::SessionFact::seq);
         }
         badges.extend(page.reviews.into_iter().rev().map(|r| r.fact_anchor));
         if !page.has_more {
@@ -258,11 +250,6 @@ async fn check_store(fixture: &Fixture, id: &SessionId, n: usize) -> Vec<String>
     );
     assert_eq!(badges.len(), n);
     assert!(badges.windows(2).all(|p| p[0] > p[1]));
-    println!(
-        "cold reopen {n} turns, {attempts} attempts, {} unique ordered badges, {bytes} CAS bytes, largest head {checkpoint} bytes",
-        badges.len()
-    );
-    digests
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

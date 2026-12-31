@@ -242,6 +242,10 @@ async fn assert_restored_permission(
 async fn policy(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) -> serde_json::Value {
     let mut updates = handle.observe_projections().await.unwrap();
     let view = updates.next().await.unwrap().unwrap();
+    permission_view(&view).clone()
+}
+
+fn permission_view(view: &rsi_session_protocol::ProjectionSnapshot) -> &serde_json::Value {
     view.snapshot()
         .entries()
         .iter()
@@ -250,7 +254,6 @@ async fn policy(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) -> serde_
         .view()
         .unwrap()
         .value()
-        .clone()
 }
 
 pub(super) async fn edit(
@@ -484,17 +487,9 @@ async fn auto_selection_requires_owner_setting_and_resident_disable_narrows() {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while let Some(snapshot) = views.next().await {
             let snapshot = snapshot.unwrap();
-            let value = snapshot
-                .snapshot()
-                .entries()
-                .iter()
-                .find(|e| e.producer().as_str() == SessionPermission::VIEW)
-                .unwrap()
-                .view()
-                .unwrap()
-                .value();
+            let value = permission_view(&snapshot);
             match value["preset"].as_str().unwrap() {
-                "auto" => continue,
+                "auto" => {}
                 "workspace-write" => {
                     assert_eq!(value["sandbox"], "workspace-write");
                     return;
@@ -509,6 +504,11 @@ async fn auto_selection_requires_owner_setting_and_resident_disable_narrows() {
     drop(views);
     drop(handle);
     assert!(running.shutdown().await.is_clean());
+    assert_disabled_after_restart(&fixture).await;
+    provider.abort();
+}
+
+async fn assert_disabled_after_restart(fixture: &Fixture) {
     let running = fixture.boot().await;
     let handle = running
         .session_service()
@@ -558,5 +558,4 @@ async fn auto_selection_requires_owner_setting_and_resident_disable_narrows() {
     assert_eq!(policy(&cold).await["preset"], "workspace-write");
     drop((handle, cold));
     assert!(running.shutdown().await.is_clean());
-    provider.abort();
 }

@@ -79,7 +79,7 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
             fork: None,
             workspace_id: workspace.id,
             session_id: SessionId::new("review-source").unwrap(),
-            agent_preset_id: direct_tools(),
+            agent_preset_id: Some(direct_tools()),
         })
         .await
         .unwrap();

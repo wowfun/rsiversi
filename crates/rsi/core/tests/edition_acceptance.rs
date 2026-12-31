@@ -33,73 +33,66 @@ fn minimal_composition(paths: HostPaths) -> StandardComposition {
     )
 }
 
+#[test]
+fn edition_capabilities_match_the_manifest_and_protocols() {
+    let full = cfg!(feature = "full");
+    let full_linux = full && cfg!(target_os = "linux");
+    assert_eq!(
+        BuildEdition::CURRENT,
+        if full {
+            BuildEdition::Full
+        } else {
+            BuildEdition::Core
+        }
+    );
+    let expected: &[&str] = if full_linux {
+        &[
+            "auto-review",
+            "browser",
+            "deploy-check",
+            "extension-agent",
+            "lsp",
+            "program",
+            "session-search",
+            "ssh",
+        ]
+    } else if full {
+        &[
+            "auto-review",
+            "extension-agent",
+            "lsp",
+            "program",
+            "session-search",
+        ]
+    } else {
+        &["auto-review", "program", "session-search"]
+    };
+    assert_eq!(COMPILED_CAPABILITIES, expected);
+    let compiled_from_table: Vec<_> = ENHANCEMENTS
+        .iter()
+        .filter(|spec| spec.compiled)
+        .map(|spec| spec.id)
+        .collect();
+    assert_eq!(compiled_from_table, expected);
+    let protocols: BTreeSet<_> = product_protocols().into_iter().map(|p| p.name).collect();
+    assert_eq!(protocols.contains("rsi.extension.agent"), full);
+    assert_eq!(protocols.contains("rsi-deploy-check-api"), full_linux);
+    assert_eq!(protocols.contains("rsi.ssh.helper"), full_linux);
+}
+
 #[tokio::test]
-async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative() {
+async fn edition_presets_match_the_public_roster_and_tools() {
     let root = tempfile::tempdir().unwrap();
-    let paths = temp_paths(&root);
-    let composition = minimal_composition(paths.clone());
-
-    #[cfg(not(feature = "full"))]
-    {
-        assert_eq!(BuildEdition::CURRENT, BuildEdition::Core);
-        assert_eq!(
-            COMPILED_CAPABILITIES,
-            ["auto-review", "program", "session-search"]
-        );
-        assert!(
-            ENHANCEMENTS.iter().all(|spec| spec.compiled
-                == matches!(spec.id, "auto-review" | "program" | "session-search"))
-        );
-    }
-    #[cfg(feature = "full")]
-    {
-        assert_eq!(BuildEdition::CURRENT, BuildEdition::Full);
-        #[cfg(target_os = "linux")]
-        assert_eq!(
-            COMPILED_CAPABILITIES,
-            &[
-                "auto-review",
-                "browser",
-                "deploy-check",
-                "extension-agent",
-                "lsp",
-                "program",
-                "session-search",
-                "ssh"
-            ]
-        );
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(
-            COMPILED_CAPABILITIES,
-            &[
-                "auto-review",
-                "extension-agent",
-                "lsp",
-                "program",
-                "session-search"
-            ]
-        );
-        let compiled_from_table: Vec<&str> = ENHANCEMENTS
-            .iter()
-            .filter(|spec| spec.compiled)
-            .map(|spec| spec.id)
-            .collect();
-        assert_eq!(compiled_from_table.as_slice(), COMPILED_CAPABILITIES);
-    }
-
+    let composition = minimal_composition(temp_paths(&root));
     let manager = rsi::AgentPresetManager::open_standard(&composition)
         .await
         .unwrap();
     let roster = manager.catalog().roster().await.unwrap();
-    let listed_ids: BTreeSet<String> = roster
-        .presets
-        .iter()
-        .map(|row| row.id.as_str().to_owned())
-        .collect();
-    let expected_public: BTreeSet<String> = shipped_presets()
+    let listed_ids: BTreeSet<_> = roster.presets.iter().map(|row| row.id.as_str()).collect();
+    let expected_public: BTreeSet<_> = shipped_presets()
         .into_iter()
         .filter(|spec| spec.visibility != PresetVisibility::Private)
-        .map(|spec| spec.id.to_owned())
+        .map(|spec| spec.id)
         .collect();
     assert_eq!(listed_ids, expected_public);
     assert!(
@@ -123,22 +116,6 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
     assert!(listed_ids.contains("ptc"));
     assert!(!listed_ids.contains("creator"));
 
-    let protocols: BTreeSet<String> = product_protocols().into_iter().map(|p| p.name).collect();
-    #[cfg(not(feature = "full"))]
-    {
-        assert!(!protocols.contains("rsi.extension.agent"));
-        assert!(!protocols.contains("rsi-deploy-check-api"));
-        assert!(!protocols.contains("rsi.ssh.helper"));
-    }
-    #[cfg(feature = "full")]
-    {
-        assert!(protocols.contains("rsi.extension.agent"));
-        #[cfg(target_os = "linux")]
-        {
-            assert!(protocols.contains("rsi-deploy-check-api"));
-            assert!(protocols.contains("rsi.ssh.helper"));
-        }
-    }
     assert!(manager.shutdown().await.is_clean());
 }
 

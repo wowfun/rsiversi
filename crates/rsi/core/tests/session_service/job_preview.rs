@@ -221,7 +221,7 @@ async fn job_session(
                 .unwrap()
                 .id,
             session_id: SessionId::new(id).unwrap(),
-            agent_preset_id: direct_tools(),
+            agent_preset_id: Some(direct_tools()),
         })
         .await
         .unwrap()

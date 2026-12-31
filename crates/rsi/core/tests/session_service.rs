@@ -328,8 +328,8 @@ async fn wire_at(
     Ok(serde_json::from_slice(reply.json.as_bytes()).unwrap())
 }
 
-fn direct_tools() -> Option<rsi_agent_session_protocol::AgentPresetId> {
-    Some(rsi_agent_session_protocol::AgentPresetId::new("standard").unwrap())
+fn direct_tools() -> rsi_agent_session_protocol::AgentPresetId {
+    rsi_agent_session_protocol::AgentPresetId::new("standard").unwrap()
 }
 
 async fn create_standard_session(
@@ -358,7 +358,7 @@ async fn create_in_workspace(
             fork: None,
             workspace_id,
             session_id,
-            agent_preset_id: direct_tools(),
+            agent_preset_id: Some(direct_tools()),
         })
         .await
         .unwrap()
