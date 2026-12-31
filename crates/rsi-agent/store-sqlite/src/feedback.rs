@@ -15,16 +15,16 @@ pub(super) fn read(
     root: &Path,
     connection: &Connection,
     session: &SessionId,
-    state: &SessionLogState,
+    state: session_log::LogView<'_>,
     staged: &[AgentControlRecord],
     message: NonZeroU64,
 ) -> Result<Option<SavedMessageFeedback>> {
-    let Some(seq) = find_feedback_control_seq(connection, session, &state.index, message.get())?
+    let Some(seq) = find_feedback_control_seq(connection, session, state.index, message.get())?
     else {
         return Ok(None);
     };
     let record = session_log::ControlReader::new(root, connection, session).read_or_staged(
-        state.view(),
+        state,
         staged,
         seq,
         MAXIMUM_SESSION_FACT_BYTES,
@@ -60,7 +60,7 @@ pub(super) fn validate_and_insert(
         root,
         connection,
         session,
-        state,
+        state.view(),
         staged_records,
         change.message_seq,
     )?;
@@ -101,12 +101,11 @@ pub(super) fn valid_target(
     }
     let mut cache = PagedIndexCache::default();
     let mut facts = session_log::read_facts_admitted(
-        root,
-        connection,
+        &mut session_log::FactReader::new(root, connection),
         session,
-        state,
+        state.view(),
         &mut cache,
-        &[target_seq],
+        [target_seq],
     )?;
     Ok(facts
         .pop()

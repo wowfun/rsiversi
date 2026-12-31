@@ -409,12 +409,11 @@ async fn sealed_history_reads_begin_at_the_requested_coordinates() {
     assert!(state.index.tail.is_empty());
     session_log::PARSED.set(0);
     let facts = session_log::read_facts_admitted(
-        root.path(),
-        &db,
+        &mut session_log::FactReader::new(root.path(), &db),
         id,
-        &state,
+        state.view(),
         &mut crate::session_index_pages::PagedIndexCache::default(),
-        &[4],
+        [4],
     )
     .unwrap();
     assert_eq!(facts, expected[3..]);
@@ -453,12 +452,11 @@ async fn sparse_fact_selection_respects_the_physical_frame_order() {
     let mut state = session_log::load_live_session_log_state(&db, id).unwrap();
     let read = |state: &session_log::SessionLogState| {
         session_log::read_facts_admitted(
-            root.path(),
-            &db,
+            &mut session_log::FactReader::new(root.path(), &db),
             id,
-            state,
+            state.view(),
             &mut crate::session_index_pages::PagedIndexCache::default(),
-            &[1, 3],
+            [1, 3],
         )
     };
     assert_eq!(

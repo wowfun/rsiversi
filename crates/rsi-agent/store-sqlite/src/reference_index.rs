@@ -256,14 +256,11 @@ pub(super) fn verify_database(root: &Path, connection: &Connection) -> Result<()
 fn visit_remaining(
     mut after: u64,
     through: u64,
-    mut visit: impl FnMut(&[u64]) -> Result<()>,
+    mut visit: impl FnMut(std::ops::RangeInclusive<u64>) -> Result<()>,
 ) -> Result<()> {
-    let mut seqs = Vec::new();
     while after < through {
         let end = after.saturating_add(256).min(through);
-        seqs.extend(after + 1..=end);
-        visit(&seqs)?;
-        seqs.clear();
+        visit(after + 1..=end)?;
         after = end;
     }
     Ok(())
@@ -275,8 +272,8 @@ fn remaining_batches_start_after_the_cursor_and_stop_at_the_first_error() {
         let after = u64::MAX - len;
         let mut last = after;
         visit_remaining(after, u64::MAX, |seqs| {
-            assert_eq!(seqs.len() as u64, (u64::MAX - last).min(256));
-            for &seq in seqs {
+            assert_eq!(*seqs.end() - last, (u64::MAX - last).min(256));
+            for seq in seqs {
                 assert_eq!(seq, last + 1);
                 last = seq;
             }
@@ -287,7 +284,7 @@ fn remaining_batches_start_after_the_cursor_and_stop_at_the_first_error() {
     }
     let mut visited = 0;
     let result = visit_remaining(0, i64::MAX as u64, |seqs| {
-        visited += seqs.len();
+        visited += seqs.count();
         Err(StoreError::Corrupt("incomplete frame".into()))
     });
     assert!(matches!(result, Err(StoreError::Corrupt(_))));
@@ -334,10 +331,9 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
         edges += verify_stored_header(connection, &id, header)?;
         visit_remaining(purged_fact, state.durable_seq, |seqs| {
             for fact in session_log::read_facts_admitted(
-                root,
-                connection,
+                &mut session_log::FactReader::new(root, connection),
                 &id,
-                &state,
+                state.view(),
                 &mut reader.pages,
                 seqs,
             )? {

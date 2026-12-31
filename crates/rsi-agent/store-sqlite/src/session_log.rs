@@ -1906,6 +1906,14 @@ pub(super) fn load_live_session_index(
     connection: &Connection,
     session_id: &SessionId,
 ) -> Result<DecodedIndex> {
+    with_live_index(connection, session_id, Ok)
+}
+
+pub(super) fn with_live_index<T>(
+    connection: &Connection,
+    session_id: &SessionId,
+    read: impl FnOnce(DecodedIndex) -> Result<T>,
+) -> Result<T> {
     let mut statement = prepare_state_query(connection, true)?;
     with_state_row(&mut statement, session_id, |row| {
         let meta = super::catalog_records::BorrowedSessionMeta::from_row(row)?;
@@ -1915,11 +1923,12 @@ pub(super) fn load_live_session_index(
             row.get_ref(1).map_err(sql_error)?,
             IndexAccess::Read,
         )?;
-        Ok(index)
+        read(index)
     })?
     .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
 }
 
+#[cfg(test)]
 pub(super) fn load_live_session_log_state(
     connection: &Connection,
     session_id: &SessionId,
@@ -3276,22 +3285,22 @@ impl FactFrames {
 /// Materializes an ordered slice of pre-admitted Fact sequences, decompressing each touched
 /// segment at most once across paged and hot `SessionIndex` slices.
 pub(super) fn read_facts_admitted(
-    root: &Path,
-    connection: &Connection,
+    reader: &mut FactReader<'_>,
     session_id: &SessionId,
-    state: &SessionLogState,
+    state: LogView<'_>,
     cache: &mut PagedIndexCache,
-    seqs: &[u64],
+    seqs: impl IntoIterator<Item = u64>,
 ) -> Result<Vec<SessionFact>> {
-    let mut positions = Vec::with_capacity(seqs.len());
-    for &seq in seqs {
-        let (meta, source) = cache.locate_fact(connection, session_id, &state.index, seq)?;
+    let seqs = seqs.into_iter();
+    let mut positions = Vec::with_capacity(seqs.size_hint().0);
+    for seq in seqs {
+        let (meta, source) = cache.locate_fact(reader.connection, session_id, state.index, seq)?;
         positions.push(FactPosition { seq, meta, source });
     }
     read_fact_positions(
-        &mut FactReader::new(root, connection),
+        reader,
         session_id,
-        state.view(),
+        state,
         cache,
         &positions,
         FactReadMode::All,
@@ -3404,7 +3413,13 @@ pub(super) fn read_fact_at(
 ) -> Result<SessionFact> {
     let state = load_any_session_log_state(connection, session_id)?;
     let mut cache = PagedIndexCache::default();
-    let mut facts = read_facts_admitted(root, connection, session_id, &state, &mut cache, &[seq])?;
+    let mut facts = read_facts_admitted(
+        &mut FactReader::new(root, connection),
+        session_id,
+        state.view(),
+        &mut cache,
+        [seq],
+    )?;
     facts
         .pop()
         .ok_or_else(|| StoreError::Corrupt("absent canonical Fact".into()))

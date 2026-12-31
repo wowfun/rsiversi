@@ -1,6 +1,6 @@
 use super::session_index_pages::{PagedIndexCache, visit_fact_positions_backward};
 use super::session_log;
-use super::{Result, SessionId, SqliteStore, sql_error};
+use super::{Result, SessionId, SqliteStore};
 use rsi_agent_store_protocol::{StoreFactSuffix, validate_suffix_limits};
 use std::ops::ControlFlow;
 
@@ -25,56 +25,59 @@ impl SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = self.inner.fact_materializations.clone();
         self.with_reader_named(super::StoreOperation::FactSuffix, move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
-            let through_seq = state.durable_seq;
-            let mut encoded_bytes = 0;
-            let mut byte_limited = false;
-            let mut cache = PagedIndexCache::default();
-            let mut admitted = Vec::new();
-            if through_seq > 0 {
-                visit_fact_positions_backward(
-                    &transaction,
+            session_log::with_live_log(&root, connection, &session_id, |reader, state| {
+                let through_seq = state.durable_seq;
+                let mut encoded_bytes = 0;
+                let mut byte_limited = false;
+                let mut cache = PagedIndexCache::default();
+                let mut admitted = Vec::new();
+                if through_seq > 0 {
+                    visit_fact_positions_backward(
+                        connection,
+                        &session_id,
+                        state.index,
+                        &mut cache,
+                        through_seq,
+                        |position| {
+                            let length = position.meta.logical_bytes();
+                            if rsi_counters::observe!(
+                                Budgets,
+                                length > maximum_bytes - encoded_bytes
+                            ) {
+                                byte_limited = true;
+                                return Ok(ControlFlow::Break(()));
+                            }
+                            encoded_bytes += length;
+                            admitted.push(position);
+                            Ok(if admitted.len() == limit {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            })
+                        },
+                    )?;
+                }
+                admitted.reverse();
+                let facts = session_log::read_fact_positions(
+                    reader,
                     &session_id,
-                    &state.index,
+                    state,
                     &mut cache,
-                    through_seq,
-                    |position| {
-                        let length = position.meta.logical_bytes();
-                        if rsi_counters::observe!(Budgets, length > maximum_bytes - encoded_bytes) {
-                            byte_limited = true;
-                            return Ok(ControlFlow::Break(()));
-                        }
-                        encoded_bytes += length;
-                        admitted.push(position);
-                        Ok(if admitted.len() == limit {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        })
-                    },
+                    &admitted,
+                    session_log::FactReadMode::All,
                 )?;
-            }
-            admitted.reverse();
-            let facts = session_log::read_fact_positions(
-                &mut session_log::FactReader::new(&root, &transaction),
-                &session_id,
-                state.view(),
-                &mut cache,
-                &admitted,
-                session_log::FactReadMode::All,
-            )?;
-            #[cfg(any(test, feature = "test-support"))]
-            materializations.fetch_add(facts.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            let suffix = StoreFactSuffix {
-                through_seq,
-                facts,
-                encoded_bytes,
-                byte_limited,
-            };
-            suffix.validate(limit, maximum_bytes)?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(suffix)
+                #[cfg(any(test, feature = "test-support"))]
+                materializations
+                    .fetch_add(facts.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                let suffix = StoreFactSuffix {
+                    through_seq,
+                    facts,
+                    encoded_bytes,
+                    byte_limited,
+                };
+                suffix.validate(limit, maximum_bytes)?;
+                Ok(suffix)
+            })
         })
         .await
     }

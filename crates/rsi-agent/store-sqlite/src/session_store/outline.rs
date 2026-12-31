@@ -1,18 +1,18 @@
 //! Single-turn reads against the existing acceptance index.
 use super::{
-    Connection, ControlFlow, PagedIndexCache, Path, Result, SessionId, StoreError, session_log,
+    Connection, ControlFlow, PagedIndexCache, Result, SessionId, StoreError, session_log,
     visit_fact_positions_forward,
 };
 use rsi_agent_store_protocol::{MAXIMUM_STORE_FACT_PAGE_BYTES, StoreTurnExcerpt};
-use session_log::{FactReadMode, SessionLogState};
+use session_log::{FactReadMode, LogView};
 
 fn imported(
     tx: &Connection,
     id: &SessionId,
-    state: &SessionLogState,
+    state: LogView<'_>,
     cache: &mut PagedIndexCache,
 ) -> Result<u64> {
-    let index = &state.index;
+    let index = state.index;
     if index.page_bounds.is_empty()
         || index
             .turns
@@ -40,7 +40,7 @@ fn imported(
 pub(super) fn earlier(
     tx: &Connection,
     id: &SessionId,
-    state: &SessionLogState,
+    state: LogView<'_>,
     cache: &mut PagedIndexCache,
     first: u64,
 ) -> Result<u64> {
@@ -54,7 +54,7 @@ pub(super) fn earlier(
     visit_fact_positions_forward(
         tx,
         id,
-        &state.index,
+        state.index,
         cache,
         first,
         state.durable_seq,
@@ -70,24 +70,24 @@ pub(super) fn earlier(
 }
 
 pub(super) fn read(
-    root: &Path,
-    tx: &Connection,
+    reader: &mut session_log::FactReader<'_>,
     id: &SessionId,
-    state: &SessionLogState,
+    state: LogView<'_>,
     number: u64,
 ) -> Result<StoreTurnExcerpt> {
+    let tx = reader.connection;
     let mut cache = PagedIndexCache::default();
     let imports = imported(tx, id, state, &mut cache)?;
     if number <= imports {
         let prompt =
-            session_log::read_facts_admitted(root, tx, id, state, &mut cache, &[number])?.pop();
+            session_log::read_facts_admitted(reader, id, state, &mut cache, [number])?.pop();
         return Ok(StoreTurnExcerpt {
             seq: number,
             prompt,
             response: None,
         });
     }
-    let index = &state.index;
+    let index = state.index;
     let ordinal = number - imports - 1;
     if ordinal >= u64::from(index.next_turn_ord()?) {
         return Err(StoreError::Invalid("Turn number exceeds history".into()));
@@ -142,9 +142,9 @@ pub(super) fn read(
             selected.reverse();
         }
         let page = session_log::read_fact_positions(
-            &mut session_log::FactReader::new(root, tx),
+            reader,
             id,
-            state.view(),
+            state,
             &mut cache,
             &selected,
             FactReadMode::Outline,

@@ -47,7 +47,7 @@ fn admit_fact(
 fn backward_positions(
     connection: &Connection,
     session_id: &SessionId,
-    state: &session_log::SessionLogState,
+    state: session_log::LogView<'_>,
     cache: &mut PagedIndexCache,
     exclusive: u64,
     limit: usize,
@@ -58,7 +58,7 @@ fn backward_positions(
     visit_fact_positions_backward(
         connection,
         session_id,
-        &state.index,
+        state.index,
         cache,
         before - 1,
         |position| {
@@ -770,14 +770,17 @@ impl SessionStore for SqliteStore {
         let id = id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let tx = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&tx, &id)?;
-            let current = super::feedback::read(&root, &tx, &id, &state, &[], message)?;
+            let (durable_fact_seq, durable_control_seq, current) =
+                session_log::with_live_log(&root, connection, &id, |_, state| {
+                    let current =
+                        super::feedback::read(&root, connection, &id, state, &[], message)?;
+                    Ok((state.durable_seq, state.control_seq, current))
+                })?;
             Ok(rsi_agent_store_protocol::StoreMessageFeedback {
                 watermarks: StoreSessionWatermarks {
                     session_id: id,
-                    durable_fact_seq: state.durable_seq,
-                    durable_control_seq: state.control_seq,
+                    durable_fact_seq,
+                    durable_control_seq,
                 },
                 current,
             })
@@ -798,23 +801,27 @@ impl SessionStore for SqliteStore {
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let tx = crate::read_snapshot(connection)?;
-            let state = match session_log::load_live_session_log_state(&tx, &id) {
-                Ok(state) => state,
-                Err(StoreError::NotFound(_)) => {
-                    reference_index::available(&tx, &id)?;
+            let found = session_log::with_live_log(&root, &tx, &id, |reader, state| {
+                let Some(seq) =
+                    latest_command_fact_seq(&tx, &id, state.index, command.as_str(), None)?
+                else {
                     return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
-            let Some(seq) =
-                latest_command_fact_seq(&tx, &id, &state.index, command.as_str(), None)?
-            else {
-                return Ok(None);
-            };
-            let mut cache = PagedIndexCache::default();
-            let mut facts =
-                session_log::read_facts_admitted(&root, &tx, &id, &state, &mut cache, &[seq])?;
-            Ok(facts.pop())
+                };
+                let mut facts = session_log::read_facts_admitted(
+                    reader,
+                    &id,
+                    state,
+                    &mut PagedIndexCache::default(),
+                    [seq],
+                )?;
+                Ok(facts.pop())
+            });
+            if matches!(found, Err(StoreError::NotFound(_))) {
+                reference_index::available(&tx, &id)?;
+                Ok(None)
+            } else {
+                found
+            }
         })
         .await
     }
@@ -833,13 +840,13 @@ impl SessionStore for SqliteStore {
         }
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            let tx = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_index(&tx, &id)?;
-            let upper = before.saturating_sub(1).min(state.durable_seq);
-            if upper == 0 {
-                return Ok(None);
-            }
-            previous_intent_seq(&tx, &id, &state.index, upper, is_compaction)
+            session_log::with_live_index(connection, &id, |state| {
+                let upper = before.saturating_sub(1).min(state.durable_seq);
+                if upper == 0 {
+                    return Ok(None);
+                }
+                previous_intent_seq(connection, &id, &state.index, upper, is_compaction)
+            })
         })
         .await
     }
@@ -861,22 +868,22 @@ impl SessionStore for SqliteStore {
         let turn_id = turn_id.clone();
         let effect_id = effect_id.clone();
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_index(&transaction, &session_id)?;
-            let Some((turn_ord, turn)) =
-                find_turn_anywhere(&transaction, &session_id, &state.index, turn_id.as_str())?
-            else {
-                return Ok(false);
-            };
-            turn_contains_model_effect(
-                &transaction,
-                &session_id,
-                state.index.page_count,
-                turn_ord,
-                &turn,
-                effect_id.as_str(),
-                session_log::MODEL_EFFECT_INTENT,
-            )
+            session_log::with_live_index(connection, &session_id, |state| {
+                let Some((turn_ord, turn)) =
+                    find_turn_anywhere(connection, &session_id, &state.index, turn_id.as_str())?
+                else {
+                    return Ok(false);
+                };
+                turn_contains_model_effect(
+                    connection,
+                    &session_id,
+                    state.index.page_count,
+                    turn_ord,
+                    &turn,
+                    effect_id.as_str(),
+                    session_log::MODEL_EFFECT_INTENT,
+                )
+            })
         })
         .await
     }
@@ -1217,10 +1224,7 @@ impl SessionStore for SqliteStore {
         let id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
-            let tx = crate::read_snapshot(connection)?;
-            let generation = domain::read_executable_generation(&root, &tx, &id)?;
-            tx.commit().map_err(sql_error)?;
-            Ok(generation)
+            domain::read_executable_generation(&root, connection, &id)
         })
         .await
     }
@@ -1292,17 +1296,14 @@ impl SessionStore for SqliteStore {
         let domain = domain.to_owned();
         let owner = Arc::clone(&self.inner);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let rows = super::domain::read_versions(
+            super::domain::read_versions(
                 &owner.root,
-                &transaction,
+                connection,
                 &session_id,
                 &domain,
                 at_control_seq,
                 limit,
-            )?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(rows)
+            )
         })
         .await
     }
@@ -1319,11 +1320,7 @@ impl SessionStore for SqliteStore {
         let request_id = request_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let record =
-                super::domain::read_request(&root, &transaction, &session_id, &request_id)?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(record)
+            super::domain::read_request(&root, connection, &session_id, &request_id)
         })
         .await
     }
@@ -1598,39 +1595,37 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
-            let durable_seq = state.durable_seq;
-            let mut cache = PagedIndexCache::default();
-            let (before_seq, admitted) = backward_positions(
-                &transaction,
-                &session_id,
-                &state,
-                &mut cache,
-                exclusive_before_seq,
-                limit,
-                maximum_bytes,
-            )?;
-            #[cfg(any(test, feature = "test-support"))]
-            materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-            let facts = session_log::read_fact_positions(
-                &mut session_log::FactReader::new(&root, &transaction),
-                &session_id,
-                state.view(),
-                &mut cache,
-                &admitted,
-                session_log::FactReadMode::All,
-            )?;
-            let has_more = facts.first().is_some_and(|fact| fact.seq() > 1);
-            let page = StoreBackwardFactPage {
-                durable_control_seq: state.control_seq,
-                before_seq,
-                facts,
-                durable_seq,
-                has_more,
-            };
-            transaction.commit().map_err(sql_error)?;
-            Ok(page)
+            session_log::with_live_log(&root, connection, &session_id, |reader, state| {
+                let durable_seq = state.durable_seq;
+                let mut cache = PagedIndexCache::default();
+                let (before_seq, admitted) = backward_positions(
+                    connection,
+                    &session_id,
+                    state,
+                    &mut cache,
+                    exclusive_before_seq,
+                    limit,
+                    maximum_bytes,
+                )?;
+                #[cfg(any(test, feature = "test-support"))]
+                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                let facts = session_log::read_fact_positions(
+                    reader,
+                    &session_id,
+                    state,
+                    &mut cache,
+                    &admitted,
+                    session_log::FactReadMode::All,
+                )?;
+                let has_more = facts.first().is_some_and(|fact| fact.seq() > 1);
+                Ok(StoreBackwardFactPage {
+                    durable_control_seq: state.control_seq,
+                    before_seq,
+                    facts,
+                    durable_seq,
+                    has_more,
+                })
+            })
         })
         .await
     }
@@ -1665,72 +1660,65 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
-            let durable_seq = state.durable_seq;
-            let mut cache = PagedIndexCache::default();
-            let (before_seq, admitted) = backward_positions(
-                &transaction,
-                &session_id,
-                &state,
-                &mut cache,
-                exclusive_before_seq,
-                limit,
-                maximum_bytes,
-            )?;
-            let first_scanned_seq = admitted.first().map(|p| p.seq);
-            #[cfg(any(test, feature = "test-support"))]
-            materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-            let facts = session_log::read_fact_positions(
-                &mut session_log::FactReader::new(&root, &transaction),
-                &session_id,
-                state.view(),
-                &mut cache,
-                &admitted,
-                session_log::FactReadMode::ConversationOnly,
-            )?;
-            let has_more = first_scanned_seq.is_some_and(|seq| seq > 1);
-            let earlier_turns = if has_more {
-                outline::earlier(
-                    &transaction,
+            session_log::with_live_log(&root, connection, &session_id, |reader, state| {
+                let durable_seq = state.durable_seq;
+                let mut cache = PagedIndexCache::default();
+                let (before_seq, admitted) = backward_positions(
+                    connection,
                     &session_id,
-                    &state,
+                    state,
                     &mut cache,
-                    admitted[0].seq,
-                )?
-            } else {
-                0
-            };
-            let pending = if exclusive_before_seq == 0 && state.control_seq != 0 {
-                read_pending_metadata(&transaction, &session_id)?
-            } else {
-                Vec::new()
-            };
-            transaction.commit().map_err(sql_error)?;
-            let badges = &state.index.reviews;
-            let from =
-                badges.partition_point(|b| b.fact_anchor < first_scanned_seq.unwrap_or(before_seq));
-            let through = badges.partition_point(|b| b.fact_anchor < before_seq);
-            Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
-                preceding_review: badges[..from].last().cloned(),
-                reviews: badges[from..through].to_vec(),
-                earlier_turns,
-                latest_has_open_turn: (exclusive_before_seq == 0).then(|| {
-                    state
-                        .index
-                        .turns
-                        .iter()
-                        .rev()
-                        .any(|turn| turn.terminal_seq.is_none())
-                }),
-                pending,
-                inbox_paused: exclusive_before_seq == 0 && state.meta.inbox_paused,
-                durable_control_seq: state.control_seq,
-                before_seq,
-                durable_seq,
-                has_more,
-                first_scanned_seq,
-                facts,
+                    exclusive_before_seq,
+                    limit,
+                    maximum_bytes,
+                )?;
+                let first_scanned_seq = admitted.first().map(|p| p.seq);
+                #[cfg(any(test, feature = "test-support"))]
+                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                let facts = session_log::read_fact_positions(
+                    reader,
+                    &session_id,
+                    state,
+                    &mut cache,
+                    &admitted,
+                    session_log::FactReadMode::ConversationOnly,
+                )?;
+                let has_more = first_scanned_seq.is_some_and(|seq| seq > 1);
+                let earlier_turns = if has_more {
+                    outline::earlier(connection, &session_id, state, &mut cache, admitted[0].seq)?
+                } else {
+                    0
+                };
+                let pending = if exclusive_before_seq == 0 && state.control_seq != 0 {
+                    read_pending_metadata(connection, &session_id)?
+                } else {
+                    Vec::new()
+                };
+                let badges = &state.index.reviews;
+                let from = badges
+                    .partition_point(|b| b.fact_anchor < first_scanned_seq.unwrap_or(before_seq));
+                let through = badges.partition_point(|b| b.fact_anchor < before_seq);
+                Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                    preceding_review: badges[..from].last().cloned(),
+                    reviews: badges[from..through].to_vec(),
+                    earlier_turns,
+                    latest_has_open_turn: (exclusive_before_seq == 0).then(|| {
+                        state
+                            .index
+                            .turns
+                            .iter()
+                            .rev()
+                            .any(|turn| turn.terminal_seq.is_none())
+                    }),
+                    pending,
+                    inbox_paused: exclusive_before_seq == 0 && state.inbox_paused,
+                    durable_control_seq: state.control_seq,
+                    before_seq,
+                    durable_seq,
+                    has_more,
+                    first_scanned_seq,
+                    facts,
+                })
             })
         })
         .await
@@ -1747,9 +1735,9 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let tx = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&tx, &session_id)?;
-            outline::read(&root, &tx, &session_id, &state, number.get())
+            session_log::with_live_log(&root, connection, &session_id, |reader, state| {
+                outline::read(reader, &session_id, state, number.get())
+            })
         })
         .await
     }
@@ -1780,68 +1768,67 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
-            let durable_seq = state.durable_seq;
-            if after_seq > durable_seq {
-                return Err(StoreError::Invalid(
-                    "turn Fact cursor exceeds the durable tail".into(),
-                ));
-            }
-            let Some((turn_ord, turn)) =
-                find_turn_anywhere(&transaction, &session_id, &state.index, turn_id.as_str())?
-            else {
-                return Err(StoreError::TurnNotFound {
-                    session: session_id.to_string(),
-                    turn: turn_id.to_string(),
-                });
-            };
-            let end = turn.terminal_seq.unwrap_or(durable_seq);
-            let start = (after_seq + 1).max(turn.accepted_seq);
-            let mut cache = PagedIndexCache::default();
-            let mut admitted = Vec::new();
-            let mut remaining = maximum_bytes;
-            let mut has_more = false;
-            visit_fact_positions_forward(
-                &transaction,
-                &session_id,
-                &state.index,
-                &mut cache,
-                start,
-                end,
-                |position| {
-                    if position.meta.turn_ord() != Some(turn_ord) {
-                        return Ok(ControlFlow::Continue(()));
-                    }
-                    if admitted.len() == limit
-                        || admit_fact(&mut admitted, &mut remaining, position)?.is_break()
-                    {
-                        has_more = true;
-                        return Ok(ControlFlow::Break(()));
-                    }
-                    Ok(ControlFlow::Continue(()))
-                },
-            )?;
-            #[cfg(any(test, feature = "test-support"))]
-            materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-            let facts = session_log::read_fact_positions(
-                &mut session_log::FactReader::new(&root, &transaction),
-                &session_id,
-                state.view(),
-                &mut cache,
-                &admitted,
-                session_log::FactReadMode::All,
-            )?;
-            let page = StoreTurnFactPage {
-                turn_id,
-                after_seq,
-                facts,
-                durable_seq,
-                has_more,
-            };
-            page.validate()?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(page)
+            session_log::with_live_log(&root, connection, &session_id, |reader, state| {
+                let durable_seq = state.durable_seq;
+                if after_seq > durable_seq {
+                    return Err(StoreError::Invalid(
+                        "turn Fact cursor exceeds the durable tail".into(),
+                    ));
+                }
+                let Some((turn_ord, turn)) =
+                    find_turn_anywhere(connection, &session_id, state.index, turn_id.as_str())?
+                else {
+                    return Err(StoreError::TurnNotFound {
+                        session: session_id.to_string(),
+                        turn: turn_id.to_string(),
+                    });
+                };
+                let end = turn.terminal_seq.unwrap_or(durable_seq);
+                let start = (after_seq + 1).max(turn.accepted_seq);
+                let mut cache = PagedIndexCache::default();
+                let mut admitted = Vec::new();
+                let mut remaining = maximum_bytes;
+                let mut has_more = false;
+                visit_fact_positions_forward(
+                    connection,
+                    &session_id,
+                    state.index,
+                    &mut cache,
+                    start,
+                    end,
+                    |position| {
+                        if position.meta.turn_ord() != Some(turn_ord) {
+                            return Ok(ControlFlow::Continue(()));
+                        }
+                        if admitted.len() == limit
+                            || admit_fact(&mut admitted, &mut remaining, position)?.is_break()
+                        {
+                            has_more = true;
+                            return Ok(ControlFlow::Break(()));
+                        }
+                        Ok(ControlFlow::Continue(()))
+                    },
+                )?;
+                #[cfg(any(test, feature = "test-support"))]
+                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                let facts = session_log::read_fact_positions(
+                    reader,
+                    &session_id,
+                    state,
+                    &mut cache,
+                    &admitted,
+                    session_log::FactReadMode::All,
+                )?;
+                let page = StoreTurnFactPage {
+                    turn_id,
+                    after_seq,
+                    facts,
+                    durable_seq,
+                    has_more,
+                };
+                page.validate()?;
+                Ok(page)
+            })
         })
         .await
     }
@@ -1861,40 +1848,32 @@ impl SessionStore for SqliteStore {
         let turn_id = turn_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
-            let Some((_, turn)) =
-                find_turn_anywhere(&transaction, &session_id, &state.index, turn_id.as_str())?
-            else {
-                return Err(StoreError::TurnNotFound {
-                    session: session_id.to_string(),
-                    turn: turn_id.to_string(),
-                });
-            };
-            let mut seqs = vec![turn.accepted_seq];
-            if let Some(tseq) = turn.terminal_seq {
-                seqs.push(tseq);
-            }
-            let mut cache = PagedIndexCache::default();
-            let mut facts = session_log::read_facts_admitted(
-                &root,
-                &transaction,
-                &session_id,
-                &state,
-                &mut cache,
-                &seqs,
-            )?;
-            let terminal = if turn.terminal_seq.is_some() {
-                facts.pop()
-            } else {
-                None
-            };
-            let accepted = facts
-                .pop()
-                .ok_or_else(|| StoreError::Corrupt("missing turn acceptance Fact".into()))?;
-            let boundary = StoreTurnBoundary::new(turn_id, accepted, terminal, state.durable_seq)?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(boundary)
+            session_log::with_live_log(&root, connection, &session_id, |reader, state| {
+                let Some((_, turn)) =
+                    find_turn_anywhere(connection, &session_id, state.index, turn_id.as_str())?
+                else {
+                    return Err(StoreError::TurnNotFound {
+                        session: session_id.to_string(),
+                        turn: turn_id.to_string(),
+                    });
+                };
+                let mut facts = session_log::read_facts_admitted(
+                    reader,
+                    &session_id,
+                    state,
+                    &mut PagedIndexCache::default(),
+                    std::iter::once(turn.accepted_seq).chain(turn.terminal_seq),
+                )?;
+                let terminal = if turn.terminal_seq.is_some() {
+                    facts.pop()
+                } else {
+                    None
+                };
+                let accepted = facts
+                    .pop()
+                    .ok_or_else(|| StoreError::Corrupt("missing turn acceptance Fact".into()))?;
+                StoreTurnBoundary::new(turn_id, accepted, terminal, state.durable_seq)
+            })
         })
         .await
     }
@@ -2608,10 +2587,9 @@ impl SessionStore for SqliteStore {
 
     async fn agent_message_exists(&self, session: &SessionId, message: &MessageId) -> Result<bool> {
         let message = message.clone();
-        let root = Arc::clone(&self.inner.root);
         self.with_mailbox_reader(session, move |db, session| {
-            session_log::with_live_log(&root, db, session, |_, state| {
-                append::message_exists_in_state(db, session, state.index, &message)
+            session_log::with_live_index(db, session, |state| {
+                append::message_exists_in_state(db, session, &state.index, &message)
             })
         })
         .await
@@ -2888,44 +2866,44 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_index(&transaction, &session_id)?;
-            let tail = state.durable_seq;
-            if after_seq >= tail {
-                return Ok(None);
-            }
-            let (_, turn) =
-                find_turn_anywhere(&transaction, &session_id, &state.index, turn_id.as_str())?
-                    .ok_or_else(|| StoreError::TurnNotFound {
-                        session: session_id.to_string(),
-                        turn: turn_id.to_string(),
-                    })?;
-            if turn.terminal_seq.is_none() {
-                return Ok(None);
-            }
-            if tail - after_seq < min_facts && min_bytes > 0 {
-                let mut remaining = min_bytes;
-                visit_fact_positions_forward(
-                    &transaction,
-                    &session_id,
-                    &state.index,
-                    &mut PagedIndexCache::default(),
-                    after_seq + 1,
-                    tail,
-                    |position| {
-                        remaining = remaining.saturating_sub(position.meta.logical_bytes());
-                        Ok(if remaining == 0 {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        })
-                    },
-                )?;
-                if remaining > 0 {
+            session_log::with_live_index(connection, &session_id, |state| {
+                let tail = state.durable_seq;
+                if after_seq >= tail {
                     return Ok(None);
                 }
-            }
-            Ok(Some(tail))
+                let (_, turn) =
+                    find_turn_anywhere(connection, &session_id, &state.index, turn_id.as_str())?
+                        .ok_or_else(|| StoreError::TurnNotFound {
+                            session: session_id.to_string(),
+                            turn: turn_id.to_string(),
+                        })?;
+                if turn.terminal_seq.is_none() {
+                    return Ok(None);
+                }
+                if tail - after_seq < min_facts && min_bytes > 0 {
+                    let mut remaining = min_bytes;
+                    visit_fact_positions_forward(
+                        connection,
+                        &session_id,
+                        &state.index,
+                        &mut PagedIndexCache::default(),
+                        after_seq + 1,
+                        tail,
+                        |position| {
+                            remaining = remaining.saturating_sub(position.meta.logical_bytes());
+                            Ok(if remaining == 0 {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            })
+                        },
+                    )?;
+                    if remaining > 0 {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(tail))
+            })
         })
         .await
     }

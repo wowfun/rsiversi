@@ -102,24 +102,25 @@ pub(super) fn read_executable_generation(
     StoreDomainWatermarks,
     Option<rsi_agent_store_protocol::StoreGenerationSelection>,
 )> {
-    let state = session_log::load_live_session_log_state(connection, session)?;
-    let cuts = StoreDomainWatermarks {
-        fact_seq: state.durable_seq,
-        control_seq: state.control_seq,
-        domain_seq: hot_max_domain_seq(&state.index),
-    };
-    let pos = state.index.generation_selections.last().copied();
-    let selection = pos
-        .map(|seq| {
-            let record = session_log::ControlReader::new(root, connection, session).read(
-                state.view(),
-                seq,
-                MAXIMUM_DOMAIN_CONTROL_BYTES,
-            )?;
-            rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)
-        })
-        .transpose()?;
-    Ok((cuts, selection))
+    session_log::with_live_log(root, connection, session, |_, state| {
+        let cuts = StoreDomainWatermarks {
+            fact_seq: state.durable_seq,
+            control_seq: state.control_seq,
+            domain_seq: hot_max_domain_seq(state.index),
+        };
+        let pos = state.index.generation_selections.last().copied();
+        let selection = pos
+            .map(|seq| {
+                let record = session_log::ControlReader::new(root, connection, session).read(
+                    state,
+                    seq,
+                    MAXIMUM_DOMAIN_CONTROL_BYTES,
+                )?;
+                rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)
+            })
+            .transpose()?;
+        Ok((cuts, selection))
+    })
 }
 
 fn membership_update(
@@ -205,23 +206,25 @@ pub(super) fn read_request(
     session: &SessionId,
     request: &DomainRequestId,
 ) -> Result<Option<AgentControlRecord>> {
-    let state = session_log::load_live_session_log_state(connection, session)?;
-    let Some(seq) = find_domain_request_seq(connection, session, &state.index, request.as_str())?
-    else {
-        return Ok(None);
-    };
-    let record = session_log::ControlReader::new(root, connection, session).read(
-        state.view(),
-        seq,
-        MAXIMUM_DOMAIN_CONTROL_BYTES,
-    )?;
-    if !matches!(record.body(), AgentControlRecordBody::DomainStateCommitted { commit } if commit.request_id() == Some(request))
-    {
-        return Err(StoreError::Corrupt(
-            "domain request index differs from its canonical identity".into(),
-        ));
-    }
-    Ok(Some(record))
+    session_log::with_live_log(root, connection, session, |_, state| {
+        let Some(seq) =
+            find_domain_request_seq(connection, session, state.index, request.as_str())?
+        else {
+            return Ok(None);
+        };
+        let record = session_log::ControlReader::new(root, connection, session).read(
+            state,
+            seq,
+            MAXIMUM_DOMAIN_CONTROL_BYTES,
+        )?;
+        if !matches!(record.body(), AgentControlRecordBody::DomainStateCommitted { commit } if commit.request_id() == Some(request))
+        {
+            return Err(StoreError::Corrupt(
+                "domain request index differs from its canonical identity".into(),
+            ));
+        }
+        Ok(Some(record))
+    })
 }
 
 pub(super) fn read_admission(
@@ -273,26 +276,27 @@ pub(super) fn read_versions(
 ) -> Result<Vec<StoreDomainState>> {
     use std::ops::ControlFlow;
 
-    let state = session_log::load_live_session_log_state(connection, session)?;
-    let horizon = select_domain_horizon(state.control_seq, horizon)?;
-    let mut reader = session_log::ControlReader::new(root, connection, session);
-    let mut states = Vec::new();
-    visit_domain_versions(connection, session, &state.index, horizon, domain, |head| {
-        let record = reader.read(state.view(), head.control_seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
-        let update = head.update_from(&record)?;
-        states.push(StoreDomainState {
-            head,
-            snapshot: update.snapshot().clone(),
-        });
-        Ok(
-            if states.len() == limit || update.expected_revision().get() == 0 {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            },
-        )
-    })?;
-    Ok(states)
+    session_log::with_live_log(root, connection, session, |_, state| {
+        let horizon = select_domain_horizon(state.control_seq, horizon)?;
+        let mut reader = session_log::ControlReader::new(root, connection, session);
+        let mut states = Vec::new();
+        visit_domain_versions(connection, session, state.index, horizon, domain, |head| {
+            let record = reader.read(state, head.control_seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+            let update = head.update_from(&record)?;
+            states.push(StoreDomainState {
+                head,
+                snapshot: update.snapshot().clone(),
+            });
+            Ok(
+                if states.len() == limit || update.expected_revision().get() == 0 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                },
+            )
+        })?;
+        Ok(states)
+    })
 }
 
 pub(super) fn read_states_cached(
@@ -390,13 +394,14 @@ pub(super) fn read_turn_usage(
     session: &SessionId,
     turn: &rsi_agent_session_protocol::TurnId,
 ) -> Result<rsi_agent_store_protocol::StoreTurnDomainUsage> {
-    let state = session_log::load_live_session_index(connection, session)?;
-    let (records, bytes) = turn_domain_usage(connection, session, &state.index, turn.as_str())?;
-    Ok(rsi_agent_store_protocol::StoreTurnDomainUsage {
-        durable_fact_seq: state.durable_seq,
-        durable_control_seq: state.control_seq,
-        records,
-        bytes,
+    session_log::with_live_index(connection, session, |state| {
+        let (records, bytes) = turn_domain_usage(connection, session, &state.index, turn.as_str())?;
+        Ok(rsi_agent_store_protocol::StoreTurnDomainUsage {
+            durable_fact_seq: state.durable_seq,
+            durable_control_seq: state.control_seq,
+            records,
+            bytes,
+        })
     })
 }
 
@@ -551,10 +556,12 @@ impl Projection {
             }
             if let Some(span) = commit.fact_span() {
                 let mut builder = rsi_agent_session_protocol::DomainFactSpanBuilder::default();
-                let seqs: Vec<u64> = (span.first_seq()..=span.last_seq()).collect();
-                let mut cache = PagedIndexCache::default();
                 let facts = session_log::read_facts_admitted(
-                    root, connection, session, state, &mut cache, &seqs,
+                    &mut session_log::FactReader::new(root, connection),
+                    session,
+                    state.view(),
+                    &mut PagedIndexCache::default(),
+                    span.first_seq()..=span.last_seq(),
                 )?;
                 for fact in &facts {
                     if fact.body().turn_id() != Some(turn_id) {

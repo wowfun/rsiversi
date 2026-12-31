@@ -479,6 +479,63 @@ async fn warm_page_lookups_share_only_unchanged_bytes() {
     assert_eq!(copies, 0, "a warm miss decoded the historical Turn again");
 }
 
+async fn read_history_and_domain_pages(store: &SqliteStore, id: &SessionId, turn: &TurnId) {
+    let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    let first = std::num::NonZeroU64::MIN;
+    let page = store.read_facts_before(id, 0, 1, bytes).await.unwrap();
+    assert_eq!(page.facts.len(), 1);
+    let window = store
+        .read_conversation_facts_before(id, 0, 1, bytes)
+        .await
+        .unwrap();
+    assert_eq!(window.facts.len(), 1);
+    assert_eq!(
+        store
+            .read_fact_suffix(id, 1, bytes)
+            .await
+            .unwrap()
+            .through_seq,
+        1
+    );
+    assert_eq!(store.read_turn_excerpt(id, first).await.unwrap().seq, 1);
+    let turn_page = store.read_turn_facts(id, turn, 0, 1, bytes).await.unwrap();
+    assert_eq!(turn_page.facts, page.facts);
+    store.read_turn_boundary(id, turn).await.unwrap();
+    let request = DomainRequestId::new("missing").unwrap();
+    assert!(
+        store
+            .manual_compaction_fact(id, &request)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .read_message_feedback(id, first)
+            .await
+            .unwrap()
+            .current
+            .is_none()
+    );
+    assert!(
+        store
+            .read_domain_request(id, &request)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .read_domain_versions(id, "missing", None, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let (cut, selection) = store.read_executable_generation(id).await.unwrap();
+    assert_eq!(cut.fact_seq, 1);
+    assert!(selection.is_none());
+}
+
 fn compressed_tail_bytes(root: &std::path::Path, id: &SessionId) -> usize {
     let db = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
     let size: [u8; 4] = db
@@ -545,6 +602,7 @@ async fn index_reads_borrow_the_compressed_tail() {
         assert_eq!(history[0].as_ref().unwrap().facts.len(), 1);
         assert!(history[1].as_ref().unwrap().facts.is_empty());
         read_empty_mailbox(&store, &id).await;
+        read_history_and_domain_pages(&store, &id, &turn).await;
         assert_eq!(store.queue_mutation_count(&id).await.unwrap(), 0);
         assert_eq!(store.read_domain_watermarks(&id).await.unwrap().fact_seq, 1);
         assert_eq!(

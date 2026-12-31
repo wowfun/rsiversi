@@ -147,8 +147,10 @@ ID before decoding catalog Headers or metadata. A damaged Header or title
 outside the returned page cannot block it.
 Activity continuation keeps its head row open
 until the page query starts in that snapshot. An empty head rules out
-all matching catalog rows. Ordered Fact, control, mailbox and Domain state
-pages borrow the checked Session row until the read finishes. The active SQLite statement pins the snapshot across nested page
+all matching catalog rows. Single-Session Fact, control, mailbox and Domain
+reads borrow the checked Session row. This covers backward windows, Turn
+boundaries and excerpts, feedback, suffixes, generation and version lookups.
+The active SQLite statement pins the snapshot across nested page
 lookups on that reader. Completion and errors release the row before the
 connection returns to the pool. Operations spanning independent selections
 and staged writes retain explicit transactions. Turn ordinals
@@ -188,7 +190,7 @@ admission still validates the indexed name and version directly.
 
 A named version page reads the membership once and walks that name's
 positions newest first, starting in the live Session index and continuing
-through older prefixes on disk. A single transaction and control reader
+through older prefixes on disk. One Session row and control reader
 resolve the canonical replacements through the requested limit or the
 registration's first version. Historical scans bypass the current-state
 control cache.
@@ -298,8 +300,9 @@ records. Event range reads and ordinary appends project the log state without
 loading the immutable Header. Both append paths read the session head once in
 the writer transaction and check the expected sequences before decoding the
 compressed index. Index-only reads validate the same stream positions
-and compressed tail framing while the SQLite row is borrowed. Only readers
-of record bodies and writers retain the tail bytes beyond the row.
+and compressed tail framing while the SQLite row is borrowed. Ordinary readers
+decode selected frames directly from that row. Writers and maintenance
+can retain an owned tail beyond it.
 Fact-only appends require the Fact sequence. Atomic Agent
 appends also require the control sequence. Creation sets the initial activity
 timestamp from the Header. A single typed decoder checks the compact
