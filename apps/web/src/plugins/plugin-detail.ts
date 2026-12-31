@@ -26,7 +26,8 @@ export function mountPluginDetail(
   const actions = doc.createElement("div");
   const badges = doc.createElement("div");
   const sections = doc.createElement("div");
-  head.append(back, actions, badges);
+  if (subject.kind === "bundle") head.append(back);
+  head.append(actions, badges);
   panel.replaceChildren(head, body, sections);
   const options = {props:{subject}, focusOnRemoval:() => back.focus()};
   const preview = subject.kind === "item" ? handles["plugins.item.preview"]?.mountOutlet(

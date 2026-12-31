@@ -1,17 +1,13 @@
 import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { readProfilePage, setProfileLeaf, type ProfileCatalogPage, type ProfileEdit, type ProfileTarget } from "../models/plugin-catalog.ts";
-import { icon } from "../primitives/icon.ts";
 import { confirmExternalRuntime, pluginControls, requiresExternalRuntime } from "./plugin-controls.ts";
 
-export function mountPluginProfile(panel: HTMLElement, mux: MuxClient, back: () => void) {
+export function mountPluginProfile(panel: HTMLElement, mux: MuxClient) {
   const doc = panel.ownerDocument;
   const lifetime = new AbortController();
   let selection = new AbortController();
   const {button, element} = pluginControls(doc);
-  const backButton = button("", back, "rsi-btn-ghost rsi-plugin-back");
-  const backLabel = element("span");
-  backButton.append(icon(doc, "chevron-right"), backLabel);
   const heading = element("h2");
   const label = doc.createElement("label");
   label.className = "rsi-field";
@@ -82,7 +78,7 @@ export function mountPluginProfile(panel: HTMLElement, mux: MuxClient, back: () 
   leaves.append(rows, empty, pages.message, pages.button);
   const footer = doc.createElement("footer");
   footer.append(status, save);
-  panel.append(backButton, heading, label, profiles.message, profiles.button, leaves, footer);
+  panel.append(heading, label, profiles.message, profiles.button, leaves, footer);
   let feedback: (() => string) | undefined;
   function showStatus() {
     status.textContent = feedback?.() ?? (save.hidden && rows.hasChildNodes() ? t("plugins.readOnly") : "");
@@ -196,7 +192,6 @@ export function mountPluginProfile(panel: HTMLElement, mux: MuxClient, back: () 
     }
   };
   function labels() {
-    backLabel.textContent = t("pluginSettings.back");
     heading.textContent = t("plugins.profile");
     caption.textContent = t("settings.profile");
     leaves.setAttribute("aria-label", t("plugins.profile"));

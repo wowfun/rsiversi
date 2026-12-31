@@ -1,4 +1,3 @@
-import { icon } from "../primitives/icon.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
@@ -17,7 +16,6 @@ interface Rail {
   showingServers():boolean;
   select(id?:string):void;
   error(message:string):void;
-  back():void;
 }
 
 export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotRegistry, rail:Rail) {
@@ -41,9 +39,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     else void refresh(refreshTarget);
   });
   retry.hidden = true;
-  const back = button(t("pluginSettings.back"), () => rail.back(), "rsi-btn-ghost rsi-plugin-back");
-  back.prepend(icon(doc,"chevron-right"));
-  panel.replaceChildren(back,header,status,retry,body);
+  panel.replaceChildren(header,status,retry,body);
   let snapshot:Servers|undefined;
   let active:string|undefined;
   let busy = false;

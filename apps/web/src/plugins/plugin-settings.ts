@@ -52,12 +52,11 @@ export function mountPluginSettings(
   controller: Pick<WorkbenchController,"mux"|"setup"|"hostOwner">,
   slots: SlotRegistry,
   search: SwitchSettings,
-  back?: () => void,
   handles?: InstalledWorkbenchComposition["handles"],
 ) {
   const {mux} = controller;
   const doc = panel.ownerDocument;
-  const { element, button } = pluginControls(doc);
+  const { element } = pluginControls(doc);
   const title = element("h2", t("pluginSettings." + page));
   title.tabIndex = -1;
   const body = element("div", "", "rsi-plugin-detail-body");
@@ -78,12 +77,7 @@ export function mountPluginSettings(
   const placement = {entryKey:page, focusOnRemoval:() => title.focus()};
   const outlet = handles?.["plugins.item.control"]?.mountOutlet(actions, {...placement, props:{view:"detail"}});
   const sample = handles?.["plugins.item.preview"]?.mountOutlet(preview, placement);
-  if (back) {
-    const backBtn = button(t("pluginSettings.back"), back, "rsi-btn-ghost rsi-plugin-back");
-    backBtn.prepend(icon(doc, "chevron-right"));
-    panel.prepend(backBtn);
-    title.focus();
-  }
+  title.focus();
   const content: {dismiss?:()=>void; dispose():void} = page === "diagnostics"
     ? diagnostics(body, mux)
     : page === "auto-review" || page === "session-search" ? liveSwitches(body, controller, page, search)

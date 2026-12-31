@@ -118,7 +118,7 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     assert(!/PRIVATE_TOKEN|fixture-secret|API_KEY/.test(JSON.stringify(saved)));
     const toggle = page.locator('[data-server="command"] [role=switch]');
     const confirm = page.locator('.rsi-mcp-dialog');
-    await detail.locator('.rsi-plugin-back').click();
+    await page.locator('.rsi-plugin-back').click();
     for (const compact of [true,false]) {
       if (!compact) await page.setViewportSize({width:1280,height:850});
       await checkSettingsSwitch(toggle);

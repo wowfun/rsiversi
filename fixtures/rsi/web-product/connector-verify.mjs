@@ -158,7 +158,7 @@ try {
   const edit = target.getByRole('button',{name:'notes',exact:true});
   await edit.click();
   await closed(beforeEdit);
-  await page.locator('#rsi-plugins-connectors .rsi-plugin-back').click();
+  await page.locator('.rsi-plugin-back').click();
   assert(await edit.evaluate(button => document.activeElement === button));
   await edit.press('Enter');
   await row.locator('summary').click();

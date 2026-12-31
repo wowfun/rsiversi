@@ -76,7 +76,7 @@ async function exercise(locale, owner) {
     assert.equal(await detail.locator('.rsi-plugin-hero-icon ' + glyph).evaluate(width), 36);
   }
   async function checkBackFocus() {
-    const back = detail.locator('.rsi-plugin-back');
+    const back = page.locator('.rsi-plugin-back');
     await back.press('Tab');
     await page.keyboard.press('Shift+Tab');
     assert(await back.evaluate(el => {
@@ -93,7 +93,7 @@ async function exercise(locale, owner) {
   }
   async function back() {
     const id = await detail.getAttribute('data-plugin-settings');
-    await button(zh ? '返回插件列表':'Back to plugins').click();
+    await page.getByRole('button', {name:zh ? '返回插件列表':'Back to plugins',exact:true}).click();
     assert(await shortcuts.locator('[data-settings-page="' + id + '"]').evaluate(b => document.activeElement === b));
   }
   async function save() {
@@ -406,7 +406,7 @@ async function exercise(locale, owner) {
   const indexes = page.getByRole('switch',{name:/Custom plugin indexes|插件索引/});
   if (await indexes.getAttribute('aria-checked') === 'false') await indexes.press('Space');
   await page.locator('[data-plugin-tab=discover]').waitFor();
-  await page.locator('#rsi-plugins-features .rsi-plugin-back').click();
+  await page.locator('.rsi-plugin-back').click();
   await open('titles');
   const titles = await read('rsi.auxiliary-models');
   const auxiliary = detail.locator('[data-auxiliary-models]');
@@ -561,10 +561,10 @@ async function exercise(locale, owner) {
   await shellSave.evaluate(save => {
     save.focus();
     save.click();
-    save.closest('.rsi-plugin-detail').querySelector('.rsi-plugin-back').focus();
+    save.closest('.rsi-mine-detail-pane').querySelector('.rsi-plugin-back').focus();
   });
   await shellReceipt.waitFor();
-  assert(await focused(detail.locator('.rsi-plugin-back')), 'A completed save should respect a later focus change');
+  assert(await focused(page.locator('.rsi-plugin-back')), 'A completed save should respect a later focus change');
   assert(await shellSave.isDisabled());
   assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:outputBytes});
   await checkBackFocus();
@@ -618,7 +618,7 @@ async function exercise(locale, owner) {
   await resizeWorkbench(page, {width:960,height:780});
   await page.mouse.move(0,0);
   assert(await detail.evaluate(section => {
-    const back = section.querySelector('.rsi-plugin-back');
+    const back = section.closest('.rsi-mine-detail-pane').querySelector('.rsi-plugin-back');
     const hero = section.querySelector('.rsi-plugin-hero');
     const rect = back.getBoundingClientRect();
     return back.checkVisibility({opacityProperty:true}) && rect.height >= 44 && rect.bottom <= hero.getBoundingClientRect().top;
@@ -677,7 +677,7 @@ async function exercise(locale, owner) {
   });
   assert(await detail.evaluate(section => {
     const pane = section.closest('.rsi-mine-detail-pane');
-    const back = section.querySelector('.rsi-plugin-back').getBoundingClientRect();
+    const back = pane.querySelector('.rsi-plugin-back').getBoundingClientRect();
     return pane.scrollTop > 0 && Math.abs(back.top - pane.getBoundingClientRect().top) < 1;
   }), 'Back stays reachable while scrolling a compact settings page');
   await resizeWorkbench(page, phone);
@@ -859,7 +859,7 @@ async function exercise(locale, owner) {
   await add.waitFor();
   assert.deepEqual((await serverSettings(page)).servers,[]);
   phase = locale + ' Installed filter and Add MCP server';
-  await servers.locator('.rsi-plugin-back').tap();
+  await page.locator('.rsi-plugin-back').tap();
   assert(await inventory.evaluate(el => el.checkVisibility({opacityProperty:true})));
   const label = shortcuts.locator('label:has(input[type=search])');
   for (const target of [label,quickAdd]) {
@@ -871,14 +871,14 @@ async function exercise(locale, owner) {
   await search.fill('connector');
   await search.press('Enter');
   await servers.getByRole('heading',{name:zh ? '飞书':'Feishu', exact:true}).waitFor();
-  await servers.locator('.rsi-plugin-back').tap();
+  await page.locator('.rsi-plugin-back').tap();
   assert(await shortcuts.locator('[data-aux-row=connector-feishu]').evaluate(el => el === document.activeElement));
   await search.press('Escape');
   await quickAdd.tap();
   await input('id').waitFor();
   assert.equal(await input('id').inputValue(),'');
   await resizeWorkbench(page, desktop);
-  await servers.locator('.rsi-plugin-back').click();
+  await page.locator('.rsi-plugin-back').click();
   phase = locale + ' folding the current official connector';
   const linear = shortcuts.locator('[data-aux-row=connector-linear]');
   const showMore = shortcuts.locator('[data-mine-group=connectors] .rsi-mine-more-btn');
@@ -894,7 +894,7 @@ async function exercise(locale, owner) {
     assert(await linear.isVisible(),action);
     assert.equal(await linear.getAttribute('aria-current'),'page',action);
   }
-  await servers.locator('.rsi-plugin-back').press('Enter');
+  await page.locator('.rsi-plugin-back').press('Enter');
   assert(await linear.evaluate(node => node === document.activeElement));
   assert.equal(await experimentalMore.getAttribute('aria-expanded'),'true');
   assert.equal(await shortcuts.locator('[aria-current=page]').count(),0);

@@ -11934,6 +11934,22 @@ async function checkPluginSubjects(context,origin,locale) {
     assert.equal(count,3);
     const action=page.locator('[data-part="actions"]');
     const first=await action.elementHandle();
+    const navigation = await back.evaluate(async button => {
+      const {localeStore, setLocale, ensureLocaleLoaded} = await import("/document/assets/kernel/i18n.js");
+      const previous = localeStore.getSnapshot();
+      const next = previous === "en" ? "zh-CN" : "en";
+      await ensureLocaleLoaded(next);
+      button.focus();
+      try {
+        setLocale(next);
+        return {
+          translated: button.textContent === (next === "en" ? "Back to plugins" : "返回插件列表"),
+          focused: document.activeElement === button,
+          icon: !!button.querySelector("svg[aria-hidden=true]"),
+        };
+      } finally { setLocale(previous); }
+    });
+    assert.deepEqual(navigation, {translated:true, focused:true, icon:true});
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"parts-"+locale+".png")});
     await page.evaluate(()=>window.__E2E__.slots.forGeneration("body@1","body").register({
       slot:"plugins.section.detail",id:"body",key:"library",render(host) { host.textContent="Tasks"; },
@@ -11955,6 +11971,12 @@ async function checkPluginSubjects(context,origin,locale) {
     assert.ok(await back.evaluate(el=>el===document.activeElement));
     await back.click();
     assert.ok(await task.evaluate(el=>el===document.activeElement));
+    const workspace = page.locator('[data-plugin-tab="workspace"]');
+    await workspace.click();
+    assert(await back.isVisible(), "Workspace plugins must have a way back to Installed");
+    await back.press("Enter");
+    assert(await workspace.evaluate(el => el === document.activeElement));
+    assert(await back.isHidden());
   } finally { await page.close(); }
 }
 
@@ -13243,7 +13265,7 @@ async function checkClientServices(context, origin, locale) {
     assert.match(await more.innerText(),/9/);
     assert(await timeline.isVisible());
     assert.equal(await timeline.getAttribute("aria-current"),"page");
-    await timelineDetail.locator(".rsi-plugin-back").press("Enter");
+    await page.locator(".rsi-plugin-back").press("Enter");
     assert(await timeline.evaluate(el => el === document.activeElement));
     assert.equal(await more.getAttribute("aria-expanded"),"true");
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId),"sess_a");
@@ -24427,7 +24449,7 @@ async function checkPlugins(page, locale, compact) {
       if (panel.firstElementChild !== original) throw new Error('Hidden Workspace tab rebuilt its inventory');
     });
     assert.deepEqual(await tryRetired(), [], 'hidden inventory actions must retire with their snapshot');
-    await main.locator("#rsi-plugins-profile .rsi-plugin-back").press("Enter");
+    await main.locator(".rsi-plugin-back").press("Enter");
     assert.equal(await filter.inputValue(), "");
     assert(await profileTab.evaluate(el=>el === document.activeElement));
     const connectors = page.locator('[data-plugin-tab="connectors"]');

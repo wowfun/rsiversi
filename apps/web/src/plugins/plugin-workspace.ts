@@ -305,7 +305,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     btn.setAttribute("aria-labelledby", label.id);
     btn.setAttribute("aria-describedby", hint.id);
     btn.append(hint);
-    btn.addEventListener("click", event => openSettings(page, btn, event.detail === 0), {signal});
+    btn.addEventListener("click", () => openSettings(page, btn), {signal});
     return {page, button: btn, label, hint};
   }
 
@@ -369,13 +369,11 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   function openFeature(entry:HTMLButtonElement,isConnectors:boolean) {
     featureIsConnectors = isConnectors;
     showFeature();
-    const back = button(t("pluginSettings.back"),()=>backToList(entry),"rsi-btn-ghost rsi-plugin-back");
-    back.prepend(icon(doc,"chevron-right"));
     const hero = element("section","","rsi-plugin-hero");
     const heading = element("div","","rsi-plugin-heading");
     heading.append(featureTitle,featureToggle);
     hero.append(heading,featureHelp,featureOpen);
-    subPanels.get("features")!.replaceChildren(back,hero);
+    subPanels.get("features")!.replaceChildren(hero);
     openSubView("features",entry,true);
   }
 
@@ -564,7 +562,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     subPanels.set(key, sub);
   }
 
-  detailInner.append(emptyState, detail, ...subPanels.values());
+  const detailBack = button("", backToList, "rsi-btn-ghost rsi-plugin-back");
+  const backLabel = doc.createTextNode("");
+  detailBack.append(icon(doc, "chevron-right", "medium"), backLabel);
+  detailInner.append(detailBack, emptyState, detail, ...subPanels.values());
   detailPane.append(detailInner, status);
 
   let installedPanel: HTMLElement | undefined;
@@ -594,7 +595,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       for (const {more} of groups) more?.select(previous);
     }
     if (installedPanel) {
-      if (activeBtn || activeSubView) installedPanel.dataset.mobileDetail = "true";
+      if (activeBtn) installedPanel.dataset.mobileDetail = "true";
       else delete installedPanel.dataset.mobileDetail;
     }
   }
@@ -621,7 +622,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     syncRailSelection(undefined);
   }
 
-  function backToList(entry: HTMLButtonElement) {
+  function backToList() {
+    const entry = currentEntry;
+    if (!entry) return;
     showOverview();
     for (const {more} of groups) more?.reveal(entry);
     if (!entry.isConnected) summary.focus();
@@ -663,7 +666,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         syncRailSelection(row ?? (id === "" ? addMcpServerBtn : connectorsEntry.button));
       },
       error(text) {notice.textContent = text; notice.hidden = false;},
-      back() {backToList(currentEntry ?? connectorsEntry.button);},
     });
   }
 
@@ -685,11 +687,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         void controller.refreshWorkspacePlugins();
       } else if (view === "profile") {
         panel.className = "rsi-plugin-detail";
-        stopProfile = mountPluginProfile(panel, controller.mux, () => backToList(profileAux.button));
+        stopProfile = mountPluginProfile(panel, controller.mux);
       } else if (view === "enhancements") {
-        const back = button(t("pluginSettings.back"), () => backToList(currentEntry ?? enhancementsAux.button),
-          "rsi-btn-ghost rsi-plugin-back");
-        back.prepend(icon(doc,"chevron-right"));
         enhancements = mountPluginEnhancements(panel, controller.mux, {
           syncHeaderRefresh,
           openProfile: () => {
@@ -698,7 +697,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
           },
           openDiscover: () => void openDiscover(),
         });
-        panel.prepend(back);
       }
     } else {
       if (view === "workspace" && !workspaceActions) updateWorkspace();
@@ -720,7 +718,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   function openSettings(
     page: PluginPage | RegisteredSlotContribution | HostInstance,
     entry: HTMLButtonElement,
-    keyboard = false,
   ) {
     if (page === "mcp") {
       openFeature(entry,true);
@@ -737,26 +734,24 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     detail.hidden = false;
     detailPane.scrollTop = 0;
     syncRailSelection(entry);
-    const back = () => backToList(entry);
     if (typeof page === "string") {
-      settings = {entry, ...mountPluginSettings(detail, page, controller, slots, searchSettings, back, handles)};
+      settings = {entry, ...mountPluginSettings(detail, page, controller, slots, searchSettings, handles)};
       return;
     }
 
-    const backBtn = button(t("pluginSettings.back"), back, "rsi-btn-ghost rsi-plugin-back");
     if ("instance" in page) {
       const row = {rowId:page.instance, moduleName:moduleOf(page)!, enabled:page.enabled};
-      const dispose = mountPluginConfig(detail, slots, handles, {kind:"row", row}, backBtn,
+      const dispose = mountPluginConfig(detail, slots, handles, {kind:"row", row}, detailBack,
         t("plugin.state." + instanceState(page)));
       settings = {entry, dispose};
       return;
     }
 
     const {pluginId, id} = page;
-    const parts = mountPluginDetail(detail, handles, {kind:"item", pluginId, id}, backBtn);
+    const parts = mountPluginDetail(detail, handles, {kind:"item", pluginId, id}, detailBack);
     const props = (active: () => boolean) => ({
       view: "page", entryId: id,
-      clearSelection() { if (active()) back(); },
+      clearSelection() { if (active()) backToList(); },
       selectEntry(next: string) {
         if (!active()) return;
         entryFor(pluginId, next)?.click();
@@ -789,7 +784,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       {view: "summary"}, "root");
     return () => {
       const isSelected = settings?.entry === row;
-      const focused = row === doc.activeElement || (isSelected && detail.contains(doc.activeElement));
+      const focused = row === doc.activeElement || (isSelected && detailInner.contains(doc.activeElement));
       row.onclick = null;
       if (isSelected) showOverview();
       release();
@@ -1149,6 +1144,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     installThirdPartyDesc.textContent = t("plugins.installThirdPartyDesc");
     back.setAttribute("aria-label", t("plugins.back"));
     back.title = t("plugins.back");
+    backLabel.data = t("pluginSettings.back");
     rail.setAttribute("aria-label", t("plugins.mineNavigation"));
     resizer.setAttribute("aria-label", t("pluginSettings.resize"));
     heading.textContent = t("plugins.builtinGroup");
@@ -1271,7 +1267,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       const entry = target.kind === "section" ? entryFor(target.sectionId, target.entryId) : item?.button;
       if (!entry) return showOverview();
       clearUnmatchedFilter(entry);
-      if (item) return openSettings(item.page, entry, true);
+      if (item) return openSettings(item.page, entry);
       if (entry.closest("[hidden]")) return showOverview();
       entry.click();
     },
