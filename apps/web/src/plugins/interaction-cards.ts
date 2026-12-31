@@ -108,7 +108,7 @@ function approvalDetails(doc: Document, tool: string | undefined,
       row("approval.description").textContent = options.description;
       delete options.description;
     }
-    code("trajectory.code",recordedCode(doc,source,"ts"));
+    code("trajectory.code",recordedCode(doc,source,"ts","parent"));
     extra(options);
   } else if (tool === "read" && typeof args?.[pathKey] === "string") {
     const {[pathKey]:path,...options} = args;
@@ -116,7 +116,7 @@ function approvalDetails(doc: Document, tool: string | undefined,
     extra(options);
   } else if (tool === "apply_patch" && typeof args?.patch === "string") {
     const {patch,...options} = args;
-    code("approval.patch",recordedCode(doc,patch,"diff"));
+    code("approval.patch",recordedCode(doc,patch,"diff","parent"));
     extra(options);
   } else if (tool === "edit" && typeof args?.old_string === "string" && typeof args.new_string === "string") {
     const {old_string,new_string,...options} = args;

@@ -4597,8 +4597,10 @@ prepared limits or a sandbox.
 
 Use the composer's space in the owning Chat pane during this decision. Keep
 the draft mounted. Move focus from the editor to the scrollable proposals
-when the batch arrives. Keep the countdown and both decision buttons outside
-the scrolling text. Only an explicit button choice answers the whole response.
+when the batch arrives. Give the scrolling text one Tab stop, including
+for prepared approvals. Code previews wrap inside it. Tab from the batch
+reaches Reject all first. Keep the countdown and both decision buttons
+outside the scrolling text. Only an explicit button choice answers the whole response.
 No remember action is offered. A keyboard decision returns focus to the same
 editor unless the user moved on while the answer was pending.
 Exact prepared approval rules remain separately editable in the permission

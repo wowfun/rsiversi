@@ -24836,6 +24836,7 @@ async function checkToolApproval(page, locale) {
   const patch = "*** Begin Patch\n*** Update File: readme.md\n@@\n-old\n+<b>new</b>\n*** End Patch\n";
   await publish("f".repeat(64),"apply_patch",{patch});
   assert.equal(await blocks.textContent(),patch);
+  assert.equal(await blocks.evaluate(pre=>pre.tabIndex),-1);
   assert.equal(await card.locator("b").count(),0);
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'approval-patch-'+locale+'.png')});
   await publish("0".repeat(64),"edit",{file_path:"readme.md",replace_all:true,old_string:"one\n",new_string:"two\n"});
@@ -30502,6 +30503,10 @@ async function checkBatchApproval(page, locale, compact, sideInput) {
     return list.lastElementChild.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1;
   });
   await capture("last");
+  await list.press("Tab");
+  assert(await batch.locator("[data-action=reject-response]").evaluate(el=>el===document.activeElement));
+  await page.keyboard.press("Shift+Tab");
+  assert(await list.evaluate(el=>el===document.activeElement));
   assert(await batch.evaluate(el=> {
     const text = el.querySelector(".rsi-response-calls").getBoundingClientRect();
     const bar = el.querySelector("fieldset").getBoundingClientRect();
