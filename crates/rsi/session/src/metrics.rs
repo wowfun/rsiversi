@@ -3,10 +3,8 @@ use super::{Result, SessionError, SessionHeader, map_store_error};
 use rsi_agent_session_protocol::SessionId;
 use rsi_agent_store_protocol::SessionStore;
 use rsi_conversation::MetricsReducer;
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-};
+use rsi_counters::Mutex;
+use std::{collections::VecDeque, sync::Arc};
 
 const READ_BYTES: usize = 16 * 1024 * 1024;
 const READ_PAGES: usize = 8;
@@ -87,7 +85,7 @@ impl MetricsCache {
     ) -> Result<Progress> {
         let session = header.session_id();
         let entry = self.entry(session)?;
-        let mut scan = entry.lock().await;
+        let mut scan = rsi_counters::observe!(Locking, entry.lock().await);
         let through = scan.reducer.summary().through_seq;
         if through < scan.watermark || watermark > through {
             rsi_counters::observe!(Budgets);
@@ -127,7 +125,7 @@ impl MetricsCache {
             session: session.clone(),
             tree: true,
         })?;
-        let mut scan = entry.lock().await;
+        let mut scan = rsi_counters::observe!(Locking, entry.lock().await);
         if !refresh && let Some(tree) = scan.tree.as_ref().filter(|tree| tree.complete) {
             return Ok(tree.clone());
         }

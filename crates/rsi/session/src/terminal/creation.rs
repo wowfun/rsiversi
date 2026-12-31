@@ -208,7 +208,7 @@ impl Terminals {
             self.scope_locked(&mut state, &identity.0, new_key)?
                 .ok_or(SessionError::TerminalKeyRetired)?
         };
-        let _mutation = scope.entry.mutation.lock().await;
+        let _mutation = rsi_counters::observe!(Locking, scope.entry.mutation.lock().await);
         let prior = {
             let mut state = self.running()?;
             if let Some(existing) = state.creations.get(&identity)
@@ -297,7 +297,7 @@ impl Terminals {
                 .ok_or(SessionError::TerminalKeyRetired)?;
             (scope, terminal_id)
         };
-        let _mutation = scope.entry.mutation.lock().await;
+        let _mutation = rsi_counters::observe!(Locking, scope.entry.mutation.lock().await);
         if scope.entry.scope.phase(&terminal_id)?.is_none() {
             return Err(SessionError::TerminalKeyRetired);
         }
@@ -336,7 +336,7 @@ impl Terminals {
             };
             scope
         };
-        let _mutation = scope.entry.mutation.lock().await;
+        let _mutation = rsi_counters::observe!(Locking, scope.entry.mutation.lock().await);
         let terminal = {
             let state = self
                 .state

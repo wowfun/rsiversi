@@ -1,24 +1,27 @@
 use super::{LocalSessionService, Result, SessionError, SessionId, StoreError, map_turn_error};
 use rsi_agent_session_protocol::{ExecutionLocation, SessionProtectionScope, TurnId};
 use rsi_agent_store_protocol::{MAXIMUM_ACTIVITY_SELECTION, StoreSessionAccess};
+use rsi_counters::Mutex;
 use rsi_execution::ExecutionLocations;
 use rsi_session_protocol::{ActivityRequest, ActivityStatus, SessionActivity, SessionActivityPage};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct Managed {
-    ids: Mutex<VecDeque<SessionId>>,
     slots: tokio::sync::Semaphore,
     cached: Mutex<ActivityCache>,
 }
 
+type ActivityRows = BTreeMap<SessionId, (Route, Cut)>;
+
 #[derive(Default)]
 struct ActivityCache {
+    ids: VecDeque<SessionId>,
     revision: u64,
-    rows: Arc<BTreeMap<SessionId, (Route, Cut)>>,
+    rows: Arc<ActivityRows>,
 }
 
 impl ActivityCache {
@@ -67,7 +70,6 @@ impl Cut {
 impl Default for Managed {
     fn default() -> Self {
         Self {
-            ids: Mutex::default(),
             slots: tokio::sync::Semaphore::new(2),
             cached: Mutex::default(),
         }
@@ -75,20 +77,21 @@ impl Default for Managed {
 }
 impl Managed {
     pub(super) fn remove(&self, id: &SessionId) {
-        self.ids
-            .lock()
-            .expect("managed Session identities")
-            .retain(|current| current != id);
         let mut cache = self.cached.lock().expect("Session activity cache");
+        cache.ids.retain(|current| current != id);
         Arc::make_mut(&mut cache.rows).remove(id);
     }
     pub(super) fn opened(&self, id: &SessionId) {
-        let mut ids = self.ids.lock().expect("managed Session identities");
+        let mut cache = self.cached.lock().expect("Session activity cache");
+        let ids = &mut cache.ids;
+        if ids.back() == Some(id) {
+            return;
+        }
         ids.retain(|current| current != id);
-        ids.push_back(id.clone());
-        if ids.len() > 64 {
+        if ids.len() == 64 {
             ids.pop_front();
         }
+        ids.push_back(id.clone());
     }
 }
 impl LocalSessionService {
@@ -115,28 +118,23 @@ impl LocalSessionService {
     async fn activity_cuts(
         &self,
         selected: &BTreeMap<SessionId, bool>,
+        snapshot: Option<(u64, Arc<ActivityRows>)>,
         locations: &ExecutionLocations,
         leases: &mut Vec<CancellationToken>,
     ) -> Result<Vec<Cut>> {
         if selected.is_empty() {
             return Ok(Vec::new());
         }
-        let revision = self.projection_service.activity_revision();
         let mut cuts = vec![Cut::Hidden; selected.len()];
         let mut missing = Vec::new();
         let mut positions = Vec::new();
-        let routes = revision.as_ref().map(|now| {
-            let mut cache = self.activity.cached.lock().expect("activity cache");
-            cache.expire(now);
-            cache.rows.clone()
-        });
         for (position, session) in selected.keys().enumerate() {
-            if let Some((route, cut)) = routes.as_ref().and_then(|rows| rows.get(session)) {
+            if let Some((route, cut)) = snapshot.as_ref().and_then(|(_, rows)| rows.get(session)) {
                 if self.visible_route(route, locations, leases)? {
                     if matches!(cut, Cut::Current { .. }) {
                         cuts[position] = *cut;
                     } else {
-                        positions.push((position, Some((session, route))));
+                        positions.push((position, Some((session.clone(), route.clone()))));
                     }
                 }
             } else {
@@ -147,6 +145,7 @@ impl LocalSessionService {
         if positions.is_empty() {
             return Ok(cuts);
         }
+        let revision = snapshot.map(|(number, _)| number);
         let mut rows = if missing.is_empty() {
             Vec::new()
         } else {
@@ -159,8 +158,8 @@ impl LocalSessionService {
         missing.clear();
         let mut visible = Vec::with_capacity(positions.len());
         for (index, cached) in positions {
-            let (session, route) = if let Some((id, route)) = cached {
-                (id.clone(), route.clone())
+            let (session, route) = if let Some(pair) = cached {
+                pair
             } else {
                 let row = rows.next().expect("one access slot per requested Session");
                 let Some(row) = self.activity_route(row, locations, leases)? else {
@@ -171,7 +170,6 @@ impl LocalSessionService {
             missing.push(session);
             visible.push((index, route));
         }
-        drop(routes);
         for (batch, slots) in missing
             .chunks(MAXIMUM_ACTIVITY_SELECTION)
             .zip(visible.chunks(MAXIMUM_ACTIVITY_SELECTION))
@@ -197,10 +195,13 @@ impl LocalSessionService {
         }
         if !visible.is_empty()
             && let Some(revision) = revision
-            && self.projection_service.activity_revision().as_ref() == Some(&revision)
+            && self
+                .projection_service
+                .activity_revision()
+                .is_some_and(|now| now.number == revision)
         {
             let mut cache = self.activity.cached.lock().expect("activity cache");
-            if cache.revision != revision.number {
+            if cache.revision != revision {
                 return Ok(cuts);
             }
             let rows = Arc::make_mut(&mut cache.rows);
@@ -336,22 +337,28 @@ impl LocalSessionService {
             .projection_service
             .resident_activity()
             .map_err(map_turn_error)?;
-        let mut selected: BTreeMap<SessionId, bool> = self
-            .activity
-            .ids
-            .lock()
-            .expect("managed Session identities")
-            .iter()
-            .cloned()
-            .map(|id| (id, false))
-            .collect();
+        let revision = self.projection_service.activity_revision();
+        let (mut selected, snapshot) = {
+            let mut cache = self.activity.cached.lock().expect("Session activity cache");
+            let snapshot = revision.map(|now| {
+                cache.expire(&now);
+                (now.number, cache.rows.clone())
+            });
+            let selected = cache
+                .ids
+                .iter()
+                .cloned()
+                .map(|id| (id, false))
+                .collect::<BTreeMap<_, _>>();
+            (selected, snapshot)
+        };
         for row in &residents.entries {
             selected.insert(row.session.clone(), row.running);
         }
         let visibility = self.visibility()?;
         let mut leases = Vec::new();
         let cuts = self
-            .activity_cuts(&selected, visibility.locations(), &mut leases)
+            .activity_cuts(&selected, snapshot, visibility.locations(), &mut leases)
             .await?;
         let mut entries = Vec::with_capacity(selected.len());
         for ((session, running), cut) in selected.into_iter().zip(cuts) {
@@ -441,10 +448,17 @@ mod tests {
             owner.opened(&SessionId::new(format!("s-{i}")).unwrap());
         }
         owner.opened(&SessionId::new("s-0").unwrap());
-        owner.opened(&SessionId::new("new").unwrap());
-        let ids = owner.ids.lock().unwrap();
-        assert_eq!(ids.len(), 64);
-        assert!(ids.contains(&SessionId::new("s-0").unwrap()));
-        assert!(!ids.contains(&SessionId::new("s-1").unwrap()));
+        let newest = SessionId::new("new").unwrap();
+        owner.opened(&newest);
+        owner.opened(&newest);
+        {
+            let cache = owner.cached.lock().unwrap();
+            assert_eq!(cache.ids.len(), 64);
+            assert_eq!(cache.ids.back(), Some(&newest));
+            assert!(cache.ids.contains(&SessionId::new("s-0").unwrap()));
+            assert!(!cache.ids.contains(&SessionId::new("s-1").unwrap()));
+        }
+        owner.remove(&newest);
+        assert_eq!(owner.cached.lock().unwrap().ids.len(), 63);
     }
 }

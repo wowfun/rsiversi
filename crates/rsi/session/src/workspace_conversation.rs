@@ -193,7 +193,7 @@ impl LocalSessionService {
             Err(error) => return Err(error),
         };
         {
-            let state = handle.state.lock().await;
+            let state = rsi_counters::observe!(Locking, handle.state.lock().await);
             let header = state.header()?;
             if header.history_origin().is_some()
                 || header.execution_owner().is_some()

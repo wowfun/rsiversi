@@ -260,7 +260,9 @@ and protection scope across commits. Retirement removes the entry and
 [the Store](../../rsi-agent/store-protocol/README.md) forbids identity reuse.
 No caller grant or protection lease enters the cache. Missing Header projections
 come from one ordered Store access batch before new cuts or broker routes are read.
-The selected Session order carries through the durable cut read. A complete
+The service captures managed identities and cached rows under one lock,
+then releases it before checking visibility or calling the Store. The
+selected Session order carries through the durable cut read. A complete
 cache hit needs only the initial [Kernel revision](../../rsi-agent/turn-protocol/README.md).
 If only one Session has changed since the cached revision, only its durable
 cut expires. Otherwise a revision change expires all cuts. Expiry applies

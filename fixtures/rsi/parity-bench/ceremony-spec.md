@@ -131,6 +131,10 @@ Observe catalog and invocation reservations including refusals. Transferring
 a permit from preparation to execution is free. Count each explicit provider,
 staging, process and enforcement lock. Portable frame admission precedes the
 strict decoder and the subsequent typed decode.
+For Session operations, count both synchronous lock attempts and attempts
+to acquire asynchronous guards, including try-lock refusals. Sampling the
+managed identities and cached activity in one critical section counts once.
+Keeping a guard across several reads incurs no additional acquisitions.
 For Settings count each registry and document mutex acquisition, write
 admission lock and attempted file lock. The registered identity, revision,
 provider CAS and resolved schema have separate admission points. A local

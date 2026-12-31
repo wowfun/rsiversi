@@ -224,7 +224,7 @@ impl GoalSession for LocalSessionHandle {
         let selected = self.current_model_selection().await.map_err(goal_error)?;
         self.validate_model_selection(&selected)
             .map_err(goal_error)?;
-        let mut state = self.state.lock().await;
+        let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
         let HandleState::Fresh(draft) = &*state else {
             return Err(GoalError::Busy);
         };

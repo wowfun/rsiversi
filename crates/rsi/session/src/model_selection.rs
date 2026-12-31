@@ -52,7 +52,10 @@ impl LocalSessionHandle {
         ))
     }
     pub(super) async fn current_model_selection(&self) -> Result<ModelSelection> {
-        Ok(self.model_at((self.state.lock()).await).await?.selection)
+        Ok(self
+            .model_at(rsi_counters::observe!(Locking, self.state.lock().await))
+            .await?
+            .selection)
     }
     async fn model_at(
         &self,

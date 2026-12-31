@@ -44,7 +44,7 @@ impl LocalSessionService {
         }
     }
     async fn reconcile_purge_admission(&self) -> Result<()> {
-        let mut pending = self.pending_purge.lock().await;
+        let mut pending = rsi_counters::observe!(Locking, self.pending_purge.lock().await);
         let Some(admission) = pending.as_ref() else {
             return Ok(());
         };
@@ -466,12 +466,13 @@ impl LocalSessionService {
             Err(error) => {
                 let error = uncertain(error);
                 if matches!(error, SessionError::MaintenanceOutcomeUnknown { .. }) {
-                    *(self.pending_purge.lock()).await = Some(PendingAdmission {
-                        operation: request.operation_id.clone(),
-                        sessions: ids,
-                        closing,
-                        kernel,
-                    });
+                    *rsi_counters::observe!(Locking, self.pending_purge.lock().await) =
+                        Some(PendingAdmission {
+                            operation: request.operation_id.clone(),
+                            sessions: ids,
+                            closing,
+                            kernel,
+                        });
                     // A failed status read retains the owners for explicit reconciliation.
                     let _ = self.reconcile_purge_admission().await;
                 }

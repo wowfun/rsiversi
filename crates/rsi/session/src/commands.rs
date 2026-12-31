@@ -21,7 +21,7 @@ type CommandResult = Result<SessionCommandReceipt>;
 type Key = (SessionId, DomainRequestId);
 
 pub(super) struct DraftCommands {
-    pending: std::sync::Mutex<BTreeMap<Key, Pending>>,
+    pending: rsi_counters::Mutex<BTreeMap<Key, Pending>>,
     stopped: CancellationToken,
     tasks: TaskTracker,
 }
@@ -71,7 +71,7 @@ impl DraftCommands {
     }
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
-            pending: std::sync::Mutex::new(BTreeMap::new()),
+            pending: rsi_counters::Mutex::new(BTreeMap::new()),
             stopped: CancellationToken::new(),
             tasks: TaskTracker::new(),
         })

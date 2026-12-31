@@ -109,7 +109,7 @@ impl Entry {
         if Arc::strong_count(handle) != 1 || Arc::strong_count(&handle.state) != 1 {
             return false;
         }
-        let Ok(state) = handle.state.try_lock() else {
+        let Ok(state) = rsi_counters::observe!(Locking, handle.state.try_lock()) else {
             return false;
         };
         let super::HandleState::Fresh(draft) = &*state else {

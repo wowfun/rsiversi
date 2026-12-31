@@ -1,6 +1,7 @@
 //! Session authorization and generation lifetime for independent terminal scopes.
 use super::access::credential_device;
 use super::{Arc, LocalSessionHandle, PathBuf, Result, SessionError, SessionHeader, SessionId};
+use rsi_counters::Mutex as StdMutex;
 use rsi_pty_protocol::{PtyProvider, PtyScope};
 use rsi_session_protocol::terminal::{
     Operation, PtyError, Reply, Request, ShellChoice, ShellOption,
@@ -10,10 +11,7 @@ mod creation;
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{
-        Mutex as StdMutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 #[derive(Debug)]
@@ -155,7 +153,10 @@ impl Terminals {
         };
         let closing = matches!(operation, Operation::Close { .. } | Operation::CloseAll);
         let _mutation = if closing {
-            Some((scope.entry.mutation.lock()).await)
+            Some(rsi_counters::observe!(
+                Locking,
+                scope.entry.mutation.lock().await
+            ))
         } else {
             None
         };
@@ -169,7 +170,7 @@ impl Terminals {
         Ok(result?)
     }
     pub(super) async fn stop(&self) -> Result<()> {
-        let _stopping = self.stopping.lock().await;
+        let _stopping = rsi_counters::observe!(Locking, self.stopping.lock().await);
         let scopes = {
             let mut state = self
                 .state
@@ -484,7 +485,7 @@ impl LocalSessionHandle {
         if let TerminalCaller::Manual(identity) = caller
             && !self.published.load(Ordering::Acquire)
         {
-            let mut state = self.state.lock().await;
+            let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
             if state.header()? != header {
                 return Err(unavailable("Session Header is no longer current"));
             }

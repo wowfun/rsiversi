@@ -70,12 +70,12 @@ type FileLookup = Arc<dyn Fn() -> Option<Arc<dyn rsi_media_protocol::FileRead>> 
 pub struct LocalSessionService {
     lifecycles: Arc<lifecycle::Lifecycles>,
     maintenance: Arc<tokio::sync::Semaphore>,
-    active_purge: Arc<std::sync::Mutex<Option<maintenance::ActivePurge>>>,
+    active_purge: Arc<rsi_counters::Mutex<Option<maintenance::ActivePurge>>>,
     pending_purge: Arc<tokio::sync::Mutex<Option<maintenance::PendingAdmission>>>,
     purge_cleanup: Option<Arc<PurgeCleanupLookup>>,
     spill: Option<Arc<SpillLookup>>,
     origin: rsi_api_protocol::CallOrigin,
-    recent_cursors: Arc<std::sync::Mutex<access::RecentCursors>>,
+    recent_cursors: Arc<rsi_counters::Mutex<access::RecentCursors>>,
     protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
     frozen: Option<(
         SessionHeader,
@@ -99,7 +99,7 @@ pub struct LocalSessionService {
     projection_retention: rsi_session_protocol::ProjectionRetention,
     projection_stopped: tokio_util::sync::CancellationToken,
     metrics: Arc<metrics::MetricsCache>,
-    conversation_tails: Arc<std::sync::Mutex<conversation_tail::TailCache>>,
+    conversation_tails: Arc<rsi_counters::Mutex<conversation_tail::TailCache>>,
     evidence: Arc<evidence::EvidenceReader>,
     execution: rsi_meta::Execution,
     turns: Arc<dyn TurnService>,
@@ -1237,7 +1237,7 @@ struct LocalSessionHandle {
     projection_retention: rsi_session_protocol::ProjectionRetention,
     projection_stopped: tokio_util::sync::CancellationToken,
     metrics: Arc<metrics::MetricsCache>,
-    conversation_tails: Arc<std::sync::Mutex<conversation_tail::TailCache>>,
+    conversation_tails: Arc<rsi_counters::Mutex<conversation_tail::TailCache>>,
     evidence: Arc<evidence::EvidenceReader>,
     execution: rsi_meta::Execution,
     projection_changes: Arc<tokio::sync::watch::Sender<()>>,
@@ -1319,7 +1319,7 @@ impl LocalSessionHandle {
         let id = if let Some(id) = self.background_scope_id.get() {
             id.clone()
         } else {
-            let state = self.state.lock().await;
+            let state = rsi_counters::observe!(Locking, self.state.lock().await);
             let HandleState::Attached(header) = &*state else {
                 return Err(SessionError::NotFound("published session".into()));
             };
@@ -1347,7 +1347,9 @@ impl LocalSessionHandle {
 
     async fn header_snapshot(&self) -> Result<Arc<SessionHeader>> {
         self.lifecycle.check()?;
-        self.state.lock().await.header().cloned()
+        rsi_counters::observe!(Locking, self.state.lock().await)
+            .header()
+            .cloned()
     }
 
     fn begin_read(
@@ -1423,9 +1425,7 @@ impl LocalSessionHandle {
         if self.published.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let mut state = self
-            .state
-            .try_lock()
+        let mut state = rsi_counters::observe!(Locking, self.state.try_lock())
             .expect("only an inactive final draft lease expires");
         if matches!(*state, HandleState::Fresh(_)) {
             let old = std::mem::replace(&mut *state, HandleState::Expired);
@@ -1529,7 +1529,7 @@ impl LocalSessionHandle {
 
     /// Captures a live state under the same lock that reconciles external publication.
     async fn reconciled_state(&self) -> Result<tokio::sync::MutexGuard<'_, HandleState>> {
-        let mut state = self.state.lock().await;
+        let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
         let draft = match &*state {
             HandleState::Attached(_) => return Ok(state),
             HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
@@ -2226,7 +2226,7 @@ impl SessionHandle for LocalSessionHandle {
         self.require_host_owner()?;
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        let mut state = self.state.lock().await;
+        let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
         let expected = expected_draft_revision.map(|revision| CommandRevision::Draft { revision });
         if let HandleState::Fresh(draft) = &*state
             && let Some(expected) = expected
@@ -2544,7 +2544,7 @@ impl SessionHandle for LocalSessionHandle {
             };
             self.validate_model_selection(&selected)?;
         }
-        let mut state = self.state.lock().await;
+        let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
         if let HandleState::Attached(header) = &*state {
             let header = Arc::clone(header);
             drop(state);
@@ -2708,7 +2708,7 @@ impl SessionHandle for LocalSessionHandle {
         self.image
             .describe(&request.model)
             .map_err(|error| map_ai_error(&error))?;
-        let mut state = self.state.lock().await;
+        let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
         if matches!(&*state, HandleState::Attached(_)) {
             drop(state);
             let session = self.resume_for_input().await?;
@@ -3105,7 +3105,7 @@ impl SessionHandle for LocalSessionHandle {
                 changes.borrow_and_update();
                 let revision = {
                   let _activity = begin_draft_activity(&published, || lease.as_ref().ok_or_else(|| SessionError::NotFound("draft lease".into()))?.inspect())?;
-                  let state = state.lock().await;
+                  let state = rsi_counters::observe!(Locking, state.lock().await);
                   match &*state {
                     HandleState::Fresh(draft) => {
                         let rsi_agent_session_protocol::CommandRevision::Draft { revision } = draft.revision()

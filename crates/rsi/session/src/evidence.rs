@@ -5,11 +5,9 @@ use rsi_agent_session_protocol::{
     RequestEvidence,
 };
 use rsi_api_protocol::{ByteBudget, ByteReservation};
+use rsi_counters::Mutex;
 use rsi_session_protocol::{EvidencePage, EvidencePageContent, EvidenceRead};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Semaphore, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
