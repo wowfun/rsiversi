@@ -6,16 +6,11 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import { png } from '../web-product/png.mjs';
-import { startService } from '../web-product/service.mjs';
 import {
-  connectWithLocalLaunch,
-  fixtureDefaultWorkspace,
   launchBrowserOptions,
   openComposerFileChooser,
 } from '../web-product/workbench-browser.mjs';
-import { navigateShell, sendReferenceSeed } from './idle-workbench.mjs';
-import { messagesProvider } from './messages-provider.mjs';
-import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
+import { seedWorkbench } from './seeded-workbench.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
@@ -97,38 +92,16 @@ async function sample(page, filePath, filename, blank = false) {
 }
 
 await mkdir(report, {recursive:true});
-let service;
-let provider;
-let shell;
+const cleanup = [];
 let browser;
 let failure;
 try {
   browser = await chromium.launch(launchBrowserOptions());
   const context = await browser.newContext({ locale: 'en', viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
-  if (native) {
-    service = await startService({ binary, assets, report, localWeb: true, defaultWorkspace: true });
-    await connectWithLocalLaunch(page, service.launchUrl);
-    await fixtureDefaultWorkspace(page, service.home);
-    await page.locator('[data-composer-input]').fill('Seed attachment upload session');
-    await page.locator('[data-action="send-prompt"]').click();
-    await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
-  } else {
-    await configureReferenceWorkspace(home, { disableTitleLlm: true });
-    provider = await messagesProvider();
-    shell = launchShell({
-      product, home, reference,
-      environment: { DEEPSEEK_API_KEY: 'isolated-fixture-secret', DEEPSEEK_BASE_URL: provider.origin },
-    });
-    await navigateShell(page, await shell.ticket);
-    const consent = page.getByRole('button', { name: 'Continue', exact: true });
-    await page.addLocatorHandler(consent, button => button.click(), { times: 1 });
-    const editor = page.locator('[data-composer-input][contenteditable="true"]');
-    await editor.waitFor();
-    const send = page.getByRole('button', { name: 'Send message', exact: true });
-    await sendReferenceSeed(editor, send, 'Seed attachment upload session');
-    await page.getByRole('button', { name: 'Stop generating', exact: true }).waitFor({ state: 'hidden' });
-  }
+  await seedWorkbench(page, cleanup, {
+    product, home, reference, binary, assets, report, seed: 'Seed attachment upload session',
+  });
 
   receiver.listen(0, '127.0.0.1');
   await once(receiver, 'listening');
@@ -169,5 +142,5 @@ try {
   failure = error;
   throw error;
 } finally {
-  await finishFixture(failure, () => receiver.close(), () => browser?.close(), () => shell?.close(), () => provider?.close(), () => service?.close());
+  await finishFixture(failure, () => receiver.close(), () => browser?.close(), ...cleanup);
 }

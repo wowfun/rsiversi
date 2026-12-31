@@ -3,18 +3,13 @@ import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { finishFixture } from '../web-product/cleanup.mjs';
-import { startService } from '../web-product/service.mjs';
 import {
-  connectWithLocalLaunch,
-  fixtureDefaultWorkspace,
   launchBrowserOptions,
   protocols,
   rsiStream,
 } from '../web-product/workbench-browser.mjs';
-import { navigateShell, sendReferenceSeed } from './idle-workbench.mjs';
-import { messagesProvider } from './messages-provider.mjs';
+import { seedWorkbench } from './seeded-workbench.mjs';
 import { referenceCall } from './schedule.mjs';
-import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
 
 import { measureTransitions, transition } from './transition-floor.mjs';
 
@@ -22,9 +17,7 @@ const { chromium } = createRequire(new URL('../web-product/package.json', import
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const native = product === 'native';
 await mkdir(report, { recursive: true });
-let service;
-let provider;
-let shell;
+const cleanup = [];
 let browser;
 let page;
 let failure;
@@ -32,30 +25,10 @@ try {
   browser = await chromium.launch(launchBrowserOptions());
   const context = await browser.newContext({ locale: 'en', viewport: { width: 1440, height: 900 } });
   page = await context.newPage();
-  if (native) {
-    service = await startService({ binary, assets, report, localWeb: true, defaultWorkspace: true });
-    await connectWithLocalLaunch(page, service.launchUrl);
-    await fixtureDefaultWorkspace(page, service.home);
-    await page.locator('[data-composer-input]').fill('Seed schedule CRUD conversation');
-    await page.locator('[data-action="send-prompt"]').click();
-    await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
-    assert(await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id'));
-  } else {
-    await configureReferenceWorkspace(home, { disableTitleLlm: true });
-    provider = await messagesProvider();
-    shell = launchShell({
-      product, home, reference,
-      environment: { DEEPSEEK_API_KEY: 'isolated-fixture-secret', DEEPSEEK_BASE_URL: provider.origin },
-    });
-    await navigateShell(page, await shell.ticket);
-    const consent = page.getByRole('button', { name: 'Continue', exact: true });
-    await page.addLocatorHandler(consent, button => button.click(), { times: 1 });
-    const editor = page.locator('[data-composer-input][contenteditable="true"]');
-    await editor.waitFor();
-    const send = page.getByRole('button', { name: 'Send message', exact: true });
-    await sendReferenceSeed(editor, send, 'Seed schedule CRUD conversation');
-    await page.getByRole('button', { name: 'Stop generating', exact: true }).waitFor({ state: 'hidden' });
-  }
+  await seedWorkbench(page, cleanup, {
+    product, home, reference, binary, assets, report, seed: 'Seed schedule CRUD conversation',
+  });
+  if (native) assert(await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id'));
 
   const action = name => page.locator('[data-action="' + name + '"]:visible').first();
   const section = page.locator('[data-testid="task-manager-page"]');
@@ -118,5 +91,5 @@ try {
   await page?.screenshot({ path: join(report, 'failure.png') }).catch(() => {});
   throw error;
 } finally {
-  await finishFixture(failure, () => browser?.close(), () => shell?.close(), () => provider?.close(), () => service?.close());
+  await finishFixture(failure, () => browser?.close(), ...cleanup);
 }

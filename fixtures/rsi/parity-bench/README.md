@@ -813,6 +813,11 @@ result for each of the five measured rounds. Each driver checks the
 result before recording its workspace label, final frame heading, attachment
 name or saved Host values.
 
+For Browser, upload and schedule setup, submit the same prompt to both
+products. Wait for the matching scripted reply and idle composer before
+opening the target control. The initial idle composer can precede Session
+creation. These setup steps are outside the timed samples.
+
 - `--cold-boot` launches a fresh isolated Host per round against a reused
   Chromium browser, opens a clean context to the launch URL and times from Host
   spawn until the workbench composer and New Session control are actionable,

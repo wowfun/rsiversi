@@ -5,16 +5,11 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { finishFixture } from '../web-product/cleanup.mjs';
-import { startService } from '../web-product/service.mjs';
 import {
   chooseConversationAction,
-  connectWithLocalLaunch,
-  fixtureDefaultWorkspace,
   launchBrowserOptions,
 } from '../web-product/workbench-browser.mjs';
-import { navigateShell, sendReferenceSeed } from './idle-workbench.mjs';
-import { messagesProvider } from './messages-provider.mjs';
-import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
+import { seedWorkbench } from './seeded-workbench.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
@@ -138,39 +133,19 @@ function runNavigationSequence(page, addrSelector, steps) {
   }, { addrSel: addrSelector, steps });
 }
 
-let service;
-let provider;
-let shell;
+const cleanup = [];
 let browser;
 let failure;
 try {
   browser = await chromium.launch(launchBrowserOptions());
   const context = await browser.newContext({ locale: 'en', viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
+  await seedWorkbench(page, cleanup, {
+    product, home, reference, binary, assets, report, seed: 'Seed sidebar browser session', enableSidebarBrowser: true,
+  });
   if (native) {
-    service = await startService({ binary, assets, report, localWeb: true, defaultWorkspace: true });
-    await connectWithLocalLaunch(page, service.launchUrl);
-    await fixtureDefaultWorkspace(page, service.home);
-    await page.locator('[data-composer-input]').fill('Seed sidebar browser session');
-    await page.locator('[data-action="send-prompt"]').click();
-    await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
     await chooseConversationAction(page, '[data-action="new-browser-tab"]');
   } else {
-    await configureReferenceWorkspace(home, { disableTitleLlm: true, enableSidebarBrowser: true });
-    provider = await messagesProvider();
-    shell = launchShell({
-      product, home, reference,
-      environment: { DEEPSEEK_API_KEY: 'isolated-fixture-secret', DEEPSEEK_BASE_URL: provider.origin },
-    });
-    const ticket = await shell.ticket;
-    await navigateShell(page, ticket);
-    const consent = page.getByRole('button', { name: 'Continue', exact: true });
-    await page.addLocatorHandler(consent, button => button.click(), { times: 1 });
-    const editor = page.locator('[data-composer-input][contenteditable="true"]');
-    await editor.waitFor();
-    const send = page.getByRole('button', { name: 'Send message', exact: true });
-    await sendReferenceSeed(editor, send, 'Seed sidebar browser session');
-    await page.getByRole('button', { name: 'Stop generating', exact: true }).waitFor({ state: 'hidden' });
     const openRight = page.getByRole('button', { name: 'Open right sidebar', exact: true });
     if (await openRight.isVisible().catch(() => false)) await openRight.click();
     await page.locator('[data-sidebar-right-guide-entry="browser"]').first().click();
@@ -242,5 +217,5 @@ try {
   floorHostServer.close();
   fixtureServer.closeAllConnections?.();
   fixtureServer.close();
-  await finishFixture(failure, () => browser?.close(), () => shell?.close(), () => provider?.close(), () => service?.close());
+  await finishFixture(failure, () => browser?.close(), ...cleanup);
 }
