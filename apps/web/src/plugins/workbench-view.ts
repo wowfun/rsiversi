@@ -94,7 +94,7 @@ import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { fileOptionStart } from "../primitives/path-label.ts";
 import { bindFloatGrip, createPanelDrag, createSplitDivider, createWidthDivider } from "../primitives/inspector-divider.ts";
-import { createVirtualList, followedListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
+import { createVirtualList, listEnd, nearListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   RIGHTBAR_DEFAULT_RATIO,
@@ -759,7 +759,7 @@ export function mountWorkbenchApp(
       syncActiveTurnFromScroll();
     });
   };
-  let followedTo = -1;
+  let chatEnd = -1;
   let liveDetailEnd = -1;
   function setFollowing(atEnd: boolean) {
     const changed = toBottom.hidden !== atEnd;
@@ -768,14 +768,13 @@ export function mountWorkbenchApp(
   }
   function followLatest() {
     scrollBody.scrollTop = scrollBody.scrollHeight;
-    followedTo = scrollBody.scrollTop;
+    chatEnd = scrollBody.scrollTop;
     setFollowing(true);
   }
   function updateScrollPosition() {
     // Our scroll event may arrive after the next fragment has already enlarged the transcript.
     if (displayedChat === null) return;
-    followedTo = followedListEnd(scrollBody, followedTo);
-    setFollowing(followedTo >= 0);
+    setFollowing(nearListEnd(scrollBody, chatEnd));
     scheduleReading();
   }
   scrollBody.addEventListener("scroll", updateScrollPosition, {passive:true});
@@ -1082,15 +1081,16 @@ export function mountWorkbenchApp(
         pane = entry;
       }
     }
-    const previousEnd = displayedChat ? followedTo : liveDetailEnd;
-    const following = !flowSource && (displayedChat
-      ? (durableRows.isVirtualized() ? durableRows.isPinnedToEnd() : toBottom.hidden)
-      : liveDetailEnd >= 0 && !transcript.hidden);
+    const previousEnd = displayedChat ? chatEnd : liveDetailEnd;
+    const following = !flowSource && (previousEnd >= 0
+      ? !transcript.hidden && nearListEnd(scrollBody, previousEnd)
+      : displayedChat && (durableRows.isVirtualized() ? durableRows.isPinnedToEnd() : toBottom.hidden));
     liveDetailEnd = -1;
     const pinned = viewportHeight - composerHeight >= 44;
     const focused = (seatChanged && !pinned) || (following && composerHeight > viewportHeight) ? doc.activeElement : null;
     const reveal = focused && composerSeat.contains(focused) ? focused : null;
-    if (following && !reveal && (previousEnd < 0 || followedListEnd(scrollBody, previousEnd) >= 0)) followLatest();
+    if (following && !reveal) followLatest();
+    else if (displayedChat && !flowSource) chatEnd = listEnd(scrollBody);
     if (pane) {
       readingWidth.resize(Math.round(pane.borderBoxSize[0]!.inlineSize), Math.round(pane.contentBoxSize[0]!.inlineSize));
     }
@@ -3300,7 +3300,7 @@ export function mountWorkbenchApp(
       updateStream(previous?:ConversationEntry) {
         // Only an expanded record can grow. The virtual list handles its own resizes.
         if (previous && liveDetailEnd < 0 && !trajectoryQuery && !durableRows.isVirtualized()) {
-          liveDetailEnd = scrollBody.scrollHeight - scrollBody.clientHeight;
+          liveDetailEnd = listEnd(scrollBody);
         }
         row.stream?.(entry.text,entry.textCursor);
         if (!previous || previous.reasoning !== entry.reasoning) syncReasoning(row,true);
@@ -3329,7 +3329,7 @@ export function mountWorkbenchApp(
       if (!(event.target instanceof Element)) return;
       const article = event.target.closest('button[aria-expanded="true"]')?.closest<HTMLElement>("article[data-record-role]");
       if (article) {
-        followedTo = liveDetailEnd = -1;
+        chatEnd = liveDetailEnd = -1;
         virtualList.observeExpansion(article);
       }
     }, { passive: true });
@@ -3586,7 +3586,7 @@ export function mountWorkbenchApp(
       doc,
       scrollPort: scrollBody,
       insetBottom: () => composerHeight,
-      onEndPositioned: ownHistory ? top => { followedTo = top; } : undefined,
+      onEndPositioned: ownHistory ? top => { chatEnd = top; } : undefined,
       host: root,
       getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
@@ -4078,7 +4078,7 @@ export function mountWorkbenchApp(
       else if (virtual && (change === "fold" || modeChanged)) anchorToEnd = durableRows.isPinnedToEnd();
       else if (modeChanged && state.viewMode === "trajectory") {
         anchorToEnd = scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96;
-      } else anchorToEnd = followedListEnd(scrollBody, followedTo) >= 0;
+      } else anchorToEnd = nearListEnd(scrollBody, chatEnd);
     }
     const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
     const inheritedAnchor = savedAnchor
@@ -4151,7 +4151,7 @@ export function mountWorkbenchApp(
     const changed = displayedChat !== chat;
     if (changed) {
       displayedChat = chat;
-      followedTo = -1;
+      chatEnd = -1;
       toBottom.hidden = !chat || anchorToEnd;
       if (!chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
       chatFlow?.show(chat !== null);
@@ -4526,7 +4526,11 @@ export function mountWorkbenchApp(
     dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
   }
 
-  transcript.addEventListener("focusin", sessionPanel.dismissOverlay);
+  transcript.addEventListener("focusin", event => {
+    sessionPanel.dismissOverlay();
+    // A control in newly laid-out content takes precedence over the previous scroll range.
+    if (displayedChat && event.target !== transcript) chatEnd = listEnd(scrollBody);
+  });
   transcript.addEventListener("click", event => {
     if (!browserFeatureEnabled || !panelArea.hidden || event.defaultPrevented || event.button ||
         event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||

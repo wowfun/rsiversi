@@ -16273,13 +16273,22 @@ async function checkFenceLayers(context, origin, locale) {
     assert.deepEqual(await size.allTextContents(),[title+"3",title+"3…"]);
     await grow(nested,false);
     assert.deepEqual(await size.allTextContents(),[title+"3",title+"3"]);
-    await grow("```ts\n"+"value++;\n".repeat(80)+"```",false);
+    await page.evaluate(()=>{
+      window.__E2E__.grow("```ts\n"+"value++;\n".repeat(80)+"```",false);
+      document.querySelector("[data-layer=ts]").focus();
+    });
+    const paint = () => page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await paint();
+    assert(await size.evaluate(el=>el===document.activeElement && el.checkVisibility() &&
+      el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight),
+      "pending growth must not scroll a newly focused code control offscreen");
     await wrap.focus();
     await size.evaluate(el=>{
       const port=document.querySelector("[data-conversation-scroll]");
       port.scrollTop+=el.getBoundingClientRect().top-port.getBoundingClientRect().top-1;
     });
     await page.keyboard.press("Tab");
+    await paint();
     assert(await size.evaluate(el=>{
       const box=el.getBoundingClientRect();
       const bar=el.closest(".rsi-md-codeblock").querySelector(".rsi-md-codebar");
@@ -21759,6 +21768,10 @@ async function checkWorkDetails(page, locale) {
     assert.equal(await steps.first().getAttribute("aria-expanded"),"false");
     await steps.last().press("Space");
     await page.locator('[data-entry-id=notes]').waitFor({state:"detached"});
+    assert.equal(await panel.getAttribute('aria-expanded'), 'false');
+    await panel.press('Enter');
+    assert.equal(await details.getAttribute('aria-expanded'), 'false');
+    await details.press('Enter');
     await button('compact').press('Space');
     assert.equal(await page.locator('.rsi-turn-fold-preview').count(), 0);
     await button('verbose').click();
@@ -21783,7 +21796,7 @@ async function checkWorkDetails(page, locale) {
       liveEntries:[{role:'assistant',id:'assistant-current',effectId:'current',turnId:'now',streaming:true,text:'Start'}],
       entries:Array.from({length:200}, (_,i) => [
         {role:'user',id:'ask-'+i,turnId:'work-'+i,text:'Prompt '+i},
-        {role:'assistant',id:'reply-'+i,turnId:'work-'+i,text:'Reply '+i,reasoning:'Inspect '+i},
+        {role:'assistant',id:'reply-'+i,turnId:'work-'+i,factSeq:2*i+2,text:'Reply '+i,reasoning:'Inspect '+i},
       ]).flat(),
     })));
     const transcript = page.locator('[data-conversation-scroll]');
@@ -22015,13 +22028,23 @@ async function checkConversationScroll(context, origin, locale) {
         }
         const near = await growAfterMoving(25);
         const away = await growAfterMoving(26);
+        const previousEnd = el.scrollHeight - el.clientHeight;
+        el.scrollTop = previousEnd;
+        const justOutside = await growAfterMoving(26);
+        el.scrollTop = previousEnd;
+        const pastEnd = await growAfterMoving(0);
+        el.scrollTop = el.scrollHeight;
+        const back = await growAfterMoving(25);
         el.scrollTop = el.scrollHeight;
         await paint();
         const returned = await growAfterMoving(26);
         document.querySelector('[data-action="jump-to-latest"]').click();
         await paint();
-        return {near, away, returned};
+        return {near, away, justOutside, pastEnd, back, returned};
       });
+      assert(Math.abs(readerMove.justOutside.movement) <= 1, JSON.stringify({length, readerMove}));
+      assert(Math.abs(readerMove.pastEnd.movement) <= 1, JSON.stringify({length, readerMove}));
+      assert(Math.abs(readerMove.back.remaining) <= 1, JSON.stringify({length, readerMove}));
       assert(Math.abs(readerMove.near.remaining) <= 1, JSON.stringify({length, readerMove}));
       assert(Math.abs(readerMove.away.movement) <= 1, JSON.stringify({length, readerMove}));
       assert(Math.abs(readerMove.returned.movement) <= 1, JSON.stringify({length, readerMove}));

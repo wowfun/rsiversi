@@ -52,16 +52,14 @@ const FALLBACK_VIEWPORT_HEIGHT = 900;
 
 const FOLLOW_DISTANCE = 25;
 
-function listEnd(port: HTMLElement): number {
+export function listEnd(port: HTMLElement): number {
   return Math.max(0, port.scrollHeight - port.clientHeight);
 }
 
-/** Return the end the reader is following, or -1 when they move away. */
-export function followedListEnd(port: HTMLElement, previousEnd = -1): number {
+export function nearListEnd(port: HTMLElement, previousEnd = -1): boolean {
   const top = port.scrollTop;
-  if (previousEnd >= 0 && Math.abs(top - previousEnd) <= FOLLOW_DISTANCE) return previousEnd;
-  const end = listEnd(port);
-  return end - top <= FOLLOW_DISTANCE ? end : -1;
+  return (previousEnd >= 0 && Math.abs(top - previousEnd) <= FOLLOW_DISTANCE) ||
+    listEnd(port) - top <= FOLLOW_DISTANCE;
 }
 
 export function createVirtualList<T, M extends string = string>(
@@ -265,7 +263,7 @@ export function createVirtualList<T, M extends string = string>(
     resizeObserver = new doc.defaultView!.ResizeObserver(entries => {
       if (disposed) return;
       const modeHeights = ensureModeHeights(mode);
-      const nearBottom = virtualized && followedListEnd(scrollPort, pinnedToEnd ? lastAnchoredScrollTop : -1) >= 0;
+      const nearBottom = virtualized && nearListEnd(scrollPort, pinnedToEnd ? lastAnchoredScrollTop : -1);
       const keepRow = virtualized && !nearBottom;
       const hostTop = keepRow ? getHostTopOffset() : 0;
       const firstVisible = keepRow ? findIndexAtOffset(scrollPort.scrollTop - hostTop) : 0;

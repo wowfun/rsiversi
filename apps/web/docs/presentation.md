@@ -1622,7 +1622,12 @@ incoming text through large updates. Moving farther up releases that position
 until the reader returns. Scrolling back has the same effect as Jump to latest.
 Measure the 25px threshold from the end of the list, including after a
 manual return. The current position before a text update decides
-whether to follow even if the scroll event has not arrived.
+whether to follow even if the scroll event has not arrived. Keep the last
+laid-out end while the reader is away so a return immediately before a
+streaming update is measured against the text they could see. Sample the
+end after layout, independently of the number of incoming fragments.
+Moving focus to a transcript control establishes a position in the current
+content. Pending growth must not scroll that control out of view.
 When switching views or loading earlier history in the middle, keep the
 first visible row and its offset from the viewport top if the row is shared
 and the new scroll range permits it. This applies to inherited and local
