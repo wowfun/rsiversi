@@ -4079,6 +4079,11 @@ The Session search switch writes `rsi.history.agent_search_enabled` for
 the Host owner. Manual searches stay available. Use the actual hidden
 count for Show more and reveal matching rows while filtering. Keep the Connectors shortcut visible in the initial phone
 view of a clean profile. Use the sparkle icon for official enhancements.
+Distinguish [running capabilities from permission to change the profile](../../../crates/rsi/configuration-api/README.md#enhancements-catalog).
+Show the copy command once. Explain automatic Local discovery on Program
+and the explicit path on Shared Node.js. A configuration check does not
+establish that a binary was found. Show actionable missing prerequisites
+with the Host's guidance.
 Filtering inside the left rail matches names, summaries, package IDs, and English setting keys locally without
 fetching Host data. The padded search label focuses the field. A nonempty
 query puts Clear search next in the tab order. Clearing restores the

@@ -23,7 +23,10 @@ authorization logic or retaining a secondary lifecycle cache:
 1. **Host availability (`availability`)**: derived from the running Host's single
    compile-time composition manifest (`edition`: `core` or `full`,
    `compiled`, `platform_supported`, `requires_node_runtime`, and live
-   `missing_runtime_config`).
+   `missing_runtime_config`). Program execution needs Node.js. Built-in
+   [automatic discovery](../../rsi-agent/program/README.md) satisfies the
+   configuration requirement. This read never probes a binary. Shared
+   runtime settings are separate.
 2. **Installed vs leased package generations (`package`)**: strictly gated by
    the same managed-slot owner check (`PackageMarket`) as `package-market/*`.
    Callers without `PackageMarket` ownership receive
@@ -51,7 +54,10 @@ authorization logic or retaining a secondary lifecycle cache:
    `leaf.disabled_ancestor`, `leaf.preparation_failed`, `profile.conflict`,
    `package_market.owner_only`, `package_store.busy`,
    `package_store.unreadable`), paired with a structured `next_action` and
-   ordered `guidance_steps` tailored to the current state.
+   ordered `guidance_steps` tailored to the current state. The action
+   `copy_profile` covers making a writable copy once. An active Program
+   on a read-only profile requires no setup steps. Readiness describes
+   changing the profile independently of the running service.
    **Invariant**: whenever an entry reports `status: "ready"` and
    `editable_leaf_mode: "single_leaf"`, immediately invoking
    `profile-leaves/preview/4` on its `target` with `proposed_enabled` succeeds

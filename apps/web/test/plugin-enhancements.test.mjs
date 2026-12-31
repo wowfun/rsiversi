@@ -191,7 +191,7 @@ test("Official Enhancements UI separates 4 dimensions, fixes copy command, conso
                 proposed_enabled: null,
                 blocking_reasons: ["profile.read_only"],
                 next_action: "copy_profile",
-                guidance_steps: ["copy_writable_profile"],
+                guidance_steps: ["configure_node_runtime_path"],
               },
               runtime: {
                 desired_enabled: false,
@@ -285,6 +285,9 @@ test("Official Enhancements UI separates 4 dimensions, fixes copy command, conso
 
   // Copy profile command uses valid `rsi profile host copy` grammar (#22).
   const nodeCard = panel.find(el => el.dataset.enhancementId === "node-runtime");
+  assert.match(nodeCard.find(el=>el.tagName==="H3").textContent,/Shared Node/);
+  assert.equal(nodeCard.find(el=>el.textContent.includes("PATH")),null);
+  assert.equal(nodeCard.findAll(el=>el.textContent.includes("rsi profile host copy")).length,1);
   const copyCode = nodeCard.find(el => el.tagName === "CODE");
   assert.equal(copyCode.textContent, "rsi profile host copy standard my-profile");
   nodeCard.find(el => el.dataset.action === "open-profile-node-runtime").click();

@@ -237,6 +237,35 @@ fn write_fake_node_binary(root: &std::path::Path) -> PathBuf {
     }
 }
 
+fn assert_standard_node_modes(catalog: &EnhancementCatalog) {
+    let node = catalog
+        .items
+        .iter()
+        .find(|item| item.id == "node-runtime")
+        .unwrap();
+    assert_eq!(node.configuration.status, ConfigurationStatus::Blocked);
+    assert_eq!(
+        node.configuration.blocking_reasons,
+        vec!["profile.read_only".to_owned()]
+    );
+    assert_eq!(node.configuration.next_action, NextAction::CopyProfile);
+    assert_eq!(node.runtime.observed_state, ObservedState::Disabled);
+    assert!(node.availability.missing_runtime_config);
+    let program = catalog.items.iter().find(|i| i.id == "program").unwrap();
+    assert_eq!(program.runtime.observed_state, ObservedState::Active);
+    assert!(!program.availability.missing_runtime_config);
+    assert_eq!(program.configuration.next_action, NextAction::CopyProfile);
+    assert!(
+        program.configuration.guidance_steps.is_empty(),
+        "{:?}",
+        program.configuration.guidance_steps
+    );
+    assert_eq!(
+        node.configuration.guidance_steps,
+        ["configure_node_runtime_path"]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_1_builtin_readonly_standard_never_claims_ready_and_leaves_empty_packages_dir_untouched()
  {
@@ -280,17 +309,7 @@ async fn scenario_1_builtin_readonly_standard_never_claims_ready_and_leaves_empt
         "read-only enhancements/catalog/1 must not create store state in empty data/packages, found: {entries:?}"
     );
 
-    let node = catalog
-        .items
-        .iter()
-        .find(|item| item.id == "node-runtime")
-        .unwrap();
-    assert_eq!(node.configuration.status, ConfigurationStatus::Blocked);
-    assert_eq!(
-        node.configuration.blocking_reasons,
-        vec!["profile.read_only".to_owned()]
-    );
-    assert_eq!(node.configuration.next_action, NextAction::CopyProfile);
+    assert_standard_node_modes(&catalog);
 
     let settings = running.settings_access().unwrap();
     for (id, namespace, field) in [
@@ -853,13 +872,17 @@ async fn scenario_6_full_linux_browser_pool_exclusion_and_direct_program_diagnos
     let browser = catalog.items.iter().find(|i| i.id == "browser").unwrap();
     assert_eq!(browser.runtime.desired_enabled, Some(false));
     assert_eq!(browser.runtime.observed_state, ObservedState::Disabled);
-    // Writable profile must NOT tell Browser to copy itself.
-    assert!(
-        !browser
-            .configuration
-            .guidance_steps
-            .iter()
-            .any(|step| step == "copy_writable_profile")
+    assert_eq!(
+        browser.configuration.next_action,
+        NextAction::FollowGuidedSteps
+    );
+    assert_eq!(
+        browser.configuration.guidance_steps,
+        [
+            "enable_leaf:session-browser",
+            "enable_leaf:session-browser-ui",
+            "restart_host_if_required"
+        ]
     );
 
     // LSP is not in `standard` -> MUST report Absent (NOT Disabled).

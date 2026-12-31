@@ -270,18 +270,8 @@ export function mountPluginEnhancements(
     } else {
       cell.append(element("span", t("enhancements.avail.compiled"), "rsi-pill is-ok"));
     }
-    if (availability.requires_node_runtime) {
-      cell.append(
-        element(
-          "span",
-          t(
-            availability.missing_runtime_config
-              ? "enhancements.avail.nodeMissing"
-              : "enhancements.avail.nodeReady",
-          ),
-          availability.missing_runtime_config ? "rsi-pill is-warn" : "rsi-surface-badge",
-        ),
-      );
+    if (availability.missing_runtime_config) {
+      cell.append(element("span", t("enhancements.avail.nodeMissing"), "rsi-pill is-warn"));
     }
     return cell;
   }
@@ -684,27 +674,21 @@ export function mountPluginEnhancements(
       return footer;
     }
 
-    if (cfg.next_action === "copy_profile") {
+    if (cfg.next_action === "copy_profile" || cfg.next_action === "configure_node_runtime") {
       const openProfileBtn = button(t("enhancements.openProfileTab"), nav.openProfile);
       openProfileBtn.dataset.action = `open-profile-${item.id}`;
-      const hint = element("p", t("enhancements.copyProfileHint"), "rsi-muted-note");
-      const cmd = element("code", COPY_PROFILE_CMD);
-      footer.append(openProfileBtn, hint, cmd);
+      footer.append(openProfileBtn);
+      if (cfg.next_action === "copy_profile") {
+        footer.append(
+          element("p", t("enhancements.copyProfileHint"), "rsi-muted-note"),
+          element("code", COPY_PROFILE_CMD),
+        );
+      }
       return footer;
     }
 
     if (cfg.next_action === "request_grant") {
       footer.append(element("p", t("enhancements.requestGrantHint"), "rsi-muted-note"));
-      return footer;
-    }
-
-    if (cfg.next_action === "configure_node_runtime") {
-      const openProfileBtn = button(t("enhancements.openProfileTab"), nav.openProfile);
-      openProfileBtn.dataset.action = `open-profile-${item.id}`;
-      footer.append(
-        openProfileBtn,
-        element("p", t("enhancements.configureNodeHint"), "rsi-muted-note"),
-      );
       return footer;
     }
 

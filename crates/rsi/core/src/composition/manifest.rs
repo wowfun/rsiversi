@@ -101,7 +101,7 @@ pub struct EnhancementSpec {
     pub compiled: bool,
     /// Whether the current target operating system supports this capability.
     pub platform_supported: bool,
-    /// Whether activating this capability requires a Node.js runtime (direct or shared).
+    /// Whether this capability uses Node.js (automatic, direct or shared).
     pub requires_node_runtime: bool,
     /// All plugin factory IDs owned by this capability (for absent-capability diagnostics).
     pub plugin_ids: &'static [&'static str],

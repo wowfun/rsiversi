@@ -95,9 +95,9 @@ pub struct HostAvailability {
     pub compiled: bool,
     /// Whether the running operating system supports this capability.
     pub platform_supported: bool,
-    /// Whether enabling this capability requires an operator-configured Node.js runtime.
+    /// Whether this capability uses Node.js, including automatic Local discovery.
     pub requires_node_runtime: bool,
-    /// Whether the required Node.js runtime prerequisite is currently missing or unconfigured.
+    /// Whether the Host lacks the required configuration. This does not probe Node.js.
     pub missing_runtime_config: bool,
 }
 
@@ -504,7 +504,7 @@ mod tests {
                     proposed_enabled: None,
                     blocking_reasons: vec!["profile.read_only".into()],
                     next_action: NextAction::CopyProfile,
-                    guidance_steps: vec!["copy_writable_profile".into()],
+                    guidance_steps: vec!["configure_node_runtime_path".into()],
                 },
                 runtime: RuntimeState {
                     desired_enabled: Some(false),

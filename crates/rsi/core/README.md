@@ -1232,20 +1232,19 @@ explicit policy. Meta's generic default remains thirty seconds. Expiry abandons
 the waiter; native verification owns its handles until it settles, and activation
 failure cannot publish the process service.
 
-Base composition ships disabled `node-runtime` (`rsi.node.runtime`) and
-`program-runtime` (`rsi.agent.program.runtime`) leaves, and exposes reviewed
-single-leaf `HostProfileDocument` edits (`ProfileEdit` and `rsi.profile-leaves`)
-across both Unix and Windows using no-follow directory handles and atomic file
-publication. Copy the standard Host Profile, configure an absolute Node executable
-with an explicit allowlisted environment on `node-runtime` (consumed by
-`rsi.plugin.host` and `program-runtime` via `{"shared_node_runtime": true}`) or
-directly on `program-runtime`, then enable the existing leaf through preview/commit.
-Runtime changes require an explicit Host restart (`UpdateMode::RestartRequired`)
-and interrupt existing runs. Applications must select the same Host Profile. The
-public PTC Agent preset includes Standard and enables the existing Program
-tool group. Explicit runtimes are verified on activation. The built-in
-automatic runtime resolves Node lazily as specified in
-[Program](../../rsi-agent/program/README.md).
+The [standard Host](../docs/subsystems/composition-and-profiles.md)
+enables `program-runtime` with automatic [Local discovery](../../rsi-agent/program/README.md).
+An active Program entry means the service is available. Finding a compatible
+executable happens on first Local use. The separate `node-runtime` is
+optional. It requires an [absolute executable path](../../rsi-node/core/README.md)
+and an explicit environment allowlist.
+
+To override discovery, edit a writable Host Profile. Configure `program-runtime`
+directly or set `{"shared_node_runtime": true}` and configure and enable
+`node-runtime`. Process plugins can also use the shared runtime.
+The [leaf editor](../configuration-api/README.md) previews and commits a change
+to one leaf. Runtime changes require a Host restart (`UpdateMode::RestartRequired`)
+and interrupt existing runs. Applications select the same Host Profile.
 
 Enabling a Profile leaf prepares its evaluated saved configuration through the
 resolved factory before publication. ProgramRuntimeFactory rejects invalid explicit
@@ -1256,7 +1255,7 @@ For an explicit edit to a disabled Node or Program leaf, a factory input
 refusal maps to the leaf editor's configuration error. Resource and lifecycle
 errors remain distinguishable.
 
-The [leaf editor](../configuration-api/README.md) changes only the selected
+The editor changes only the selected
 root. A final single-field patch for the same leaf and field can be updated
 in place, preserving comments. Other steps and included sources remain
 untouched. Publication uses the prepared edit under the Profile writer.

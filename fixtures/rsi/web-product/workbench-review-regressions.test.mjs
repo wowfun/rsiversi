@@ -3164,11 +3164,11 @@ const mockMux = {
       host_epoch: "fixture", edition: "full", compiled_capabilities: [], selected_profile: null,
       profile_writable: false, package_authority: "owner", package_unavailable_reason: null, restart_required: false,
       items: ["node-runtime","browser","deploy-check","extension-agent","lsp","program","ssh"].map(id => ({
-        id, category:id === "node-runtime" ? "runtime" : "enhancement", package:null,
-        availability:{compiled:true,platform_supported:true,requires_node_runtime:true,missing_runtime_config:true},
+        id, category:id === "node-runtime" ? "runtime" : "builtin", package:null,
+        availability:{compiled:true,platform_supported:true,requires_node_runtime:id==="program"||id==="node-runtime",missing_runtime_config:id==="node-runtime"},
         configuration:{status:"blocked",editable_leaf_mode:"single_leaf",target:null,proposed_enabled:null,
-          blocking_reasons:["profile.read_only"],next_action:"copy_profile",guidance_steps:["copy_writable_profile"]},
-        runtime:{desired_enabled:false,observed_state:"disabled",restart_required:false,session_pinned_note:false},
+          blocking_reasons:["profile.read_only"],next_action:"copy_profile",guidance_steps:id==="node-runtime"?["configure_node_runtime_path"]:[]},
+        runtime:{desired_enabled:id==="program",observed_state:id==="program"?"active":"disabled",restart_required:false,session_pinned_note:id==="program"},
       })),
     };
     if (path.endsWith("/profile-leaves/catalog/4/read")) {
@@ -24357,6 +24357,12 @@ async function checkPlugins(page, locale, compact) {
     await experimentalMore.press('Enter');
     await filter.fill('enhancements');
     await filter.press('Enter');
+    const program = main.locator('[data-enhancement-id="program"]');
+    await program.waitFor();
+    assert.match(await program.innerText(), /PATH/);
+    assert.equal(await program.locator("[data-guidance-step]").count(), 0);
+    assert.equal((await program.innerText()).match(/rsi profile host copy/g)?.length, 1);
+    assert.doesNotMatch(await main.locator('[data-enhancement-id="node-runtime"]').innerText(), /PATH/);
     await main.locator('[data-action="open-profile-node-runtime"]').click();
     await main.locator("#rsi-plugins-profile h2:focus").waitFor();
     if (!compact) {

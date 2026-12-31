@@ -28,22 +28,16 @@ use rsi_meta::FactoryIdentity;
 use rsi_meta_profile::{ProfileControlContract, ProfileHealth, ProfileInstanceState, SnapshotNode};
 use rsi_node_runtime::NODE_RUNTIME_PLUGIN_ID;
 use serde::Deserialize as _;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
 const NODE_RUNTIME_LEAF: &str = "node-runtime";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum NodeConfigMode {
-    Unknown,
-    MissingOrInvalid,
-    Valid,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Default)]
 enum ProgramConfigMode {
-    Unknown,
-    MissingOrInvalid,
+    #[default]
+    Unconfigured,
     Standalone,
     Shared,
 }
@@ -437,24 +431,15 @@ enum LeafPrepOutcome {
     },
 }
 
+#[derive(Default)]
 struct RuntimeConfigDiagnosis {
-    node_mode: NodeConfigMode,
+    node_configured: bool,
     program_mode: ProgramConfigMode,
-}
-
-fn classify_node_config(config: Option<&rsi_meta::ConfigValue>) -> NodeConfigMode {
-    let Some(value) = config else {
-        return NodeConfigMode::Unknown;
-    };
-    match rsi_node_runtime::NodeRuntimeConfiguration::deserialize(value) {
-        Ok(cfg) if cfg.validate().is_ok() => NodeConfigMode::Valid,
-        _ => NodeConfigMode::MissingOrInvalid,
-    }
 }
 
 fn classify_program_config(config: Option<&rsi_meta::ConfigValue>) -> ProgramConfigMode {
     let Some(value) = config else {
-        return ProgramConfigMode::Unknown;
+        return ProgramConfigMode::Unconfigured;
     };
     match rsi_agent_program::ProgramRuntimeSource::deserialize(value) {
         Ok(rsi_agent_program::ProgramRuntimeSource::Auto) => ProgramConfigMode::Standalone,
@@ -464,40 +449,39 @@ fn classify_program_config(config: Option<&rsi_meta::ConfigValue>) -> ProgramCon
         Ok(rsi_agent_program::ProgramRuntimeSource::Shared {
             shared_node_runtime: true,
         }) => ProgramConfigMode::Shared,
-        _ => ProgramConfigMode::MissingOrInvalid,
+        _ => ProgramConfigMode::Unconfigured,
     }
 }
 
-fn inspect_config_for(
-    ctx: &WritableProfileContext,
+fn inspect_config_for<'a>(
+    ctx: &'a WritableProfileContext,
     plugin_id: &'static str,
-    prep: Option<&LeafPrepOutcome>,
-) -> Option<rsi_meta::ConfigValue> {
+    prep: Option<&'a LeafPrepOutcome>,
+) -> Option<Cow<'a, rsi_meta::ConfigValue>> {
     let leaf = ctx.leaves.get(plugin_id)?;
     if let Some(cfg) = ctx.source.enabled_configs.get(&leaf.leaf_id) {
-        return Some(cfg.clone());
+        return Some(Cow::Borrowed(cfg));
     }
-    if let Some(LeafPrepOutcome::Prepared { result, .. }) = prep {
-        match result {
-            DryToggleResult::Ready { inspected_config }
-            | DryToggleResult::PreparationFailed {
-                inspected_config, ..
-            } => {
-                if inspected_config.is_some() {
-                    return inspected_config.clone();
-                }
+    if let Some(LeafPrepOutcome::Prepared {
+        result:
+            DryToggleResult::Ready {
+                inspected_config: Some(cfg),
             }
-            DryToggleResult::DisabledAncestor
-            | DryToggleResult::Conflict
-            | DryToggleResult::SourceUnavailable => {}
-        }
+            | DryToggleResult::PreparationFailed {
+                inspected_config: Some(cfg),
+                ..
+            },
+        ..
+    }) = prep
+    {
+        return Some(Cow::Borrowed(cfg));
     }
-    if !leaf.enabled {
-        return ctx
-            .source
-            .inspect_disabled_leaf_config(&ctx.host, &leaf.leaf_id);
+    if leaf.enabled {
+        return None;
     }
-    None
+    ctx.source
+        .inspect_disabled_leaf_config(&ctx.host, &leaf.leaf_id)
+        .map(Cow::Owned)
 }
 
 fn build_package_state(
@@ -824,14 +808,11 @@ fn multi_step_readiness(
 ) -> ConfigurationReadiness {
     let mut steps = Vec::new();
     let (status, reasons, next_action) = match profile_state {
-        ProfileSourceState::BuiltInReadOnly | ProfileSourceState::NoUserRoot => {
-            steps.push("copy_writable_profile".into());
-            (
-                ConfigurationStatus::Guided,
-                vec![profile_state.blocking_reason().into()],
-                NextAction::CopyProfile,
-            )
-        }
+        ProfileSourceState::BuiltInReadOnly | ProfileSourceState::NoUserRoot => (
+            ConfigurationStatus::Guided,
+            vec![profile_state.blocking_reason().into()],
+            NextAction::CopyProfile,
+        ),
         ProfileSourceState::Unreadable => (
             ConfigurationStatus::Blocked,
             vec!["leaf.source_unavailable".into()],
@@ -865,128 +846,37 @@ fn multi_step_readiness(
     }
 }
 
-fn node_guidance_steps(
-    profile_state: &ProfileSourceState,
-    proposed_enabled: Option<bool>,
-    node_mode: NodeConfigMode,
-) -> Vec<String> {
-    let mut steps = Vec::new();
-    if matches!(
-        profile_state,
-        ProfileSourceState::BuiltInReadOnly | ProfileSourceState::NoUserRoot
-    ) {
-        steps.push("copy_writable_profile".into());
-    }
-    if proposed_enabled != Some(false) && node_mode != NodeConfigMode::Valid {
-        steps.push("configure_node_runtime_path".into());
-    }
-    steps
-}
-
-fn program_guidance_steps(
-    profile_state: &ProfileSourceState,
-    proposed_enabled: Option<bool>,
+// The absence of a shared runtime is actionable only for a Program
+// configured to use it. A pending restart is already covered by the
+// final restart step on the leaf.
+fn program_prerequisites(
     diagnosis: &RuntimeConfigDiagnosis,
     node_runtime: &RuntimeState,
-    live: &LiveHostStatus,
-) -> Vec<String> {
-    if proposed_enabled == Some(false) {
-        return vec!["restart_host_if_required".into()];
-    }
-    let mut steps = Vec::new();
-    if matches!(
-        profile_state,
-        ProfileSourceState::BuiltInReadOnly | ProfileSourceState::NoUserRoot
-    ) {
-        steps.push("copy_writable_profile".into());
-    }
+    shared_active: bool,
+) -> (bool, &'static [&'static str]) {
     match diagnosis.program_mode {
-        ProgramConfigMode::Standalone => {}
-        ProgramConfigMode::Shared => {
-            if !live.node_runtime_active {
-                if node_runtime.observed_state == ObservedState::Failed {
-                    steps.push("inspect_node_runtime_failure".into());
-                } else if node_runtime.restart_required
-                    || matches!(
-                        node_runtime.observed_state,
-                        ObservedState::Pending | ObservedState::Loading
-                    )
-                {
-                    steps.push("restart_host_if_required".into());
-                } else if diagnosis.node_mode == NodeConfigMode::Valid {
-                    steps.push("enable_leaf:node-runtime".into());
-                } else {
-                    steps.push("configure_node_runtime_path".into());
-                    steps.push("enable_leaf:node-runtime".into());
-                }
-            }
+        ProgramConfigMode::Standalone => (false, &[]),
+        ProgramConfigMode::Unconfigured => (true, &["configure_program_node_mode"]),
+        ProgramConfigMode::Shared if shared_active => (false, &[]),
+        ProgramConfigMode::Shared if node_runtime.observed_state == ObservedState::Failed => {
+            (false, &["inspect_node_runtime_failure"])
         }
-        ProgramConfigMode::MissingOrInvalid | ProgramConfigMode::Unknown => {
-            steps.push("configure_program_node_mode".into());
-        }
-    }
-    steps.push("select_preset:ptc".into());
-    steps.push("restart_host_if_required".into());
-    steps
-}
-
-fn builtin_single_leaf_steps(
-    spec: &EnhancementSpec,
-    profile_state: &ProfileSourceState,
-    proposed_enabled: Option<bool>,
-    diagnosis: &RuntimeConfigDiagnosis,
-    node_runtime: &RuntimeState,
-    live: &LiveHostStatus,
-) -> Vec<String> {
-    if spec.requires_node_runtime {
-        return program_guidance_steps(
-            profile_state,
-            proposed_enabled,
-            diagnosis,
-            node_runtime,
-            live,
-        );
-    }
-    let mut steps = Vec::new();
-    if matches!(
-        profile_state,
-        ProfileSourceState::BuiltInReadOnly | ProfileSourceState::NoUserRoot
-    ) {
-        steps.push("copy_writable_profile".into());
-    }
-    if proposed_enabled != Some(false) {
-        if let Some(preset) = spec.preset_id {
-            steps.push(format!("select_preset:{preset}"));
-        }
-        if let Some(pkg) = spec.companion_package {
-            steps.push(format!("install_package_cli:{pkg}"));
-        }
-    }
-    steps.push("restart_host_if_required".into());
-    steps
-}
-
-fn program_missing_runtime_config(
-    diagnosis: &RuntimeConfigDiagnosis,
-    node_runtime: &RuntimeState,
-    live: &LiveHostStatus,
-) -> bool {
-    if live.is_plugin_active(PROGRAM_RUNTIME_PLUGIN_ID) {
-        return false;
-    }
-    match diagnosis.program_mode {
-        ProgramConfigMode::Standalone => false,
-        ProgramConfigMode::Shared => {
-            !(live.node_runtime_active
-                || node_runtime.observed_state == ObservedState::Failed
-                || node_runtime.restart_required
+        ProgramConfigMode::Shared
+            if node_runtime.restart_required
                 || matches!(
                     node_runtime.observed_state,
                     ObservedState::Pending | ObservedState::Loading
-                )
-                || diagnosis.node_mode == NodeConfigMode::Valid)
+                ) =>
+        {
+            (false, &[])
         }
-        ProgramConfigMode::MissingOrInvalid | ProgramConfigMode::Unknown => true,
+        ProgramConfigMode::Shared if diagnosis.node_configured => {
+            (false, &["enable_leaf:node-runtime"])
+        }
+        ProgramConfigMode::Shared => (
+            true,
+            &["configure_node_runtime_path", "enable_leaf:node-runtime"],
+        ),
     }
 }
 
@@ -1056,9 +946,14 @@ fn build_builtin_item(
     live: &LiveHostStatus,
     switches: (Option<&dyn rsi_settings_protocol::Settings>, bool),
 ) -> EnhancementItem {
-    let missing_runtime_config = spec.requires_node_runtime
-        && spec.compiled
-        && program_missing_runtime_config(diagnosis, node_runtime, live);
+    let active_program =
+        spec.requires_node_runtime && live.is_plugin_active(PROGRAM_RUNTIME_PLUGIN_ID);
+    let (missing, prerequisites) = if spec.requires_node_runtime && spec.compiled {
+        program_prerequisites(diagnosis, node_runtime, live.node_runtime_active)
+    } else {
+        (false, &[][..])
+    };
+    let missing_runtime_config = missing && !active_program;
     let item = |configuration, runtime| EnhancementItem {
         id: spec.id.into(),
         category: EnhancementCategory::Builtin,
@@ -1096,14 +991,20 @@ fn build_builtin_item(
         match spec.edit_mode {
             EnhancementEditMode::SingleLeaf { plugin_id, .. } => {
                 let prep = preps.get(plugin_id);
-                let steps = builtin_single_leaf_steps(
-                    spec,
-                    profile_state,
-                    proposed_enabled_for(prep),
-                    diagnosis,
-                    node_runtime,
-                    live,
-                );
+                let proposed = proposed_enabled_for(prep);
+                let mut steps = Vec::new();
+                if proposed.unwrap_or(!active_program) {
+                    steps.extend(prerequisites.iter().copied().map(String::from));
+                    if let Some(preset) = spec.preset_id {
+                        steps.push(format!("select_preset:{preset}"));
+                    }
+                    if let Some(pkg) = spec.companion_package {
+                        steps.push(format!("install_package_cli:{pkg}"));
+                    }
+                }
+                if proposed.is_some() || !active_program {
+                    steps.push("restart_host_if_required".into());
+                }
                 single_leaf_readiness(
                     profile_state,
                     prep,
@@ -1165,18 +1066,17 @@ impl Manager {
             .await?;
 
         let node_runtime = live.runtime_for(&[NODE_RUNTIME_PLUGIN_ID], false);
-        let node_missing_config =
-            !live.node_runtime_active && diagnosis.node_mode != NodeConfigMode::Valid;
+        let node_missing_config = !live.node_runtime_active && !diagnosis.node_configured;
 
         let mut items = Vec::with_capacity(1 + ENHANCEMENTS.len() + PACKAGED_CAPABILITIES.len());
 
         // 1. Shared Node.js runtime prerequisite (`rsi.node.runtime`).
         let node_prep = preps.get(NODE_RUNTIME_PLUGIN_ID);
-        let node_steps = node_guidance_steps(
-            &profile_state,
-            proposed_enabled_for(node_prep),
-            diagnosis.node_mode,
-        );
+        let node_steps = if node_missing_config && proposed_enabled_for(node_prep) != Some(false) {
+            vec!["configure_node_runtime_path".into()]
+        } else {
+            Vec::new()
+        };
         let node_config = single_leaf_readiness(
             &profile_state,
             node_prep,
@@ -1263,10 +1163,7 @@ impl Manager {
             return Ok((
                 profile_state,
                 BTreeMap::new(),
-                RuntimeConfigDiagnosis {
-                    node_mode: NodeConfigMode::Unknown,
-                    program_mode: ProgramConfigMode::Unknown,
-                },
+                RuntimeConfigDiagnosis::default(),
             ));
         };
 
@@ -1374,8 +1271,11 @@ fn run_dry_prep_batch(
         preps.get(PROGRAM_RUNTIME_PLUGIN_ID),
     );
     let diagnosis = RuntimeConfigDiagnosis {
-        node_mode: classify_node_config(node_cfg.as_ref()),
-        program_mode: classify_program_config(program_cfg.as_ref()),
+        node_configured: node_cfg.as_deref().is_some_and(|cfg| {
+            rsi_node_runtime::NodeRuntimeConfiguration::deserialize(cfg)
+                .is_ok_and(|node| node.validate().is_ok())
+        }),
+        program_mode: classify_program_config(program_cfg.as_deref()),
     };
     Ok((ctx, preps, diagnosis))
 }
