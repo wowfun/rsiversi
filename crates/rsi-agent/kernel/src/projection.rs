@@ -73,7 +73,7 @@ fn select_generation(inner: &KernelInner, session_id: &SessionId) -> TurnResult<
 
 #[async_trait]
 impl SessionProjections for AgentKernel {
-    fn activity_revision(&self) -> Option<u64> {
+    fn activity_revision(&self) -> Option<rsi_agent_turn_protocol::ActivityRevision> {
         self.inner.session_changes.revision()
     }
     fn resident_activity(&self) -> TurnResult<rsi_agent_turn_protocol::ResidentActivityPage> {

@@ -261,8 +261,12 @@ and protection scope across commits. Retirement removes the entry and
 No caller grant or protection lease enters the cache. Missing Header projections
 come from one ordered Store access batch before new cuts or broker routes are read.
 The selected Session order carries through the durable cut read. A complete
-cache hit needs only the initial Kernel revision. A changed revision invalidates
-every cached durable cut. Misses use batches of at most
+cache hit needs only the initial [Kernel revision](../../rsi-agent/turn-protocol/README.md).
+If only one Session has changed since the cached revision, only its durable
+cut expires. Otherwise a revision change expires all cuts. Expiry applies
+to unselected rows as well. The immutable route survives a failed refresh,
+and the next request retries the cut.
+Misses use batches of at most
 64 Sessions. Each batch has one durable read snapshot. Successful misses publish
 together under one cache lock after a stable revision check. Cut failures produce Unknown activity;
 access failures remain explicit, and publication rechecks caller and protection

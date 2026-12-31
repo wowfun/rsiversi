@@ -77,6 +77,23 @@ pub struct ResidentActivityPage {
     pub has_more: bool,
 }
 
+/// Process-local publication position for the durable activity view.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ActivityRevision {
+    /// Increases for every publication, regardless of subscriber count.
+    pub number: u64,
+    /// Only this Session changed after the given position, up to and including this revision.
+    pub single_session: Option<(u64, SessionId)>,
+}
+
+impl ActivityRevision {
+    /// The sole Session to refresh, if the entire interval has a known single writer.
+    pub fn only_change_since(&self, previous: u64) -> Option<&SessionId> {
+        let (start, session) = self.single_session.as_ref()?;
+        (*start <= previous && previous < self.number).then_some(session)
+    }
+}
+
 /// Read-only generation selection and complete derived snapshot capture.
 #[async_trait]
 pub trait SessionProjections: fmt::Debug + Send + Sync + 'static {
@@ -93,7 +110,7 @@ pub trait SessionProjections: fmt::Debug + Send + Sync + 'static {
         ))
     }
     /// Cheap durable-commit revision, without observers or pins; None disables caching.
-    fn activity_revision(&self) -> Option<u64> {
+    fn activity_revision(&self) -> Option<ActivityRevision> {
         None
     }
 

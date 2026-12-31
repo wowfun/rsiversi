@@ -567,7 +567,7 @@ impl DomainRun {
 async fn mixed_domain_mutations_bind_facts_revisions_generation_and_precommit_failure() {
     let store = Arc::new(MemoryStore::new());
     let run = DomainRun::start(store.clone()).await;
-    let revision = run.kernel.activity_revision().unwrap();
+    let revision = run.kernel.activity_revision().unwrap().number;
     let first = run
         .kernel
         .commit_domains(
@@ -576,7 +576,7 @@ async fn mixed_domain_mutations_bind_facts_revisions_generation_and_precommit_fa
         )
         .await
         .unwrap();
-    assert_eq!(run.kernel.activity_revision(), Some(revision + 1));
+    assert_eq!(run.kernel.activity_revision().unwrap().number, revision + 1);
     assert_eq!(first.receipt.control_seq(), 2);
     assert_eq!(first.receipt.commit().fact_span().unwrap().first_seq(), 2);
     assert_eq!(first.facts.len(), 1);
@@ -646,13 +646,13 @@ async fn mixed_domain_mutations_bind_facts_revisions_generation_and_precommit_fa
             .unwrap()
             .is_none()
     );
-    assert_eq!(run.kernel.activity_revision(), Some(revision + 1));
+    assert_eq!(run.kernel.activity_revision().unwrap().number, revision + 1);
     let second = run
         .kernel
         .commit_domains(&run.claim, run.mutation("second", 2, false, vec![]))
         .await
         .unwrap();
-    assert_eq!(run.kernel.activity_revision(), Some(revision + 2));
+    assert_eq!(run.kernel.activity_revision().unwrap().number, revision + 2);
     assert_eq!(second.receipt.control_seq(), 3);
     assert!(second.facts.is_empty());
     let usage = store
@@ -679,7 +679,7 @@ async fn lost_domain_acknowledgements_reconcile_exact_receipts_without_reapplyin
     let payload_reads = store.projection_reads.load(Ordering::SeqCst);
     let metadata_reads = store.domain_admission_reads.load(Ordering::SeqCst);
     store.fail_domain_after_apply.store(true, Ordering::Release);
-    let revision = run.kernel.activity_revision().unwrap();
+    let revision = run.kernel.activity_revision().unwrap().number;
     let first = run
         .kernel
         .commit_domains(
@@ -708,7 +708,7 @@ async fn lost_domain_acknowledgements_reconcile_exact_receipts_without_reapplyin
         first
     );
 
-    assert_eq!(run.kernel.activity_revision(), Some(revision + 1));
+    assert_eq!(run.kernel.activity_revision().unwrap().number, revision + 1);
     assert_eq!(store.projection_reads.load(Ordering::SeqCst), payload_reads);
     assert_eq!(
         store.domain_admission_reads.load(Ordering::SeqCst),
@@ -719,7 +719,7 @@ async fn lost_domain_acknowledgements_reconcile_exact_receipts_without_reapplyin
         .commit_domains(&run.claim, run.mutation("next", 2, false, vec![]))
         .await
         .unwrap();
-    assert_eq!(run.kernel.activity_revision(), Some(revision + 2));
+    assert_eq!(run.kernel.activity_revision().unwrap().number, revision + 2);
     assert_eq!(
         memory
             .read_turn_domain_usage(run.claim.session_id(), run.claim.turn_id())

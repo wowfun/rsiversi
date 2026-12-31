@@ -1021,7 +1021,7 @@ async fn lost_commit_acknowledgements_reconcile_or_remain_queryable_without_call
         store
             .fail_domain_lookup_after_apply
             .store(unavailable, Ordering::Release);
-        let before = fixture.kernel.activity_revision().unwrap();
+        let before = fixture.kernel.activity_revision().unwrap().number;
         let result = fixture
             .kernel
             .execute(
@@ -1050,7 +1050,10 @@ async fn lost_commit_acknowledgements_reconcile_or_remain_queryable_without_call
             store.domain_lookup_fails.store(false, Ordering::Release);
         } else {
             let accepted = result.unwrap();
-            assert_eq!(fixture.kernel.activity_revision(), Some(before + 1));
+            assert_eq!(
+                fixture.kernel.activity_revision().unwrap().number,
+                before + 1
+            );
             assert!(matches!(
                 tokio::time::timeout(std::time::Duration::from_secs(1), observed.next()).await,
                 Ok(Some(Ok(SessionObservation::Control { record, .. })))

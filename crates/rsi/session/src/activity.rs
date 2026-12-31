@@ -21,6 +21,26 @@ struct ActivityCache {
     rows: Arc<BTreeMap<SessionId, (Route, Cut)>>,
 }
 
+impl ActivityCache {
+    fn expire(&mut self, revision: &rsi_agent_turn_protocol::ActivityRevision) {
+        if revision.number <= self.revision {
+            return;
+        }
+        // The immutable Header survives even if refreshing the cut fails.
+        let rows = Arc::make_mut(&mut self.rows);
+        if let Some(id) = revision.only_change_since(self.revision) {
+            if let Some((_, cut)) = rows.get_mut(id) {
+                *cut = Cut::Unknown;
+            }
+        } else {
+            for (_, cut) in rows.values_mut() {
+                *cut = Cut::Unknown;
+            }
+        }
+        self.revision = revision.number;
+    }
+}
+
 #[derive(Clone)]
 struct Route {
     location: ExecutionLocation,
@@ -105,15 +125,15 @@ impl LocalSessionService {
         let mut cuts = vec![Cut::Hidden; selected.len()];
         let mut missing = Vec::new();
         let mut positions = Vec::new();
-        // The Header is immutable. Only the cut depends on the commit revision.
-        let (current, routes) = {
-            let cache = self.activity.cached.lock().expect("activity cache");
-            (Some(cache.revision) == revision, cache.rows.clone())
-        };
+        let routes = revision.as_ref().map(|now| {
+            let mut cache = self.activity.cached.lock().expect("activity cache");
+            cache.expire(now);
+            cache.rows.clone()
+        });
         for (position, session) in selected.keys().enumerate() {
-            if let Some((route, cut)) = revision.and_then(|_| routes.get(session)) {
+            if let Some((route, cut)) = routes.as_ref().and_then(|rows| rows.get(session)) {
                 if self.visible_route(route, locations, leases)? {
-                    if current {
+                    if matches!(cut, Cut::Current { .. }) {
                         cuts[position] = *cut;
                     } else {
                         positions.push((position, Some((session, route))));
@@ -177,21 +197,20 @@ impl LocalSessionService {
         }
         if !visible.is_empty()
             && let Some(revision) = revision
-            && self.projection_service.activity_revision() == Some(revision)
+            && self.projection_service.activity_revision().as_ref() == Some(&revision)
         {
             let mut cache = self.activity.cached.lock().expect("activity cache");
-            if cache.revision != revision {
-                cache.revision = revision;
-                cache.rows = Arc::default();
+            if cache.revision != revision.number {
+                return Ok(cuts);
             }
             let rows = Arc::make_mut(&mut cache.rows);
-            if rows.len() + missing.len() > 128 {
-                rows.retain(|id, _| selected.contains_key(id));
-            }
             for (session, (index, route)) in missing.into_iter().zip(visible) {
                 if let cut @ Cut::Current { .. } = cuts[index] {
                     rows.insert(session, (route, cut));
                 }
+            }
+            if rows.len() > 128 {
+                rows.retain(|id, _| selected.contains_key(id));
             }
         }
         Ok(cuts)

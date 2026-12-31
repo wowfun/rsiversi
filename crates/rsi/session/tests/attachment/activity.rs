@@ -1,7 +1,7 @@
 use super::*;
 use rsi_agent_turn_protocol::{
-    ResidentActivity, ResidentActivityPage, ResidentComposition, SessionProjectionChanges,
-    SessionProjections,
+    ActivityRevision, ResidentActivity, ResidentActivityPage, ResidentComposition,
+    SessionProjectionChanges, SessionProjections,
 };
 use rsi_session_protocol::SessionIngress as _;
 use rsi_session_protocol::{ActivityRequest, ActivityStatus};
@@ -58,6 +58,48 @@ async fn missing_residents_require_neither_interactions_nor_activity_cuts() {
     assert_eq!(store.activity_read_counts().0, 0);
     assert_eq!(approvals.route_reads.load(Ordering::SeqCst), 0);
     assert_eq!(approvals.reads.load(Ordering::SeqCst), 0);
+    service.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_refresh_expires_only_the_changed_sessions_cut() {
+    let store = Arc::new(MemoryStore::new());
+    let [a, b] = ["a", "b"].map(|name| SessionId::new(name).unwrap());
+    seed_attachment_history(&store, &a).await;
+    seed_attachment_history(&store, &b).await;
+    let roster = Roster::new(vec![a, b.clone()]);
+    let service = activity_service(
+        store.clone(),
+        roster.clone(),
+        Arc::new(TreeApprovals::default()),
+    );
+    let initial = service.activity().await.unwrap();
+    let before = store.activity_read_counts();
+
+    *roster.revision.lock().unwrap() = ActivityRevision {
+        number: 2,
+        single_session: Some((0, b)),
+    };
+    store.fail_next_activity_cuts(rsi_agent_store_protocol::StoreError::Io(
+        "injected cut failure".into(),
+    ));
+    let failed = service.activity().await.unwrap();
+    assert_eq!(failed.entries[0], initial.entries[0]);
+    assert_eq!(failed.entries[1].status, ActivityStatus::Unknown);
+    assert_eq!(failed.entries[1].fact_seq, 0);
+    assert_eq!(service.activity().await.unwrap().entries, initial.entries);
+    assert_eq!(service.activity().await.unwrap().entries, initial.entries);
+    assert_eq!(store.activity_read_counts().0 - before.0, 2);
+
+    *roster.revision.lock().unwrap() = ActivityRevision {
+        number: 3,
+        single_session: Some((2, SessionId::new("outside-roster").unwrap())),
+    };
+    assert_eq!(service.activity().await.unwrap().entries, initial.entries);
+    assert_eq!(
+        store.activity_read_counts(),
+        (before.0 + 2, before.1, before.2)
+    );
     service.stop().await.unwrap();
 }
 
@@ -206,7 +248,7 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
             vec![id.clone()]
         );
         let before = store.activity_read_counts();
-        roster.revision.fetch_add(1, Ordering::AcqRel);
+        roster.revision.lock().unwrap().number += 1;
         let mut reading = Box::pin(scoped.activity());
         assert!(futures_util::poll!(&mut reading).is_pending());
         assert_eq!(
@@ -256,7 +298,7 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
 struct Roster {
     ids: Vec<SessionId>,
     present: std::sync::atomic::AtomicBool,
-    revision: std::sync::atomic::AtomicU64,
+    revision: std::sync::Mutex<ActivityRevision>,
     revision_reads: AtomicUsize,
 }
 
@@ -265,7 +307,7 @@ impl Roster {
         Arc::new(Self {
             ids,
             present: true.into(),
-            revision: 0.into(),
+            revision: std::sync::Mutex::default(),
             revision_reads: 0.into(),
         })
     }
@@ -334,7 +376,7 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
     service.activity().await.unwrap();
     assert_eq!(roster.revision_reads.load(Ordering::Relaxed), 1);
     assert_eq!(store.activity_read_counts(), after);
-    roster.revision.fetch_add(1, Ordering::AcqRel);
+    roster.revision.lock().unwrap().number += 1;
     service.activity().await.unwrap();
     assert_eq!(
         store.activity_read_counts(),
@@ -342,12 +384,12 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
     );
     service.activity().await.unwrap();
     assert_eq!(store.activity_read_counts().0, after.0 + 2);
-    roster.revision.fetch_add(1, Ordering::AcqRel);
+    roster.revision.lock().unwrap().number += 1;
     let (entered, release) = store.pause_next_activity_cuts();
     let mut reading = Box::pin(service.activity());
     assert!(futures_util::poll!(reading.as_mut()).is_pending());
     entered.await.unwrap();
-    roster.revision.fetch_add(1, Ordering::AcqRel);
+    roster.revision.lock().unwrap().number += 1;
     release.send(()).unwrap();
     reading.await.unwrap();
     let raced = store.activity_read_counts().0;
@@ -357,7 +399,7 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
         raced + 2,
         "a revision race must not populate cut cache"
     );
-    roster.revision.fetch_add(1, Ordering::AcqRel);
+    roster.revision.lock().unwrap().number += 1;
     store.fail_next_activity_cuts(rsi_agent_store_protocol::StoreError::Io(
         "injected cut failure".into(),
     ));
@@ -403,9 +445,9 @@ impl SessionProjections for Roster {
     ) -> TurnResult<std::collections::BTreeSet<SessionId>> {
         panic!("attention uses the resident roster")
     }
-    fn activity_revision(&self) -> Option<u64> {
+    fn activity_revision(&self) -> Option<ActivityRevision> {
         self.revision_reads.fetch_add(1, Ordering::Relaxed);
-        Some(self.revision.load(Ordering::Acquire))
+        Some(self.revision.lock().unwrap().clone())
     }
     fn resident_activity(&self) -> TurnResult<ResidentActivityPage> {
         Ok(ResidentActivityPage {
@@ -518,7 +560,7 @@ async fn activity_distinguishes_current_owner_from_durable_open_turn_and_bounds_
         reads,
         "idle attention must not revisit Store metadata"
     );
-    roster.revision.fetch_add(1, Ordering::AcqRel);
+    roster.revision.lock().unwrap().number += 1;
     service.activity().await.unwrap();
     assert_eq!(
         store.activity_read_counts(),
@@ -585,7 +627,7 @@ async fn activity_distinguishes_current_owner_from_durable_open_turn_and_bounds_
     .await
     .unwrap();
     roster.present.store(true, Ordering::SeqCst);
-    roster.revision.fetch_add(1, Ordering::AcqRel);
+    roster.revision.lock().unwrap().number += 1;
     page = service.activity().await.unwrap();
     let completed = page.entries.iter().find(|row| row.session == id).unwrap();
     assert_eq!(completed.fact_seq, 2);

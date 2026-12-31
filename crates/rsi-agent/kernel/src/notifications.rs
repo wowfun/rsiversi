@@ -1,5 +1,6 @@
 use super::*;
 use rsi_agent_store_protocol::StoreSessionWatermarks;
+use rsi_agent_turn_protocol::ActivityRevision;
 
 // A retired Session stays terminal even if an earlier receipt reaches the hub late.
 type Watchers = BTreeMap<WatchKey, watch::Sender<Option<ObservationCursor>>>;
@@ -7,7 +8,7 @@ type Watchers = BTreeMap<WatchKey, watch::Sender<Option<ObservationCursor>>>;
 #[derive(Default)]
 pub(super) struct SessionWatchHub {
     channels: Arc<Mutex<Watchers>>,
-    revision: std::sync::atomic::AtomicU64,
+    revision: Mutex<ActivityRevision>,
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -28,9 +29,9 @@ impl SessionWatchHub {
     pub(super) fn directory(&self) -> SessionWatch {
         self.subscribe(WatchKey::Directory)
     }
-    pub(super) fn revision(&self) -> Option<u64> {
-        let revision = self.revision.load(Ordering::Acquire);
-        (revision != u64::MAX).then_some(revision)
+    pub(super) fn revision(&self) -> Option<ActivityRevision> {
+        let revision = self.revision.lock().expect("activity revision");
+        (revision.number != u64::MAX).then(|| revision.clone())
     }
 
     fn subscribe(&self, key: WatchKey) -> SessionWatch {
@@ -82,17 +83,17 @@ impl SessionWatchHub {
         }
     }
 
-    fn publish(&self, update: impl FnOnce(&Watchers)) {
-        self.invalidate_activity();
+    fn publish(&self, session: Option<&SessionId>, update: impl FnOnce(&Watchers)) {
+        self.invalidate_activity(session);
         self.notify(update);
     }
 
-    fn invalidate_activity(&self) {
-        let _exhausted = self
-            .revision
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_add(1)
-            });
+    fn invalidate_activity(&self, session: Option<&SessionId>) {
+        let mut revision = self.revision.lock().expect("activity revision");
+        if revision.single_session.as_ref().map(|(_, id)| id) != session {
+            revision.single_session = session.map(|id| (revision.number, id.clone()));
+        }
+        revision.number = revision.number.saturating_add(1);
     }
 
     fn notify(&self, update: impl FnOnce(&Watchers)) {
@@ -131,7 +132,11 @@ impl SessionWatchHub {
             }
         };
         if activity {
-            self.publish(notify);
+            let single = match touched {
+                [row] => Some(&row.session_id),
+                _ => None,
+            };
+            self.publish(single, notify);
         } else {
             // An unconfirmed edit invalidates its domain without advancing the directory.
             notify(&self.channels());
@@ -139,15 +144,19 @@ impl SessionWatchHub {
     }
 
     pub(super) fn advanced(&self, id: &SessionId, fact_seq: u64, control_seq: u64) {
-        self.publish(|channels| advance(channels, id, fact_seq, control_seq));
+        self.publish(Some(id), |channels| {
+            advance(channels, id, fact_seq, control_seq);
+        });
     }
 
     pub(super) fn runtime_changed(&self, id: &SessionId) {
-        self.publish(|channels| wake(channels, &WatchKey::Session(id.clone())));
+        self.publish(Some(id), |channels| {
+            wake(channels, &WatchKey::Session(id.clone()));
+        });
     }
 
     pub(super) fn retired(&self, id: &SessionId) {
-        self.publish(|channels| {
+        self.publish(Some(id), |channels| {
             if let Some(sender) = channels.get(&WatchKey::Session(id.clone())) {
                 sender.send_modify(|head| *head = None);
             }
@@ -225,7 +234,7 @@ impl AgentKernel {
     ) -> Option<PreparedFlushBatch> {
         let hub = &self.inner.session_changes;
         // A durability waiter may read Activity immediately upon waking.
-        hub.invalidate_activity();
+        hub.invalidate_activity(Some(id));
         let next = self.complete_flush(id, Ok(receipt));
         hub.notify(|channels| advance(channels, id, receipt.durable_seq, 0));
         next
@@ -479,16 +488,32 @@ mod tests {
     #[test]
     fn activity_revision_needs_no_observers_and_exhaustion_disables_caching() {
         let hub = SessionWatchHub::default();
-        assert_eq!(hub.revision(), Some(0));
+        assert_eq!(hub.revision(), Some(ActivityRevision::default()));
         hub.runtime_changed(&SessionId::new("activity").unwrap());
-        assert_eq!(hub.revision(), Some(1));
+        assert_eq!(hub.revision().unwrap().number, 1);
         assert!(hub.channels().is_empty());
-        hub.revision.store(u64::MAX - 1, Ordering::Release);
+        hub.revision.lock().unwrap().number = u64::MAX - 1;
         hub.runtime_changed(&SessionId::new("activity").unwrap());
         assert_eq!(hub.revision(), None);
         hub.runtime_changed(&SessionId::new("activity").unwrap());
         assert_eq!(hub.revision(), None);
     }
+    #[test]
+    fn only_consecutive_changes_to_the_same_session_can_keep_neighboring_cuts() {
+        let hub = SessionWatchHub::default();
+        let a = SessionId::new("a").unwrap();
+        let b = SessionId::new("b").unwrap();
+        hub.advanced(&a, 1, 0);
+        hub.runtime_changed(&a);
+        assert_eq!(hub.revision().unwrap().only_change_since(0), Some(&a));
+        hub.retired(&b);
+        let revision = hub.revision().unwrap();
+        assert_eq!(revision.only_change_since(0), None);
+        assert_eq!(revision.only_change_since(1), None);
+        assert_eq!(revision.only_change_since(2), Some(&b));
+        assert_eq!(revision.only_change_since(3), None);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_last_watch_drops_leave_no_inactive_registry_entry() {
         let hub = SessionWatchHub::default();
@@ -588,7 +613,13 @@ mod tests {
             Some(root),
             BTreeSet::from([WatchKey::EditedDomain("tasks".into())]),
         );
-        assert_eq!(hub.revision(), Some(1));
+        assert_eq!(
+            hub.revision().unwrap(),
+            ActivityRevision {
+                number: 1,
+                single_session: None
+            }
+        );
         assert_eq!(
             parent_watch.mark_seen(),
             Some(ObservationCursor {

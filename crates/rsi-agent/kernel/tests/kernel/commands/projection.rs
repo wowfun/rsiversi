@@ -210,7 +210,7 @@ async fn projection_commit_hints_are_scoped_coalesced_and_end_on_shutdown() {
         .unwrap();
     for (id, value) in [("on", true), ("off", false)] {
         let invocation = fixture.invocation(id, value).await;
-        let before = fixture.kernel.activity_revision().unwrap();
+        let before = fixture.kernel.activity_revision().unwrap().number;
         fixture
             .kernel
             .execute(
@@ -223,7 +223,10 @@ async fn projection_commit_hints_are_scoped_coalesced_and_end_on_shutdown() {
             )
             .await
             .unwrap();
-        assert_eq!(fixture.kernel.activity_revision(), Some(before + 1));
+        assert_eq!(
+            fixture.kernel.activity_revision().unwrap().number,
+            before + 1
+        );
     }
     let head = store.read_watermarks(&fixture.session_id).await.unwrap();
     let hint = changes.next().await.unwrap().unwrap();

@@ -450,6 +450,14 @@ Turn and prepares shared Facts only after reserving the whole batch. Each
 commit publishes one activity revision, including when an exact durable
 receipt resolves a lost acknowledgement. Retrying an existing receipt leaves
 that revision unchanged.
+
+The [activity revision](../turn-protocol/README.md) keeps the identity and
+starting revision of the current run of single-Session publications. A
+multi-Session commit ends the run. Retirement, runtime changes and Fact
+receipts use the same publication path. Fact receipts advance the revision
+before waking durability waiters. The revision lock is released before
+waking any observer.
+
 The live Turn-start event marks a first Fact during the existing append
 walk. Only a confirmed commit publishes this signal. Queue admission alone
 cannot promote a blank in the directory.

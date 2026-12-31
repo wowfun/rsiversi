@@ -1794,12 +1794,12 @@ async fn fact_only_flush_publishes_the_resident_receipt_before_history_wakes() {
     let status = lock_state(&kernel.inner).sessions[&id]
         .flush_status
         .subscribe();
-    let revision = kernel.inner.session_changes.revision().unwrap();
+    let revision = kernel.inner.session_changes.revision().unwrap().number;
     let mut waiter = status.clone();
     let mut receipt = std::pin::pin!(waiter.changed());
     let activity = sample_at_wake(receipt.as_mut(), {
         let kernel = kernel.clone();
-        move || kernel.inner.session_changes.revision().unwrap()
+        move || kernel.inner.session_changes.revision().unwrap().number
     });
     let mut history = kernel.inner.session_changes.session(&id);
     let mut changed = std::pin::pin!(history.changed());

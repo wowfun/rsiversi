@@ -91,8 +91,8 @@ pub use continuation::{
 mod projection;
 mod resource;
 pub use projection::{
-    ResidentActivity, ResidentActivityPage, ResidentComposition, SessionActivityEvent,
-    SessionProjectionChanges, SessionProjections, SessionProjectionsContract,
+    ActivityRevision, ResidentActivity, ResidentActivityPage, ResidentComposition,
+    SessionActivityEvent, SessionProjectionChanges, SessionProjections, SessionProjectionsContract,
 };
 pub use resource::{SessionResources, SessionResourcesContract};
 mod domain;
