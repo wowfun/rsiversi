@@ -179,8 +179,9 @@ same idle boundary. The worker alone polls transitions and claims subsequent
 work, including nested apply, withdrawal and disposal. New requests
 wake it when they add runnable work. When a transition releases its slot
 during a poll, the worker only revisits the queue if another Fiber was
-already waiting for capacity. A rerun becomes runnable only
-when its current transition finishes. A plugin can enqueue a prepared child and
+already waiting for capacity. On completion, only an intent with a pending
+rerun needs to consult the Fiber registry. A registered Fiber rejoins the tail.
+A plugin can enqueue a prepared child and
 await it without reentering another activation from its own poll. Dropping
 that waiter leaves the worker's claim intact. Claiming an intent fixes its
 waiters. Callers that arrive later wait for the rerun. Terminal disposal

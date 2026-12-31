@@ -55,10 +55,10 @@ impl ReconciliationFrontier {
         Some(id)
     }
 
-    fn finish(&mut self, id: FiberId, registered: bool) -> Waiters {
+    fn finish(&mut self, id: FiberId, registered: impl FnOnce() -> bool) -> Waiters {
         let mut waiters = self.active.remove(&id).expect("transition owns a claim");
         if let Some(later) = self.rerun.remove(&id) {
-            if registered {
+            if registered() {
                 self.ready.insert(id, later);
             } else {
                 waiters.extend(later);
@@ -107,8 +107,9 @@ impl Completion {
 
 impl RuntimeState {
     fn finish_scheduled_intent(&mut self, fiber: &Fiber) -> Completion {
-        let registered = self.fibers.contains_key(&fiber.id);
-        let waiters = self.reconciliations.finish(fiber.id, registered);
+        let waiters = self
+            .reconciliations
+            .finish(fiber.id, || self.fibers.contains_key(&fiber.id));
         let snapshot = waiters
             .iter()
             .any(|waiter| matches!(waiter, Waiter::Snapshot(_)))
@@ -510,7 +511,7 @@ mod tests {
         assert_eq!(frontier.take(ACTIVE + 1), None);
 
         let completed = FiberId(active_id_limit);
-        frontier.finish(completed, true);
+        frontier.finish(completed, || true);
         assert_eq!(frontier.ready.len(), 1);
         assert!(frontier.ready.contains_key(&completed));
         assert!(!frontier.rerun.contains_key(&completed));
@@ -528,7 +529,7 @@ mod tests {
         assert_eq!(frontier.take(1), Some(repeatedly_requested));
         frontier.enqueue(waiting);
         frontier.enqueue(repeatedly_requested);
-        frontier.finish(repeatedly_requested, true);
+        frontier.finish(repeatedly_requested, || true);
 
         assert_eq!(
             frontier.take(1),
@@ -544,9 +545,9 @@ mod tests {
         frontier.enqueue(FiberId(2));
         frontier.enqueue(FiberId(1));
         assert_eq!(frontier.take(1), Some(FiberId(1)));
-        frontier.finish(FiberId(1), true);
+        frontier.finish(FiberId(1), || panic!("no rerun to admit"));
         assert_eq!(frontier.take(1), Some(FiberId(2)));
-        frontier.finish(FiberId(2), true);
+        frontier.finish(FiberId(2), || panic!("no rerun to admit"));
         assert!(frontier.is_idle());
     }
 
@@ -557,7 +558,7 @@ mod tests {
         frontier.enqueue(removed);
         assert_eq!(frontier.take(1), Some(removed));
         frontier.enqueue(removed);
-        frontier.finish(removed, false);
+        frontier.finish(removed, || false);
         assert!(!frontier.ready.contains_key(&removed));
         assert!(!frontier.rerun.contains_key(&removed));
         assert!(frontier.invariants_hold());
@@ -663,7 +664,7 @@ mod tests {
         let mut first = queue.barrier(id);
         assert_eq!(queue.take(1), Some(id));
         let mut second = queue.barrier(id);
-        for waiter in queue.finish(id, true) {
+        for waiter in queue.finish(id, || true) {
             let Waiter::Done(done) = waiter else {
                 unreachable!()
             };
@@ -676,7 +677,7 @@ mod tests {
         ));
         assert_eq!(queue.take(1), Some(id));
         let mut last = queue.barrier(id);
-        for waiter in queue.finish(id, false) {
+        for waiter in queue.finish(id, || false) {
             let Waiter::Done(done) = waiter else {
                 unreachable!()
             };
