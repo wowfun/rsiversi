@@ -15,7 +15,7 @@ type VirtualListOptions<T, M extends string> = {
   host: HTMLElement;
   spacerTag?: "div" | "li";
   getKey: (item: T) => string;
-  renderItem: (item: T, existing: HTMLElement | undefined, mode: M) => HTMLElement;
+  renderItem: (item: T, existing: HTMLElement | undefined, mode: M, index: number) => HTMLElement;
   keyCache?: WeakMap<readonly T[], { keys: string[]; keyToIndex: Map<string, number> }>;
   getGap?: (mode: M) => number;
   threshold?: number | ((mode: M) => number);
@@ -372,7 +372,7 @@ export function createVirtualList<T, M extends string = string>(
         for (let i = 0; i < n; i++) {
           const key = keys[i]!;
           const existing = mounted.get(key);
-          const el = renderItem(items[i]!, existing, mode);
+          const el = renderItem(items[i]!, existing, mode, i);
           if (el !== existing) {
             if (existing) unmountElement(key, existing, true);
             mounted.set(key, el);
@@ -388,7 +388,7 @@ export function createVirtualList<T, M extends string = string>(
       for (let i = 0; i < n; i++) {
         const key = keys[i]!;
         const existing = mounted.get(key);
-        const el = renderItem(items[i]!, existing, mode);
+        const el = renderItem(items[i]!, existing, mode, i);
         if (el !== existing) {
           if (existing) {
             if (cursor === existing) cursor = existing.nextSibling;
@@ -467,7 +467,7 @@ export function createVirtualList<T, M extends string = string>(
       }
       const el = existing && previousKey === key && !refreshRows
         ? existing
-        : renderItem(items[idx]!, existing, mode);
+        : renderItem(items[idx]!, existing, mode, idx);
       if (previousKey !== key || el !== existing) {
         if (existing && el !== existing) unmountElement(previousKey, existing);
         mounted.set(key, el);

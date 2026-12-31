@@ -554,6 +554,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "history.source.runtime_context": "运行环境",
     "history.source.plugin_context": "插件上下文",
     "history.source.step_inputs": "补充步骤输入",
+    "trajectory.inherited": "继承的轨迹",
     "trajectory.equal": "等宽显示记录",
     "json.more": "加载更多",
     "json.full": "显示完整内容",

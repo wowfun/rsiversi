@@ -23148,6 +23148,10 @@ async function checkTrajectoryWindow(page) {
   });
   const filter = page.locator('input[type=search][aria-controls=rsi-conversation-transcript]');
   const records = page.locator('.rsi-transcript .rsi-entry');
+  const position = control => control.evaluate(el => {
+    const row = el.closest('[role=row]');
+    return [row.getAttribute("aria-rowindex"),row.closest('[role=table]').getAttribute("aria-rowcount")];
+  });
   const port = page.locator(".rsi-scroll-body");
   const focusedInView = control => control.evaluate(async el => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -23160,13 +23164,18 @@ async function checkTrajectoryWindow(page) {
   await last.press("Enter");
   assert.equal(await last.getAttribute("aria-expanded"),"true");
   assert(await focusedInView(last), "opening the last record keeps its disclosure in view");
+  assert.deepEqual(await position(last),["300","300"]);
   await last.press("Enter");
   await page.locator('[data-trajectory=turns]').click();
   await port.evaluate(el => { el.scrollTop = el.scrollHeight; });
   const turn = page.locator('[data-entry-id=log-140] .rsi-record-turn button');
   await turn.waitFor();
+  assert.deepEqual(await position(turn),["141","141"]);
+  const inspect = page.locator('[data-entry-id=log-140] .rsi-record-inspector button');
+  assert.match(await inspect.getAttribute("aria-label"),/141/);
   await turn.press("Enter");
   assert.equal(await turn.getAttribute("aria-expanded"),"true");
+  assert.deepEqual(await position(turn),["141","300"]);
   assert(await focusedInView(turn), "expanding a long Turn keeps its focused number in view even at the end of history");
   const boundary = page.locator('[data-entry-id=log-140] .rsi-record-turn');
   const turnLabel = el => [el.innerText,el.ariaLabel];
@@ -23176,6 +23185,8 @@ async function checkTrajectoryWindow(page) {
     el.nextElementSibling.querySelector(".rsi-record-toggle > span").getBoundingClientRect().left),
     "a filtered Turn number must not overlap its role");
   assert.deepEqual(await boundary.evaluate(turnLabel),label);
+  assert.deepEqual(await position(boundary),["1","1"]);
+  assert.match(await inspect.getAttribute("aria-label"),/\b1\b/);
   assert.equal(await turn.count(),0);
   await filter.fill('Group A');
   assert.equal(await records.count(),24);
@@ -23201,6 +23212,7 @@ async function checkTrajectoryWindow(page) {
   }, text);
   await update('Group A draft');
   assert.equal(await records.count(),25);
+  assert.deepEqual(await position(live),["25","25"]);
   await update('Group A final');
   assert.match(await live.textContent(),/Group A final/);
   await update('Group B hidden');
@@ -23235,6 +23247,7 @@ async function checkTrajectoryWindow(page) {
   assert.deepEqual(previews.summaries,['Read','Read…','Read…','Done…','Done…','Changed']);
   assert(previews.extended, 'the open body continues past the preview boundary');
   await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,liveEntries:[],viewMode:'chat'})));
+  assert.equal(await page.locator('.rsi-transcript-rows[aria-rowcount]').count(),0);
 }
 
 async function checkLiveReasoning(page, locale, touch) {
@@ -27691,12 +27704,17 @@ async function checkTrajectoryInspection(context, origin, locale) {
       await page.evaluate(include => window.__E2E__.controller.store.setState(state => ({
         ...state, inheritedEntries:include ? [{id:"answer", role:"assistant", text:"Earlier answer"}] : [],
       })), include);
+      const parent = page.getByRole("table", {name:locale === "en" ? "Inherited trajectory" : "继承的轨迹"});
+      if (include) assert.equal(await parent.getAttribute("aria-rowcount"), "1");
+      else assert.equal(await parent.count(), 0);
+      assert.equal(await table.getAttribute("aria-rowcount"), "244");
       assert.equal(await timeline.getAttribute("aria-valuemax"), total, "timeline follows a parent-only page change");
       assert.equal(await timeline.getAttribute("aria-valuenow"), total, "a matching ID in parent history cannot take over selection");
     }
     await action("subcalls").click();
     assert.equal(await table.locator('[data-entry-id=nested]').count(),0,"hidden subcall");
     assert.equal(await timeline.getAttribute("aria-valuenow"), "243", "still on the answer after hiding a call");
+    assert.equal(await table.getAttribute("aria-rowcount"), "243");
     await action("subcalls").click();
     assert.equal(await timeline.getAttribute("aria-valuenow"), "244");
     const search = page.locator('.rsi-trajectory-toolbar input');

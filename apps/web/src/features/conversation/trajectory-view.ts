@@ -613,17 +613,17 @@ export function createTrajectoryView(
         draw();
       }
     },
-    render(entry:Entry, inherited:boolean, el?:HTMLElement) {
+    render(entry:Entry, inherited:boolean, position:number, el?:HTMLElement) {
       const row = el && mounted.get(el);
       const data = (inherited ? parentRows : localRows).get(entry);
       const fold = data?.turn?.multiple && data.turn.first === entry && !searching
         ? collapsed !== (inherited ? parentTurns : localTurns).has(entry.turnId!) : undefined;
       if (row && row.entry === entry) {
-        row.update(data,fold);
+        row.update(position,data,fold);
         return row.article;
       }
       const view = createRow(doc, entry, inherited, controller, present, summarize, expanded, inspect, toggleTurn);
-      view.update(data,fold);
+      view.update(position,data,fold);
       if (view.tool && (callOverrides?.delete(entry) ? !callsOpen : callsOpen)) view.tool.open = true;
       mounted.set(view.article,view);
       return view.article;
@@ -813,7 +813,7 @@ function resizeHandle(doc:Document, body:HTMLElement, signal:AbortSignal) {
 interface LedgerRow {
   article:HTMLElement;
   entry:Entry;
-  update(data:Row|undefined, folded?:boolean):void;
+  update(position:number, data:Row|undefined, folded?:boolean):void;
   updateStream(previous:ConversationEntry, refreshPreview:boolean):void;
   open():HTMLElement;
   close():void;
@@ -907,7 +907,6 @@ function createRow(
       inspectButton.type = "button";
       inspectButton.textContent = script ? "</>" : "{}";
       inspectButton.title = t(script ? "trajectory.code" : "trajectory.details");
-      inspectButton.setAttribute("aria-label", inspectButton.title);
       inspectButton.setAttribute("aria-expanded","false");
       inspectButton.onclick = () => inspect(row);
       inspector.append(inspectButton);
@@ -922,7 +921,14 @@ function createRow(
         if (preview!.textContent !== next) preview!.textContent = next;
       }
     },
-    update(data,folded) {
+    update(position,data,folded) {
+      const index = String(position);
+      if (article.ariaRowIndex !== index) {
+        article.ariaRowIndex = index;
+        if (inspectButton && inspectButton !== toggle) {
+          inspectButton.ariaLabel = inspectButton.title + " · " + t("trajectory.record",{number:position});
+        }
+      }
       const turn = data?.turn;
       const first = turn?.first === entry;
       const issue = first ? turn.issue : undefined;

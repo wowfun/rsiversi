@@ -3640,8 +3640,8 @@ export function mountWorkbenchApp(
           }
         }
       },
-      renderItem: (source, existingEl) => {
-        if (!("kind" in source)) return trajectory!.render(source,!ownHistory,existingEl);
+      renderItem: (source, existingEl, _mode, index) => {
+        if (!("kind" in source)) return trajectory!.render(source,!ownHistory,index + 1,existingEl);
         if (source.kind !== "entry") {
           if (source.kind === "action-card") return actionCards.render(source.card, existingEl);
           if (source.kind === "turn-tail") {
@@ -3795,10 +3795,11 @@ export function mountWorkbenchApp(
         if (modeChanged || localeChanged || !previous) {
           if (mode === "trajectory") {
             root.setAttribute("role","table");
-            root.setAttribute("aria-label",t("view.trajectory"));
+            root.setAttribute("aria-label",t(ownHistory ? "view.trajectory" : "trajectory.inherited"));
           } else if (modeChanged) {
             root.removeAttribute("role");
             root.removeAttribute("aria-label");
+            root.removeAttribute("aria-rowcount");
           }
         }
         const priorLive = liveSource;
@@ -3813,6 +3814,8 @@ export function mountWorkbenchApp(
             previous = entries;
             root.classList.remove("rsi-compact-work");
             historyItems = trajectory!.project(flatEntries(entries),!ownHistory,running,query,live);
+            const count = String(historyItems.length);
+            if (root.ariaRowCount !== count) root.ariaRowCount = count;
             if (replies.length) replies = [];
           }
           if (ownHistory) trajectory!.sync(!!inheritedHistory);

@@ -1433,8 +1433,12 @@ schemas for that intent on demand. Resolve earlier references through the
 Host. Show an unavailable section honestly. Display first output and
 elapsed time from the same attempt as its token counts. Do not infer
 attempt timing from adjacent conversation rows.
-The Trajectory tab owns its virtualized table, toolbar and disclosures. Mount
-the toolbar and timeline only in the selected native view. Preserve the current
+The Trajectory tab owns its virtualized tables, toolbar and disclosures.
+Name inherited history separately from the current Session. Each table
+reports its full loaded row count after filtering and folding. Give mounted
+rows their one-based position in that table, including in the accessible
+name of each icon-only inspector action. Mount the toolbar and timeline
+only in the selected native view. Preserve the current
 Session’s choices when switching to Chat and back. A record disclosure controls
 only its content cell. Opening a long record keeps its disclosure control
 in view. That cell keeps new reply text hidden while collapsed.

@@ -559,6 +559,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "history.source.runtime_context": "Runtime environment",
     "history.source.plugin_context": "Plugin context",
     "history.source.step_inputs": "Additional step input",
+    "trajectory.inherited": "Inherited trajectory",
     "trajectory.equal": "Show records at equal width",
     "json.more": "Show more",
     "json.full": "Show full value",
