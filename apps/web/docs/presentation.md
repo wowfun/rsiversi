@@ -5079,7 +5079,8 @@ directly. Detailed shows running steps inline and groups them in history.
 **Verbose** shows steps and ordered Program subcalls inline without group
 controls. Switching modes reuses the assembled turns and preserves manual
 disclosures. A failed group starts open. Only mounted rows format their
-localized labels. Changing language keeps the same folded list.
+localized labels, including Source and result. Changing language keeps
+the same folded list.
 
 On completion folds eligible historical work immediately. With On next
 message the latest human exchange keeps its running layout until the next

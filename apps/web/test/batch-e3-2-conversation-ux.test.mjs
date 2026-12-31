@@ -25,6 +25,7 @@ import { createUsageControls } from "../src/features/conversation/usage-controls
 import {
   assembleConversationTurns,
   compactSnippet,
+  entryDisplayText,
   reasoningPreview,
   projectFoldedChatItems,
   stepLabel,
@@ -1801,7 +1802,7 @@ test("a closed turn keeps its files and actions with the last reply or in one st
   assert.equal(plain[0].tail.tokens, tokens);
 });
 
-test("nested calls follow their coordinator and admission order across folds", () => {
+test("nested calls follow their coordinator and admission order across folds", async () => {
   const tool = (id, parent, ordinal) => ({id, effectId:id, role:"tool", toolName:"read",
     turnId:"one", text:"", ...(parent && {subcall:{parent_effect_id:parent, ordinal}})});
   const toolEntries = [tool("second", "root", 2), tool("unloaded", "other", 1),
@@ -1818,11 +1819,22 @@ test("nested calls follow their coordinator and admission order across folds", (
   assert.deepEqual(visible(folded), ["unloaded"]);
   const open = projectFoldedChatItems(turns, policy, new Map([[group.key, true]]));
   assert.deepEqual(visible(open), ["unloaded", "root", "first", "second"]);
-  assert.deepEqual(open.filter(item => item.displayText === "Source and result").map(item => item.key), ["root"]);
+  assert.deepEqual(open.filter(item => item.programSource).map(item => item.key), ["root"]);
   assert.deepEqual(open.filter(item => item.nested).map(item => item.key), ["first", "second"]);
   const verbose = projectFoldedChatItems(turns, {...policy, viewMode:"verbose"}, new Map([[group.key,false]]));
   assert.deepEqual(visible(verbose), visible(open));
   assert(verbose.find(item => item.kind === "tool-fold").program.locked);
+  const cached = () => projectFoldedChatItems(turns, {...policy, viewMode:"verbose"}, new Map());
+  const projection = cached();
+  const source = projection.find(item => item.programSource);
+  assert.equal(entryDisplayText(source), "Source and result");
+  await setLocale("zh-CN");
+  try {
+    assert.equal(cached(), projection);
+    assert.equal(entryDisplayText(source), "源代码与结果");
+  } finally {
+    setLocale("en");
+  }
   assert.deepEqual(toolEntries.map(entry => entry.id), ["second", "unloaded", "first", "root"]);
 });
 

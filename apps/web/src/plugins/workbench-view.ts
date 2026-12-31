@@ -36,6 +36,7 @@ import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
   focusedStep,
+  entryDisplayText,
   projectFoldedChatItems,
   type AssembledTurn,
   type FoldedChatItem,
@@ -3665,7 +3666,7 @@ export function mountWorkbenchApp(
         const entry = item.entry;
         const turnNumber = item?.turnNumber ?? 0;
         const showReasoning = item?.showReasoning ?? true;
-        const displayText = item?.displayText;
+        const displayText = entryDisplayText(item);
         const existing = reconciledEntries.get(entry.id);
         const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry, inherited:!ownHistory};
         const el = row.el;

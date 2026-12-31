@@ -136,6 +136,7 @@ export type FoldedChatItem =
       key: string;
       turnNumber: number;
       entry: ConversationEntry;
+      programSource?: boolean;
       displayText?: string;
       closing?: TurnTail;
       tail?: TurnTail;
@@ -143,6 +144,10 @@ export type FoldedChatItem =
       outcome?: "before" | "after";
       nested?: number;
     };
+
+export function entryDisplayText(item: Extract<FoldedChatItem, {kind:"entry"}>) {
+  return item.programSource ? t("tool.sourceResult") : item.displayText;
+}
 
 export function compactSnippet(text: string, limit: number, continued = false): string {
   const part = text.slice(0, limit * 2);
@@ -555,7 +560,7 @@ export function projectFoldedChatItems(
         if (!expanded) return;
       }
       items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry,
-        nested:depth, displayText:children ? t("tool.sourceResult") : undefined,
+        nested:depth, programSource:!!children,
         showReasoning:Boolean(entry.reasoning)});
       if (!children) return;
       const more = "more:" + key;

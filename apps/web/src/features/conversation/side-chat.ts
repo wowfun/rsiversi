@@ -15,7 +15,7 @@ import { inboxRows } from "./inbox-rows.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb } from "./session-activity.ts";
 import { createUsageControls } from "./usage-controls.ts";
-import { assembleConversationTurns, projectFoldedChatItems, type TurnTail } from "./process-folding.ts";
+import { assembleConversationTurns, entryDisplayText, projectFoldedChatItems, type TurnTail } from "./process-folding.ts";
 import { syncTurnOutcome, workDisclosures } from "./work-disclosure.ts";
 import { renderNotice } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
@@ -500,7 +500,7 @@ function mountHistory(
     }
     for (const entry of inheritedEntries) message(entry, false, true);
     for (const item of projection) {
-      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail, item.outcome, item.displayText);
+      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail, item.outcome, entryDisplayText(item));
       else if (item.kind === "turn-tail") {
         let record = rows.get(item.key);
         if (!record) {
