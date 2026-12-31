@@ -6,18 +6,6 @@ import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindSidebarMenu } from "../primitives/menu-navigation.ts";
 import { slotList } from "./slot-list.ts";
 
-const PANEL_PINS = "rsi.sidebar.pinnedPanels";
-function getUnpinned() {
-  try {
-    const raw = localStorage.getItem(PANEL_PINS);
-    if (raw) {
-      const ids = JSON.parse(raw);
-      if (Array.isArray(ids) && ids.every(id => typeof id === "string" && id && id !== "plugins")) return new Set<string>(ids);
-    }
-  } catch { /* The default order also works with storage disabled. */ }
-  return new Set<string>();
-}
-
 export interface PluginPanel {
   opener: HTMLButtonElement;
   body: RegisteredSlotContribution;
@@ -25,7 +13,7 @@ export interface PluginPanel {
 
 export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: () => void, openSchedules: () => void,
   menu: EntryMenu, panelId: string, openPlugin: (panel: PluginPanel) => void, onWithdraw: () => void) {
-  const unpinned = getUnpinned();
+  const unpinned = new Set<string>();
   const root = doc.createElement("div");
   root.className = "rsi-panel-list";
   const choices = doc.createElement("div");
@@ -220,13 +208,9 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     if (!entry || pinning === entry.pinned) return;
     closeChoices();
     entry.pinned = pinning;
-    if (entry.item?.pluginId !== ACTION_CARDS) {
+    if (entry.item && entry.item.pluginId !== ACTION_CARDS) {
       if (pinning) unpinned.delete(id);
       else unpinned.add(id);
-      try {
-        if (unpinned.size) localStorage.setItem(PANEL_PINS, JSON.stringify([...unpinned]));
-        else localStorage.removeItem(PANEL_PINS);
-      } catch { /* Keep this window's selection. */ }
     }
     entry.rename(entry.button.title);
     arrange();

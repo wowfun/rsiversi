@@ -9091,18 +9091,18 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(await page.getByText("Personal notes", {exact:true}).isVisible());
     const previousNotes = await page.evaluateHandle(() => window.__notes);
     const previousPin = await page.locator('[data-panel-pin="notes"]').elementHandle();
-    const pins = () => page.evaluate(() => localStorage.getItem("rsi.sidebar.pinnedPanels"));
-    const saved = await pins();
     await page.evaluate(() => window.__removePanelBody());
     assert.equal(await page.evaluate(() => window.__notesReleased), true);
     assert.equal(await notes.count(), 0);
     assert(await focused(more));
-    await page.evaluate(() => { window.__addPanelBody(); });
+    await page.evaluate(() => { window.__removePanelBody = window.__addPanelBody(); });
     await previousPin.evaluate(pin => pin.click());
     await previousPin.dispose();
-    assert.equal(await pins(), saved, "withdrawn controls cannot persist a replacement's visibility");
     assert(await notes.isVisible(), "an old pin must not hide the new launcher");
     await page.locator('[data-panel-pin="notes"]').click();
+    await page.evaluate(() => window.__removePanelBody());
+    await page.evaluate(() => { window.__addPanelBody(); });
+    assert(await notes.isHidden(), "temporary withdrawal preserves a stable launcher's choice");
     await more.click();
     await notes.click();
     await previousNotes.evaluate(ctx => ctx.props.close());
@@ -9263,15 +9263,11 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(await focused(prompt));
     assert.equal(await prompt.evaluate(field => field.value), 'Existing draft\n\n' + (locale === 'en'
       ? 'Create an RSIversi workspace plugin for the sidebar.' : '创建一个 RSIversi 工作区侧边栏插件。'));
+    assert.equal(await page.evaluate(() => localStorage.getItem('rsi.sidebar.pinnedPanels')), null);
     await page.reload();
     await page.waitForFunction(() => !!window.__E2E__?.app);
     await nav.click();
-    assert(await schedule.isHidden());
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('rsi.sidebar.pinnedPanels'))), ['tasks']);
-    await more.click();
-    await pin.click();
-    assert(await schedule.isVisible());
-    assert.equal(await page.evaluate(() => localStorage.getItem('rsi.sidebar.pinnedPanels')), null);
+    assert(await schedule.isVisible(), "reloading the workbench restores all launchers");
     const pinName = locale === 'en' ? 'Move reminders' : '移动提醒';
     await page.evaluate(pinName => {
       const slots = window.__E2E__.app.slots;
@@ -9406,10 +9402,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(await focused(menu.getByRole('menuitem', {name:'Open reminders'})));
     await page.keyboard.press('Enter');
     assert(await focused(page.locator('#rsi-schedules-title')));
-    await page.evaluate(() => {
-      window.__panelAction.removePeer();
-      localStorage.removeItem("rsi.sidebar.pinnedPanels");
-    });
+    await page.evaluate(() => window.__panelAction.removePeer());
   } finally {
     await page.close();
   }

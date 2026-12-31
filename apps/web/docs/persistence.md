@@ -140,6 +140,12 @@ The Host owns experimental switches and the Subagent model policy.
 Approval of [installation paths](../../../crates/rsi-workspace/api/README.md)
 lasts for one registration or edit. The client keeps no record of consent.
 
+Sidebar launcher visibility belongs to the open workbench. All launchers
+start pinned on reload. Unpinning a stable launcher moves it into More
+even if its plugin temporarily withdraws it and returns with the same ID.
+A Session’s personal page keeps its choice only while mounted. Changing
+launcher visibility never accesses browser storage.
+
 Device layout and Files search choices live in browser-local
 `localStorage` (zero Host disk allocation, zero SQLite columns, zero OPFS locks):
 
@@ -166,13 +172,6 @@ Device layout and Files search choices live in browser-local
   keep their places when empty. New sections follow their predecessor in
   the default order. Only a completed move saves a change. Returning to
   the default removes the preference. Invalid data uses registered order.
-- `rsi.sidebar.pinnedPanels` stores the exceptional panel IDs hidden from the
-  sidebar in a JSON array. Plugins is fixed. New and returning panels are
-  pinned unless listed. Entries survive temporary plugin withdrawal.
-  Sidebar pages supplied by the Session’s `rsi.action-cards` producer keep
-  their pin choice only while mounted. They never enter this preference,
-  including during edits to another panel. Only a live stable launcher can
-  change its saved choice. Saving the default removes the key.
 - `rsi.workspace.view`: optional JSON object storing non-default sidebar
   workspace view options (`groupBy`: `"workspace"` | `"workspace-tree"` | `"flat"`,
   `orderBy`: `"updated"` | `"manual"`, `archivedFilter`: `"default"` | `"show"` |

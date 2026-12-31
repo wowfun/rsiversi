@@ -195,7 +195,8 @@ export async function checkActionCards(context, origin, locale, compact) {
       if (slot === 'sidebar-left' && !compact) {
         await page.locator('[data-panel-pin="rsi.action-cards.4"]').click();
         await page.locator('[data-panel-pin="tasks"]').click();
-        assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('rsi.sidebar.pinnedPanels'))),['tasks']);
+        assert.equal(await page.evaluate(() => localStorage.getItem('rsi.sidebar.pinnedPanels')),null);
+        assert(await global.isHidden());
         await button(page, 'more-panels').click();
         await page.locator('[data-panel-pin="tasks"]').click();
       }
@@ -208,8 +209,10 @@ export async function checkActionCards(context, origin, locale, compact) {
       assert.equal(await tab.count(),0);
       await page.evaluate(() => window.__E2E__.controller.selectSession('cards'));
       await button(first,'open-page').waitFor();
-      if (slot === 'sidebar-left') assert.equal(await global.count(),1);
-      else if (slot === 'page' && !compact) assert.equal(await tab.count(),1);
+      if (slot === 'sidebar-left') {
+        assert.equal(await global.count(),1);
+        if (!compact) assert(await global.isVisible(), 'a personal page pin ends when the Session changes');
+      } else if (slot === 'page' && !compact) assert.equal(await tab.count(),1);
       await button(first,'undo-card').click();
       await button(first,'create-page').waitFor();
       assert.equal(await global.count(),0);
