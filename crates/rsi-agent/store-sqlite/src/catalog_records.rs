@@ -20,7 +20,7 @@ pub(super) const MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES: usize = 1024 * 1024;
 pub(super) const PENDING_KEYS_SQL: &str = concat!(
     "SELECT record_key FROM store_records INDEXED BY pending_records WHERE ",
     pending_record!(),
-    " AND record_key > ?1 || ?2 AND record_key < ?3 ORDER BY record_key LIMIT ?4"
+    " AND record_key > ?1 || ?2 AND record_key < +?3 ORDER BY record_key LIMIT +?4"
 );
 
 pub(super) fn pending_ids<T>(
@@ -55,6 +55,8 @@ pub(super) fn insert_if_absent(db: &Connection, key: &str, payload: &str) -> Res
 }
 
 pub(super) const OT_PREFIX: &str = "ot:";
+pub(super) const MAXIMUM_OT_KEY_BYTES: usize =
+    OT_PREFIX.len() + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 1 + 16;
 pub(super) const PM_PREFIX: &str = "pm:";
 pub(super) const AN_PREFIX: &str = "an:";
 pub(super) const AA_PREFIX: &str = "aa:";

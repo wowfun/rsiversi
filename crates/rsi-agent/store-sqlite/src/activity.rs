@@ -36,24 +36,38 @@ static SUMMARY_SQL: LazyLock<String> = LazyLock::new(|| {
 });
 
 fn selected_activity_sql(columns: Arguments<'_>) -> String {
-    let mut sql = String::from("WITH requested(ordinal, id) AS (VALUES (0,?)");
+    let mut sql = String::from("WITH requested(ordinal, id) AS (SELECT * FROM (VALUES (0,?2)");
     for ordinal in 1..MAXIMUM_ACTIVITY_SELECTION {
         write!(sql, ",({ordinal},?)").unwrap();
     }
     write!(
         sql,
-        ") SELECT {columns}
+        ") LIMIT +?1) SELECT {columns}
         FROM requested LEFT JOIN sessions ON sessions.session_id=requested.id
         AND NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || requested.id)
-        WHERE requested.id IS NOT NULL ORDER BY requested.ordinal"
+        ORDER BY requested.ordinal"
     )
     .unwrap();
     sql
 }
 
-fn activity_ids<'a>(ids: impl ExactSizeIterator<Item = &'a SessionId>) -> impl rusqlite::Params {
-    let padding = std::iter::repeat_n(None, MAXIMUM_ACTIVITY_SELECTION - ids.len());
-    rusqlite::params_from_iter(ids.map(|id| Some(id.as_str())).chain(padding))
+// The limit precedes the join, so unbound positions are never read.
+fn activity_rows<'s, 'a>(
+    statement: &'s mut rusqlite::Statement<'_>,
+    ids: impl ExactSizeIterator<Item = &'a SessionId>,
+) -> Result<rusqlite::Rows<'s>> {
+    statement
+        .raw_bind_parameter(
+            1,
+            i64::try_from(ids.len()).expect("bounded activity selection"),
+        )
+        .map_err(sql_error)?;
+    for (i, id) in ids.enumerate() {
+        statement
+            .raw_bind_parameter(i + 2, id.as_str())
+            .map_err(sql_error)?;
+    }
+    Ok(statement.raw_query())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,9 +176,7 @@ impl SqliteStore {
                 let _ = release.recv();
             }
             let mut statement = connection.prepare_cached(&CUT_SQL).map_err(sql_error)?;
-            let mut rows = statement
-                .query(activity_ids(selected.iter().map(|(id, _)| id)))
-                .map_err(sql_error)?;
+            let mut rows = activity_rows(&mut statement, selected.iter().map(|(id, _)| id))?;
             let blanks = owner.blanks.view();
             let mut result = Vec::with_capacity(selected.len());
             for (session, validation) in selected {
@@ -211,9 +223,7 @@ impl SqliteStore {
         let owner = std::sync::Arc::clone(&self.inner);
         self.with_reader(move |connection| {
             let mut statement = connection.prepare_cached(&SUMMARY_SQL).map_err(sql_error)?;
-            let mut rows = statement
-                .query(activity_ids(sessions.iter()))
-                .map_err(sql_error)?;
+            let mut rows = activity_rows(&mut statement, sessions.iter())?;
             let blanks = owner.blanks.view();
             let mut result = Vec::with_capacity(sessions.len());
             for session in sessions {
@@ -584,7 +594,7 @@ pub(super) fn ordered_query(
         parameters.push(id.as_str().to_owned().into());
         write!(
             query,
-            " AND ({column}, session_id) < (?{}, ?{})",
+            " AND ({column}, session_id) < (+?{}, +?{})",
             parameters.len() - 1,
             parameters.len()
         )
@@ -594,14 +604,14 @@ pub(super) fn ordered_query(
     if let Some((coordinates, key)) = workspace {
         if locations.contains(coordinates.location()) {
             parameters.push(key.to_owned().into());
-            write!(query, " AND coordinates_key = ?{}", parameters.len()).unwrap();
+            write!(query, " AND coordinates_key = +?{}", parameters.len()).unwrap();
         } else {
             query.push_str(" AND 0");
         }
     } else if let Some(selected) = locations.selected() {
-        const FILTER: &str = " AND json_extract(coordinates_key,'$.l') = ";
+        const FILTER: &str = " AND json_extract(coordinates_key,'$.l') = +";
         if merge {
-            let tail = format!(" ORDER BY {order} LIMIT ?1");
+            let tail = format!(" ORDER BY {order} LIMIT +?1");
             let mut sql = String::with_capacity(
                 (query.len() + FILTER.len() + tail.len() + " UNION ALL SELECT * FROM (?000)".len())
                     * selected.len()
@@ -636,7 +646,7 @@ pub(super) fn ordered_query(
             query.push_str(" AND 0");
         }
     }
-    write!(query, " ORDER BY {order} LIMIT ?1").unwrap();
+    write!(query, " ORDER BY {order} LIMIT +?1").unwrap();
     Ok((query, parameters))
 }
 
@@ -659,9 +669,10 @@ mod tests {
             .map(|n| SessionId::new(format!("missing-{n}")).unwrap())
             .collect::<Vec<_>>();
         for query in [&CUT_SQL, &SUMMARY_SQL] {
-            for len in [ids.len(), 1, 7, ids.len()] {
+            let mut steps = Vec::new();
+            for len in [ids.len(), 1, 8, ids.len()] {
                 let mut statement = connection.prepare_cached(query).unwrap();
-                let mut rows = statement.query(activity_ids(ids[..len].iter())).unwrap();
+                let mut rows = activity_rows(&mut statement, ids[..len].iter()).unwrap();
                 for _ in 0..len {
                     let row = rows.next().unwrap().unwrap();
                     assert!(matches!(
@@ -670,7 +681,17 @@ mod tests {
                     ));
                 }
                 assert!(rows.next().unwrap().is_none());
+                drop(rows);
+                assert_eq!(
+                    statement.get_status(rusqlite::StatementStatus::RePrepare),
+                    0
+                );
+                steps.push(statement.reset_status(rusqlite::StatementStatus::VmStep));
             }
+            assert!(
+                steps[1] * 2 < steps[2],
+                "one identity must skip unused slots, VM steps {steps:?}"
+            );
         }
     }
 

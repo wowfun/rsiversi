@@ -706,9 +706,16 @@ The Session row projects inbox suspension from canonical controls. Ready queries
 filter suspended Sessions without rewriting their message candidates. Canonical
 validation compares the stored flag with control replay. Each reader reuses
 prepared statements for first and subsequent pages of roots and messages.
-Mailbox, child and subtree reads keep the index seeks and bounded lookahead
-independent of which Session and page size the caller binds. Changing those
-parameters alone must not recompile the statements.
+Mailbox, child, subtree, Session catalog and recovery reads keep the index
+seeks and bounded lookahead independent of which Session and page size
+the caller binds. Changing those parameters alone must not recompile the
+statements.
+
+An open-Turn page borrows the live Session metadata while it walks the
+ordered index range on the same reader. Both statements share the snapshot.
+It returns the watermarks even when the range is empty. It decodes the
+metadata once and retains only requested Turns, without reserving storage
+for missing rows or sorting in SQLite.
 Each control row also stores its committing append's final Fact watermark.
 Append writes this anchor in the canonical transaction. Cold validation checks
 anchor order and the Fact tail before exposing a control page. Presentation can
@@ -979,10 +986,11 @@ row rules out a complete result. The Store orders a complete set by identity aft
 combining it with compact entries. No cursor crosses that snapshot.
 Exact activity summaries and validated activity cuts use one SQLite statement
 snapshot per identity batch. Each operation reuses one prepared statement
-per reader across all admitted batch sizes. Unused request slots are null
-and excluded before joining. A requested identity absent from the catalog
-still has a row in the caller's order. Summaries read no Headers. Cuts
-retain the validated Session proofs through the read.
+per reader across all admitted batch sizes. The reader binds only the requested
+identities and limits the input rows before the join to the batch length.
+A requested identity absent from the catalog still has a row in the caller's
+order. Summaries read no Headers. Cuts retain the validated Session proofs
+through the read.
 
 The hot index and its spilled pages admit the first member of each Fact
 tuple as a nonzero length within the protocol ceiling. Appends take that

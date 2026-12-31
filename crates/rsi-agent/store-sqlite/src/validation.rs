@@ -536,7 +536,8 @@ fn validate_turn_rows(
         match (turn.terminal_seq, turn.terminal_control_seq) {
             (None, None) => {
                 let row = open.next().map_err(sql_error)?.ok_or_else(open_mismatch)?;
-                let key = borrowed_text(row, 0, 520).map_err(sql_error)?;
+                let key = borrowed_text(row, 0, catalog_records::MAXIMUM_OT_KEY_BYTES)
+                    .map_err(sql_error)?;
                 if catalog_records::parse_ot_key(key)? != (session_id.as_str(), turn.accepted_seq)
                     || borrowed_text(row, 1, 256).map_err(sql_error)? != turn.turn_id
                 {

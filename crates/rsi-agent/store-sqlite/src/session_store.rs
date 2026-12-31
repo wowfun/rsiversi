@@ -212,10 +212,7 @@ fn query_inbox_controls(connection: &Connection, id: &SessionId) -> Result<Store
         .next()
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
-    let meta = catalog_records::BorrowedSessionMeta::decode_bytes(
-        crate::text::optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
-            .map_err(sql_error)?,
-    )?;
+    let meta = catalog_records::BorrowedSessionMeta::from_row(row)?;
     Ok(StoreInboxControlState {
         durable_fact_seq: meta.fs,
         durable_control_seq: meta.cs,
@@ -1996,63 +1993,61 @@ impl SessionStore for SqliteStore {
         }
         let session_id = session_id.clone();
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let watermarks = live_watermarks(&transaction, session_id.clone())?;
-            let durable_seq = watermarks.durable_fact_seq;
-            let durable_control_seq = watermarks.durable_control_seq;
-            if after_accepted_seq > durable_seq {
-                return Err(StoreError::Invalid(
-                    "open-turn cursor exceeds the durable tail".into(),
-                ));
-            }
-            let sqlite_limit = with_lookahead(limit);
-            let page = {
-                let ot_after = catalog_records::ot_key(session_id.as_str(), after_accepted_seq);
-                let (_, ot_upper) = catalog_records::session_prefix_bounds(
-                    catalog_records::OT_PREFIX,
-                    session_id.as_str(),
-                );
-                let mut statement = transaction
-                    .prepare(
+            catalog_records::with_live_session_meta(connection, &session_id, |meta| {
+                if after_accepted_seq > meta.fs {
+                    return Err(StoreError::Invalid(
+                        "open-turn cursor exceeds the durable tail".into(),
+                    ));
+                }
+                let mut page = StoreOpenTurnPage {
+                    after_accepted_seq,
+                    turns: Vec::new(),
+                    durable_seq: meta.fs,
+                    durable_control_seq: meta.cs,
+                    has_more: false,
+                };
+                let mut statement = connection
+                    .prepare_cached(
                         "SELECT payload, record_key FROM store_records
-                         WHERE record_key > ?1 AND record_key < ?2
-                         ORDER BY record_key LIMIT ?3",
+                         WHERE record_key > 'ot:' || ?1 || char(1) || printf('%016x', ?2)
+                           AND record_key < 'ot:' || ?1 || char(2)
+                         ORDER BY record_key LIMIT +?3",
                     )
                     .map_err(sql_error)?;
-                let rows = statement
-                    .query_map(params![ot_after, ot_upper, sqlite_limit], |row| {
-                        Ok((bounded_text(row, 0, 256)?, bounded_text(row, 1, 520)?))
-                    })
+                let mut rows = statement
+                    .query(params![
+                        session_id.as_str(),
+                        sqlite_u64("open-turn cursor", after_accepted_seq)?,
+                        with_lookahead(limit),
+                    ])
                     .map_err(sql_error)?;
-                let mut turns = Vec::with_capacity(limit + 1);
-                for row in rows {
-                    let (turn_id, key) = row.map_err(sql_error)?;
-                    let (key_session, accepted_seq) = catalog_records::parse_ot_key(&key)?;
+                while let Some(row) = rows.next().map_err(sql_error)? {
+                    let turn_id =
+                        super::text::borrowed_text(row, 0, MAXIMUM_AGENT_IDENTIFIER_BYTES)
+                            .map_err(sql_error)?;
+                    let key =
+                        super::text::borrowed_text(row, 1, catalog_records::MAXIMUM_OT_KEY_BYTES)
+                            .map_err(sql_error)?;
+                    let (key_session, accepted_seq) = catalog_records::parse_ot_key(key)?;
                     if key_session != session_id.as_str() {
                         return Err(StoreError::Corrupt(
                             "open-turn record key session mismatch".into(),
                         ));
                     }
-                    turns.push(StoreOpenTurn {
-                        turn_id: TurnId::new(turn_id)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    let turn_id = TurnId::new(turn_id)
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                    if page.turns.len() == limit {
+                        page.has_more = true;
+                        break;
+                    }
+                    page.turns.push(StoreOpenTurn {
+                        turn_id,
                         accepted_seq,
                     });
                 }
-                let has_more = turns.len() > limit;
-                turns.truncate(limit);
-                let page = StoreOpenTurnPage {
-                    after_accepted_seq,
-                    turns,
-                    durable_seq,
-                    durable_control_seq,
-                    has_more,
-                };
                 page.validate()?;
-                page
-            };
-            transaction.commit().map_err(sql_error)?;
-            Ok(page)
+                Ok(page)
+            })
         })
         .await
     }
@@ -2076,11 +2071,11 @@ impl SessionStore for SqliteStore {
             let sql = if after.is_some() {
                 "SELECT session_id FROM sessions
                  WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
-                   AND session_id > ?1 ORDER BY session_id LIMIT ?2"
+                   AND session_id > +?1 ORDER BY session_id LIMIT +?2"
             } else {
                 "SELECT session_id FROM sessions
                  WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
-                 ORDER BY session_id LIMIT ?1"
+                 ORDER BY session_id LIMIT +?1"
             };
             let mut statement = connection.prepare_cached(sql).map_err(sql_error)?;
             rsi_counters::observe!(Budgets);
@@ -2136,8 +2131,8 @@ impl SessionStore for SqliteStore {
             format!(
                 "SELECT session_id, {projection} FROM sessions
                  WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
-                   AND session_id > ?1
-                 ORDER BY session_id LIMIT ?2"
+                   AND session_id > +?1
+                 ORDER BY session_id LIMIT +?2"
             )
         });
         static FIRST_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -2145,7 +2140,7 @@ impl SessionStore for SqliteStore {
             format!(
                 "SELECT session_id, {projection} FROM sessions
                  WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
-                 ORDER BY session_id LIMIT ?1"
+                 ORDER BY session_id LIMIT +?1"
             )
         });
         validate_session_read_limit(limit)?;
@@ -2276,14 +2271,14 @@ impl SessionStore for SqliteStore {
                 .prepare_cached(
                     "SELECT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
                      FROM store_records
-                     WHERE record_key >= ?1 AND record_key < 'dh;'
+                     WHERE record_key >= +?1 AND record_key < 'dh;'
                        AND substr(record_key, 4 + instr(substr(record_key, 4), char(1))) = ?2
                        AND json_extract(payload, '$[0]') > 1
                        AND NOT EXISTS (
                            SELECT 1 FROM store_records t
                            WHERE t.record_key = 'st:' || substr(store_records.record_key, 4, instr(substr(store_records.record_key, 4), char(1)) - 1)
                        )
-                     ORDER BY record_key LIMIT ?3",
+                     ORDER BY record_key LIMIT +?3",
                 )
                 .map_err(sql_error)?;
             rsi_counters::observe!(Budgets);
@@ -2393,17 +2388,17 @@ impl SessionStore for SqliteStore {
                 "SELECT DISTINCT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
                          FROM store_records
                          WHERE substr(record_key, 1, 3) = 'ot:'
-                           AND substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1) > ?1
-                         ORDER BY substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
-                         LIMIT ?2"
+                           AND substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1) > +?1
+                         ORDER BY 1
+                         LIMIT +?2"
             } else {
                 "SELECT DISTINCT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
                          FROM store_records
                          WHERE substr(record_key, 1, 3) = 'ot:'
-                         ORDER BY substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
-                         LIMIT ?1"
+                         ORDER BY 1
+                         LIMIT +?1"
             };
-            let mut statement = connection.prepare(sql).map_err(sql_error)?;
+            let mut statement = connection.prepare_cached(sql).map_err(sql_error)?;
             rsi_counters::observe!(Budgets);
             let rows = match after.as_ref() {
                 Some(cursor) => statement.query(params![cursor.as_str(), sqlite_limit]),

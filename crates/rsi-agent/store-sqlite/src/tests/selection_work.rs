@@ -1111,7 +1111,8 @@ async fn subtree_returns_session_order_without_sql_sort_or_automatic_index() {
 }
 
 #[tokio::test]
-async fn mailbox_and_tree_reads_reuse_statements_across_roots_and_cursors() {
+async fn catalog_and_mailbox_reads_reuse_statements_across_roots_and_cursors() {
+    use rsi_agent_store_protocol::{ActivityScope, ExecutionLocations};
     static FIRST_RUNS: AtomicU64 = AtomicU64::new(0);
     static REPLANNED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let root = private_tempdir();
@@ -1153,13 +1154,109 @@ async fn mailbox_and_tree_reads_reuse_statements_across_roots_and_cursors() {
         }
     }
     assert_eq!(FIRST_RUNS.load(Ordering::Relaxed), 2);
+    let local =
+        ExecutionLocations::only([rsi_agent_session_protocol::ExecutionLocation::Local].into())
+            .unwrap();
     for (id, limit) in [(&a, 1), (&b, 2)] {
+        let after = (limit == 2).then_some(id);
+        store.list_open_sessions(after, limit).await.unwrap();
+        store.list_waiting_activations(after, limit).await.unwrap();
+        store
+            .list_edited_domain_sessions("domain", after, limit)
+            .await
+            .unwrap();
+        store.list_history_sources(after, limit).await.unwrap();
+        store.list_sessions(after, limit).await.unwrap();
+        store
+            .list_session_activity(&local, ActivityScope::All, None, limit)
+            .await
+            .unwrap();
         store.list_ready_roots(Some(id), limit).await.unwrap();
         store.list_agent_children(id, None, limit).await.unwrap();
         store.read_inbox_control_state(id, true).await.unwrap();
         store.inspect_session(id).await.unwrap();
     }
     assert_eq!(REPLANNED.get(), None);
+}
+
+#[tokio::test]
+async fn open_turn_pages_pin_the_watermark_while_walking_the_index() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "page").await;
+    seed_session(&store, "page-next").await;
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 1,
+            header: None,
+            facts: vec![test_fact(2).into(), test_fact(3).into()],
+        })
+        .await
+        .unwrap();
+    let writer = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let key = catalog_records::ot_key(id.as_str(), 1);
+    let work = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = Arc::clone(&work);
+    let mut selects = 0;
+    store.test_catalog().readers[0]
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .trace_v2(
+            STATEMENT_WORK,
+            Some(move |event: TraceEvent<'_>| match event {
+                TraceEvent::Stmt(_, sql) if sql.starts_with("SELECT") => {
+                    selects += 1;
+                    if selects == 2 {
+                        // Commit between the watermark read and the first index step.
+                        writer
+                            .execute("DELETE FROM store_records WHERE record_key = ?1", [&key])
+                            .unwrap();
+                    }
+                }
+                TraceEvent::Profile(stmt, _) => captured.lock().unwrap().push((
+                    stmt.get_status(StatementStatus::Run),
+                    stmt.get_status(StatementStatus::Sort),
+                    stmt.get_status(StatementStatus::RePrepare),
+                )),
+                _ => {}
+            }),
+        )
+        .unwrap();
+    for (cursor, limit, expected, more) in [
+        (0, 2, &[1, 2][..], true),
+        (2, 1, &[3], false),
+        (
+            3,
+            rsi_agent_session_protocol::MAXIMUM_FACTS_PER_READ,
+            &[],
+            false,
+        ),
+    ] {
+        let page = store.list_open_turns(&id, cursor, limit).await.unwrap();
+        assert_eq!((page.durable_seq, page.durable_control_seq), (3, 0));
+        assert_eq!(page.has_more, more);
+        assert_eq!(
+            page.turns
+                .iter()
+                .map(|t| t.accepted_seq)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        if expected.is_empty() {
+            assert_eq!(page.turns.capacity(), 0);
+        }
+    }
+    let fresh = store.list_open_turns(&id, 0, 2).await.unwrap();
+    assert_eq!(fresh.turns[0].accepted_seq, 2);
+    let expected: Vec<_> = (1..=4).flat_map(|n| [(n, 0, 0); 2]).collect();
+    assert_eq!(*work.lock().unwrap(), expected);
+    assert!(matches!(
+        store.list_open_turns(&id, 4, 1).await,
+        Err(StoreError::Invalid(_))
+    ));
 }
 
 #[tokio::test]
