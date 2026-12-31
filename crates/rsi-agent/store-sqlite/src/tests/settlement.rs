@@ -1,4 +1,5 @@
 use super::*;
+use rsi_agent_store_protocol::{AgentActivationGuard, AgentQuiescenceGuard};
 
 pub(super) fn append(id: &SessionId, previous: u64) -> AtomicSessionAppend {
     let activation_id = ActivationId::new(format!("activation-{previous}")).unwrap();
@@ -40,6 +41,97 @@ pub(super) fn commit(sessions: Vec<AtomicSessionAppend>) -> AtomicAgentCommit {
         required_active_activations: Vec::new(),
         quiescent_descendants_of: None,
     }
+}
+
+fn guarded_pair(
+    id: &SessionId,
+    previous: u64,
+) -> (
+    AtomicSessionAppend,
+    AtomicSessionAppend,
+    AgentActivationGuard,
+) {
+    let mut start = append(id, previous);
+    let finish = AtomicSessionAppend {
+        expected_control_seq: previous + 1,
+        controls: start.controls.split_off(1),
+        ..start.clone()
+    };
+    let guard = AgentActivationGuard {
+        session_id: id.clone(),
+        activation_id: ActivationId::new(format!("activation-{previous}")).unwrap(),
+    };
+    (start, finish, guard)
+}
+
+#[tokio::test]
+async fn activation_guards_follow_session_identity_across_write_order() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let a = seed_session(&store, "first").await;
+    let b = seed_session(&store, "second").await;
+    store
+        .commit_agent(commit(vec![append(&b, 0)]))
+        .await
+        .unwrap();
+    let (start_a, finish_a, guard_a) = guarded_pair(&a, 0);
+    let (start_b, finish_b, guard_b) = guarded_pair(&b, 2);
+    store
+        .commit_agent(commit(vec![start_a, start_b]))
+        .await
+        .unwrap();
+
+    let mut finish = commit(vec![finish_a, finish_b]);
+    finish.required_active_activations = vec![guard_b, guard_a];
+    store.commit_agent(finish).await.unwrap();
+    for id in [&a, &b] {
+        assert_eq!(store.active_activation(id).await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn guarded_leaf_settlement_reads_one_activation_and_no_recursive_tree() {
+    static ACTIVATIONS: AtomicI64 = AtomicI64::new(0);
+    static TREES: AtomicI64 = AtomicI64::new(0);
+    fn trace(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event {
+            if statement.sql().contains("WITH RECURSIVE subtree") {
+                TREES.fetch_add(1, Ordering::Relaxed);
+            } else if statement.sql().starts_with("SELECT")
+                && statement
+                    .expanded_sql()
+                    .is_some_and(|sql| sql.contains("'aa:leaf'"))
+            {
+                ACTIVATIONS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "leaf").await;
+    let (start, settled, guard) = guarded_pair(&id, 0);
+    store.commit_agent(commit(vec![start])).await.unwrap();
+    let mut finish = commit(vec![settled]);
+    finish.quiescent_descendants_of = Some(AgentQuiescenceGuard::activation(id.clone()));
+    finish.required_active_activations.push(guard);
+    store
+        .with_writer(|db| {
+            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    store.commit_agent(finish).await.unwrap();
+    assert_eq!(
+        (
+            ACTIVATIONS.load(Ordering::Relaxed),
+            TREES.load(Ordering::Relaxed)
+        ),
+        (1, 0)
+    );
+    assert_eq!(store.active_activation(&id).await.unwrap(), None);
 }
 
 #[tokio::test]

@@ -1153,9 +1153,11 @@ reservation to one indexed activation read. The compact record uses typed identi
 `running`, `parked`, and `waiting` spellings at the storage boundary. Its three
 bounded ASCII identifiers, finite phase, reservation and flag fit the payload
 bound by construction. Reads enforce the stored byte bound before decoding.
-A Session append projects activation controls in order. It loads an existing
-activation at most once for those transitions and writes only the final row,
-before the next Session append or log spill. Starting with a new activation
+A Session append projects activation controls in order. An ownership guard
+on a Session being written shares its proof and exact activation row with
+that append in the same writer transaction. Each attempt reads an existing
+activation at most once for these checks and transitions. It writes only
+the final row, before the next Session append or log spill. Starting with a new activation
 claims the sole slot by insertion. If it also finishes in this append, a
 single absence check replaces the insert and delete. Overlap rejects the
 entire append. An unchanged Turn binding or a Steer check needs no update.
@@ -1211,8 +1213,12 @@ every previously unvalidated member. A foreground subtree snapshot with a
 missing proof is discarded and collected again on the validation connection;
 validation and the returned activity flags share that new snapshot. After
 commit the validation cache reads member identities from the returned tree.
-A guarded writer uses the same bounded subtree membership query as the
-activity snapshot. Before writing, it reads only member identities and checks
+For a headerless append to the guarded Session alone, the writer first
+checks the parent index in the same transaction. With no direct child there
+are no strict descendants, and this append cannot add any. The usual append
+checks still require a live root. Otherwise a guarded writer uses the same
+bounded subtree membership query as the activity snapshot. Before writing,
+it reads only member identities and checks
 them against validation leases, cached proofs and proofs held by this commit.
 On a miss it releases the writer and validates the missing members in one
 private validation snapshot. It carries those proofs across retries without

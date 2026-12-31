@@ -998,6 +998,13 @@ impl SessionStore for SqliteStore {
             }
         }
         for guard in &commit.required_active_activations {
+            if commit
+                .sessions
+                .iter()
+                .any(|append| append.header.is_none() && append.session_id == guard.session_id)
+            {
+                continue;
+            }
             if let Err(error) = self.ensure_session_validated(&guard.session_id).await {
                 return Err(match error {
                     StoreError::NotFound(_) => StoreError::ActivationGuardConflict {
@@ -1015,8 +1022,18 @@ impl SessionStore for SqliteStore {
                 .with_writer_state(move |connection, append| {
                     let mut journal = append.begin();
                     let transaction = crate::begin_write(connection)?;
-                    validate_sqlite_activation_guards(&transaction, &commit)?;
-                    if let Some(guard) = &commit.quiescent_descendants_of {
+                    let mut activations = orders.each_ref().map(|_| None);
+                    validate_sqlite_activation_guards(&transaction, &commit, &mut activations)?;
+                    let mut subtree = commit.quiescent_descendants_of.as_ref();
+                    if let (Some(root), [session]) = (subtree, commit.sessions.as_slice())
+                        && session.header.is_none()
+                        && session.session_id == root.session_id
+                        && !has_agent_child(&transaction, &root.session_id)?
+                    {
+                        // This append cannot change membership and the guard excludes the root.
+                        subtree = None;
+                    }
+                    if let Some(guard) = subtree {
                         let missing = owner.missing_subtree_proofs(
                             &transaction,
                             &guard.session_id,
@@ -1035,16 +1052,19 @@ impl SessionStore for SqliteStore {
                     });
                     let promoted = owner.blanks.promote(&transaction, candidates)?;
                     let mut sessions = Vec::with_capacity(commit.sessions.len());
-                    for (append, order) in commit.sessions.into_iter().zip(&orders) {
+                    for ((append, order), active) in
+                        commit.sessions.into_iter().zip(&orders).zip(activations)
+                    {
                         sessions.push(apply_atomic_sqlite_append(
                             &owner,
                             &transaction,
                             append,
                             order,
+                            active,
                             &mut journal,
                         )?);
                     }
-                    let quiescence_target = commit.quiescent_descendants_of.as_ref().filter(|g| {
+                    let quiescence_target = subtree.filter(|g| {
                         promoted.contains(&g.session_id) || !owner.blanks.contains(&g.session_id)
                     });
                     validate_sqlite_quiescence_guard(&transaction, quiescence_target)?;
@@ -3289,6 +3309,16 @@ pub(super) fn subtree_session_ids(
             .iter()
             .map(|child| &child.status.session_id),
     )
+}
+
+fn has_agent_child(connection: &Connection, root: &SessionId) -> Result<bool> {
+    connection
+        .prepare_cached(
+            "SELECT 1 FROM store_records
+             WHERE substr(record_key,1,3) = 'an:' AND json_extract(payload,'$.p') = +?1",
+        )
+        .and_then(|mut query| query.exists([root.as_str()]))
+        .map_err(sql_error)
 }
 
 fn subtree_cycle() -> StoreError {

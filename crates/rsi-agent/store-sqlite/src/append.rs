@@ -117,14 +117,22 @@ impl ActivationRow {
 pub(super) fn validate_sqlite_activation_guards(
     transaction: &Transaction<'_>,
     commit: &AtomicAgentCommit,
+    activations: &mut [Option<StoreActiveActivation>],
 ) -> Result<()> {
     for guard in &commit.required_active_activations {
-        let matches = read_active_activation(transaction, &guard.session_id)?
-            .is_some_and(|rec| rec.a == guard.activation_id);
-        if !matches {
+        let Some(row) = read_active_activation(transaction, &guard.session_id)?
+            .filter(|rec| rec.a == guard.activation_id)
+        else {
             return Err(StoreError::ActivationGuardConflict {
                 session: guard.session_id.to_string(),
             });
+        };
+        if let Some(index) = commit
+            .sessions
+            .iter()
+            .position(|append| append.session_id == guard.session_id)
+        {
+            activations[index] = Some(row.into());
         }
     }
     Ok(())
@@ -287,6 +295,7 @@ pub(super) fn apply_atomic_sqlite_append(
     transaction: &Transaction<'_>,
     mut append: AtomicSessionAppend,
     order: &rsi_agent_store_protocol::StoreClaimOrder,
+    guarded: Option<StoreActiveActivation>,
     journal: &mut session_log::LogRollbackJournal<'_>,
 ) -> Result<StoreSessionWatermarks> {
     let references = owner.reference_writer(transaction, &append.session_id)?;
@@ -371,7 +380,10 @@ pub(super) fn apply_atomic_sqlite_append(
         .checked_add(1)
         .ok_or_else(|| StoreError::Invalid("Fact sequence is exhausted".into()))?;
 
-    let mut activation = None;
+    let mut activation = guarded.map(|value| ActivationRow {
+        value: Some(value),
+        write: ActivationWrite::Unchanged,
+    });
     let mut directory_change = None;
     let mut settled_seq = None;
     let mut inbox_paused_update: Option<bool> = None;

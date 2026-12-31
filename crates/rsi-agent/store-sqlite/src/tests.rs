@@ -4326,6 +4326,7 @@ async fn atomic_append_only_probes_retirement_once_it_has_started() {
                 controls: Vec::new(),
             },
             &rsi_agent_store_protocol::StoreClaimOrder::default(),
+            None,
             &mut journal,
         )
         .unwrap();
