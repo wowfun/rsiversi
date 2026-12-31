@@ -26,53 +26,9 @@ const MAXIMUM_INDEX_PAGE_BLOB_BYTES: usize =
 
 /// Uncompressed JSON threshold above which immutable historical `SessionIndex` prefixes spill
 /// into `session_index_pages`.
-pub(super) const SESSION_INDEX_SPILL_RAW_BYTES: usize = 128 * 1024;
+const SESSION_INDEX_SPILL_RAW_BYTES: usize = 128 * 1024;
 
 const MAX_CACHED_INDEX_PAGES: usize = 8;
-
-#[cfg(test)]
-static TEST_SPILL_OVERRIDE: std::sync::Mutex<Option<(String, usize)>> = std::sync::Mutex::new(None);
-
-#[cfg(test)]
-pub(super) struct TestSpillThresholdGuard(Option<(String, usize)>);
-
-#[cfg(test)]
-impl TestSpillThresholdGuard {
-    pub(super) fn enter(session_id: impl Into<String>, threshold_bytes: usize) -> Self {
-        let mut guard = TEST_SPILL_OVERRIDE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev = guard.replace((session_id.into(), threshold_bytes));
-        Self(prev)
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestSpillThresholdGuard {
-    fn drop(&mut self) {
-        let mut guard = TEST_SPILL_OVERRIDE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = self.0.take();
-    }
-}
-
-fn current_spill_threshold(
-    #[cfg_attr(not(test), allow(unused_variables))] session_id: &SessionId,
-) -> usize {
-    #[cfg(test)]
-    {
-        let guard = TEST_SPILL_OVERRIDE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((target, custom)) = guard.as_ref()
-            && target == session_id.as_str()
-        {
-            return *custom;
-        }
-    }
-    SESSION_INDEX_SPILL_RAW_BYTES
-}
 
 /// Immutable historical slice of `SessionIndex` persisted in `session_index_pages`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,14 +132,13 @@ pub(super) fn append_session_index(
     if *index == SessionIndex::default() {
         return Ok(blob.len());
     }
-    let threshold = current_spill_threshold(session_id);
     let tail_len = raw_tail.len();
     loop {
         rsi_counters::observe!(Serialization);
         serde_json::to_writer(&mut *raw_tail, index)
             .map_err(|error| StoreError::Invalid(format!("encoding session index: {error}")))?;
         let json = &raw_tail[tail_len..];
-        if json.len() <= threshold || index.segments.is_empty() {
+        if json.len() <= SESSION_INDEX_SPILL_RAW_BYTES || index.segments.is_empty() {
             let start = append_log_index(blob, json)?;
             raw_tail.truncate(tail_len);
             return Ok(start);
@@ -207,7 +162,11 @@ fn ends_by(turn: &IndexedTurn, fact: u64, control: u64) -> bool {
 }
 
 #[allow(clippy::too_many_lines)]
-fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIndex) -> Result<()> {
+pub(super) fn spill_one_page(
+    tx: &Connection,
+    session_id: &SessionId,
+    index: &mut SessionIndex,
+) -> Result<()> {
     let seg_cut = (index.segments.len() * 3 / 4).max(1);
     let prev_end_fact = index.base_fact_seq;
     let prev_end_control = index.base_control_seq;

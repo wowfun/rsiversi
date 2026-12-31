@@ -26,6 +26,25 @@ pub(super) fn catalog_blob(tail: &[u8], index: &SessionIndex) -> Vec<u8> {
     out
 }
 
+/// Page a single-Session fixture at an explicit boundary without changing writer settings.
+pub(super) async fn spill_history_page(store: &SqliteStore, id: &SessionId) {
+    let root = Arc::clone(&store.inner.root);
+    let id = id.clone();
+    store
+        .with_writer(move |db| {
+            session_log::seal_all_open_tails(db, &root)?;
+            let tx = db.transaction().unwrap();
+            mutate_index(&tx, &id, |index| {
+                assert!(!index.segments.is_empty());
+                crate::session_index_pages::spill_one_page(&tx, &id, index).unwrap();
+            });
+            tx.commit().unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 pub(super) fn mutate_index(
     connection: &Connection,
     session_id: &SessionId,

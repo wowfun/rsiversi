@@ -1,5 +1,4 @@
 use super::*;
-use crate::session_index_pages::TestSpillThresholdGuard;
 use crate::session_log::{session_checkpoint_path, session_digest_hex, session_log_path};
 use rsi_agent_session_protocol::{
     EffectId, EvidenceUnavailable, ForkPoint, ForkTurnSelection, ModelPurpose, RequestEvidence,
@@ -735,7 +734,6 @@ async fn seed_paged_history(root: &Path) -> SessionId {
     let header = test_header("paged-index-session");
     let id = header.session_id().clone();
     {
-        let _spill_guard = TestSpillThresholdGuard::enter(id.as_str(), 2048);
         let store = SqliteStore::open(root).unwrap();
         store
             .with_writer(|connection| {
@@ -800,6 +798,9 @@ async fn seed_paged_history(root: &Path) -> SessionId {
             .await
             .unwrap();
             expected_seq += 3;
+            if matches!(turn_idx, 8 | 16) {
+                log_tamper::spill_history_page(&store, &id).await;
+            }
         }
         let spilled_pages: i64 = store.test_catalog().readers[0]
             .lock()

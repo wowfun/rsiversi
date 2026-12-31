@@ -1203,12 +1203,18 @@ async fn turn_outline_keeps_global_numbers_when_a_window_splits_a_cold_turn() {
 
     let root = private_tempdir();
     let id = SessionId::new("outline-index").unwrap();
-    let _spill = crate::session_index_pages::TestSpillThresholdGuard::enter(id.as_str(), 2048);
     let store = SqliteStore::open(root.path()).unwrap();
     seed(&store, id.as_str(), 45).await;
+    log_tamper::spill_history_page(&store, &id).await;
     drop(store);
 
     let store = SqliteStore::open(root.path()).unwrap();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let state = session_log::load_any_session_log_state(&db, &id).unwrap();
+    assert_eq!(
+        state.index.first_turn_ord, 45,
+        "the window must cover archived Turns"
+    );
     for (before, expected) in [(0, 43), (5, 0), (6, 1)] {
         let page = store
             .read_conversation_facts_before(&id, before, 3, MAXIMUM_STORE_FACT_PAGE_BYTES)
