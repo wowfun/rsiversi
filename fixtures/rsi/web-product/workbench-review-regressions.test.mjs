@@ -30946,7 +30946,18 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("title").fill("  Weekly status ");
     assert(await action("save-reminder").isDisabled(),"surrounding whitespace is not a title edit");
     assert(await action("discard-reminder").isDisabled());
-    await field("frequency").selectOption("rrule");
+    for (const [kind,name] of [["cron","expression"],["rrule","rrule"]]) {
+      await field("frequency").selectOption(kind);
+      assert.deepEqual(await field(name).evaluate(input=>{
+        const style=input.form.style;
+        style.setProperty("--rsi-code-font","monospace");
+        style.setProperty("--rsi-code-font-size","16px");
+        const {fontFamily,fontSize}=getComputedStyle(input);
+        style.removeProperty("--rsi-code-font");
+        style.removeProperty("--rsi-code-font-size");
+        return [fontFamily,fontSize];
+      }),["monospace","16px"],kind);
+    }
     await field("rrule").fill("DTSTART:20300101T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=1MO");
     await shot("rrule");
     await page.evaluate(()=>{window.holdWorkspaceSave=true;});

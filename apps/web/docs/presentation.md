@@ -2966,7 +2966,9 @@ a fresh Session each time disables that link and leaves Run now available.
 Rows show the cadence, delivery state and next
 scheduled time in the reader’s labeled time zone. Paused rules show their
 scheduled time without implying that the reminder is running. Calendar
-rows retain their cron expression and IANA time zone.
+rows retain their cron expression and IANA time zone. The cron and recurrence
+rule editors use the configured code font, with the same minimum size as
+the other rule controls (13px or 16px on touch screens).
 Suspended Workspace tasks show why delivery stopped and omit a next run.
 The task heading and live status remain visible on both Rules and Records.
 The Workspace catalog reports delivery progress. A successful run request
