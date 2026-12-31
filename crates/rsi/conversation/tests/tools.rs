@@ -23,7 +23,7 @@ fn fact(seq: u64, kind: &str, owner: &str) -> SessionFact {
             rejection: ToolRejection::PolicyDenied { contribution_id: ContributionId::new("fixture.policy").unwrap(), reason: "denied".into() },
         },
         "result" => SessionFactBody::ToolResult {
-            turn_id, effect_id, identity, result: ToolResult::new(json!({"exit_code":7,"stdout":{"full_output":format!("{}-{}", "0".repeat(64), "a".repeat(32))},"stderr":{"full_output":"x".repeat(1024*1024)}}), vec![], false).unwrap(),
+            turn_id, effect_id, identity, result: ToolResult::new(json!({"exit_code":7,"stdout":{"full_output":format!("{}-{}", "0".repeat(64), "a".repeat(32))},"stderr":{"full_output":"x".repeat(1024*1024)}}), vec![], false).unwrap().into(),
             conclusion: None,
         },
         _ => unreachable!(),
@@ -120,8 +120,9 @@ fn delegation_navigation_requires_exact_intent_and_successful_bounded_result() {
     let result = |conversation: &str, is_error| {
         let mut body = fact(6, "result", "owner").body().clone();
         if let SessionFactBody::ToolResult { result, .. } = &mut body {
-            *result =
-                ToolResult::new(json!({"conversation": conversation}), vec![], is_error).unwrap();
+            *result = ToolResult::new(json!({"conversation": conversation}), vec![], is_error)
+                .unwrap()
+                .into();
         }
         SessionFact::new(6, 1, body).unwrap()
     };
@@ -157,7 +158,7 @@ fn created_task_requires_its_successful_result_and_exact_intent_in_either_read_o
             {"id":"older-task","prompt":"Wrong task","interval_ms":null},
             {"id":"new-task","prompt":"\n  Review changes  \nKeep the details in the Session","interval_ms":3_600_000}
         ]}
-    }),vec![],false).unwrap();
+    }),vec![],false).unwrap().into();
     let settled = SessionFact::new(6, 1, body.clone()).unwrap();
     let mut intent_body = fact(4, "intent", "owner").body().clone();
     let SessionFactBody::ToolIntent { name, .. } = &mut intent_body else {
@@ -185,7 +186,7 @@ fn created_task_requires_its_successful_result_and_exact_intent_in_either_read_o
     let SessionFactBody::ToolResult { result, .. } = &mut body else {
         unreachable!()
     };
-    result.is_error = true;
+    std::sync::Arc::make_mut(result).is_error = true;
     let mut failed = ToolState::from_fact(&intent).unwrap();
     failed.observe(&SessionFact::new(6, 1, body).unwrap());
     assert!(failed.schedule_creation().is_none());
@@ -208,7 +209,8 @@ fn calendar_creation_keeps_the_expression_and_zone_in_the_original_turn() {
         vec![],
         false,
     )
-    .unwrap();
+    .unwrap()
+    .into();
     let mut intent = fact(4, "intent", "owner").body().clone();
     let SessionFactBody::ToolIntent { name, .. } = &mut intent else {
         unreachable!()

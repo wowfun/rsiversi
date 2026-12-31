@@ -215,7 +215,7 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
     let SessionFactBody::ToolResult { result, .. } = bodies.last_mut().unwrap() else {
         panic!()
     };
-    *result = ToolResult::new(json!({"value": original_text}), vec![], false).unwrap();
+    let mut value = ToolResult::new(json!({"value": original_text}), vec![], false).unwrap();
     let reference = rsi_spill::SpillRef {
         locator: rsi_spill::SpillLocator::new(
             &rsi_spill::SpillScope::new("session", "source"),
@@ -223,7 +223,8 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
         ),
         bytes: original_text.len() as u64,
     };
-    result.spills.push(reference.clone());
+    value.spills.push(reference.clone());
+    *result = value.into();
     let mut second = bodies.last().unwrap().clone();
     let SessionFactBody::ToolResult {
         identity,
@@ -779,7 +780,9 @@ fn partial_tool_batch(result_index: Option<u32>) -> Vec<SessionFactBody> {
                 "b".repeat(64),
             )
             .unwrap(),
-            result: ToolResult::new(json!({"result": "partial result"}), vec![], false).unwrap(),
+            result: ToolResult::new(json!({"result": "partial result"}), vec![], false)
+                .unwrap()
+                .into(),
             conclusion: None,
         };
         bodies.extend(tool_lifecycle(&result));
@@ -2634,7 +2637,7 @@ fn builder_and_fold_reject_orphan_results_during_ingestion() {
                     "a".repeat(64),
                 )
                 .unwrap(),
-                result: ToolResult::new(json!({}), vec![], false).unwrap(),
+                result: ToolResult::new(json!({}), vec![], false).unwrap().into(),
                 conclusion: None,
             },
         )
@@ -3189,7 +3192,7 @@ fn tool_outcome_transitions_reject_late_denial_superseded_results_and_wrong_effe
                 turn_id: turn,
                 effect_id: EffectId::new("wrong-effect").unwrap(),
                 identity,
-                result: ToolResult::new(json!({}), vec![], false).unwrap(),
+                result: ToolResult::new(json!({}), vec![], false).unwrap().into(),
                 conclusion: None,
             }
         };
@@ -3273,14 +3276,17 @@ fn program_provenance_survives_compaction_remap_checkpoint_and_canonical_replay(
             effect_id: internal,
             identity: nested,
             result: ToolResult::new(json!({"internal":"HIDDEN_INTERNAL_VALUE"}), vec![], false)
-                .unwrap(),
+                .unwrap()
+                .into(),
             conclusion: None,
         },
         SessionFactBody::ToolResult {
             turn_id: turn.clone(),
             effect_id: parent,
             identity,
-            result: ToolResult::new(json!({"curated":"CURATED_RESULT"}), vec![], false).unwrap(),
+            result: ToolResult::new(json!({"curated":"CURATED_RESULT"}), vec![], false)
+                .unwrap()
+                .into(),
             conclusion: None,
         },
         SessionFactBody::ToolCallsSuperseded {
@@ -3604,7 +3610,9 @@ fn completed_tool_batch_with_text(tool_text: &str) -> Vec<SessionFactBody> {
     let SessionFactBody::ToolResult { result, .. } = bodies.last_mut().unwrap() else {
         panic!("expected ToolResult");
     };
-    *result = ToolResult::new(json!({"output": tool_text}), vec![], false).unwrap();
+    *result = ToolResult::new(json!({"output": tool_text}), vec![], false)
+        .unwrap()
+        .into();
     let mut second = bodies.last().unwrap().clone();
     let SessionFactBody::ToolResult {
         identity,
@@ -3617,7 +3625,9 @@ fn completed_tool_batch_with_text(tool_text: &str) -> Vec<SessionFactBody> {
     };
     *identity = ToolResultIdentity::new("owner", "second", "missing-1", "b".repeat(64)).unwrap();
     *effect_id = EffectId::new("second").unwrap();
-    *second_res = ToolResult::new(json!({"ok": true}), vec![], false).unwrap();
+    *second_res = ToolResult::new(json!({"ok": true}), vec![], false)
+        .unwrap()
+        .into();
     bodies.extend(tool_lifecycle(&second));
     bodies.push(second);
     bodies

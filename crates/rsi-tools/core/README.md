@@ -49,9 +49,10 @@ A trusted Tool body returns a bounded typed result. Settlement attaches the
 collected enforcement stamps and validates that combined result once before it
 enters retained state; the provider does not immediately rewalk and
 re-serialize the identical value a second time.
-Settled retained values are shared internally: provider synchronization only
-clones the shared owner, while the owned protocol value requested by `query`
-or `wait` is materialized after the provider lock is released.
+The provider publishes one [shared result](../protocol/README.md) to
+the started caller and the retained slot. Queries and waits clone only
+the handle. Removing the slot releases its permit even if a caller still
+holds the completed value.
 
 Starting a prepared call transfers settlement to the provider-wide result
 owner while the immutable runtime pins its exact catalog generation.

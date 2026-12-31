@@ -98,7 +98,7 @@ struct RequestInput {
     name: String,
     arguments: Value,
 }
-type Reply = oneshot::Sender<rsi_tools_protocol::Result<ToolResult>>;
+type Reply = oneshot::Sender<rsi_tools_protocol::Result<Arc<ToolResult>>>;
 pub(super) struct Request {
     input: RequestInput,
     cancellation: CancellationToken,
@@ -139,7 +139,7 @@ impl ProgramToolDispatcher for Dispatch {
         name: String,
         arguments: Value,
         cancellation: CancellationToken,
-    ) -> rsi_tools_protocol::Result<ToolResult> {
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
         if cancellation.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
@@ -190,7 +190,7 @@ impl ToolBatch<'_> {
         identity: &ToolResultIdentity,
         scheduling: ToolScheduling,
         coordinator: Option<(&mut ModelContextState, SandboxMode)>,
-    ) -> std::result::Result<(ToolResult, Vec<SettledToolCall>), DriveFailure> {
+    ) -> std::result::Result<(Arc<ToolResult>, Vec<SettledToolCall>), DriveFailure> {
         if let Some(scope) = coordinator {
             return execution_support::with_cancellation(self.cancellation, self.stop, |token| {
                 self.run_coordinator(effect_id, prepared, identity, scheduling, scope, token)
@@ -224,7 +224,7 @@ impl ToolBatch<'_> {
         scheduling: ToolScheduling,
         (fold, sandbox): (&mut ModelContextState, SandboxMode),
         token: CancellationToken,
-    ) -> std::result::Result<(ToolResult, Vec<SettledToolCall>), DriveFailure> {
+    ) -> std::result::Result<(Arc<ToolResult>, Vec<SettledToolCall>), DriveFailure> {
         // The permit on every Request bounds both queued and executing calls.
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let run = self.driver.start_tool_raw(
@@ -378,7 +378,7 @@ impl ToolBatch<'_> {
         fold: &Cursor<&mut ModelContextState>,
         request: RequestInput,
         token: CancellationToken,
-    ) -> std::result::Result<(ToolResult, SettledToolCall), DriveFailure> {
+    ) -> std::result::Result<(Arc<ToolResult>, SettledToolCall), DriveFailure> {
         let claim = &*self.claim;
         let composition = self.composition;
         let mut turn_policy = self.policy;
@@ -441,7 +441,7 @@ impl ToolBatch<'_> {
                     true,
                 )
                 .map_err(fatal)?;
-                return Ok((result, fact));
+                return Ok((Arc::new(result), fact));
             }
         };
         let prepared = self

@@ -157,7 +157,12 @@ impl Session {
     }
 }
 
-async fn invoke(pin: AgentCompositionPin, id: &str, name: &str, sandbox: Arc<Gate>) -> ToolResult {
+async fn invoke(
+    pin: AgentCompositionPin,
+    id: &str,
+    name: &str,
+    sandbox: Arc<Gate>,
+) -> Arc<ToolResult> {
     let tools = pin.tools();
     let prepared = tools
         .prepare(

@@ -510,7 +510,8 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
                         ToolResult::new(serde_json::json!({"lines": 12}), vec![], false).unwrap()
                     } else {
                         result.clone()
-                    },
+                    }
+                    .into(),
                     conclusion: None,
                 },
             )

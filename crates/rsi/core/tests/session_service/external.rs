@@ -27,7 +27,7 @@ async fn invoke(
     handle: &Arc<dyn SessionHandle>,
     id: &str,
     input: Value,
-) -> rsi_tools_protocol::ToolResult {
+) -> Arc<rsi_tools_protocol::ToolResult> {
     *provider.0.lock().unwrap() = Some((id.into(), input));
     run_message_to_terminal(handle, id).await;
     handle

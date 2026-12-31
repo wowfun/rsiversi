@@ -1514,7 +1514,8 @@ mod tests {
                         }],
                         false,
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                     conclusion: None,
                 },
             )

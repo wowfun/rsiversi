@@ -2972,8 +2972,8 @@ pub enum SessionFactBody {
         effect_id: EffectId,
         /// Exact retained-result identity.
         identity: ToolResultIdentity,
-        /// Bounded result.
-        result: ToolResult,
+        /// Shared immutable result, encoded by value.
+        result: std::sync::Arc<ToolResult>,
         /// Atomic accepted conclusion, if any.
         conclusion: Option<ToolConclusion>,
     },

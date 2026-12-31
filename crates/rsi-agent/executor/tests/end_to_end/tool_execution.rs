@@ -2692,7 +2692,7 @@ struct DelayedRead {
 
 #[async_trait]
 impl ToolExecutor for DelayedRead {
-    async fn execute(&self, args: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(&self, mut args: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
         let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(count, Ordering::SeqCst);
         self.starts.fetch_add(1, Ordering::SeqCst);
@@ -2704,9 +2704,9 @@ impl ToolExecutor for DelayedRead {
         }
         self.active.fetch_sub(1, Ordering::SeqCst);
         if self.payload_bytes != 0 && args["index"] != 0 {
-            let value = json!({"index":args["index"],"payload":"x".repeat(self.payload_bytes)});
+            args["payload"] = Value::String("x".repeat(self.payload_bytes));
             return ToolResult::new(
-                value,
+                args,
                 vec![rsi_tools_protocol::ToolContent::Text {
                     text: "read".into(),
                 }],
@@ -2726,7 +2726,7 @@ async fn slow_first_read_bounds_started_and_unpublished_positions_at_each_cap() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn byte_pressure_pauses_admission_and_recovers_the_retained_result_in_order() {
-    // B fits the four-MiB publication queue. C only fits in its pinned tool owner.
+    // Together B and C fill the publication window behind A.
     run_skewed_reads(5, 2, 2 * 1024 * 1024 + 256, 3).await;
 }
 

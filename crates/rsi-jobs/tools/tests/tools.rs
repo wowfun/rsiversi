@@ -311,7 +311,7 @@ impl Fixture {
         name: &str,
         arguments: Value,
         with_scope: bool,
-    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
+    ) -> rsi_tools_protocol::Result<Arc<rsi_tools_protocol::ToolResult>> {
         self.prepare(name, arguments)?
             .start(ToolStart {
                 cancellation: CancellationToken::new(),

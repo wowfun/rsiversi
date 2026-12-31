@@ -181,7 +181,7 @@ pub(super) async fn capture(store: &SqliteStore, root: &Path) {
             turn_id: turn.clone(),
             effect_id: tool,
             identity,
-            result,
+            result: result.into(),
             conclusion: None,
         },
         intent(&turn, &second),

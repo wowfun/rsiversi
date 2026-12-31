@@ -191,7 +191,7 @@ impl Fixture {
     pub(super) async fn call(
         &self,
         arguments: Value,
-    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
+    ) -> rsi_tools_protocol::Result<Arc<rsi_tools_protocol::ToolResult>> {
         self.call_with_mode(arguments, SandboxMode::DangerFullAccess)
             .await
     }
@@ -200,7 +200,7 @@ impl Fixture {
         &self,
         arguments: Value,
         mode: SandboxMode,
-    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
+    ) -> rsi_tools_protocol::Result<Arc<rsi_tools_protocol::ToolResult>> {
         self.call_with_extensions(
             arguments,
             mode,
@@ -216,7 +216,7 @@ impl Fixture {
         mode: SandboxMode,
         extensions: ToolExecutionExtensions,
         cancellation: CancellationToken,
-    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
+    ) -> rsi_tools_protocol::Result<Arc<rsi_tools_protocol::ToolResult>> {
         let number = NEXT_CALL.fetch_add(1, Ordering::AcqRel) + 1;
         self.tools
             .prepare(rsi_tools_protocol::ToolInvocation::new(

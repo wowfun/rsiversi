@@ -89,14 +89,14 @@ struct ProviderInner {
 struct RetainedEntry {
     // Withdrawal detaches pending slots until their bodies actually settle.
     catalog: Option<Arc<CancellationToken>>,
-    result: Option<Arc<RetainedToolResult>>,
+    result: RetainedToolResult,
     _admission: OwnedSemaphorePermit,
 }
 
 struct ActiveInvocation {
     provider: Arc<ProviderState>,
     identity: ToolResultIdentity,
-    result: Option<Arc<RetainedToolResult>>,
+    result: Option<RetainedToolResult>,
 }
 
 struct ActivePreparation<'a>(&'a ProviderState);
@@ -116,7 +116,7 @@ impl Drop for ActiveInvocation {
             && let Some(slot) = inner.retained.get_mut(&self.identity)
             && slot.catalog.is_some()
         {
-            slot.result = Some(result);
+            slot.result = result;
         } else {
             inner.retained.remove(&self.identity);
         }
@@ -188,7 +188,7 @@ impl Drop for Registry {
                 .is_some_and(|catalog| Arc::ptr_eq(catalog, &self.retirement))
             {
                 slot.catalog = None;
-                return slot.result.is_none();
+                return matches!(slot.result, RetainedToolResult::Pending);
             }
             true
         });
@@ -440,17 +440,11 @@ impl ToolRuntime for Registry {
 
     fn query(&self, identity: &ToolResultIdentity) -> Result<RetainedToolResult> {
         self.require_owned_identity(identity)?;
-        let retained = {
-            let inner = lock_provider(&self.provider);
-            let Some(slot) = inner.retained.get(identity) else {
-                return Ok(RetainedToolResult::Absent);
-            };
-            slot.result.clone()
-        };
-        Ok(match retained {
-            None => RetainedToolResult::Pending,
-            Some(result) => result.as_ref().clone(),
-        })
+        let inner = lock_provider(&self.provider);
+        Ok(inner
+            .retained
+            .get(identity)
+            .map_or(RetainedToolResult::Absent, |slot| slot.result.clone()))
     }
 
     async fn wait(
@@ -477,9 +471,9 @@ impl ToolRuntime for Registry {
         self.require_owned_identity(identity)?;
         let mut inner = lock_provider(&self.provider);
         match inner.retained.get(identity) {
-            Some(slot) if slot.result.is_none() => Err(ToolError::Execution(
-                "cannot retire a pending Tool invocation".into(),
-            )),
+            Some(slot) if matches!(slot.result, RetainedToolResult::Pending) => Err(
+                ToolError::Execution("cannot retire a pending Tool invocation".into()),
+            ),
             Some(_) => {
                 inner.retained.remove(identity);
                 Ok(())
@@ -582,7 +576,7 @@ impl PreparedToolCall for Prepared {
         Ok(review)
     }
 
-    async fn start(self: Box<Self>, start: ToolStart) -> Result<ToolResult> {
+    async fn start(self: Box<Self>, start: ToolStart) -> Result<Arc<ToolResult>> {
         let Prepared {
             middleware,
             preparation_admission,
@@ -618,7 +612,7 @@ impl PreparedToolCall for Prepared {
             };
             slot.insert(RetainedEntry {
                 catalog: Some(Arc::clone(&entry.retirement)),
-                result: None,
+                result: RetainedToolResult::Pending,
                 _admission: admission,
             });
         }
@@ -639,11 +633,12 @@ impl PreparedToolCall for Prepared {
                 preparation,
                 middleware,
             )
-            .await;
-            active.result = Some(Arc::new(match &result {
+            .await
+            .map(Arc::new);
+            active.result = Some(match &result {
                 Ok(result) => RetainedToolResult::Returned(result.clone()),
-                Err(error) => RetainedToolResult::Failed(retained_failure(error)),
-            }));
+                Err(error) => RetainedToolResult::Failed(Arc::new(retained_failure(error))),
+            });
             drop(active);
             let _ = sender.send(result);
         });
@@ -820,7 +815,9 @@ async fn shutdown(state: Arc<ProviderState>) -> std::result::Result<(), String> 
     {
         let mut inner = lock_provider(&state);
         inner.accepting = false;
-        inner.retained.retain(|_, slot| slot.result.is_none());
+        inner
+            .retained
+            .retain(|_, slot| matches!(slot.result, RetainedToolResult::Pending));
     }
     state.shutdown.cancel();
     state.settled.notify_waiters();

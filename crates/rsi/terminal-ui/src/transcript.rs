@@ -1694,7 +1694,7 @@ mod tests {
                         turn_id: TurnId::new("turn").unwrap(),
                         effect_id: EffectId::new("effect").unwrap(),
                         identity: identity.clone(),
-                        result: ToolResult::new(value, vec![], is_error).unwrap(),
+                        result: ToolResult::new(value, vec![], is_error).unwrap().into(),
                         conclusion: None,
                     },
                 )
@@ -2120,7 +2120,8 @@ mod tests {
                 }],
                 false,
             )
-            .unwrap(),
+            .unwrap()
+            .into(),
             conclusion: None,
         };
         let result = SessionFact::new(6, 1, result_body(identity)).unwrap();
@@ -2185,7 +2186,7 @@ mod tests {
                     "a".repeat(64),
                 )
                 .unwrap(),
-                result,
+                result: result.into(),
                 conclusion: None,
             },
         )

@@ -69,7 +69,7 @@ async fn call(
     root: &Path,
     id: &str,
     name: &str,
-) -> rsi_tools_protocol::ToolResult {
+) -> Arc<rsi_tools_protocol::ToolResult> {
     pin.tools()
         .prepare(
             rsi_tools_protocol::ToolInvocation::new(

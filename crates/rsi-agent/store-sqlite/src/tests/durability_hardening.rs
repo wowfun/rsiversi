@@ -88,7 +88,8 @@ fn large_tool_result_fact(seq: u64, turn_id: &TurnId, effect: &str, bytes: usize
                 concludes_turn: false,
                 enforcement: Vec::new(),
                 additional_contexts: Vec::new(),
-            },
+            }
+            .into(),
             conclusion: None,
         },
     )

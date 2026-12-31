@@ -109,7 +109,7 @@ async fn cold_application_recovery_uses_the_committed_result_and_never_reexecute
                         turn_id: turn.clone(),
                         effect_id: effect_id.clone(),
                         identity: identity.clone(),
-                        result,
+                        result: result.into(),
                         conclusion: None,
                     },
                 )

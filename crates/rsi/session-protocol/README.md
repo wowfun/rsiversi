@@ -97,8 +97,10 @@ Conversation entries and the last terminal Turn retain typed identifiers
 from the Session Facts. Their JSON forms are unchanged strings.
 
 Tool results take their name, intent sequence, Program origin and historical
-surface only from the matching Turn and effect in that Session. An intent
-without a result can span a page boundary. Its metadata expires at the
+surface only from the matching Turn and effect in that Session. Entries
+share the [completed result](../../rsi-tools/protocol/README.md) with their
+source Fact and serialize it by value. An intent without a result can span
+a page boundary. Its metadata expires at the
 terminal Fact for that Turn. The projection takes the declarative title
 and element list from the owned mount intent. The sandbox summary carries
 the trimmed title or the surface ID. Neither summary exposes executable

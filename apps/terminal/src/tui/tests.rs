@@ -448,7 +448,8 @@ async fn expanding_a_process_preserves_its_visible_row_even_when_content_overflo
                                     }],
                                     false,
                                 )
-                                .unwrap(),
+                                .unwrap()
+                                .into(),
                                 conclusion: None,
                             },
                         )
@@ -1176,7 +1177,7 @@ async fn output_menu_retains_typed_spills_without_duplicate_stream_actions() {
                     "a".repeat(64),
                 )
                 .unwrap(),
-                result,
+                result: result.into(),
                 conclusion: None,
             },
         )

@@ -1643,7 +1643,14 @@ impl Driver {
         }
         let intent = self.publish_first(claim, fold, markers).await?;
         let fact = self
-            .publish_tool_result_with_mode(claim, composition, fold, intent, result, false)
+            .publish_tool_result_with_mode(
+                claim,
+                composition,
+                fold,
+                intent,
+                Arc::new(result),
+                false,
+            )
             .await?;
         if let Some(sink) = cold_receipt {
             let (effect_id, _) = intent_key(fact.request().body());
@@ -1670,7 +1677,7 @@ impl Driver {
         composition: &AgentCompositionPin,
         fold: &mut ModelContextState,
         intent: Arc<SessionFact>,
-        result: ToolResult,
+        result: Arc<ToolResult>,
     ) -> impl Future<Output = std::result::Result<SettledToolCall, DriveFailure>> {
         self.publish_tool_result_with_mode(claim, composition, fold, intent, result, true)
     }
@@ -1682,7 +1689,7 @@ impl Driver {
         composition: &AgentCompositionPin,
         fold: &mut ModelContextState,
         intent: Arc<SessionFact>,
-        result: ToolResult,
+        result: Arc<ToolResult>,
         commit_runtime: bool,
     ) -> std::result::Result<SettledToolCall, DriveFailure> {
         let (effect_id, identity) = intent_key(intent.body());
@@ -1905,7 +1912,7 @@ impl Driver {
         cancellation: &CancellationToken,
         stop: &CancellationToken,
         program: Option<tokio::sync::mpsc::UnboundedSender<super::program::Request>>,
-    ) -> std::result::Result<ToolResult, DriveFailure> {
+    ) -> std::result::Result<Arc<ToolResult>, DriveFailure> {
         let execution_cancel = cancellation.child_token();
         let _cancel_on_drop = execution_cancel.clone().drop_guard();
         let cwd = std::path::PathBuf::from(claim.working_coordinates().path());

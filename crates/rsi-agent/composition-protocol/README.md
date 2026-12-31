@@ -604,8 +604,9 @@ with the exact ToolResult. Conclusions forbid further business Facts in that
 Turn; the Executor stops before any later unstarted Tool or model request.
 Claim-scoped `report_result` is an exclusive, retained pure Tool whose real input
 schema is the frozen initial output contract. Invalid values return an ordinary
-error ToolResult and consume the existing Turn budget. Retention belongs to the
-resident Turn and survives executor replacement; it is not a shared catalog edit.
+error ToolResult and consume the existing Turn budget. The prepared execution
+supplies cancellation. The resident Turn retains the [same completed value](../../rsi-tools/protocol/README.md)
+across executor replacement without changing the shared catalog.
 
 A claim pin exposes `output_contract()` only when its private reporting Tool was
 installed for that Turn. The Kernel selects this from the initial message binding;

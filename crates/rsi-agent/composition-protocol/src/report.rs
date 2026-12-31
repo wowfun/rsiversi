@@ -20,7 +20,7 @@ struct Report {
     owner: String,
     definition: ToolDefinition,
     contract: OutputContract,
-    retained: Mutex<BTreeMap<ToolResultIdentity, ToolResult>>,
+    retained: Mutex<BTreeMap<ToolResultIdentity, Arc<ToolResult>>>,
 }
 impl ReportTools {
     pub fn new(
@@ -86,15 +86,14 @@ impl PreparedToolCall for PreparedReport {
         Ok(review)
     }
     async fn start(
-        mut self: Box<Self>,
+        self: Box<Self>,
         start: ToolStart,
-    ) -> rsi_tools_protocol::Result<ToolResult> {
-        let (_execution, _) = self
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
+        let (execution, _) = self
             .execution
-            .take()
             .ok_or_else(|| ToolError::Execution("report execution was not prepared".into()))?
-            .start(self.identity.call_id().to_owned(), start.clone())?;
-        if start.cancellation.is_cancelled() {
+            .start(self.identity.call_id().to_owned(), start)?;
+        if execution.cancellation.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
         let mut retained = self
@@ -110,15 +109,15 @@ impl PreparedToolCall for PreparedReport {
         if rsi_counters::observe!(Budgets, retained.len() >= 8) {
             return Err(ToolError::Capacity);
         }
-        let result = match self.report.contract.validate_value(&self.arguments) {
+        let result = Arc::new(match self.report.contract.validate_value(&self.arguments) {
             Ok(()) => ToolResult::new(self.arguments, vec![], false)?,
             Err(error) => ToolResult::new(
                 serde_json::json!({"error": error.to_string()}),
                 vec![],
                 true,
             )?,
-        };
-        retained.insert(self.identity.clone(), result.clone());
+        });
+        retained.insert(self.identity, result.clone());
         Ok(result)
     }
 }
@@ -271,7 +270,17 @@ mod tests {
         assert!(report.retained.lock().unwrap().is_empty());
         let mut ready = prepared();
         ready.prepare_execution(start.clone()).await.unwrap();
-        ready.start(start).await.unwrap();
-        assert!(report.retained.lock().unwrap().contains_key(&identity));
+        let result = ready.start(start.clone()).await.unwrap();
+        assert!(Arc::ptr_eq(
+            &result,
+            &report.retained.lock().unwrap()[&identity]
+        ));
+        let mut cancelled = prepared();
+        cancelled.prepare_execution(start.clone()).await.unwrap();
+        start.cancellation.cancel();
+        assert!(matches!(
+            cancelled.start(start).await,
+            Err(ToolError::Cancelled)
+        ));
     }
 }

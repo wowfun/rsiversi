@@ -141,7 +141,8 @@ async fn tool_result_and_domain_settle_together_across_faults_and_cancellation()
                 vec![],
                 false,
             )
-            .unwrap(),
+            .unwrap()
+            .into(),
             conclusion: None,
         };
         if mode == "cancelled" {
@@ -2103,7 +2104,9 @@ async fn ending_waits_for_the_admitted_structured_conclusion() {
         turn_id: claim.turn_id().clone(),
         effect_id: effect,
         identity,
-        result: rsi_tools_protocol::ToolResult::new(serde_json::json!({}), vec![], false).unwrap(),
+        result: rsi_tools_protocol::ToolResult::new(serde_json::json!({}), vec![], false)
+            .unwrap()
+            .into(),
         conclusion: Some(ToolConclusion {
             structured: Some(contract.summarize(&serde_json::json!({})).unwrap()),
         }),
@@ -2188,7 +2191,8 @@ async fn started_tool_domain_mutations_reconcile_receipts_and_reject_retired_aut
                             vec![],
                             false,
                         )
-                        .unwrap(),
+                        .unwrap()
+                        .into(),
                         conclusion: None,
                     }],
                 )

@@ -314,7 +314,7 @@ printf '%s\n' '{"status":"applied","delta_exact":true,"effects":[{"operation":0,
     async fn call(
         &self,
         patch: &str,
-    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
+    ) -> rsi_tools_protocol::Result<Arc<rsi_tools_protocol::ToolResult>> {
         let (prepared, _) = self.prepare_call(patch);
         prepared
             .start(self.tool_start(CancellationToken::new()))
@@ -401,11 +401,13 @@ fn linked(name: &str, factory: Arc<dyn PluginFactory>) -> ResolvedFactory {
 }
 
 async fn settle_blocked_call(
-    mut call: tokio::task::JoinHandle<rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult>>,
+    mut call: tokio::task::JoinHandle<
+        rsi_tools_protocol::Result<Arc<rsi_tools_protocol::ToolResult>>,
+    >,
     control: &BlockingProcessControl,
 ) -> (
     bool,
-    rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult>,
+    rsi_tools_protocol::Result<Arc<rsi_tools_protocol::ToolResult>>,
 ) {
     if let Ok(result) = tokio::time::timeout(Duration::from_millis(100), &mut call).await {
         (true, result.expect("Tool settlement task does not panic"))

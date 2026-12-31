@@ -135,7 +135,8 @@ pub(crate) fn result(turn_id: &TurnId, id: &str, text: &str) -> SessionFactBody 
             vec![rsi_tools_protocol::ToolContent::Text { text: text.into() }],
             false,
         )
-        .unwrap(),
+        .unwrap()
+        .into(),
         conclusion: None,
     }
 }

@@ -809,7 +809,7 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
                 identity: id,
                 result,
                 ..
-            } if *effect_id == tool_effect_id && *id == identity && *result == expected_result
+            } if *effect_id == tool_effect_id && *id == identity && result.as_ref() == &expected_result
         )),
         "cold receipt must be recovered into durable ToolResult even with plugins disabled: {recovered_facts:#?}"
     );

@@ -63,7 +63,8 @@ fn call(name: &str, arguments: Value, outcome: Outcome) -> SettledToolCall {
                 effect_id,
                 identity,
                 result: ToolResult::new(json!({}), vec![], matches!(outcome, Outcome::Error))
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 conclusion: None,
             },
         ),

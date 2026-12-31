@@ -75,7 +75,7 @@ pub(super) async fn repair_unfinished_session(
                             turn_id: turn_id.clone(),
                             effect_id: effect_id.clone(),
                             identity: identity.clone(),
-                            result,
+                            result: result.into(),
                             conclusion: None,
                         },
                     )?);

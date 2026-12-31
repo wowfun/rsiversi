@@ -9,6 +9,7 @@ use rsi_ai_protocol::TokenUsage;
 use rsi_media_protocol::FileRef;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 /// Visible transcript entry role.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -222,7 +223,7 @@ pub struct ConversationEntryView {
     pub subcall: Option<ConversationSubcall>,
     /// Original bounded tool outcome for tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_result: Option<rsi_tools_protocol::ToolResult>,
+    pub tool_result: Option<Arc<rsi_tools_protocol::ToolResult>>,
     /// Read-only historical `ui_mount` surface summary when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub historical_surface: Option<serde_json::Value>,
@@ -984,7 +985,7 @@ impl ToolIntent {
         seq: u64,
         ms: u64,
         effect: EffectId,
-        result: rsi_tools_protocol::ToolResult,
+        result: Arc<rsi_tools_protocol::ToolResult>,
     ) -> ConversationEntryView {
         let (intent_seq, name, tool_meta, historical_surface, subcall, review) = match intent {
             Some(intent) => (
@@ -2078,7 +2079,7 @@ mod tests {
         )
         .unwrap();
         let wire = serde_json::to_value(&result).unwrap();
-        let buffer = result.value.as_str().unwrap().as_ptr();
+        let result = Arc::new(result);
         let settled = SessionFact::new(
             3,
             3,
@@ -2086,7 +2087,7 @@ mod tests {
                 turn_id: turn,
                 effect_id: EffectId::new("a").unwrap(),
                 identity: identity("a"),
-                result,
+                result: result.clone(),
                 conclusion: None,
             },
         )
@@ -2108,7 +2109,7 @@ mod tests {
         assert!(entry.is_error);
         assert_eq!(entry.tool_name.as_deref(), Some("read_file"));
         let outcome = entry.tool_result.as_ref().unwrap();
-        assert_eq!(outcome.value.as_str().unwrap().as_ptr(), buffer);
+        assert!(Arc::ptr_eq(outcome, &result));
         assert_eq!(serde_json::to_value(outcome).unwrap(), wire);
         let [pending] = page.unmatched_tool_intents.as_slice() else {
             panic!("expected one intent")

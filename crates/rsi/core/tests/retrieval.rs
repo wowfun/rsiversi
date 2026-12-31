@@ -10,7 +10,7 @@ use rsi_retrieval::{RetrievalContract, RetrievalError};
 use rsi_settings_protocol::SettingsContract;
 use rsi_tools_protocol::{ToolCall, ToolExecutionPolicy, ToolStart};
 use serde_json::json;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
 fn composition(root: &Path) -> StandardComposition {
     StandardComposition::new(
@@ -34,7 +34,7 @@ async fn call(
     id: &str,
     name: &str,
     arguments: serde_json::Value,
-) -> rsi_tools_protocol::ToolResult {
+) -> Arc<rsi_tools_protocol::ToolResult> {
     pin.tools()
         .prepare(
             rsi_tools_protocol::ToolInvocation::new(
@@ -362,6 +362,7 @@ async fn live_public_retrieval_uses_actual_checked_dns_pinning_and_html_extracti
 async fn live_deepseek_retrieval() {
     use rsi_credentials_protocol::{CredentialsAdminContract, SecretValue};
     use rsi_retrieval::{RetrievalCredential, RetrievalResult};
+    use serde::Deserialize;
     assert_eq!(
         std::env::var("RSI_LIVE_RETRIEVAL_DEEPSEEK").as_deref(),
         Ok("1")
@@ -411,11 +412,10 @@ async fn live_deepseek_retrieval() {
     ] {
         let result = call(&pin, &host, &root, tool, tool, args).await;
         let outcome = if result.is_error {
-            let error: RetrievalError =
-                serde_json::from_value(result.value["error"].clone()).unwrap();
+            let error = RetrievalError::deserialize(&result.value["error"]).unwrap();
             json!({"ok":false,"error":error})
         } else {
-            let result: RetrievalResult = serde_json::from_value(result.value).unwrap();
+            let result = RetrievalResult::deserialize(&result.value).unwrap();
             result.validate().unwrap();
             let count = result.sources.len();
             let useful = result

@@ -1421,11 +1421,21 @@ async fn canonical_identity_duplicate_start_and_retained_outcome_are_exact() {
         duplicate.start(tool_start(CancellationToken::new())).await,
         Err(ToolError::Execution(message)) if message.contains("already started")
     ));
-    assert_eq!(
-        tools.query(&identity).unwrap(),
-        RetainedToolResult::Returned(result)
-    );
+    let RetainedToolResult::Returned(queried) = tools.query(&identity).unwrap() else {
+        panic!("the completed invocation must remain available");
+    };
+    let RetainedToolResult::Returned(waited) = tools
+        .wait(&identity, CancellationToken::new())
+        .await
+        .unwrap()
+    else {
+        panic!("waiting must return the same outcome");
+    };
+    assert!(Arc::ptr_eq(&result, &queried));
+    assert!(Arc::ptr_eq(&result, &waited));
     tools.commit(&identity).unwrap();
+    assert_eq!(tools.query(&identity).unwrap(), RetainedToolResult::Absent);
+    assert_eq!(result.value["a"], 1);
 
     drop(tools);
     drop(provider);

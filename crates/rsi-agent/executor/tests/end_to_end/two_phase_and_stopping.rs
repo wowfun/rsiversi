@@ -1052,7 +1052,7 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
         identity: ToolResultIdentity,
         arguments: Value,
         calls: Arc<AtomicUsize>,
-        retained: Arc<Mutex<std::collections::BTreeMap<ToolResultIdentity, ToolResult>>>,
+        retained: Arc<Mutex<std::collections::BTreeMap<ToolResultIdentity, Arc<ToolResult>>>>,
     }
 
     #[async_trait]
@@ -1072,15 +1072,15 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
         async fn start(
             mut self: Box<Self>,
             _start: rsi_tools_protocol::ToolStart,
-        ) -> rsi_tools_protocol::Result<ToolResult> {
+        ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            let res = ToolResult::new(
+            let res = Arc::new(ToolResult::new(
                 self.arguments.clone(),
                 vec![ToolContent::Text {
                     text: format!("app_ran:{}", self.arguments),
                 }],
                 false,
-            )?;
+            )?);
             self.retained
                 .lock()
                 .unwrap()
@@ -1093,7 +1093,7 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
     struct NonNativeAppRuntime {
         definition: ToolDefinition,
         calls: Arc<AtomicUsize>,
-        retained: Arc<Mutex<std::collections::BTreeMap<ToolResultIdentity, ToolResult>>>,
+        retained: Arc<Mutex<std::collections::BTreeMap<ToolResultIdentity, Arc<ToolResult>>>>,
     }
 
     #[async_trait]

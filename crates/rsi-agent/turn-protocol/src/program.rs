@@ -15,7 +15,7 @@ pub trait ProgramToolDispatcher: fmt::Debug + Send + Sync + 'static {
         name: String,
         arguments: serde_json::Value,
         cancellation: CancellationToken,
-    ) -> rsi_tools_protocol::Result<ToolResult>;
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>>;
 }
 /// Typed Local extension injected by the executor, never from model arguments.
 #[derive(Clone, Debug)]

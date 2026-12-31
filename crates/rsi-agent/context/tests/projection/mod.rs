@@ -689,7 +689,7 @@ fn tool_result_facts(result: ToolResult) -> Vec<SessionFact> {
             turn_id: turn,
             effect_id: EffectId::new("tool-1").unwrap(),
             identity: tool_identity,
-            result,
+            result: result.into(),
             conclusion: None,
         },
     ])

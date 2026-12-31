@@ -77,34 +77,13 @@ impl Pending {
         inherited: bool,
         budget: &ContextBudget,
     ) -> Result<()> {
-        match fact.body() {
-            SessionFactBody::ToolResult {
-                effect_id,
-                result: rsi_tools_protocol::ToolResult {
-                    additional_contexts, ..
-                },
-                ..
-            }
-            | SessionFactBody::ToolRejected {
-                effect_id,
-                additional_contexts,
-                ..
-            } => {
-                for (index, message) in additional_contexts.iter().enumerate() {
-                    let credit = self.reserve(source, effect_id, message, budget)?;
-                    let input = SettledToolContext {
-                        session: source.clone(),
-                        effect: effect_id.clone(),
-                        ordinal: u16::try_from(index).map_err(|_| ContextError::Capacity)?,
-                        message: message.clone(),
-                    };
-                    self.push(input, credit);
-                }
-            }
+        let (effect_id, additional_contexts) = match fact.body() {
+            SessionFactBody::ToolResult { effect_id, result, .. } => (effect_id, &result.additional_contexts),
+            SessionFactBody::ToolRejected { effect_id, additional_contexts, .. } => (effect_id, additional_contexts),
             SessionFactBody::InputMessageClaimed {
                 source: InputMessageSource::PluginContext { tool: Some(origin), .. },
                 content, ..
-            } => self.consume(
+            } => return self.consume(
                 &origin.session,
                 &origin.effect,
                 origin.ordinal,
@@ -116,14 +95,25 @@ impl Pending {
                             matches!(part, AgentMessageContent::Text {text: actual} if actual == text)
                         })
                 },
-            )?,
+            ),
             SessionFactBody::ToolContextsClaimed { messages, .. } => {
                 for item in messages {
                     self.consume(&item.session, &item.effect, item.ordinal, inherited,
                         |message| message == &item.message)?;
                 }
+                return Ok(());
             }
-            _ => {}
+            _ => return Ok(()),
+        };
+        for (index, message) in additional_contexts.iter().enumerate() {
+            let credit = self.reserve(source, effect_id, message, budget)?;
+            let input = SettledToolContext {
+                session: source.clone(),
+                effect: effect_id.clone(),
+                ordinal: u16::try_from(index).map_err(|_| ContextError::Capacity)?,
+                message: message.clone(),
+            };
+            self.push(input, credit);
         }
         Ok(())
     }
@@ -266,7 +256,7 @@ mod tests {
                         "a".repeat(64),
                     )
                     .unwrap(),
-                    result,
+                    result: result.into(),
                     conclusion: None,
                 },
             )

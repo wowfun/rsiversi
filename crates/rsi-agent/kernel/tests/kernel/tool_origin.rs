@@ -259,7 +259,8 @@ pub(super) async fn finish_control_tool(kernel: &AgentKernel, claim: &TurnClaim)
             )
             .unwrap(),
             result: rsi_tools_protocol::ToolResult::new(serde_json::json!({}), vec![], false)
-                .unwrap(),
+                .unwrap()
+                .into(),
             conclusion: None,
         }],
     )

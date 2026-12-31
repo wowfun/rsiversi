@@ -635,10 +635,11 @@ Tool. Its catalog contains only Callable definitions from that claim's pin.
 `ToolStartAuthorities` also supplies the resident Session's transient `ProgramScope`
 to the started coordinator. The scope carries JSON bindings across successful
 calls under the same confinement and workspace. It cannot authorize work.
-The
-executor assigns call ordinals and identities, bounds outstanding requests to 10,
-and owns settlement even if a request waiter disappears. It grants neither Agent
-control nor detached authority, and it is never encoded in portable Tool input.
+The executor assigns call ordinals and identities, bounds outstanding
+requests to 10 and owns settlement even if a request waiter disappears.
+The coordinator receives the same shared result as the accepted nested
+Tool Fact. A refused request gets a local error reply. The scope grants
+neither Agent control nor detached authority and never enters portable Tool input.
 
 Tool policy reads the open Step at a fresh durable horizon for each call. A
 model-origin call names its completed model request and may observe parallel-safe

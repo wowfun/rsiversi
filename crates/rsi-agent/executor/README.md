@@ -367,7 +367,10 @@ belongs to the active executor registration.
 A lone call uses direct execution with its declared scheduling authority,
 including a parallel-safe call at the end of a response. A parallel run pulls
 consecutive ready preparations up to the available slots while results awaiting
-ordered publication fit the batch's count and byte budgets. If preparation
+ordered publication fit the batch's count and byte budgets. Out-of-order
+calls retain only the [shared result](../../rsi-tools/protocol/README.md).
+The executor pauses further starts when the queued encoded results fill
+4 MiB and resumes after earlier publications release that pressure. If preparation
 waits for a policy or human decision, preceding ready calls form their own
 durable wave. Publication and the one in-flight preparation share a task
 and both keep making progress while either

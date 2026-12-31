@@ -4,7 +4,7 @@ use futures_util::stream::{self, FuturesUnordered, Stream};
 use std::pin::{Pin, pin};
 
 type DriveResult<T> = std::result::Result<T, DriveFailure>;
-type Completion = (usize, Arc<SessionFact>, DriveResult<ToolResult>);
+type Completion = (usize, Arc<SessionFact>, DriveResult<Arc<ToolResult>>);
 const RESULT_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 
 impl ResponseCalls<'_> {
@@ -33,8 +33,7 @@ impl ResponseCalls<'_> {
 enum Outcome {
     Rejected(Box<SessionFactBody>),
     ShortCircuit(Box<ShortCircuitToolEffect>),
-    Returned(Arc<SessionFact>, ToolResult),
-    Retained(Arc<SessionFact>),
+    Returned(Arc<SessionFact>, Arc<ToolResult>),
     Failed,
 }
 
@@ -43,11 +42,37 @@ struct OrderedResults {
     ready: BTreeMap<usize, (Outcome, usize)>,
     next: usize,
     bytes: usize,
-    retained: usize,
     failure: Option<DriveFailure>,
 }
 
 impl OrderedResults {
+    fn enqueue(&mut self, index: usize, outcome: Outcome) {
+        use rsi_agent_session_protocol::bounded_compact_json_len;
+
+        let bytes = if index == self.next {
+            0
+        } else {
+            match &outcome {
+                Outcome::Returned(_, result) => {
+                    // A completion beyond the remaining space blocks admission
+                    // until its own publication, even as earlier slots drain.
+                    let remaining = RESULT_QUEUE_BYTES.saturating_sub(self.bytes);
+                    bounded_compact_json_len(result.as_ref(), remaining)
+                }
+                Outcome::ShortCircuit(short) => {
+                    bounded_compact_json_len(&short.result, RESULT_QUEUE_BYTES)
+                }
+                Outcome::Rejected(body) => {
+                    bounded_compact_json_len(body.as_ref(), RESULT_QUEUE_BYTES)
+                }
+                Outcome::Failed => Ok(0),
+            }
+            .unwrap_or(RESULT_QUEUE_BYTES)
+        };
+        self.bytes += bytes;
+        self.ready.insert(index, (outcome, bytes));
+    }
+
     fn stage(
         &mut self,
         wave: &mut Vec<(usize, DriveResult<ToolPreparation>)>,
@@ -57,28 +82,9 @@ impl OrderedResults {
             match outcome {
                 Ok(ToolPreparation::Ready(effect)) => pending.push((index, effect)),
                 Ok(ToolPreparation::ShortCircuit(short)) => {
-                    let bytes = if index == self.next {
-                        0
-                    } else {
-                        short
-                            .result
-                            .encoded_bytes_within(usize::MAX)
-                            .unwrap_or(RESULT_QUEUE_BYTES)
-                    };
-                    self.bytes = self.bytes.saturating_add(bytes);
-                    self.ready
-                        .insert(index, (Outcome::ShortCircuit(Box::new(short)), bytes));
+                    self.enqueue(index, Outcome::ShortCircuit(Box::new(short)))
                 }
-                Ok(ToolPreparation::Rejected(body)) => {
-                    let bytes = if index == self.next {
-                        0
-                    } else {
-                        rsi_agent_session_protocol::compact_json_len(&*body)
-                            .unwrap_or(RESULT_QUEUE_BYTES)
-                    };
-                    self.bytes = self.bytes.saturating_add(bytes);
-                    self.ready.insert(index, (Outcome::Rejected(body), bytes));
-                }
+                Ok(ToolPreparation::Rejected(body)) => self.enqueue(index, Outcome::Rejected(body)),
                 Err(error) => {
                     self.failure = Some(error);
                 }
@@ -89,18 +95,8 @@ impl OrderedResults {
     }
 
     fn receive(&mut self, batch: &ToolBatch<'_>, (index, intent, result): Completion) {
-        let (outcome, bytes) = match result {
-            Ok(result) if index == self.next => (Outcome::Returned(intent, result), 0),
-            Ok(result) => {
-                if let Some(bytes) =
-                    result.encoded_bytes_within(RESULT_QUEUE_BYTES.saturating_sub(self.bytes))
-                {
-                    (Outcome::Returned(intent, result), bytes)
-                } else {
-                    self.retained += 1;
-                    (Outcome::Retained(intent), 0)
-                }
-            }
+        let outcome = match result {
+            Ok(result) => Outcome::Returned(intent, result),
             Err(error) => {
                 let (_, identity) = intent_key(intent.body());
                 if matches!(
@@ -110,11 +106,10 @@ impl OrderedResults {
                     batch.driver.clear_tracked_tool(batch.claim, identity);
                 }
                 self.failure.get_or_insert(error);
-                (Outcome::Failed, 0)
+                Outcome::Failed
             }
         };
-        self.bytes += bytes;
-        self.ready.insert(index, (outcome, bytes));
+        self.enqueue(index, outcome);
     }
 
     async fn publish(
@@ -144,31 +139,6 @@ impl OrderedResults {
                         .driver
                         .publish_tool_result(batch.claim, batch.composition, fold, intent, result)
                         .await
-                }
-                Outcome::Retained(intent) => {
-                    self.retained -= 1;
-                    let (_, identity) = intent_key(intent.body());
-                    match batch.composition.tools().query(identity) {
-                        Ok(RetainedToolResult::Returned(result)) => {
-                            batch
-                                .driver
-                                .publish_tool_result(
-                                    batch.claim,
-                                    batch.composition,
-                                    fold,
-                                    intent,
-                                    result,
-                                )
-                                .await
-                        }
-                        Ok(_) => Err(DriveFailure::Turn(TurnOutcome::Interrupted {
-                            effect: Some(EffectKind::Tool),
-                            reason:
-                                "completed parallel Tool result unavailable from its pinned owner"
-                                    .into(),
-                        })),
-                        Err(error) => Err(tool_failure(&error)),
-                    }
                 }
                 Outcome::Failed => continue,
             };
@@ -407,7 +377,7 @@ impl ToolBatch<'_> {
                 if results.failure.is_some() || (wave.closed && wave.ready.is_empty()) {
                     break;
                 }
-                let free = if results.retained == 0 && results.bytes < RESULT_QUEUE_BYTES {
+                let free = if results.bytes < RESULT_QUEUE_BYTES {
                     (limit - running.len()).min(2 * limit - running.len() - results.ready.len())
                 } else {
                     0

@@ -852,12 +852,6 @@ impl<'de> Deserialize<'de> for ToolResult {
 }
 
 impl ToolResult {
-    /// Encoded size for temporary result buffering. A result larger than the
-    /// available budget remains valid and can stay with its execution owner.
-    pub fn encoded_bytes_within(&self, maximum: usize) -> Option<usize> {
-        output::bounded_json_len(self, maximum, "buffered Tool result").ok()
-    }
-
     /// Creates and validates a complete Tool result.
     pub fn new(value: Value, content: Vec<ToolContent>, is_error: bool) -> Result<Self> {
         validate_json("tool canonical result", &value)?;
@@ -1492,10 +1486,10 @@ pub enum RetainedToolResult {
     Absent,
     /// Invocation started but has not settled.
     Pending,
-    /// Invocation produced a complete bounded result.
-    Returned(ToolResult),
+    /// The same completed value returned by the started call.
+    Returned(Arc<ToolResult>),
     /// Invocation settled without a Tool result.
-    Failed(RetainedToolFailure),
+    Failed(Arc<RetainedToolFailure>),
 }
 
 /// One Tool call pinned to the registration generation resolved at prepare.
@@ -1520,7 +1514,7 @@ pub trait PreparedToolCall: fmt::Debug + Send + 'static {
         start: ToolStart,
     ) -> Result<Option<rsi_execution::ExecutionReview>>;
     /// Starts the Tool at most once and retains its eventual result.
-    async fn start(self: Box<Self>, start: ToolStart) -> Result<ToolResult>;
+    async fn start(self: Box<Self>, start: ToolStart) -> Result<Arc<ToolResult>>;
 }
 
 /// Closed tool failure taxonomy.

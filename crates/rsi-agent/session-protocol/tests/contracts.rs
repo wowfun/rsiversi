@@ -1405,7 +1405,7 @@ fn tool_result_fact_persists_media_reference_without_media_bytes() {
             turn_id: TurnId::new("turn-1").unwrap(),
             effect_id: EffectId::new("effect-1").unwrap(),
             identity,
-            result,
+            result: result.into(),
             conclusion: None,
         },
     )

@@ -298,7 +298,9 @@ inspection representation and may reference an earlier identical section.
 unavailable, schema inspection is unavailable. The captured identities bind registration
 routing. An unavailable selected source records its diagnostic. Absence denotes no
 selected application. The captured owner binds the application call to its Tool intent.
-The committed Tool result supplies its outcome on restart.
+A result Fact shares the [completed Tool value](../../rsi-tools/protocol/README.md)
+with the live execution owner until commit. Serialization always writes the
+complete result into the Fact. Restart needs only that committed value.
 
 Tool context messages originate in a ToolResult or in the ToolRejected Fact
 of a model call whose policy returned deferred messages. A refusal with no

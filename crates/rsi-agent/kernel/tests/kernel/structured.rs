@@ -207,7 +207,9 @@ async fn structured_result(tool_name: &str) {
         turn_id: claim.turn_id().clone(),
         effect_id: effect.clone(),
         identity,
-        result: rsi_tools_protocol::ToolResult::new(serde_json::json!({}), vec![], false).unwrap(),
+        result: rsi_tools_protocol::ToolResult::new(serde_json::json!({}), vec![], false)
+            .unwrap()
+            .into(),
         conclusion: Some(ToolConclusion {
             structured: Some(summary.clone()),
         }),

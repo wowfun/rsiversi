@@ -308,7 +308,7 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
         turn_id: turn.clone(),
         effect_id: effect,
         identity,
-        result,
+        result: result.into(),
         conclusion: None,
     });
     history.push(SessionFactBody::TurnTerminal {

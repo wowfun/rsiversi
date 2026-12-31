@@ -140,6 +140,12 @@ guess session or turn structure from a model-produced call ID. Copies of a
 Facts. Adding a `short_circuit_contribution` creates a distinct identity when a
 pre-intent policy hook short-circuits native execution, binding `ToolIntent`,
 `ToolStarted`, `ToolResult`, and cold-recovery receipts to that deciding hook.
+Once a Tool body and its middleware settle, `PreparedToolCall::start`,
+`ToolRuntime::query` and `ToolRuntime::wait` share the same immutable
+`Arc<ToolResult>`. A retained failure likewise owns one shared diagnostic.
+The execution owner can retire its handle after commit. Portable consumers
+still receive a bounded Tool result by value.
+
 Every definition also carries process-local scheduling metadata. `exclusive`
 is the default; only a Tool whose owner explicitly marks `parallel_safe` may
 overlap adjacent calls from one model response. This metadata is not serialized

@@ -75,7 +75,7 @@ async fn invoke(
     name: &str,
     arguments: Value,
     start: ToolStart,
-) -> rsi_tools_protocol::ToolResult {
+) -> Arc<rsi_tools_protocol::ToolResult> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = format!("call-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     tools

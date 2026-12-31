@@ -349,7 +349,7 @@ mod tests {
                     effect_id: EffectId::new(effect).unwrap(),
                     identity: ToolResultIdentity::new(owner, "invoke", "call", "a".repeat(64))
                         .unwrap(),
-                    result: ToolResult::new(json!({}), vec![], false).unwrap(),
+                    result: ToolResult::new(json!({}), vec![], false).unwrap().into(),
                     conclusion: None,
                 },
             )

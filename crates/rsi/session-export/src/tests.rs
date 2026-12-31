@@ -1037,7 +1037,9 @@ async fn tools_media_usage_and_provider_private_replay_are_projected_without_pay
                 turn_id: turn(),
                 effect_id: EffectId::new("tool-effect").unwrap(),
                 identity,
-                result: ToolResult::new(json!({"evidence":"saved result"}), vec![], false).unwrap(),
+                result: ToolResult::new(json!({"evidence":"saved result"}), vec![], false)
+                    .unwrap()
+                    .into(),
                 conclusion: None,
             },
             SessionFactBody::ImageOutput {

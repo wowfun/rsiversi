@@ -23,7 +23,7 @@ fn facts() -> (Entry, SessionFact, SessionFact) {
         },
     )
     .unwrap();
-    let result=SessionFact::new(5,1,SessionFactBody::ToolResult{turn_id:TurnId::new("turn").unwrap(),effect_id:EffectId::new("effect").unwrap(),identity,result:ToolResult::new(json!({"version":1,"operation":"search","request":"a question","sources":[{"url":"https://example.com","title":"<script>literal title</script>","text":"external <b>data</b>","published_at":null,"truncated":false}],"omitted":0,"truncated":false}),vec![],false).unwrap() ,
+    let result=SessionFact::new(5,1,SessionFactBody::ToolResult{turn_id:TurnId::new("turn").unwrap(),effect_id:EffectId::new("effect").unwrap(),identity,result:ToolResult::new(json!({"version":1,"operation":"search","request":"a question","sources":[{"url":"https://example.com","title":"<script>literal title</script>","text":"external <b>data</b>","published_at":null,"truncated":false}],"omitted":0,"truncated":false}),vec![],false).unwrap().into(),
  conclusion: None,
 }).unwrap();
     (
@@ -88,6 +88,7 @@ fn source_projection_requires_exact_intent_request_operation_and_full_result_ide
             ..
         } = &mut body
         {
+            let result = std::sync::Arc::make_mut(result);
             match mode {
                 0 => *turn_id = TurnId::new("other").unwrap(),
                 1 => *effect_id = EffectId::new("other").unwrap(),

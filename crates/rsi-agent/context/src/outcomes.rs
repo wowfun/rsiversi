@@ -786,7 +786,8 @@ mod tests {
                 effect_id: effect.clone(),
                 identity,
                 result: rsi_tools_protocol::ToolResult::new(serde_json::json!({}), vec![], false)
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 conclusion: None,
             };
             assert!(restored.apply_tool_outcome(&result(forged)).is_err());
@@ -834,7 +835,8 @@ mod tests {
                         vec![],
                         false,
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                     conclusion: None,
                 },
             ];

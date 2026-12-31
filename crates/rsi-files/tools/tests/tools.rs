@@ -81,7 +81,7 @@ async fn call(
     name: &str,
     arguments: Value,
     start: ToolStart,
-) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
+) -> rsi_tools_protocol::Result<Arc<rsi_tools_protocol::ToolResult>> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
     tools
