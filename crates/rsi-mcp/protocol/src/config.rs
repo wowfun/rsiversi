@@ -298,22 +298,16 @@ impl SshStdio {
         .validate_path(cwd)
         .map_err(|_| "Invalid MCP target working directory")?;
         validate_process_inputs(arguments, environment)?;
-        rsi_execution::TargetProgram {
-            command: command.clone(),
-            environment: environment
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        match value {
-                            EnvironmentValue::Literal { value } => value.clone(),
-                            EnvironmentValue::Credential { .. } => String::new(),
-                        },
-                    )
-                })
-                .collect(),
-        }
-        .validate()
+        rsi_execution::TargetProgram::validate_parts(
+            command,
+            environment.iter().map(|(key, value)| {
+                let literal = match value {
+                    EnvironmentValue::Literal { value } => value.as_str(),
+                    EnvironmentValue::Credential { .. } => "",
+                };
+                (key.as_str(), literal)
+            }),
+        )
         .map_err(|_| "Invalid MCP target program policy")?;
         Ok(())
     }
@@ -355,12 +349,16 @@ fn validate_process_inputs(
     arguments: &[String],
     environment: &BTreeMap<String, EnvironmentValue>,
 ) -> Result<()> {
-    if arguments.len() > 256
-        || arguments.iter().any(|value| value.contains('\0'))
-        || arguments.iter().map(String::len).sum::<usize>() > 65536
-        || environment.len() > 64
-    {
-        return Err("MCP stdio arguments or environment exceed limits".into());
+    const TOO_LARGE: &str = "MCP stdio arguments or environment exceed limits";
+    if arguments.len() > 256 || environment.len() > 64 {
+        return Err(TOO_LARGE.into());
+    }
+    let mut argument_bytes = 0;
+    for value in arguments {
+        argument_bytes += value.len();
+        if argument_bytes > 65536 || value.contains('\0') {
+            return Err(TOO_LARGE.into());
+        }
     }
     let mut bytes = 0;
     for (key, value) in environment {

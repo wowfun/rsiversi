@@ -41,6 +41,8 @@ complete SSH environments exclude loader, notification, watchdog, DBus and
 SSH-agent controls. Program overrides also exclude the target account's HOME,
 PATH, USER and LOGNAME. The program selection counts the command and the
 environment together against the [Process limit](../../rsi-process/core/README.md).
+Configuration owners can pass borrowed text pairs to `TargetProgram::validate_parts`.
+Resolved selections use the same policy on the exact values before launch.
 Native launches expose
 it by reference, while a remote plan identifies the prepared target handle.
 Spawn accepts only that plan and the I/O

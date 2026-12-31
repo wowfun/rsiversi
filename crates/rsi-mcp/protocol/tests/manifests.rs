@@ -27,6 +27,42 @@ fn compact_configuration_limit_includes_arguments_and_escaping() {
     assert!(config.validate().is_err());
 }
 
+#[test]
+fn ssh_configuration_checks_literal_and_unresolved_overrides_before_connection() {
+    let mut server: SshServer = serde_json::from_value(json!({
+        "id": "fixture",
+        "transport": {
+            "target": "a".repeat(32), "command": "mcp", "cwd": "/work",
+            "environment": {
+                "API_TOKEN": {"kind": "credential", "reference": {"owner": "rsi.mcp", "slot": "test"}},
+                "LANG": {"kind": "literal", "value": "zh_CN.UTF-8"}
+            }
+        }
+    })).unwrap();
+    server.transport.arguments = vec!["a".repeat(65536)];
+    server.validate_ssh().unwrap();
+    server.transport.arguments[0].push('b');
+    assert!(server.validate_ssh().is_err());
+    server.transport.arguments[0] = "bad\0arg".into();
+    assert!(server.validate_ssh().is_err());
+    server.transport.arguments.clear();
+    let reference = server.transport.environment.remove("API_TOKEN").unwrap();
+    for key in [
+        "HOME",
+        "LD_LIBRARY_PATH",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "bad=name",
+    ] {
+        server
+            .transport
+            .environment
+            .insert(key.into(), reference.clone());
+        assert!(server.validate_ssh().is_err(), "{key}");
+        server.transport.environment.remove(key);
+    }
+    server.validate_ssh().unwrap();
+}
+
 fn server(id: &str) -> ServerManifest {
     ServerManifest {
         templates: rsi_mcp_protocol::TemplateCatalog::Disabled,

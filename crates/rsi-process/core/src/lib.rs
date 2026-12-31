@@ -198,14 +198,18 @@ pub fn validate_environment(environment: &[(OsString, OsString)]) -> Result<usiz
 /// Validates borrowed native or text pairs and returns their framed byte count.
 /// A caller composing a larger selection can reuse the count and distinguish
 /// capacity exhaustion from malformed names or values.
-pub fn validate_environment_pairs<'a, S: AsRef<OsStr> + 'a>(
-    environment: impl ExactSizeIterator<Item = (&'a S, &'a S)>,
+pub fn validate_environment_pairs<'a, S: AsRef<OsStr> + ?Sized + 'a>(
+    environment: impl ExactSizeIterator<Item = (&'a S, &'a S)> + Clone,
 ) -> Result<usize> {
     let entries = environment.len();
     if entries > MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES {
         return Err(ProcessError::Capacity);
     }
     let mut environment_bytes = 0_usize;
+    #[cfg(not(windows))]
+    let ordered = environment
+        .clone()
+        .is_sorted_by(|(left, _), (right, _)| (*left).as_ref() < (*right).as_ref());
     #[cfg(not(windows))]
     let mut names = BTreeSet::new();
     // Command compares Windows names using the same ordinal rule as spawn.
@@ -235,7 +239,7 @@ pub fn validate_environment_pairs<'a, S: AsRef<OsStr> + 'a>(
             return Err(ProcessError::Capacity);
         }
         #[cfg(not(windows))]
-        if entries > 1 && !names.insert(name) {
+        if !ordered && !names.insert(name) {
             return Err(ProcessError::InvalidInput(
                 "process environment names must be unique".into(),
             ));
@@ -517,6 +521,18 @@ mod tests {
 
     #[test]
     fn borrowed_environment_checks_native_name_identity_and_framing() {
+        assert_eq!(
+            validate_environment_pairs([("A", "one"), ("B", "")].into_iter()),
+            Ok(9)
+        );
+        assert_eq!(
+            validate_environment_pairs([("B", ""), ("A", "one")].into_iter()),
+            Ok(9)
+        );
+        assert!(validate_environment_pairs([("B", "x"), ("B", "y")].into_iter()).is_err());
+        assert!(
+            validate_environment_pairs([("C", "x"), ("A", ""), ("C", "z")].into_iter()).is_err()
+        );
         let mut env = std::collections::BTreeMap::from([(
             "X".to_owned(),
             "x".repeat(MAXIMUM_PROCESS_ENVIRONMENT_BYTES - 3),

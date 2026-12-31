@@ -23,30 +23,39 @@ impl TargetProgram {
     /// Bounds and validates configuration before resolution or credential export.
     /// Returns the combined command and framed environment bytes.
     pub fn validate(&self) -> Result<usize> {
+        Self::validate_parts(
+            &self.command,
+            self.environment
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        )
+    }
+
+    /// Checks a configured command and borrowed overrides before resolving credentials.
+    pub fn validate_parts<'a>(
+        command: &str,
+        mut environment: impl ExactSizeIterator<Item = (&'a str, &'a str)> + Clone,
+    ) -> Result<usize> {
         let invalid = || ProcessError::InvalidInput("invalid target program policy".into());
-        if self.command.starts_with('/') {
+        if command.starts_with('/') {
             ExecutionLocation::Local
-                .validate_path(&self.command)
+                .validate_path(command)
                 .map_err(|_| invalid())?;
-        } else if self.command.is_empty()
-            || self.command.len() > 255
-            || self.command.starts_with('-')
-            || !self.command.bytes().all(|byte| {
+        } else if command.is_empty()
+            || command.len() > 255
+            || command.starts_with('-')
+            || !command.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'+')
             })
-            || matches!(self.command.as_str(), "." | "..")
+            || matches!(command, "." | "..")
         {
             return Err(invalid());
         }
-        let bytes = validate_target_environment(&self.environment)? + self.command.len();
+        let bytes = validate_target_environment(environment.clone())? + command.len();
         if bytes > rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_BYTES {
             return Err(ProcessError::Capacity);
         }
-        if self
-            .environment
-            .iter()
-            .any(|(key, _)| matches!(key.as_str(), "HOME" | "PATH" | "USER" | "LOGNAME"))
-        {
+        if environment.any(|(key, _)| matches!(key, "HOME" | "PATH" | "USER" | "LOGNAME")) {
             return Err(invalid());
         }
         Ok(bytes)
@@ -55,15 +64,13 @@ impl TargetProgram {
 
 /// Checks the common rules for remote programs and resolved target environments.
 /// Account defaults belong to the target and may appear in its complete environment.
-pub fn validate_target_environment(environment: &[(String, String)]) -> Result<usize> {
-    let bytes = rsi_process::validate_environment_pairs(
-        environment.iter().map(|(key, value)| (key, value)),
-    )?;
-    if environment.iter().any(|(key, _)| {
-        matches!(
-            key.as_str(),
-            "NOTIFY_SOCKET" | "SSH_AUTH_SOCK" | "SSH_AGENT_PID"
-        ) || key.starts_with("LD_")
+pub fn validate_target_environment<'a>(
+    mut environment: impl ExactSizeIterator<Item = (&'a str, &'a str)> + Clone,
+) -> Result<usize> {
+    let bytes = rsi_process::validate_environment_pairs(environment.clone())?;
+    if environment.any(|(key, _)| {
+        matches!(key, "NOTIFY_SOCKET" | "SSH_AUTH_SOCK" | "SSH_AGENT_PID")
+            || key.starts_with("LD_")
             || key.starts_with("WATCHDOG_")
             || key.starts_with("DBUS_")
     }) {

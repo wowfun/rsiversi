@@ -26,7 +26,8 @@ contain NUL. These process-API invariants are rejected by the platform-neutral
 request contract before any provider admission.
 Each environment has one name identity rule. Windows uses the process API's
 ordinal case-insensitive comparison, including native Unicode names. POSIX
-names remain case-sensitive. Pipe, duplex and PTY requests share this rule.
+names remain case-sensitive. Strictly increasing POSIX names prove uniqueness
+without an auxiliary set. Other orders retain the same duplicate check. Pipe, duplex and PTY requests share this rule.
 Process checks borrowed name and value pairs before native conversion and at
 spawn admission. The same pass measures the encoded bytes, including two
 framing bytes per entry, for callers with an aggregate command limit.

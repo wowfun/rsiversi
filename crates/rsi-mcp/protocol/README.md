@@ -32,7 +32,10 @@ authorization codes, client secrets or pending requests.
 an absolute target cwd and a bounded command (absolute or target-PATH basename).
 Arguments and environment use the same finite limits as Local stdio. Execution's
 target-program validation rejects overrides of target account and helper lifecycle
-environment before credential resolution. Configuration retains references only;
+environment before credential resolution. This check borrows the command,
+names and literals. An unresolved credential contributes its name and framing
+with an empty value. The actual value counts at resolution.
+Configuration retains references only;
 the product checks the precise target/server grant and allowed references before
 launching or exporting their values. Both stdio kinds are excluded from ordinary
 remote HTTP configuration replacement.

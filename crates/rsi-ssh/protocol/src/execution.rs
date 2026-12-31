@@ -286,12 +286,16 @@ pub fn validate_selector(selector: &str) -> Result<()> {
     Ok(())
 }
 fn validate_environment(environment: &[(String, String)]) -> Result<()> {
-    rsi_execution::validate_target_environment(environment)
-        .map(|_| ())
-        .map_err(|error| match error {
-            rsi_process::ProcessError::Capacity => FrameError::Capacity,
-            _ => FrameError::Invalid,
-        })
+    rsi_execution::validate_target_environment(
+        environment
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )
+    .map(|_| ())
+    .map_err(|error| match error {
+        rsi_process::ProcessError::Capacity => FrameError::Capacity,
+        _ => FrameError::Invalid,
+    })
 }
 fn captures(stdout: usize, stderr: usize) -> Result<()> {
     if [stdout, stderr]
